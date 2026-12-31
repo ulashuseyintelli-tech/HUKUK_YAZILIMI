@@ -31,8 +31,8 @@ describe('muhasebe sayfası ve kayan düğme', () => {
     expect(code).not.toMatch(/justify-end/);
   });
 
-  it('dosya görünümünün altında kayan düğme kadar boşluk vardır; sabit yükseklikli Genel Cari görünümü değişmez', () => {
+  it('dosya görünümünün altında kayan düğme kadar boşluk vardır; geniş ekranda sabit yükseklikli Genel Cari görünümü değişmez', () => {
     const page = source('app/(dashboard)/clients/[clientId]/accounting/page.tsx');
-    expect(page).toContain("scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto pb-24'");
+    expect(page).toContain("scope === 'client' ? 'overflow-auto xl:overflow-hidden [&>*]:shrink-0 xl:[&>*]:shrink' : 'overflow-auto pb-24 [&>*]:shrink-0'");
   });
 });

@@ -68,7 +68,6 @@ describe("adres uyarısı çıktı ekranlarında", () => {
 
   it.each([
     ["dosyadan PDF", () => api.downloadPdfFromCase("c1")],
-    ["dosyadan UDF", () => api.downloadUdfFromCase("c1")],
     ["UYAP XML indirme", () => api.get("/uyap/xml/case/c1/download", { responseType: "blob" })],
   ])("indirilen belgenin uyarı başlığı kullanıcıya söylenir (%s)", async (_label, download) => {
     const answer = (headers: Record<string, string>) => vi.stubGlobal("fetch", vi.fn(async () => new Response("x", { status: 200, headers })));

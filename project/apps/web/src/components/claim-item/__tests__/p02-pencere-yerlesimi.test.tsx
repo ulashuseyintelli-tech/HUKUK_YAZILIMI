@@ -88,7 +88,7 @@ describe("U-5 kalem düzenleme penceresi", () => {
     render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
     await screen.findByText("Alacak Kalemleri (2)");
     const satir = screen.getByText("Sentetik vekâlet ücreti").closest("div.p-4") as HTMLElement;
-    fireEvent.click(satir.querySelector("button[title^='Metadata']") as HTMLElement);
+    fireEvent.click(satir.querySelector("button[title^='Faiz, gün ve kaynak']") as HTMLElement);
     return screen.findByTestId("claim-item-edit-dialog");
   }
 
@@ -96,7 +96,7 @@ describe("U-5 kalem düzenleme penceresi", () => {
     const dialog = await aç();
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(document.getElementById(dialog.getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Kalem Metadata Düzenle");
+    expect(document.getElementById(dialog.getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Alacak kalemini düzenle");
     expect(dialog.className).toContain("md:max-w-3xl");
 
     const body = screen.getByTestId("claim-item-edit-body");

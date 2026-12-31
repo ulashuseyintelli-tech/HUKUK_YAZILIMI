@@ -168,7 +168,8 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     }
     return out;
   }
-  const hepsi = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value]));
+  /** `.udf` indirme ucu dosya vermez (D08-03): öteki yollar üretilirken yalnız genel kapıyı söyler, dosyanın kendi engeli varsa onu. */
+  const hepsi = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value === 'ÜRETİLDİ' && name.startsWith('UDF indir') ? KAPI : value]));
   /** İki belgenin de bütün yolları; UYAP dışa aktarımı nedenini kodsuz listeler. */
   async function ikisiDeDurur(id: string, kod: string) {
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
@@ -319,7 +320,8 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     const { content } = json(await send(talepYollari(id)[0]));
     for (const parca of ['11,25 TL İşlemiş faiz (10.01.2026 - 01.02.2026)', '0,48 TL İşlemiş faiz (20.01.2026 - 01.02.2026)', '850,33 TL', 've takip tarihinden itibaren asıl alacağa']) expect(content).toContain(parca);
     const xml = ((await send(['', 'GET', `/template-engine/case/${id}/xml?type=takip-talebi`])).body as Buffer).toString('utf8');
-    expect(xml.match(/<StartDate.*<\/StartDate>/g)).toBeNull();
+    // Takipten önceki ham günler yazılmaz; faiz başlangıcı takip günüdür (soru 13-A, D08-02)
+    expect(xml.match(/<(?:Interest)?StartDate>.*<\/(?:Interest)?StartDate>/g)).toEqual(['<InterestStartDate>2026-02-01</InterestStartDate>', '<InterestStartDate>2026-02-01</InterestStartDate>', '<StartDate>2026-02-01</StartDate>']);
     expect(xml).toContain('<Total>850.33</Total>');
     const udf = json(await send(['', 'GET', `/template-engine/case/${id}/udf?type=takip-talebi`]));
     expect(JSON.stringify(udf)).not.toMatch(/itemDemands|itemStarts/);

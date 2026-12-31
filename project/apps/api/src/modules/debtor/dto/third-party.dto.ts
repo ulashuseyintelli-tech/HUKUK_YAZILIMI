@@ -4,6 +4,7 @@ import {
   IsEnum,
   IsDateString,
   IsNumber,
+  ValidateIf,
 } from "class-validator";
 import { ExternalCaseStatus, ExternalCaseClosureReason } from "@prisma/client";
 
@@ -118,12 +119,22 @@ export class RecordIhbarnameDto {
   status?: IhbarnameStatus;
 }
 
-export class RecordResponseDto {
+export class SendNextIhbarnameDto {
+  /** İhbarnamenin çıkış günü; gönderilmezse bugün. */
   @IsDateString()
-  responseDate: string;
+  @IsOptional()
+  date?: string;
+}
+
+export class RecordResponseDto {
+  /** Cevabın ya da itirazın günü; null, yanlış yazılmış kaydı siler. Alan hiç gönderilmezse istek reddedilir. */
+  @ValidateIf((_, value) => value !== null)
+  @IsDateString()
+  responseDate: string | null;
 
   @IsString()
-  responseContent: string;
+  @IsOptional()
+  responseContent?: string;
 }
 
 // I15 Phase C: updateExternalCase() daha once `dto: any` idi (hicbir DTO/
@@ -159,9 +170,10 @@ export class UpdateExternalCaseDto {
   @IsOptional()
   claimCurrency?: string;
 
+  /** Haciz tarihi; null kaydı siler. */
   @IsDateString()
   @IsOptional()
-  attachedAt?: string;
+  attachedAt?: string | null;
 
   @IsString()
   @IsOptional()
@@ -201,6 +213,11 @@ export class CreateExternalCaseDto {
   @IsString()
   @IsOptional()
   claimCurrency?: string;
+
+  /** Haciz tarihi; bilinmiyorsa boş kalır. */
+  @IsDateString()
+  @IsOptional()
+  attachedAt?: string | null;
 
   @IsString()
   @IsOptional()

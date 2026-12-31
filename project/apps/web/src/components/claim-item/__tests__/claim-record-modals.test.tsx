@@ -29,8 +29,8 @@ const ITEMS = [
 
 const odeme = (id: string, currency: string, ek = {}) => ({ id, currency, amount: 40000, date: "2026-03-04T00:00:00.000Z", status: "CONFIRMED", ...ek });
 
-async function ac(itemId: string, dugme: string) {
-  render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
+async function ac(itemId: string, dugme: string, fxClaimForm?: string) {
+  render(<ClaimItemPanel caseId="case-1" fxClaimForm={fxClaimForm} readOnly metadataEdit />);
   const satir = (await screen.findByText(ITEMS.find((i) => i.id === itemId)!.description)).closest("div.p-4") as HTMLElement;
   fireEvent.click(within(satir).getByRole("button", { name: dugme }));
   return screen.findByRole("dialog");
@@ -247,6 +247,52 @@ describe("ödeme kuru", () => {
     await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/usd", {
       paymentConversions: [{ paymentId: "p1", paymentCurrency: "TRY", rateDate: "2026-03-03", rate: 40.25, sourceReference: "Sentetik bülten 2026/1" }],
     }));
+  });
+
+  it("kuru ödemenin kendisinde yazılan tahsilat satır olarak sunulmaz; nereden yazılacağı söylenir (D09-5)", async () => {
+    m.getCaseCollections.mockResolvedValue([
+      odeme("p1", "TRY"),
+      odeme("p2", "TRY", { allocationHold: { status: "HELD", ratePending: true } }),
+      odeme("p3", "TRY", { fxConversion: { rate: "40" } }),
+    ]);
+    await ac("usd", "Ödeme kuru");
+    expect(await screen.findAllByTestId(/^odeme-kuru-/)).toHaveLength(1);
+    expect(screen.getByRole("note")).toHaveTextContent("1 ödemenin kuru buradan yazılmaz");
+    expect(screen.getByText(/^1 ödemenin kuru Ödemeler bölümünde yazılmış/)).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("Ödemeler bölümünde");
+    cleanup();
+    m.getCaseCollections.mockResolvedValue([odeme("p2", "TRY", { allocationHold: { status: "HELD", ratePending: true } })]);
+    await ac("usd", "Ödeme kuru");
+    expect(await screen.findByRole("note")).toHaveTextContent("1 ödemenin kuru buradan yazılmaz");
+    expect(screen.queryByText(/kur gerektiren ödeme yok/)).toBeNull();
+  });
+
+  it("kuru Ödemeler bölümünde yazılmış ödeme için yeniden kur istenmez (D09-Y7 a)", async () => {
+    m.getCaseCollections.mockResolvedValue([odeme("p3", "TRY", { fxConversion: { rate: "40" } })]);
+    await ac("usd", "Ödeme kuru");
+    expect(await screen.findByText(/^1 ödemenin kuru Ödemeler bölümünde yazılmış/)).toBeInTheDocument();
+    expect(screen.queryByText(/kurunu orada yazın/)).toBeNull();
+    expect(screen.queryByTestId("odeme-kuru-0")).toBeNull();
+  });
+
+  it.each(["TAKIP_TARIHI_KURU", "VADE_KURU"])("alacak TL'ye çevrildiyse (%s) TL ödemeye kur istenmez; kuru bekleyen döviz ödemesi Ödemeler bölümüne yönlendirilir (D09-Y7 b, c)", async (form) => {
+    m.getCaseCollections.mockResolvedValue([odeme("p1", "TRY")]);
+    await ac("usd", "Ödeme kuru", form);
+    expect(await screen.findByText(/Türk Lirası ödeme alacağa doğrudan sayılır/)).toBeInTheDocument();
+    expect(screen.queryByTestId("odeme-kuru-0")).toBeNull();
+    expect(await screen.findByText("Bu dosyada kuru yazılması gereken ödeme yok.")).toBeInTheDocument();
+    cleanup();
+    m.getCaseCollections.mockResolvedValue([odeme("p1", "TRY"), odeme("p2", "USD", { allocationHold: { status: "HELD", ratePending: true } })]);
+    await ac("usd", "Ödeme kuru", form);
+    expect(await screen.findByRole("note")).toHaveTextContent("1 ödemenin kuru buradan yazılmaz");
+    expect(screen.queryByText(/ödeme yok/)).toBeNull();
+    expect(screen.queryByTestId("odeme-kuru-0")).toBeNull();
+  });
+
+  it("alacak dövizde kalıyorsa TL ödemenin kuru buradan yazılmaya devam eder", async () => {
+    m.getCaseCollections.mockResolvedValue([odeme("p1", "TRY")]);
+    await ac("usd", "Ödeme kuru", "FIILI_ODEME_KURU");
+    expect(await screen.findByTestId("odeme-kuru-0")).toBeInTheDocument();
   });
 
   it("mali izin yoksa ödeme listesi yerine nedeni yazılır; kur gönderilmez", async () => {

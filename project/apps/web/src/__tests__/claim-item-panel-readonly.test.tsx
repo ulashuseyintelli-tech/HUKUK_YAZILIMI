@@ -26,7 +26,7 @@ const mockSummary = {
   },
 };
 
-const LOCK_NOTE = "Tutar ve kalem tipi, bakiye cutover tamamlanana kadar düzenlenemez.";
+const LOCK_NOTE = "Tutar ve kalem türü bu pencereden değiştirilemez.";
 
 function primeApi() {
   get.mockImplementation((url: string) =>

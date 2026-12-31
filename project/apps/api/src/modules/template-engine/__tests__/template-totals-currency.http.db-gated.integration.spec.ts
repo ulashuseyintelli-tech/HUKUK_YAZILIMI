@@ -438,6 +438,11 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       // Düzeneğe sonradan yazılan başlangıç günü kalem satırına da girer; eski değerde yoktu
       return { ...data, claimItems: data.claimItems.map(({ interestStartDate, ...item }: Record<string, any>) => (expect([undefined, '2026-02-01']).toContain(interestStartDate), item.interestType === 'CONTRACTUAL' ? { ...item, interestType: 'YASAL' } : item)) };
     };
+    const withoutStartDates = (xml: string): string => {
+      expect(xml.match(/<InterestStartDate>[^<]*<\/InterestStartDate>/g)).toEqual(['<InterestStartDate>2026-02-01</InterestStartDate>']);
+      expect(xml).toContain('<StartDate>2026-02-01</StartDate>');
+      return xml.replace(/\n\s*<InterestStartDate>[^<]*<\/InterestStartDate>/, '');
+    };
     return {
       text: (kind: string, body: { content: string }) => {
         const content = previousNotice(kind, once(body.content, FX_LINES));
@@ -450,7 +455,8 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       },
       xml: (xml: string) =>
         // K-36: sözleşme faizli kaleme eskiden "YASAL" yazılırdı
-        once(xml, /\n    <FxClaim>[\s\S]*?<TlEquivalent>410000\.00<\/TlEquivalent>\s*<\/FxClaim>/).replace('<InterestType>CONTRACTUAL</InterestType>', '<InterestType>YASAL</InterestType>').replace(
+        // D08-02: faiz istenen kaleme ve faiz bölümüne eklenen başlangıç günü çıkarılır; geri kalan her bayt eski değerle karşılaştırılır
+        once(withoutStartDates(xml), /\n    <FxClaim>[\s\S]*?<TlEquivalent>410000\.00<\/TlEquivalent>\s*<\/FxClaim>/).replace('<InterestType>CONTRACTUAL</InterestType>', '<InterestType>YASAL</InterestType>').replace(
           /<InterestInfo>[\s\S]*?<\/InterestInfo>/,
           () => `<InterestInfo>\n    <Type>YASAL</Type>\n    <Rate>${rate}</Rate>\n    <Description>${description}</Description>\n    <VariableRate>true</VariableRate>\n  </InterestInfo>`,
         ),

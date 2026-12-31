@@ -23,6 +23,7 @@ import {
   UpdateThirdPartyDto,
   RecordIhbarnameDto,
   RecordResponseDto,
+  SendNextIhbarnameDto,
   UpdateExternalCaseDto,
   CreateExternalCaseDto,
   TransitionExternalCaseStatusDto,
@@ -142,14 +143,17 @@ export class ThirdPartyController {
   /**
    * Sonraki ihbarnameyi gönder (89/1 -> 89/2 -> 89/3)
    * POST /third-parties/:id/send-next
+   *
+   * <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 sekmesi, "89/1 Gönder" onayı).</remarks>
    */
   @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post("third-parties/:id/send-next")
   sendNextIhbarname(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @Body() dto: SendNextIhbarnameDto
   ) {
-    return this.thirdPartyService.sendNextIhbarname(tenantId, id);
+    return this.thirdPartyService.sendNextIhbarname(tenantId, id, dto?.date);
   }
 
   /**

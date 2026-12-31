@@ -3,9 +3,9 @@ import { balanceService, day, feri, interestFree, payment, principal, rate, type
 import { ReportService } from '../report.service';
 
 const CASE_ROW = { id: 'c1', fileNumber: '2026/1', client: { displayName: 'Sentetik' }, caseStatus: 'DERDEST', caseDate: day('2025-01-01'), createdAt: day('2025-01-01'), debtors: [], principalAmount: 10_000, currency: 'TRY' };
-function reports(dossier: Dossier, collections: Array<Record<string, unknown>> = [], rateRows: Array<{ id: string; verifiedAt: Date | null }> = []) {
+function reports(dossier: Dossier, collections: Array<Record<string, unknown>> = [], rateRows: Array<{ id: string; verifiedAt: Date | null }> = [], caseRow: object = CASE_ROW) {
   const prisma = {
-    case: { findFirst: async () => CASE_ROW },
+    case: { findFirst: async () => caseRow },
     collection: { findMany: async () => collections },
     collectionAllocationHold: { findMany: async () => [] },
     rateSchedule: { findMany: async () => rateRows },
@@ -25,6 +25,28 @@ it('MT-1: kayıtlı takip öncesi faiz faiz raporunun toplamına girer ve ayrıc
   expect(interest.periods).toHaveLength(1);
   // İstenen aralık takip gününden sonra başlıyorsa kayıtlı faiz o aralığa ait değildir
   expect((await service.getInterestReport('t1', 'c1', '2025-01-09', '2025-01-29')).interestDetails).toMatchObject({ calculatedAmount: 200, recordedInterest: 0 });
+});
+
+it('faiz raporunun ana parası borç raporuyla aynıdır; dosya satırındaki eski tutar yazılmaz', async () => {
+  const service = reports({ items: [principal('a', 777.43, '2025-01-01')] }); // dosya satırında 10.000 yazıyor
+  const debt = await service.getCaseDebtReport('t1', 'c1', '2025-01-29');
+  const interest = await service.getInterestReport('t1', 'c1', undefined, '2025-01-29');
+  expect([debt.claimDetails.principalAmount, interest.caseInfo.principalAmount]).toEqual([777.43, 777.43]);
+});
+
+it('hesap durduğunda ana para kalemlerden yazılır; kalem de dosya tutarı da yoksa sıfır değil boş döner (D09-Y4)', async () => {
+  const oku = async (items: Array<Record<string, unknown>>, principalAmount: number | null) => {
+    const service = reports({ items }, [], [], { ...CASE_ROW, principalAmount });
+    const debt = await service.getCaseDebtReport('t1', 'c1', '2025-01-29');
+    const interest = await service.getInterestReport('t1', 'c1', undefined, '2025-01-29');
+    expect(debt.claimDetails.interestUnavailableReason).toBeTruthy();
+    return [debt.claimDetails.principalAmount, interest.caseInfo.principalAmount];
+  };
+  const duran = principal('a', 20_000, '2025-01-01', { interestTypeCode: 'MEVDUAT_TL_KAMU' });
+  expect(await oku([duran], null)).toEqual([20_000, 20_000]);
+  expect(await oku([duran], 777.43)).toEqual([20_000, 20_000]);
+  expect(await oku([], 777.43)).toEqual([777.43, 777.43]);
+  expect(await oku([], null)).toEqual([null, null]);
 });
 
 it('MT-6 / T-03: masraf, vekâlet ve kalan borç motorla aynıdır; tahsilat önce onlara sayılır', async () => {

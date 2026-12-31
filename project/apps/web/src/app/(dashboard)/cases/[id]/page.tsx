@@ -95,6 +95,7 @@ import { IntelStatementSection } from "@/components/case/IntelStatementSection";
 import { ClientApprovalLedgerCard } from "@/components/case/ClientApprovalLedgerCard";
 import { ClaimItemPanel } from "@/components/claim-item";
 import { HacizHistoryCard } from "@/components/case/HacizHistoryCard";
+import { ThirdPartyCard } from "@/components/case/ThirdPartyCard";
 import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
 import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
@@ -209,6 +210,7 @@ interface CaseDetail {
   debtors: {
     id: string;
     role: string;
+    lifecycleStatus?: string;
     debtor: {
       id: string;
       name: string;
@@ -3170,14 +3172,14 @@ export default function CaseDetailPage() {
         </div>
 
         {/* ALT İÇERİK - 2 Panel */}
-        <div className="flex flex-col md:flex-row gap-3 p-3 min-h-[900px]">
+        <div className="flex flex-col xl:flex-row gap-3 p-3 min-h-[900px]">
           {/* SOL - Finans + Notlar */}
-          <div className="w-full min-w-0 md:w-auto md:flex-1 flex flex-col overflow-hidden gap-3">
+          <div className="w-full min-w-0 xl:w-auto xl:flex-1 flex flex-col overflow-hidden gap-3">
             <UnownedExpenseSection caseId={caseData.id} />
             <ManualJournalSection caseId={caseData.id} />
             {/* Finans Paneli - 2 Sütun */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {/* Sol Sütun - Alacak Kalemleri */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
@@ -3447,7 +3449,7 @@ export default function CaseDetailPage() {
               >
                 <div className="text-left">
                   <h4 className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri (Kanonik)</h4>
-                  <p className="text-[9px] text-gray-400">Tahsilat ve TBK100 dağıtımında kullanılan kanonik alacak kalemleri. Metadata düzenlenebilir; tutar ve kalem tipi bakiye cutover tamamlanana kadar kilitlidir.</p>
+                  <p className="text-[9px] text-gray-400">Tahsilat ve TBK m.100 dağıtımında kullanılan kesin alacak kalemleri. Faiz, gün ve kaynak bilgileri buradan düzenlenir; tutar ve kalem türü buradan değiştirilemez.</p>
                 </div>
                 <span className="text-[10px] text-blue-600 whitespace-nowrap">{showCanonicalClaims ? "▲ Gizle" : "▼ Göster"}</span>
               </button>
@@ -3455,6 +3457,7 @@ export default function CaseDetailPage() {
                 <div className="mt-2">
                   <ClaimItemPanel
                     caseId={caseData.id}
+                    fxClaimForm={caseData.fxClaimForm}
                     readOnly
                     metadataEdit
                     onMetadataEditSuccess={refreshClaimItemMetadataDependentViews}
@@ -3465,6 +3468,7 @@ export default function CaseDetailPage() {
 
             {/* CASEDETAILTABS-MIGRATION-C1: #123 Haciz Gönderim Geçmişi — collapsible + lazy (kapalı gelir; salt görüntü) */}
             <HacizHistoryCard caseId={caseData.id} />
+            <ThirdPartyCard caseId={caseData.id} debtors={caseDebtorLinks} />
 
             {/* CASEDETAILTABS-MIGRATION-C2b-manuel: Tebligat — manuel write açık (oluştur/gönder/PTT/MERNİS); UETS/KEP elektronik UI'ya bağlı DEĞİL (guardrail) */}
             <TebligatCard caseId={caseData.id} readOnly={false} refreshKey={tebligatRefreshKey} />
@@ -3829,7 +3833,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* SAĞ - Hesap Özeti */}
-          <div className="w-full order-first md:order-none md:w-80 md:flex-shrink-0 md:sticky md:top-4 space-y-3">
+          <div className="w-full order-first xl:order-none xl:w-80 xl:flex-shrink-0 xl:sticky xl:top-4 space-y-3">
             <HesapOzetiPanel
               caseId={caseData.id}
               debtorCount={caseData.debtors?.length || 1}

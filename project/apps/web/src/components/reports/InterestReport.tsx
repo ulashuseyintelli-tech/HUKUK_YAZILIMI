@@ -6,13 +6,14 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { TrendingUp, Loader2, Search, Calendar } from "lucide-react";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { CaseNumberChoices, loadByCaseNumber, type ReportCaseMatch } from "./report-case-number";
 import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface InterestReportData {
   caseInfo: {
     id: string;
     fileNumber: string;
-    principalAmount: number;
+    principalAmount: number | null;
     currency: string;
   };
   interestDetails: {
@@ -54,21 +55,28 @@ export function InterestReport() {
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<InterestReportData | null>(null);
   const [error, setError] = useState("");
+  const [choices, setChoices] = useState<ReportCaseMatch[]>([]);
   const [showDaily, setShowDaily] = useState(false);
 
-  const loadReport = async () => {
+  /** `pickedId`: aynı numaralı dosyalar arasından seçilen dosya. */
+  const loadReport = async (pickedId?: string) => {
     if (!caseId.trim()) {
-      setError("Lütfen dosya ID girin");
+      setError("Lütfen dosya numarası girin");
       return;
     }
     setLoading(true);
     setError("");
+    setChoices([]);
     try {
       const params = new URLSearchParams();
       if (startDate) params.append("startDate", startDate);
       if (endDate) params.append("endDate", endDate);
-      const res = await api.get(`/reports/interest/${caseId}?${params}`);
-      setReport(res.data?.data);
+      const read = (id: string) => api.get(`/reports/interest/${id}?${params}`);
+      const result = pickedId ? { data: await read(pickedId) } : await loadByCaseNumber(caseId, read);
+      if ("choices" in result) {
+        setChoices(result.choices);
+        setReport(null);
+      } else setReport(result.data.data?.data);
     } catch (err) {
       // Sunucunun iletisi hata nesnesinin gövdesindedir; kapsam dışı dosya var olmayanla aynı "Dosya bulunamadı"yı alır (K-EK-09).
       setError(toActionErrorMessage(err, "Rapor yüklenemedi"));
@@ -94,12 +102,13 @@ export function InterestReport() {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
-            <label className="block text-sm font-medium mb-1">Dosya ID</label>
+            <label htmlFor="interest-dosya-no" className="block text-sm font-medium mb-1">Dosya numarası</label>
             <input
+              id="interest-dosya-no"
               type="text"
               value={caseId}
               onChange={(e) => setCaseId(e.target.value)}
-              placeholder="Dosya ID girin..."
+              placeholder="Dosya numarası girin..."
               className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
             />
           </div>
@@ -123,7 +132,7 @@ export function InterestReport() {
           </div>
           <div className="flex items-end">
             <button
-              onClick={loadReport}
+              onClick={() => loadReport()}
               disabled={loading}
               className="w-full px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 flex items-center justify-center gap-2"
             >
@@ -132,6 +141,8 @@ export function InterestReport() {
             </button>
           </div>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">Büro dosya numarası ya da icra dosya numarası (ör. 2026/123).</p>
+        <CaseNumberChoices choices={choices} onPick={loadReport} />
         {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
       </div>
 

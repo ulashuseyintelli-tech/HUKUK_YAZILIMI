@@ -159,7 +159,7 @@ async function goster(yanit: Yanit) {
 /** Tutar yazan öğelerin metinleri (Intl para birimi biçiminin boşluk türünden bağımsız). */
 const duz = (metin: string | null | undefined) => (metin ?? "").replace(/\s/g, " ").trim();
 const ozetKartlari = (container: HTMLElement) =>
-  Array.from(container.querySelectorAll(".grid.grid-cols-2 > div")).map((kart) =>
+  Array.from(container.querySelectorAll("[data-testid='claim-summary-cards'] > div")).map((kart) =>
     Array.from(kart.querySelectorAll("p")).map((p) => duz(p.textContent)),
   );
 const satirlar = (kok: HTMLElement) =>

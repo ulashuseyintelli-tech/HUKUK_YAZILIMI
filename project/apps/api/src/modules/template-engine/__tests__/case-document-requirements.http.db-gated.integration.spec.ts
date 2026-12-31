@@ -214,7 +214,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     for (const path of paths) {
       const res = await call(path);
       const { status } = res;
-      if (/UYAP/.test(path[0])) { // UYAP dosyası hiçbir dosyada verilmez; "üretilir" burada dosyanın kendi engeli olmadığı anlamına gelir
+      if (/UYAP|UDF indir/.test(path[0])) { // UYAP dosyası ve `.udf` dosyası (D08-03) hiçbir dosyada verilmez; "üretilir" burada dosyanın kendi engeli olmadığı anlamına gelir
         results.push({ yol: path[0], uretildi: status === 400 && json(res).code === KAPI });
         continue;
       }
@@ -598,7 +598,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       const uyapUclari = (caseId: string) => outsidePaths(caseId).filter(([ad]) => ad.startsWith('UYAP XML'));
       const uyariKodu = async (path: Path) => {
         const res = await call(path);
-        return { yol: path[0], uretildi: res.status < 300 || (path[0].startsWith('UYAP') && json(res).code === KAPI), kod: String(res.headers['x-takip-yolu-uyari'] ?? '').split(',').includes(KOD) };
+        return { yol: path[0], uretildi: res.status < 300 || (/^UYAP|^UDF indir/.test(path[0]) && json(res).code === KAPI), kod: String(res.headers['x-takip-yolu-uyari'] ?? '').split(',').includes(KOD) };
       };
 
       it.each<[string, Parameters<typeof seedCase>[1]]>([

@@ -16,7 +16,8 @@ import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { caseAllocationVerified, withholdUnverifiedSplit } from '../interest-engine/orchestration/collection-split-check';
 import { etiket } from '../case/case-calculation-summary.principal-legacy';
 import { explainDebtChange, type DebtChange, type DebtDay } from './debt-change';
-import { averageRate, dailyInterest, interestPeriods, readCaseDebt, readCaseInterest, recordedInterestOf, reportDay } from './report-interest';
+import { averageRate, dailyInterest, interestPeriods, readCaseDebt, readCaseInterest, recordedInterestOf, reportDay, reportPrincipal } from './report-interest';
+import { fileNoPattern, foldFileNo } from './report-file-no';
 import { ValidationGateService } from "../validation-gate/validation-gate.service"; // D4e-8: pre-haciz risk teşhisi
 import { readWorkDistribution } from './work-distribution';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
@@ -390,6 +391,8 @@ export class ReportService {
       responsibleStaffId?: string; // G5a: gerçek-kişi personel owner kolonu filtresi
       caseStatus?: string;
       search?: string;
+      /** Büro ya da icra dosya numarası (tam eşleşme) veya dosya kimliği; rapor ekranı dosyayı bununla bulur. */
+      fileNo?: string;
     },
     caseFilter?: Prisma.CaseWhereInput,
     exportScope?: Prisma.CaseWhereInput,
@@ -416,12 +419,18 @@ export class ReportService {
         { client: { name: { contains: filters.search, mode: 'insensitive' } } },
       ];
     }
+    const fileNo = filters?.fileNo?.trim();
+    if (fileNo) {
+      const pattern = fileNoPattern(fileNo);
+      where.AND = [...scopes, { OR: [{ id: fileNo }, { fileNumber: { equals: pattern, mode: 'insensitive' } }, { executionFileNumber: { equals: pattern, mode: 'insensitive' } }] }];
+    }
 
-    const cases = await this.prisma.case.findMany({
+    const found = await this.prisma.case.findMany({
       where,
       select: {
         id: true,
         fileNumber: true,
+        executionFileNumber: true,
         principalAmount: true,
         caseStatus: true,
         client: { select: { name: true } },
@@ -434,8 +443,12 @@ export class ReportService {
         groups: { select: { id: true } },
       },
       orderBy: { updatedAt: 'desc' },
-      take: 200,
+      // Numara deseni fazladan dosya getirebilir; sınır kesin eşleşmeden sonra uygulanır
+      ...(fileNo ? {} : { take: 200 }),
     });
+    const cases = fileNo
+      ? found.filter((c) => c.id === fileNo || [c.fileNumber, c.executionFileNumber].some((no) => no && foldFileNo(no) === foldFileNo(fileNo))).slice(0, 200)
+      : found;
 
     return cases.map(c => {
       // Raporlama özeti oluştur
@@ -449,6 +462,7 @@ export class ReportService {
       return {
         id: c.id,
         fileNumber: c.fileNumber,
+        executionFileNumber: c.executionFileNumber,
         clientName: exportScope ? genericExportClientNames(c.caseClients) : c.client?.name,
         principalAmount: c.principalAmount,
         caseStatus: c.caseStatus,
@@ -673,7 +687,7 @@ export class ReportService {
     // Faiz, masraf, yan alacak ve kalan borç hesap motorundan okunur; raporda ayrı hesap yoktur
     const { interest, others, allSegments } = await readCaseDebt(this.caseBalance, tenantId, caseId, currency, asOfDate);
     const totals = interest.available ? interest.totals : undefined;
-    const principalAmount = totals?.principal ?? Number(caseData.principalAmount || 0);
+    const principalAmount = reportPrincipal(interest, caseData.principalAmount);
     const interestAmount = interest.available ? interest.total : null;
     const periods = interest.available ? interestPeriods(interest.segments, '0000-01-01', asOfDate) : [];
     const interestStart = periods.map((p) => p.startDate).sort()[0];
@@ -722,6 +736,7 @@ export class ReportService {
         interestRatesVerified: allSegments.length === 0 && !interestAmount ? true : await interestRatesVerified(this.prisma, tenantId, allSegments),
         interestUnavailableReason: interest.available ? undefined : interest.reason,
         interestRate: averageRate(periods) ?? undefined,
+        interestRates: [...new Set(periods.map((p) => p.rate))],
         interestType: (interest.available && interest.interestType) || undefined,
         interestStartDate: interestStart ? new Date(interestStart).toISOString() : undefined,
         interestEndDate: calcDate.toISOString(),
@@ -814,11 +829,12 @@ export class ReportService {
       throw new NotFoundException('Dosya bulunamadı');
     }
 
-    const principalAmount = Number(caseData.principalAmount || 0);
     const currency = caseData.currency || 'TRY';
     // K3-L KP-11: bitiş (hesap) tarihi verilmezse Türkiye takvimine göre bugün
     const to = endDate ? reportDay(endDate) : turkeyTodayAsUtcMidnight().toISOString().slice(0, 10);
     const interest = await readCaseInterest(this.caseBalance, tenantId, caseId, currency, to);
+    // Ana para borç raporuyla aynı kaynaktan
+    const principalAmount = reportPrincipal(interest, caseData.principalAmount);
 
     // Dönem: istenen gün, ama faizin motorda işlemeye başladığı günden önce değil
     const requested = startDate ? reportDay(startDate) : null;

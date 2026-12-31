@@ -111,6 +111,17 @@ describe("resmî oran adayları (yalnız mali yetki sahibi)", () => {
     fireEvent.click(within(legalBox).getByRole("button", { name: "Evet, onayla" }));
     await waitFor(() => expect(get.mock.calls.filter(([url]) => url === "/interest-rates")).toHaveLength(2));
     expect(post.mock.calls).toEqual([["/interest-rates/proposals/approve", { ids: ["a1"], reason: "Belgeyle karşılaştırıldı" }]]);
+    // D09-6: tablo yenilenirken bölüm kapanmaz; onayın sonucu ekranda kalır
+    expect(await screen.findByText("%31,00")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("onaylandı ve yürürlüğe girdi");
+  });
+
+  it("yenilemede görme izni kapandıysa aday bölümü ekranda kalmaz (D09-6)", async () => {
+    await open([proposal()]);
+    get.mockRejectedValueOnce(Object.assign(new Error("x"), { status: 403, body: { message: "Faiz oranlarını görme izniniz kapatılmış." } }));
+    fireEvent.click(screen.getByRole("button", { name: "Yenile" }));
+    expect(await screen.findByText("Faiz oranlarını görme izniniz kapatılmış.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Onay bekleyen resmî oranlar" })).toBeNull();
   });
 
   it("belgesiz aday onaylanamaz, nedeni yazılır; belge seçilen adaylara eklenir; ret açıktır", async () => {

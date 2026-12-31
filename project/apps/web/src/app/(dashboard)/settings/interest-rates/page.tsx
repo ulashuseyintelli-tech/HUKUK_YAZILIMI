@@ -23,6 +23,8 @@ const ACTION: Record<RateHistoryRow["action"], string> = { EKLENDI: "Eklendi", Y
 export default function InterestRatesPage() {
   const [list, setList] = useState<RateList | null>(null);
   const [recovery, setRecovery] = useState<MinimumRecovery | { error: string } | null>(null);
+  /** Aday bölümü tablo yenilenirken açık kalır; kapanırsa onayın sonuç iletisi görülmeden silinir. */
+  const [canChange, setCanChange] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ text: string; denied: boolean } | null>(null);
 
@@ -30,9 +32,12 @@ export default function InterestRatesPage() {
     setLoading(true);
     setError(null);
     try {
-      setList(await getInterestRates());
+      const next = await getInterestRates();
+      setList(next);
+      setCanChange(next.canChange);
       setRecovery(await getMinimumRecovery().catch((e) => ({ error: toActionErrorMessage(e, "Asgari giderim tutarları yüklenemedi.") })));
     } catch (e) {
+      setCanChange(false);
       setList(null); // okunamayan tablo yerine eski oran gösterilmez
       setError({ text: toActionErrorMessage(e, "Faiz oranları yüklenemedi."), denied: (e as { status?: number })?.status === 403 });
     } finally {
@@ -70,7 +75,7 @@ export default function InterestRatesPage() {
         </div>
       )}
 
-      {!loading && list?.canChange && <RateProposalsPanel onApproved={load} />}
+      {canChange && <RateProposalsPanel onApproved={load} />}
       {!loading && list?.types.map((type) => <RateTypeSection key={type.interestType} type={type} />)}
       {!loading && list && recovery && <MinimumRecoverySection recovery={recovery} />}
     </div>

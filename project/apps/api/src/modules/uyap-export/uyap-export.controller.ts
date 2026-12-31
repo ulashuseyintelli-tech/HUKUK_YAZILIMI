@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Post,
   Get,
@@ -170,9 +171,11 @@ export class UyapExportController {
     @CurrentUser() user: AuthUser,
     @Query('limit') limit?: string,
   ) {
+    // `1e3` ya da `10x` gibi değer sessizce başka sayı sayılmaz
+    if (limit && !(/^\d{1,4}$/.test(limit) && Number(limit) >= 1 && Number(limit) <= 1000)) throw new BadRequestException('limit 1 ile 1000 arasında tam sayı olmalıdır');
     return this.uyapExportService.getExportableCases(
       user.tenantId,
-      limit ? parseInt(limit, 10) : 100,
+      limit ? Number(limit) : 100,
       user.id,
     );
   }

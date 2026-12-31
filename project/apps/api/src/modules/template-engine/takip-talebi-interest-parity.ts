@@ -42,8 +42,8 @@ export interface TakipTalebiInterestClaim {
   readonly outsideItems?: boolean;
   /** Kayıtlı olduğu hâlde takip talebine girmeyen alacak; UYAP dosyası da durur. */
   readonly unwrittenClaim?: UnwrittenClaim;
-  /** Doluysa takip talebi ayrı cümle onayını bekliyor; UYAP dosyası da aynı nedenle bekler (soru 53-A). */
-  readonly awaitsSplitSentence?: string;
+  /** Karma dosyada UYAP çıktısının durma nedeni: cümlenin onayı bekleniyor ya da UYAP biçimi ayrımı taşımıyor (soru 53-A). */
+  readonly awaitsSplitSentence?: { readonly code: string; readonly message: string };
   /** Oran bulunamadığı için duran belgenin iletisi; ekran ve UYAP denetimi aynı metni yazar. */
   readonly rateStop?: string;
   /** Faizli ve faizsiz kalem birlikte: kalemler toplamla değil tek tek karşılaştırılır; faizsiz kalem fark sayılmaz. */

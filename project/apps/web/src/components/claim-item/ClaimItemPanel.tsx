@@ -218,6 +218,8 @@ const KAYIT_DUGMESI = "px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-
 
 interface Props {
   caseId: string;
+  /** Dosyanın döviz talep biçimi; alacak Türk Lirasına çevrildiyse ödeme kuru penceresi TL ödemeye kur istemez. */
+  fxClaimForm?: string | null;
   /** PR-5a: salt görüntüleme — tüm mutation aksiyonları (ekle/sil/yeniden-hesapla) gizlenir. */
   readOnly?: boolean;
   /** PR-5c: per-item metadata-only düzenleme (amount/itemType kilitli; readOnly ile kompoze edilir). */
@@ -227,6 +229,7 @@ interface Props {
 
 export function ClaimItemPanel({
   caseId,
+  fxClaimForm,
   readOnly = false,
   metadataEdit = false,
   onMetadataEditSuccess,
@@ -441,7 +444,7 @@ export function ClaimItemPanel({
 
       {/* Özet Kartları — tek toplam gösterilemiyorsa tutar yerine "gösterilemez" */}
       {summary && toplamKisitli && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div data-testid="claim-summary-cards" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
           {TOPLAM_KARTLARI.map((kart) => (
             <div key={kart.baslik} className={`${kart.kutu} rounded-xl border p-4`}>
               <p className={`text-sm ${kart.etiket}`}>{kart.baslik}</p>
@@ -455,7 +458,7 @@ export function ClaimItemPanel({
 
       {/* Özet Kartları */}
       {summary && !toplamKisitli && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div data-testid="claim-summary-cards" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
           <div className="bg-blue-50 rounded-xl border border-blue-200 p-4">
             <p className="text-sm text-blue-700">Asıl Alacak</p>
             <p className="text-xl font-bold text-blue-600">
@@ -613,13 +616,13 @@ export function ClaimItemPanel({
             const Icon = typeInfo.icon;
             const interestLabel = getInterestReadDisplayLabel(item);
             return (
-              <div key={item.id} className="p-4 hover:bg-gray-50 flex items-center justify-between">
-                <div className="flex items-center gap-4">
+              <div key={item.id} className="p-4 hover:bg-gray-50 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 max-w-full flex-1 basis-64 items-center gap-4">
                   <div className={`p-2 rounded-lg ${typeInfo.color}`}>
                     <Icon className="h-5 w-5" />
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 break-words">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{typeInfo.label}</span>
                       {item.itemType === "ATTORNEY_FEE" && (
                         <span
@@ -664,7 +667,7 @@ export function ClaimItemPanel({
                     <p className="text-sm text-muted-foreground">
                       {item.description || item.referenceNo || "-"}
                     </p>
-                    <div className="flex items-center gap-3 mt-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                       {item.dueDate && (
                         <span className="text-xs text-gray-500">
                           Vade: {new Date(item.dueDate).toLocaleDateString("tr-TR")}
@@ -713,7 +716,7 @@ export function ClaimItemPanel({
                     </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
                   <span className="text-lg font-bold">
                     {formatCurrency(item.amount, item.currency)}
                   </span>
@@ -767,7 +770,7 @@ export function ClaimItemPanel({
                   <button
                     onClick={() => setEditItem(item)}
                     className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-lg"
-                    title="Metadata düzenle (tutar ve kalem tipi kilitli)"
+                    title="Faiz, gün ve kaynak bilgilerini düzenle (tutar ve kalem türü değişmez)"
                   >
                     <Pencil className="h-3.5 w-3.5" /> Düzenle
                   </button>
@@ -957,7 +960,7 @@ export function ClaimItemPanel({
         if (recordTarget.tur === "GIDERIM") return <MinimumRecoveryModal {...ortak} caseId={caseId} />;
         if (recordTarget.tur === "ILAM") return <JudgmentInterestModal {...ortak} />;
         if (recordTarget.tur === "TTK1530") return <Ttk1530Modal {...ortak} />;
-        if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} />;
+        if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} fxClaimForm={fxClaimForm} />;
         return <FeeDayModal {...ortak} />;
       })()}
 
@@ -1228,7 +1231,7 @@ function EditMetadataModal({
   const interestDetailLocked = initialStatus === "NO_INTEREST" || requestNoInterest || (unconfirmedNoInterest && form.interestAccrualStatus !== "ACCRUES");
 
   const typeInfo = itemTypeLabels[item.itemType] || itemTypeLabels.OTHER;
-  const lockNote = "Tutar ve kalem tipi, bakiye cutover tamamlanana kadar düzenlenemez.";
+  const lockNote = "Tutar ve kalem türü bu pencereden değiştirilemez.";
   const amountLabel = new Intl.NumberFormat("tr-TR", {
     style: "currency",
     currency: item.currency || "TRY",
@@ -1360,7 +1363,7 @@ function EditMetadataModal({
         className="bg-white rounded-xl w-full max-w-md md:max-w-3xl max-h-[92vh] flex flex-col"
       >
         <div className="px-6 pt-5 pb-3 border-b">
-          <h3 id="claim-item-edit-title" className="font-semibold text-lg mb-1">Kalem Metadata Düzenle</h3>
+          <h3 id="claim-item-edit-title" className="font-semibold text-lg mb-1">Alacak kalemini düzenle</h3>
           <p className="text-xs text-muted-foreground">{lockNote}</p>
           {hasHighImpactChanges && (
             <p className="text-xs text-amber-700 mt-1">

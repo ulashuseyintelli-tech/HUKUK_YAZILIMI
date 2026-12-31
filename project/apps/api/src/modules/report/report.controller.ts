@@ -179,6 +179,7 @@ export class ReportController {
     @Query('responsibleStaffId') responsibleStaffId?: string,
     @Query('caseStatus') caseStatus?: string,
     @Query('search') search?: string,
+    @Query('fileNo') fileNo?: string,
   ) {
     const data = await this.service.getCasesWithSummary(tenantId, {
       takipTuruId,
@@ -190,6 +191,7 @@ export class ReportController {
       responsibleStaffId,
       caseStatus,
       search,
+      fileNo,
     }, ...(await this.caseFilter(tenantId, actorId)));
     return { success: true, data };
   }

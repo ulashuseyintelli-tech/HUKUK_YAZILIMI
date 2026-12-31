@@ -3,6 +3,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { api, type CollectionDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { isPaymentRatePendingCollection } from "@/lib/collection-allocation-hold";
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { turkeyCalendarDate, turkeyToday } from "@/lib/turkey-calendar";
 import { decimalInput, isTlDepositType, parseRateRows, sourceMissing, toRateRowForm, trDay, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
@@ -137,7 +138,27 @@ interface KurSatiri {
   sourceReference: string;
 }
 
-/** Alacaktan farklı para birimindeki, iptal edilmemiş ödemeler. Kayıtlı kur satırı kendi ödemesinin yerine geçer. */
+/** Döviz alacak seçilen talep biçimine göre Türk Lirasına çevriliyor mu (sunucu: fx-claim-conversion.ts, isConvertedToTry). */
+const tlyeCevrildi = (item: Pick<ClaimRecordItem, "currency">, form?: string | null) =>
+  item.currency !== "TRY" && (form === "TAKIP_TARIHI_KURU" || form === "VADE_KURU");
+
+/** Alacaktan farklı para birimindeki, iptal edilmemiş ödeme. */
+const kurGerektirir = (item: Pick<ClaimRecordItem, "currency">, o: CollectionDTO) =>
+  o.currency !== item.currency && (o.currency === "TRY" || item.currency === "TRY") && !o.cancelledAt && o.status === "CONFIRMED";
+
+/**
+ * Kuru tahsilatın kendisinde duran ödeme: sunucu bu pencereden gelen kuru reddeder, o yüzden satır olarak sunulmaz.
+ * YAZILDI: kur orada yazılmış; BEKLIYOR: orada yazılacak; null: kur bu pencereden yazılır.
+ */
+const tahsilattakiKur = (o: CollectionDTO): "YAZILDI" | "BEKLIYOR" | null => {
+  const odeme = o as CollectionDTO & { fxConversion?: unknown } & Parameters<typeof isPaymentRatePendingCollection>[0];
+  return isPaymentRatePendingCollection(odeme) ? "BEKLIYOR" : odeme.fxConversion ? "YAZILDI" : null;
+};
+
+/**
+ * Bu pencerede kuru yazılabilen ödemeler. Kayıtlı kur satırı kendi ödemesinin yerine geçer.
+ * /// <remarks>Çağrıldığı yerler: PaymentConversionModal</remarks>
+ */
 function kurSatirlari(item: ClaimRecordItem, odemeler: CollectionDTO[]): KurSatiri[] {
   const kayitli = (item.paymentConversions ?? []).map((row): KurSatiri => ({
     paymentId: row.paymentId,
@@ -150,7 +171,7 @@ function kurSatirlari(item: ClaimRecordItem, odemeler: CollectionDTO[]): KurSati
   }));
   const eslesmeyen = [...kayitli];
   const yeni = odemeler
-    .filter((o) => o.currency !== item.currency && (o.currency === "TRY" || item.currency === "TRY") && !o.cancelledAt && o.status === "CONFIRMED")
+    .filter((o) => kurGerektirir(item, o) && !tahsilattakiKur(o))
     .map((o): KurSatiri => ({ paymentId: o.id, paymentCurrency: o.currency, gun: turkeyCalendarDate(new Date(o.date)), tutar: Number(o.amount), rateDate: "", rate: "", sourceReference: "" }))
     .filter((o) => {
       // Kayıtlı satır ödemeyi defter kimliğiyle tutar; aynı gün, tutar ve para birimindeki ilk ödeme onundur
@@ -161,18 +182,31 @@ function kurSatirlari(item: ClaimRecordItem, odemeler: CollectionDTO[]): KurSati
   return [...kayitli, ...yeni];
 }
 
-export function PaymentConversionModal(props: ModalProps & { caseId: string }) {
-  const { item, caseId } = props;
+/**
+ * Ödeme kuru penceresi. Alacak Türk Lirasına çevrildiyse TL ödeme kur istemez, dövizle ödemenin kuru da tahsilatın kendisinde yazılır.
+ * /// <remarks>Çağrıldığı yerler: ClaimItemPanel ("Ödeme kuru" düğmesi)</remarks>
+ */
+export function PaymentConversionModal(props: ModalProps & { caseId: string; fxClaimForm?: string | null }) {
+  const { item, caseId, fxClaimForm } = props;
+  const cevrildi = tlyeCevrildi(item, fxClaimForm);
   const id = useId();
   const [satirlar, setSatirlar] = useState<KurSatiri[] | null>(null);
+  const [baskaYerde, setBaskaYerde] = useState({ bekleyen: 0, yazilan: 0 });
   const [okumaHatasi, setOkumaHatasi] = useState<string | null>(null);
   useEffect(() => {
     let gecerli = true;
     api.getCaseCollections(caseId)
-      .then((odemeler) => { if (gecerli) setSatirlar(kurSatirlari(item, odemeler)); })
+      .then((odemeler) => {
+        if (!gecerli) return;
+        const farkli = odemeler.filter((o) => kurGerektirir(cevrildi ? { currency: "TRY" } : item, o));
+        const yazilan = farkli.filter((o) => tahsilattakiKur(o) === "YAZILDI").length;
+        const bekleyen = cevrildi ? farkli.length - yazilan : farkli.filter((o) => tahsilattakiKur(o) === "BEKLIYOR").length;
+        setSatirlar(kurSatirlari(item, cevrildi ? [] : odemeler));
+        setBaskaYerde({ bekleyen, yazilan });
+      })
       .catch((error) => { if (gecerli) setOkumaHatasi(isClientFinanceDenied(error) ? RECOVERY_HIDDEN_REASON : toActionErrorMessage(error, "Ödemeler okunamadı. Pencereyi kapatıp yeniden açın.")); });
     return () => { gecerli = false; };
-  }, [caseId, item]);
+  }, [caseId, item, cevrildi]);
   const guncelle = (index: number, patch: Partial<KurSatiri>) => setSatirlar((onceki) => onceki && onceki.map((s, i) => (i === index ? { ...s, ...patch } : s)));
   const doviz = (s: KurSatiri) => (item.currency === "TRY" ? s.paymentCurrency : item.currency);
   const govde = () => {
@@ -193,10 +227,20 @@ export function PaymentConversionModal(props: ModalProps & { caseId: string }) {
     };
   };
   return (
-    <KayitPenceresi {...props} baslik="Ödeme kuru" govde={govde} aciklama={`Alacak ${item.currency}, ödeme başka para biriminde. Ödeme, yazdığınız ödeme günü kuruyla ${item.currency} alacağa sayılır.`}>
+    <KayitPenceresi {...props} baslik="Ödeme kuru" govde={govde} aciklama={cevrildi
+      ? `${item.currency} alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. Türk Lirası ödeme alacağa doğrudan sayılır, kur istenmez.`
+      : `Alacak ${item.currency}, ödeme başka para biriminde. Ödeme, yazdığınız ödeme günü kuruyla ${item.currency} alacağa sayılır.`}>
       {okumaHatasi && <p role="alert" className="text-xs text-red-700">{okumaHatasi}</p>}
       {!satirlar && !okumaHatasi && <p className="text-xs">Ödemeler okunuyor…</p>}
-      {satirlar?.length === 0 && <p className="text-xs">Bu dosyada {item.currency} dışında kur gerektiren ödeme yok.</p>}
+      {baskaYerde.bekleyen > 0 && (
+        <p role="note" className="text-xs text-amber-800">
+          {baskaYerde.bekleyen} ödemenin kuru buradan yazılmaz: dosya sayfasındaki Ödemeler bölümünde ödemeyi açıp kurunu orada yazın.
+        </p>
+      )}
+      {baskaYerde.yazilan > 0 && <p className="text-xs">{baskaYerde.yazilan} ödemenin kuru Ödemeler bölümünde yazılmış; burada yapılacak işlem yok.</p>}
+      {satirlar?.length === 0 && baskaYerde.bekleyen + baskaYerde.yazilan === 0 && (
+        <p className="text-xs">{cevrildi ? "Bu dosyada kuru yazılması gereken ödeme yok." : `Bu dosyada ${item.currency} dışında kur gerektiren ödeme yok.`}</p>
+      )}
       {satirlar?.map((s, i) => (
         <fieldset key={s.paymentId} className="rounded-lg border p-2" data-testid={`odeme-kuru-${i}`}>
           <legend className="px-1 text-xs font-medium">

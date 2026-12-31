@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
+import { turkeyCalendarDate, turkeyToday } from "@/lib/turkey-calendar";
 import { RECOVERY_HIDDEN_REASON, RECOVERY_HIDDEN_VALUE } from "@/lib/recovery-scope";
 
 // Üçüncü şahıs türleri
@@ -121,6 +122,13 @@ interface ExternalCase {
   canManualClose?: boolean;
 }
 
+/**
+ * Dış dosya tutarı; sunucu ondalık tutarı metin olarak gönderir.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel ("Borçlunun Dosyaları" sekmesi), dış dosya tahsilat penceresi</remarks>
+ */
+const externalAmount = (value: number | string | null | undefined, currency: string) =>
+  `${Number(value ?? 0).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency === "TRY" ? "₺" : currency}`;
+
 /** 89/2 ve 89/3 belgesi, önceki ihbarnamenin tarihi girilmeden üretilmez (owner kararı 27.12.2026, soru 69-A). */
 const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
   ...((stage === "89_2" || stage === "89_3") && !tp.ihbarname89_1_date ? ["89/1"] : []),
@@ -128,8 +136,160 @@ const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
 ];
 
 type NoticeStage = "89_1" | "89_2" | "89_3";
-/** Türkiye takviminde bugün; tebliğ günü ileri tarihli olamaz. */
-const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Istanbul" });
+const NOTICE_STAGES = ["89_1", "89_2", "89_3"] as const;
+const noticeName = (stage: NoticeStage) => stage.replace("_", "/");
+const showDay = (value: string) => value.slice(0, 10).split("-").reverse().join(".");
+/** Kayıtlı ihbarname günü; saatli eski kayıtlar Türkiye takvimindeki gününe indirgenir. */
+const noticeDay = (tp: ThirdParty, stage: NoticeStage) => {
+  const value = tp[`ihbarname${stage}_date`];
+  return value ? turkeyCalendarDate(new Date(value)) : "";
+};
+const SMALL_BUTTON = "rounded border px-2 py-1 hover:bg-gray-50 disabled:opacity-50";
+
+/**
+ * Tek kayıt düğmesinin bekleme ve hata durumu.
+ * /// <remarks>Çağrıldığı yerler: ServiceDayField, NoticeDayField, SendNoticeForm, ResponseField</remarks>
+ */
+function useSaveAction(onSaved: () => Promise<void>, fallback: string) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (action: () => Promise<unknown>): Promise<boolean> => {
+    setSaving(true);
+    setError(null);
+    try {
+      await action();
+      await onSaved();
+      return true;
+    } catch (err: any) {
+      setError(err.message || fallback);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+  return { saving, error, setError, run };
+}
+
+/**
+ * Yazılmış ihbarname (çıkış) gününün düzeltilmesi.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 sekmesi, günü yazılmış her ihbarname)</remarks>
+ */
+function NoticeDayField({ tp, stage, onSaved }: { tp: ThirdParty; stage: NoticeStage; onSaved: () => Promise<void> }) {
+  const recorded = noticeDay(tp, stage);
+  const [day, setDay] = useState<string | null>(null);
+  const { saving, error, setError, run } = useSaveAction(onSaved, "İhbarname günü kaydedilemedi");
+  const name = noticeName(stage);
+  if (day === null) {
+    return (
+      <button type="button" aria-label={`${name} ihbarname gününü düzelt`} onClick={() => setDay(recorded)} className="text-xs text-indigo-600 underline">
+        İhbarname günü {showDay(recorded)} · düzelt
+      </button>
+    );
+  }
+  const close = () => { setDay(null); setError(null); };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <label className="flex flex-wrap items-center gap-2">
+        {name} ihbarname günü
+        <input type="date" value={day} max={turkeyToday()} onChange={(e) => setDay(e.target.value)} className="rounded border px-2 py-1" />
+      </label>
+      <button
+        type="button"
+        disabled={saving || !day || day === recorded}
+        onClick={async () => { if (await run(() => api.post(`/third-parties/${tp.id}/ihbarname`, { ihbarnameType: stage, date: day }))) close(); }}
+        className={SMALL_BUTTON}
+      >
+        {saving ? "Kaydediliyor..." : "Günü kaydet"}
+      </button>
+      <button type="button" disabled={saving} onClick={close} className={SMALL_BUTTON}>Vazgeç</button>
+      {error && <span role="alert" className="text-red-700">{error}</span>}
+    </div>
+  );
+}
+
+/**
+ * "89/x Gönder" onayı: hangi günün yazılacağını gösterir, gün değiştirilebilir. Onaylanmadan kayıt yapılmaz.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 sekmesi)</remarks>
+ */
+function SendNoticeForm({ tp, stage, onSaved, onClose }: { tp: ThirdParty; stage: NoticeStage; onSaved: () => Promise<void>; onClose: () => void }) {
+  const [day, setDay] = useState(turkeyToday());
+  const { saving, error, run } = useSaveAction(onSaved, "İhbarname günü kaydedilemedi");
+  const name = noticeName(stage);
+  return (
+    <div className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs">
+      <p>{name} ihbarnamesinin çıkış günü olarak bu gün kaydedilir; kimseye ileti gitmez. Gün farklıysa değiştirin.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <label className="flex flex-wrap items-center gap-2">
+          {name} çıkış günü
+          <input type="date" value={day} max={turkeyToday()} onChange={(e) => setDay(e.target.value)} className="rounded border bg-white px-2 py-1" />
+        </label>
+        <button
+          type="button"
+          disabled={saving || !day}
+          onClick={async () => { if (await run(() => api.post(`/third-parties/${tp.id}/send-next`, { date: day }))) onClose(); }}
+          className="rounded bg-indigo-600 px-2 py-1 text-white hover:bg-indigo-700 disabled:opacity-50"
+        >
+          {saving ? "Kaydediliyor..." : `${name} gününü kaydet`}
+        </button>
+        <button type="button" disabled={saving} onClick={onClose} className="rounded border bg-white px-2 py-1 hover:bg-gray-50 disabled:opacity-50">Vazgeç</button>
+      </div>
+      {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
+    </div>
+  );
+}
+
+/**
+ * Üçüncü kişinin ihbarnameye cevabı ya da itirazı: girilir, düzeltilir, yanlışsa silinir. Kayıt sonraki adımı belirler.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 sekmesi, ihbarname günü ya da cevabı kayıtlı kişi)</remarks>
+ */
+function ResponseField({ tp, onSaved }: { tp: ThirdParty; onSaved: () => Promise<void> }) {
+  const recorded = tp.responseDate?.slice(0, 10) ?? "";
+  const [form, setForm] = useState<{ day: string; text: string } | null>(null);
+  const { saving, error, setError, run } = useSaveAction(onSaved, "Cevap kaydedilemedi");
+  const url = `/third-parties/${tp.id}/response`;
+  const close = () => { setForm(null); setError(null); };
+  const remove = async () => {
+    if (!window.confirm(`"${tp.name}" kişisinin ${showDay(recorded)} günlü cevap kaydı silinecek ve ihbarname cevapsız duruma dönecek. Emin misiniz?`)) return;
+    if (await run(() => api.post(url, { responseDate: null }))) close();
+  };
+  return (
+    <div className="mb-3 space-y-2 text-xs">
+      {recorded && <p className="break-words">{showDay(recorded)} günlü cevap: {tp.responseContent || "özeti yazılmamış"}</p>}
+      <div className="flex flex-wrap gap-2">
+        {!form && (
+          <button type="button" onClick={() => setForm({ day: recorded, text: tp.responseContent ?? "" })} className={SMALL_BUTTON}>
+            {recorded ? "Cevabı düzelt" : "Cevap / itiraz gir"}
+          </button>
+        )}
+        {recorded && <button type="button" disabled={saving} onClick={remove} className={`${SMALL_BUTTON} text-red-700`}>Cevap kaydını sil</button>}
+      </div>
+      {form && (
+        <div className="space-y-2 rounded-lg border p-3">
+          <label className="flex flex-wrap items-center gap-2">
+            Cevap günü
+            <input type="date" value={form.day} max={turkeyToday()} onChange={(e) => setForm({ ...form, day: e.target.value })} className="rounded border px-2 py-1" />
+          </label>
+          <label className="block">
+            Cevabın ya da itirazın özeti
+            <textarea rows={2} value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} className="mt-1 w-full rounded border px-2 py-1" />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving || !form.day || !form.text.trim()}
+              onClick={async () => { if (await run(() => api.post(url, { responseDate: form.day, responseContent: form.text.trim() }))) close(); }}
+              className={SMALL_BUTTON}
+            >
+              {saving ? "Kaydediliyor..." : "Cevabı kaydet"}
+            </button>
+            <button type="button" disabled={saving} onClick={close} className={SMALL_BUTTON}>Vazgeç</button>
+          </div>
+        </div>
+      )}
+      {error && <p role="alert" className="text-red-700">{error}</p>}
+    </div>
+  );
+}
 
 /**
  * İhbarnamenin muhataba tebliğ günü. Süre bu günden sayılır; girilmeden sonraki ihbarname hazırlanmaz.
@@ -138,36 +298,38 @@ const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/I
 function ServiceDayField({ tp, stage, onSaved, onNote }: { tp: ThirdParty; stage: NoticeStage; onSaved: () => Promise<void>; onNote: (note: string | null) => void }) {
   const recorded = tp[`ihbarname${stage}_served_on`]?.slice(0, 10) ?? "";
   const [day, setDay] = useState(recorded);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const name = stage.replace("_", "/");
+  const { saving, error, run } = useSaveAction(onSaved, "Tebliğ günü kaydedilemedi");
+  const name = noticeName(stage);
   useEffect(() => setDay(recorded), [recorded]);
-
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await api.post<{ taskWarningNote?: string | null }>(`/third-parties/${tp.id}/ihbarname`, { ihbarnameType: stage, servedOn: day || null });
-      onNote(res.data?.taskWarningNote ?? null);
-      await onSaved();
-    } catch (err: any) {
-      setError(err.message || "Tebliğ günü kaydedilemedi");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save = () => run(async () => {
+    const res = await api.post<{ taskWarningNote?: string | null }>(`/third-parties/${tp.id}/ihbarname`, { ihbarnameType: stage, servedOn: day || null });
+    onNote(res.data?.taskWarningNote ?? null);
+  });
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <label className="flex items-center gap-2">
         {name} tebliğ günü
-        <input type="date" value={day} max={today()} onChange={(e) => setDay(e.target.value)} className="rounded border px-2 py-1" />
+        <input type="date" value={day} max={turkeyToday()} onChange={(e) => setDay(e.target.value)} className="rounded border px-2 py-1" />
       </label>
       <button type="button" onClick={save} disabled={saving || day === recorded} className="rounded border px-2 py-1 hover:bg-gray-50 disabled:opacity-50">
         {saving ? "Kaydediliyor..." : "Kaydet"}
       </button>
       {!recorded && <span className="text-amber-700">Tebliğ günü girilmedi; süre başlamadı.</span>}
       {error && <span role="alert" className="text-red-700">{error}</span>}
+    </div>
+  );
+}
+
+/**
+ * Liste okunamadığında gösterilen kutu.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 ve "Borçlunun Dosyaları" sekmeleri)</remarks>
+ */
+function LoadErrorBox({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="py-6 text-center">
+      <p role="alert" className="text-sm text-red-700">{message}</p>
+      <button type="button" onClick={onRetry} className="mt-2 rounded border px-3 py-1 text-xs hover:bg-gray-50">Yeniden dene</button>
     </div>
   );
 }
@@ -186,9 +348,14 @@ export function ThirdPartyPanel({ caseDebtorId, debtorName, caseId }: ThirdParty
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [externalCases, setExternalCases] = useState<ExternalCase[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Okunamayan liste "eklenmedi" gibi gösterilmez. */
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddExternalCaseModal, setShowAddExternalCaseModal] = useState(false);
-  const [sendingIhbarname, setSendingIhbarname] = useState<string | null>(null);
+  /** "89/x Gönder" onayı açık olan kişi. */
+  const [sendFormFor, setSendFormFor] = useState<string | null>(null);
+  /** Kayıttan sonra liste yenilenemedi: eldeki bilgiler eski olabilir. */
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [ocrScanResult, setOcrScanResult] = useState<OcrExternalCaseResult | null>(null);
   const [showEditExternalCaseModal, setShowEditExternalCaseModal] = useState(false);
   const [editingExternalCase, setEditingExternalCase] = useState<ExternalCase | null>(null);
@@ -227,41 +394,36 @@ interface OcrExternalCaseResult {
     }
   }, [caseDebtorId, activeTab]);
 
-  const loadThirdParties = async () => {
+  /** Kayıttan sonraki yenileme (`quiet`) kartları yerinde bırakır; öteki kartlarda yazılıp kaydedilmemiş girişler silinmez. */
+  const loadThirdParties = async (quiet = false) => {
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
+      setLoadError(null);
       const res = await api.get(`/case-debtors/${caseDebtorId}/third-parties/with-status`);
       setThirdParties(res.data || []);
+      setRefreshFailed(false);
     } catch (err) {
       console.error("Üçüncü şahıslar yüklenemedi:", err);
+      if (quiet) setRefreshFailed(true);
+      else setLoadError("Üçüncü şahıslar okunamadı; liste gösterilmiyor.");
     } finally {
       setLoading(false);
     }
   };
+
+  const refreshThirdParties = () => loadThirdParties(true);
 
   const loadExternalCases = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await api.get(`/case-debtors/${caseDebtorId}/external-cases`);
       setExternalCases(res.data || []);
     } catch (err) {
       console.error("Dış dosyalar yüklenemedi:", err);
-      // API henüz yoksa boş liste göster
-      setExternalCases([]);
+      setLoadError("Dış dosyalar okunamadı; liste gösterilmiyor.");
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleSendNextIhbarname = async (thirdPartyId: string) => {
-    try {
-      setSendingIhbarname(thirdPartyId);
-      await api.post(`/third-parties/${thirdPartyId}/send-next`);
-      await loadThirdParties();
-    } catch (err: any) {
-      alert(err.message || "İhbarname gönderilemedi");
-    } finally {
-      setSendingIhbarname(null);
     }
   };
 
@@ -273,7 +435,7 @@ interface OcrExternalCaseResult {
     try {
       setDeletingThirdPartyId(tp.id);
       await api.delete(`/third-parties/${tp.id}`);
-      await loadThirdParties();
+      await refreshThirdParties();
     } catch (err: any) {
       alert(err.response?.data?.message || err.message || "Üçüncü şahıs silinemedi");
     } finally {
@@ -453,7 +615,7 @@ interface OcrExternalCaseResult {
       </div>
 
       {/* Tab Seçimi */}
-      <div className="flex border-b mb-4">
+      <div className="flex flex-wrap border-b mb-4">
         <button
           type="button"
           onClick={() => setActiveTab("89")}
@@ -498,7 +660,7 @@ interface OcrExternalCaseResult {
           <Loader2 className="h-6 w-6 animate-spin mx-auto mb-2" />
           Yükleniyor...
         </div>
-      ) : thirdParties.length === 0 ? (
+      ) : loadError ? <LoadErrorBox message={loadError} onRetry={() => loadThirdParties()} /> : thirdParties.length === 0 ? (
         <div className="text-center py-8 border-2 border-dashed rounded-lg">
           <Building2 className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
           <p className="text-muted-foreground">Henüz üçüncü şahıs eklenmedi</p>
@@ -508,15 +670,17 @@ interface OcrExternalCaseResult {
         </div>
       ) : (
         <div className="space-y-3">
+          {refreshFailed && <LoadErrorBox message="Liste yenilenemedi; aşağıdaki bilgiler eski olabilir." onRetry={refreshThirdParties} />}
           {thirdParties.map((tp) => {
             const Icon = ThirdPartyTypeIcons[tp.type] || Users;
             const status = tp.ihbarnameStatus;
+            const sendStage = status?.canProceed ? NOTICE_STAGES.find((stage) => status.nextAction === `SEND_${stage}`) : undefined;
             
             return (
               <div key={tp.id} className="p-4 border rounded-lg hover:border-indigo-200 transition-colors">
                 {/* Üst Kısım: Bilgiler */}
-                <div className="flex items-start justify-between mb-3">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+                  <div className="flex min-w-0 items-start gap-3 break-words">
                     <div className="p-2 bg-indigo-100 rounded-lg">
                       <Icon className="h-5 w-5 text-indigo-600" />
                     </div>
@@ -571,7 +735,7 @@ interface OcrExternalCaseResult {
                 </div>
 
                 {/* 89 İhbarname Timeline */}
-                <div className="flex items-center gap-2 mb-3">
+                <div className="flex flex-wrap items-center gap-1 sm:gap-2 mb-3">
                   {/* 89/1 */}
                   <div className={`flex-1 p-2 rounded-lg text-center text-xs ${
                     tp.ihbarname89_1_date ? "bg-blue-100 text-blue-700" : "bg-gray-50 text-gray-400"
@@ -625,18 +789,25 @@ interface OcrExternalCaseResult {
                 </div>
 
                 {/* Tebliğ günleri: süre bunlardan sayılır */}
-                {(["89_1", "89_2", "89_3"] as const).some((stage) => tp[`ihbarname${stage}_date`]) && (
-                  <div className="mb-3 space-y-1">
-                    {(["89_1", "89_2", "89_3"] as const).filter((stage) => tp[`ihbarname${stage}_date`]).map((stage) => (
-                      <ServiceDayField key={stage} tp={tp} stage={stage} onSaved={loadThirdParties} onNote={(text) => setTaskNote(text ? { thirdPartyId: tp.id, text } : null)} />
+                {NOTICE_STAGES.some((stage) => tp[`ihbarname${stage}_date`]) && (
+                  <div className="mb-3 space-y-2">
+                    {NOTICE_STAGES.filter((stage) => tp[`ihbarname${stage}_date`]).map((stage) => (
+                      <div key={stage} className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <ServiceDayField tp={tp} stage={stage} onSaved={refreshThirdParties} onNote={(text) => setTaskNote(text ? { thirdPartyId: tp.id, text } : null)} />
+                        <NoticeDayField tp={tp} stage={stage} onSaved={refreshThirdParties} />
+                      </div>
                     ))}
                     {taskNote?.thirdPartyId === tp.id && <p role="status" className="text-xs text-amber-700">{taskNote.text}</p>}
                   </div>
                 )}
 
+                {(tp.responseDate || NOTICE_STAGES.some((stage) => tp[`ihbarname${stage}_date`])) && (
+                  <ResponseField tp={tp} onSaved={refreshThirdParties} />
+                )}
+
                 {/* Durum Mesajı ve Aksiyon */}
                 {status && (
-                  <div className="flex items-center justify-between pt-2 border-t">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
                     <div className="flex items-center gap-2 text-sm">
                       {status.nextAction === "WAIT_RESPONSE" || status.nextAction === "ENTER_SERVICE_DAY" ? (
                         <>
@@ -673,7 +844,7 @@ interface OcrExternalCaseResult {
                       </p>
                     )}
                     {isTextPending(tp) && <p role="note" className="text-xs text-amber-700">{tp.noticeText?.message}</p>}
-                    {status.currentStage !== "NONE" && (
+                    {status.currentStage !== "NONE" && status.currentStage !== "COMPLETED" && (
                       <button
                         type="button"
                         disabled={missingNoticeDates(tp, status.currentStage).length > 0 || isTextPending(tp)}
@@ -685,24 +856,21 @@ interface OcrExternalCaseResult {
                       </button>
                     )}
                     
-                    {status.canProceed && status.nextAction && status.nextAction !== "COMPLETED" && (
+                    {sendStage && sendFormFor !== tp.id && (
                       <button
                         type="button"
-                        onClick={() => handleSendNextIhbarname(tp.id)}
-                        disabled={sendingIhbarname === tp.id}
+                        onClick={() => setSendFormFor(tp.id)}
+                        title="İhbarnamenin çıkış gününü kaydeder; kimseye ileti gitmez"
                         className="px-3 py-1.5 bg-indigo-500 text-white text-xs rounded-lg hover:bg-indigo-600 disabled:opacity-50 flex items-center gap-1"
                       >
-                        {sendingIhbarname === tp.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Send className="h-3 w-3" />
-                        )}
-                        {status.nextAction === "SEND_89_1" && "89/1 Gönder"}
-                        {status.nextAction === "SEND_89_2" && "89/2 Gönder"}
-                        {status.nextAction === "SEND_89_3" && "89/3 Gönder"}
+                        <Send className="h-3 w-3" />
+                        {noticeName(sendStage)} Gönder
                       </button>
                     )}
                   </div>
+                )}
+                {sendStage && sendFormFor === tp.id && (
+                  <SendNoticeForm tp={tp} stage={sendStage} onSaved={refreshThirdParties} onClose={() => setSendFormFor(null)} />
                 )}
               </div>
             );
@@ -715,7 +883,7 @@ interface OcrExternalCaseResult {
       {/* Tab İçeriği: Borçlunun Dosyaları (Alacak Haczi) */}
       {activeTab === "dosya" && (
         <>
-          <div className="flex justify-end gap-2 mb-3">
+          <div className="flex flex-wrap justify-end gap-2 mb-3">
             <ExternalCaseOcrScanner
               onScanComplete={(data) => {
                 // OCR sonuçlarını modal'a aktar
@@ -737,7 +905,7 @@ interface OcrExternalCaseResult {
               <Loader2 className="h-6 w-6 animate-spin mx-auto mb-2" />
               Yükleniyor...
             </div>
-          ) : externalCases.length === 0 ? (
+          ) : loadError ? <LoadErrorBox message={loadError} onRetry={loadExternalCases} /> : externalCases.length === 0 ? (
             <div className="text-center py-8 border-2 border-dashed rounded-lg">
               <FolderOpen className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
               <p className="text-muted-foreground">Henüz dış dosya eklenmedi</p>
@@ -750,8 +918,8 @@ interface OcrExternalCaseResult {
               {externalCases.map((ec) => (
                 <div key={ec.id} className="p-4 border rounded-lg hover:border-indigo-200 transition-colors">
                   {/* Üst Kısım: Dosya Bilgileri */}
-                  <div className="flex items-start justify-between mb-3">
-                    <div className="flex items-start gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+                    <div className="flex min-w-0 items-start gap-3 break-words">
                       <div className="p-2 bg-purple-100 rounded-lg">
                         <Scale className="h-5 w-5 text-purple-600" />
                       </div>
@@ -777,23 +945,23 @@ interface OcrExternalCaseResult {
                   </div>
 
                   {/* Tutar Bilgileri */}
-                  <div className="grid grid-cols-3 gap-3 mb-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
                     <div className="p-2 bg-gray-50 rounded-lg text-center">
                       <p className="text-xs text-gray-500">Alacak Tutarı</p>
                       <p className="font-semibold text-sm">
-                        {ec.claimAmount.toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}
+                        {externalAmount(ec.claimAmount, ec.claimCurrency)}
                       </p>
                     </div>
                     <div className="p-2 bg-emerald-50 rounded-lg text-center">
                       <p className="text-xs text-emerald-600">Tahsil Edilen</p>
                       <p className="font-semibold text-sm text-emerald-700">
-                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : <>{(ec.receivedAmount || 0).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}</>}
+                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : externalAmount(ec.receivedAmount, ec.claimCurrency)}
                       </p>
                     </div>
                     <div className="p-2 bg-amber-50 rounded-lg text-center">
                       <p className="text-xs text-amber-600">Kalan</p>
                       <p className="font-semibold text-sm text-amber-700">
-                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : <>{(ec.claimAmount - (ec.receivedAmount || 0)).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}</>}
+                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : externalAmount(Number(ec.claimAmount) - Number(ec.receivedAmount ?? 0), ec.claimCurrency)}
                       </p>
                     </div>
                   </div>
@@ -812,7 +980,7 @@ interface OcrExternalCaseResult {
                   )}
 
                   {/* Aksiyonlar */}
-                  <div className="flex items-center justify-end gap-2 mt-3 pt-2 border-t">
+                  <div className="flex flex-wrap items-center justify-end gap-2 mt-3 pt-2 border-t">
                     {/* Alacak Haczi Talebi Belgesi */}
                     {ec.attachmentStatus === "HACIZ_TALEP" && (
                       <button
@@ -898,7 +1066,7 @@ interface OcrExternalCaseResult {
           onClose={() => setShowAddModal(false)}
           onSaved={() => {
             setShowAddModal(false);
-            loadThirdParties();
+            void refreshThirdParties();
           }}
         />
       )}
@@ -914,7 +1082,7 @@ interface OcrExternalCaseResult {
           onSaved={() => {
             setShowEditThirdPartyModal(false);
             setEditingThirdParty(null);
-            loadThirdParties();
+            void refreshThirdParties();
           }}
         />
       )}
@@ -1060,7 +1228,7 @@ function AddThirdPartyModal({ caseDebtorId, onClose, onSaved }: AddThirdPartyMod
           {/* Tür Seçimi */}
           <div>
             <label className="block text-sm font-medium mb-2">Üçüncü Şahıs Türü</label>
-            <div className="grid grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {Object.entries(ThirdPartyTypeLabels).map(([type, label]) => {
                 const Icon = ThirdPartyTypeIcons[type as ThirdPartyType];
                 return (
@@ -1271,7 +1439,7 @@ function EditThirdPartyModal({ thirdParty, onClose, onSaved }: EditThirdPartyMod
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           <div>
             <label className="block text-sm font-medium mb-2">Üçüncü Şahıs Türü</label>
-            <div className="grid grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {Object.entries(ThirdPartyTypeLabels).map(([type, label]) => {
                 const Icon = ThirdPartyTypeIcons[type as ThirdPartyType];
                 return (
@@ -1536,8 +1704,10 @@ function AddExternalCaseModal({ caseDebtorId, initialData, onClose, onSaved }: A
 
     try {
       setSaving(true);
+      const { attachedAt, ...fields } = formData;
       await api.post(`/case-debtors/${caseDebtorId}/external-cases`, {
-        ...formData,
+        ...fields,
+        ...(attachedAt ? { attachedAt } : {}), // haciz tarihi bilinmiyorsa gönderilmez
         claimAmount: parseFloat(formData.claimAmount) || 0,
       });
       onSaved();
@@ -1722,7 +1892,7 @@ function EditExternalCaseModal({ externalCase, onClose, onSaved }: EditExternalC
     counterpartyName: externalCase.counterpartyName,
     claimAmount: externalCase.claimAmount.toString(),
     claimCurrency: externalCase.claimCurrency,
-    attachedAt: externalCase.attachedAt || "",
+    attachedAt: externalCase.attachedAt?.slice(0, 10) ?? "",
     notes: externalCase.notes || "",
   });
 
@@ -1733,6 +1903,7 @@ function EditExternalCaseModal({ externalCase, onClose, onSaved }: EditExternalC
       setSaving(true);
       await api.put(`/external-cases/${externalCase.id}`, {
         ...formData,
+        attachedAt: formData.attachedAt || null, // boş alan kayıtlı tarihi siler
         claimAmount: parseFloat(formData.claimAmount) || 0,
       });
       onSaved();
@@ -1901,7 +2072,7 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
     }
 
     if (amount > remainingAmount) {
-      alert(`Tahsilat tutarı kalan tutardan (${remainingAmount.toLocaleString('tr-TR')} ${externalCase.claimCurrency}) fazla olamaz`);
+      alert(`Tahsilat tutarı kalan tutardan (${externalAmount(remainingAmount, externalCase.claimCurrency)}) fazla olamaz`);
       return;
     }
 
@@ -1963,19 +2134,19 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
             <div>
               <p className="text-gray-500">Toplam Alacak</p>
               <p className="font-semibold">
-                {externalCase.claimAmount.toLocaleString('tr-TR')} {externalCase.claimCurrency === "TRY" ? "₺" : externalCase.claimCurrency}
+                {externalAmount(externalCase.claimAmount, externalCase.claimCurrency)}
               </p>
             </div>
             <div>
               <p className="text-emerald-600">Tahsil Edilen</p>
               <p className="font-semibold text-emerald-700">
-                {(externalCase.receivedAmount || 0).toLocaleString('tr-TR')} {externalCase.claimCurrency === "TRY" ? "₺" : externalCase.claimCurrency}
+                {externalAmount(externalCase.receivedAmount, externalCase.claimCurrency)}
               </p>
             </div>
             <div>
               <p className="text-amber-600">Kalan</p>
               <p className="font-semibold text-amber-700">
-                {remainingAmount.toLocaleString('tr-TR')} {externalCase.claimCurrency === "TRY" ? "₺" : externalCase.claimCurrency}
+                {externalAmount(remainingAmount, externalCase.claimCurrency)}
               </p>
             </div>
           </div>
@@ -2004,7 +2175,7 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
               onClick={() => setFormData({ ...formData, amount: remainingAmount.toString() })}
               className="text-xs text-indigo-600 hover:text-indigo-800 mt-1"
             >
-              Tamamını tahsil et ({remainingAmount.toLocaleString('tr-TR')})
+              Tamamını tahsil et ({externalAmount(remainingAmount, externalCase.claimCurrency)})
             </button>
           </div>
 

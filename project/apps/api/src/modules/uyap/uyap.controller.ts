@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers, ServiceUnavailableException, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers, ServiceUnavailableException, UseInterceptors } from '@nestjs/common';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
 import { PathWarningInterceptor } from '../template-engine/path-warning.interceptor';
 import { Response } from 'express';
@@ -401,7 +401,8 @@ export class UyapController {
    */
   @Post('xml/validate')
   @AllowViewerReadOnlyPost() // okuma: saf XML doğrulaması; yazma YAPMAZ (kaynaktan doğrulandı)
-  validateXml(@Body() body: { xml: string }) {
+  validateXml(@Body() body: { xml?: unknown }) {
+    if (typeof body?.xml !== 'string' || !body.xml.trim()) throw new BadRequestException('Doğrulanacak XML metni gönderilmedi');
     return this.uyapXmlService.validateXml(body.xml);
   }
 

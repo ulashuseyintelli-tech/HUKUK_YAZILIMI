@@ -1391,7 +1391,7 @@ export class ClaimItemService {
           if (!payment || payment.currency !== row.paymentCurrency) {
             throw new ClaimRateRecordError(`Çevrilecek ${row.paymentCurrency} ödeme bu dosyada bulunamadı.`);
           }
-          if (payment.rateOwnedByCollection) throw new ClaimRateRecordError('Bu tahsilatın kuru alacak kaleminden değil, Tahsilat sekmesinden yazılır.');
+          if (payment.rateOwnedByCollection) throw new ClaimRateRecordError('Bu tahsilatın kuru alacak kaleminden değil, dosya sayfasının Ödemeler bölümünden yazılır.');
           if (row.rateDate > payment.date) throw new ClaimRateRecordError('Kur günü ödeme gününden sonra olamaz.');
           row.paymentId = payment.id;
           row.paymentDate = payment.date;

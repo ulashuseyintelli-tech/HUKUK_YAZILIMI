@@ -245,7 +245,8 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
         ]) expect({ yol: path[0], parca, var: text.includes(flat(parca)) }).toEqual({ yol: path[0], parca, var: true });
         expect(text).not.toContain(flat('faizi ile tahsili'));
       }
-      expect(await outcomes(dataPaths(caseId))).toEqual(all(dataPaths(caseId), BEKLIYOR));
+      // Metin onaylı: neden artık onay değil, UYAP biçiminin bu ayrımı taşıyamamasıdır (D08-04)
+      expect(await outcomes(dataPaths(caseId))).toEqual(all(dataPaths(caseId), 'KARMA_FAIZ_UYAP_BICIMI'));
     });
 
     it('senet dosyasında başlangıç "vade tarihi" kalır', async () => {

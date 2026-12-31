@@ -58,7 +58,7 @@ export function AccountingPanel({
 
   const headerRight =
     focusable || actions ? (
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
         {actions}
         {focusable ? (
           <button
@@ -78,7 +78,7 @@ export function AccountingPanel({
   return (
     <>
       <Card className={`flex min-h-0 h-full flex-col overflow-hidden ${className ?? ''}`}>
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">{title}</div>
           {headerRight}
         </div>

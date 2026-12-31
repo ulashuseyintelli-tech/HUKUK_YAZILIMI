@@ -273,6 +273,42 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
       }
     });
 
+    it("cases-with-summary?fileNo: rapor ekranı dosyayı büro ya da icra numarasından bulur; tam eşleşme ister, kapsam dışını var olmayandan ayırmaz (D09-4)", async () => {
+      flag.on();
+      const icraNo = `2026/${w.suffix}`;
+      await db.case.updateMany({ where: { id: { in: [w.c.c1, w.c.c4, w.c.b1] } }, data: { executionFileNumber: icraNo } });
+      const find = async (actor: string, text: string) => (await okBody(actor, `/reports/cases-with-summary?fileNo=${encodeURIComponent(text)}`)).body.data;
+      try {
+        for (const k of A_CASE_KEYS) {
+          for (const text of [w.fileNo(k), w.c[k]]) {
+            expect((await find(w.u.allow, ` ${text} `)).map((c: any) => c.id)).toEqual([w.c[k]]);
+            expect((await find(w.u.link, text)).map((c: any) => c.id)).toEqual(k === "c4" ? [w.c.c4] : []);
+          }
+        }
+        expect(sorted((await find(w.u.allow, icraNo.toUpperCase())).map((c: any) => c.id))).toEqual(sorted([w.c.c1, w.c.c4]));
+        expect((await find(w.u.link, icraNo)).map((c: any) => [c.id, c.executionFileNumber])).toEqual([[w.c.c4, icraNo]]);
+        expect(await find(w.u.allow, w.fileNo("c4").slice(0, -1))).toEqual([]);
+      } finally {
+        await db.case.updateMany({ where: { executionFileNumber: icraNo }, data: { executionFileNumber: null } });
+      }
+    });
+
+    it("cases-with-summary?fileNo: % ve _ joker değildir; Türkçe büyük / küçük harf ayrımı aranmaz (D09-Y5, D09-Y6)", async () => {
+      flag.on();
+      const find = async (text: string) => (await okBody(w.u.allow, `/reports/cases-with-summary?fileNo=${encodeURIComponent(text)}`)).body.data.map((c: any) => c.id);
+      const eski = await db.case.findUniqueOrThrow({ where: { id: w.c.c1 }, select: { fileNumber: true } });
+      const no = `İŞ-ÇIĞ/${w.suffix}`;
+      try {
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: no } });
+        for (const text of [no, `iş-çığ/${w.suffix}`, `İş-Çığ/${w.suffix.toUpperCase()}`]) expect({ text, ids: await find(text) }).toEqual({ text, ids: [w.c.c1] });
+        for (const text of ["%", "%%", "_", `İŞ_ÇIĞ/${w.suffix}`, `İŞ-Ç_Ğ/${w.suffix}`, `İŞ-%${w.suffix}`, "\\", `iz-çığ/${w.suffix}`]) expect({ text, ids: await find(text) }).toEqual({ text, ids: [] });
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: `A%B_C\\D-${w.suffix}` } });
+        expect(await find(`a%b_c\\d-${w.suffix}`)).toEqual([w.c.c1]);
+      } finally {
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: eski.fileNumber } });
+      }
+    });
+
     it("client: kapsam dışı müvekkil var olmayan müvekkille aynı gövdeyi alır (total 0)", async () => {
       flag.on();
       const report = async (actor: string, id: string) => (await okBody(actor, `/reports/client?clientId=${id}`)).body;

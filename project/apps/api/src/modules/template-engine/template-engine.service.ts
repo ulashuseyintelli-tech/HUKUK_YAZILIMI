@@ -56,7 +56,9 @@ import {
 } from './interest-rate-gate';
 import { DISPUTE_DIFFERENCE_CODE, disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
-import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { mixedInterestPendingError, mixedInterestPendingMessage, mixedInterestUyapStop, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { printableText, structuredClaimOf, withPrintableText } from './structured-output';
+import { uyapFileNotAvailableError } from '../uyap/uyap-file-gate';
 import { assertDraftPenaltyWritten, hasCheckPenaltyItem, needsPenaltyNote, penaltyUyapFormatError } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
@@ -76,7 +78,7 @@ import { DOCUMENT_TEXTS, DOCUMENT_TEXT_KEYS, documentTextDigest, type DocumentTe
 import { printedUnderApproval, readApprovedTexts } from './document-text-approval';
 import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
 import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertNoTlInterestInUyapFile, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop } from './filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertUyapFormatCarriesInterest, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { assertMatchesLastFilingRequest } from './last-filing-request';
@@ -145,6 +147,9 @@ const REMOVED_CLAUSE = ' ve takip tarihinden itibaren asıl alacağa işleyecek 
 export const INTEREST_CONTRADICTORY_CODE = 'FAIZ_KAYDI_CELISKILI';
 export const INTEREST_CONTRADICTORY_MESSAGE =
   'Dosyadaki bir alacağın faiz kaydı çelişkili: faiz isteği var ama kalem "faiz işlemez" görünüyor ya da tersi. Belge üretilmedi. Alacak kaleminde faiz durumunu ve faiz türünü düzeltip yeniden deneyin.';
+
+/** Merkezi belge ucunun üretmediği biçim (UDF dahil) istendi. */
+const unknownDocumentFormatError = () => new BadRequestException('Bu belge biçimi verilmiyor. Belgeyi PDF, Word (docx) ya da XML biçiminde alın.');
 
 /** Fark kapısı dosya düzeyinde tek tür, tek oran ve tek başlangıç karşılaştırır; ayrı ayrı istenen faiz tahminle eşlenmez. */
 export const INTEREST_NOT_COMPARABLE_CODE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
@@ -802,7 +807,7 @@ export class TemplateEngineService {
     let principalLines: FilingInterestLine[] | undefined;
     const filedRows = rows.map((record) => ({ record, demand: demandItemOf(record) }));
     let texts: ReadonlySet<DocumentTextKey> = new Set();
-    // Büronun geçerli metin onayları. `texts` UYAP biçiminde boş kalır: o biçim onaylı cümleyi zaten taşıyamaz
+    // Büronun geçerli metin onayları. `texts` UYAP biçiminde boş kalır (o biçim onaylı cümleyi taşıyamaz); durma nedeni `approved` ile seçilir
     const approved: ReadonlySet<DocumentTextKey> = document?.preview ? new Set(DOCUMENT_TEXT_KEYS) : document || purpose === 'CASE' ? await readApprovedTexts(this.prisma, tenantId) : new Set();
     let previewTexts: DocumentTextKey[] | undefined;
     // Hesap motorunun takip günü sonucu: oran motorun satırından yazılır, motor duruyorsa belge de durur (T-04, T-07)
@@ -838,14 +843,15 @@ export class TemplateEngineService {
       if (interestDemanded) assertNoInterestOnInterest(caseRecord);
       // Onaylı belge metinleri yalnız metin, PDF ve Word'de basılır; UYAP biçimi bu ayrımı taşımaz, onaydan sonra da durur
       if (interestDemanded && !isUyapFileFormat(document!.format)) texts = approved;
-      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, texts);
+      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, approved);
       if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
       // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
       await this.assertSettledOrCause(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded, false, texts.has('FAIZ_KALEM_KALEM'), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KALEM_KALEM'])), interestDemanded ? engine?.stop : null, interestDemanded ? (caseRecord.claimItems ?? []) : []);
       if (interestDemanded) assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
-      if (interestSplit && !texts.has('FAIZ_KARMA') && !texts.has('FAIZ_KALEM_KALEM')) {
+      // Metin onaylıysa UYAP biçimi aşağıda, öteki kapılardan ve metin onayından sonra kendi nedeniyle durur.
+      if (interestSplit && !approved.has('FAIZ_KARMA') && !approved.has('FAIZ_KALEM_KALEM')) {
         throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KARMA']));
       }
       if (interestDemanded !== (interestInfo.accrual === 'ACCRUES')) {
@@ -859,16 +865,17 @@ export class TemplateEngineService {
     const readInterestLines = async () =>
       interestLinesOf(this.rateProvider, tenantId, caseRecord, filedRows, principalLines ?? (await filingInterestLines(this.prisma, tenantId, caseRecord, claims, selection.kind, { ...interestInfo, itemDemands })), engine, filingDate);
     const interestLines = printsInterest && interestDemanded && !engine?.stop && !isUyapFileFormat(document!.format) ? await readInterestLines() : [];
-    const outputGates = (prints: boolean) => {
+    // Çevrilen dövizin takip öncesi faizi Türk Lirası karşılığına girer: UYAP biçiminde satır basılmaz ama kur bilgisi onunla doğrulanır
+    const fxLines = async () => (interestLines.length === 0 && interestDemanded && !engine?.stop && interestInfo.fxInterestBeforeFiling && approved.has('DOVIZ_TL_IKI_DONEM') ? readInterestLines() : interestLines);
+    const outputGates = (prints: boolean, lines: Awaited<ReturnType<typeof readInterestLines>>) => {
       if (collectionStop) throw engineStopError(collectionStop);
       if (interestDemanded) {
         assertNoInterestOnInterest(caseRecord);
-        assertNoFxInterestBeforeFiling(interestInfo, texts);
-        if (purpose === 'CASE' || (document && isUyapFileFormat(document.format))) assertNoTlInterestInUyapFile(interestInfo);
+        assertNoFxInterestBeforeFiling(interestInfo, approved);
         if (prints) assertEarlyStartConfirmed(caseRecord, filingDate, selection.kind);
       }
-      const written = interestDemanded && !engine?.stop ? withFiledInterest({ claims, interestInfo }, interestLines, engine, interestSplit) : { claims, interestInfo };
-      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine, texts });
+      const written = interestDemanded && !engine?.stop ? withFiledInterest({ claims, interestInfo }, lines, engine, interestSplit) : { claims, interestInfo };
+      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine, texts: approved });
       if (document) filed = written;
       return fx;
     };
@@ -885,12 +892,7 @@ export class TemplateEngineService {
     const penaltyNote = document && needsPenaltyNote(claimItems, caseRecord.debtors, instrumentInfos.filter(({ type }) => type === 'CEK')) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
     const fixedTexts: DocumentTextKey[] = [...(officialTextKey ? [officialTextKey] : []), ...(penaltyNote ? (['CEK_TAZMINATI_SORUMLUSU'] as const) : [])];
     const officialPending = fixedTexts.filter((key) => document!.preview || !approved.has(key));
-    let fxClaim = document ? outputGates(printsInterest) : null;
-    // Biçimin kendi engeli, alacağın eksiği (faiz, oran, onay) söylendikten SONRA: bütün biçimler önce aynı nedeni söyler (soru 54-A)
-    if (paymentOrderPath === 'KAMBIYO' && isUyapFileFormat(document!.format)) {
-      throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Kambiyo yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
-    }
-    if (penaltyNote && isUyapFileFormat(document!.format)) throw penaltyUyapFormatError();
+    let fxClaim = document ? outputGates(printsInterest, await fxLines()) : null;
     let writtenSplit = interestSplit;
     if (interestLines.length > 0) {
       const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
@@ -911,8 +913,9 @@ export class TemplateEngineService {
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {
       try {
-        fxClaim = outputGates(true);
+        fxClaim = outputGates(true, await fxLines());
         await assertUyapTextsApproved();
+        if (interestDemanded) assertUyapFormatCarriesInterest(caseRecord, interestInfo, filingDate);
       } catch (error) {
         if (!(error instanceof BadRequestException)) throw error;
         const { code, message } = error.getResponse() as { code?: string; message?: string };
@@ -925,6 +928,17 @@ export class TemplateEngineService {
       await assertMatchesLastFilingRequest(
         { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate },
       );
+    }
+
+    // Biçimin kendi engeli, alacağın ve metnin eksiği (faiz, oran, onay) söylendikten SONRA: bütün biçimler önce aynı nedeni söyler (soru 54-A)
+    if (paymentOrderPath === 'KAMBIYO' && isUyapFileFormat(document!.format)) {
+      throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Kambiyo yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
+    }
+    if (penaltyNote && isUyapFileFormat(document!.format)) throw penaltyUyapFormatError();
+    // Onaylı metnin yazabildiği ayrımı UYAP biçimi taşıyamaz: metin, Word ve PDF'in de geçtiği bütün kapılardan sonra söylenir
+    if (document && isUyapFileFormat(document.format) && interestDemanded) {
+      if (interestSplit) throw new BadRequestException(mixedInterestUyapStop(demandItems, approved));
+      assertUyapFormatCarriesInterest(caseRecord, interestInfo, filingDate);
     }
 
     // K-14: belgenin dayandığı hesap, bütün ret kapılarından sonra saklanır
@@ -947,7 +961,7 @@ export class TemplateEngineService {
       (client) => Object.values(effectiveClientIdentityColumns<any>(client)), identityAccess,
     );
 
-    return {
+    return withPrintableText<TemplateData>({
       fileNumber: caseRecord.fileNumber,
       filingDate,
       executionNumber: caseRecord.executionFileNumber || undefined,
@@ -1038,7 +1052,7 @@ export class TemplateEngineService {
       instrumentInfo,
       instrumentInfos,
       collateralInfo,
-    };
+    });
   }
 
   /**
@@ -1069,7 +1083,7 @@ export class TemplateEngineService {
       undecided,
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
       ...(data.unwrittenClaim ? { unwrittenClaim: data.unwrittenClaim } : {}),
-      ...(data.interestSplit ? { awaitsSplitSentence: mixedInterestPendingMessage(filingRows(recorded).map(demandItemOf)) } : {}),
+      ...(data.interestSplit ? { awaitsSplitSentence: mixedInterestUyapStop(filingRows(recorded).map(demandItemOf), await readApprovedTexts(this.prisma, tenantId)) } : {}),
       ...(data.interestInfo.rateStop ? { rateStop: data.interestInfo.rateStop } : {}),
       unverifiedCodes: this.unverifiedCodesOf(demanded, data.interestInfo, filingRows(recorded).map(demandItemOf)),
       ...(data.outputStop ? { belgeEngeli: data.outputStop } : {}),
@@ -2443,7 +2457,7 @@ Borçlu: ............................    Yediemin: .............................
    * `isDraft` istemciden gelemez (DTO kabul etmez).
    */
   private asDraft(data: TemplateData): TemplateData {
-    return data.isDraft ? data : this.normalizeClientDraft(data);
+    return withPrintableText(data.isDraft ? data : this.normalizeClientDraft(data));
   }
 
   private resolveServerDraftPenalty(input?: CekFormationPreviewInput): ServerDraftPenalty | null {
@@ -2576,7 +2590,6 @@ Borçlu: ............................    Yediemin: .............................
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.generateUdfFromCase() → GET /template-engine/case/:caseId/udf (case UDF üretimi)
-  /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (case UDF indirme)
   /// </remarks>
   async generateUdfFromCase(
     caseId: string,
@@ -2603,6 +2616,19 @@ Borçlu: ............................    Yediemin: .............................
       documentTypeMap[documentType] || 'TAKIP_TALEBI',
       documentCodeMap[documentType] || 'ORNEK_1'
     );
+  }
+
+  /**
+   * `.udf` dosyası verilmez: `generateUdfFromCase` UDF dosyası değil, belgenin alanlarını taşıyan veridir; UYAP editörü açamaz (soru 10-B:
+   * UYAP'a yüklenebilir dosya üretilmez). Önce belgenin kendi engeli söylenir; belge verilmediğinden kimlik izi ve hesap kaydı yazılmaz.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (her zaman nedenle durur)
+  /// </remarks>
+  async refuseUdfFile(caseId: string, documentType: string, tenantId?: string, actorUserId?: string): Promise<never> {
+    await this.getCaseDataForOfficialTotals(caseId, tenantId, this.knownDocumentType(documentType), 'UDF', undefined, actorUserId, true);
+    throw uyapFileNotAvailableError();
   }
 
   // ============================================
@@ -2672,6 +2698,7 @@ Borçlu: ............................    Yediemin: .............................
 
     const creditor = data.creditors[0] || { name: '', address: '', identityNo: '', taxNo: '' };
     const lawyer = data.lawyers[0] || { name: '', barNumber: '', barCity: '', address: '' };
+    const { claimItems, startDate } = structuredClaimOf(data);
 
     let xml = `<?xml version="1.0" encoding="UTF-8"?>
 <TakipTalebi version="1.0" documentType="${documentType}" documentCode="${documentCode}">
@@ -2743,7 +2770,7 @@ Borçlu: ............................    Yediemin: .............................
   
   <ClaimItems>`;
 
-    for (const item of data.claimItems) {
+    for (const item of claimItems) {
       xml += `
     <ClaimItem>
       <Type>${escapeXml(item.type)}</Type>
@@ -2751,7 +2778,8 @@ Borçlu: ............................    Yediemin: .............................
       <Amount>${escapeXml(String(item.amount))}</Amount>
       <Currency>${escapeXml(item.currency)}</Currency>
       <DueDate>${escapeXml(item.dueDate)}</DueDate>
-      <InterestType>${escapeXml(item.interestType)}</InterestType>
+      <InterestType>${escapeXml(item.interestType)}</InterestType>${item.interestStartDate && data.interestInfo.demanded !== false && !isInterestClaimType(item.type) ? `
+      <InterestStartDate>${escapeXml(item.interestStartDate)}</InterestStartDate>` : ''}
     </ClaimItem>`;
     }
 
@@ -2786,7 +2814,8 @@ Borçlu: ............................    Yediemin: .............................
     <RateDate>${escapeXml(data.interestInfo.rateDate)}</RateDate>` : ''}
     <Description>${escapeXml(data.interestInfo.description)}</Description>${data.interestInfo.statement?.trim() ? `
     <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}${data.interestInfo.startsFrom ? `
-    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${(data.interestInfo.startDates ?? []).map((s, _i, all) => `
+    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${startDate ? `
+    <StartDate>${escapeXml(startDate)}</StartDate>` : ''}${(data.interestInfo.startDates ?? []).map((s, _i, all) => `
     <StartDate${all.some(({ date }) => date !== all[0].date) ? ` amount="${s.amount.toFixed(2)}" currency="${escapeXml(s.currency)}"` : ''}>${escapeXml(s.date)}</StartDate>`).join('')}
     <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>${(data.interestInfo.components ?? []).map((c) => `
     <Component>
@@ -3409,7 +3438,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
    */
   private async textToWord(content: string, title: string, preview = false): Promise<Buffer> {
     // Önce içeriği temizle - sondaki boşlukları kaldır ve ardışık boş satırları birleştir
-    const cleanedContent = content
+    const cleanedContent = printableText(content)
       .trim() // Baş ve sondaki boşlukları kaldır
       .replace(/\n{3,}/g, '\n\n'); // 3+ ardışık boş satırı 2'ye indir
     
@@ -3421,7 +3450,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
       new Paragraph({
         children: [
           new TextRun({
-            text: title,
+            text: printableText(title),
             bold: true,
             size: 28, // 14pt
             font: 'Courier New'
@@ -3481,6 +3510,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
   private createUdfDocument(data: TemplateData, documentType: string, documentCode: string): UdfDocument {
     const now = new Date().toISOString();
     const instrumentInfos = this.getInstrumentInfos(data);
+    const { claimItems, startDate } = structuredClaimOf(data);
     
     return {
       version: '1.0',
@@ -3532,7 +3562,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
             type: 'CLAIMS',
             title: 'Alacak Kalemleri',
             data: {
-              claimItems: data.claimItems,
+              claimItems,
               totals: data.totals,
               ...(data.fxClaim ? { fxClaim: data.fxClaim } : {})
             }
@@ -3541,7 +3571,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
             type: 'INTEREST',
             title: 'Faiz Bilgileri',
             data: {
-              interestInfo: data.interestInfo
+              interestInfo: { ...data.interestInfo, ...(startDate ? { startDate } : {}) }
             }
           }]),
           ...(instrumentInfos.length > 0 ? [{
@@ -4116,6 +4146,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     tenantId?: string,
     actorUserId?: string,
   ): Promise<{ buffer: Buffer; artifact?: any; fromCache: boolean; selection?: ProceedingSelection }> {
+    if (!['DOCX', 'PDF', 'XML'].includes(format)) throw unknownDocumentFormatError(); // hiçbir okuma, kayıt ya da iz oluşmadan
     // 1. Case verisini çek (Y-60: müvekkil numarasına erişim kararı ve izi burada BİR kez verilir; render aynı veriyi kullanır)
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, this.knownDocumentType(documentType), format, this.identityAccess(documentType, format, actorUserId), actorUserId);
     
@@ -4172,7 +4203,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
         buffer = Buffer.from(xmlContent, 'utf-8');
         break;
       default:
-        throw new Error(`Desteklenmeyen format: ${format}`);
+        throw unknownDocumentFormatError();
     }
     
     // 5. K3-L Faz 2: ÜRETİM KAYDI (kabul kaydı DEĞİL) — DocumentArtifact + denetim. EN İYİ ÇABA: kayıt/denetim yazım

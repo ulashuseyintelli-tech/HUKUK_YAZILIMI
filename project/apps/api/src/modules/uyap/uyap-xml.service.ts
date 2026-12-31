@@ -5,10 +5,9 @@ import { documentedPresentmentDate } from '../../common/presentment-day';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
-import { withScheduleRates } from '../template-engine/uyap-line-rates';
+import { comparableLines, withScheduleRates } from '../template-engine/uyap-line-rates';
 import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, isAccruedInterestPeriod, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
-import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -332,7 +331,10 @@ export class UyapXmlService {
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
     if (claim.demanded && claim.rate === null && !hasItemDemands(claim)) throw interestRateUnverifiedError(); // soru 6-A
     assertInterestCodesVerified(claim.unverifiedCodes ?? []); // soru 22-A
-    const differences = compareInterestClaims(claim, await withScheduleRates(this.rateProvider, tenantId, filingDayOf(caseRecord.caseDate ?? caseRecord.startDate), writtenXmlLines(caseRecord, interestStartOf)));
+    // Takip kuruyla çevrilen alacakta takip talebi Türk Lirası faizini yazar; döviz satırıyla ham karşılaştırma olmayan bir fark söylerdi
+    const filingDay = filingDayOf(caseRecord.caseDate ?? caseRecord.startDate);
+    const lines = writtenXmlLines(caseRecord, interestStartOf);
+    const differences = compareInterestClaims(claim, claim.onTlEquivalent ? await comparableLines(this.rateProvider, tenantId, caseRecord, filingDay, lines, true) : await withScheduleRates(this.rateProvider, tenantId, filingDay, lines));
     const { farklar, engel } = await this.templateEngine.settleTakipUyap(caseRecord.id, tenantId, claim); // soru 23-A: fark kaydedilir, iki belge birlikte durur
     if (differences.length > 0) {
       // Dışa aktarım satırlarındaki fark da söylenir; kullanıcı yalnız bu biçimin farkını düzeltip yeniden durmasın
@@ -340,7 +342,7 @@ export class UyapXmlService {
       throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all), farklar: all });
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
-    if (claim.awaitsSplitSentence) throw mixedInterestPendingError(claim.awaitsSplitSentence); // soru 53-A
+    if (claim.awaitsSplitSentence) throw new BadRequestException({ ...claim.awaitsSplitSentence }); // soru 53-A
     assertClaimFullyWritten(claim.unwrittenClaim);
   }
 

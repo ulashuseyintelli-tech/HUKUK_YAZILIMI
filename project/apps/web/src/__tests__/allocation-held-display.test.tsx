@@ -235,7 +235,7 @@ describe("K3-L D1 — mahsubu bekleyen tahsilat gösterimi", () => {
 
     const load = async () => {
       render(<CaseDebtReport />);
-      fireEvent.change(screen.getByPlaceholderText("Dosya ID girin..."), { target: { value: "case-1" } });
+      fireEvent.change(screen.getByPlaceholderText("Dosya numarası girin..."), { target: { value: "case-1" } });
       fireEvent.click(screen.getByRole("button", { name: /Hesapla/ }));
       await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(1));
     };
