@@ -475,7 +475,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
   });
 
   it('kararla giderilemeyen farkta karar istenmez ve yazılmaz; neden söylenir (B-4)', async () => {
-    const id = await seedCase([{ ortak: { ...KANUNI, interestType: null, interestRate: 36.5 }, kalem: { interestTypeCode: 'CONTRACTUAL', interestAccrualStatus: 'ACCRUES' } }]);
+    const id = await seedCase([{ ortak: KANUNI, due: { interestType: 'YOKSUN', interestRate: null, amount: 778.43 }, bagli: false }]);
     await ikisiDeDurur(id, FARK);
     const gorunum = await durum(id);
     expect(gorunum).toMatchObject({ durum: 'FARK_VAR', kararVerebilir: false, karar: null, cozulemezNeden: expect.stringContaining('avukat kararı yazılarak giderilemez') });
@@ -484,7 +484,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect([red.status, json(red).code]).toEqual([409, 'TAKIP_UYAP_KARARLA_COZULMEZ']);
     // Kayıt giderilebilir hâle gelince eski farkın kararı yazılabilir
     await prisma.claimItem.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestRate: 24 } });
-    await prisma.due.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestRate: 24 } });
+    await prisma.due.updateMany({ where: { caseId: id }, data: { interestType: 'YASAL', interestRate: 24, amount: 777.43 } });
     expect(await durum(id)).toMatchObject({ durum: 'KARAR_BEKLIYOR', kararVerebilir: true, cozulemezNeden: null });
   });
 

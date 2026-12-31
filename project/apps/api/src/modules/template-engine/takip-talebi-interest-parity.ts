@@ -1,6 +1,7 @@
 import type { Due } from '@prisma/client';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
+import { isUyapCodeUnverified } from './interest-code-gate';
 import { isAccruedInterestPeriod, itemDemandsInterest } from './interest-rate-gate';
 import { splitInterestDemand } from './split-interest-sentence';
 import { getClaimItemTypeLabel, isPrincipalClaimType, isTemplateEligibleClaimItem } from './template-case-classification';
@@ -89,6 +90,9 @@ const TYPE_LABELS: Readonly<Record<string, string>> = {
   YASAL: 'yasal', TICARI: 'ticari', AVANS: 'avans', TEMERRUT: 'temerrüt', SABIT: 'sabit oranlı', YOKSUN: 'yoksun kalınan', REESKONT: 'reeskont', OZEL: 'özel',
 };
 const NOT_RECORDED = 'kayıtlı değil';
+const CODE_FIELD = 'faiz türü kodu';
+/** Yalnız UYAP kodunun eksikliğini söyleyen satır: iki belge arasında tür, oran, gün, kalem ya da tutar farkı değildir (soru 10-B). */
+export const isMissingCodeOnly = (d: InterestDifference): boolean => d.alan === CODE_FIELD;
 const OWNER_PENDING =
   'Bu fark alacak kaydı düzeltilerek ya da avukat kararı yazılarak giderilemez: bu faizin oranı doğrulanmış oran tablosunda ya da kodu UYAP listesinde karşılık bulmuyor. Bu faizle belgelerin nasıl açılacağı ayrıca kararlaştırılacak; o zamana kadar ikisi de oluşturulmaz.';
 const typeLabel = (type: string | null) => (type ? (TYPE_LABELS[type] ?? 'diğer') : NOT_RECORDED);
@@ -177,7 +181,9 @@ function compareDemand(
   line: UyapInterestLine,
   add: (alan: string, takipTalebi: string, uyap: string) => void,
 ): void {
-  if (line.interestType !== claim.type) add('faiz türü', typeLabel(claim.type), typeLabel(line.interestType));
+  // Bu türün eski tür listesinde adı, UYAP listesinde kodu yok: satır türü yazamaz. Yalnız kod eksiğidir; türü BAŞKA yazılmış satır farktır.
+  if (line.interestType === null && isUyapCodeUnverified(claim.type)) add(CODE_FIELD, typeLabel(claim.type), 'bu faizin UYAP kodu doğrulanmadı');
+  else if (line.interestType !== claim.type) add('faiz türü', typeLabel(claim.type), typeLabel(line.interestType));
   if (line.interestRate === null ? claim.rate !== null : claim.rate === null || !sameNumber(line.interestRate, claim.rate)) {
     add('faiz oranı', rateLabel(claim.rate), rateLabel(line.interestRate));
   }
@@ -214,7 +220,7 @@ export function compareInterestClaims(
       continue;
     }
     if (line.interestType && mappedTypes && !mappedTypes.has(line.interestType)) {
-      add('faiz türü kodu', typeLabel(claim.type), `${typeLabel(line.interestType)} faizin UYAP kodu doğrulanmadı`);
+      add(CODE_FIELD, typeLabel(claim.type), `${typeLabel(line.interestType)} faizin UYAP kodu doğrulanmadı`);
     }
     if (!perItem) compareDemand(claim, line, add); // faizi kalemden kaleme değişen dosyada aşağıda, eşlendiği kalemle
   }
@@ -248,7 +254,7 @@ export function compareInterestClaims(
 
 /** Alacak kaydına yazılarak giderilemeyen fark: oran tablosunda doğrulanmış karşılığı olmayan faiz ve UYAP kodu olmayan tür kayda girmez, karar da belgeyi açmaz. */
 const beyondRecords = (d: InterestDifference): boolean =>
-  d.alan === 'faiz türü kodu' || (d.uyap === NOT_RECORDED && (d.alan === 'faiz oranı' || (d.alan === 'faiz türü' && d.takipTalebi.endsWith('diğer'))));
+  isMissingCodeOnly(d) || (d.uyap === NOT_RECORDED && (d.alan === 'faiz oranı' || (d.alan === 'faiz türü' && d.takipTalebi.endsWith('diğer'))));
 
 /** Karar yazılarak giderilemeyen fark varsa nedeni; yoksa null. */
 /// <remarks>

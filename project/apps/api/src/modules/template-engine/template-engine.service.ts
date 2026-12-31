@@ -52,7 +52,7 @@ import {
   type InterestDemandItem,
 } from './interest-rate-gate';
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
-import { assertInterestCodesVerified, unverifiedInterestCodes } from './interest-code-gate';
+import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
@@ -779,10 +779,11 @@ export class TemplateEngineService {
       if (!interestDemanded) interestInfo = interestInfo.accrual === 'ACCRUES' ? interestInfo : { ...NO_INTEREST_DEMAND, ...(interestInfo.statement ? { statement: interestInfo.statement } : {}) };
     }
     if (printsInterest) {
+      // Soru 10-B: UYAP kodu eksikse yalnız UYAP'a yüklenen biçim durur; metin, Word ve PDF öteki bütün kapılardan geçer
+      const codeStop = () => assertInterestCodesVerified(isUyapFileFormat(document!.format) ? this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems) : []);
       if (waitsForUyapMatch(document!.type, document!.format)) {
         if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo);
-        // Soru 22-A: ticari / temerrüt faizinin UYAP kodu doğrulanana kadar takip talebi de çıkmaz
-        assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
+        codeStop();
         // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
         await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
       } else if (interestDemanded) {
@@ -1053,20 +1054,20 @@ export class TemplateEngineService {
   ///  - DocumentService.generateUyapXml()
   /// </remarks>
   async assertTakipUyapSettled(caseId: string, tenantId: string): Promise<void> {
-    const stop = await this.readTakipOutputStop(caseId, tenantId);
+    const stop = await this.readTakipOutputStop(caseId, tenantId, undefined, true);
     if (stop) throw new BadRequestException(stop);
   }
 
-  /** Kod ve fark kapısını uygular; takip talebinin kalan çıktı engelini (hesap motoru, kur bilgisi) atmaz, döner. */
+  /** Fark kapısını (`uyapFile` ise kod kapısını da) uygular; takip talebinin kalan çıktı engelini (hesap motoru, kur bilgisi) atmaz, döner. */
   /// <remarks>
   /// Çağrıldığı yerler:
   ///  - assertTakipUyapSettled(), DocumentTemplateService.generateDocument()
   /// </remarks>
-  async readTakipOutputStop(caseId: string, tenantId: string, actorUserId?: string): Promise<{ code: string; message: string } | null> {
+  async readTakipOutputStop(caseId: string, tenantId: string, actorUserId?: string, uyapFile = false): Promise<{ code: string; message: string } | null> {
     const claim = await this.getTakipTalebiInterestClaim(caseId, tenantId, actorUserId);
     if (claim.outsideItems) throw interestOutsideError();
     if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A: eksik bilgi, farktan önce kalem adıyla söylenir
-    assertInterestCodesVerified(claim.unverifiedCodes ?? []);
+    if (uyapFile) assertInterestCodesVerified(claim.unverifiedCodes ?? []); // soru 10-B: kayıtlı Word / PDF şablonu kodu beklemez
     await this.dispute?.assertSettled(caseId, tenantId, claim);
     assertClaimFullyWritten(claim.unwrittenClaim);
     return claim.belgeEngeli ?? null;
@@ -1250,8 +1251,8 @@ export class TemplateEngineService {
       if (info.accrual !== 'ACCRUES') return { ...info, demanded: false };
       return { ...info, ...claimedInterestStart(items, date, claimsInterestBeforeFiling(proceedingSelection!.kind, claimItems)) };
     });
-    // Soru 22-A: UYAP kodu doğrulanmamış faizi isteyen takip talebi taslağı da çıkmaz (ödeme / icra emri taslağı bu kararı beklemez)
-    if (documentType === 'takip-talebi') assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
+    // Soru 10-B: UYAP kodu doğrulanmamış faizi isteyen taslağın yalnız XML / UDF biçimi durur
+    if (isUyapFileFormat(format)) assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
     if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems, draft.draftPenaltyNotice);
     if (documentType !== 'takip-talebi') return { ...draft, interestInfo };
     return { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) };

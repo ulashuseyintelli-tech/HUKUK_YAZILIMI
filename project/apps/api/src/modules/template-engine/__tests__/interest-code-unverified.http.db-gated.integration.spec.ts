@@ -36,7 +36,7 @@ const KOD = 'FAIZ_KODU_DOGRULANMADI';
 const TUR_YOK = 'INTEREST_RATE_UNAVAILABLE';
 type Path = [name: string, method: 'GET' | 'POST', path: string];
 
-describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 1530 kod nedeniyle durmaz (HTTP + DB)', () => {
+describeDb('22-A / 10-B — kodu doğrulanmamış faizde UYAP dosyası yok, Word ve PDF var; avans ve TTK 1530 kod nedeniyle durmaz (HTTP + DB)', () => {
   jest.setTimeout(300_000);
   let prisma: PrismaClient;
   let app: INestApplication;
@@ -139,15 +139,19 @@ describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 153
   const FAIZLI = (interestType: string, interestTypeCode?: string): Kalem => ({ interestType, interestTypeCode });
   it.each<[string, Record<string, unknown>, Kalem[], string | undefined, string, string?]>([
     ['sabit oranlı ticari faiz', {}, [FAIZLI('SABIT', 'COMMERCIAL_FIXED')], undefined, 'sabit oranlı ticari faiz'],
-    ['sözleşme oranı', {}, [{ interestTypeCode: 'CONTRACTUAL' }], undefined, 'sözleşme faizi', 'TAKIP_UYAP_FARKI'],
+    ['sözleşme oranı', {}, [{ interestTypeCode: 'CONTRACTUAL' }], undefined, 'sözleşme faizi'],
     ['mevduat faizi', {}, [{ interestTypeCode: 'MEVDUAT_TL_KAMU' }], undefined, 'mevduat', TUR_YOK],
     ['açıkça seçilmiş temerrüt faizi', { interestType: 'TEMERRUT' }, [FAIZLI('TEMERRUT')], undefined, 'temerrüt faizi', TUR_YOK],
-    ['kambiyo senedinde sabit oran: oran yazmayan metin dahil', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI('SABIT', 'COMMERCIAL_FIXED')], 'SENET', 'sabit oranlı ticari faiz'],
-  ])('%s: takip talebi de UYAP dosyası da hiçbir yoldan çıkmaz', async (_ad, data, items, instrument, ad, kod = KOD) => {
+    ['kambiyo senedinde sabit oran', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI('SABIT', 'COMMERCIAL_FIXED')], 'SENET', 'sabit oranlı ticari faiz'],
+  ])('%s: UYAP dosyası hiçbir yoldan çıkmaz; tek engel kod ise metin, Word ve PDF çıkar (soru 10-B)', async (_ad, data, items, instrument, ad, kod = KOD) => {
     const id = await seedCase(data, items, instrument);
-    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
+    const yuklenen = talepYollari(id).filter(([ad]) => /XML|UDF/.test(ad));
+    const okunan = talepYollari(id).filter(([ad]) => !/XML|UDF/.test(ad));
+    expect(yuklenen).toHaveLength(5);
+    expect(await sonuc(yuklenen)).toEqual(hepsi(yuklenen, kod));
+    expect(await sonuc(okunan)).toEqual(hepsi(okunan, kod === KOD ? 'ÜRETİLDİ' : kod));
     if (kod === KOD) {
-      const { message } = json(await send(talepYollari(id)[0]));
+      const { message } = json(await send(yuklenen[0]));
       expect(message).toContain(`${ad} isteniyor`);
       expect(message).toContain('Bu faizin UYAP kodu doğrulanmadığı için');
     }
@@ -160,9 +164,9 @@ describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 153
     }
     expect((await send(['', 'POST', '/uyap-export/batch/download'], { caseIds: [id] })).status).toBe(400);
 
-    // Kod kapısı ödeme emri metnini durdurmaz (22-A takip talebi ve UYAP dosyası içindir); oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
+    // Kod kapısı ödeme emri metnini de durdurmaz; oranı aranamayan tür durdurur
     expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod === TUR_YOK ? kod : 'ÜRETİLDİ'));
-    expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
+    if (kod !== KOD) expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
   });
 
   it.each<[string, Record<string, unknown>, Kalem, string]>([
@@ -206,7 +210,7 @@ describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 153
   });
 
   it('kodu gerçekten doğrulanmamış tür (sabit oranlı ticari) kendi nedenini söyler', async () => {
-    const { message } = json(await send(talepYollari(await seedCase({}, [{ interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED' }]))[0]));
+    const { message } = json(await send(talepYollari(await seedCase({}, [{ interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED' }]))[3]));
     expect(message).toContain('sabit oranlı ticari faiz isteniyor. Bu faizin UYAP kodu doğrulanmadığı için');
     expect(message).not.toMatch(/resmî listede doğrulandı|yüklendiğinde/);
   });
