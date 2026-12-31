@@ -29,6 +29,7 @@ const grp = (currency: string | null, count = 1) => ({ currency, _count: { _all:
 
 const mockPrisma: any = {
   case: { findFirst: jest.fn() },
+  collection: { findFirst: async () => null },
   client: { findFirst: jest.fn() },
   caseClient: { findFirst: jest.fn(), findMany: jest.fn() },
   caseBalance: { findFirst: jest.fn() },

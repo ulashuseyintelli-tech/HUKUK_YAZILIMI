@@ -29,7 +29,7 @@ const apiMock = vi.hoisted(() => ({
   previewCasePayment: vi.fn(),
   cancelCollection: vi.fn(),
 }));
-vi.mock("@/lib/api", () => ({ api: apiMock }));
+vi.mock("@/lib/api", () => ({ api: apiMock, DebtorRoleLabels: {} }));
 
 import { ClaimItemPanel } from "../ClaimItemPanel";
 import { formatShare } from "../ClaimLiabilitySelectionDrawer";

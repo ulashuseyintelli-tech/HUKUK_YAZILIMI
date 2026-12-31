@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { confirmNotSecurityDeposit } from "@/lib/security-deposit";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import {
   Building2, Briefcase, Home, CreditCard, Plus, X, Send, Clock, CheckCircle,
@@ -1830,6 +1831,10 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
       return;
     }
 
+    // Soru 25-A: teminat ödeme olarak yazılmaz
+    const notDeposit = confirmNotSecurityDeposit(formData.notes, externalCase.externalOffice, externalCase.externalCaseNo, externalCase.counterpartyName);
+    if (!notDeposit) return;
+
     try {
       setSaving(true);
       // PR-1: guarded-edge tüketicisi. CONFIRM_REQUIRED zarfı HTTP 200 ile döner (hata DEĞİL);
@@ -1839,6 +1844,7 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
           amount,
           date: formData.date,
           notes: formData.notes,
+          ...notDeposit,
           confirmationToken: confirmation?.token,
         }),
       );

@@ -187,6 +187,10 @@ export type PrincipalStopCode =
   | 'FINALITY_RECORD_MISSING'
   /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */
   | 'PAYMENT_CONVERSION_REQUIRED'
+  /** Soru 50-A: onaylı tahsilatın mahsup (defter) kaydı yok; borçtan düşülmeden ya da tahminle düşülerek hesap yapılmaz. */
+  | 'COLLECTION_ALLOCATION_MISSING'
+  /** S7-A: TL tahsilatın ödeme günü kuru yazılmadı; kur alacak kaleminde değil, tahsilatın kendisinde yazılır. */
+  | 'COLLECTION_RATE_PENDING'
   /** Döviz alacağın talep biçimi ya da kuru (orchestration/fx-claim-conversion.ts). */
   | 'FX_CLAIM_FORM_MISSING'
   | 'FX_TL_EQUIVALENT_NOT_SPLIT'
@@ -623,6 +627,7 @@ function buildPrincipalBucket(
       interestType: InterestTypeCode.LEGAL_3095,
       dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
       nonAccruing: 'NO_INTEREST_DECLARED',
+      ...(item.dueDate ? { priorityDate: item.dueDate } : {}),
     };
   }
 
@@ -668,6 +673,8 @@ function buildPrincipalBucket(
     startDate: resolvedStartDate,
     interestType: code,
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+    // TBK 102: borcun sırası yazılı vadesine göredir; faiz başlangıcı ondan farklı olabilir
+    ...(item.dueDate && item.dueDate !== resolvedStartDate ? { priorityDate: item.dueDate } : {}),
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
     ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
   };

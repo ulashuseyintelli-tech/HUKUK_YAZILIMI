@@ -28,7 +28,7 @@ export const UYUSMAYAN: Record<string, BilinenFark> = {
   'ILAM_FERI-12': yuv('TRY 15000.00+0.00+1469.61=16469.61'),
   'KARMA-03': yuv('TRY 120000.00+0.00+30690.68=150690.68'),
   'KARMA-04': yuv('TRY 95000.00+0.00+18772.20=113772.20'),
-  'COKLU_ANAPARA-01': yuv('TRY 125584.94+0.00+2848.89=128433.83'),
+  'COKLU_ANAPARA-01': yuv('TRY 124463.02+0.00+3945.36=128408.38'),
   'COKLU_ANAPARA-02': yuv('TRY 88000.00+0.00+9605.27=97605.27'),
   'COKLU_ANAPARA-04': yuv('TRY 74442.73+0.00+16729.73=91172.46'),
   'COKLU_ANAPARA-06': yuv('TRY 42367.13+0.00+2447.46=44814.59'),
@@ -51,7 +51,6 @@ export const BAGLANAMAYAN: Record<string, BilinenFark> = {
   'TTK_1530-05': { motor: 'TRY 48000.00+0.00+6442.52=54442.52', neden: 'TTK 1530 koşullarının onayı için alan yok (nitelik uyarısı var).', uyari: 'TTK_1530_NATURE_UNCONFIRMED' },
   'DOVIZ-15': { motor: 'DUR INTEREST_UNRESOLVED,UNSUPPORTED_INTEREST_TYPE', neden: 'Sterlin için devlet bankası mevduat faizi türü yok (yalnız USD ve EUR).' },
   'ILAM_FERI-02': { motor: 'TRY 365000.00+73000.00+32277.00=470277.00', neden: 'İlamda yazılı faiz türü kaleme bağlı bir alan değil (ilam kaydında dosya düzeyinde duruyor ve motor okumuyor); vekâlet ücretine avans istemi denetlenemiyor, yasal olmayan tür uyarı alıyor.', uyari: 'JUDGMENT_FEE_NOT_LEGAL_RATE' },
-  'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
-export const SAYILAR = { KURUSU_KURUSUNA: 104, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 47, UYUSMAYAN: 22, BAGLANAMAYAN: 8 } as const;
+export const SAYILAR = { KURUSU_KURUSUNA: 105, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 47, UYUSMAYAN: 22, BAGLANAMAYAN: 7 } as const;

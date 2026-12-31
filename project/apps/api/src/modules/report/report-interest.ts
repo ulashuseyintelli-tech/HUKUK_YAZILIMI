@@ -38,7 +38,8 @@ export type ReportInterest =
       /** Motorun aynı para birimindeki toplamları; faiz henüz başlamadıysa ya da istenmiyorsa olmayabilir. */
       totals?: ReportEngineTotals;
     }
-  | { available: false; reason: string };
+  /** `convertedToTry`: bu para birimindeki alacağın tamamı Türk Lirasına çevrildi; borç TRY satırındadır (S52-A). */
+  | { available: false; reason: string; convertedToTry?: true };
 
 /** Tutar gruplarının ödemelerden önceki (`claimed`) ve kalan (`remaining`) toplamı. */
 export interface ReportComponentTotals { expense: number; fee: number; attorneyFee: number; other: number }
@@ -156,14 +157,14 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
   if ((!row || row.skippedReason === 'NO_BUCKETS') && currency !== 'TRY' && balance.diagnostics.perCurrency.some((d) => d.code === 'FX_CLAIM_CONVERTED')) {
     const converted = reportInterestOf(balance, 'TRY');
     const outcome = converted.available ? 'Faiz ve borç Türk Lirası üzerinden hesaplandı; tutarlar dosya borç raporunun "TRY borcu" bölümündedir.' : converted.reason;
-    return { available: false, reason: `Bu dosyada ${currency} üzerinden faiz hesaplanmaz: alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. ${outcome}` };
+    return { available: false, reason: `Bu dosyada ${currency} üzerinden faiz hesaplanmaz: alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. ${outcome}`, ...(unresolved.length === 0 ? { convertedToTry: true as const } : {}) };
   }
   if (!row || row.skippedReason === 'NO_BUCKETS' || row.skippedReason === 'NO_PRINCIPAL_BASIS') {
     return { available: false, reason: 'Faiz hesaplanamadı: dosyada bu para biriminde faiz işleyecek asıl alacak kalemi kayıtlı değil.' };
   }
   if (row.skippedReason === 'INTEREST_UNRESOLVED') {
-    // İlk cümle genel nedendir; sonrakiler motorun kaleme özgü gerekçeleridir
-    const reasons = accountRows(balance).find((item) => item.paraBirimi === currency)?.gerekceler.slice(1) ?? [];
+    // Genel neden (INTEREST_UNRESOLVED) dışındakiler motorun kendi gerekçeleridir
+    const reasons = accountRows(balance).find((item) => item.paraBirimi === currency)?.nedenler.filter((item) => item.kod !== row.skippedReason).map((item) => item.metin) ?? [];
     if (reasons.length > 0) return { available: false, reason: `Faiz hesaplanamadı: ${reasons.join(' ')}` };
     return { available: false, reason: 'Faiz hesaplanamadı: asıl alacak kaleminde faiz türü, oranı ya da başlangıç tarihi eksik. Alacak kalemini tamamlayın ya da "faiz istenmiyor" olarak işaretleyin.' };
   }

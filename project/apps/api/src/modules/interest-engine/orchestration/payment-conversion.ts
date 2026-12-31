@@ -70,7 +70,7 @@ export function applyPaymentConversions({ payments, records, principalCurrencies
     for (const currency of principals) warnings.push({ claimItemId, currency, code, message: messageFor(currency) });
   };
   // Motorla aynı sıra: masrafı önceki ödeme kapatır
-  const ordered = [...payments].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const ordered = [...payments].sort((a, b) => a.date.localeCompare(b.date) || (a.recordedAt ?? '').localeCompare(b.recordedAt ?? '') || a.id.localeCompare(b.id));
   const out = ordered.flatMap((payment): Payment[] => {
     const own = records.filter(({ row }) => row.paymentId === payment.id);
     const { currency, blockedReason } = classifyCurrency(payment.currency);
@@ -91,7 +91,7 @@ export function applyPaymentConversions({ payments, records, principalCurrencies
     }
     if (own.length === 0) {
       stop('PAYMENT_CONVERSION_REQUIRED', payment.id, (claimCurrency) =>
-        `${trDate(payment.date)} günlü ${fromCents(total)} ${payment.currency} ödeme ${claimCurrency} alacağa sayılamadı: ${claimsConverted && payment.currency !== 'TRY' ? 'alacak dövizden Türk Lirasına çevrilmiş; bu dosyada dövizle alınan ödemenin kuru henüz yazılamıyor. Bu ödeme kayıtlıyken bakiye hesaplanmaz.' : 'ödeme günü kuru ve kaynağı kayıtlı değil. Kuru kaynağıyla alacak kalemine yazın; bakiye o zamana kadar hesaplanmaz.'}`);
+        `${trDate(payment.date)} günlü ${fromCents(total)} ${payment.currency} ödeme ${claimCurrency} alacağa sayılamadı: ${claimsConverted && payment.currency !== 'TRY' ? 'alacak dövizden Türk Lirasına çevrilmiş, bu ödeme ise ödeme günü kuru yazılmadan borçtan düşülmüş. Tahsilatı iptal edip gerekçesiyle yeniden kaydedin, ardından ödeme günü kurunu yazın; bakiye o zamana kadar hesaplanmaz.' : 'ödeme günü kuru ve kaynağı kayıtlı değil. Kuru kaynağıyla alacak kalemine yazın; bakiye o zamana kadar hesaplanmaz.'}`);
       return [payment];
     }
     const [{ row, currency: claimCurrency, claimItemId }] = own;

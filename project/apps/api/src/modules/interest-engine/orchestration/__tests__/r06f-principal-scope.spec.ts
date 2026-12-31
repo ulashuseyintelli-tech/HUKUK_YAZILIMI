@@ -15,11 +15,20 @@ describe('K-03 faizsiz asıl alacak', () => {
     expect(result.currencyResults[0].result).toMatchObject({ totalInterest: 0, totalDue: 500, interestType: 'NO_INTEREST', segments: [] });
   });
 
-  it('mahsup: aynı sınıfta önce faiz işleyen asıl alacak kapanır, faizsiz kalem sona kalır', async () => {
+  it('mahsup: vadesi önce gelen borç önce kapanır; faizsiz olması sırasını değiştirmez (TBK 102)', async () => {
     const result = await balance(
       { items: [interestFree('b', 500, { dueDate: day('2023-01-01') }), principal('a', 1_000, '2025-01-01')], payments: [payment('p', '2025-01-11', 210)] },
       '2025-01-21',
     );
+    // Vadesi 2023 olan faizsiz borca 210; ötekinin faizi 20 gün = 20
+    expect(result.currencyResults[0].result?.finalDebtStates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ claimId: 'a', principal: 1_000, accruedInterest: 20 }),
+      expect.objectContaining({ claimId: 'b', principal: 290, accruedInterest: 0 }),
+    ]));
+  });
+
+  it('mahsup: vadesi yazılmamış faizsiz kalem sona kalır', async () => {
+    const result = await balance({ items: [interestFree('b', 500), principal('a', 1_000, '2025-01-01')], payments: [payment('p', '2025-01-11', 210)] }, '2025-01-21');
     // 10 faiz + 200 anapara; kalan 800'e 10 gün = 8
     expect(result.currencyResults[0].result?.finalDebtStates).toEqual(expect.arrayContaining([
       expect.objectContaining({ claimId: 'a', principal: 800, accruedInterest: 8 }),

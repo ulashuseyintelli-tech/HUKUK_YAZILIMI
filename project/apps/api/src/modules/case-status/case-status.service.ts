@@ -4,7 +4,7 @@ import { lockCaseOrderForChange } from '@/common/case-task-order';
 import { LegalCaseStatus, type Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { assertCloseInterestSettled } from './case-close-interest-gate';
+import { assertCloseInterestSettled, assertCloseRequestClear } from './case-close-interest-gate';
 import { caseRecoveryHidden, RECOVERY_HIDDEN } from '../work-scope-permission/case-recovery-scope';
 import {
   assertApprovalNotOlderThanFinancialClose,
@@ -100,7 +100,7 @@ export async function applyCaseStatusChange(
   actorUserId: string,
   reason?: string,
   approvalBinding?: CaseStatusApprovalBinding,
-  /** K-EK-04: işlem içinde dosyayı kilitleyip denetler, güncel satırı döner. Mali kapanışın kendi onayı bunu VERMEZ. */
+  /** K-EK-04: işlem içinde dosyayı kilitleyip denetler, güncel satırı döner. Mali kapanışın onayı yalnız mali engeli denetler (soru 49-A). */
   lockAndCheck?: (tx: Prisma.TransactionClient) => Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }>,
 ): Promise<any> {
   if (!newStatus || !KNOWN_STATUSES.has(newStatus)) {
@@ -239,6 +239,7 @@ export class CaseStatusService {
     await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, actorUserId, refusedStatus: newStatus }, () =>
       assertNoPendingFinancialClose(this.prisma, tenantId, caseId),
     );
+    await assertCloseRequestClear(this.prisma, this.caseBalance, { tenantId, caseId, actorUserId, status: newStatus }); // soru 49-A
   }
 
   // Statü listesi al

@@ -59,6 +59,7 @@ export const C3_RENDER_FORBIDDEN_LINE_FIELDS = [
 
 const buildPrisma = () => ({
   case: { findFirst: jest.fn().mockResolvedValue({ id: CASE_A, clientId: CLIENT, caseClients: [], expenseRequests: [] }) }, // Y-77: başka müvekkil izi yok
+  collection: { findFirst: async () => null },
   client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT }) },
   caseClient: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
   caseBalance: { findFirst: jest.fn().mockResolvedValue({ id: 'cb-1' }) },

@@ -222,6 +222,12 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Confirmed Collection toplamından türetilir.',
   },
   {
+    path: 'src/modules/case-status/case-close-finance-block.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Soru 49-A: kapatmadan önce tahsil edilen tutarı mahsup defteriyle karşılaştırır; tutmazsa kapatma durur. Yazma YOK.',
+  },
+  {
     path: 'src/modules/case/debtor-ledger-balance.ts',
     classification: 'DISPLAY_ONLY',
     access: 'READ',
@@ -236,6 +242,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale:
       'YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): faiz kaleminde kalan talep edilmiş faizi salt OKUR; '
       + 'işlemiş faizi karşılamıyorsa mahsup beklemeye alınır. Yazma YOK.',
+  },
+  {
+    path: 'src/modules/interest-engine/orchestration/converted-debt.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'S52-A: Türk Lirasına çevrilmiş alacakta kalemin tahsilat sayacını salt OKUR ve TL mahsup satırlarıyla birlikte '
+      + 'kalemin TL görünümünü kurar. Yazma YOK.',
   },
   {
     path: 'src/modules/claim-liability/claim-liability.reader.ts',

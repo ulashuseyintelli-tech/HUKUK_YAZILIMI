@@ -6,6 +6,7 @@
  * CS2: actor threading (@CurrentUser) + CASE_FLAGS_UPDATE audit (yalnız gerçekten yazılan alanlar).
  * Semantik DEĞİŞMEDİ: allowedFlags aynı, caseStatus yan-kapısı aynı şekilde 400.
  */
+import { cleanCloseFinance } from '../../../common/__tests__/clean-close-finance.mock';
 import { CaseService } from '../case.service';
 import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
@@ -27,7 +28,7 @@ function setup(existing: Record<string, any> = {}) {
   // Arşivleme bütün müvekkillerin mali iznini ister (soru 61-A): yalnız u-1 izinlidir.
   (service as any).prisma = withCaseFinance(withCaseOrderTransaction({
     // soru 19-A: alacak kalemi ve bekletme yok → işlemiş faiz sorusu doğmaz
-    collectionAllocationHold: { findMany: jest.fn(async () => []) }, claimItem: { count: jest.fn(async () => 0) },
+    ...cleanCloseFinance(),
     case: { update: caseUpdate },
   }), { tenantId: 'tenant-1', viewers: ['u-1'] });
 

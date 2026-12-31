@@ -282,6 +282,9 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
             date: p.date,
             amount: p.amount,
             currency: p.currency,
+            recordedAt: p.recordedAt,
+            firstDebt: p.firstDebt,
+            appliesTo: p.appliesTo,
           }))
       : undefined,
     asOfDate: request.asOfDate,

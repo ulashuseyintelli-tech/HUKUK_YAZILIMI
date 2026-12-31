@@ -77,7 +77,7 @@ function setup(opts: {
           : claimItems;
       }),
     },
-    ledgerEntry: { findMany: jest.fn().mockResolvedValue(opts.ledger ?? []) },
+    ledgerEntry: { findMany: jest.fn().mockResolvedValue(opts.ledger ?? mahsubu(opts.collections ?? [])) },
     collection: { findMany: jest.fn().mockResolvedValue(opts.collections ?? []) },
     collectionOverpayment: { findMany: jest.fn().mockResolvedValue(opts.overpayments ?? []) },
     icrabotTimelineEntry: { findMany: jest.fn().mockResolvedValue(opts.blockedOverpaymentEvents ?? []) },
@@ -101,16 +101,31 @@ const collection = (p: Record<string, unknown> = {}) => ({
   date: new Date('2025-03-01'), sourceType: 'BANKA', channel: null, ...p,
 });
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 describe('CaseBalanceService (G4c-1)', () => {
-  it('happy: principal(YASAL) + collection + variable rate → result, source COLLECTION', async () => {
+  it('happy: principal(YASAL) + collection + variable rate → result, source LEDGER', async () => {
     const { service, rateProvider } = setup({ claimItems: [principal()], collections: [collection()], rates: legalRate() });
     const res = await service.computeCaseBalance('t1', 'case1', '2025-06-01');
-    expect(res.source).toBe('COLLECTION');
+    expect(res.source).toBe('LEDGER');
     expect(res.currencyResults).toHaveLength(1);
     expect(res.currencyResults[0].currency).toBe('TRY');
     expect(res.currencyResults[0].result).not.toBeNull();
     expect(res.currencyResults[0].result!.totalInterest).toBeGreaterThanOrEqual(0);
     expect(rateProvider.getRatesForPeriod).toHaveBeenCalledTimes(1);
+  });
+
+  it('soru 50-A: mahsup kaydı olmayan onaylı tahsilat aynı para biriminde de hesabı durdurur; hesap gününden sonraki durdurmaz', async () => {
+    const run = (asOf: string) => setup({ claimItems: [principal()], ledger: [], collections: [collection()], rates: legalRate() }).service.computeCaseBalance('t1', 'case1', asOf);
+    const stopped = await run('2025-06-01');
+    expect(stopped.currencyResults).toEqual([expect.objectContaining({ currency: 'TRY', result: null, skippedReason: 'INTEREST_UNRESOLVED' })]);
+    expect(stopped.unsimulatedPrincipals).toMatchObject([{ reasonCode: 'COLLECTION_ALLOCATION_MISSING', accruedInterest: null }]);
+    expect(stopped.diagnostics.perCurrency).toContainEqual(expect.objectContaining({ code: 'COLLECTION_ALLOCATION_MISSING', message: expect.stringMatching(/mahsup kaydı olmayan eski tahsilat/) }));
+    expect((await run('2025-02-28')).currencyResults[0].result).not.toBeNull();
   });
 
   it('ADR-014 PR-7: persisted fee projection source is carried separately without formula or zero fallback', async () => {
@@ -216,6 +231,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       entryDate: new Date('2025-03-01T00:00:00.000Z'),
       effectiveDate: null,
       sourceType: 'BANKA',
+      collectionId: 'collection-pr1a',
     };
     const matchingReversal = {
       id: 'ledger-reversal-pr1a',
@@ -535,7 +551,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       code: 'CURRENCY_UNSUPPORTED',
       currency: 'JPY',
       source: 'PAYMENT',
-      sourceId: 'pay-jpy',
+      sourceId: 'defter-pay-jpy',
     })]);
     expect(computeBalanceSpy).toHaveBeenCalledTimes(1);
     expect(computeBalanceSpy.mock.calls[0][0].payments).toEqual([]);

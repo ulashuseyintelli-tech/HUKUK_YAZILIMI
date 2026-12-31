@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
+import { isAllocationHeldCollection, isPaymentRatePendingCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { FxClaimCard } from "@/components/case/FxClaimCard";
@@ -73,7 +73,7 @@ import { UnownedExpenseSection } from "@/components/client-accounting/UnownedExp
 import { SendMessageModal } from "@/components/message/SendMessageModal";
 import { DebtorsSummaryBar, DebtorRow, ServiceStatusBadge, AlertBadge, DebtorDetailDrawer } from "@/components/debtor";
 import { UyapExportButton } from "@/components/uyap-export/UyapExportButton";
-import { DueModal, CollectionModal, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
+import { DueModal, CollectionModal, SecurityDepositPanel, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
 import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
@@ -3350,7 +3350,9 @@ export default function CaseDetailPage() {
                             : posted
                               ? 'Dağıtım kesinleşti'
                               : allocationHeld
-                                ? 'Mahsubu bekliyor (borçtan düşülmedi)'
+                                ? isPaymentRatePendingCollection(col)
+                                  ? 'Ödeme günü kuru bekliyor (borçtan düşülmedi)'
+                                  : 'Mahsubu bekliyor (borçtan düşülmedi)'
                                 : status === 'CONFIRMED'
                                 ? 'Onaylandı'
                                 : status === 'PENDING'
@@ -3418,6 +3420,8 @@ export default function CaseDetailPage() {
                       <p className="text-[9px] text-gray-400 text-center py-2">Henüz ödeme yok</p>
                     )}
                   </div>
+                  {/* Soru 25-A: teminat ödeme değildir; ayrı listelenir */}
+                  {!recoveryDenied && <SecurityDepositPanel caseId={caseData.id} currency={caseData.currency} payments={collections} />}
                 </div>
               </div>
             </div>
@@ -4879,6 +4883,8 @@ export default function CaseDetailPage() {
           onSuccess={refreshCollectionDependentViews}
           debtors={caseData.debtors || []}
           defaultCurrency={caseData.currency}
+          caseRateType={caseData.fxRateType}
+          claimItems={caseData.claimItems}
         />
       )}
 

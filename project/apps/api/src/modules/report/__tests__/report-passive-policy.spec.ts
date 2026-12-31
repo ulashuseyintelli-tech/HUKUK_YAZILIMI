@@ -1,3 +1,4 @@
+import { DEBT_SIDE_LEDGER } from "../../../common/collection-confirmed.util";
 import { ReportService } from "../report.service";
 
 const collectionService = {
@@ -93,7 +94,7 @@ describe("PR-RE2 report passive policy", () => {
 
     expect(prisma.collection.findMany).toHaveBeenCalledWith({
       where: { tenantId: "tenant-1", caseId: "case-1", status: "CONFIRMED" },
-      include: { allocations: true },
+      include: { allocations: true, ledgerEntries: DEBT_SIDE_LEDGER }, // S7-A: kurla çevrilen TL ödeme dövizle sayılır
     });
     expect(result.collectionDetails.totalCollected).toBe(40);
     expect(result.balance.remainingDebt).toBe(60);

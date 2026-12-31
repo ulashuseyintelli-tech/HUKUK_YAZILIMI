@@ -16,6 +16,11 @@ export const COLLECTION_SPLIT_CREATE_REFUSAL = {
   code: COLLECTION_SPLIT_UNVERIFIED_CODE,
   message: `Bu dönemdeki bir tahsilatın anapara ve faiz ayrımı doğrulanamadı; ekstre oluşturulmadı ve hiçbir kayıt değişmedi. ${CHECK}`,
 };
+/** Soru 50-A: aynı kod, kendi nedeniyle. */
+export const UNLEDGERED_COLLECTION_CREATE_REFUSAL = {
+  code: COLLECTION_SPLIT_UNVERIFIED_CODE,
+  message: 'Dosyada mahsup kaydı olmayan eski tahsilat var; ekstre oluşturulmadı ve hiçbir kayıt değişmedi. Önce tahsilatın mahsup kaydını tamamlatın.',
+};
 export const COLLECTION_SPLIT_EXPORT_REFUSAL = {
   code: COLLECTION_SPLIT_UNVERIFIED_CODE,
   message: `Bu ekstredeki bir tahsilatın anapara ve faiz ayrımı doğrulanamadı; belge indirilemez ve gönderilemez. ${CHECK} Ardından ekstreyi yenileyin.`,

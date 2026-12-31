@@ -181,9 +181,10 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     await db.clientStatementNativeSet.findMany({ where: { clientId }, include: { documents: true }, orderBy: { id: 'asc' } }),
     await db.auditLog.count({ where: { tenantId: tenant.tenantId } }), await db.ledgerEntry.count({ where: { case: { clientId } } }),
   ]);
-  const refused = async (res: request.Response, clientId: string) => {
+  const AYRIM = /anapara ve faiz ayrımı doğrulanamadı/, KAYITSIZ = /mahsup kaydı olmayan eski tahsilat/; // soru 50-A: eksik kayıt kendi nedenini yazar
+  const refused = async (res: request.Response, clientId: string, neden = AYRIM) => {
     expect([res.status, res.body.code]).toEqual([409, CODE]);
-    expect(res.body.message).toMatch(/anapara ve faiz ayrımı doğrulanamadı/);
+    expect(res.body.message).toMatch(neden);
     const { displayName } = await db.client.findUniqueOrThrow({ where: { id: clientId } });
     for (const trace of ['400', '1000', '1.000', displayName!, 'YR4B']) expect(res.body.message).not.toContain(trace);
   };
@@ -205,7 +206,7 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
       ['faiz bir kuruş fazla', [['POST_INTEREST', 400.01], ['PRINCIPAL', 599.99]]],
     ])('%s → 409', async (_label, split) => {
       const f = await seed(split);
-      await refused(await create(f), f.clientId);
+      await refused(await create(f), f.clientId, split ? AYRIM : KAYITSIZ);
     });
   });
 
@@ -235,7 +236,7 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
   it('aynı gün iki ödeme: önce kaydedilen sonradan mahsup edildiyse ekstre üretilir; faiz ikisinde de sayılmışsa ya da mahsup kaydı yoksa durur', async () => {
     const f = await seed(null);
     await pay(f, RIGHT);
-    await refused(await ROUTES['genel ekstre'](f), f.clientId); // ilk ödemenin mahsup kaydı yok
+    await refused(await ROUTES['genel ekstre'](f), f.clientId, KAYITSIZ); // ilk ödemenin mahsup kaydı yok
     await allocate(f.collectionId, WRONG); // faiz karşılandı: tamamı anapara
     const ok = await ROUTES['genel ekstre'](f);
     expect([ok.status, ok.body.message]).toEqual([201, undefined]);
@@ -244,18 +245,20 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     await refused(await http('post', `/client-statements/${ok.body.id}/supersede`, body), f.clientId);
   });
 
-  it('faizsiz dosya mahsup kaydı olmasa da etkilenmez; alacak kalemi olmayan ya da faizi hesaplanamayan dosya durur', async () => {
+  it('mahsup kaydı olmayan tahsilat faizsiz dosyada da ekstreyi durdurur; kaydı olan faizsiz dosya etkilenmez (soru 50-A)', async () => {
     const file = async (seedItems: (caseId: string) => Promise<unknown>) => {
       const clientId = await newClient();
       const c = await newCase(clientId);
       await seedItems(c.caseId);
-      await pay(c, null);
-      return { clientId, ...c };
+      return { clientId, ...c, collectionId: await pay(c, null) };
     };
-    expect((await ROUTES['genel ekstre'](await file((id) => claim(id, 'PRINCIPAL', 10_000, INTEREST_FREE)))).status).toBe(201);
+    const faizsiz = await file((id) => claim(id, 'PRINCIPAL', 10_000, INTEREST_FREE));
+    await refused(await ROUTES['genel ekstre'](faizsiz), faizsiz.clientId, KAYITSIZ);
+    await allocate(faizsiz.collectionId, [['PRINCIPAL', 1000]]);
+    expect((await ROUTES['genel ekstre'](faizsiz)).status).toBe(201);
     for (const items of [async () => undefined, (id: string) => claim(id, 'PRINCIPAL', 10_000)]) {
       const f = await file(items);
-      await refused(await ROUTES['genel ekstre'](f), f.clientId);
+      await refused(await ROUTES['genel ekstre'](f), f.clientId, KAYITSIZ);
     }
   });
 
@@ -263,7 +266,7 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     const f = await seed(WRONG);
     const clean = await newCase(f.clientId);
     await claim(clean.caseId, 'PRINCIPAL', 10_000, INTEREST_FREE);
-    await pay(clean, null);
+    await pay(clean, [['PRINCIPAL', 1000]]);
     expect((await ROUTES['dosya ekstresi']({ clientId: f.clientId, caseId: clean.caseId })).status).toBe(201);
     await refused(await ROUTES['dosya ekstresi'](f), f.clientId);
     const other = await newClient();
@@ -375,7 +378,7 @@ describeDb('YR-4b — ekstrede tahsilatın anapara / faiz ayrımı doğrulanır'
     const f = await seed();
     const old = await newCase(f.clientId);
     await claim(old.caseId, 'PRINCIPAL', 10_000, accruing(START));
-    await db.collectionDisposition.update({ where: { collectionId: await pay(old, null) }, data: { manualReversalRequiredAt: new Date('2026-10-12T00:00:00Z') } });
+    await db.collectionDisposition.update({ where: { collectionId: await pay(old, [['PRINCIPAL', 1000]]) }, data: { manualReversalRequiredAt: new Date('2026-10-12T00:00:00Z') } });
     const set = await ROUTES['para birimi başına ekstre'](f);
     expect([set.status, set.body.message]).toEqual([201, undefined]);
     expect((await http('get', `/client-statement-sets/${set.body.id}/pdf/TRY`)).status).toBe(200);

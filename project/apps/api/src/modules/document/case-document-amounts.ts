@@ -25,7 +25,7 @@ import {
   readFilingSelection,
   type FilingClaims,
 } from '../template-engine/filing-claims';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertWrittenRatesMatchTable, readFilingEngine } from '../template-engine/filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from '../template-engine/filing-output-gates';
 import { isConvertingForm, isForeignCurrency, type FxClaimOutput } from '../template-engine/fx-claim-output';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
@@ -94,6 +94,8 @@ export async function readCaseDocumentAmounts(
   if (!status.toplamGosterilebilir) return unknown(templateTotalsCurrencyRejection(status));
 
   try {
+    const collectionStop = await unledgeredCollectionStop({ prisma: deps.prisma, actorUserId }, tenantId, caseRecord.id);
+    if (collectionStop) return unknown(engineStopError(collectionStop));
     if (cutoff === 'TAKIP_GUNU') {
       // Oran yoksa takip talebi de üretilmez; ödeme emri tek başına çıkmaz. Asıl alacağı olmayan dosyada (ör. ilam vekâlet
       // ücreti) faiz öteki kalemlere istenir; aynı denetim geçerlidir.

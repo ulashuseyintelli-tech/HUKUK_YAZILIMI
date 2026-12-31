@@ -92,6 +92,52 @@ export async function reprojectExternalCaseAfterCancelInTx(
   });
 }
 
+/**
+ * S32-A: iptal edilmiş haricî dosya makbuzu yeniden kaydedilince tutar, son gün ve durum aynı işlemde yeniden kurulur; ilk girişteki kurallar
+ * geçerlidir. Elle kapatılmış dosya açılmaz.
+ *
+ * <remarks>Çağrıldığı yerler: CollectionService.reenterCancelled().</remarks>
+ */
+export async function reprojectExternalCaseAfterReentryInTx(
+  tx: Tx,
+  auditService: Pick<AuditService, 'logInTransaction'>,
+  input: { tenantId: string; caseId: string; collectionId: string; sourceId: string; amount: number; actorUserId: string },
+): Promise<void> {
+  const { tenantId, caseId } = input;
+  const id = externalCaseIdOfReceipt(input.sourceId);
+  await tx.$queryRaw`SELECT "id" FROM "ExternalCase" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+  const current = await tx.externalCase.findFirstOrThrow({ where: { id, tenantId } });
+  const { _sum, _max } = await tx.collection.aggregate({
+    where: { ...externalCaseReceiptsWhere(tenantId, id), caseId, status: 'CONFIRMED' }, _sum: { amount: true }, _max: { date: true },
+  });
+  const received = _sum.amount ?? new Prisma.Decimal(0);
+  const next: Status = current.attachmentStatus === 'KAPANDI' ? { attachmentStatus: 'KAPANDI', closureReason: current.closureReason }
+    : received.gte(current.claimAmount) ? { attachmentStatus: 'KAPANDI', closureReason: 'FULLY_COLLECTED' } : { attachmentStatus: 'TAHSIL_BASLADI', closureReason: null };
+  const changed = next.attachmentStatus !== current.attachmentStatus;
+  const now = new Date();
+  await tx.externalCase.update({
+    where: { id },
+    data: {
+      receivedAmount: received,
+      lastReceivedAt: _max.date,
+      notes: [current.notes, `[Collection yeniden kayıt:${input.collectionId}] [${now.toLocaleDateString('tr-TR')}] İptal edilen alacak haczi tahsilatı yeniden kaydedildi.`].filter(Boolean).join('\n'),
+      ...(changed ? { ...next, statusSource: 'SYSTEM_DERIVED' as const, statusChangedAt: now, statusChangedBy: null } : {}),
+    },
+  });
+  if (!changed) return;
+  await auditService.logInTransaction(tx, {
+    tenantId,
+    action: EXTERNAL_CASE_STATUS_TRANSITION_AUDIT_ACTION,
+    entityType: 'EXTERNAL_CASE',
+    entityId: id,
+    description: 'Dış dosya durumu, iptal edilen tahsilat yeniden kaydedildiği için sistem tarafından güncellendi.',
+    metadata: {
+      fromStatus: current.attachmentStatus, toStatus: next.attachmentStatus, statusSource: 'SYSTEM_DERIVED', closureReason: next.closureReason,
+      collectionId: input.collectionId, reenteredBy: input.actorUserId,
+    },
+  });
+}
+
 async function statusAfterCancel(tx: Tx, current: ExternalCase, received: Prisma.Decimal): Promise<Status> {
   const unchanged = { attachmentStatus: current.attachmentStatus, closureReason: current.closureReason };
   const derived = current.statusSource === 'SYSTEM_DERIVED'

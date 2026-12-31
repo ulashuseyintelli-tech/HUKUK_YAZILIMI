@@ -25,7 +25,8 @@ import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/o
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
-import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, type StatementSplitScope } from './client-statement-collection-split';
+import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, UNLEDGERED_COLLECTION_CREATE_REFUSAL, type StatementSplitScope } from './client-statement-collection-split';
+import { hasUnledgeredCollection } from '../interest-engine/orchestration/unledgered-collections';
 import { caseAllocationVerified, countedCollections, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { isConvertedToTry } from '../interest-engine/orchestration/fx-claim-conversion';
@@ -554,6 +555,15 @@ export class ClientStatementService {
   }
 
   /**
+   * Soru 50-A: ekstrenin dosyalarından birinde dönem sonuna kadar mahsup kaydı olmayan eski tahsilat varsa ekstre üretilmez (kayıt yazılmaz).
+   *
+   * <remarks>Çağrıldığı yerler: collect(), collectClientLevel(), collectNativeClientLevel() → üretim ve yenileme</remarks>
+   */
+  private async assertNoUnledgeredCollection(reader: Prisma.TransactionClient, tenantId: string, caseIds: readonly string[], periodEnd: Date): Promise<void> {
+    if (await hasUnledgeredCollection(reader, { tenantId, caseIds }, periodEnd.toISOString().slice(0, 10))) throw new ConflictException(UNLEDGERED_COLLECTION_CREATE_REFUSAL);
+  }
+
+  /**
    * YR-4b: üretilmiş belge dışa aktarılmadan / gönderilmeden önce aynı ölçüm. Yalnız okur; belge ve teslim kaydı değişmez.
    *
    * <remarks>
@@ -601,6 +611,7 @@ export class ClientStatementService {
       currencies.add(currency);
     };
     for (const row of observations) if (row.count > 0) add(row.currency);
+    await this.assertNoUnledgeredCollection(reader, tenantId, links.map((link) => link.caseId), periodEnd);
     const balances = new Map<string, CaseBalanceResult>();
     // K1-B: ortak dosyanın faizi bu müvekkilin belgesine girmez → hesaplanmaz, para birimi belgesi de açmaz.
     for (const caseId of [...await soleClientCaseIds(reader, tenantId, clientId, links.map(x => x.caseId))].sort()) {
@@ -658,6 +669,7 @@ export class ClientStatementService {
 
     // E1: ekstreye girecek kaynaklar (devir dahil) yalnız TL ise üretim sürer; aksi halde HİÇBİR kayıt yazılmadan reddedilir.
     if (!native) await this.assertClientLevelSourceCurrency(tenantId, clientId, ccIds, periodStart, periodEnd);
+    if (!native) await this.assertNoUnledgeredCollection(db, tenantId, ccRows.map((row) => row.caseId), periodEnd);
     if (!native) await this.assertCollectionSplit(db, { tenantId, clientId, caseId: null, periodStart, periodEnd });
 
     // ── opening = dönem ÖNCESİ net CLIENT_SPECIFIC pozisyon (devir) ──
@@ -999,6 +1011,7 @@ export class ClientStatementService {
       balance?.id ?? null,
       ledgerOwner,
     );
+    await this.assertNoUnledgeredCollection(this.prisma, tenantId, [caseId], periodEnd);
     if (statementCaseClientId) await this.assertCollectionSplit(this.prisma, { tenantId, clientId, caseId, periodStart, periodEnd });
 
     if (balance) {
@@ -1335,35 +1348,47 @@ export class ClientStatementService {
           collectionId: { in: collectionIds },
           entryType: 'PAYMENT',
           status: 'CONFIRMED',
-          currency: currency,
+          // S7-A, S52-A: kurla borca sayılan ödemenin defteri borcun para birimindedir; müvekkile ödenen ise tahsilatın para birimidir
+          OR: [{ currency }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }, ...(currency === 'TRY' ? [] : [{ currency: 'TRY', collection: { is: { currency } } }])],
         },
-        claimItem: {
-          tenantId,
-          itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] },
-          currency: currency,
-        },
+        claimItem: { tenantId, itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] } },
       },
       select: {
         id: true,
         amount: true,
-        ledgerEntry: { select: { collectionId: true, caseId: true, currency: true } },
+        debtAmount: true,
+        ledgerEntry: { select: { id: true, collectionId: true, caseId: true, currency: true } },
         claimItem: { select: { caseId: true, tenantId: true, currency: true, itemType: true } },
       },
       orderBy: { id: 'asc' },
     });
 
+    // Kur kaydı yalnız çevrilmiş ödeme varsa okunur: kısıtlı rol bu tabloyu okuyamaz, öteki ekstreler etkilenmez
+    const convertedEntryIds = [...new Set(allocations.filter(({ ledgerEntry }) => ledgerEntry.currency !== currency).map(({ ledgerEntry }) => ledgerEntry.id))];
+    const conversions = new Map((convertedEntryIds.length === 0 ? [] : await reader.collectionFxConversion.findMany({
+      where: { tenantId, ledgerEntryId: { in: convertedEntryIds }, paymentCurrency: currency, reversedAt: null }, select: { ledgerEntryId: true, paymentAmount: true, rate: true },
+    })).map((row) => [row.ledgerEntryId, row]));
+    // Kuruş yuvarlaması ödemenin tutarını aşmaz: bir ödemenin payları birlikte sınırlanır
+    const left = new Map([...conversions].map(([id, row]) => [id, row.paymentAmount]));
+    const paidInterest = ({ amount, debtAmount, ledgerEntry: { id } }: (typeof allocations)[number]): Prisma.Decimal => {
+      const conversion = conversions.get(id);
+      if (!conversion) return debtAmount ?? amount;
+      const share = Prisma.Decimal.min((debtAmount ? debtAmount.div(conversion.rate) : amount.times(conversion.rate)).toDecimalPlaces(2), left.get(id)!);
+      left.set(id, left.get(id)!.minus(share));
+      return share;
+    };
     const result = new Map<string, CollectedInterestShare[]>();
     for (const disposition of eligibleDispositions) {
       const exactAllocations = allocations
         .filter((allocation) =>
           allocation.ledgerEntry.collectionId === disposition.collectionId
           && allocation.ledgerEntry.caseId === disposition.caseId
-          && allocation.ledgerEntry.currency === disposition.currency
+          && (allocation.ledgerEntry.currency === disposition.currency || conversions.has(allocation.ledgerEntry.id))
           && allocation.claimItem.tenantId === tenantId
           && allocation.claimItem.caseId === disposition.caseId
-          && allocation.claimItem.currency === disposition.currency,
+          && (allocation.claimItem.currency === allocation.ledgerEntry.currency || Boolean(allocation.debtAmount)),
         )
-        .map((allocation) => ({ id: allocation.id, amount: allocation.amount }));
+        .map((allocation) => ({ id: allocation.id, amount: paidInterest(allocation) }));
       const shares = projectCollectedInterestShares({
         dispositionTotal: disposition.totalAmount,
         allocations: exactAllocations,

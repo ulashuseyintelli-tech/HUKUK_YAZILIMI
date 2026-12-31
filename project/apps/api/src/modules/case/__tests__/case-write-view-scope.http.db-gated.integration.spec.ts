@@ -109,6 +109,8 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
       (await db.collection.create({ data: { tenantId, caseId, amount: 10, type: "BANK_TRANSFER", date: new Date("2026-01-02T00:00:00Z"), idempotencyKey: randomUUID(), status, description: note } as never })).id;
     const collectionId = await collection("PENDING");
     const confirmedId = await collection("CONFIRMED");
+    // Soru 50-A / 49-A: mahsup kaydı olmayan tahsilat dosyayı kapattırmaz
+    await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: confirmedId, entryType: "PAYMENT", status: "CONFIRMED", amount: 10, currency: "TRY", entryDate: new Date("2026-01-02T00:00:00Z") } });
     const eventId = (await db.calendarEvent.create({ data: { tenantId, caseId, title: note, date: new Date("2027-01-02T00:00:00Z"), type: "DURUSMA", createdById: s.user } })).id;
     return { caseId, fileNumber, note, noteId, caseDebtorId, caseLawyerId, caseStaffId, dueId, claimItemId, collectionId, confirmedId, eventId };
   };
@@ -193,6 +195,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     { name: "POST /cases/:id/collections", verb: "post", path: (t) => `/cases/${t.caseId}/collections`, body: receipt, ...finance },
     { name: "PATCH /cases/:id/collections/:collectionId", verb: "patch", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, body: () => ({ notes: "EK09" }), ok: 200, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/cancel", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/cancel`, body: () => ({ reason: "EK09" }), ok: 201, nested: true },
+    { name: "POST /cases/:id/collections/:collectionId/reentry", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/reentry`, body: () => ({ reason: "EK09" }), ...finance, ok: 409, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/allocation/complete", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/allocation/complete`, body: (t) => ({ caseDebtorId: t.caseDebtorId }), ...finance, ok: 409, nested: true },
     { name: "DELETE /cases/:id/collections/:collectionId", verb: "delete", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, ok: 409, nested: true },
     { name: "POST /case-status/:caseId/change", verb: "post", path: (t) => `/case-status/${t.caseId}/change`, body: () => ({ status: "SULH", reason: "EK09" }), ok: 201 },

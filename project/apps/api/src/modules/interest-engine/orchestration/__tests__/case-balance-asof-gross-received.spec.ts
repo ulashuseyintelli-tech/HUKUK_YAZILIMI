@@ -51,6 +51,12 @@ const held = (id: string, collectionId: string, remaining: number, sourceLedgerE
   id, collectionId, sourceLedgerEntryId, amount: remaining, remainingAmount: remaining, currency: 'TRY', status: 'HELD',
 });
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 async function run(opts: {
   items: unknown[];
   collections?: unknown[];
@@ -61,7 +67,7 @@ async function run(opts: {
   const prisma = {
     case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: null }) },
     claimItem: { findMany: async () => opts.items },
-    ledgerEntry: { findMany: async () => opts.ledger ?? [] },
+    ledgerEntry: { findMany: async () => opts.ledger ?? mahsubu(opts.collections ?? []) },
     collection: { findMany: async () => opts.collections ?? [] },
     collectionOverpayment: { findMany: async () => opts.overpayments ?? [] },
     icrabotTimelineEntry: { findMany: async () => [] },
@@ -83,7 +89,7 @@ describe('K3-L TK-3: hesap tarihinden sonraki ödeme o tarihin bakiyesine girmez
     expect(result.totalDue).toBe(1100);
     expect((result.finalDebtStates ?? []).find((s) => s.claimId === 'A')).toMatchObject({ principal: 1000, accruedInterest: 100 });
     expect(result.allocations ?? []).toEqual([]);
-    expect(balance.paymentsAfterAsOf).toEqual([{ id: 'p1', date: '2026-05-01', amount: 100, currency: 'TRY', source: 'BANKA' }]);
+    expect(balance.paymentsAfterAsOf).toEqual([{ id: 'defter-p1', date: '2026-05-01', amount: 100, currency: 'TRY', source: 'BANKA' }]);
 
     expect(display.status).toBe('OK');
     expect(display.currencies[0]).toMatchObject({ interest: 100, claimRemaining: 1100, collected: 0 });
@@ -122,8 +128,8 @@ describe('K3-L TK-3: hesap tarihinden sonraki ödeme o tarihin bakiyesine girmez
       asOf: '2026-04-11',
     });
     const allocatedPaymentIds = new Set((balance.currencyResults[0].result!.allocations ?? []).map((step) => step.paymentId));
-    expect([...allocatedPaymentIds]).toEqual(['p0']);
-    expect(balance.paymentsAfterAsOf!.map((payment) => payment.id)).toEqual(['p1']);
+    expect([...allocatedPaymentIds]).toEqual(['defter-p0']);
+    expect(balance.paymentsAfterAsOf!.map((payment) => payment.id)).toEqual(['defter-p1']);
   });
 });
 
@@ -181,7 +187,7 @@ describe('K3-L TK-4: aynı tahsilatın bekletilen kısmı brüt tahsilatta iki k
       overpayments: [held('op1', 'c1', 200)],
       asOf: '2026-02-01',
     });
-    expect(balance.paymentsAfterAsOf!.map((payment) => payment.id)).toEqual(['c1']);
+    expect(balance.paymentsAfterAsOf!.map((payment) => payment.id)).toEqual(['defter-c1']);
     expect(display.totals.grossReceivedAmount).toBe(0);
     // Bekletilen kaydın kendisi bugünkü durum olarak aynen gösterilir (kayıt değişmedi)
     expect(display.totals.heldOverpaymentAmount).toBe(200);

@@ -6,11 +6,13 @@ import { resolveCaseLiabilityAllocationScope } from "../claim-liability/claim-li
 import { PrismaService } from "../../prisma/prisma.service";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
+import { assertDesignatedDebt } from "../collection/debt-designation";
 import { isExternalRealizedReceipt } from "../collection/collection.service";
-import { collectionCurrencyRefusal } from "../collection/collection-currency-refusal";
+import { collectionCurrencyRefusal, debtCurrencyOf, isLiraPaymentOnFxCase } from "../collection/collection-currency-refusal";
+import { convertedDebtRefusal, PAYMENT_RATE_SHARED_LIABILITY, sharedLiabilityRefusal } from "../collection/payment-rate";
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import { caseAllocationVerified } from "../interest-engine/orchestration/collection-split-check";
-import { isConvertingForm, isForeignCurrency } from "../template-engine/fx-claim-output";
+import { convertedDebtOf, isViewable, viewItemsInDebt, type ConvertedDebt } from "../interest-engine/orchestration/converted-debt";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
 import {
   PaymentPreviewLiabilityDto,
@@ -26,6 +28,7 @@ const RESTRICTED_PREVIEW_CHANNELS = new Set(["HACIZ", "ICRA_DAIRESI"]);
 const ELIGIBLE_CLIENT_ROLES = ["ALACAKLI", "ORTAK_ALACAKLI"];
 const DEFAULT_CURRENCY = "TRY";
 const ZERO = new Prisma.Decimal(0);
+const HELD_INTEREST = "ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED";
 
 type PreviewArgs = {
   tenantId: string;
@@ -126,12 +129,13 @@ export class CasePaymentPreviewService {
 
     const caseRow = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { id: true, currency: true, caseStatus: true, fxClaimForm: true },
+      select: { id: true, currency: true, caseStatus: true, fxClaimForm: true, fxRate: true, exchangeDate: true },
     });
     if (!caseRow) throw new NotFoundException("Dosya bulunamadi");
 
     const currency = normalizeCurrency(input.currency, caseRow.currency);
     await this.assertCaseDebtorScope(tenantId, caseId, input.caseDebtorId);
+    if (input.designatedClaimItemId) await assertDesignatedDebt(this.prisma, { tenantId, caseId }, { claimItemId: input.designatedClaimItemId });
 
     const warnings: string[] = [];
     const blockingReasons: string[] = [];
@@ -143,17 +147,29 @@ export class CasePaymentPreviewService {
       where: { tenantId, caseId, status: ClaimItemStatus.ACTIVE },
       select: { currency: true },
     });
+    const writtenCurrency = input.currency?.trim().toUpperCase();
+    // S7-A: fiilî ödeme kuruyla istenen döviz alacağına TL ödeme kaydedilir, kuru yazılana kadar borca sayılmaz
+    // S52-A: alacak TL'ye çevrildiyse döviz ödeme kurunu bekler, TL ödeme doğrudan TL borçtan düşer
+    const convertedDebt = convertedDebtOf(caseRow);
+    const debtCurrency = debtCurrencyOf({ caseCurrency: caseRow.currency, fxClaimForm: caseRow.fxClaimForm });
+    const awaitsRate = isLiraPaymentOnFxCase({ collectionCurrency: writtenCurrency, caseCurrency: caseRow.currency, fxClaimForm: caseRow.fxClaimForm })
+      || (convertedDebt !== null && writtenCurrency === caseRow.currency);
+    const debtRefusal = writtenCurrency === debtCurrency ? convertedDebtRefusal(convertedDebt, asOfDate) : null;
+    const sharedLiability = awaitsRate || convertedDebt ? await sharedLiabilityRefusal(this.prisma, { tenantId, caseId }) : null;
     const refusal = collectionCurrencyRefusal({
-      collectionCurrency: input.currency?.trim().toUpperCase(),
+      collectionCurrency: writtenCurrency,
       caseCurrency: caseRow.currency,
       itemCurrencies: activeItems.map((item) => item.currency),
-    });
-    if (refusal) {
+      fxClaimForm: caseRow.fxClaimForm,
+    }) ?? (sharedLiability ? { code: PAYMENT_RATE_SHARED_LIABILITY, message: sharedLiability, collectionCurrency: currency, caseCurrency: String(caseRow.currency) } : null)
+      ?? (debtRefusal ? { ...debtRefusal, message: debtRefusal.message.replace(/ödeme borca sayılmadı/i, (text) => `${text[0]}deme kaydedilmedi`), collectionCurrency: currency, caseCurrency: String(caseRow.currency) } : null);
+    if (refusal || awaitsRate) {
+      if (!refusal) warnings.push("ALLOCATION_HELD_PAYMENT_RATE_PENDING", "DISTRIBUTION_DEFERRED_UNTIL_ALLOCATION_COMPLETED");
       const paymentAmount = moneyToNumber(amount);
       // Kalan borç yalnız ödeme dosyanın para birimindeyse gösterilir; başka para birimindeki tutarla karşılaştırılmaz.
-      const outstanding = refusal.collectionCurrency === refusal.caseCurrency
+      const outstanding = refusal && refusal.collectionCurrency === refusal.caseCurrency
         ? await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings)
-        : { amount: null, reason: "Ödeme dosyanın para biriminde olmadığı için kalan borçla karşılaştırılmadı." };
+        : { amount: null, reason: refusal ? "Ödeme borcun para biriminde olmadığı için kalan borçla karşılaştırılmadı." : "Ödeme günü kuru yazılana kadar ödemenin borçtan ne kadar düşeceği hesaplanmaz." };
       const remaining = outstanding.amount && moneyToNumber(outstanding.amount);
       return {
         nonPersistent: true,
@@ -163,14 +179,14 @@ export class CasePaymentPreviewService {
         input: {
           amount: paymentAmount,
           ...(paymentDate ? { paymentDate } : {}),
-          currency: refusal.collectionCurrency,
+          currency: refusal?.collectionCurrency ?? currency,
           ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
           caseDebtorId: input.caseDebtorId || null,
         },
         acceptance: {
-          wouldAccept: false,
-          blockingReasons: [...blockingReasons, refusal.code],
-          blockingDetails: [{ code: refusal.code, message: refusal.message }],
+          wouldAccept: !refusal && blockingReasons.length === 0,
+          blockingReasons: [...blockingReasons, ...(refusal ? [refusal.code] : [])],
+          ...(refusal ? { blockingDetails: [{ code: refusal.code, message: refusal.message }] } : {}),
           warnings,
         },
         balanceImpact: {
@@ -187,12 +203,12 @@ export class CasePaymentPreviewService {
 
     // K3-L (owner kararı 2026-09-28): yalnız bazı borçlulara bağlı kalem varsa ödeyen borçlu zorunlu; kalan borç
     // yalnız o borçlunun sorumlu olduğu kalemlerden (faiz hariç — borçlu bazlı kanonik bakiye ayrı iş).
-    const payerScope = await this.resolvePayerScope(tenantId, caseId, currency, input.caseDebtorId);
+    const payerScope = await this.resolvePayerScope(tenantId, caseId, currency, input.caseDebtorId, convertedDebt);
     // YR-4: kayıt yolu önce işlemiş faizi sorar; karşılanmıyorsa kalan tutar reddine sıra gelmez, tahsilatın tamamı bekletilir.
-    const interestHeld =
-      payerScope.status !== "PAYER_REQUIRED" && payerScope.status !== "PAYER_NOT_LIABLE" &&
-      (await this.isHeldForAccruedInterest(tenantId, caseId, asOfDate, amount, input.caseDebtorId, warnings));
-    if (interestHeld) warnings.push("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
+    const planHold = payerScope.status === "PAYER_REQUIRED" || payerScope.status === "PAYER_NOT_LIABLE" ? null
+      : await this.allocationHoldOf(tenantId, caseId, asOfDate, amount, input, warnings);
+    const interestHeld = planHold !== null;
+    if (planHold) warnings.push(planHold);
     // Seçimlik sorumluluk: borçlunun kapasitesini aşan tutar kayıttan ÖNCE gösterilir. Haciz / icra dairesi kaynağında
     // aşan ödeme mahsup edilmez → açıklayıcı ENGEL (yine de gelen tahsilat kaydedilir ve tamamı bekletilir).
     const restrictedSource =
@@ -227,6 +243,7 @@ export class CasePaymentPreviewService {
       tenantId,
       caseId,
       payerScope,
+      asOfDate,
       amount,
       input,
       restrictedSource,
@@ -241,9 +258,6 @@ export class CasePaymentPreviewService {
       interestHeld ||
       liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" ||
       remainder?.handling === "ALLOCATION_HELD";
-
-    // Alacağı Türk Lirasına çevrilen dosyada dövizle alınan ödeme borca sayılamaz ve kaydedilince hesap durur; bekletilen ödeme hesabı durdurmaz
-    if (!allocationHeld && isForeignCurrency(currency) && isConvertingForm(caseRow.fxClaimForm)) warnings.push("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
 
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
       payerScope.status === "SCOPED"
@@ -314,24 +328,29 @@ export class CasePaymentPreviewService {
     };
   }
 
-  /** Caller: preview(). Ölçüm yapılamazsa önizleme sonuç uydurmaz, uyarır; kayıt anında sunucu yeniden denetler. */
-  private async isHeldForAccruedInterest(
-    tenantId: string, caseId: string, day: string, amount: Prisma.Decimal, caseDebtorId: string | undefined, warnings: string[],
-  ): Promise<boolean> {
-    if (!this.summaryEngine) return false;
+  /** Mahsup bekletilecekse uyarı kodu; yoksa null. Caller: preview(). Ölçüm yapılamazsa önizleme sonuç uydurmaz, uyarır; kayıt anında sunucu yeniden denetler. */
+  private async allocationHoldOf(
+    tenantId: string, caseId: string, day: string, amount: Prisma.Decimal, input: PaymentPreviewRequestDto, warnings: string[],
+  ): Promise<string | null> {
+    if (!this.summaryEngine) return null;
     try {
-      if (!(await this.summaryEngine.assessAccruedInterestCoverage(this.prisma, tenantId, caseId, new Date(`${day}T00:00:00.000Z`))).covered) return true;
-      return await this.summaryEngine.paymentHitsUnsettledReversal(this.prisma, tenantId, caseId, moneyToNumber(amount), await this.payerOptions(caseId, caseDebtorId));
+      const coverage = await this.summaryEngine.assessAccruedInterestCoverage(this.prisma, tenantId, caseId, new Date(`${day}T00:00:00.000Z`));
+      if (!coverage.covered) return coverage.reason === "EARLIER_PAYMENT_RATE_PENDING" ? "ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING" : HELD_INTEREST;
+      const hold = await this.summaryEngine.paymentPlanHold(this.prisma, tenantId, caseId, moneyToNumber(amount), await this.planOptions(caseId, input, day));
+      return hold === null ? null : hold === "REVERSAL_ALLOCATION_MISSING" ? HELD_INTEREST : `ALLOCATION_HELD_${hold}`;
     } catch {
       warnings.push("ALLOCATION_PLAN_UNAVAILABLE");
-      return false;
+      return null;
     }
   }
 
-  /** Dağıtım planının ödeyen seçenekleri. Callers: isHeldForAccruedInterest(), resolveUnreconcilableRemainder(). */
-  private async payerOptions(caseId: string, caseDebtorId?: string) {
+  /** Dağıtım planının seçenekleri: ödeyen borçlu, ödeme günü ve seçilen alacak. Callers: allocationHoldOf(), resolveUnreconcilableRemainder(). */
+  private async planOptions(caseId: string, { caseDebtorId, designatedClaimItemId }: PaymentPreviewRequestDto, day: string) {
     const payer = caseDebtorId ? await this.prisma.caseDebtor.findFirst({ where: { id: caseDebtorId, caseId }, select: { debtorId: true } }) : null;
-    return { onBehalfDebtorId: payer?.debtorId ?? null, onBehalfCaseDebtorId: caseDebtorId ?? null };
+    return {
+      onBehalfDebtorId: payer?.debtorId ?? null, onBehalfCaseDebtorId: caseDebtorId ?? null,
+      entryDate: new Date(`${day}T00:00:00.000Z`), designatedClaimItemId: designatedClaimItemId ?? null,
+    };
   }
 
   /**
@@ -349,6 +368,7 @@ export class CasePaymentPreviewService {
     tenantId: string;
     caseId: string;
     payerScope: PayerScope;
+    asOfDate: string;
     amount: Prisma.Decimal;
     input: PaymentPreviewRequestDto;
     restrictedSource: boolean;
@@ -364,7 +384,7 @@ export class CasePaymentPreviewService {
     if (!this.summaryEngine) return undefined;
     try {
       const plan = await this.summaryEngine.planPaymentAllocation(
-        this.prisma, tenantId, caseId, moneyToNumber(amount), await this.payerOptions(caseId, input.caseDebtorId),
+        this.prisma, tenantId, caseId, moneyToNumber(amount), await this.planOptions(caseId, input, args.asOfDate),
       );
       if (!plan.ledgerAllocationEnabled || !plan.hasClaimItems || plan.selectionBound || plan.excessAmount <= 0) return undefined;
       return {
@@ -393,17 +413,21 @@ export class CasePaymentPreviewService {
     caseId: string,
     currency: string,
     caseDebtorId?: string,
+    convertedDebt: ConvertedDebt | null = null,
   ): Promise<PayerScope> {
-    const items = await this.prisma.claimItem.findMany({
-      where: { tenantId, caseId, currency, status: ClaimItemStatus.ACTIVE },
-      select: { id: true, amount: true, demandedAmount: true, collectedAmount: true, isAllDebtorsLiable: true, liableDebtorIds: true },
+    const stored = await this.prisma.claimItem.findMany({
+      where: { tenantId, caseId, ...(convertedDebt ? {} : { currency }), status: ClaimItemStatus.ACTIVE },
+      select: { id: true, currency: true, amount: true, demandedAmount: true, collectedAmount: true, isAllDebtorsLiable: true, liableDebtorIds: true },
     });
+    const inDebtCurrency = convertedDebt !== null && isViewable(convertedDebt, stored);
+    const items = inDebtCurrency ? await viewItemsInDebt(this.prisma, { tenantId, caseId }, convertedDebt, stored) : stored;
     // Seçimlik sorumluluk: etkin seçim varsa kapsam ve kapasite seçim kaydından (tahsilat yoluyla AYNI okuyucu).
     const liabilityScope = await resolveCaseLiabilityAllocationScope(this.prisma, {
       tenantId,
       caseId,
       activeItems: items,
       onBehalfCaseDebtorId: caseDebtorId ?? null,
+      inDebtCurrency,
     });
     if (liabilityScope) {
       if (liabilityScope.scope.holdReason === "ON_BEHALF_DEBTOR_REQUIRED") return { status: "PAYER_REQUIRED" };

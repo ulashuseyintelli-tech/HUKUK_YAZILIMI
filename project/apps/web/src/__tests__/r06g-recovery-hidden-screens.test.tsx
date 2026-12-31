@@ -192,6 +192,13 @@ describe('raporlar', () => {
     expect(screen.queryByText('Risk Skoruna Göre Dosyalar')).toBeNull();
   });
 
+  it('genel bakışta döviz tahsilatı Türk Lirası toplamına eklenmez, ayrı satırda yazılır', async () => {
+    m.get.mockResolvedValue({ data: { data: { totalCases: 3, activeCases: 2, closedCases: 1, totalCollection: 777.43, otherCollections: [{ currency: 'USD', amount: 500 }], byTakipTuru: [] } } });
+    show(<ReportsPage />);
+    const card = (await screen.findByText('Toplam Tahsilat')).parentElement as HTMLElement;
+    await waitFor(() => expect(card).toHaveTextContent('777,43 ₺500 USD'));
+  });
+
   it('tahsilat geçmişi: kısmi liste bunu söyler, boş liste "kayıt bulunamadı" demez; ret nedeni görünür', async () => {
     const report = { currency: 'TRY', recoveryHidden: true, summary: { totalCollected: 0, totalPending: 0, totalCancelled: 0, collectionCount: 0, averageAmount: 0 }, byChannel: [], bySource: [], byMonth: [], collections: [], generatedAt: '2026-10-18T00:00:00Z' };
     m.get.mockResolvedValue({ data: { data: report } });

@@ -5,9 +5,12 @@ import {
   IsDateString,
   IsNumber,
   IsArray,
+  IsBoolean,
+  IsObject,
   ValidateNested,
   Min, MaxLength } from 'class-validator';
 import { Type } from "class-transformer";
+import type { DebtDesignation } from "../debt-designation";
 
 // Tahsilat Türü
 export enum CollectionType {
@@ -158,6 +161,16 @@ export class CreateCollectionDto {
   @MaxLength(200)
   forwardingOfficeName?: string;
 
+  /** Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı kişi tarafından onaylandı */
+  @IsOptional()
+  @IsBoolean()
+  confirmedNotSecurityDeposit?: boolean;
+
+  /** S22-A (TBK 101): borçlunun bildirimiyle ya da makbuzla seçilen asıl alacak; içerik servis katmanında denetlenir */
+  @IsOptional()
+  @IsObject()
+  debtDesignation?: DebtDesignation;
+
   // Otomatik mahsup yapılsın mı?
   @IsOptional()
   autoAllocate?: boolean;
@@ -192,6 +205,11 @@ export class UpdateCollectionDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  /** Soru 25-A: yeni açıklamada teminat geçse de para teminat değildir */
+  @IsOptional()
+  @IsBoolean()
+  confirmedNotSecurityDeposit?: boolean;
 }
 
 // Tahsilat İptal DTO
@@ -232,8 +250,14 @@ export interface CoverCalculation {
   /** K3-L: mahsubu BEKLETİLEN tahsilat — borçtan düşülmedi, totalCollected içinde DEĞİL */
   allocationHeldAmount: number;
   allocationHeldCount: number;
+  /** Bekletilen tutarlar para birimi başına; bekleyen yoksa yazılmaz. */
+  allocationHeldByCurrency?: Array<{ currency: string; amount: number }>;
   /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve kalan borç null */
   allocationVerified: boolean;
+  /** S52-A: alacak Türk Lirasına çevrildiyse kırılım TL borçtandır; yoksa dosyanın para birimindedir. */
+  collectionDetailsCurrency?: string;
+  /** Bu para birimindeki alacağın tamamı Türk Lirasına çevrildi; borç `otherCurrencies` içindeki TRY satırındadır. */
+  debtConvertedToTry?: true;
   collectionDetails: null | {
     principal: number;
     interest: number;

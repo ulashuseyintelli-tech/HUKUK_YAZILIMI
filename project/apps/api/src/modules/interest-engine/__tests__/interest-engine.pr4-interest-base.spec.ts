@@ -214,12 +214,12 @@ describe('ADR-014 PR-4 partial-payment interest-base mutation', () => {
     const newer = claim({ id: 'newer', amount: 500, startDate: '2025-01-02' });
     const older = claim({ id: 'older' });
     const result = compute(request([newer, older], [
-      { id: 'p1', date: '2025-01-11', amount: 24.5, currency: 'TRY' },
+      { id: 'p1', date: '2025-01-11', amount: 20, currency: 'TRY' },
     ]));
 
     expect(result.finalDebtStates).toEqual(expect.arrayContaining([
       expect.objectContaining({ claimId: 'older', principal: 990, accruedInterest: 9.9 }),
-      expect.objectContaining({ claimId: 'newer', principal: 500, accruedInterest: 5 }),
+      expect.objectContaining({ claimId: 'newer', principal: 500, accruedInterest: 9.5 }),
     ]));
     expect(result.segments.filter((segment) => segment.claimBucketId === 'older').map((segment) => segment.principal))
       .toEqual([1_000, 990]);

@@ -4,6 +4,7 @@ import { ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE, effectiveAllocationHoldReason, 
 import { assessAccruedInterestCoverage, type CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { isClientFinanceHidden, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { assertCloseFinanceClear, isCaseCloseStatus } from './case-close-finance-block';
 import { FINANCIAL_CASE_CLOSE_STATUSES, INTEREST_GATED_CLOSE_STATUSES } from './financial-case-close.constants';
 
 /**
@@ -76,6 +77,8 @@ export async function hasUnsettledInterest(db: Prisma.TransactionClient, balance
 }
 
 const refuseUnreviewedClose = async (db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, input: CloseActor): Promise<void> => {
+  // Soru 49-A: önce izin (izinsiz kişide mali durum okunmaz), sonra onayla da aşılamayan mali engel, sonra yazılmamış faiz
+  if (!(await closeFinanceHidden(db, input))) await assertCloseFinanceClear(db, balances, input);
   const code = await closeReviewReason(db, balances, input);
   if (code) throw new ConflictException({ code, message: CLOSE_REVIEW_MESSAGES[code] });
 };
@@ -86,8 +89,41 @@ export async function assertCloseInterestSettled(
   balances: CaseBalanceReader | undefined,
   input: CloseActor & { status: LegalCaseStatus; approved: boolean },
 ): Promise<void> {
-  if (input.approved || !INTEREST_GATED_CLOSE_STATUSES.has(input.status)) return;
+  if (input.approved) {
+    await assertApprovedCloseClear(db, balances, input);
+    return;
+  }
+  if (!INTEREST_GATED_CLOSE_STATUSES.has(input.status)) return;
   await refuseUnreviewedClose(db, balances, input);
+}
+
+export const CASE_CLOSE_APPROVER_SCOPE_MESSAGE =
+  'Kapanışı, dosyadaki bütün müvekkillerin mali bilgilerini görme izni olan yetkili onaylayabilir. Bu ileti her dosyada aynıdır; dosyada mali kayıt bulunduğu anlamına gelmez.';
+
+/**
+ * Soru 49-A: onay da mali engeli aşmaz. Engel, onayı uygulayan kişinin adına dosya kilidi altında yeniden ölçülür; kişi mali bilgiyi
+ * göremiyorsa durum okunmadan her dosyada aynı ret döner. Açık statüye dönüş etkilenmez.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - assertCloseInterestSettled() → onaylanmış statü talebinin yürütücüsü
+ * - OfficeApprovalDomainSyncService.approveFinancialCaseClose() → mali kapanış onayı
+ * </remarks>
+ */
+export async function assertApprovedCloseClear(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, input: CloseActor & { status: unknown }): Promise<void> {
+  if (!isCaseCloseStatus(input.status)) return;
+  if (await closeFinanceHidden(db, input)) throw new ConflictException({ code: CASE_CLOSE_FINANCE_SCOPE_REVIEW, message: CASE_CLOSE_APPROVER_SCOPE_MESSAGE });
+  await assertCloseFinanceClear(db, balances, input);
+}
+
+/**
+ * Kapanış isteğinin erken reddi: talep ya da teyit üretilmeden, yalnız mali bilgiyi görebilen kişiye. Kesin denetim kilit altındadır.
+ *
+ * <remarks>Çağrıldığı yerler: FinancialCaseCloseApprovalService.requestApproval(), CaseStatusService.assertNoPendingFinancialClose().</remarks>
+ */
+export async function assertCloseRequestClear(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, input: CloseActor & { status: unknown }): Promise<void> {
+  if (!isCaseCloseStatus(input.status) || (await closeFinanceHidden(db, input))) return;
+  await assertCloseFinanceClear(db, balances, input);
 }
 
 /**

@@ -5,6 +5,8 @@ jest.mock('../../office-approval/office-approval.service', () => ({
   OfficeApprovalService: class OfficeApprovalService {},
 }));
 
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
+import { cleanCloseFinance } from '../../../common/__tests__/clean-close-finance.mock';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
 import { FinancialCaseCloseApprovalService } from '../financial-case-close-approval.service';
 import {
@@ -15,10 +17,11 @@ import {
 
 const mk = (caseRow: unknown = { id: 'case-1' }, request: any = { id: 'req-1', status: 'PENDING_APPROVAL', payloadHash: 'x' }) => {
   const tx: any = { $executeRaw: jest.fn(), $queryRaw: jest.fn().mockResolvedValue([{ caseStatus: 'DERDEST', isAutomationEnabled: true }]) };
-  const prisma: any = {
+  const prisma: any = withCaseFinance({
+    ...cleanCloseFinance(),
     case: { findFirst: jest.fn().mockResolvedValue(caseRow) },
     $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
-  };
+  }, { tenantId: 't1', viewers: ['requester'] }); // mali izin: talep açan kişi
   const officeApproval: any = {
     createPendingRequestInTransaction: jest.fn().mockResolvedValue(request),
   };

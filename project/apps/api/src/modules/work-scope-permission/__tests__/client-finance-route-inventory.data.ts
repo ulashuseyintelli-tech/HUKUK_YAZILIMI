@@ -74,6 +74,11 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /cases/:caseId/receipts/:receiptId/invalidate": "case-balance/case-receipt.service.ts::access",
     "GET /cases/:caseId/receipts/:receiptId/content": "case-balance/case-receipt.service.ts::access",
   },
+  "case-security-deposit/case-security-deposit.controller.ts": {
+    "GET /cases/:caseId/security-deposits": "DEKORATOR",
+    "POST /cases/:caseId/security-deposits": "DEKORATOR",
+    "POST /cases/:caseId/security-deposits/:id/close": "DEKORATOR",
+  },
   "case/case-payment-preview.controller.ts": {
     "POST /cases/:caseId/payment-preview": "DEKORATOR",
   },
@@ -94,6 +99,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "POST /cases/:id/collections": "DEKORATOR",
     "PATCH /cases/:id/collections/:collectionId": "DEKORATOR",
     "POST /cases/:id/collections/:collectionId/cancel": "DEKORATOR",
+    "POST /cases/:id/collections/:collectionId/reentry": "DEKORATOR",
     "POST /cases/:id/collections/:collectionId/allocation/complete": "DEKORATOR",
     "DELETE /cases/:id/collections/:collectionId": "DEKORATOR",
     "GET /cases/:id/finance-summary": "DEKORATOR",

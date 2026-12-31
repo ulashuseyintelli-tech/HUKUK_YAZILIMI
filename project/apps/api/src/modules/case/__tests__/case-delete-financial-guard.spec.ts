@@ -150,7 +150,7 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
   });
 
   it.each(['balanceLedger', 'caseBalance', 'expensePayment', 'collectionDisposition', 'accountingJournalEntry', 'bankTransaction', 'clientStatementLine',
-    'precautionaryCost', 'precautionaryOrder', 'officeLoss'])('soru 68: yalnız %s kaydı da silmeyi durdurur', async (movement) => {
+    'precautionaryCost', 'precautionaryOrder', 'officeLoss', 'caseSecurityDeposit'])('soru 68: yalnız %s kaydı da silmeyi durdurur', async (movement) => {
     const { service, transaction } = setup({ movement });
     await expect(service.delete('tenant-1', 'case-1', 'user-1')).rejects.toMatchObject({
       response: { code: 'CASE_DELETE_FINANCIAL_ACTIVITY', message: expect.stringContaining('mali hareket') },

@@ -10,6 +10,7 @@ const HOLD_REASON_LABELS: Record<string, string> = {
   LIABILITY_LIMIT_EXCEEDED: "ödeme borçlunun sorumluluğunu aşıyor ve bu kaynakta aşan tutar ayrılamıyor",
   PAYMENT_EXCEEDS_ALLOCATABLE:
     "ödeme mevcut kurallarla mahsup edilebilen tutarı aşıyor ve aşan tutar kalıcı kayda alınamıyor; tahsilatın tamamı bekletiliyor",
+  PAYMENT_RATE_PENDING: "ödeme günü kuru yazılmadı; kur, dosya sayfasının Ödemeler bölümünde bu tahsilat açılarak yazılır",
   ACCRUED_INTEREST_NOT_COVERED:
     "ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; tahsilatın tamamı bekletiliyor",
 };
@@ -248,7 +249,7 @@ export function DebtorLedgerBalanceCard({
                     <span className="text-amber-900">
                       {fmt(h.tutar, h.paraBirimi)} — {HOLD_REASON_LABELS[h.sebep] ?? h.sebep}
                     </span>
-                    <button
+                    {h.sebep !== "PAYMENT_RATE_PENDING" && <button
                       type="button"
                       data-testid="debtor-ledger-complete-hold"
                       disabled={completing !== null}
@@ -256,7 +257,7 @@ export function DebtorLedgerBalanceCard({
                       className="rounded border border-amber-400 bg-white px-1.5 py-0.5 text-[10px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
                     >
                       {completing === h.collectionId ? "Mahsup ediliyor…" : "Bu borçlu hesabına mahsup et"}
-                    </button>
+                    </button>}
                   </li>
                 ))}
               </ul>

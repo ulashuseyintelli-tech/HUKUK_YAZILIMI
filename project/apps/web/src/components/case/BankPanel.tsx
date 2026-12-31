@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { confirmNotSecurityDeposit } from "@/lib/security-deposit";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { Building2, RefreshCw, ArrowDownLeft, ArrowUpRight, Link2, CheckCircle, Clock, Plus } from "lucide-react";
 
@@ -118,11 +119,14 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
     }
   };
 
-  const handleMatch = async (transactionId: string) => {
+  const handleMatch = async (transactionId: string, description?: string | null) => {
     if (!caseId) {
       alert("Eşleştirme için dosya seçilmeli");
       return;
     }
+    // Soru 25-A: teminat olan para borçtan düşülmez
+    const notDeposit = confirmNotSecurityDeposit(description);
+    if (!notDeposit) return;
 
     try {
       // PR-1: guarded-edge tüketicisi. Backend CONFIRM_REQUIRED zarfını HTTP 200 ile döner
@@ -131,6 +135,7 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
       const outcome = await runGuarded((confirmation) =>
         api.post(`/bank/transactions/${transactionId}/match`, {
           caseId,
+          ...notDeposit,
           confirmationToken: confirmation?.token,
         }),
       );
@@ -365,7 +370,7 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
                     <span className="text-xs text-gray-400">{tx.bankAccount?.bankName}</span>
                     {caseId && tx.transactionType === "INCOMING" && (
                       <button
-                        onClick={() => handleMatch(tx.id)}
+                        onClick={() => handleMatch(tx.id, tx.description || tx.referenceNo)}
                         className="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700 flex items-center gap-1"
                       >
                         <Link2 className="h-3 w-3" />

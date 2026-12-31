@@ -174,7 +174,9 @@ const ITEM_REASONS: Readonly<Record<string, string> & Record<PrincipalStopCode, 
   PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST: 'takipten önce ödeme ve kayıtlı takip öncesi faiz birlikte var; ödemenin bu faizden düşülüp düşülmediği bilinmiyor',
   RECORDED_INTEREST_AFTER_AS_OF: 'hesap günü takip gününden önce; kayıtlı takip öncesi faizin o güne ait kısmı bilinmiyor',
   FEE_DAY_MISSING: 'masraf ya da yan alacağın günü yazılmamış ve kalem girilmeden önce alınmış ödeme var',
+  COLLECTION_ALLOCATION_MISSING: 'dosyada mahsup kaydı olmayan eski tahsilat var; hesap bu tahsilat deftere işlenene kadar durdu',
   PAYMENT_CONVERSION_REQUIRED: 'farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil',
+  COLLECTION_RATE_PENDING: 'dosyada ödeme günü kuru yazılmamış tahsilat var; hesap ve borç belgeleri kur yazılana kadar durdu',
   CHECK_PRESENTMENT_MISSING: 'çekin ibraz günü kayıtlı değil',
   CHECK_START_BEFORE_PRESENTMENT: 'faiz çekin ibraz gününden önce başlatılmış',
   NOTE_START_BEFORE_MATURITY: 'faiz senedin vadesinden önce başlatılmış',
@@ -213,6 +215,7 @@ const FATAL_REASONS: Readonly<Record<string, string>> = {
 /** Ödemenin varlığını söyleyen nedenler: mali izin aranmayan belgede olduğu gibi yazılmaz. */
 export const PAYMENT_REASON_CODES: ReadonlySet<string> = new Set([
   'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST', 'FEE_DAY_MISSING', 'PAYMENT_CONVERSION_REQUIRED', 'FX_PAYMENT_BEFORE_CONVERSION',
+  'COLLECTION_ALLOCATION_MISSING', 'COLLECTION_RATE_PENDING',
 ]);
 
 const reason = (kod: string, metin: string): EngineReason => ({ kod, metin });
@@ -248,13 +251,18 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
     };
     if (!result) {
       const items = unsimulated.filter((item) => item.currency === currency);
-      const messages = balance.diagnostics.perCurrency.filter((d) => d.currency === currency).map((d) => reason(d.code, readable(d.message, itemLabels)));
+      // S7-A: yalnız ödeme kuru bekleniyorsa faiz ayarında eksik yoktur; "faizi hesaplanamadı" cümlesi kullanıcıyı yanlış yere gönderir
+      const onlyRatePending = items.length > 0 && items.every((item) => item.reasonCode === 'COLLECTION_RATE_PENDING');
+      // Mahsup kaydı olmayan ya da kuru beklenen tahsilatın nedeni kalem satırında yazılıysa ikinci kez yazılmaz
+      const messages = balance.diagnostics.perCurrency
+        .filter((d) => d.currency === currency && !((d.code === 'COLLECTION_ALLOCATION_MISSING' || d.code === 'COLLECTION_RATE_PENDING') && items.some((item) => item.reasonCode === d.code)))
+       .map((d) => reason(d.code, readable(d.message, itemLabels)));
       const nedenler = uniqueReasons([
-        row.interestStartsAfterAsOf
+        ...(onlyRatePending ? [] : [row.interestStartsAfterAsOf
           ? reason('INTEREST_STARTS_AFTER_AS_OF', row.interestStartsAfterAsOf === 'ALL'
             ? `Faiz, ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`
             : `Alacaklardan bir kısmının faizi ${trDay(balance.asOfDate)} gününden sonra başlıyor; daha ileri bir hesap günü seçin.`)
-          : reason(row.skippedReason ?? 'UNKNOWN', SKIP_REASONS[row.skippedReason ?? ''] ?? 'Hesap yapılamadı.'),
+          : reason(row.skippedReason ?? 'UNKNOWN', SKIP_REASONS[row.skippedReason ?? ''] ?? 'Hesap yapılamadı.')]),
         ...items.map((item) => reason(item.reasonCode, `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: ${ITEM_REASONS[item.reasonCode] ?? 'faiz ayarı çözülemedi'}.`)),
         // Faiz türü yazılmamış kalemde bağlanan dosya türü (yasal) seçilmiş bir tür değildir
         ...items.filter((item) => unconfirmedType.has(item.claimItemId)).map((item) => reason('CASE_INTEREST_TYPE_UNCONFIRMED', `${itemLabels.get(item.claimItemId) ?? 'Alacak kalemi'}: faiz türü yazılmamış; dosyanın varsayılan yasal faizi kesin seçim sayılmaz.`)),

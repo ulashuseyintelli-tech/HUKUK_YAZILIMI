@@ -1,9 +1,12 @@
+import type { DebtOrderHold } from './ledger-debt-shares';
 import { ClaimItemStatus, type Prisma } from '@prisma/client';
 import { fromCents, toCents } from '../allocation/minor-unit';
 import { claimedInterestAmount } from '../assembler/claim-bucket-assembler';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
+import { isPaymentRatePending } from '../../collection/collection-allocation-hold';
 import type { CaseBalanceResult, CaseBalanceService } from './case-balance.service';
+import { amountInDebt, debtShareOf, isViewable, readConvertedDebt, viewItemsInDebt, type ConvertedDebt } from './converted-debt';
 
 /**
  * YR-4 / YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): ödeme gününe kadar işlemiş faiz alacak kalemlerinde
@@ -16,7 +19,11 @@ import type { CaseBalanceResult, CaseBalanceService } from './case-balance.servi
  * - Motor masraf ve fer'i kalemlerine yapılan mahsubu görmez; önceki ödemelerden sonra motorun anapara tabanı defterden
  *   farklıysa işlemiş faiz de güvenilir değildir.
  * - Talep edilen faizin yalnız KALANI yeni ödemeyi karşılar; başka ödemenin tükettiği faiz ikinci kez sayılmaz.
+ * - Birden çok asıl alacakta borçların sırası kurulamıyorsa (motor alacağı hesaba katmıyor ya da vadesi gelmiş borç yok ve güvence
+ *   sırası bilinmiyor; TBK 102/3) mahsup bekletilir.
  * - Faiz işleyen dosyada daha geç tarihli bir ödeme mahsup edilmişse geriye tarihli ödeme onun ayrımını da değiştirirdi: bekletilir.
+ * - Türk Lirasına çevrilmiş alacakta (S52-A) kalemler ve mahsuplar TL karşılıklarıyla ölçülür; motorun hesabı da TL'dir.
+ * - Daha önceki tarihli bir ödeme kur bekliyorsa sonraki ödeme borca sayılmaz (S7-A, TBK 100): bekletilir.
  * - Geri alınmış eski ödemenin kalem satırları eksikse defter kalemin tahsil edilen tutarıyla uyuşmaz; o kaleme düşen mahsup yazılamaz: bekletilir (M-3).
  */
 export type AccruedInterestUnresolvedReason =
@@ -33,7 +40,7 @@ export type AccruedInterest =
 
 export interface AccruedInterestCoverage {
   readonly covered: boolean;
-  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | 'REVERSAL_ALLOCATION_MISSING' | null;
+  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | 'EARLIER_PAYMENT_RATE_PENDING' | 'REVERSAL_ALLOCATION_MISSING' | DebtOrderHold | null;
   readonly asOfDate: string;
   /** Yalnız hesaplanabildiyse dolu. */
   readonly accruedInterest: number | null;
@@ -69,7 +76,7 @@ function engineInterestCents(balance: CaseBalanceResult): bigint | null {
 const previousDay = (day: string): string => new Date(Date.parse(`${day}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10);
 
 /** Ödeme gününden ÖNCEKİ mahsuplardan sonra motorun kalan anaparası defterinkiyle kuruşu kuruşuna aynı mı? */
-async function samePrincipalBase(balances: CaseBalanceReader, db: Db, scope: AccruedInterestScope): Promise<boolean> {
+async function samePrincipalBase(balances: CaseBalanceReader, db: Db, scope: AccruedInterestScope, debt: ConvertedDebt | null): Promise<boolean> {
   const before = await balances.computeCaseBalance(scope.tenantId, scope.caseId, previousDay(scope.day), db, { excludeCollectionId: scope.excludeCollectionId });
   const payments = before.paymentsInScope ?? [];
   if (payments.length === 0) return true;
@@ -77,13 +84,20 @@ async function samePrincipalBase(balances: CaseBalanceReader, db: Db, scope: Acc
   if (before.currencyResults.length !== 1 || !row.result?.finalDebtStates) return false;
   const allocations = before.source !== 'LEDGER' ? [] : await db.ledgerAllocation.findMany({
     where: { ledgerEntryId: { in: payments.map((payment) => payment.id) }, ledgerEntry: { tenantId: scope.tenantId, caseId: scope.caseId } },
-    select: { amount: true, claimItem: { select: { itemType: true } } },
+    select: { amount: true, debtAmount: true, claimItemId: true, claimItem: { select: { itemType: true, amount: true, demandedAmount: true, currency: true } } },
   });
-  const paid = allocations
-    .filter((allocation) => classifyClaimItemType(allocation.claimItem.itemType).category === 'PRINCIPAL')
-    .reduce((sum, allocation) => sum + toCents(Number(allocation.amount)), 0n);
+  const principalRows = allocations.filter((allocation) => classifyClaimItemType(allocation.claimItem.itemType).category === 'PRINCIPAL');
+  const paid = principalRows.reduce((sum, allocation) => sum + toCents(debtShareOf(allocation)), 0n);
   const engineRemaining = row.result.finalDebtStates.reduce((sum, state) => sum + toCents(state.principal), 0n);
-  return toCents(row.grossPrincipal) - paid === engineRemaining;
+  if (toCents(row.grossPrincipal) - paid !== engineRemaining) return false;
+  // Birden çok alacakta toplamın tutması yetmez: başka alacağa sayılmış ödeme sonraki faizi değiştirir (S22-A)
+  const states = row.result.finalDebtStates;
+  return states.length < 2 || principalRows.every(({ claimItemId, claimItem }) => {
+    const paidHere = principalRows.filter((other) => other.claimItemId === claimItemId).reduce((sum, other) => sum + toCents(debtShareOf(other)), 0n);
+    const state = states.find((candidate) => candidate.claimId === claimItemId);
+    const demanded = Number(claimItem.demandedAmount ?? claimItem.amount);
+    return state !== undefined && toCents(debt ? amountInDebt(debt, demanded, claimItem.currency) : demanded) - paidHere === toCents(state.principal);
+  });
 }
 
 export interface AccruedInterestScope {
@@ -107,12 +121,18 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
   if (!balances) return unresolved('BALANCE_SERVICE_UNAVAILABLE');
   const items = await db.claimItem.findMany({
     where: { tenantId: scope.tenantId, caseId: scope.caseId, status: { notIn: [ClaimItemStatus.CANCELLED, ClaimItemStatus.WAIVED] } },
-    select: { itemType: true, status: true, amount: true, demandedAmount: true, interestAccrualStatus: true, interestStartDate: true },
+    select: { itemType: true, status: true, amount: true, demandedAmount: true, interestAccrualStatus: true, interestStartDate: true, currency: true },
   });
   if (items.length === 0) return unresolved('NO_CLAIM_ITEMS');
-  const claimedCents = items.reduce((sum, item) => sum + toCents(claimedInterestAmount({
-    itemType: item.itemType, status: item.status, amount: Number(item.amount), demandedAmount: item.demandedAmount === null ? null : Number(item.demandedAmount),
-  }) ?? 0), 0n);
+  const debt = await readConvertedDebt(db, scope);
+  // Kur ya da kalem para birimi eksikse TL borç bilinmez
+  if (debt && !isViewable(debt, items)) return unresolved('INTEREST_NOT_COMPUTABLE');
+  const claimedCents = items.reduce((sum, item) => {
+    const claimed = claimedInterestAmount({
+      itemType: item.itemType, status: item.status, amount: Number(item.amount), demandedAmount: item.demandedAmount === null ? null : Number(item.demandedAmount),
+    }) ?? 0;
+    return sum + toCents(debt ? amountInDebt(debt, claimed, item.currency) : claimed);
+  }, 0n);
   const bases = items.map((item) => ({ category: classifyClaimItemType(item.itemType).category, status: item.interestAccrualStatus as string | null }))
     .filter((item) => item.category !== 'INTEREST');
   const hasPrincipal = bases.some((item) => item.category === 'PRINCIPAL');
@@ -139,7 +159,7 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
   if (hasPrincipal && accruedCents === 0n && bases.every((item) => item.category !== 'PRINCIPAL' || item.status === 'NO_INTEREST')) {
     return { resolved: true, accruedCents, claimedCents, interestBearing: false };
   }
-  if (hasPrincipal && !(await samePrincipalBase(balances, db, scope))) return unresolved('PRINCIPAL_BASE_MISMATCH');
+  if (hasPrincipal && !(await samePrincipalBase(balances, db, scope, debt))) return unresolved('PRINCIPAL_BASE_MISMATCH');
   return { resolved: true, accruedCents, claimedCents, interestBearing: true };
 }
 
@@ -158,10 +178,27 @@ async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Pr
 }
 
 /**
+ * S7-A: ölçülen ödemeden önce sayılması gereken, kuru yazılmamış bir ödeme var mı? Aynı günde önce kaydedilen önce sayılır; kaydedilmemiş
+ * (önizlenen) ödeme aynı günün sonuncusudur. Caller: assessAccruedInterestCoverage().
+ */
+async function hasEarlierRatePending(db: Db, { tenantId, caseId, day, excludeCollectionId }: AccruedInterestScope): Promise<boolean> {
+  if (!db.collectionAllocationHold?.findMany) return false; // kısmi Prisma taklidi
+  const holds = (await db.collectionAllocationHold.findMany({
+    where: { tenantId, caseId, status: 'HELD' }, select: { collectionId: true, metadata: true, collection: { select: { date: true, createdAt: true } } },
+  }) ?? []).filter((hold) => isPaymentRatePending(hold) && hold.collectionId !== excludeCollectionId);
+  if (holds.length === 0) return false;
+  const own = excludeCollectionId ? await db.collection.findFirst({ where: { id: excludeCollectionId, tenantId }, select: { createdAt: true } }) : null;
+  return holds.some(({ collection }) => {
+    const pendingDay = turkeyCalendarDate(collection.date);
+    return pendingDay < day || (pendingDay === day && (!own || collection.createdAt <= own.createdAt));
+  });
+}
+
+/**
  * Ödemenin düşeceği kalemlerden (`plannedItemIds`) geri alınmış ödeme taşıyan birinde defter satırları tahsil edilen tutarla uyuşmuyor
  * mu? Ters kaydın kalem satırı yoksa böyledir; mahsup yazım sonrası denetimde (`reconcileLedgerAllocationWithCollectedAmountInTx`)
  * düşerdi. Ödemenin düşmediği kalem mahsubu engellemez.
- * Callers: SummaryEngineService.allocatePaymentToLedgerInTx(), paymentHitsUnsettledReversal().
+ * Callers: SummaryEngineService.allocatePaymentToLedgerInTx(), paymentPlanHold().
  */
 export async function hasUnsettledReversal(db: Db, { tenantId, caseId }: Pick<AccruedInterestScope, 'tenantId' | 'caseId'>, plannedItemIds: string[]): Promise<boolean> {
   const reversed = await db.ledgerEntry.findMany({
@@ -185,9 +222,11 @@ const otherPayments = (collectionId: string): Prisma.LedgerEntryWhereInput => ({
 async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promise<{ paidCents: bigint; remainingCents: bigint }> {
   const { tenantId, caseId, excludeCollectionId } = scope;
   const isInterest = (itemType: string) => classifyClaimItemType(itemType).category === 'INTEREST';
-  const items = await db.claimItem.findMany({
-    where: { tenantId, caseId, status: ClaimItemStatus.ACTIVE }, select: { itemType: true, amount: true, demandedAmount: true, collectedAmount: true },
+  const stored = await db.claimItem.findMany({
+    where: { tenantId, caseId, status: ClaimItemStatus.ACTIVE }, select: { id: true, itemType: true, currency: true, amount: true, demandedAmount: true, collectedAmount: true },
   });
+  const debt = await readConvertedDebt(db, scope);
+  const items = debt ? await viewItemsInDebt(db, { tenantId, caseId }, debt, stored) : stored;
   const remainingCents = items.filter((item) => isInterest(item.itemType)).reduce((sum, item) => {
     const left = toCents(Number(item.demandedAmount ?? item.amount)) - toCents(Number(item.collectedAmount ?? 0));
     return left > 0n ? sum + left : sum;
@@ -195,9 +234,9 @@ async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promi
   // Daha geç tarihli mahsup bu noktaya gelmeden bekletilmiştir; buradaki bütün satırlar ölçülen güne kadardır.
   const allocations = await db.ledgerAllocation.findMany({
     where: { ledgerEntry: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT, ...(excludeCollectionId ? otherPayments(excludeCollectionId) : {}) } },
-    select: { amount: true, claimItem: { select: { itemType: true } } },
+    select: { amount: true, debtAmount: true, claimItem: { select: { itemType: true } } },
   });
-  const paidCents = allocations.filter((row) => isInterest(row.claimItem.itemType)).reduce((sum, row) => sum + toCents(Number(row.amount)), 0n);
+  const paidCents = allocations.filter((row) => isInterest(row.claimItem.itemType)).reduce((sum, row) => sum + toCents(debtShareOf(row)), 0n);
   return { paidCents, remainingCents };
 }
 
@@ -211,6 +250,7 @@ async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promi
  * </remarks>
  */
 export async function assessAccruedInterestCoverage(balances: CaseBalanceReader | undefined, db: Db, scope: AccruedInterestScope): Promise<AccruedInterestCoverage> {
+  if (await hasEarlierRatePending(db, scope)) return { covered: false, reason: 'EARLIER_PAYMENT_RATE_PENDING', asOfDate: scope.day, accruedInterest: null, claimedInterest: null };
   const interest = await readAccruedInterest(balances, db, scope);
   if (!interest.resolved) return { covered: false, reason: interest.reason, asOfDate: scope.day, accruedInterest: null, claimedInterest: null };
   let reason: AccruedInterestCoverage['reason'] = null;

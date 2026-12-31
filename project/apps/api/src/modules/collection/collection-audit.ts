@@ -18,7 +18,8 @@ export type CollectionCommandProducer =
   | 'BANK_TRANSACTION_MATCH'
   | 'EXTERNAL_CASE_RECEIPT'
   | 'COLLECTION_SERVICE_COMPATIBILITY'
-  | 'COLLECTION_ALLOCATION_COMPLETION';
+  | 'COLLECTION_ALLOCATION_COMPLETION'
+  | 'COLLECTION_REENTRY';
 
 export interface CollectionRequestContext {
   correlationId?: string;
@@ -53,6 +54,13 @@ export interface CollectionAuditEvidence {
   /** K3-L: bekletme kaydı ve hesabına ödeme yapılan borçlu (CaseDebtor.id) — kimlik verisi DEĞİL, bağ. */
   allocationHoldId?: string;
   onBehalfCaseDebtorId?: string;
+  /** S22-A: ödemenin sayılacağı alacak ve dayanağı (TBK 101). */
+  designatedClaimItemId?: string;
+  designationBasis?: string;
+  /** S32-A: yeniden kaydedilen iptal edilmiş tahsilat; gerekçe tahsilat satırındadır. */
+  replacesCollectionId?: string;
+  /** S7-A: TL ödemenin kuru ve alacağın para birimindeki karşılığı; kaynağın serbest metni kur kaydındadır. */
+  paymentRate?: { rate: number; rateDate: string; rateType: string; noRateOnPaymentDay: boolean; debtAmount: number; debtCurrency: string };
 }
 
 export function createCollectionMutationTrace(
@@ -116,6 +124,10 @@ export async function logCollectionMutationInTransaction(
     approvalRequestId: evidence.approvalRequestId,
     allocationHoldId: evidence.allocationHoldId,
     onBehalfCaseDebtorId: evidence.onBehalfCaseDebtorId,
+    designatedClaimItemId: evidence.designatedClaimItemId,
+    designationBasis: evidence.designationBasis,
+    replacesCollectionId: evidence.replacesCollectionId,
+    paymentRate: evidence.paymentRate,
   });
 
   await auditService.logInTransaction(tx, {

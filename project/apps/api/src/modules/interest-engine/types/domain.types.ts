@@ -76,7 +76,7 @@ export const ClaimBucketSchema = z.object({
   dayCountBasis: z.union([z.literal(365), z.literal(360)]).default(365),
   priority: z.number().int().optional(),
   ibrazTarihi: z.string().regex(isoDateRegex).optional(),
-  /** Mahsup sırasında "eski borç" günü; faiz başlangıcı takip ya da kur gününe alınmışsa alacağın asıl başlangıcı. */
+  /** Mahsup sırasında (TBK 102) borcun vadesi: yazılı vade; yoksa, faiz başlangıcı takip ya da kur gününe alınmışsa asıl başlangıcı. */
   priorityDate: z.string().regex(isoDateRegex).optional(),
   vadeTarihi: z.string().regex(isoDateRegex).optional(),
   fixedRate: z.number().min(0).max(1).optional(),
@@ -145,6 +145,12 @@ export const PaymentSchema = z.object({
   amount: z.number().positive(),
   currency: z.enum(['TRY', 'USD', 'EUR', 'GBP', 'CHF']),
   source: z.string().optional(),
+  /** Mahsup kaydının yazıldığı an (ISO); aynı günkü ödemeler bu sırayla uygulanır. */
+  recordedAt: z.string().optional(),
+  /** TBK 101: borçlunun geçerli bildiriminin ya da makbuzun gösterdiği asıl alacak. */
+  firstDebt: z.string().min(1).optional(),
+  /** Ödeme yalnız bu borçlara (ve yazılıysa anaparanın bu kadarına) sayılmıştır; borçlunun sorumluluk sınırı. */
+  appliesTo: z.object({ claimIds: z.array(z.string().min(1)), principalLimits: z.record(z.number().nonnegative()).optional() }).optional(),
 });
 
 export const AllocationCategorySchema = z.object({

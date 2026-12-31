@@ -806,6 +806,7 @@ src/modules/interest-engine/__tests__/sprint-5.spec.ts
 src/modules/interest-engine/__tests__/strategy.spec.ts
 src/modules/interest-engine/allocation/__tests__/allocation-engine.characterization.spec.ts
 src/modules/interest-engine/allocation/__tests__/allocation-engine.p0-order.spec.ts
+src/modules/interest-engine/allocation/__tests__/tbk102-debt-order.spec.ts
 src/modules/interest-engine/allocation/__tests__/minor-unit.spec.ts
 src/modules/interest-engine/allocation/__tests__/tbk100-allocator.characterization.spec.ts
 src/modules/interest-engine/allocation/__tests__/tbk100-allocator.p0-order.spec.ts

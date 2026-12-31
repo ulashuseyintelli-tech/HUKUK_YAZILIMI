@@ -201,7 +201,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     return asked;
   }
 
-  const pay = (f: Fixture, amount: number, caseDebtorId?: string) =>
+  const pay = (f: Fixture, amount: number, caseDebtorId?: string, debtItemId?: string) =>
     collections().create(
       f.tenantId,
       {
@@ -212,6 +212,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
         type: CollectionType.BANK_TRANSFER,
         date: '2026-09-20T09:00:00.000Z',
         ...(caseDebtorId ? { caseDebtorId } : {}),
+        ...(debtItemId ? { debtDesignation: { claimItemId: debtItemId, basis: 'DEBTOR_NOTICE', noticeDate: '2026-09-20' } } : {}),
       } as CreateCollectionDto,
       f.requesterUserId, // gerçek ve izinli kişi: tahsilat girişi mali izni kendi işleminde okur (soru 17-B)
     );
@@ -347,8 +348,8 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
   it('AT-20 toplu uygulama: bir kalem engelliyse hiçbir kaleme yazılmaz; engelsizse tek talep, ya hep ya hiç', async () => {
     const f = await fixture('bulk', [8000, 6000]);
     const [k1, k2] = f.itemIds;
-    // Seçimsiz dosyada borçlusuz tahsilat yalnız ilk kaleme düşer → k1'de atıfsız mahsup var
-    await pay(f, 300);
+    // Borçlusuz tahsilat borçlunun bildirimiyle ilk alacağa sayılır (TBK 101) → k1'de atıfsız mahsup var
+    await pay(f, 300, undefined, k1);
     expect((await financialSnapshot(f)).collected).toEqual([300, 0]);
     const selections = [proportional(f, [1, 1], k1), proportional(f, [1, 1], k2)];
     const previewed = await preview(f, selections);

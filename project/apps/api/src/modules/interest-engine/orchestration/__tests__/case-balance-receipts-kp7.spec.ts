@@ -58,6 +58,12 @@ const allocationHold = (id: string, collectionId: string, amount: number) => ({
   id, collectionId, amount, currency: 'TRY', holdReason: 'CASE_DEBTOR_AMBIGUOUS', createdAt: d('2026-01-01'),
 });
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 async function run(opts: {
   items: unknown[];
   collections?: unknown[];
@@ -70,7 +76,7 @@ async function run(opts: {
   const prisma = {
     case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: opts.caseDate ? d(opts.caseDate) : null }) },
     claimItem: { findMany: async () => opts.items },
-    ledgerEntry: { findMany: async () => opts.ledger ?? [] },
+    ledgerEntry: { findMany: async () => opts.ledger ?? mahsubu(opts.collections ?? []) },
     collection: { findMany: async () => opts.collections ?? [] },
     collectionOverpayment: { findMany: async () => opts.overpayments ?? [] },
     collectionAllocationHold: { findMany: async () => opts.holds ?? [] },

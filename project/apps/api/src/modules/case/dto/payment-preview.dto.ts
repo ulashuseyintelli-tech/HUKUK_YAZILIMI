@@ -32,6 +32,11 @@ export class PaymentPreviewRequestDto {
   @IsOptional()
   @IsString()
   sourceType?: string;
+
+  /** S22-A (TBK 101): ödemenin sayılacağı seçilen asıl alacak. Dayanağı (bildirim / makbuz) kayıtta denetlenir. */
+  @IsOptional()
+  @IsString()
+  designatedClaimItemId?: string;
 }
 
 /** Seçimlik sorumluluk — önizlemede borçlu kapasitesi ve aşan tutarın nasıl tutulacağı. */

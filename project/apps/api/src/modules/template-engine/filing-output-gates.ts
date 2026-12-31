@@ -10,6 +10,7 @@ import { addDays } from '../interest-engine/segments/day-count-calculator';
 import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
 import { INTEREST_RATE_UNAVAILABLE_CODE } from '../interest-engine/rates/interest-rate-unavailable';
+import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { reportInterestOf } from '../report/report-interest';
 import { buildEngineAccount, PAYMENT_REASON_CODES } from '../interest-engine/engine-account/engine-account';
@@ -47,6 +48,21 @@ const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 /** Hesap motoru bu dosyanın faizini hesaplamıyorsa takip belgesinin nedeni. */
 export const engineStopError = (reason: string): BadRequestException =>
   new BadRequestException({ code: INTEREST_RATE_UNAVAILABLE_CODE, reason: 'CASE_INTEREST_UNAVAILABLE', message: `Belge üretilmedi: ${reason}` });
+
+/**
+ * Soru 50-A: mahsup kaydı olmayan eski tahsilat varken borç belgesi çıkmaz; tahsilatın günü takipten sonra olsa da sessizce yok sayılmaz.
+ * Mali izni olmayan kişiye her hesap engelinde yazılan genel cümle döner (soru 61-A).
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - TemplateEngineService.getCaseData() → takip talebi, ödeme / icra emri; UYAP çıktıları için neden
+ * - readCaseDocumentAmounts() → /documents belgeleri ve önizleme
+ * </remarks>
+ */
+export async function unledgeredCollectionStop(reader: { prisma: PrismaService; actorUserId?: string | null }, tenantId: string, caseId: string): Promise<string | null> {
+  if (!(await hasUnledgeredCollection(reader.prisma, { tenantId, caseIds: [caseId] }))) return null;
+  return (await isClientFinanceHidden(reader.prisma, tenantId, reader.actorUserId, { cases: { id: caseId } })) ? SEE_ACCOUNT_SUMMARY : UNLEDGERED_COLLECTION_REASON;
+}
 
 /**
  * Hesap motorunun takip günü sonucu: bir günlük faizi hesaplayabiliyor mu ve o gün hangi oran satırını kullanıyor? Kalem kaydı ya

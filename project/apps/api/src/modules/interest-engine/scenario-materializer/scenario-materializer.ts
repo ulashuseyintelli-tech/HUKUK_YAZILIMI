@@ -266,6 +266,8 @@ async function materializeInTransaction(
         amount: payment.amount,
         currency: payment.currency,
         entryDate: new Date(payment.date),
+        // Senaryo kayıt anı taşımaz: aynı günkü ödemeler bellekteki koşudaki gibi kimlik sırasındadır
+        createdAt: new Date(payment.date),
       },
     });
     paymentLedgerEntryIds.push(ledger.id);
@@ -296,6 +298,8 @@ async function materializeInTransaction(
       },
     });
     reversalLedgerEntryIds.push(reversal.id);
+    // Ödemesi terslenen tahsilat iptal edilmiştir; onaylı kalsaydı mahsup kaydı eksik sayılıp hesabı durdururdu (soru 50-A)
+    if (original.collectionId) await tx.collection.update({ where: { id: original.collectionId }, data: { status: 'CANCELLED', cancelledAt: original.entryDate } });
   }
 
   return {

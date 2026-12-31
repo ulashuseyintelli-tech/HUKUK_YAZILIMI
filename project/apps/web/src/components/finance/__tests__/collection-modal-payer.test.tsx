@@ -8,6 +8,7 @@ const createCollection = vi.fn();
 const previewCasePayment = vi.fn();
 
 vi.mock("@/lib/api", () => ({
+  DebtorRoleLabels: { ASIL_BORCLU: "Asıl Borçlu" },
   api: {
     createCollection: (...a: unknown[]) => createCollection(...a),
     updateCollection: vi.fn(),
@@ -128,20 +129,26 @@ describe("CollectionModal hesabına ödeme yapılan borçlu (K3-L)", () => {
     expect(document.body.textContent).not.toMatch(/ACCRUED_INTEREST/);
   });
 
+  it("borçlunun rolü ham kodla değil Türkçe adıyla yazılır", () => {
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={[{ id: "cd-asil", role: "ASIL_BORCLU", lifecycleStatus: "ACTIVE", debtor: { name: "Sentetik Borçlu" } }]} />);
+    expect(screen.getByRole("option", { name: "Sentetik Borçlu (Asıl Borçlu)" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/ASIL_BORCLU/);
+  });
+
   it("Türk Lirasına çevrilen dövizli dosyada ödemeden sonra kur isteneceği önizlemede Türkçe yazılır", async () => {
     previewCasePayment.mockResolvedValue({
       nonPersistent: true,
       caseId: "case-1",
       input: { amount: 100, currency: "USD", caseDebtorId: null },
-      acceptance: { wouldAccept: true, blockingReasons: [], warnings: ["PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING"] },
+      acceptance: { wouldAccept: true, blockingReasons: [], warnings: ["ALLOCATION_HELD_PAYMENT_RATE_PENDING"] },
       balanceImpact: { currentOutstandingAmount: null, paymentAmount: 100, appliedAmount: null, overpaymentAmount: null, projectedOutstandingAmount: null },
       distributionPreview: { status: "CLIENT_PAYABLE", source: "SINGLE_CASE_CLIENT", totalAmount: 100, requiresClientSelection: false, lines: [] },
     });
     render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
     fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
-    await waitFor(() => expect(document.body.textContent).toMatch(/kuru bu dosyada henüz yazılamıyor.*kalan borç hesaplanamaz.*Ödeme iptal edilirse hesap geri gelir/));
-    expect(document.body.textContent).not.toMatch(/PAYMENT_DAY_RATE/);
+    await waitFor(() => expect(document.body.textContent).toMatch(/ödeme günü kuru yazılana kadar borçtan düşülmez, dosya hesabı ve borç belgeleri durur.*ödemeyi açıp yazabilirsiniz/));
+    expect(document.body.textContent).not.toMatch(/PAYMENT_RATE_PENDING/);
   });
 
   it("K3-L: mahsup bekletilecekse dağıtım önizlemesi satır GÖSTERMEZ; dağıtımın ertelendiği açıkça yazılır", async () => {

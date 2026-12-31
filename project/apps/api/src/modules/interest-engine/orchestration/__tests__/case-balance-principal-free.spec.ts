@@ -46,6 +46,12 @@ function realEngine(): InterestEngineService {
 
 const legalRate = () => [{ id: 'r1', interestType: InterestTypeCode.LEGAL_3095, validFrom: '2025-01-01', validTo: null, annualRate: 0.24, source: RateSourceType.TCMB, versionHash: 'h1', createdAt: '2025-01-01T00:00:00Z' }];
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 function setup(opts: { claimItems?: unknown[]; collections?: unknown[]; rates?: unknown[] }) {
   const claimItems = opts.claimItems ?? [];
   const prisma = {
@@ -56,7 +62,7 @@ function setup(opts: { claimItems?: unknown[]; collections?: unknown[]; rates?: 
         return excludedStatus ? claimItems.filter((item: any) => item.status !== excludedStatus) : claimItems;
       }),
     },
-    ledgerEntry: { findMany: jest.fn().mockResolvedValue([]) },
+    ledgerEntry: { findMany: jest.fn().mockResolvedValue(mahsubu(opts.collections ?? [])) },
     collection: { findMany: jest.fn().mockResolvedValue(opts.collections ?? []) },
     collectionOverpayment: { findMany: jest.fn().mockResolvedValue([]) },
     icrabotTimelineEntry: { findMany: jest.fn().mockResolvedValue([]) },

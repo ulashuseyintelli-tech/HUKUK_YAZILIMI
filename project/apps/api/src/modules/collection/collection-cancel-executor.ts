@@ -215,6 +215,7 @@ export async function executeCollectionCancelInTransaction(
           create: (originalLedger.allocations || []).map((allocation: any) => ({
             claimItemId: allocation.claimItemId,
             amount: -Number(allocation.amount),
+            ...(allocation.debtAmount == null ? {} : { debtAmount: -Number(allocation.debtAmount) }),
             allocationOrder: allocation.allocationOrder,
           })),
         },
@@ -285,6 +286,11 @@ export async function executeCollectionCancelInTransaction(
     collectionId: collection.id,
     reversedAt: cancelledAt,
   });
+
+  // S7-A: kur kaydı silinmez; tersi yazılan defter kaydıyla birlikte geçersiz sayılır
+  if (originalLedger && originalLedger.currency !== (collection.currency || 'TRY')) {
+    await tx.collectionFxConversion.updateMany({ where: { tenantId, collectionId: collection.id, reversedAt: null }, data: { reversedAt: cancelledAt } });
+  }
 
   const cancelJournalEntryId = await writeCollectionCancelJournal(
     tx,

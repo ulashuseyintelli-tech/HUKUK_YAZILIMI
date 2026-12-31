@@ -1,3 +1,4 @@
+import type { SecurityDeposit } from "./security-deposit";
 import type { InstrumentChain, ChainAnalysis } from "./instrument-chain";
 import type { CekFormationPreviewRequest, CekFormationPreviewResult } from "./check-penalty-formation";
 import type { CostPackageIncompleteSuggestion } from "./cost-package-suggestion";
@@ -895,7 +896,12 @@ class ApiClient {
   async completeCollectionAllocation(
     caseId: string,
     collectionId: string,
-    data: { caseDebtorId: string; confirmationToken?: string },
+    data: {
+      caseDebtorId?: string;
+      /** S7-A, S52-A: ödeme günü kuru; `basis` (kurun dayanağı) Türk Lirasına çevrilmiş alacakta zorunludur */
+      paymentRate?: { rate: number; rateDate: string; rateType: string; source: string; noRateOnPaymentDay: boolean; basis?: string };
+      confirmationToken?: string;
+    },
   ) {
     return this.request<CollectionAllocationCompletionDTO>(
       `/cases/${caseId}/collections/${collectionId}/allocation/complete`,
@@ -3754,6 +3760,22 @@ class ApiClient {
   }
 
   /**
+   * Soru 25-A: dosyadaki teminatlar (ödeme sayılmaz).
+   * Çağrıldığı yerler: SecurityDepositPanel (dosya ekranı, Ödemeler sütununun altı)
+   */
+  async getSecurityDeposits(caseId: string) {
+    return this.request<SecurityDeposit[]>(`/cases/${caseId}/security-deposits`);
+  }
+
+  async createSecurityDeposit(caseId: string, data: object) {
+    return this.request<SecurityDeposit>(`/cases/${caseId}/security-deposits`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  async closeSecurityDeposit(caseId: string, id: string, data: object) {
+    return this.request<SecurityDeposit>(`/cases/${caseId}/security-deposits/${id}/close`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  /**
    * Tahsilat ekle
    */
   async createCollection(caseId: string, data: CreateCollectionDTO) {
@@ -3780,6 +3802,16 @@ class ApiClient {
     return this.request<CollectionCancelApprovalDTO>(`/cases/${caseId}/collections/${collectionId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    });
+  }
+
+  /**
+   * S32-A: iptal edilmiş tahsilatı gerekçeyle yeniden kaydet
+   */
+  async reenterCollection(caseId: string, collectionId: string, data: { reason: string; confirmedNotSecurityDeposit?: true; confirmationToken?: string }) {
+    return this.request<CollectionDTO>(`/cases/${caseId}/collections/${collectionId}/reentry`, {
+      method: 'POST',
+      body: JSON.stringify(data),
     });
   }
 
@@ -4703,7 +4735,9 @@ export interface DashboardStats {
   totalCases: number;
   activeCases: number;
   closedCases: number;
+  /** Yalnız Türk Lirası; öteki para birimleri otherCollections içindedir. */
   totalCollection: number;
+  otherCollections?: Array<{ currency: string; amount: number }>;
   byTakipTuru: Array<{ takipTuru: string; count: number }>;
 }
 
@@ -6380,6 +6414,8 @@ export interface CollectionDTO {
   status: CollectionStatus;
   cancelledAt?: string;
   cancelReason?: string;
+  /** S32-A: iptal edilmiş tahsilatın yeniden kaydı */
+  replacedBy?: { id: string } | null;
   accountingDispositionStatus?: CollectionDispositionStatus;
   accountingPostedAt?: string;
   manualReversalRequiredAt?: string;
@@ -6736,6 +6772,8 @@ export interface PaymentPreviewRequestDTO {
   /** Seçimlik sorumluluk: haciz / icra dairesi kaynağında sınırı aşan ödeme kayıttan önce engel olarak gösterilir. */
   channel?: string;
   sourceType?: string;
+  /** S22-A: ödemenin sayılacağı seçilen alacak */
+  designatedClaimItemId?: string;
 }
 
 /** Seçimlik sorumluluk — önizlemede borçlu kapasitesi ve aşan tutarın akıbeti (sunucu hesabı). */
@@ -6815,6 +6853,13 @@ export interface PaymentPreviewRemainderDTO {
   handling: "REJECTED" | "ALLOCATION_HELD";
 }
 
+export interface DebtDesignationDTO {
+  claimItemId: string;
+  basis: 'DEBTOR_NOTICE' | 'RECEIPT';
+  noticeDate?: string;
+  noImmediateObjection?: true;
+}
+
 export interface CreateCollectionDTO {
   // P0-1 (S9): ZORUNLU idempotency key. Client, tahsilat işlemi başına STABİL bir
   //   değer üretir (crypto.randomUUID); double-click/retry aynı key'i taşır → tek tahsilat.
@@ -6834,12 +6879,17 @@ export interface CreateCollectionDTO {
   // K3-L kaynak kimlikleri (borçlu kimliği DEĞİL): parayı gönderen / ödeyen adı; ileten icra dairesi.
   payerName?: string;
   forwardingOfficeName?: string;
+  // S22-A (TBK 101): borçlunun bildirimiyle ya da makbuzla seçilen alacak
+  debtDesignation?: DebtDesignationDTO;
+  // Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı onaylandı
+  confirmedNotSecurityDeposit?: true;
   // PR-1: guarded-edge CONFIRM_REQUIRED retry'ında backend'e geri verilen onay token'ı.
   // İlk denemede undefined; zarf gelirse kullanıcı onayı sonrası TEK retry'da dolu gider.
   confirmationToken?: string;
 }
 
 export interface UpdateCollectionDTO {
+  confirmedNotSecurityDeposit?: true;
   amount?: number;
   type?: CollectionType;
   channel?: CollectionChannel;

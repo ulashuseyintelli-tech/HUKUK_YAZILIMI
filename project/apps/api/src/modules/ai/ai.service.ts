@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import OpenAI from 'openai';
 import { DecisionType, type Prisma } from '@prisma/client';
-import { sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '../../common/collection-confirmed.util';
+import { debtSideAmount, DEBT_SIDE_LEDGER, sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '../../common/collection-confirmed.util';
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
@@ -99,7 +99,7 @@ export class AiService {
           },
         },
         // K3-L: mahsubu bekletilen tahsilat borçtan düşülmez → mahsup durumu birlikte okunur
-        collections: { include: { allocationHold: { select: { status: true } } } },
+        collections: { include: { allocationHold: { select: { status: true } }, ledgerEntries: DEBT_SIDE_LEDGER } },
         enforcementActions: true,
         decisionLogs: {
           orderBy: { createdAt: 'desc' },
@@ -205,8 +205,8 @@ export class AiService {
   private countedCollections(caseData: any): any[] {
     const currency = currencyOf(caseData);
     const asOfDate = today();
-    return (caseData.collections ?? []).filter(
-      (c: any) => (c.currency || currency) === currency && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate),
+    return (caseData.collections ?? []).map((c: any) => ({ ...c, ...debtSideAmount(c, currency) })).filter(
+      (c: any) => c.currency === currency && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate),
     );
   }
 
@@ -350,7 +350,7 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
   // Kural bazlı tahmin (fallback)
   private getRuleBasedPrediction(caseData: any): AiPrediction {
     const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
+    const totalCollected = sumAllocatedConfirmedCollections(this.countedCollections(caseData));
     const hasAssets = caseData.debtors?.some((d: any) => d.debtor.assets?.length > 0);
     const riskScore = caseData.riskScore || 50;
 

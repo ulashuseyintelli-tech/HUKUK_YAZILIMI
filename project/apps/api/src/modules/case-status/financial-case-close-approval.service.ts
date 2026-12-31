@@ -23,7 +23,7 @@ import {
   INTEREST_GATED_CLOSE_STATUSES,
   type FinancialCaseCloseSavedIntent,
 } from './financial-case-close.constants';
-import { CASE_CLOSE_FINANCE_SCOPE_REVIEW, CASE_CLOSE_INTEREST_UNSETTLED, CLOSE_REVIEW_MESSAGES, closeFinanceHidden, closeReviewReason, closeReviewReasonOf } from './case-close-interest-gate';
+import { assertCloseRequestClear, CASE_CLOSE_FINANCE_SCOPE_REVIEW, CASE_CLOSE_INTEREST_UNSETTLED, CLOSE_REVIEW_MESSAGES, closeFinanceHidden, closeReviewReason, closeReviewReasonOf } from './case-close-interest-gate';
 
 interface RequestFinancialCaseCloseApprovalInput {
   actorUserId: string;
@@ -65,6 +65,8 @@ export class FinancialCaseCloseApprovalService {
     if (!caseRow) {
       throw new NotFoundException('Dosya bulunamadı');
     }
+    // Soru 49-A: bekleyen iptal, mahsup ya da açıklanamayan bakiye varken kapanış talebi de açılmaz
+    await assertCloseRequestClear(this.prisma, this.caseBalance, input);
 
     const savedIntent: FinancialCaseCloseSavedIntent = {
       version: FINANCIAL_CASE_CLOSE_INTENT_VERSION,

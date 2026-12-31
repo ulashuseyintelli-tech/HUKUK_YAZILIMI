@@ -28,8 +28,12 @@ import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
 import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
-import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
+import { legalDueOf } from '../allocation/claim-priority.service';
+import { readAllocationDirective } from './ledger-debt-shares';
+import { limited } from '../../../common/f03-boundary';
+import { findActiveCollectionAllocationHolds, isPaymentRatePending, PAYMENT_RATE_PENDING_REASON } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
+import { UNLEDGERED_COLLECTION_REASON, unledgeredCollectionsOf } from './unledgered-collections';
 import { hasFatalPaymentMapDiagnostic, mapPayments, PaymentSource } from '../calc-prep/payment-mapper';
 import type { LedgerPaymentRow, CollectionRow, PaymentMapDiagnostic } from '../calc-prep/payment-mapper';
 import { classifyCurrency, groupByCurrency } from '../calc-prep/currency-grouper';
@@ -163,6 +167,8 @@ export interface CaseBalanceCurrencyResult {
   interestStartsAfterAsOf?: 'ALL' | 'SOME';
   /** Yalnız `interestStartsAfterAsOf: 'ALL'` iken: başlayacak faizin türü; kalemler farklıysa 'KARMA'. */
   pendingInterestType?: string;
+  /** Yalnız `withDebtDue` ile: asıl alacak → TBK 102 vadesi (bilinmiyorsa null). */
+  debtDue?: Record<string, string | null>;
 }
 
 /**
@@ -272,6 +278,8 @@ export interface CaseBalanceAllocationHold {
   holdReason: string;
   /** K3-L KP-7: bekletilen tahsilatın tarihi (Collection.date, ISO gün) — hesap tarihi kapsamı için; bilinmiyorsa null. */
   collectionDate?: string | null;
+  /** S7-A: ödeme günü kuru yazılmadığı için bekleyen TL ödeme; yalnız öyleyse yazılır. */
+  ratePending?: true;
 }
 
 export interface CaseBalanceBlockedOverpaymentReason {
@@ -480,7 +488,7 @@ export class CaseBalanceService {
     caseId: string,
     requestedDay: string,
     readContext?: Prisma.TransactionClient,
-    options: { excludeCollectionId?: string } = {},
+    options: { excludeCollectionId?: string; /** Asıl alacakların mahsup vadesi satıra yazılır; dışarı verilen bakiyede yoktur. */ withDebtDue?: boolean } = {},
   ): Promise<CaseBalanceResult> {
     const asOfDate = requireCalendarDay(requestedDay);
     // Alacak, tahsilat ve oranlar tek okuma anından gelir; arada değişen kayıt eski ve yeni haliyle karışmaz.
@@ -547,6 +555,10 @@ export class CaseBalanceService {
           sourceType: true,
           reversesLedgerEntryId: true,
           collectionId: true,
+          createdAt: true,
+          metadata: true,
+          // Kısıtlı rol kur kaydını okuyamaz; tutar defterdedir, yalnız kurun dayanağı gösterilmez
+          ...(limited ? {} : { fxConversion: { select: { paymentAmount: true, paymentCurrency: true, rate: true, rateDate: true, rateSource: true } } }),
         },
       }),
       (readContext ?? this.prisma).collection.findMany({ where: { caseId, tenantId } }),
@@ -595,6 +607,8 @@ export class CaseBalanceService {
           effectiveDate: e.effectiveDate ?? null,
           sourceType: e.sourceType ?? null,
           reversesLedgerEntryId: e.reversesLedgerEntryId ?? null,
+          recordedAt: e.createdAt ?? null,
+          directive: readAllocationDirective(e.metadata),
         }),
       ),
       collections.map(
@@ -681,6 +695,14 @@ export class CaseBalanceService {
       }),
     });
     const paymentsInScope = conversion.payments;
+    // S7-A: tahsilatın kendi kur kaydıyla deftere alacağın para biriminde yazılmış TL ödeme; tutar yeniden çevrilmez, dayanağı gösterilir
+    const recordedRates = new Map(ledgerRows.flatMap(({ id, fxConversion: row }) => (row ? [[id, {
+      amount: Number(row.paymentAmount), currency: row.paymentCurrency, rate: Number(row.rate), rateDate: toISO(row.rateDate) ?? '', source: row.rateSource,
+    }] as const] : [])));
+    const convertedFromOf = (payment: { id: string; currency: string }) => {
+      const source = conversion.converted.get(payment.id) ?? recordedRates.get(payment.id);
+      return source && source.currency !== payment.currency ? { convertedFrom: source } : {};
+    };
     // K3-L KP-7: motora giren net ödeme kümesi açıkça taşınır ("Toplam tahsilat"ın ödeme kısmı; yüz değer)
     const paymentsInScopeOut: CaseBalancePaymentInScope[] = paymentsInScope
       .map((payment) => ({
@@ -689,7 +711,7 @@ export class CaseBalanceService {
         amount: payment.amount,
         currency: payment.currency,
         ...(payment.source != null ? { source: payment.source } : {}),
-        ...(conversion.converted.has(payment.id) && conversion.converted.get(payment.id)?.currency !== payment.currency ? { convertedFrom: conversion.converted.get(payment.id) } : {}),
+        ...convertedFromOf(payment),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     const paymentsAfterAsOf: CaseBalancePaymentAfterAsOf[] = pay.payments
@@ -768,6 +790,27 @@ export class CaseBalanceService {
         principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: conversion.stopCode });
       }
       split.principals.length = 0;
+    }
+    // Ölçülen ödeme (`excludeCollectionId`) kendi kurunu beklemez; ondan sonra kaydedilen kur bekleyen ödeme de onu durdurmaz
+    const measured = options.excludeCollectionId ? allCollections.find((row) => row.id === options.excludeCollectionId) : undefined;
+    const ratePending = new Set(activeAllocationHolds.filter((hold) => hold.ratePending).map((hold) => hold.collectionId));
+    const awaitsRate = allCollections.some((row) => ratePending.has(row.id) && row.id !== measured?.id && (toISO(row.date) ?? '') <= asOfDate &&
+      !(measured && row.createdAt > measured.createdAt && (toISO(row.date) ?? '') >= (toISO(measured.date) ?? '')));
+    // Soru 50-A: defterde karşılığı olmayan onaylı tahsilat aynı para biriminde de yok sayılmaz ve tahminle düşülmez: dosyanın hesabı durur.
+    // S7-A: ödeme günü kuru yazılmamış TL ödeme de böyledir
+    for (const [stops, code, message] of [
+      [unledgeredCollectionsOf(collections, ledgerRows, asOfDate).length > 0, 'COLLECTION_ALLOCATION_MISSING', UNLEDGERED_COLLECTION_REASON],
+      [awaitsRate, 'COLLECTION_RATE_PENDING', PAYMENT_RATE_PENDING_REASON],
+    ] as const) {
+      if (!stops) continue;
+      const currencies = new Set([...split.principals, ...principalCarry, ...asm.projectionItems].map((row) => classifyCurrency(row.currency).currency));
+      for (const currency of currencies) warnings.push({ claimItemId: '', currency, code, message });
+      principalCarry.push(...split.principals.map(({ id, amount, currency }) => ({ claimItemId: id, amount, currency, kind: 'UNRESOLVED' as const, reasonCode: code })));
+      split.principals.length = 0;
+      // Asıl alacağı olmayan dosyada masraf / fer'i dökümü de verilmez; kalemin tutarı asıl alacak sayılmaz
+      if (principalCarry.length === 0) {
+        principalCarry.push(...asm.projectionItems.filter((row) => row.sourceStatus === 'AVAILABLE').map((row) => ({ claimItemId: row.sourceItemId, amount: 0, currency: row.currency, kind: 'UNRESOLVED' as const, reasonCode: code })));
+      }
     }
 
     // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
@@ -951,7 +994,10 @@ export class CaseBalanceService {
         const pending = pendingInterestOf(group.buckets);
         // Hiçbirinin faizi başlamamışsa motorun bildirdiği tür ilk kaleminkidir; başlayacak faizin türü yazılır (farklıysa KARMA)
         if (pending.pendingInterestType) result.interestType = pending.pendingInterestType;
-        currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pending });
+        const debtDue = options.withDebtDue
+          ? { debtDue: Object.fromEntries(group.buckets.filter((bucket) => (bucket.component ?? 'PRINCIPAL') === 'PRINCIPAL').map((bucket) => [bucket.id, legalDueOf(bucket)])) }
+          : {};
+        currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pending, ...debtDue });
       } catch (e) {
         if (e instanceof InterestEngineError) {
           perCurrency.push({ currency: group.currency, code: e.code, message: e.message });
@@ -1145,6 +1191,7 @@ export class CaseBalanceService {
       amount: toNum(row.amount) ?? 0,
       currency: String(row.currency || 'TRY'),
       holdReason: String(row.holdReason),
+      ...(isPaymentRatePending(row) ? { ratePending: true as const } : {}),
     }));
   }
 

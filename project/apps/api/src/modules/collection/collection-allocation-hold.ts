@@ -53,6 +53,19 @@ export const ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE = 'ACCRUED_INTEREST_NOT_COVE
 export const ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON: AllocationHoldReason = 'ON_BEHALF_DEBTOR_NOT_LIABLE';
 
 /**
+ * S7-A, S52-A: döviz alacağına Türk Lirasıyla ya da Türk Lirasına çevrilmiş alacağa dövizle yapılan ödemenin ödeme günü kuru yazılmadı. Tahsilat gerçek tutarıyla kaydedilir, TAMAMI bekletilir;
+ * kur yazılınca borca sayılır. Enum değeri eklenmez; ayrıntı kodu yine `metadata.details.reasonCode` alanındadır.
+ */
+export const PAYMENT_RATE_PENDING_HOLD_CODE = 'PAYMENT_RATE_PENDING' as const;
+export const PAYMENT_RATE_PENDING_HOLD_REASON: AllocationHoldReason = 'ON_BEHALF_DEBTOR_NOT_LIABLE';
+/** Kullanıcıya yazılan ortak cümle; tutar ve tarih taşımaz. */
+export const PAYMENT_RATE_PENDING_REASON =
+  'Dosyada ödeme günü kuru yazılmamış tahsilat var; hesap ve borç belgeleri kur yazılana kadar durdu.';
+
+export const isPaymentRatePending = (hold: { metadata?: unknown }): boolean =>
+  (hold.metadata as { details?: { reasonCode?: unknown } } | null | undefined)?.details?.reasonCode === PAYMENT_RATE_PENDING_HOLD_CODE;
+
+/**
  * Bekletmenin gösterilecek nedeni: ayrıntı kodu varsa o, yoksa kayıtlı neden.
  */
 export function effectiveAllocationHoldReason(hold: { holdReason: unknown; metadata?: unknown }): string {
@@ -60,6 +73,7 @@ export function effectiveAllocationHoldReason(hold: { holdReason: unknown; metad
   if (details?.reasonCode === LIABILITY_LIMIT_EXCEEDED_HOLD_CODE) return LIABILITY_LIMIT_EXCEEDED_HOLD_CODE;
   if (details?.reasonCode === PAYMENT_EXCEEDS_ALLOCATABLE_HOLD_CODE) return PAYMENT_EXCEEDS_ALLOCATABLE_HOLD_CODE;
   if (details?.reasonCode === ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE) return ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE;
+  if (details?.reasonCode === PAYMENT_RATE_PENDING_HOLD_CODE) return PAYMENT_RATE_PENDING_HOLD_CODE;
   return String(hold.holdReason);
 }
 
@@ -206,6 +220,17 @@ const EMPTY_ALLOCATION_HOLD_SUMMARY: ActiveAllocationHoldSummary = Object.freeze
 });
 
 /**
+ * Bekletilen tutarlar para birimi başına; farklı para birimleri tek sayıda toplanmaz.
+ *
+ * <remarks>Çağrıldığı yerler: ReportService.getCaseDebtReport(), CollectionService.calculateCover(), CaseService.getCaseFinanceSummary()</remarks>
+ */
+export function heldTotalsByCurrency(holds: readonly { amount: unknown; currency: string }[]): Array<{ currency: string; amount: number }> {
+  return [...new Set(holds.map((hold) => hold.currency))].sort().map((currency) => ({
+    currency, amount: holds.filter((hold) => hold.currency === currency).reduce((sum, hold) => sum + Math.round(Number(hold.amount) * 100), 0) / 100,
+  }));
+}
+
+/**
  * SAF: aktif bekletme satırlarından özet. Tutar kuruşa yuvarlanır (kayan nokta birikmesi olmasın).
  * Para birimi BİREBİR eşleşir — aynı yanıttaki tahsilat / dağıtım toplamları `where: { currency }` ile birebir
  * eşleştiği için (kayıtlı değerler kanonik büyük harftir) iki yarı farklı kuralla hesaplanmaz.
@@ -284,6 +309,8 @@ export async function assertNoActiveCollectionAllocationHold(
       code: 'COLLECTION_ALLOCATION_HELD',
       message: effectiveAllocationHoldReason(hold) === ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE
         ? 'Tahsilatın mahsubu bekletiliyor: ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı. Mahsup tamamlanmadan dağıtım yapılamaz.'
+        : isPaymentRatePending(hold)
+        ? 'Tahsilatın mahsubu bekletiliyor: ödeme günü kuru yazılmadı. Kur yazılıp ödeme borca sayılmadan dağıtım yapılamaz.'
         : `Tahsilatın mahsubu bekletiliyor (${hold.holdReason}) — önce hesabına ödeme yapılan borçlu girilip mahsup tamamlanmalı`,
     });
   }

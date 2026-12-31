@@ -522,7 +522,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       // Second payment, different key but same external sourceId → external dedup fires
       await expect(
         service.create(testTenantId, buildDto(base), 'test-user-1'),
-      ).rejects.toThrow(/Duplicate payment/);
+      ).rejects.toThrow(/Aynı kaynaktan gelen bu ödeme dosyada zaten kayıtlı/);
 
       // Only one event exists
       const events = await (prisma as any).icrabotTimelineEntry.findMany({

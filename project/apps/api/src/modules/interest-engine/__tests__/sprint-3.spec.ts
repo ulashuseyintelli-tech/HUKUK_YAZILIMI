@@ -359,7 +359,7 @@ describe('Sprint-3: Allocation Engine', () => {
 
   describe('Task 8.3: AllocationEngineService', () => {
     describe('Single Payment to Multiple Claims', () => {
-      it('should allocate all claims interest before any principal', () => {
+      it('pays the older debt first: its interest, then its principal (TBK 101-102)', () => {
         const claims = [
           createClaim('c1', 100000, '2025-01-01'),
           createClaim('c2', 100000, '2025-02-01'),
@@ -379,16 +379,10 @@ describe('Sprint-3: Allocation Engine', () => {
           { claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST },
         );
 
-        // First two steps should be interest allocations
-        const interestSteps = result.filter(s => s.allocations[0].category === 'INTEREST');
-        const principalSteps = result.filter(s => s.allocations[0].category === 'PRINCIPAL');
-
-        expect(interestSteps.length).toBe(2);
-        expect(principalSteps.length).toBe(1);
-
-        // c1 interest should be allocated first (oldest)
-        expect(interestSteps[0].claimBucketId).toBe('c1');
-        expect(interestSteps[1].claimBucketId).toBe('c2');
+        expect(result.map(s => [s.claimBucketId, s.allocations[0].category, s.allocations[0].amountAllocated])).toEqual([
+          ['c1', 'INTEREST', 4109.59],
+          ['c1', 'PRINCIPAL', 5890.41],
+        ]);
       });
 
       it('should respect claim priority order within same category', () => {
@@ -886,8 +880,7 @@ describe('Sprint-3: Allocation Engine', () => {
      * "Policy asla sınıf atlatamaz"
      */
 
-    it('should never allocate principal before interest regardless of policy', () => {
-      // Even with HIGHEST_RATE_FIRST, interest must come before principal
+    it('should never allocate a debt principal before its own interest regardless of policy', () => {
       const claims = [
         createClaim('c1', 100000, '2025-01-01'), // Lower rate
         createClaim('c2', 100000, '2025-02-01'), // Higher rate
@@ -916,20 +909,11 @@ describe('Sprint-3: Allocation Engine', () => {
         { claimPriorityRule: ClaimPriorityRule.HIGHEST_RATE_FIRST },
       );
 
-      // All interest allocations should come before any principal allocation
-      const interestSteps = result.filter(s => s.allocations[0].category === 'INTEREST');
-      const principalSteps = result.filter(s => s.allocations[0].category === 'PRINCIPAL');
-
-      // c2 (higher rate) interest should be first
-      expect(interestSteps[0].claimBucketId).toBe('c2');
-      
-      // If there's principal allocation, all interest must be paid
-      if (principalSteps.length > 0) {
-        const totalInterestAllocated = interestSteps.reduce(
-          (sum, s) => sum + s.allocations[0].amountAllocated, 0
-        );
-        expect(totalInterestAllocated).toBe(3000); // All interest paid
-      }
+      // c2 (higher rate) first: its interest, then its principal
+      expect(result.map(s => [s.claimBucketId, s.allocations[0].category, s.allocations[0].amountAllocated])).toEqual([
+        ['c2', 'INTEREST', 2000],
+        ['c2', 'PRINCIPAL', 3000],
+      ]);
     });
 
     it('should respect policy order within same TBK 100 class', () => {
@@ -946,7 +930,7 @@ describe('Sprint-3: Allocation Engine', () => {
         segments: [createSegment(claim.id, 30, 0.50, 1000 * (i + 1))],
       }));
 
-      const payment = createPayment('p1', '2025-04-01', 10000);
+      const payment = createPayment('p1', '2025-04-01', 300000); // iki borcu kapatır, üçüncünün faizine ulaşır
 
       const result = allocationEngine.allocateSinglePayment(
         payment,

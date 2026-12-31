@@ -149,11 +149,17 @@ import {
 } from "../expense-request/opening-expense-email-outcome";
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { CollectionService } from "../collection/collection.service";
+import { debtSideAmount, DEBT_SIDE_LEDGER } from "../../common/collection-confirmed.util";
+import { convertedDebtOf, isViewable, viewItemsInDebt } from "../interest-engine/orchestration/converted-debt";
+import { sharedLiabilityRefusal } from "../collection/payment-rate";
+import { assertFxClaimUnlocked } from "../collection/payment-rate";
 import { normalizeSourceIdentityText } from "../collection/collection-source-identity";
 import {
   EXCLUDE_ALLOCATION_HELD_COLLECTIONS,
   effectiveAllocationHoldReason,
   findActiveCollectionAllocationHolds,
+  heldTotalsByCurrency,
+  isPaymentRatePending,
   readActiveAllocationHoldSummary,
 } from "../collection/collection-allocation-hold";
 import type { ReceiptAuthorizationBasis } from "../collection/receipt-object-scope-authorization.service";
@@ -177,6 +183,8 @@ import {
   createCollectionMutationTrace,
   logCollectionMutationInTransaction,
 } from "../collection/collection-audit";
+import type { DebtDesignation } from "../collection/debt-designation";
+import { assertUpdateNotSecurityDeposit } from "../case-security-deposit/security-deposit-text";
 // RFA-016: case.create içindeki inline taraf oluşturma artık bu guard'lı servislere devredilir
 // (tx.client/lawyer/debtor.create duplicate guard'ı atlıyordu → Şükrü-deseninin dış-kapı hali).
 import { buildClientMutationActor, ClientService, type ClientMutationActorContext } from "../client/client.service";
@@ -1839,11 +1847,15 @@ export class CaseService {
         // K3-L: yalnız ONAYLI ve mahsubu bekletilmeyen tahsilat "tahsil edilen" sayılır (iptal/iade/taslak ve
         // mahsubu bekleyen tahsilat toplamı ve tahsilat oranını şişirmez).
         const collectionAgg = await this.prisma.collection.aggregate({
-          where: { caseId: c.id, status: "CONFIRMED", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
+          where: { caseId: c.id, status: "CONFIRMED", currency: c.currency || "TRY", ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
           _sum: { amount: true },
         });
+        // S7-A: kurla borca sayılan TL tahsilat, alacağın para birimindeki karşılığıyla eklenir
+        const convertedAgg = (c.currency || "TRY") === "TRY" ? null : await this.prisma.ledgerEntry.aggregate({
+          where: { tenantId, caseId: c.id, entryType: "PAYMENT", status: "CONFIRMED", currency: c.currency, collection: { is: { status: "CONFIRMED", currency: "TRY" } } }, _sum: { amount: true },
+        });
         
-        const totalCollected = Number(collectionAgg._sum?.amount || 0);
+        const totalCollected = Number(collectionAgg._sum?.amount || 0) + Number(convertedAgg?._sum?.amount || 0);
         
         // Borçu adresleriyle birlikte döndür
         const debtorsWithAddress = c.debtors.map((d: any) => ({
@@ -3832,8 +3844,18 @@ export class CaseService {
       if (conflict) throw new BadRequestException(conflict);
     }
 
+    const fxClaimChanges = (['fxClaimForm', 'fxRateType', 'currency'] as const).some((key) => data[key] !== undefined && (data[key] ?? null) !== ((existing as any)[key] ?? null))
+      // S52-A: alacak TL'ye çevrildiyse ödemeler o kurla hesaplanan borca sayılmıştır; kur ve kur günü de kilitlenir
+      || (convertedDebtOf(existing as any) !== null && (
+        (data.fxRate !== undefined && Number(data.fxRate ?? 0) !== Number((existing as any).fxRate ?? 0))
+        || (data.exchangeDate !== undefined && (data.exchangeDate ? new Date(data.exchangeDate as any).getTime() : null) !== ((existing as any).exchangeDate?.getTime() ?? null))));
     const write = async (db: Prisma.TransactionClient) => {
       await lockCaseOrderForChange(db, [id]);
+      if (fxClaimChanges) {
+        // Tahsilat kaydıyla aynı dosya kilidi: ödeme kaydedilirken talep biçimi değişmez
+        await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+        await assertFxClaimUnlocked(db, { tenantId, caseId: id }, await isClientFinanceHidden(db, tenantId, userId, { cases: { id } }));
+      }
       if (!guardClassification) return db.case.update({ where: { id }, data });
       // Denetimden sonra takip türü (eşzamanlı toplu güncelleme) değiştiyse çelişki sızmasın: koşullu yazma
       const written = await db.case.updateMany({
@@ -5955,7 +5977,17 @@ export class CaseService {
       include: {
         case: { select: { id: true, fileNumber: true } },
         // K3-L: mahsup durumu — liste "mahsubu bekliyor" işaretini buradan gösterir (toplama girmez)
-        allocationHold: { select: { status: true, holdReason: true } },
+        allocationHold: { select: { status: true, holdReason: true, metadata: true } },
+        // S7-A: döviz alacağına sayılan TL tahsilatın kuru
+        // Kısıtlı rol kur kaydını okuyamaz; ödeme satırı yine döner
+        ...(limited ? {} : { fxConversion: {
+          select: {
+            debtAmount: true, debtCurrency: true, allocatedAmount: true, remainderAmount: true, rateType: true, rate: true, rateDate: true, rateSource: true, rateBasis: true,
+            noRateOnPaymentDay: true, reversedAt: true,
+          },
+        } }),
+        // S32-A: iptal edilmiş tahsilat bir kez yeniden kaydedilir; ekran düğmeyi buna göre gösterir
+        replacedBy: { select: { id: true } },
       },
     });
 
@@ -6027,8 +6059,10 @@ export class CaseService {
             },
           }
         : undefined;
+      const hold = collection.allocationHold;
       const base = {
         ...collection,
+        ...(hold ? { allocationHold: { status: hold.status, holdReason: hold.holdReason, ...(hold.status === "HELD" && (isPaymentRatePending(hold) || (convertedDebtOf(caseExists) !== null && collection.currency === caseExists.currency)) ? { ratePending: true } : {}) } } : {}),
         ...(debtorFinancialBinding ? { debtorFinancialBinding } : {}),
         // Dağıtılmamış gibi görünmesin: dosyanın her tahsilatında aynı yazılır, dağıtımın varlığını söylemez.
         ...(financeHidden ? { accountingDispositionHidden: true } : {}),
@@ -6069,6 +6103,8 @@ export class CaseService {
       notes?: string;
       payerName?: string;
       forwardingOfficeName?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
+      debtDesignation?: DebtDesignation; // S22-A (TBK 101)
     },
     userId?: string,
     correlationId?: string,
@@ -6098,6 +6134,8 @@ export class CaseService {
         notes: data.notes,
         ...(payerName ? { payerName } : {}),
         ...(forwardingOfficeName ? { forwardingOfficeName } : {}),
+        ...(data.confirmedNotSecurityDeposit === true ? { confirmedNotSecurityDeposit: true } : {}),
+        ...(data.debtDesignation ? { debtDesignation: data.debtDesignation } : {}),
       } as any,
       userId,
     ] as const;
@@ -6116,7 +6154,7 @@ export class CaseService {
     tenantId: string,
     caseId: string,
     collectionId: string,
-    data: {
+    { confirmedNotSecurityDeposit, ...data }: {
       amount?: number;
       type?: string;
       channel?: string;
@@ -6130,6 +6168,7 @@ export class CaseService {
       currency?: string;
       paymentDate?: string;
       collectionDate?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
     },
     actorUserId?: string,
     correlationId?: string,
@@ -6152,6 +6191,7 @@ export class CaseService {
       );
       const changedFields = changedCollectionFields(collection as unknown as Record<string, unknown>, updateData);
       if (changedFields.length === 0) return collection;
+      assertUpdateNotSecurityDeposit(changedFields, updateData, confirmedNotSecurityDeposit);
 
       const updated = await tx.collection.update({
         where: { id: collectionId },
@@ -6171,6 +6211,15 @@ export class CaseService {
       });
       return updated;
     });
+  }
+
+  /**
+   * S32-A: iptal edilmiş tahsilatın yeniden kaydı.
+   *
+   * <remarks>Çağrıldığı yerler: CaseController.reenterCollection() → POST /cases/:id/collections/:collectionId/reentry.</remarks>
+   */
+  async reenterCollection(tenantId: string, input: Parameters<CollectionService['reenterCancelled']>[1], actorUserId: string, correlationId?: string) {
+    return this.collectionService.reenterCancelled(tenantId, input, actorUserId, correlationId);
   }
 
   /// <remarks>
@@ -6214,7 +6263,7 @@ export class CaseService {
     tenantId: string,
     caseId: string,
     collectionId: string,
-    input: { caseDebtorId: string; authorizationBasis: ReceiptAuthorizationBasis },
+    input: { caseDebtorId?: string | null; paymentRate?: unknown; authorizationBasis: ReceiptAuthorizationBasis },
     actorUserId: string,
     correlationId?: string,
   ) {
@@ -6225,7 +6274,7 @@ export class CaseService {
     if (!collection) throw new NotFoundException("Tahsilat bulunamadı");
     return this.collectionService.completeHeldAllocation(
       tenantId,
-      { caseId, collectionId, caseDebtorId: input.caseDebtorId, authorizationBasis: input.authorizationBasis },
+      { caseId, collectionId, caseDebtorId: input.caseDebtorId, paymentRate: input.paymentRate, authorizationBasis: input.authorizationBasis },
       actorUserId,
       correlationId ? { correlationId } : {},
     );
@@ -6264,16 +6313,15 @@ export class CaseService {
     const [rawDues, dueOverlayItems, confirmedCollections, allocationHold] = await Promise.all([
       this.prisma.due.findMany({ where: { caseId } }),
       this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: DUE_OVERLAY_CLAIM_ITEM_SELECT }),
-      this.prisma.collection.findMany({ where: { caseId, tenantId, status: "CONFIRMED" } }),
+      this.prisma.collection.findMany({ where: { caseId, tenantId, status: "CONFIRMED" }, include: { ledgerEntries: DEBT_SIDE_LEDGER } }),
       readActiveAllocationHoldSummary(this.prisma, tenantId, caseId),
     ]);
     // Onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026); iptal / feragat edilmiş kalemin Due'su toplanmaz.
     const dues = overlayDuesWithCanonicalItems(rawDues, dueOverlayItems, { caseId }).dues;
     // K3-L: mahsubu bekletilen tahsilat bakiyeden DÜŞÜLMEZ; ayrı gösterilir.
-    const collections = confirmedCollections.filter((c) => !allocationHold.collectionIds.has(c.id));
-
     // Toplamlar yalnız dosyanın para birimindedir; öteki para birimleri ayrı satırda durur, birbirine eklenmez.
     const currency = caseExists.currency || "TRY";
+    const collections = confirmedCollections.filter((c) => !allocationHold.collectionIds.has(c.id)).map((c) => ({ ...c, ...debtSideAmount(c, currency) }));
     const inCurrency = <T extends { currency: string | null }>(rows: T[], code: string) => rows.filter((row) => (row.currency || currency) === code);
     const sum = (rows: Array<{ amount: unknown }>) => rows.reduce((total, row) => total + Number(row.amount), 0);
     const otherCurrencyTotals = [...new Set([...dues, ...collections].map((row) => row.currency || currency))]
@@ -6319,6 +6367,7 @@ export class CaseService {
       totalDues,
       totalCollections,
       mahsubuBekleyenTahsilat: allocationHold.amount,
+      ...(allocationHold.count > 0 ? { mahsubuBekleyenTutarlar: heldTotalsByCurrency(allocationHold.holds) } : {}),
       balance: verified && interest.available ? interest.totals?.remainingDebt ?? null : null,
       ...(unavailableReason ? { unavailableReason } : {}),
       otherCurrencies: verified ? others : others.map((row) => ({ ...row, remainingDebt: null, reason: row.reason ?? UNVERIFIED_SPLIT_REASON })),
@@ -6368,7 +6417,7 @@ export class CaseService {
       where: { id: caseId, tenantId },
       include: {
         dues: true,
-        collections: { where: { status: { not: 'CANCELLED' } } },
+        collections: { where: { status: { not: 'CANCELLED' } }, include: { ledgerEntries: DEBT_SIDE_LEDGER } },
         debtors: { include: { debtor: true } },
         formType: true,
         // K3-L: kesin çek tazminatı YALNIZ kalem kaydından; tahmin yalnız doğrulanmış çek kaydından.
@@ -6475,8 +6524,11 @@ export class CaseService {
       .filter((c: any) => c.status !== 'CANCELLED' && !heldCollectionIds.has(c.id))
       .map((c: any) => ({
         tarih: c.date?.toISOString().split('T')[0] || hesapTarihi,
-        tutar: Number(c.amount),
-      }));
+        ...debtSideAmount(c, String(caseData.currency || "TRY")),
+      }))
+      // S52-A: TL'ye çevrilmiş alacakta TL karşılık dosyanın döviz toplamına eklenmez; borç motorun TRY satırındadır
+      .filter((c: any) => !convertedDebtOf(caseData) || c.currency !== "TRY")
+      .map(({ tarih, amount }: any) => ({ tarih, tutar: amount as number }));
     const toplamTahsilat = aktiveTahsilatlar.reduce((sum: number, c: any) => sum + c.tutar, 0);
     const mahsubuBekleyenTahsilat = heldAllocations.reduce((sum, hold) => sum + Number(hold.amount), 0);
     // K3-L KP-7: tarih kapsamı açık — `toplamTahsilat` (dolayısıyla kalanBorc) tarih süzgeçsizdir; hesap tarihinden SONRA
@@ -6532,7 +6584,7 @@ export class CaseService {
       penaltyAmounts: tazminatDurumu.kalemler.map((kalem) => ({ amount: kalem.tutar, currency: kalem.paraBirimi })),
       collectionAmounts: caseData.collections
         .filter((c: any) => c.status !== 'CANCELLED' && !heldCollectionIds.has(c.id))
-        .map((c: any) => ({ amount: Number(c.amount), currency: c.currency })),
+        .map((c: any) => (c.ledgerEntries?.length ? debtSideAmount(c, legacyCurrency) : { amount: Number(c.amount), currency: c.currency })),
       heldAmounts: heldAllocations.map((hold) => ({ amount: Number(hold.amount), currency: hold.currency })),
     });
 
@@ -6661,7 +6713,10 @@ export class CaseService {
 
     // K-07: ekranın okuduğu faiz, tahsilat ve borç toplamı faiz motorundan gelir; motor durursa tutar yerine neden yazılır.
     // Soru 19-A: tahsilat ayrımı doğrulanamıyorsa kalan borç motorun dökümünde de verilmez.
-    const motorHesabi = !tahsilatAyrimiDogrulandi
+    // Soru 50-A: motor kendi nedeniyle durduysa (mahsup kaydı olmayan eski tahsilat) genel ayrım cümlesi yerine o neden yazılır
+    const motorDurdu = canonicalResolution.status === "OK"
+      && canonicalResolution.balance.diagnostics.perCurrency.some((row) => row.code === "COLLECTION_ALLOCATION_MISSING" || row.code === "COLLECTION_RATE_PENDING");
+    const motorHesabi = !tahsilatAyrimiDogrulandi && !motorDurdu
       ? unavailableEngineAccount(hesapTarihi, { kod: "PAYMENT_SPLIT_UNVERIFIED", metin: "Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor. Tahsilatın mahsup kaydı avukat incelemesi ister." })
       : canonicalResolution.status === "OK"
       ? await loadEngineAccount(this.prisma, { tenantId, caseId, balance: canonicalResolution.balance })
@@ -6711,13 +6766,19 @@ export class CaseService {
       // Seçimlik sorumluluk: sorumluluğu aşan, ayrılamayan ödeme bekletmesi kendi ayrıntı koduyla gösterilir.
       holdReason: effectiveAllocationHoldReason(hold),
     }));
+    // S52-A: alacak TL'ye çevrildiyse borçlunun kalanı da TL'dir. Paylı / tutarla sınırlı seçimin sınırı kalemin dövizinde olduğu için o
+    // dosyada (ödeme de alınmaz) kalemler kendi para biriminde kalır.
+    const convertedDebt = convertedDebtOf(caseData);
+    const inDebtCurrency = convertedDebt !== null && isViewable(convertedDebt, caseData.claimItems) && !(await sharedLiabilityRefusal(this.prisma, { tenantId, caseId }));
+    const balanceItems = inDebtCurrency ? await viewItemsInDebt(this.prisma, { tenantId, caseId }, convertedDebt, caseData.claimItems) : caseData.claimItems;
     // Seçimlik sorumluluk (karar günlüğü 2026-11-15): kalem başına tür, pay / tavan, borçlu hesabına sayılan mahsup ve
     // kalan sorumluluk — her okumada kalem sayacı + defterden türetilir (saklanmaz). Mevcut alanlar aynı değerlerle kalır.
     const liability = await loadCaseLiabilityContext(this.prisma, {
       tenantId,
       caseId,
-      items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
+      items: balanceItems as unknown as DebtorLedgerItemRow[],
       always: true,
+      inDebtCurrency,
     });
     // Borçlu ADINA emanette tutulan fazla ödemeler (sorumluluğu aşan, mahsup edilemeyen tutar). Yalnız gösterim:
     // kalan / toplam hesabına girmez. Borçlu atfı olmayan (dosya düzeyi) fazla ödeme bu görünümün kapsamı değildir.
@@ -6741,7 +6802,7 @@ export class CaseService {
         lifecycleStatus: String(cd.lifecycleStatus),
         name: String(cd.debtor?.name ?? cd.debtorId),
       })),
-      items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
+      items: balanceItems as unknown as DebtorLedgerItemRow[],
       liability: { evaluations: liability.evaluations },
     });
     // YR-4: tahsilatların anapara / faiz ayrımı doğrulanamıyorsa bu ayrımdan türeyen kalan ve fazla ödeme tutarı kesin gösterilmez.

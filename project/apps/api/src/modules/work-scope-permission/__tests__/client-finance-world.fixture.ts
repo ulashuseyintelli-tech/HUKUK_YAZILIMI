@@ -168,6 +168,8 @@ export class ClientFinanceWorld {
         status: 'CONFIRMED', confirmedAt: new Date(), date: new Date(), createdById: actor,
       } as never,
     })).id;
+    // Ürünün yazdığı her tahsilatın mahsup kaydı vardır; olmayanı belgeyi herkese durdurur (soru 50-A)
+    await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: collection, entryType: 'PAYMENT', status: 'CONFIRMED', amount: D(9000), currency: 'TRY', entryDate: new Date() } });
     const disposition = keep('disposition', (await db.collectionDisposition.create({
       data: {
         tenantId, caseId, collectionId: collection, caseClientId, beneficiaryScope: 'SINGLE_CASE_CLIENT', status: 'POSTED', totalAmount: D(9000),

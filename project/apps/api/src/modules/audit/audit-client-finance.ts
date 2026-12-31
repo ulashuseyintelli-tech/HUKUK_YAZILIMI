@@ -8,6 +8,7 @@ export const CLIENT_FINANCE_AUDIT_ENTITIES = [
   'ClientPayoutManualReversal', 'ClientStatement', 'ClientStatementNativeSet', 'OfficeLoss', 'UnownedExpense',
   // Soru 61 (A): borçludan tahsilat, eşleşen banka hareketi, haricî dosya tahsilatı ve tahsil edilen tutarı taşıyan alacak kalemi.
   'ClaimItem', 'COLLECTION', 'EXTERNAL_CASE',
+  'CaseSecurityDeposit', // soru 25-A
 ] as const;
 /** Mali olmayan türe (görev) yazılan ama müvekkil ekstresinin üretildiğini, ekstre kimliğiyle söyleyen işlemler. */
 export const CLIENT_FINANCE_AUDIT_ACTIONS = ['MONTHLY_STATEMENT_SKIP_RESOLVED'] as const;

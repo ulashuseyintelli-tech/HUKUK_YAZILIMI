@@ -66,8 +66,9 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
   ];
 
   it.each<[string, Currency, string | null, string | undefined, string, RegExp]>([
-    ['fiilî ödeme kuru seçili USD dosyada TL ödeme', 'USD', 'FIILI_ODEME_KURU', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*dövize çevirip/s],
-    ['takip kuru seçili USD dosyada TL ödeme', 'USD', 'TAKIP_TARIHI_KURU', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi/s],
+    ['talep biçimi seçilmemiş USD dosyada TL ödeme', 'USD', null, 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*dövize çevirip/s],
+    ['aynen ödeme istenen USD dosyada TL ödeme', 'USD', 'AYNEN_ODEME', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*Fiilî ödeme günündeki kur/s],
+    ['takip kuru seçili USD dosyada EUR ödeme', 'USD', 'TAKIP_TARIHI_KURU', 'EUR', 'USD', /USD.*EUR.*kaydedilmedi/s],
     ['USD dosyada EUR ödeme', 'USD', 'FIILI_ODEME_KURU', 'EUR', 'USD', /USD.*EUR.*kaydedilmedi/s],
     ['TL dosyada USD ödeme', 'TRY', null, 'USD', 'TRY', /TRY.*USD.*kaydedilmedi/s],
     ['para birimi yazılmayan ödeme TL sayılır', 'USD', 'FIILI_ODEME_KURU', undefined, 'USD', /USD.*TRY.*kaydedilmedi/s],
@@ -91,6 +92,25 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
     expect(await records()).toEqual(before);
   });
 
+  // S52-A: çevrilmiş alacağa TL ödeme kabul edilir; alacağın kendi kuru yazılmamışsa TL borç bilinmediği için iki uç da durur
+  it.each(['TAKIP_TARIHI_KURU', 'VADE_KURU'])('%s seçili, alacağın kuru yazılmamış USD dosyada TL ödeme: iki uç aynı kod ve metinle reddeder, kayıt oluşmaz; kur yazılınca kabul edilir', async (form) => {
+    await setCase('USD', form);
+    await item('USD');
+    const before = await records();
+    const seen = await preview('TRY');
+    expect(seen.body.acceptance).toMatchObject({ wouldAccept: false, blockingReasons: ['FX_CLAIM_RATE_MISSING'] });
+    expect(seen.body.balanceImpact).toMatchObject({ currentOutstandingAmount: null, appliedAmount: 0, projectedOutstandingAmount: null });
+    const refused = await collect('TRY');
+    expect([refused.status, refused.body.code]).toEqual([400, 'FX_CLAIM_RATE_MISSING']);
+    expect(refused.body.message).toMatch(/alacağın kuru ya da kur günü yazılmamış.*kaydedilmedi/s);
+    expect(seen.body.acceptance.blockingDetails).toEqual([{ code: refused.body.code, message: refused.body.message }]);
+    expect(await records()).toEqual(before);
+
+    await db.case.update({ where: { id: w.c.c1 }, data: { fxRate: 40, exchangeDate: new Date('2026-09-01T00:00:00Z'), fxRateType: 'DOVIZ_SATIS' as never, fxRateSource: 'Sentetik kur tablosu' } });
+    expect((await preview('TRY')).body.acceptance).toMatchObject({ wouldAccept: true, blockingReasons: [] });
+    expect((await collect('TRY')).status).toBe(201);
+  });
+
   it('para birimi uyan ödeme önizlemede de kayıtta da kabul edilir', async () => {
     await setCase('USD', 'FIILI_ODEME_KURU');
     await item('USD');
@@ -100,7 +120,7 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
   });
 
   it('aynı istek iki kez aynı anda gelirse ikisi de reddedilir, yarım kayıt kalmaz', async () => {
-    await setCase('USD', 'FIILI_ODEME_KURU');
+    await setCase('USD', 'AYNEN_ODEME');
     await item('USD');
     const before = await records();
     const key = `curref-${randomUUID()}`;

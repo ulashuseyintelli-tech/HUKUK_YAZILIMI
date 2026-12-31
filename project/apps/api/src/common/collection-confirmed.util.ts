@@ -1,4 +1,4 @@
-import { CollectionStatus } from "@prisma/client";
+import { CollectionStatus, type Prisma } from "@prisma/client";
 
 /**
  * Tahsilat (Collection) status filtresi — COLLECTION-STATUS-FILTER-HOTFIX.
@@ -41,21 +41,55 @@ export function sumConfirmedCollections<T extends CollectionStatusLike & { amoun
 }
 
 /**
+ * S7-A, S52-A: kurla borca sayılan tahsilatın defteri borcun para birimindedir (döviz alacağına TL ödeme, TL'ye çevrilmiş alacağa döviz ödeme); `debtSideAmount` karşılığı oradan okur. Kur kaydı tablosuna
+ * bakılmaz: kısıtlı veritabanı rolü yeni tabloyu okuyamaz, defter ise iki profilde de aynı tutarı verir.
+ */
+export const DEBT_SIDE_LEDGER = {
+  where: { entryType: 'PAYMENT', status: 'CONFIRMED', OR: [{ currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }, { currency: 'TRY', collection: { is: { currency: { not: 'TRY' } } } }] },
+  select: { amount: true, currency: true },
+} as const satisfies Prisma.Collection$ledgerEntriesArgs;
+
+export interface ConvertibleCollection {
+  amount: unknown;
+  currency?: string | null;
+  /** `DEBT_SIDE_LEDGER` ile okunan defter kaydı; yalnız kurla borca sayılmış tahsilatta vardır. */
+  ledgerEntries?: ReadonlyArray<{ amount: unknown; currency: string }> | null;
+}
+
+/**
+ * Tahsilatın borçtan sayılan tutarı ve para birimi: kurla borca sayıldıysa borcun para birimindeki karşılığı, yoksa kendisi.
+ *
+ * <remarks>
+ * Çağrıldığı yerler: sumConfirmedInCaseCurrency(), CollectionService.calculateCover(), ReportService.getCaseDebtReport(),
+ * CaseService.getCaseFinanceSummary() / getLegacyCalculationSummary(), AiService.countedCollections()
+ * </remarks>
+ */
+export function debtSideAmount(collection: ConvertibleCollection, caseCurrency: string): { amount: number; currency: string } {
+  const own = collection.currency;
+  const converted = own ? collection.ledgerEntries?.find((entry) => entry.currency !== own && (own === 'TRY' || entry.currency === 'TRY')) : undefined;
+  if (converted) return { amount: Number(converted.amount), currency: converted.currency };
+  return { amount: Number(collection.amount), currency: collection.currency || caseCurrency };
+}
+
+/**
  * Onaylı tahsilatın dosya borcuna oranında kullanılacak toplam. Başka para biriminden onaylı tahsilat varsa null: tutarlar
- * çevrilmeden toplanmaz, oran bilinmiyor sayılır.
+ * çevrilmeden toplanmaz, oran bilinmiyor sayılır. Kurla borca sayılan TL tahsilat (S7-A) kayıtlı karşılığıyla girer.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - RiskService.calculateCollectionScore()
 ///  - AutomationService.calculateRiskScore()
+///  - FactStoreService.getComputedMetrics()
+///  - AiService.getRuleBasedPrediction()
 /// </remarks>
-export function sumConfirmedInCaseCurrency<T extends CollectionStatusLike & { amount: unknown; currency?: string | null }>(
+export function sumConfirmedInCaseCurrency<T extends CollectionStatusLike & ConvertibleCollection>(
   collections: readonly T[] | null | undefined,
   caseCurrency: string | null | undefined,
 ): number | null {
   const own = caseCurrency || 'TRY';
-  if (filterConfirmedCollections(collections).some((c) => (c.currency || own) !== own)) return null;
-  return sumConfirmedCollections(collections);
+  const counted = filterConfirmedCollections(collections).map((c) => debtSideAmount(c, own));
+  if (counted.some((c) => c.currency !== own)) return null;
+  return sumConfirmedCollections(counted.map((c) => ({ ...c, status: CollectionStatus.CONFIRMED })));
 }
 
 /**

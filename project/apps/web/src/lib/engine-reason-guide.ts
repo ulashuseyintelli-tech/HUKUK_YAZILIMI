@@ -31,6 +31,8 @@ const DOVIZ = bolum(CASE_SECTIONS.DOVIZ);
 const ORAN_CIZELGESI: ReasonGuide = { metin: "Alacak Kalemleri, Oran çizelgesi: dönemi, oranı ve kaynağını yazın.", hedef: KALEMLER };
 const EKSIK_ORAN: ReasonGuide = { metin: "Sözleşme oranında eksik dönemi Alacak Kalemleri, Oran çizelgesi alanına yazın. Kanuni oran eksikse sistem yöneticinize başvurun.", hedef: KALEMLER };
 const ODEME_KURU: ReasonGuide = { metin: "Alacak Kalemleri, Ödeme kuru: ödemenin kur gününü, kuru ve kaynağını yazın.", hedef: KALEMLER };
+/** S7-A: TL tahsilatın kuru alacak kaleminden değil, tahsilatın kendisinden yazılır. */
+const TAHSILAT_KURU: ReasonGuide = { metin: "Ödemeler bölümünde “Ödeme günü kuru bekliyor” yazan tahsilatı açıp kuru, gününü ve kaynağını yazın.", hedef: bolum(CASE_SECTIONS.ODEMELER) };
 const KALEM_GUNU: ReasonGuide = { metin: "Alacak Kalemleri, Kalemin günü: masrafın ya da yan alacağın gününü ve dayanağını yazın.", hedef: KALEMLER };
 const IBRAZ_GUNU: ReasonGuide = { metin: "Alacak Kalemleri, Çeklerin ibraz günü: ibraz gününü ve dayanağını yazın.", hedef: KALEMLER };
 const KALEM_TUTARI: ReasonGuide = { metin: "Kalemin tutarını çek ya da senetle karşılaştırın; tutar dosya sayfasının üstündeki Alacak Kalemleri listesinden değiştirilir.", hedef: TUTARLAR };
@@ -40,6 +42,8 @@ const KESINLESME: ReasonGuide = { metin: "İlam ya da ilam niteliğindeki belge 
 const HESAP_GUNU: ReasonGuide = { metin: "Hesap Özeti'nde daha ileri bir hesap tarihi seçin." };
 const ONCEKI_FAIZ: ReasonGuide = { metin: "Alacak Kalemleri'nde takip öncesi faiz kalemini açın (Düzenle); dönemini, para birimini ve faiz durumunu kontrol edin.", hedef: KALEMLER };
 const ODEMELER: ReasonGuide = { metin: "Ödemeler bölümünde kayıtların para birimini ve iptal durumunu kontrol edin.", hedef: bolum(CASE_SECTIONS.ODEMELER) };
+/** Soru 50-A: defterde karşılığı olmayan eski tahsilat. */
+const ESKI_TAHSILAT: ReasonGuide = { metin: "Ödemeler bölümünde eski tahsilat kaydını inceleyin. Mahsup kaydı tamamlanana kadar borç, faiz ve borç belgesi yazılmaz.", hedef: bolum(CASE_SECTIONS.ODEMELER) };
 const FAIZ_GUNLERI: ReasonGuide = { metin: "Alacak Kalemleri, Düzenle: faizin başlangıcını, bitişini ve dayanağını kontrol edin.", hedef: KALEMLER };
 const FAIZ_ORANI: ReasonGuide = { metin: "Alacak Kalemleri, Düzenle: faiz oranını yazın. Oran dönemden döneme değişiyorsa Oran çizelgesi'ni kullanın.", hedef: KALEMLER };
 const FAIZ_DURUMU: ReasonGuide = { metin: "Alacak Kalemleri, Düzenle: faiz durumunu, türünü ve başlangıcının dayanağını seçin.", hedef: KALEMLER };
@@ -79,6 +83,8 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   RECORDED_INTEREST_CURRENCY_WITHOUT_PRINCIPAL: ONCEKI_FAIZ,
   PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST: ONCEKI_FAIZ,
   REVERSAL_INTEGRITY_INVALID: ODEMELER,
+  COLLECTION_ALLOCATION_MISSING: ESKI_TAHSILAT,
+  COLLECTION_RATE_PENDING: TAHSILAT_KURU,
   CURRENCY_MISSING: ODEMELER,
   CURRENCY_UNSUPPORTED: ODEMELER,
   MISSING_START_DATE: FAIZ_GUNLERI,
@@ -111,8 +117,10 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
 
 /** Kodsuz uyarılar için cümle eşleşmesi. Sıra önemlidir: ilk eşleşen satır geçerlidir. */
 const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
+  [/ödeme günü kuru yazılmamış (Türk Lirası )?tahsilat/, TAHSILAT_KURU],
   [/döviz alacağının faiz oranı ve yazılı kaynağı/, ORAN_CIZELGESI],
   [/bir bölümü için oran kayıtlı değil/, EKSIK_ORAN],
+  [/mahsup kaydı olmayan eski tahsilat/, ESKI_TAHSILAT],
   [/ödeme günü kuru/, ODEME_KURU],
   [/(yan alacağın|kalemin) günü yazılmamış/, KALEM_GUNU],
   [/çekin ibraz günü kayıtlı değil/, IBRAZ_GUNU],

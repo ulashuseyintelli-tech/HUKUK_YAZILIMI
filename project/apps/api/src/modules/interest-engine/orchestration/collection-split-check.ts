@@ -1,10 +1,11 @@
 import type { Prisma } from '@prisma/client';
+import { debtSideAmount, DEBT_SIDE_LEDGER } from '../../../common/collection-confirmed.util';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
 import type { CaseBalanceResult } from './case-balance.service';
-import { isConvertedToTry } from './fx-claim-conversion';
+import { debtShareOf } from './converted-debt';
 
 /** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
 export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
@@ -25,7 +26,7 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
 
 /**
  * Tek tahsilat. Ölçülen faiz payı: ödeme gününe kadar işlemiş faizden önceki ödemelerin karşıladığı düşülür; ödemenin masraf ve
- * fer'iden artan kısmıyla sınırlıdır.
+ * fer'iden artan kısmıyla sınırlıdır. Birden çok asıl alacakta alacak başına anapara da motorla karşılaştırılır.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -34,30 +35,33 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
  * </remarks>
  */
 export async function measureCollectionSplit(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, tenantId: string, collectionId: string): Promise<CollectionSplit> {
-  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, date: true, status: true } });
+  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, currency: true, date: true, status: true, ledgerEntries: DEBT_SIDE_LEDGER } });
   if (!collection || collection.status !== 'CONFIRMED') return { matches: false, recordedAt: null };
   const entries = await db.ledgerEntry.findMany({
     where: { tenantId, caseId: collection.caseId, ...LIVE_LEDGER_PAYMENT },
     select: {
       id: true, collectionId: true, createdAt: true, entryDate: true, effectiveDate: true, collection: { select: { date: true } },
-      allocations: { select: { amount: true, claimItem: { select: { itemType: true, metadata: true } } } },
+      allocations: { select: { amount: true, debtAmount: true, claimItemId: true, claimItem: { select: { itemType: true, metadata: true } } } },
     },
   });
+  // S7-A, S52-A: kurla sayılan ödeme borca, borcun para birimindeki tutarıyla sayılmıştır
+  const paid = debtSideAmount(collection, 'TRY');
   const day = turkeyCalendarDate(collection.date);
   // Tahsilata bağlı olmayan eski defter ödemesi de faizi karşılar; günü kendi tarihidir.
   const rows = entries.map((entry) => ({ ...entry, own: entry.collectionId === collectionId, day: turkeyCalendarDate(entry.collection?.date ?? entry.effectiveDate ?? entry.entryDate) }))
     .sort(allocationOrder);
   const last = rows.map((row) => row.own).lastIndexOf(true);
   const recordedAt = rows[last]?.createdAt ?? null;
+  // Soru 50-A: defterde karşılığı olmayan tahsilat, işlemiş faiz sıfır olsa da doğrulanmış sayılmaz
+  if (last < 0) return { matches: false, recordedAt };
   let recorded = 0n;
   let beforeInterest = 0n; // masraf ve fer'i: faizden önce gelir
   let paidEarlier = 0n;
   for (const [index, entry] of rows.entries()) {
     const { own } = entry;
-    // Mahsup kaydı olmayan ödemenin aynı gündeki sırası bilinmez: yalnız önceki günler sayılır.
-    if (!own && (last < 0 ? entry.day >= day : index > last)) continue;
+    if (!own && index > last) continue;
     for (const allocation of entry.allocations) {
-      const cents = toCents(Number(allocation.amount));
+      const cents = toCents(debtShareOf(allocation));
       const { category } = classifyClaimItemType(allocation.claimItem.itemType);
       // Faize bağlı vergi faiz kademesindedir ama ekstrede faiz satırı olmaz; ana motor da saymaz → fer'i gibi düşülür.
       const taxOnPrincipal = category === 'TAX' && (allocation.claimItem.metadata as { taxParentCategory?: unknown } | null)?.taxParentCategory === 'PRINCIPAL';
@@ -67,27 +71,38 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   }
   const interest = await readAccruedInterest(balances, db, { tenantId, caseId: collection.caseId, day, excludeCollectionId: collectionId });
   if (!interest.resolved) return { matches: false, recordedAt };
+  const own = rows.filter((row) => row.own);
+  const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
+  if (principals > 1 && interest.interestBearing) return { matches: await matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own), recordedAt };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
-  const available = toCents(Number(collection.amount)) - beforeInterest;
+  const available = toCents(Number(paid.amount)) - beforeInterest;
   return { matches: recorded === (outstanding < available ? outstanding : available), recordedAt };
 }
 
-/**
- * Defteri olan dosyada motor yalnız defteri okur: başka para biriminden, deftere girmemiş ödeme hesaba sessizce katılmazdı. Bu ödeme
- * çevrilip düşülmez, yok da sayılmaz; kayıt düzeltilene kadar kalan borç yazılmaz. Alacağı Türk Lirasına çevrilen dosyada dosyanın kendi
- * dövizi de başka para birimidir: borç artık Türk Lirasıdır.
- */
-async function hasUnledgeredForeignPayment(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, collections: ReadonlyArray<{ id: string; currency: string | null }>): Promise<boolean> {
-  if (collections.length === 0) return false;
-  const record = await db.case.findFirst({ where: { id: scope.caseId, tenantId: scope.tenantId }, select: { currency: true, fxClaimForm: true } });
-  const caseCurrency = record?.currency || 'TRY';
-  const foreign = collections.filter((row) => (row.currency || caseCurrency) !== caseCurrency || isConvertedToTry(record?.fxClaimForm, row.currency || caseCurrency));
-  if (foreign.length === 0) return false;
-  // Motorla aynı kaynak seçimi: iptal edilmiş ödeme ya da ters kayıt da dosyayı defterden okutur
-  const usesLedger = await db.ledgerEntry.count({ where: { ...scope, status: 'CONFIRMED', entryType: { in: ['PAYMENT', 'REVERSAL'] } } });
-  if (usesLedger === 0) return false;
-  const posted = new Set((await db.ledgerEntry.findMany({ where: { ...scope, ...LIVE_LEDGER_PAYMENT }, select: { collectionId: true } })).map((row) => row.collectionId));
-  return foreign.some((row) => !posted.has(row.id));
+type OwnEntry = { id: string; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string } }> };
+
+/** S22-A: birden çok asıl alacakta defterdeki faiz ve alacak başına anapara, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? */
+async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<boolean> {
+  const balance = await balances?.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db);
+  // Dosyaya sonradan başka para biriminde alacak eklenmiş olabilir; ödeme kendi para birimindeki borçlara sayılmıştır
+  const lines = balance?.currencyResults ?? [];
+  const result = (lines.length === 1 ? lines[0] : lines.find((line) => line.currency === scope.currency))?.result;
+  if (!result) return false;
+  const ids = new Set(own.map((entry) => entry.id));
+  const sums = new Map<string, bigint>();
+  const add = (key: string, cents: bigint) => sums.set(key, (sums.get(key) ?? 0n) + cents);
+  for (const step of (result.allocations ?? []).filter((candidate) => ids.has(candidate.paymentId))) {
+    for (const part of step.allocations) {
+      if (part.category === 'INTEREST') add('INTEREST', toCents(part.amountAllocated));
+      if (part.category === 'PRINCIPAL') add(step.claimBucketId, toCents(part.amountAllocated));
+    }
+  }
+  for (const row of own.flatMap((entry) => entry.allocations)) {
+    const { category } = classifyClaimItemType(row.claimItem.itemType);
+    if (category === 'INTEREST') add('INTEREST', -toCents(debtShareOf(row)));
+    if (category === 'PRINCIPAL') add(row.claimItemId, -toCents(debtShareOf(row)));
+  }
+  return [...sums.values()].every((difference) => difference === 0n);
 }
 
 /**
@@ -105,7 +120,7 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
 
 /**
  * Dosyada mahsup edilmiş bütün tahsilatların ayrımı doğrulanıyor mu? Mahsubu bekletilen tahsilat borçtan düşülmediği için sayılmaz;
- * mahsup edilmiş tahsilatı olmayan dosya doğrulanmış sayılır. `until`: geçmiş bir güne kadar yapılan hesapta o günden sonraki tahsilat aranmaz.
+ * tahsilatı olmayan dosya doğrulanmış sayılır; mahsup kaydı olmayan onaylı tahsilat ise doğrulanmamıştır (soru 50-A). `until`: geçmiş bir güne kadar yapılan hesapta o günden sonraki tahsilat aranmaz.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -117,7 +132,6 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }, until?: string): Promise<boolean> {
   const collections = await countedCollections(db, scope, until);
-  if (await hasUnledgeredForeignPayment(db, scope, collections)) return false;
   for (const { id } of collections) if (!(await measureCollectionSplit(db, balances, scope.tenantId, id)).matches) return false;
   return true;
 }

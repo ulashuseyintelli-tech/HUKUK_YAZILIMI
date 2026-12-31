@@ -1,0 +1,23 @@
+import { SecurityDepositBasis, SecurityDepositForm, SecurityDepositStatus } from '@prisma/client';
+import { IsDateString, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+
+export class CreateSecurityDepositDto {
+  @IsIn(Object.values(SecurityDepositBasis)) basis: SecurityDepositBasis;
+  @IsIn(Object.values(SecurityDepositForm)) form: SecurityDepositForm;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) amount: number;
+  @Matches(/^[A-Z]{3}$/) currency: string;
+  @IsDateString({ strict: true }) depositedAt: string;
+  @IsString() @IsNotEmpty() @MaxLength(200) depositorName: string;
+  @IsString() @IsNotEmpty() @MaxLength(200) heldBy: string;
+  @IsOptional() @IsString() @MaxLength(100) documentNo?: string;
+  @IsOptional() @IsString() @MaxLength(1000) notes?: string;
+}
+
+export class CloseSecurityDepositDto {
+  @IsIn([SecurityDepositStatus.RETURNED, SecurityDepositStatus.PAID_TO_CREDITOR, SecurityDepositStatus.CANCELLED])
+  outcome: Exclude<SecurityDepositStatus, 'HELD'>;
+  @IsDateString({ strict: true }) closedAt: string;
+  @IsString() @IsNotEmpty() @MaxLength(500) reason: string;
+  /** Yalnız alacaklıya ödenen teminatta: paranın ayrıca yazılmış tahsilat kaydı */
+  @IsOptional() @IsString() collectionId?: string;
+}

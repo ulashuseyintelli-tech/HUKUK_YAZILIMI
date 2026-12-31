@@ -1798,6 +1798,8 @@ model Case {
 
   // CLIENT-P2-U03-TRACK-B-I01 (§35.5) — Financial Disclosure kökleri (additive).
   clientFinancialDisclosures ClientFinancialDisclosure[]
+  securityDeposits CaseSecurityDeposit[] // Soru 25-A
+  collectionFxConversions CollectionFxConversion[] // S7-A
 
   @@unique([id, tenantId])
   @@unique([tenantId, id])
@@ -3063,7 +3065,9 @@ model Collection {
   clientPayoutAllocations     ClientPayoutAllocation[]
   clientPayoutManualReversals ClientPayoutManualReversal[]
   overpayment                 CollectionOverpayment?
+  securityDeposit             CaseSecurityDeposit? // Soru 25-A: alacaklıya ödenen teminatın kaynağı
   allocationHold              CollectionAllocationHold?
+  fxConversion                CollectionFxConversion? // S7-A: ödeme günü kuru
   legalApplicationBatches     LegalApplicationBatch[]
 
   // Açıklama ve Notlar
@@ -3079,6 +3083,17 @@ model Collection {
   forwardingOfficeName String?
   notes       String?
 
+  // S22-A (TBK 101): ödemenin sayılacağı asıl alacak; dayanağı DEBTOR_NOTICE | RECEIPT (CHECK migration'da)
+  designatedClaimItemId String?
+  designatedClaimItem   ClaimItem? @relation("CollectionDesignatedDebt", fields: [designatedClaimItemId], references: [id], onDelete: NoAction)
+  designationBasis      String?
+  designationNoticeDate DateTime?  @db.Date
+  // S32-A: iptal edilmiş tahsilatın gerekçeli yeniden kaydı; bir iptal yalnız bir kez yeniden kaydedilir
+  replacesCollectionId  String?
+  replacesCollection    Collection? @relation("CollectionReentry", fields: [tenantId, replacesCollectionId], references: [tenantId, id], onDelete: NoAction)
+  replacedBy            Collection? @relation("CollectionReentry")
+  reentryReason         String?
+
   // Durum
   status       CollectionStatus @default(CONFIRMED)
   confirmedAt  DateTime?
@@ -3091,6 +3106,7 @@ model Collection {
 
   @@unique([tenantId, id])
   @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, replacesCollectionId])
   @@index([tenantId])
   @@index([caseId])
   @@index([caseDebtorId])
@@ -3192,6 +3208,37 @@ model CollectionAllocationHold {
   @@index([tenantId, status])
   @@index([releasedLedgerEntryId])
   @@index([releasedOnBehalfCaseDebtorId])
+}
+
+/// S7-A: dosyanın döviz alacağına Türk Lirasıyla yapılan ödemenin kur kaydı. Tahsilat gerçek (TL) tutarıyla, defter alacağın para
+/// birimiyle durur; ikisini bu satır bağlar. Satır değiştirilmez: yanlış kur, tahsilat iptal edilip yeniden kaydedilerek düzeltilir.
+model CollectionFxConversion {
+  id                 String      @id @default(cuid())
+  tenantId           String
+  caseId             String
+  case               Case        @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  collectionId       String      @unique
+  collection         Collection  @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  ledgerEntryId      String      @unique
+  ledgerEntry        LedgerEntry @relation(fields: [ledgerEntryId], references: [id], onDelete: Cascade)
+  paymentDate        DateTime    @db.Date // Ödemenin Türkiye takvimindeki günü
+  paymentAmount      Decimal     @db.Decimal(15, 2)
+  paymentCurrency    String
+  debtCurrency       String
+  debtAmount         Decimal     @db.Decimal(15, 2) // paymentAmount'un alacağın para birimindeki karşılığı
+  rateType           String // EFEKTIF_SATIS | DOVIZ_SATIS (CHECK migration'da)
+  rate               Decimal     @db.Decimal(18, 6) // Yabancı paranın bir biriminin TL karşılığı
+  rateDate           DateTime    @db.Date
+  rateSource         String
+  rateBasis          String? // S52-A: ödeme günü kurunun dayanağı; borç TL ise zorunlu (CHECK migration'da)
+  noRateOnPaymentDay Boolean     @default(false) // Ödeme günü kur yayımlanmadığı kullanıcı tarafından onaylandı
+  allocatedAmount    Decimal     @db.Decimal(15, 2) // Borca sayılan (debtCurrency)
+  remainderAmount    Decimal     @db.Decimal(15, 2) // Borçtan artan (paymentCurrency)
+  reversedAt         DateTime? // Tahsilat iptal edildi
+  createdById        String
+  createdAt          DateTime    @default(now())
+
+  @@index([tenantId, caseId])
 }
 
 enum AllocationHoldStatus {
@@ -6525,6 +6572,7 @@ model ClaimItem {
 
   // İlişkiler
   ledgerAllocations       LedgerAllocation[]
+  designatedByCollections Collection[] @relation("CollectionDesignatedDebt")
   applicationAttributions ApplicationAttribution[]
   formationSnapshots      ClaimFormationSnapshot[]
   liabilitySets           ClaimItemLiabilitySet[]
@@ -6878,6 +6926,7 @@ model LedgerEntry {
   allocations        LedgerAllocation[]
   sourceOverpayments CollectionOverpayment[]
   releasedAllocationHolds CollectionAllocationHold[]
+  fxConversion CollectionFxConversion? // S7-A
 
   // Durum
   status LedgerEntryStatus @default(CONFIRMED)
@@ -6903,8 +6952,10 @@ model LedgerAllocation {
   claimItemId   String
   claimItem     ClaimItem   @relation(fields: [claimItemId], references: [id], onDelete: Cascade)
 
-  // Dağıtılan Tutar
-  amount Decimal @db.Decimal(15, 2)
+  // Dağıtılan Tutar (kalemin para biriminde)
+  amount     Decimal  @db.Decimal(15, 2)
+  // S52-A: alacak Türk Lirasına çevrildiyse borçtan düşen TL; öteki dosyalarda boş (tutar `amount`tur)
+  debtAmount Decimal? @db.Decimal(15, 2)
 
   // Sıra (TBK 100 mahsup sırası)
   allocationOrder Int
@@ -7304,6 +7355,55 @@ model CaseCollateral {
   @@index([tenantId])
   @@index([caseId])
   @@index([collateralType])
+}
+
+/// Soru 25-A: teminatın hangi sebeple yatırıldığı
+enum SecurityDepositBasis {
+  STAY_OF_EXECUTION // İcranın geri bırakılması (tehiri icra)
+  PRECAUTIONARY_ATTACHMENT // İhtiyati haciz / tedbir
+  OBJECTION_OR_LAWSUIT // İtiraz, şikâyet ya da dava
+  OTHER // Diğer
+}
+
+enum SecurityDepositForm {
+  CASH // Nakit
+  BANK_GUARANTEE_LETTER // Teminat mektubu
+  OTHER // Diğer
+}
+
+enum SecurityDepositStatus {
+  HELD // Teminat duruyor
+  RETURNED // Yatırana iade edildi
+  PAID_TO_CREDITOR // Alacaklıya ödendi (ayrıca yazılan tahsilata bağlı)
+  CANCELLED // Kayıt yanlış açılmış
+}
+
+/// Soru 25-A: dosyaya yatırılan teminat. ÖDEME DEĞİLDİR: hesap motoru, defter, mahsup, belge ve raporlar bu tabloyu okumaz.
+model CaseSecurityDeposit {
+  id            String                @id @default(cuid())
+  tenantId      String
+  caseId        String
+  case          Case                  @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  basis         SecurityDepositBasis
+  form          SecurityDepositForm
+  amount        Decimal               @db.Decimal(15, 2)
+  currency      String
+  depositedAt   DateTime              @db.Date
+  depositorName String // Teminatı yatıran
+  heldBy        String // Yatırıldığı icra dairesi, mahkeme ya da banka
+  documentNo    String?
+  notes         String?
+  status        SecurityDepositStatus @default(HELD)
+  closedAt      DateTime?             @db.Date
+  closeReason   String?
+  closedById    String?
+  collectionId  String?               @unique
+  collection    Collection?           @relation(fields: [collectionId], references: [id], onDelete: Restrict)
+  createdById   String
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  @@index([tenantId, caseId])
 }
 
 enum CollateralType {

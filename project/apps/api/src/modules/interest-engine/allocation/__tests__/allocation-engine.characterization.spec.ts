@@ -59,7 +59,7 @@ describe('AllocationEngineService characterization (cent-exact baseline)', () =>
   const finalOf = (r: AllocationEngineResult, claimId: string) =>
     r.finalDebtStates.find((f) => f.claimId === claimId)!.debtState;
 
-  it('S1: 2 claim, 1 ödeme, sub-cent girdi → c1 PRINCIPAL cent-exact 3836.19 (HALF_UP normalize)', () => {
+  it('S1: 2 claim, 1 ödeme, sub-cent girdi → c1 PRINCIPAL cent-exact 5890.98 (HALF_UP normalize)', () => {
     const r = eng.allocateMultiplePayments(
       [pay('p1', '2025-03-15', 10000.567)],
       [claim('c1', 100000.55, '2025-01-01'), claim('c2', 50000.33, '2025-02-01')],
@@ -74,10 +74,11 @@ describe('AllocationEngineService characterization (cent-exact baseline)', () =>
     expect(r.isFullyPaid).toBe(false);
 
     const c1Principal = step(r, 'p1', 'c1', 'PRINCIPAL');
-    expect(c1Principal.amountAllocated).toBe(3836.19); // cent-exact
-    expect(c1Principal.amountAfter).toBe(96164.36);
+    expect(c1Principal.amountAllocated).toBe(5890.98); // cent-exact; 10000.57 − 4109.59
+    expect(c1Principal.amountAfter).toBe(94109.57);
 
-    expect(finalOf(r, 'c1').principal).toBe(96164.36);
+    expect(finalOf(r, 'c1').principal).toBe(94109.57);
+    expect(finalOf(r, 'c2').accruedInterest).toBe(2054.79);
     expect(finalOf(r, 'c2').principal).toBe(50000.33);
   });
 
@@ -117,7 +118,7 @@ describe('AllocationEngineService characterization (cent-exact baseline)', () =>
     expect(finalOf(r, 'c2').principal).toBe(0);
   });
 
-  it('S4: partial yalnız faiz → c2 accruedInterest cent-exact 999.69', () => {
+  it('S4: ödeme ilk borçta kalır → c1 PRINCIPAL cent-exact 1000.32, ikinci borcun faizi durur', () => {
     const r = eng.allocateMultiplePayments(
       [pay('p1', '2025-03-15', 3000.33)],
       [claim('c1', 100000, '2025-01-01'), claim('c2', 100000, '2025-02-01')],
@@ -127,15 +128,15 @@ describe('AllocationEngineService characterization (cent-exact baseline)', () =>
 
     expect(r.totalAllocated).toBe(3000.33);
     expect(step(r, 'p1', 'c1', 'INTEREST').amountAllocated).toBe(2000.01); // HALF_UP normalize
-    const c2Interest = step(r, 'p1', 'c2', 'INTEREST');
-    expect(c2Interest.amountAllocated).toBe(1000.32); // cent-exact
-    expect(c2Interest.amountAfter).toBe(999.69);
-    expect(finalOf(r, 'c2').accruedInterest).toBe(999.69); // cent-exact
-    expect(finalOf(r, 'c1').principal).toBe(100000);
+    const c1Principal = step(r, 'p1', 'c1', 'PRINCIPAL');
+    expect(c1Principal.amountAllocated).toBe(1000.32); // cent-exact
+    expect(c1Principal.amountAfter).toBe(98999.68);
+    expect(finalOf(r, 'c2').accruedInterest).toBe(2000.005); // dokunulmadı
+    expect(finalOf(r, 'c1').principal).toBe(98999.68);
     expect(finalOf(r, 'c2').principal).toBe(100000);
   });
 
-  it('S5: HIGHEST_RATE_FIRST value etkisi → c1 PRINCIPAL cent-exact 0.55', () => {
+  it('S5: HIGHEST_RATE_FIRST value etkisi → c1 PRINCIPAL cent-exact 1667.22', () => {
     const r = eng.allocateMultiplePayments(
       [pay('p1', '2025-03-15', 5000.55)],
       [claim('c1', 100000, '2025-01-01'), claim('c2', 100000, '2025-01-01')],
@@ -145,11 +146,11 @@ describe('AllocationEngineService characterization (cent-exact baseline)', () =>
 
     expect(r.totalAllocated).toBe(5000.55);
     expect(step(r, 'p1', 'c1', 'INTEREST').amountAllocated).toBe(3333.33);
-    expect(step(r, 'p1', 'c2', 'INTEREST').amountAllocated).toBe(1666.67);
     const c1Principal = step(r, 'p1', 'c1', 'PRINCIPAL');
-    expect(c1Principal.amountAllocated).toBe(0.55); // cent-exact (önceden float-dust 0.5500000000001819)
-    expect(c1Principal.amountAfter).toBe(99999.45);
-    expect(finalOf(r, 'c1').principal).toBe(99999.45);
+    expect(c1Principal.amountAllocated).toBe(1667.22); // cent-exact; 5000.55 − 3333.33
+    expect(c1Principal.amountAfter).toBe(98332.78);
+    expect(finalOf(r, 'c1').principal).toBe(98332.78);
+    expect(finalOf(r, 'c2').accruedInterest).toBe(1666.67);
     expect(finalOf(r, 'c2').principal).toBe(100000);
   });
 });
