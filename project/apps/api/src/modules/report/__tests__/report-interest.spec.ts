@@ -76,12 +76,15 @@ describe('ReportService — dosya borç raporu ve faiz raporu', () => {
     expect(compute).toHaveBeenCalledWith('t1', 'case-1', '2026-09-30');
     expect(report.claimDetails).toMatchObject({ interestAmount: 2_611, interestRate: 28.69, interestType: 'LEGAL_3095', totalClaim: 39_111, interestStartDate: '2026-07-01T00:00:00.000Z' });
     expect(report.balance).toMatchObject({ remainingDebt: 38_111, remainingInterest: 1_611 });
+    // D09-7: tek oran ortalamadır; dönemlerin gerçek oranları ayrıca gelir
+    expect(report.claimDetails.interestRates).toEqual([24, 31]);
   });
 
   it('borç raporu: faiz hesaplanamıyorsa toplam, kalan borç ve kalan ana para null; ana para ve tahsilat görünür', async () => {
     const report = await service(jest.fn(async () => balance(null)), 1_000).getCaseDebtReport('t1', 'case-1', '2026-09-30');
     expect(report.claimDetails).toMatchObject({ principalAmount: 36_500, interestAmount: null, totalClaim: null, interestUnavailableReason: expect.stringContaining('Faiz hesaplanamadı') });
     expect(report.claimDetails.interestRate).toBeUndefined();
+    expect(report.claimDetails.interestRates).toEqual([]);
     expect(report.balance).toMatchObject({ remainingDebt: null, remainingInterest: null, remainingPrincipal: null });
     expect(report.collectionDetails.totalCollected).toBe(1_000);
   });

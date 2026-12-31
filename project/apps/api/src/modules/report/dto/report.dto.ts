@@ -134,6 +134,8 @@ export interface CaseDebtReportResult {
     interestRatesVerified: boolean;
     /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
     interestRate?: number;
+    /** Dönemlerin farklı yıllık yüzdeleri, dönem sırasıyla; birden çoksa `interestRate` yalnız ortalamadır. */
+    interestRates: number[];
     interestType?: string;
     interestStartDate?: string;
     interestEndDate: string;

@@ -730,6 +730,7 @@ export class ReportService {
         interestRatesVerified: allSegments.length === 0 && !interestAmount ? true : await interestRatesVerified(this.prisma, tenantId, allSegments),
         interestUnavailableReason: interest.available ? undefined : interest.reason,
         interestRate: averageRate(periods) ?? undefined,
+        interestRates: [...new Set(periods.map((p) => p.rate))],
         interestType: (interest.available && interest.interestType) || undefined,
         interestStartDate: interestStart ? new Date(interestStart).toISOString() : undefined,
         interestEndDate: calcDate.toISOString(),

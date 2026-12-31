@@ -8,7 +8,7 @@ import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedIntere
 import { turkeyToday } from "@/lib/turkey-calendar";
 import { DebtChangePanel } from "@/components/finance/DebtChangePanel";
 import { CaseNumberChoices, loadByCaseNumber, type ReportCaseMatch } from "./report-case-number";
-import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
+import { formatReportAmount as formatCurrency, reportCaseStatusLabel, reportDebtorRoleLabel, reportInterestTypeLabel, reportRateText } from "./report-interest-display";
 
 interface CaseDebtReportData {
   caseInfo: {
@@ -30,7 +30,10 @@ interface CaseDebtReportData {
     interestVerified?: boolean;
     /** Bütün faiz dönemleri doğrulanmış oran satırına mı dayanıyor? Uyarı bandını belirler; gelmediyse `interestVerified` okunur. */
     interestRatesVerified?: boolean;
+    /** Tutar ve güne göre ortalama yıllık yüzde. */
     interestRate?: number;
+    /** Dönemlerin farklı oranları, dönem sırasıyla. */
+    interestRates?: number[];
     interestType?: string;
     interestStartDate?: string;
     interestEndDate: string;
@@ -107,6 +110,8 @@ export function CaseDebtReport() {
   // Kalan yoksa nedeni ayrılır: tahsilatın anapara / faiz ayrımı doğrulanamadı ya da faiz hesaplanamadı
   const formatRemaining = (amount: number | null | undefined, currency?: string) =>
     amount == null && report?.collectionDetails.allocationVerified === false ? "Doğrulanamadı" : formatCurrency(amount ?? null, currency);
+
+  const rateText = report && reportRateText(report.claimDetails.interestRates, report.claimDetails.interestRate);
 
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString("tr-TR");
@@ -188,7 +193,7 @@ export function CaseDebtReport() {
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">Durum</p>
-                <p className="font-medium">{report.caseInfo.status}</p>
+                <p className="font-medium">{reportCaseStatusLabel(report.caseInfo.status)}</p>
               </div>
             </div>
             {/* Borçlular */}
@@ -198,7 +203,7 @@ export function CaseDebtReport() {
                 <div className="flex flex-wrap gap-2">
                   {report.debtors.map((d) => (
                     <span key={d.id} className="px-3 py-1 bg-gray-100 rounded-full text-sm">
-                      {d.name} ({d.role})
+                      {d.name} ({reportDebtorRoleLabel(d.role)})
                     </span>
                   ))}
                 </div>
@@ -224,9 +229,9 @@ export function CaseDebtReport() {
               <div className="flex justify-between py-2 border-b">
                 <div>
                   <span>Faiz</span>
-                  {report.claimDetails.interestRate && (
+                  {rateText && (
                     <span className="text-sm text-muted-foreground ml-2">
-                      (%{report.claimDetails.interestRate} {reportInterestTypeLabel(report.claimDetails.interestType)})
+                      ({rateText} · {reportInterestTypeLabel(report.claimDetails.interestType)})
                     </span>
                   )}
                 </div>
