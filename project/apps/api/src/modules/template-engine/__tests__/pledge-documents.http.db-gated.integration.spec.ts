@@ -63,12 +63,14 @@ describeDb('Rehin ve ipotek belgeleri kayıtlı rehin bilgisine göre çıkar (g
     });
     return id;
   };
+  // Etiket silmek yerine Word'ün metin düğümleri (w:t) okunur.
+  const wordText = (raw: Buffer): string => [...new AdmZip(raw).readAsText('word/document.xml').matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('');
   const belge = async (path: string): Promise<{ status: number; code?: string; text: string }> => {
     const res = await get(path).responseType('blob');
     const raw = res.body as Buffer;
     if (res.status >= 300) return { status: res.status, code: JSON.parse(raw.toString('utf8')).code, text: raw.toString('utf8') };
     const isWord = raw.subarray(0, 2).toString('latin1') === 'PK';
-    return { status: 200, text: isWord ? new AdmZip(raw).readAsText('word/document.xml').replace(/<[^>]+>/g, '') : readableDocumentText(raw) };
+    return { status: 200, text: isWord ? wordText(raw) : readableDocumentText(raw) };
   };
   const yollar = (caseId: string) => ({
     talep: `/template-engine/takip-talebi/case/${caseId}`, odeme: `/template-engine/odeme-emri/case/${caseId}`, icra: `/template-engine/icra-emri/case/${caseId}`, eski: `/documents/case/${caseId}/payment-order`,

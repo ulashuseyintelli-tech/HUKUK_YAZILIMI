@@ -404,7 +404,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
       const file = res.body as Buffer;
       if (format === 'docx') {
         const headers = new AdmZip(file).getEntries().filter(({ entryName }) => /^word\/header/.test(entryName)).map((entry) => entry.getData().toString('utf8'));
-        expect(headers.some((xml) => xml.includes(`string="${PREVIEW_MARK}"`) && xml.includes("UYAP'a verilemez".replace("'", '&apos;')))).toBe(true);
+        expect(headers.some((xml) => xml.includes(`string="${PREVIEW_MARK}"`) && xml.includes("UYAP'a verilemez".replaceAll("'", '&apos;')))).toBe(true);
       } else expect(readable(file)).toContain(stripWhitespace(PREVIEW_MARK));
       if (type === 'takip-talebi') for (const parca of yazar) expect({ format, parca, var: readable(file).includes(stripWhitespace(parca)) }).toEqual({ format, parca, var: true });
       expect(file.toString('latin1')).not.toContain('1234567890');
