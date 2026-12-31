@@ -255,6 +255,66 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
         }
       });
 
+      describe('U-MALI-1: sınır seçiminden sonra ölçü günü belirsizleşirse yazılı sınır gevşemez', () => {
+        const saved = (over: Record<string, unknown> = {}) => ({ chosen: 'SINIR_ORANI', reason: 'Sentetik gerekçe metni', sourceReference: 'Sentetik m.7', bothMerchants: false, rateKind: 'AKDI', maxRatePercent: 13.5, asOfDate: '2025-07-01', compared: [], decidedById: 'u1', decidedAt: '2025-07-01T00:00:00.000Z', ...over });
+        const second = principal('s2', 100.43, FROM_FILING, { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+        const undated = { ...recorded, interestStartDate: null };
+        const write = (item: Record<string, unknown>, others: Array<Record<string, unknown>>, patch: Record<string, unknown>) =>
+          service({ items: [item, ...others], caseRow: FILING }).assertMandatoryLimit('t1', item, patch);
+        const refused = { response: { code: 'EMREDICI_SINIR_ASILAMAZ', message: expect.stringContaining('ölçülemedi') } };
+
+        it.each([['ikinci alacak eklendi', [second, recorded]], ['kaydın günü boşaltıldı', [undated]]])('%s: seçimdeki oranın üstü yazılamaz, sınırın içi yazılır', async (_ad, others) => {
+          const item = late(13.5, { interestChoice: saved() });
+          await expect(write(item, others, { interestRate: 20 })).rejects.toMatchObject(refused);
+          await expect(write(item, others, { interestRate: 13.5 })).resolves.toBeUndefined();
+          await expect(write(item, others, { interestRate: 9 })).resolves.toBeUndefined();
+          // Oran düşürüldükten sonra seçimdeki sınıra dönülebilir
+          await expect(write(late(9, { interestChoice: saved() }), others, { interestRate: 13.5 })).resolves.toBeUndefined();
+          // Ölçü günü yazılınca denetim o güne göre yapılır
+          await expect(write(item, others, { interestRate: 20, issueDate: day('2024-07-01') })).resolves.toBeUndefined();
+          await expect(write(item, others, { interestRate: 20, issueDate: day('2024-03-17') })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ', message: expect.stringContaining('%13,5') } });
+        });
+
+        it('faiz başlangıcı silinerek ya da faiz durumu değiştirilerek denetimden kaçılamaz', async () => {
+          const item = late(13.5, { interestChoice: saved() });
+          await expect(service({ items: [item, recorded], caseRow: { caseDate: null } }).assertMandatoryLimit('t1', item, { interestRate: 20, interestStartDate: null, interestStartDateProvenance: null })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+          await expect(write(item, [recorded], { interestRate: 20, interestAccrualStatus: 'UNKNOWN' })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+        });
+
+        it('çizelgede akdi ve temerrüt satırı kendi denetlenmiş sınırında kalır', async () => {
+          const row = (kind: string, validFrom: string, validTo: string | null, annualRatePercent: number) => ({ kind, currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik m.7' });
+          const rows = (akdi: number, temerrut: number) => [row('AKDI', '2024-03-17', '2025-06-30', akdi), row('TEMERRUT', '2025-07-01', null, temerrut)];
+          const item = late(0, { interestRate: null, interestRateSchedule: rows(13.5, 18), interestChoice: saved({ rateKind: null, maxRatePercent: 18 }) });
+          await expect(write(item, [second, recorded], { interestRateSchedule: rows(18, 18) })).rejects.toMatchObject(refused);
+          await expect(write(item, [second, recorded], { interestRateSchedule: rows(13.5, 20) })).rejects.toMatchObject(refused);
+          await expect(write(item, [second, recorded], { interestRateSchedule: rows(13.5, 18) })).resolves.toBeUndefined();
+        });
+
+        it('sınırı aşan oran kayda girmişse hesap durur; seçimdeki oranla sürer', async () => {
+          const got = await read([late(20, { interestChoice: saved() }), second, recorded]);
+          expect(got.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+          expect(codes(got)).toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+          const kept = await read([late(13.5, { interestChoice: saved() }), second, recorded]);
+          expect(kept.currencyResults[0].result).not.toBeNull();
+          expect(notChecked(kept)).toContain('ölçülemedi');
+        });
+      });
+
+      it('U-MALI-4: başka alacağın faizi kayıttan önce başlamışsa kayıt bu alacağın olabilir; sınırın ölçülemediği söylenir', async () => {
+        const early = principal('s0', 1_111.43, '2024-01-10', {});
+        for (const row of [recorded, { ...recorded, interestStartDate: null }]) {
+          const items = [late(20), early, row];
+          const got = await read(items);
+          expect(notChecked(got)).toContain('Sözleşme oranının üst sınırı (TBK m.88 ve m.120) ölçülemedi');
+          expect(got.currencyResults[0].result).not.toBeNull();
+          expect(await choices(items)).toMatchObject({ kind: null, reason: expect.stringContaining('ölçülemedi') });
+          // Düzenleme günü yazılınca ölçülür
+          expect(notChecked(await read([late(20, { issueDate: day(FROM_FILING) }), early, row]))).toBeUndefined();
+        }
+        // Başlangıcı kendisi erken yazılı alacağın ölçü günü bellidir
+        expect(notChecked(await read([own(20, { interestStartDate: day('2024-01-10') }), principal('s3', 1_111.43, FROM_FILING, { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' }), recorded]))).toBeUndefined();
+      });
+
       it('kaydın başladığı günde faizi başlayan başka alacak varsa takip gününden başlayan alacağın ölçü günü değişmez', async () => {
         const first = principal('s0', 1_111.43, START, {});
         const got = await read([late(60), first, recorded]);

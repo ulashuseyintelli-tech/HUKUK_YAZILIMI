@@ -10,23 +10,24 @@
  *   altındaysa; döviz alacağında TL faiz türünün adı seçilmişse.
  * - Kanuni faiz 7589 sayılı Kanunun yürürlüğünü (31.07.2026) aşıyorsa geçiş istisnaları (3095 geçici m.1).
  * - Banka yazısı oranı faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyorsa (3095 m.4/a).
+ * - TL mevduat oranının yıllık dönemi, işlemiş faiz kaydının hangi alacağa ait olduğu bilinmediği için denetlenemediyse.
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() → motor çağrısından önce.</remarks>
  */
 import { rateToPercent, requiresFixedRate } from '@shared/types';
 import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
-import { midYearRateChange } from './claim-rate-records';
+import { DEPOSIT_START_NOTE, midYearRateChange } from './claim-rate-records';
 import { COMMERCIAL_LIMIT_CHAMBERS, COMMERCIAL_LIMIT_NOTE, contractRates, writtenRateDeclared } from './interest-choice';
 import { MAX_PAYMENT_TERM_DAYS, paymentTermDays } from './ttk1530-terms';
 import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
-import { accrualPeriodOf, buildRateLine, closedContractPeriod } from './rate-coverage';
+import { accrualPeriodOf, buildRateLine, closedContractPeriod, isTlDeposit } from './rate-coverage';
 
 export interface RateWarning {
   claimItemId: string;
   currency: string;
-  code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR'
+  code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR' | 'DEPOSIT_RATE_PERIOD_NOT_CHECKED'
     | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION' | 'TTK_1530_LONG_TERM' | 'INTEREST_CHOICE_RECORDED';
   message: string;
 }
@@ -96,7 +97,7 @@ export function rateWarnings(
   buckets: readonly ClaimBucket[],
   rates: readonly RateEntry[],
   comparison: readonly RateEntry[],
-  days: { bornOn: (id: string) => string | null; bornUnknown: (id: string) => string | null; startedOn: (id: string) => string | null },
+  days: { bornOn: (id: string) => string | null; bornUnknown: (id: string) => string | null; startedOn: (id: string) => string | null; startUnknown: (id: string) => string | null },
   asOfDate: string,
 ): RateWarning[] {
   const out: RateWarning[] = [];
@@ -117,6 +118,10 @@ export function rateWarnings(
     }
     if (bucket.currency !== 'TRY' && !requiresFixedRate(bucket.interestType) && !rateAppliesToCurrency(bucket.interestType, bucket.currency)) {
       add('FX_TYPE_NAME_MISMATCH', `Alacak ${bucket.currency} cinsinden ama Türk Lirası faiz türü seçilmiş. Hesap banka yazısındaki oranla yapıldı (3095 sayılı Kanun m.4/a); faiz türünü düzeltin.`);
+    }
+    const startUnknown = isTlDeposit(bucket.interestType) ? days.startUnknown(bucket.id) : null;
+    if (startUnknown) {
+      add('DEPOSIT_RATE_PERIOD_NOT_CHECKED', `TL mevduat oranının yıllık dönemleri denetlenemedi: ${startUnknown} Hesap, alacağın yazılı faiz başlangıcındaki dönemlerle yapıldı. ${DEPOSIT_START_NOTE}`);
     }
     if (!checked(bucket)) continue;
 

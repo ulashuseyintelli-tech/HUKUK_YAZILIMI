@@ -185,15 +185,21 @@ export function convertPayment(payment: Payment, row: PaymentConversionRow, clai
   };
 }
 
+export const DEPOSIT_START_NOTE = 'Alacak kaleminde faiz başlangıcına faizin gerçekten başladığı günü yazın; işlemiş faiz kaydı durdukça o dönem yeniden hesaplanmaz.';
+
 /**
  * TL mevduat oranının dönemleri faiz başlangıcının yıl dönümünde mi yenileniyor? Yenilenmiyorsa hesabı durduran cümle. Yıl
- * içindeki değişme hesaba girmez: fesih (temerrüt) günündeki oran bir yıl sabittir.
+ * içindeki değişme hesaba girmez: fesih (temerrüt) günündeki oran bir yıl sabittir. Önceki dönem ayrı işlemiş faiz kaydıysa
+ * yıl, kaydın başladığı günden sayılır (`recorded.day`); kaydın hangi alacağa ait olduğu belli değilse neden söylenir.
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() (unsupportedReasonOf).</remarks>
  */
-export function depositPeriodStop(bucket: Pick<ClaimBucket, 'startDate' | 'ibrazTarihi' | 'rateSchedule'>): string | null {
-  const start = bucket.ibrazTarihi || bucket.startDate;
+export function depositPeriodStop(bucket: Pick<ClaimBucket, 'startDate' | 'ibrazTarihi' | 'rateSchedule'>, recorded: { day: string } | { cause: string } | null = null): string | null {
+  const start = recorded && 'day' in recorded ? recorded.day : bucket.ibrazTarihi || bucket.startDate;
   const changed = midYearRateChange(start, (bucket.rateSchedule ?? []).filter((row) => row.kind === 'MEVDUAT_BANKA' && row.validFrom > start).map((row) => row.validFrom));
+  if (changed && recorded && 'cause' in recorded) {
+    return `TL mevduat faizinde oran her yıl faizin başladığı günde yenilenir; oran çizelgesinde ${trDate(changed)} gününde başlayan dönem denetlenemedi: ${recorded.cause} ${DEPOSIT_START_NOTE}`;
+  }
   return changed
     ? `TL mevduat faizinde oran, faiz başlangıcı olan ${trDate(start)} gününde belirlenir ve her yıl aynı günde yenilenir; oran çizelgesinde ${trDate(changed)} gününde başlayan dönem buna uymuyor. Dönemleri yıl dönümlerine göre yazın.`
     : null;

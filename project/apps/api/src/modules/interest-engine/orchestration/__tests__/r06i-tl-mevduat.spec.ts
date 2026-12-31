@@ -1,7 +1,7 @@
 /** S26: bankalarca uygulanan en yüksek TL mevduat faizi yalnız banka yazısıyla, yıl dönümünde yenilenerek hesaplanır. Oranlar sentetik. */
 import { INTEREST_TYPE_CATALOG, UNSUPPORTED_INTEREST_CLAIMS } from '../../supported-types/interest-type-catalog';
 import { ClaimRateRecordError, parseClaimRateSchedule } from '../../calc-prep/claim-rate-records';
-import { balance, principal, rate } from './r06f-balance.fixture';
+import { balance, day, feri, principal, rate } from './r06f-balance.fixture';
 
 const row = (validFrom: string, validTo: string | null, annualRatePercent: number, kind = 'MEVDUAT_BANKA') => ({ kind, currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik banka yazısı' });
 const claim = (rows: unknown[] | null, start = '2023-07-01', extra = {}) =>
@@ -28,6 +28,42 @@ describe('S26: en yüksek TL mevduat faizi', () => {
     expect(monthly.diagnostics.perCurrency.map((d) => d.message).join()).toContain('01.01.2024 gününde başlayan dönem buna uymuyor');
     const missing = await run(claim([row('2023-07-01', '2024-06-30', 30)]), '2024-08-01');
     expect(missing.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+  });
+
+  describe('U-MALI-2: önceki dönem ayrı işlemiş faiz kaydıysa yıl dönümü faizin asıl başlangıcından sayılır', () => {
+    const [START, FILING] = ['2024-08-15', '2025-06-01'];
+    const ROWS = [row(START, '2025-08-14', 36.5), row('2025-08-15', '2026-08-14', 40)];
+    const own = (rows: unknown[], start = FILING, extra = {}) => principal('k1', 177_777.43, start, {
+      interestTypeCode: 'MEVDUAT_TL_BANKALARCA', interestRateSchedule: rows, interestStartDateProvenance: start === FILING ? 'ENFORCEMENT_PROCEEDING_DATE' : 'DUE_DATE', ...extra,
+    });
+    const recorded = feri('i1', 'INTEREST', 50_111.43, { interestStartDate: day(START), interestEndDate: day(FILING) });
+    const read = (items: Array<Record<string, unknown>>) => balance({ items, rates: [], caseRow: { caseDate: day(FILING) } }, '2026-01-10');
+    const messages = (got: Awaited<ReturnType<typeof read>>) => got.diagnostics.perCurrency.map((d) => d.message).join('\n');
+
+    it('takip gününden yazılmış alacak, asıl başlangıçtan yazılmış alacakla aynı tutarı verir', async () => {
+      const got = await read([own(ROWS), recorded]);
+      expect(got.currencyResults[0].result?.totalInterest).toBe(92_278.78);
+      expect((await read([own(ROWS, START), recorded])).currencyResults[0].result?.totalInterest).toBe(92_278.78);
+    });
+
+    it('takip gününde yenilenen çizelge durur; ileti asıl başlangıcı söyler', async () => {
+      for (const rows of [[row(FILING, '2026-05-31', 40)], [row(START, '2025-05-31', 36.5), row(FILING, '2026-05-31', 40)]]) {
+        const got = await read([own(rows), recorded]);
+        expect(got.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+        expect(messages(got)).toContain('faiz başlangıcı olan 15.08.2024 gününde');
+      }
+    });
+
+    it('kaydın hangi alacağa ait olduğu belli değilse durma nedeni asıl başlangıcı ister, uyan çizelgede uyarı verilir', async () => {
+      const second = principal('k2', 100.43, FILING, { interestTypeCode: 'MEVDUAT_TL_BANKALARCA', interestRateSchedule: [row(FILING, '2026-05-31', 40)], interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+      const stopped = await read([own(ROWS), second, recorded]);
+      expect(stopped.currencyResults[0].result).toBeNull();
+      expect(messages(stopped)).toContain('faizin gerçekten başladığı günü yazın');
+      expect(messages(stopped)).not.toContain('Dönemleri yıl dönümlerine göre yazın');
+      const warned = await read([own([row(FILING, '2026-05-31', 40)]), second, recorded]);
+      expect(warned.currencyResults[0].result).not.toBeNull();
+      expect(warned.diagnostics.perCurrency.map((d) => d.code)).toContain('DEPOSIT_RATE_PERIOD_NOT_CHECKED');
+    });
   });
 
   it('başka faiz türündeki alacağın hesabına girmez', async () => {
