@@ -210,12 +210,37 @@ export function assertNoFxInterestBeforeFiling(info: Pick<TemplateInterestInfo, 
  * Takip kuruyla Türk Lirasına çevrilen alacağın faizi Türk Lirasınadır; UYAP satırı ise döviz kalemini ve onun faiz türünü taşır. Bu ayrım
  * UYAP biçimine yazılamadığından dosya üretilmez; metin, Word ve PDF bundan etkilenmez.
  *
- * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() → XML / UDF ve UYAP yollarının (dışa aktarım, XML) engeli.</remarks>
+ * <remarks>Çağrıldığı yerler: assertUyapFormatCarriesInterest().</remarks>
  */
-export function assertNoTlInterestInUyapFile(info: Pick<TemplateInterestInfo, 'onTlEquivalent'>): void {
+function assertNoTlInterestInUyapFile(info: Pick<TemplateInterestInfo, 'onTlEquivalent'>): void {
   if (!info.onTlEquivalent) return;
   throw stopError('DOVIZ_TL_FAIZI_UYAP',
     "döviz alacağı takip günündeki kurla Türk Lirasına çevriliyor ve faizi Türk Lirası karşılığına isteniyor; UYAP dosyası bu ayrımı taşımıyor. Takip talebi metin, Word ve PDF olarak alınabilir.");
+}
+
+const UYAP_FORMAT_LIMIT = 'UYAP biçimi (XML ve UDF) bunu yazamıyor; dosya, faiz isteği yanlış yazılmasın diye üretilmedi. Takip talebini ve ödeme emrini metin, Word ya da PDF olarak alabilirsiniz.';
+
+/**
+ * Onaylı metnin yazabildiği ama UYAP biçiminin taşıyamadığı faiz isteği: çevrilen dövizin takip öncesi faizi, faizin bitiş günü, dönemli
+ * sözleşme oranı. Metin onayı arandıktan SONRA çağrılır; böylece "Word ya da PDF alabilirsiniz" ancak doğruyken söylenir.
+ *
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() → XML / UDF ve UYAP yollarının (dışa aktarım, XML) engeli.</remarks>
+ */
+export function assertUyapFormatCarriesInterest(caseRecord: any, info: Pick<TemplateInterestInfo, 'fxInterestBeforeFiling' | 'onTlEquivalent'>, filingDate: string): void {
+  if (info.fxInterestBeforeFiling) {
+    throw stopError('DOVIZ_TAKIP_ONCESI_FAIZ',
+      `alacak takip günündeki kurla Türk Lirasına çevriliyor; ${trDate(info.fxInterestBeforeFiling)} gününden takip gününe kadar döviz faizi, sonra Türk Lirası faizi isteniyor. ${UYAP_FORMAT_LIMIT}`);
+  }
+  assertNoTlInterestInUyapFile(info);
+  for (const item of eligibleRecords(caseRecord)) {
+    if (!itemDemandsInterest({ ...item, type: typeOf(item) })) continue;
+    const name = item.description || 'Alacak kalemi';
+    const end = toISO(item.interestEndDate);
+    if (end) throw stopError('FAIZ_BITIS_GUNU_YAZILAMIYOR', `"${name}" kaleminin faizi ${trDate(end)} gününde bitiyor. ${UYAP_FORMAT_LIMIT}`);
+    if ((agreedPeriodsOf(item, filingDate)?.periods.length ?? 0) > 1) {
+      throw stopError('DONEMLI_ORAN_YAZILAMIYOR', `"${name}" kaleminin sözleşme oranı takipten sonra değişiyor. ${UYAP_FORMAT_LIMIT}`);
+    }
+  }
 }
 
 const percent = (rate: number): string => `%${Number(rate.toFixed(4)).toString().replace('.', ',')}`;

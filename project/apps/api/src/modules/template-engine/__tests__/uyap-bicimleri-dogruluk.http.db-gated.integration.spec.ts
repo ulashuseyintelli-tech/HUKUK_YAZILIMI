@@ -13,7 +13,7 @@ import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { create } from 'xmlbuilder2';
-import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -25,6 +25,7 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { KAPI, KAPI_ILETISI } from '../../uyap/__tests__/uyap-ic-veri';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import type { DocumentTextKey } from '../document-text-registry';
 import { TemplateEngineModule } from '../template-engine.module';
 
 /** D08 denetimi: XML / UDF çıktıları ile UYAP uçlarının içeriği, nedeni ve girdi denetimi. Gerçek HTTP + PostgreSQL, sentetik veri. */
@@ -198,6 +199,67 @@ describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () =
       expect({ path, status, kod: body.code, onay: /onaylanmad/.test(body.message), bicim: /UYAP biçimi/.test(body.message) }).toEqual({ path, status: 400, kod: 'KARMA_FAIZ_UYAP_BICIMI', onay: false, bicim: true });
     }
     expect((await get(`/uyap-export/validate/${id}`)).body.errors).toEqual([expect.stringMatching(/UYAP biçimi/), KAPI_ILETISI]);
+  });
+
+  const geriAl = async (metinler: DocumentTextKey[], islem: () => Promise<void>) => {
+    await metinOnayiniGeriAl(prisma, tenantId, adminId, ...metinler);
+    try {
+      await islem();
+    } finally {
+      await new Promise((resolve) => setTimeout(resolve, 20)); // geri alma kaydı 1 ms ileri günlüdür
+      await metinOnayla(prisma, tenantId, adminId, ...metinler);
+    }
+  };
+  const uyapYollari = (id: string) => [`/template-engine/case/${id}/udf`, `/template-engine/case/${id}/xml`, `/template-engine/case/${id}/xml?type=odeme-emri`, `/uyap/xml/case/${id}`];
+
+  it('D08-Y2: karma metinlerden dosyanın kullanacağı onaysızsa UYAP biçimi de onu söyler; öteki onaysızsa neden biçimdir', async () => {
+    const iki = await dosya([{ amount: 1_000, faizBasi: '2026-02-01' }, { amount: 2_000 }]);
+    const uc = await dosya([{ amount: 1_000, faizBasi: '2026-02-01' }, { amount: 3_000, faizBasi: '2026-02-01', faizTuru: 'TICARI' }, { amount: 2_000 }]);
+    for (const [onaysiz, bekleyen, oteki] of [['FAIZ_KARMA', iki, uc], ['FAIZ_KALEM_KALEM', uc, iki]] as const) {
+      await geriAl([onaysiz], async () => {
+        for (const path of uyapYollari(bekleyen)) {
+          const { status, body } = await get(path);
+          expect({ onaysiz, path, status, kod: body.code }).toEqual({ onaysiz, path, status: 400, kod: 'FAIZ_METNI_ONAY_BEKLIYOR' });
+        }
+        expect((await get(`/template-engine/takip-talebi/case/${bekleyen}`)).body.code).toBe('FAIZ_METNI_ONAY_BEKLIYOR');
+        expect((await get(`/template-engine/takip-talebi/case/${oteki}`)).status).toBe(200);
+        for (const path of uyapYollari(oteki)) expect({ onaysiz, path, kod: (await get(path)).body.code }).toEqual({ onaysiz, path, kod: 'KARMA_FAIZ_UYAP_BICIMI' });
+      });
+    }
+    // Ödeme emrinin ihtarı onaysızken "Word ya da PDF olarak alabilirsiniz" denmez
+    await geriAl(['ODEME_EMRI_ILAMSIZ'], async () => {
+      const [emir, talep] = [await get(`/template-engine/case/${iki}/xml?type=odeme-emri`), await get(`/template-engine/case/${iki}/xml`)];
+      expect([emir.body.code, talep.body.code]).toEqual(['RESMI_METIN_ONAY_BEKLIYOR', 'KARMA_FAIZ_UYAP_BICIMI']);
+    });
+  });
+
+  it('D08-Y3: çevrilen döviz ve bitiş günlü faizde metin onaylıysa neden UYAP biçimidir; onaysızsa onaydır', async () => {
+    const usd = [{ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom: '2025-01-01', validTo: '2026-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı 1' }];
+    // 1.000 USD x %3,65 x 31 / 365 = 3,10; 1.003,10 x 40 = 40.124
+    const doviz = await dosya([{ amount: 1_000, faizBasi: '2026-01-01', cizelge: usd }], debtorId, {
+      currency: 'USD', fxClaimForm: 'TAKIP_TARIHI_KURU', fxRate: 40, exchangeDate: TAKIP, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik bülten', fxTlEquivalent: 40_124,
+    });
+    const bitisli = await dosya([{ amount: 1_000, faizBasi: '2026-02-01', faizSonu: '2026-12-01' }]);
+    for (const [id, kod, onay] of [[doviz, 'DOVIZ_TAKIP_ONCESI_FAIZ', 'DOVIZ_TL_IKI_DONEM'], [bitisli, 'FAIZ_BITIS_GUNU_YAZILAMIYOR', 'FAIZ_BITIS_GUNU']] as const) {
+      const talep = await get(`/template-engine/takip-talebi/case/${id}`);
+      expect({ kod, durum: talep.status, neden: talep.body.message }).toEqual({ kod, durum: 200, neden: undefined });
+      for (const path of uyapYollari(id)) {
+        const { status, body } = await get(path);
+        expect({ path, status, kod: body.code, onay: /onay/.test(body.message), bicim: /UYAP biçimi/.test(body.message), bekleyen: body.onayBekleyenMetinler })
+          .toEqual({ path, status: 400, kod, onay: false, bicim: true, bekleyen: undefined });
+      }
+      expect({ kod, hatalar: (await get(`/uyap-export/validate/${id}`)).body.errors }).toEqual({ kod, hatalar: [expect.stringMatching(/UYAP biçimi/), KAPI_ILETISI] });
+      await geriAl([onay], async () => {
+        for (const path of uyapYollari(id)) {
+          const { status, body } = await get(path);
+          expect({ path, status, kod: body.code, onay: /onay/.test(body.message) }).toEqual({ path, status: 400, kod, onay: true });
+        }
+      });
+    }
+    // Bitiş gününü kalem kalem cümlesi yazar: yalnız o onaysızsa Word ve PDF de çıkmaz
+    await geriAl(['FAIZ_KALEM_KALEM'], async () => {
+      for (const path of [...uyapYollari(bitisli), `/template-engine/takip-talebi/case/${bitisli}`]) expect({ path, kod: (await get(path)).body.code }).toEqual({ path, kod: 'FAIZ_METNI_ONAY_BEKLIYOR' });
+    });
   });
 
   it('D08-05: eski UYAP XML ucu, faiz istemeyen dosyada faiz farkından söz etmez', async () => {

@@ -62,7 +62,7 @@ export async function withScheduleRates(
  */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - TakipUyapDisputeService.compare()
+///  - TakipUyapDisputeService.compare(); çevrilen alacakta UyapExportService.validateCaseForExport(), UyapXmlService.assertInterestMatchesTakipTalebi()
 /// </remarks>
 export async function comparableLines(
   rates: Pick<RateProviderService, 'requireRateOnDate'>,

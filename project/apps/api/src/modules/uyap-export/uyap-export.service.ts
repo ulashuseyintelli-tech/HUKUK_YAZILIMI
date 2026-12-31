@@ -16,7 +16,7 @@ import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engi
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { unwrittenClaimMessage } from '../template-engine/unwritten-dues';
 import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
-import { withScheduleRates } from '../template-engine/uyap-line-rates';
+import { comparableLines, withScheduleRates } from '../template-engine/uyap-line-rates';
 import { UYAP_FILE_NOT_AVAILABLE_CODE, UYAP_FILE_NOT_AVAILABLE_MESSAGE } from '../uyap/uyap-file-gate';
 import { uyapParaKodu } from '../uyap/uyap-kod-eslemesi';
 
@@ -238,7 +238,11 @@ export class UyapExportService {
       // Soru 23-A: bu dosyanın öteki UYAP yolundaki fark da kaydedilir; takip talebiyle birlikte hepsi durur
       const dispute = comparable ? await this.templateEngine.settleTakipUyap(caseId, tenantId, claim) : null;
       // Çek / senet dosyasında bu çıktı hiç yazılmaz: takip talebini durdurmayan satır farkı da söylenmez (TakipUyapDisputeService ile aynı kural)
-      const own = comparable && !needsInstrument ? compareInterestClaims(claim, await withScheduleRates(this.rateProvider, tenantId, filingDayOf(caseData.caseDate ?? caseData.startDate), exportInterestLines(rows)), UYAP_MAPPED_INTEREST_TYPES) : [];
+      // Takip kuruyla çevrilen alacakta takip talebi Türk Lirası faizini yazar; döviz satırıyla ham karşılaştırma olmayan bir fark söylerdi
+      const filingDay = filingDayOf(caseData.caseDate ?? caseData.startDate);
+      const lines = exportInterestLines(rows);
+      const ratedLines = () => (claim!.onTlEquivalent ? comparableLines(this.rateProvider, tenantId, caseData, filingDay, lines, true) : withScheduleRates(this.rateProvider, tenantId, filingDay, lines));
+      const own = comparable && !needsInstrument ? compareInterestClaims(claim, await ratedLines(), UYAP_MAPPED_INTEREST_TYPES) : [];
       farklar = [...own, ...(dispute?.farklar ?? []).filter((d) => !own.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
       if (rateUnverified) errors.push(claim.rateStop ?? INTEREST_RATE_UNVERIFIED_MESSAGE);
       else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));

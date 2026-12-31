@@ -36,7 +36,10 @@ export const MIXED_INTEREST_UYAP_CODE = 'KARMA_FAIZ_UYAP_BICIMI';
 export const MIXED_INTEREST_UYAP_MESSAGE =
   'Bu dosyada alacak kalemlerinin faiz isteği birbirinden ayrı yazılmalı; UYAP biçimi (XML ve UDF) tek faiz bölümü taşıdığından bu ayrımı yazamıyor. Dosya, faiz isteği yanlış yazılmasın diye üretilmedi. Takip talebini ve ödeme emrini metin, Word ya da PDF olarak alabilirsiniz.';
 
-/** Karma dosyanın UYAP biçimlerindeki durma nedeni: metin onaysızsa onay, onaylıysa biçimin kendisi. */
+/**
+ * Karma dosyanın UYAP biçimlerindeki durma nedeni: iki metin de onaysızsa onay, değilse biçimin kendisi. Dosyanın hangi metni kullanacağı
+ * burada bilinmez: çağıran, o metnin onayını (FAIZ_METNI_ONAY_BEKLIYOR) bundan ÖNCE arar.
+ */
 /// <remarks>
 /// Çağrıldığı yerler:
 /// - TemplateEngineService.getCaseData() → XML ve UDF; getTakipTalebiInterestClaim() → UYAP çıktıları

@@ -75,7 +75,7 @@ import { DOCUMENT_TEXT_KEYS, documentTextDigest, type DocumentTextKey } from './
 import { printedUnderApproval, readApprovedTexts } from './document-text-approval';
 import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
 import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertNoTlInterestInUyapFile, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from './filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertUyapFormatCarriesInterest, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { assertMatchesLastFilingRequest } from './last-filing-request';
@@ -785,7 +785,7 @@ export class TemplateEngineService {
     let principalLines: FilingInterestLine[] | undefined;
     const filedRows = rows.map((record) => ({ record, demand: demandItemOf(record) }));
     let texts: ReadonlySet<DocumentTextKey> = new Set();
-    // Büronun geçerli metin onayları. `texts` UYAP biçiminde boş kalır: o biçim onaylı cümleyi zaten taşıyamaz
+    // Büronun geçerli metin onayları. `texts` UYAP biçiminde boş kalır (o biçim onaylı cümleyi taşıyamaz); durma nedeni `approved` ile seçilir
     const approved: ReadonlySet<DocumentTextKey> = document?.preview ? new Set(DOCUMENT_TEXT_KEYS) : document || purpose === 'CASE' ? await readApprovedTexts(this.prisma, tenantId) : new Set();
     let previewTexts: DocumentTextKey[] | undefined;
     // Hesap motorunun takip günü sonucu: oran motorun satırından yazılır, motor duruyorsa belge de durur (T-04, T-07)
@@ -821,16 +821,16 @@ export class TemplateEngineService {
       if (interestDemanded) assertNoInterestOnInterest(caseRecord);
       // Onaylı belge metinleri yalnız metin, PDF ve Word'de basılır; UYAP biçimi bu ayrımı taşımaz, onaydan sonra da durur
       if (interestDemanded && !isUyapFileFormat(document!.format)) texts = approved;
-      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, texts);
+      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, approved);
       if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
       // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
       await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded, false, texts.has('FAIZ_KALEM_KALEM'), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KALEM_KALEM'])));
       if (interestDemanded) assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
-      if (interestSplit && !texts.has('FAIZ_KARMA') && !texts.has('FAIZ_KALEM_KALEM')) {
-        if (isUyapFileFormat(document!.format)) throw new BadRequestException(mixedInterestUyapStop(demandItems, approved));
-        throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), pendingTexts(['FAIZ_KARMA']));
+      // Metin onaylıysa UYAP biçimi aşağıda, öteki kapılardan ve metin onayından sonra kendi nedeniyle durur.
+      if (interestSplit && !approved.has('FAIZ_KARMA') && !approved.has('FAIZ_KALEM_KALEM')) {
+        throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KARMA']));
       }
       if (interestDemanded !== (interestInfo.accrual === 'ACCRUES')) {
         throw new BadRequestException({ code: INTEREST_CONTRADICTORY_CODE, message: INTEREST_CONTRADICTORY_MESSAGE });
@@ -843,16 +843,17 @@ export class TemplateEngineService {
     const readInterestLines = async () =>
       interestLinesOf(this.rateProvider, tenantId, caseRecord, filedRows, principalLines ?? (await filingInterestLines(this.prisma, tenantId, caseRecord, claims, selection.kind, { ...interestInfo, itemDemands })), engine, filingDate);
     const interestLines = printsInterest && interestDemanded && !engine?.stop && !isUyapFileFormat(document!.format) ? await readInterestLines() : [];
-    const outputGates = (prints: boolean) => {
+    // Çevrilen dövizin takip öncesi faizi Türk Lirası karşılığına girer: UYAP biçiminde satır basılmaz ama kur bilgisi onunla doğrulanır
+    const fxLines = async () => (interestLines.length === 0 && interestDemanded && !engine?.stop && interestInfo.fxInterestBeforeFiling && approved.has('DOVIZ_TL_IKI_DONEM') ? readInterestLines() : interestLines);
+    const outputGates = (prints: boolean, lines: Awaited<ReturnType<typeof readInterestLines>>) => {
       if (collectionStop) throw engineStopError(collectionStop);
       if (interestDemanded) {
         assertNoInterestOnInterest(caseRecord);
-        assertNoFxInterestBeforeFiling(interestInfo, texts);
-        if (purpose === 'CASE' || (document && isUyapFileFormat(document.format))) assertNoTlInterestInUyapFile(interestInfo);
+        assertNoFxInterestBeforeFiling(interestInfo, approved);
         if (prints) assertEarlyStartConfirmed(caseRecord, filingDate, selection.kind);
       }
-      const written = interestDemanded && !engine?.stop ? withFiledInterest({ claims, interestInfo }, interestLines, engine, interestSplit) : { claims, interestInfo };
-      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine, texts });
+      const written = interestDemanded && !engine?.stop ? withFiledInterest({ claims, interestInfo }, lines, engine, interestSplit) : { claims, interestInfo };
+      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine, texts: approved });
       if (document) filed = written;
       return fx;
     };
@@ -867,7 +868,7 @@ export class TemplateEngineService {
       if (missing.length > 0) throw textPendingError(missing);
     };
     const officialPending = officialTextKey && (document!.preview || !approved.has(officialTextKey)) ? [officialTextKey] : [];
-    let fxClaim = document ? outputGates(printsInterest) : null;
+    let fxClaim = document ? outputGates(printsInterest, await fxLines()) : null;
     let writtenSplit = interestSplit;
     if (interestLines.length > 0) {
       const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
@@ -888,8 +889,9 @@ export class TemplateEngineService {
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {
       try {
-        fxClaim = outputGates(true);
+        fxClaim = outputGates(true, await fxLines());
         await assertUyapTextsApproved();
+        if (interestDemanded) assertUyapFormatCarriesInterest(caseRecord, interestInfo, filingDate);
       } catch (error) {
         if (!(error instanceof BadRequestException)) throw error;
         const { code, message } = error.getResponse() as { code?: string; message?: string };
@@ -903,6 +905,12 @@ export class TemplateEngineService {
       await assertMatchesLastFilingRequest(
         { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate },
       );
+    }
+
+    // Onaylı metnin yazabildiği ayrımı UYAP biçimi taşıyamaz: metin, Word ve PDF'in de geçtiği bütün kapılardan sonra söylenir
+    if (document && isUyapFileFormat(document.format) && interestDemanded) {
+      if (interestSplit) throw new BadRequestException(mixedInterestUyapStop(demandItems, approved));
+      assertUyapFormatCarriesInterest(caseRecord, interestInfo, filingDate);
     }
 
     // K-14: belgenin dayandığı hesap, bütün ret kapılarından sonra saklanır
