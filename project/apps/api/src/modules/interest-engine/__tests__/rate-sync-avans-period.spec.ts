@@ -172,11 +172,12 @@ describe('RateSyncService — oran adayları dönem kuralıyla hazırlanır', ()
     }
   });
 
-  it('mevduat oranı yazılmaz; otomatik yüklenmediği bildirilir', async () => {
+  it('mevduat oranı yazılmaz; oranın banka yazısıyla girileceği bildirilir', async () => {
     const service = new RateSyncService(
       { office: { findMany: async () => [{ id: 'buro-1' }], findUnique: async () => ({ tenantId: 'kiraci-1' }) } } as any, { prepare } as any, { report } as any);
     await service.syncMonthlyMevduatRates();
     expect(prepare).not.toHaveBeenCalled();
-    expect(warning()).toMatch(/mevduat faizi.*desteklenmiyor/);
+    expect(warning()).toMatch(/mevduat faizi.*banka yazısı.*Oran çizelgesi.*faiz bu oranla hesaplanır.*girilmemiş alacakta faiz hesaplanmaz/);
+    expect(warning()).not.toContain('desteklenmiyor');
   });
 });
