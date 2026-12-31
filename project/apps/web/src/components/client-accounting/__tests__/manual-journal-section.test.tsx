@@ -80,6 +80,45 @@ describe('Elle muhasebe fişleri', () => {
     expect(await screen.findByText('Onay bekleyen fiş talebi: 1')).toBeInTheDocument();
   });
 
+  it('çok satırlı fiş: iki satırın bilgisi korunur; borç ile alacak eşit değilse talep gitmez; satır çıkarılabilir', async () => {
+    read.mockResolvedValue(EMPTY);
+    create.mockResolvedValue(PENDING);
+    render(<ManualJournalSection caseId="d1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Yeni fiş' }));
+    set('Borçlanacak hesap', 'CASH_CLEARING');
+    set('Alacaklanacak hesap', 'CLIENT_PAYABLE');
+    set('Fiş tutarı', '777,43');
+    set('Müvekkil', 'bag-1');
+    set('Gerekçe', 'Sentetik düzeltme gerekçesi');
+    set('Dayanak evrak', 'evrak-1');
+    const add = () => fireEvent.click(screen.getByRole('button', { name: 'Satır ekle' }));
+    const refused = (text: string) => { submit(); expect(screen.getByRole('alert')).toHaveTextContent(text); };
+    add();
+    refused('3. satırın hesabını seçin');
+    set('3. satırın hesabı', 'CASH_CLEARING');
+    refused('3. satır: Tutar girin');
+    set('3. satırın tutarı', '222,17');
+    refused('hem borç hem alacak satırında olamaz');
+    const accounts = [...(screen.getByLabelText('3. satırın hesabı') as HTMLSelectElement).options].map((option) => option.value).filter((code) => code && code !== 'CASH_CLEARING' && code !== 'CLIENT_PAYABLE');
+    set('3. satırın hesabı', accounts[0]);
+    set('3. satırın müvekkili', '');
+    refused('Borç toplamı alacak toplamına eşit olmalıdır');
+    expect(screen.getByRole('group', { name: 'Fiş toplamları' })).toHaveTextContent(/777,43.*999,60/);
+    set('2. satırın tutarı', '555,26');
+    add();
+    fireEvent.click(screen.getByRole('button', { name: '4. satırı çıkar' }));
+    expect(create).not.toHaveBeenCalled();
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent('Onay talebi oluşturuldu');
+    const link = { caseId: 'd1', clientId: 'm-1', caseClientId: 'bag-1' };
+    expect(create.mock.calls[0][0]).toMatchObject({ amount: '777.43', currency: 'TRY', evidenceRef: 'evrak-1' });
+    expect(create.mock.calls[0][0].lines).toEqual([
+      { accountCode: 'CASH_CLEARING', direction: 'DEBIT', amount: '777.43', ...link },
+      { accountCode: 'CLIENT_PAYABLE', direction: 'CREDIT', amount: '555.26', ...link },
+      { accountCode: accounts[0], direction: 'CREDIT', amount: '222.17', caseId: 'd1' },
+    ]);
+  });
+
   it('ters kayıt belge ve gerekçeyle istenir; bekleyen ya da terslenmiş fişte düğme yoktur; ret gösterilir', async () => {
     read.mockResolvedValue({ ...EMPTY, rows: [ROW, { ...ROW, id: 'bekleyen', reversalPending: true }, { ...ROW, id: 'ters', reversed: true }] });
     reverse.mockRejectedValueOnce(Object.assign(new Error('Conflict'), { status: 409, body: { code: 'ACCOUNTING_JOURNAL_REVERSAL_ALREADY_REVERSED', message: 'Bu fiş daha önce ters çevrildi.' } })).mockResolvedValue(PENDING);

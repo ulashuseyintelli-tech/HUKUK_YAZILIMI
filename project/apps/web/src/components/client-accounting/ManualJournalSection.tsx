@@ -77,7 +77,37 @@ export function ManualJournalSection({ caseId }: { caseId: string }) {
 
 interface FormProps { caseId: string; data: ManualJournalEntries; onCancel: () => void; onDone: (message: string) => void }
 
-/** İki satırlı fiş: aynı tutar bir hesabı borçlandırır, ötekini alacaklandırır; bu yüzden borç ile alacak her zaman eşittir. */
+interface DraftLine { id: number; direction: 'DEBIT' | 'CREDIT'; account: string; amount: string; party: string }
+const kurus = (amount: string) => BigInt(amount.replace('.', ''));
+const tutar = (value: bigint) => `${value / 100n}.${String(value % 100n).padStart(2, '0')}`;
+/** Çok satırlı fişin borç ve alacak toplamı; okunamayan tutar toplama girmez, gönderimde ayrıca reddedilir. */
+const totalOf = (lines: DraftLine[], direction: DraftLine['direction']) => lines.reduce((sum, line) => {
+  const money = resolveMoneyInput(line.amount);
+  return line.direction === direction && money.ok ? sum + kurus(money.amount) : sum;
+}, 0n);
+
+/** Gönderilebilecek satırlar ya da ilk eksik. Fiş ancak borç toplamı alacak toplamına eşitse gider; kuralı sunucu ayrıca uygular. */
+function readLines(lines: DraftLine[]): { error: string } | { lines: (DraftLine & { amount: string })[]; total: string } {
+  const read = [];
+  for (const [index, line] of lines.entries()) {
+    if (!line.account) return { error: `${index + 1}. satırın hesabını seçin.` };
+    const money = resolveMoneyInput(line.amount);
+    if (!money.ok) return { error: `${index + 1}. satır: ${money.message}` };
+    read.push({ ...line, amount: money.amount });
+  }
+  // Bir müvekkilden ötekine aktarımda aynı hesap iki yönde yazılabilir; aynı müvekkilde satırlar birbirini götürür.
+  const side = (line: DraftLine) => `${line.account}|${line.party}`;
+  const debits = new Set(read.filter((line) => line.direction === 'DEBIT').map(side));
+  if (read.some((line) => line.direction === 'CREDIT' && debits.has(side(line)))) return { error: 'Aynı hesap, aynı müvekkil için hem borç hem alacak satırında olamaz.' };
+  const [debit, credit] = [totalOf(read, 'DEBIT'), totalOf(read, 'CREDIT')];
+  if (debit !== credit) return { error: 'Borç toplamı alacak toplamına eşit olmalıdır.' };
+  return { lines: read, total: tutar(debit) };
+}
+
+/**
+ * Olağan fiş iki satırlıdır: aynı tutar bir hesabı borçlandırır, ötekini alacaklandırır. "Satır ekle" ile çok satıra geçilir; o zaman her
+ * satırın yönü, hesabı, tutarı ve müvekkili ayrı yazılır.
+ */
 function EntryForm({ caseId, data, onCancel, onDone }: FormProps) {
   const [debit, setDebit] = useState('');
   const [credit, setCredit] = useState('');
@@ -88,6 +118,8 @@ function EntryForm({ caseId, data, onCancel, onDone }: FormProps) {
   const [evidenceRef, setEvidenceRef] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [lines, setLines] = useState<DraftLine[] | null>(null);
+  const nextLine = useRef(3);
   // Aynı formun yinelenen gönderimi ikinci talep açmaz.
   const key = useRef(crypto.randomUUID());
   const accounts = (value: string, onChange: (value: string) => void, id: string, label: string) => (
@@ -100,23 +132,42 @@ function EntryForm({ caseId, data, onCancel, onDone }: FormProps) {
     </div>
   );
 
+  const parties = (value: string, onChange: (value: string) => void, id: string, label: string) => (
+    <div>
+      <label htmlFor={id} className={labelClass}>{label}</label>
+      <select id={id} className={field} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Müvekkile bağlı değil</option>
+        {(data.parties ?? []).map((row) => <option key={row.caseClientId} value={row.caseClientId}>{row.name}</option>)}
+      </select>
+    </div>
+  );
+  const simple = (): DraftLine[] => [{ id: 1, direction: 'DEBIT', account: debit, amount, party }, { id: 2, direction: 'CREDIT', account: credit, amount, party }];
+  const addLine = () => { setError(''); setLines([...(lines ?? simple()), { id: nextLine.current++, direction: 'CREDIT', account: '', amount: '', party }]); };
+  const change = (id: number, value: Partial<DraftLine>) => setLines((rows) => rows && rows.map((row) => (row.id === id ? { ...row, ...value } : row)));
+  const currencySelect = <select aria-label="Fiş para birimi" className="border rounded px-2 text-sm" value={currency} onChange={(e) => setCurrency(e.target.value)}>{CURRENCIES.map((code) => <option key={code}>{code}</option>)}</select>;
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
-    if (!debit || !credit) return setError('Borç ve alacak hesabını seçin.');
-    if (debit === credit) return setError('Borç ve alacak hesabı farklı olmalıdır.');
-    const money = resolveMoneyInput(amount);
-    if (!money.ok) return setError(money.message);
+    if (!lines) {
+      if (!debit || !credit) return setError('Borç ve alacak hesabını seçin.');
+      if (debit === credit) return setError('Borç ve alacak hesabı farklı olmalıdır.');
+      const money = resolveMoneyInput(amount);
+      if (!money.ok) return setError(money.message);
+    }
+    const entry = readLines(lines ?? simple());
+    if ('error' in entry) return setError(entry.error);
     if (reason.trim().length < REASON_MIN) return setError(REASON_SHORT);
     if (!evidenceRef) return setError('Dayanak evrak zorunludur.');
-    const link = (data.parties ?? []).find((row) => row.caseClientId === party);
-    const line = { amount: money.amount, caseId, ...(link ? { clientId: link.clientId, caseClientId: link.caseClientId } : {}) };
     setBusy(true);
     setError('');
     try {
       onDone((await api.requestManualJournalEntry({
-        idempotencyKey: key.current, sourceName: 'dosya-ekrani', reason: reason.trim(), caseId, evidenceRef, amount: money.amount, currency,
-        lines: [{ accountCode: debit, direction: 'DEBIT', ...line }, { accountCode: credit, direction: 'CREDIT', ...line }],
+        idempotencyKey: key.current, sourceName: 'dosya-ekrani', reason: reason.trim(), caseId, evidenceRef, amount: entry.total, currency,
+        lines: entry.lines.map((line) => {
+          const link = (data.parties ?? []).find((row) => row.caseClientId === line.party);
+          return { accountCode: line.account, direction: line.direction, amount: line.amount, caseId, ...(link ? { clientId: link.clientId, caseClientId: link.caseClientId } : {}) };
+        }),
       })).message);
     } catch (e) {
       setError(actionRefusalText(e, 'Talep gönderilemedi.'));
@@ -126,22 +177,47 @@ function EntryForm({ caseId, data, onCancel, onDone }: FormProps) {
 
   return (
     <form onSubmit={submit} noValidate aria-label="Yeni muhasebe fişi" className="mt-2 grid gap-3 rounded border bg-gray-50 p-3 sm:grid-cols-3">
-      {accounts(debit, setDebit, 'journal-debit', 'Borçlanacak hesap')}
-      {accounts(credit, setCredit, 'journal-credit', 'Alacaklanacak hesap')}
-      <div>
-        <label htmlFor="journal-amount" className={labelClass}>Fiş tutarı</label>
-        <div className="flex gap-2">
-          <input id="journal-amount" inputMode="decimal" className={field} value={amount} onChange={(e) => setAmount(e.target.value)} />
-          <select aria-label="Fiş para birimi" className="border rounded px-2 text-sm" value={currency} onChange={(e) => setCurrency(e.target.value)}>{CURRENCIES.map((code) => <option key={code}>{code}</option>)}</select>
+      {lines ? (
+        <div className="space-y-3 sm:col-span-3">
+          {lines.map((line, index) => (
+            <fieldset key={line.id} className="grid gap-2 rounded border bg-white p-2 sm:grid-cols-4">
+              <legend className="px-1 text-xs text-gray-600">{index + 1}. satır</legend>
+              <div>
+                <label htmlFor={`journal-direction-${line.id}`} className={labelClass}>{`${index + 1}. satırın yönü`}</label>
+                <select id={`journal-direction-${line.id}`} className={field} value={line.direction} onChange={(e) => change(line.id, { direction: e.target.value as DraftLine['direction'] })}>
+                  <option value="DEBIT">Borç</option>
+                  <option value="CREDIT">Alacak</option>
+                </select>
+              </div>
+              {accounts(line.account, (account) => change(line.id, { account }), `journal-account-${line.id}`, `${index + 1}. satırın hesabı`)}
+              <div>
+                <label htmlFor={`journal-amount-${line.id}`} className={labelClass}>{`${index + 1}. satırın tutarı`}</label>
+                <input id={`journal-amount-${line.id}`} inputMode="decimal" className={field} value={line.amount} onChange={(e) => change(line.id, { amount: e.target.value })} />
+              </div>
+              {parties(line.party, (value) => change(line.id, { party: value }), `journal-party-${line.id}`, `${index + 1}. satırın müvekkili`)}
+              {lines.length > 2 && <button type="button" className="justify-self-start text-xs underline" onClick={() => { setError(''); setLines(lines.filter((row) => row.id !== line.id)); }}>{`${index + 1}. satırı çıkar`}</button>}
+            </fieldset>
+          ))}
+          <p aria-label="Fiş toplamları" role="group" className={totalOf(lines, 'DEBIT') === totalOf(lines, 'CREDIT') ? 'text-xs text-gray-700' : 'text-xs text-amber-800'}>
+            Borç toplamı {formatMoneyString(tutar(totalOf(lines, 'DEBIT')), currency)} · Alacak toplamı {formatMoneyString(tutar(totalOf(lines, 'CREDIT')), currency)}
+          </p>
+          {currencySelect}
         </div>
-      </div>
-      <div>
-        <label htmlFor="journal-party" className={labelClass}>Müvekkil</label>
-        <select id="journal-party" className={field} value={party} onChange={(e) => setParty(e.target.value)}>
-          <option value="">Müvekkile bağlı değil</option>
-          {(data.parties ?? []).map((row) => <option key={row.caseClientId} value={row.caseClientId}>{row.name}</option>)}
-        </select>
-      </div>
+      ) : (
+        <>
+          {accounts(debit, setDebit, 'journal-debit', 'Borçlanacak hesap')}
+          {accounts(credit, setCredit, 'journal-credit', 'Alacaklanacak hesap')}
+          <div>
+            <label htmlFor="journal-amount" className={labelClass}>Fiş tutarı</label>
+            <div className="flex gap-2">
+              <input id="journal-amount" inputMode="decimal" className={field} value={amount} onChange={(e) => setAmount(e.target.value)} />
+              {currencySelect}
+            </div>
+          </div>
+          {parties(party, setParty, 'journal-party', 'Müvekkil')}
+        </>
+      )}
+      <button type="button" className="justify-self-start text-xs underline sm:col-span-3" onClick={addLine}>Satır ekle</button>
       <EvidenceSelect id="journal-evidence" documents={data.documents ?? []} value={evidenceRef} onChange={setEvidenceRef} emptyText={NO_EVIDENCE} />
       <Reason id="journal-reason" value={reason} onChange={setReason} />
       <Footer error={error} />
