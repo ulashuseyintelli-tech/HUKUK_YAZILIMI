@@ -146,7 +146,7 @@ describe("scoring-engine (PR-2A)", () => {
     );
     expect(result.warnings).toContain("adapter: iptal/iade geçmişi mevcut");
     expect(result.inputProvenance).toEqual({
-      financial: "CONFIRMED_FILTER_FALLBACK",
+      financial: "BALANCE_AUTHORITY",
       asset: "CASE_DEBTOR_FIELDS",
       service: "TEBLIGAT",
       legalDeadline: "NOT_AVAILABLE",
