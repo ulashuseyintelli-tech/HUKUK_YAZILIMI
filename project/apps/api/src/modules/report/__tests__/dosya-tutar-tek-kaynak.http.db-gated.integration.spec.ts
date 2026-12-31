@@ -381,7 +381,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     const { satirlar } = await tutarlar(caseId, paraBirimi);
     expect(satirlar.filter(([, , tutar]) => typeof tutar === 'number').map(([uc]) => uc)).toEqual([]);
     const bildirim = await gonder(`/documents/case/${caseId}/ihbarname-89-1`, { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres' });
-    expect([bildirim.status, bildirim.body.message]).toEqual([400, expect.stringMatching(/ayrımı doğrulanamadı/)]);
+    expect([bildirim.status, bildirim.body.message]).toEqual([400, expect.stringMatching(/mahsup kaydı olmayan eski tahsilat/)]);
   });
 
   const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
@@ -414,8 +414,10 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     // Ödeme alındıktan sonra eklenen döviz alacağı: dövizle ödeme kendi alacağına aittir, bekletilen TL ödeme borçtan düşülmez
     const bekleyen = (await dosyaKur({ ad: 'bekletilen', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: TL, odeme: { tutar: 5_000, gun: '2026-10-01', mahsup: false }, hesaplanir: true }, 111)).caseId;
     await db.claimItem.create({ data: { tenantId, caseId: bekleyen, itemType: 'PRINCIPAL', status: 'ACTIVE', originalAmount: 1_111, demandedAmount: 1_111, amount: 1_111, currency: 'USD', description: 'Döviz alacağı', liableDebtorIds: [], interestAccrualStatus: 'ACCRUES', ...usd } as never });
+    expect(await ekstreFaizi(bekleyen, 'TRY')).toBe(1);
+    // Soru 50-A: mahsup kaydı olmayan eski tahsilat dosyanın bütün hesabını durdurur
     await eskiOdeme(bekleyen, 100, 'USD', '2026-10-01');
-    expect([await ekstreFaizi(bekleyen, 'TRY'), await ekstreFaizi(bekleyen, 'USD')]).toEqual([1, 0]);
+    expect([await ekstreFaizi(bekleyen, 'TRY'), await ekstreFaizi(bekleyen, 'USD')]).toEqual([0, 0]);
   });
 
   it('grup raporu iptal edilmiş tahsilatı saymaz; farklı para birimlerini tek sayıda toplamaz', async () => {

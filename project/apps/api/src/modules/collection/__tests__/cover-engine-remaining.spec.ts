@@ -3,6 +3,9 @@ import { balanceService, day, feri, payment, principal, type Dossier } from '../
 import { ReportService } from '../../report/report.service';
 import { CollectionService } from '../collection.service';
 
+// Kapanış engeli ayrımı kendi okur; burada yalnız kalan borç ölçülür (engel: case-close-finance-block testi)
+jest.mock('../../interest-engine/orchestration/collection-split-check', () => ({ ...jest.requireActual('../../interest-engine/orchestration/collection-split-check'), caseAllocationVerified: async () => true }));
+
 const CASE_ROW = { id: 'c1', fileNumber: '2026/1', client: { displayName: 'Sentetik' }, caseStatus: 'DERDEST', caseDate: day('2025-01-01'), createdAt: day('2025-01-01'), debtors: [], principalAmount: 10_000, currency: 'TRY' };
 type Row = Record<string, unknown>;
 const collected = (id: string, amount: number, date: string, currency = 'TRY') => ({ id, amount, currency, date: day(date) });
@@ -10,10 +13,11 @@ const collected = (id: string, amount: number, date: string, currency = 'TRY') =
 function setup(dossier: Dossier, collections: Row[] = [], engine = true, verified = true) {
   const prisma = {
     case: { findFirst: async () => CASE_ROW },
-    collection: { findMany: async () => collections },
+    collection: { findMany: async () => collections, findFirst: async () => null },
     collectionAllocationHold: { findMany: async () => [] },
     ledgerAllocation: { findMany: async () => [] },
     ledgerEntry: { count: async () => 0, findMany: async () => [], findFirst: async () => null },
+    claimItem: { findMany: async () => [] },
     collectionAllocation: { findMany: async () => [] },
     rateSchedule: { findMany: async () => [] },
     officeApprovalRequest: { findFirst: async () => null }, // iptali onay bekleyen tahsilat yok

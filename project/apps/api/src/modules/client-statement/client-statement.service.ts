@@ -24,7 +24,8 @@ import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/o
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
-import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, type StatementSplitScope } from './client-statement-collection-split';
+import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, UNLEDGERED_COLLECTION_CREATE_REFUSAL, type StatementSplitScope } from './client-statement-collection-split';
+import { hasUnledgeredCollection } from '../interest-engine/orchestration/unledgered-collections';
 import { caseAllocationVerified, countedCollections, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { isConvertedToTry } from '../interest-engine/orchestration/fx-claim-conversion';
@@ -547,6 +548,15 @@ export class ClientStatementService {
   }
 
   /**
+   * Soru 50-A: ekstrenin dosyalarından birinde dönem sonuna kadar mahsup kaydı olmayan eski tahsilat varsa ekstre üretilmez (kayıt yazılmaz).
+   *
+   * <remarks>Çağrıldığı yerler: collect(), collectClientLevel(), collectNativeClientLevel() → üretim ve yenileme</remarks>
+   */
+  private async assertNoUnledgeredCollection(reader: Prisma.TransactionClient, tenantId: string, caseIds: readonly string[], periodEnd: Date): Promise<void> {
+    if (await hasUnledgeredCollection(reader, { tenantId, caseIds }, periodEnd.toISOString().slice(0, 10))) throw new ConflictException(UNLEDGERED_COLLECTION_CREATE_REFUSAL);
+  }
+
+  /**
    * YR-4b: üretilmiş belge dışa aktarılmadan / gönderilmeden önce aynı ölçüm. Yalnız okur; belge ve teslim kaydı değişmez.
    *
    * <remarks>
@@ -594,6 +604,7 @@ export class ClientStatementService {
       currencies.add(currency);
     };
     for (const row of observations) if (row.count > 0) add(row.currency);
+    await this.assertNoUnledgeredCollection(reader, tenantId, links.map((link) => link.caseId), periodEnd);
     const balances = new Map<string, CaseBalanceResult>();
     // K1-B: ortak dosyanın faizi bu müvekkilin belgesine girmez → hesaplanmaz, para birimi belgesi de açmaz.
     for (const caseId of [...await soleClientCaseIds(reader, tenantId, clientId, links.map(x => x.caseId))].sort()) {
@@ -651,6 +662,7 @@ export class ClientStatementService {
 
     // E1: ekstreye girecek kaynaklar (devir dahil) yalnız TL ise üretim sürer; aksi halde HİÇBİR kayıt yazılmadan reddedilir.
     if (!native) await this.assertClientLevelSourceCurrency(tenantId, clientId, ccIds, periodStart, periodEnd);
+    if (!native) await this.assertNoUnledgeredCollection(db, tenantId, ccRows.map((row) => row.caseId), periodEnd);
     if (!native) await this.assertCollectionSplit(db, { tenantId, clientId, caseId: null, periodStart, periodEnd });
 
     // ── opening = dönem ÖNCESİ net CLIENT_SPECIFIC pozisyon (devir) ──
@@ -992,6 +1004,7 @@ export class ClientStatementService {
       balance?.id ?? null,
       ledgerOwner,
     );
+    await this.assertNoUnledgeredCollection(this.prisma, tenantId, [caseId], periodEnd);
     if (statementCaseClientId) await this.assertCollectionSplit(this.prisma, { tenantId, clientId, caseId, periodStart, periodEnd });
 
     if (balance) {

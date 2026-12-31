@@ -9,7 +9,7 @@ describe("FinancialInputAdapter", () => {
   function makePrisma(overrides: Partial<Record<string, unknown>> = {}) {
     return {
       case: { findFirst: jest.fn() },
-      collection: { findMany: jest.fn().mockResolvedValue([]) },
+      collection: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       ...overrides,
     } as any;
   }
@@ -185,7 +185,7 @@ describe("FinancialInputAdapter", () => {
 
   it("6) hiçbir Prisma write çağrısı yapılmaz (read-only)", async () => {
     const prisma = makePrisma({
-      collection: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn() },
+      collection: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn() },
       case: { findFirst: jest.fn().mockResolvedValue({ principalAmount: 100000, currency: "TRY" }), update: jest.fn(), create: jest.fn() },
     });
     const caseBalance = makeCaseBalance(safeBalanceResult([100000]));

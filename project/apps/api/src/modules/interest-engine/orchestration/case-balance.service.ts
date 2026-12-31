@@ -30,6 +30,7 @@ import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, Pr
 import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
 import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
+import { UNLEDGERED_COLLECTION_REASON, unledgeredCollectionsOf } from './unledgered-collections';
 import { hasFatalPaymentMapDiagnostic, mapPayments, PaymentSource } from '../calc-prep/payment-mapper';
 import type { LedgerPaymentRow, CollectionRow, PaymentMapDiagnostic } from '../calc-prep/payment-mapper';
 import { classifyCurrency, groupByCurrency } from '../calc-prep/currency-grouper';
@@ -768,6 +769,18 @@ export class CaseBalanceService {
         principalCarry.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: conversion.stopCode });
       }
       split.principals.length = 0;
+    }
+    // Soru 50-A: defterde karşılığı olmayan onaylı tahsilat aynı para biriminde de yok sayılmaz ve tahminle düşülmez: dosyanın hesabı durur
+    if (unledgeredCollectionsOf(collections, ledgerRows, asOfDate).length > 0) {
+      const code = 'COLLECTION_ALLOCATION_MISSING' as const;
+      const currencies = new Set([...split.principals, ...principalCarry, ...asm.projectionItems].map((row) => classifyCurrency(row.currency).currency));
+      for (const currency of currencies) warnings.push({ claimItemId: '', currency, code, message: UNLEDGERED_COLLECTION_REASON });
+      principalCarry.push(...split.principals.map(({ id, amount, currency }) => ({ claimItemId: id, amount, currency, kind: 'UNRESOLVED' as const, reasonCode: code })));
+      split.principals.length = 0;
+      // Asıl alacağı olmayan dosyada masraf / fer'i dökümü de verilmez; kalemin tutarı asıl alacak sayılmaz
+      if (principalCarry.length === 0) {
+        principalCarry.push(...asm.projectionItems.filter((row) => row.sourceStatus === 'AVAILABLE').map((row) => ({ claimItemId: row.sourceItemId, amount: 0, currency: row.currency, kind: 'UNRESOLVED' as const, reasonCode: code })));
+      }
     }
 
     // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki

@@ -174,6 +174,7 @@ const ITEM_REASONS: Readonly<Record<string, string> & Record<PrincipalStopCode, 
   PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST: 'takipten önce ödeme ve kayıtlı takip öncesi faiz birlikte var; ödemenin bu faizden düşülüp düşülmediği bilinmiyor',
   RECORDED_INTEREST_AFTER_AS_OF: 'hesap günü takip gününden önce; kayıtlı takip öncesi faizin o güne ait kısmı bilinmiyor',
   FEE_DAY_MISSING: 'masraf ya da yan alacağın günü yazılmamış ve kalem girilmeden önce alınmış ödeme var',
+  COLLECTION_ALLOCATION_MISSING: 'dosyada mahsup kaydı olmayan eski tahsilat var; hesap bu tahsilat deftere işlenene kadar durdu',
   PAYMENT_CONVERSION_REQUIRED: 'farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil',
   CHECK_PRESENTMENT_MISSING: 'çekin ibraz günü kayıtlı değil',
   CHECK_START_BEFORE_PRESENTMENT: 'faiz çekin ibraz gününden önce başlatılmış',
@@ -213,6 +214,7 @@ const FATAL_REASONS: Readonly<Record<string, string>> = {
 /** Ödemenin varlığını söyleyen nedenler: mali izin aranmayan belgede olduğu gibi yazılmaz. */
 export const PAYMENT_REASON_CODES: ReadonlySet<string> = new Set([
   'PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST', 'FEE_DAY_MISSING', 'PAYMENT_CONVERSION_REQUIRED', 'FX_PAYMENT_BEFORE_CONVERSION',
+  'COLLECTION_ALLOCATION_MISSING',
 ]);
 
 const reason = (kod: string, metin: string): EngineReason => ({ kod, metin });
@@ -248,7 +250,10 @@ export function buildEngineAccount({ balance, rateRows = new Map(), itemLabels =
     };
     if (!result) {
       const items = unsimulated.filter((item) => item.currency === currency);
-      const messages = balance.diagnostics.perCurrency.filter((d) => d.currency === currency).map((d) => reason(d.code, readable(d.message, itemLabels)));
+      // Mahsup kaydı olmayan tahsilatın nedeni kalem satırında yazılıysa ikinci kez yazılmaz
+      const messages = balance.diagnostics.perCurrency
+        .filter((d) => d.currency === currency && !(d.code === 'COLLECTION_ALLOCATION_MISSING' && items.some((item) => item.reasonCode === d.code)))
+       .map((d) => reason(d.code, readable(d.message, itemLabels)));
       const nedenler = uniqueReasons([
         row.interestStartsAfterAsOf
           ? reason('INTEREST_STARTS_AFTER_AS_OF', row.interestStartsAfterAsOf === 'ALL'

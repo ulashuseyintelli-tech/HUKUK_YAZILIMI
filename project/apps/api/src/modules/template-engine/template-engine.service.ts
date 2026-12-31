@@ -63,7 +63,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
-import { assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
+import { assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
@@ -762,6 +762,11 @@ export class TemplateEngineService {
     let itemDemands: ItemInterestDemand[] | undefined;
     // Hesap motorunun takip günü sonucu: oran motorun satırından yazılır, motor duruyorsa belge de durur (T-04, T-07)
     let engine: Awaited<ReturnType<typeof readFilingEngine>> = null;
+    // Soru 50-A: defterde karşılığı olmayan eski tahsilat varken faiz istenmese de borç belgesi çıkmaz
+    const collectionStop = document || purpose === 'CASE'
+      ? await unledgeredCollectionStop({ prisma: this.prisma, actorUserId: actorUserId ?? document?.actorUserId ?? identityAccess?.actorUserId }, tenantId, caseId)
+      : null;
+    if (document && collectionStop) throw engineStopError(collectionStop);
     if (document || purpose === 'CASE') {
       if (!interestDemanded && (await hasPendingInterestDeclaration(this.prisma, tenantId, hasClaimItemRecords ? rows.map((item) => item.id) : []))) {
         if (printsInterest) throw interestDeclarationPendingError();
@@ -798,8 +803,10 @@ export class TemplateEngineService {
     }
     // Fark kapısından SONRA: UYAP ile fark önce kaydedilir. Ödeme / icra emri ve dilekçe dahil hiçbir belge eksik alacakla çıkmaz.
     if (documentType || purpose === 'PETITION') assertClaimFullyWritten(unwrittenClaim);
-    const outputGates = (prints: boolean) =>
-      assertFilingOutput({ caseRecord, claims, kind: selection.kind, interestInfo, demanded: interestDemanded, printsInterest: prints, engine });
+    const outputGates = (prints: boolean) => {
+      if (collectionStop) throw engineStopError(collectionStop);
+      return assertFilingOutput({ caseRecord, claims, kind: selection.kind, interestInfo, demanded: interestDemanded, printsInterest: prints, engine });
+    };
     let fxClaim = document ? outputGates(printsInterest) : null;
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {

@@ -4,7 +4,6 @@ import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
 import type { CaseBalanceResult } from './case-balance.service';
-import { isConvertedToTry } from './fx-claim-conversion';
 
 /** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
 export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
@@ -49,13 +48,14 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
     .sort(allocationOrder);
   const last = rows.map((row) => row.own).lastIndexOf(true);
   const recordedAt = rows[last]?.createdAt ?? null;
+  // Soru 50-A: defterde karşılığı olmayan tahsilat, işlemiş faiz sıfır olsa da doğrulanmış sayılmaz
+  if (last < 0) return { matches: false, recordedAt };
   let recorded = 0n;
   let beforeInterest = 0n; // masraf ve fer'i: faizden önce gelir
   let paidEarlier = 0n;
   for (const [index, entry] of rows.entries()) {
     const { own } = entry;
-    // Mahsup kaydı olmayan ödemenin aynı gündeki sırası bilinmez: yalnız önceki günler sayılır.
-    if (!own && (last < 0 ? entry.day >= day : index > last)) continue;
+    if (!own && index > last) continue;
     for (const allocation of entry.allocations) {
       const cents = toCents(Number(allocation.amount));
       const { category } = classifyClaimItemType(allocation.claimItem.itemType);
@@ -73,24 +73,6 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
 }
 
 /**
- * Defteri olan dosyada motor yalnız defteri okur: başka para biriminden, deftere girmemiş ödeme hesaba sessizce katılmazdı. Bu ödeme
- * çevrilip düşülmez, yok da sayılmaz; kayıt düzeltilene kadar kalan borç yazılmaz. Alacağı Türk Lirasına çevrilen dosyada dosyanın kendi
- * dövizi de başka para birimidir: borç artık Türk Lirasıdır.
- */
-async function hasUnledgeredForeignPayment(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, collections: ReadonlyArray<{ id: string; currency: string | null }>): Promise<boolean> {
-  if (collections.length === 0) return false;
-  const record = await db.case.findFirst({ where: { id: scope.caseId, tenantId: scope.tenantId }, select: { currency: true, fxClaimForm: true } });
-  const caseCurrency = record?.currency || 'TRY';
-  const foreign = collections.filter((row) => (row.currency || caseCurrency) !== caseCurrency || isConvertedToTry(record?.fxClaimForm, row.currency || caseCurrency));
-  if (foreign.length === 0) return false;
-  // Motorla aynı kaynak seçimi: iptal edilmiş ödeme ya da ters kayıt da dosyayı defterden okutur
-  const usesLedger = await db.ledgerEntry.count({ where: { ...scope, status: 'CONFIRMED', entryType: { in: ['PAYMENT', 'REVERSAL'] } } });
-  if (usesLedger === 0) return false;
-  const posted = new Set((await db.ledgerEntry.findMany({ where: { ...scope, ...LIVE_LEDGER_PAYMENT }, select: { collectionId: true } })).map((row) => row.collectionId));
-  return foreign.some((row) => !posted.has(row.id));
-}
-
-/**
  * Borçtan düşülmesi beklenen onaylı tahsilatlar: mahsubu bekletilen ve `until` gününden sonraki sayılmaz.
  *
  * <remarks>Çağrıldığı yerler: caseAllocationVerified(), ClientStatementService.hasPaymentTowards().</remarks>
@@ -105,7 +87,7 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
 
 /**
  * Dosyada mahsup edilmiş bütün tahsilatların ayrımı doğrulanıyor mu? Mahsubu bekletilen tahsilat borçtan düşülmediği için sayılmaz;
- * mahsup edilmiş tahsilatı olmayan dosya doğrulanmış sayılır. `until`: geçmiş bir güne kadar yapılan hesapta o günden sonraki tahsilat aranmaz.
+ * tahsilatı olmayan dosya doğrulanmış sayılır; mahsup kaydı olmayan onaylı tahsilat ise doğrulanmamıştır (soru 50-A). `until`: geçmiş bir güne kadar yapılan hesapta o günden sonraki tahsilat aranmaz.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -117,7 +99,6 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }, until?: string): Promise<boolean> {
   const collections = await countedCollections(db, scope, until);
-  if (await hasUnledgeredForeignPayment(db, scope, collections)) return false;
   for (const { id } of collections) if (!(await measureCollectionSplit(db, balances, scope.tenantId, id)).matches) return false;
   return true;
 }

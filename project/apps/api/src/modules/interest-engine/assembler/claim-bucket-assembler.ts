@@ -187,6 +187,8 @@ export type PrincipalStopCode =
   | 'FINALITY_RECORD_MISSING'
   /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */
   | 'PAYMENT_CONVERSION_REQUIRED'
+  /** Soru 50-A: onaylı tahsilatın mahsup (defter) kaydı yok; borçtan düşülmeden ya da tahminle düşülerek hesap yapılmaz. */
+  | 'COLLECTION_ALLOCATION_MISSING'
   /** Döviz alacağın talep biçimi ya da kuru (orchestration/fx-claim-conversion.ts). */
   | 'FX_CLAIM_FORM_MISSING'
   | 'FX_TL_EQUIVALENT_NOT_SPLIT'

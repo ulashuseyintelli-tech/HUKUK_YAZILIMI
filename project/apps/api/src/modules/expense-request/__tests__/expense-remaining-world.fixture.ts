@@ -76,6 +76,7 @@ export async function createRemainingWorld(
 export async function chargeInterestFromCollection(db: PrismaClient, w: RemainingWorld, day: string): Promise<void> {
   await db.claimItem.deleteMany({ where: { tenantId: w.tenantId, caseId: w.caseId } });
   await db.collection.updateMany({ where: { tenantId: w.tenantId, caseId: w.caseId }, data: { date: new Date(`${day}T09:00:00Z`) } });
+  await db.ledgerEntry.updateMany({ where: { tenantId: w.tenantId, caseId: w.caseId }, data: { entryDate: new Date(`${day}T09:00:00Z`) } });
   await seedClaimItem(db, w, 'PRINCIPAL', 10_000, accruing(day));
 }
 
@@ -104,12 +105,15 @@ export async function appointWorldFinanceAuthority(db: PrismaClient, w: Remainin
 type LineSeed = { type: 'CLIENT_PAYABLE' | 'FIRM_EXPENSE_REIMBURSEMENT' | 'CLIENT_EXPENSE_REIMBURSEMENT'; amount: string | number };
 
 async function seedCollection(db: PrismaClient, w: RemainingWorld, amount: Prisma.Decimal): Promise<string> {
-  return (await db.collection.create({
+  const { id } = await db.collection.create({
     data: {
       tenantId: w.tenantId, caseId: w.caseId, idempotencyKey: `f07p1-col-${randomUUID()}`, amount, currency: currencyOf(w), type: 'TAHSILAT',
       channel: 'BANKA', sourceType: 'MANUAL', status: 'CONFIRMED', confirmedAt: new Date(), date: new Date(), createdById: w.adminId,
     } as never,
-  })).id;
+  });
+  // Soru 50-A: mahsup kaydı olmayan tahsilat ekstreyi ve hesabı durdurur
+  await db.ledgerEntry.create({ data: { tenantId: w.tenantId, caseId: w.caseId, collectionId: id, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: currencyOf(w), entryDate: new Date() } });
+  return id;
 }
 
 /** Kayda geçmiş (POSTED) dağıtım + satırları; satır kimliklerini verilen sırayla döner. */
@@ -249,6 +253,7 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.collectionDispositionLine.deleteMany({ where: { disposition: { tenantId } } }));
   await quiet(db.collectionDisposition.deleteMany({ where: { tenantId } }));
   await quiet(db.officeApprovalRequest.deleteMany({ where: { tenantId } }));
+  await quiet(db.ledgerEntry.deleteMany({ where: { tenantId } }));
   await quiet(db.collection.deleteMany({ where: { tenantId } }));
   await quiet(db.expenseRequest.deleteMany({ where: { tenantId } }));
   await quiet(db.caseBalance.deleteMany({ where: { tenantId } }));

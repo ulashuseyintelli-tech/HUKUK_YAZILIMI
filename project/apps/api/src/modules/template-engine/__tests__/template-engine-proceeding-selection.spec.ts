@@ -50,7 +50,7 @@ function buildService(
     ...caseOverrides,
   };
   const prisma: any = {
-    case: { findFirst: jest.fn(async () => caseRecord) },
+    collection: { findFirst: async () => null }, case: { findFirst: jest.fn(async () => caseRecord) },
     caseInstrument: { findMany: jest.fn(async () => extra.instruments ?? []) },
     caseJudgment: { findMany: jest.fn(async () => []) },
     caseLease: { findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },

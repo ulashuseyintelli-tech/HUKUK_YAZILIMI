@@ -51,11 +51,17 @@ function permutations<T>(xs: readonly T[]): T[][] {
   return xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest]));
 }
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 async function run(items: unknown[], collections: unknown[], asOf: string) {
   const prisma = {
     case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: null }) },
     claimItem: { findMany: async () => items },
-    ledgerEntry: { findMany: async () => [] },
+    ledgerEntry: { findMany: async () => mahsubu(collections) },
     collection: { findMany: async () => collections },
     collectionOverpayment: { findMany: async () => [] },
     icrabotTimelineEntry: { findMany: async () => [] },

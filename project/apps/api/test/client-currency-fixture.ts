@@ -154,6 +154,10 @@ export async function addPostedPayable(
   const collection = await prisma.collection.findFirstOrThrow({
     where: { tenantId: input.tenantId, idempotencyKey: `test:ccy:${input.key}` },
   });
+  // Soru 50-A: mahsup kaydı olmayan tahsilat ekstreyi durdurur; dağıtımı test kuran dosyada kaydı da test yazar
+  if (!input.ownClaimItems) await prisma.ledgerEntry.create({
+    data: { tenantId: input.tenantId, caseId: input.caseId, collectionId: collection.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: input.currency, entryDate: input.postedAt },
+  });
   const disposition = await prisma.collectionDisposition.create({
     data: {
       tenantId: input.tenantId,

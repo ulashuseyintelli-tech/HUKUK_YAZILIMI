@@ -503,7 +503,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       currency: 'USD', interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, interestRateSchedule: writtenRate('USD', 36.5), interestStartDate: new Date('2026-10-06'), // günde 10,00: ödeme gününe (11 Ekim) kadar tam 50,00 (YR-4b)
       interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
     const interest = await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'POST_INTEREST', originalAmount: 50, demandedAmount: 50, amount: 50, currency: 'USD', createdById: tenant.userId } });
-    await addPostedPayable(db, { ...f, amount: 1000, currency: 'USD', postedAt: inside, key: `e2-collected-${suffix}-${seq}` });
+    await addPostedPayable(db, { ...f, amount: 1000, currency: 'USD', postedAt: inside, key: `e2-collected-${suffix}-${seq}`, ownClaimItems: true });
     await addExpenseRequest(db, { ...f, amount: 1, currency: 'TRY', createdAt: inside });
     const collection = await db.collection.findFirstOrThrow({ where: { tenantId: tenant.tenantId, caseId: f.caseId } });
     await db.ledgerEntry.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, collectionId: collection.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 1000, currency: 'USD',

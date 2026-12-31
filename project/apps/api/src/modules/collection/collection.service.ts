@@ -61,6 +61,7 @@ import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { debtUnavailableReason, interestPeriods, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
@@ -2431,7 +2432,10 @@ export class CollectionService {
         canClose: false,
         remainingDebt: null,
         ...(cover.allocationHeldCount > 0 ? { allocationHeldAmount: cover.allocationHeldAmount } : {}),
-        message: "Tahsilatların anapara ve faiz ayrımı doğrulanamadı; kalan borç gösterilemiyor ve kapanış önerilmiyor. Dosyanın faiz bilgilerini ve tahsilatların mahsubunu kontrol edin.",
+        // Soru 50-A: mahsup kaydı hiç yoksa neden ayrım değil, eksik kayıttır
+        message: (await hasUnledgeredCollection(this.prisma, { tenantId, caseIds: [caseId] }))
+          ? `Kalan borç hesaplanamadı, dosya kapatılamaz. ${UNLEDGERED_COLLECTION_REASON}`
+          : "Tahsilatların anapara ve faiz ayrımı doğrulanamadı; kalan borç gösterilemiyor ve kapanış önerilmiyor. Dosyanın faiz bilgilerini ve tahsilatların mahsubunu kontrol edin.",
       };
     }
 

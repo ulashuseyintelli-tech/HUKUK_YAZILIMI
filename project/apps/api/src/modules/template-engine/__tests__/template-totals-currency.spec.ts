@@ -309,7 +309,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
     const artifact = { findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }: any) => ({ id: 'art-1', ...data })) };
     const audit = { log: jest.fn(async () => undefined) };
     const prisma: any = {
-      case: { findFirst: jest.fn(async () => caseRecord) },
+      collection: { findFirst: async () => null }, case: { findFirst: jest.fn(async () => caseRecord) },
       caseInstrument: { findMany: jest.fn(async () => []) },
       // İcra emri ilam bilgisi ister (YR-1); burada sınanan toplam denetimi olduğundan ilam tamdır
       caseJudgment: {

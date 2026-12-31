@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../../prisma/prisma.service";
 import { CaseBalanceService } from "../../interest-engine/orchestration/case-balance.service";
+import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from "../../interest-engine/orchestration/unledgered-collections";
 import { filterConfirmedCollections } from "../../../common/collection-confirmed.util";
 import { ScoringFinancialInput } from "../debtor-scoring.types";
 
@@ -60,6 +61,12 @@ export class FinancialInputAdapter {
     // K3-L TK-11: para birimi bilinmeyen tahsilat güvenli sayılmaz (REC-ALLOC-008: eksik currency 0 DEĞİL)
     const paidCurrencies = new Set(confirmed.map((c) => (c.currency ? String(c.currency) : "UNKNOWN")));
     const confirmedPaidTotal = confirmed.reduce((sum, c) => sum + Number(c.amount), 0);
+
+    // Soru 50-A: mahsup kaydı olmayan eski tahsilat varken borç bilinmez; asıl alacak eksi tahsilat yerine konmaz
+    if (await hasUnledgeredCollection(this.prisma, { tenantId, caseIds: [caseId] }, asOfDate)) {
+      warnings.push(`FinancialInputAdapter: ${UNLEDGERED_COLLECTION_REASON}`);
+      return { financial: { source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null }, warnings };
+    }
 
     const balance = await this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate);
     const computed = balance.currencyResults.filter((cr) => cr.result !== null);
