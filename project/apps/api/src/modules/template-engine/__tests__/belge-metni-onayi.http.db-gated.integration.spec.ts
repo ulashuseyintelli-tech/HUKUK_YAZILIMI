@@ -471,6 +471,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     const DOVIZDE = { ...CEVRILEN, fxClaimForm: 'FIILI_ODEME_KURU', fxTlEquivalent: 41_250, metadata: {} };
 
     it('dövizde kalan alacakta belge kayıtlı orandan çıkar; yalnız UYAP dosyası kod nedeniyle kapalıdır', async () => {
+      await sabitOnayli(); // ödeme emrinin resmî ihtarı
       const id = await mkCase([{ amount: 1_000, ...MEVDUAT }], DOVIZDE);
       expect(await sonuclar(id)).toEqual(yollar(id).map(() => [200, undefined, undefined]));
       expect(stripWhitespace((await takip(id)).body.content)).toContain(stripWhitespace('YILLIK %3,65'));

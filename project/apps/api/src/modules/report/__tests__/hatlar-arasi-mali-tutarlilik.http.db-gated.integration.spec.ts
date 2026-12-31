@@ -102,7 +102,7 @@ if (process.env.CI && !url) throw new Error('Hatlar arası mali tutarlılık tes
   };
   /** Dosya ekstresinin kapanışı; her çağrı güncel ekstre üretir (öncekini yeniler). */
   const statement = async (file: CancelFile) => {
-    const period = { periodStart: '2026-01-01', periodEnd: '2026-12-31T23:59:59.999Z' };
+    const period = { periodStart: '2026-01-01', periodEnd: `${today.slice(0, 4)}-12-31T23:59:59.999Z` }; // deftere bugün yazılır: dönem içinde bulunulan yılı da kapsar
     const active = await db.clientStatement.findFirst({ where: { caseId: file.caseId, clientId: file.clients[0], status: 'ACTIVE' } });
     const body = active ? await send(w.admin, `/client-statements/${active.id}/supersede`, period) : await send(w.admin, `/client-statements/case/${file.caseId}`, { clientId: file.clients[0], ...period });
     return body.statement ?? body.newStatement ?? body;
