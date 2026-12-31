@@ -8,7 +8,7 @@ import { CollectionService } from "../collection/collection.service";
 import { debtSideAmount, DEBT_SIDE_LEDGER } from "../../common/collection-confirmed.util";
 import { heldTotalsByCurrency, readActiveAllocationHoldSummary } from "../collection/collection-allocation-hold";
 import { collectionReportCurrency, resolveCollectionReportScope } from '../collection/collection-report-currency';
-import { turkeyToday, turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
+import { turkeyMonthStart, turkeyMonthStartOf, turkeyToday, turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { interestRatesVerified, loadEngineAccount } from '../interest-engine/engine-account/load-engine-account';
@@ -1052,11 +1052,11 @@ export class ReportService {
         startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
         break;
       case 'year':
-        startDate = new Date(now.getFullYear(), 0, 1);
+        startDate = turkeyMonthStartOf(Number(turkeyToday(now).slice(0, 4)), 1); // Türkiye takvimi
         break;
       case 'month':
       default:
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+        startDate = turkeyMonthStart(now);
     }
 
     const scope = await resolveCollectionReportScope(this.prisma, { ...collectionWhere(tenantId, caseFilter), status: { in: ['CONFIRMED', 'PENDING'] } }, currency);

@@ -96,3 +96,22 @@ export function turkeyDaysUntil(instant: Date, now: Date = new Date()): number {
 export function turkeyDayStart(now: Date = new Date()): Date {
   return new Date(`${turkeyToday(now)}T00:00:00.000+03:00`);
 }
+
+/**
+ * Verilen ayın Türkiye saatiyle ilk anı. Ay taşması yıla aktarılır (13 → sonraki yılın ocağı).
+ *
+ * <remarks>Çağrıldığı yerler: CalendarService.getEvents(), ReportService.getCollectionSummary(), turkeyMonthStart().</remarks>
+ */
+export function turkeyMonthStartOf(year: number, month: number): Date {
+  return new Date(Date.UTC(year, month - 1, 1) - 3 * 3_600_000);
+}
+
+/**
+ * İçinde bulunulan ayın Türkiye saatiyle ilk anı.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.getStats(), ReportService.getCollectionSummary().</remarks>
+ */
+export function turkeyMonthStart(now: Date = new Date()): Date {
+  const [year, month] = turkeyToday(now).split('-').map(Number);
+  return turkeyMonthStartOf(year, month);
+}

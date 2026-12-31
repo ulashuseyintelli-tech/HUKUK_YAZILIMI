@@ -11,6 +11,7 @@
  * @see contracts/README.md
  */
 
+import { turkeyToday } from '../../../../../common/turkey-calendar';
 import { FeeItem, FeeCalculationResult, FeePreviewResponse } from './schema';
 
 // ============================================================================
@@ -111,7 +112,7 @@ export function validateTotalConsistency(result: FeeCalculationResult): Semantic
  * Rule 4: Tariff year is reasonable
  */
 export function validateTariffYear(result: FeeCalculationResult): SemanticViolation | null {
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(turkeyToday().slice(0, 4));
   
   if (result.tariffYear > currentYear + 1) {
     return {

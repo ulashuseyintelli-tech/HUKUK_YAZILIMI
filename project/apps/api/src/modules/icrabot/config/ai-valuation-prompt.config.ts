@@ -5,6 +5,8 @@
  * ai_valuation_prompt_v5.md'den TypeScript'e dönüştürülmüştür.
  */
 
+import { turkeyToday } from '../../../common/turkey-calendar';
+
 // ==================== TYPES ====================
 
 export interface VehicleValuationInput {
@@ -224,7 +226,7 @@ export function getVehicleLiquidationFactor(
   year: number,
   isCommercial: boolean = false
 ): number {
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(turkeyToday().slice(0, 4));
   const age = currentYear - year;
   
   // Lüks markalar

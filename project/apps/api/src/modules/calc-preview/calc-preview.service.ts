@@ -30,7 +30,7 @@
  * @see .kiro/specs/explainable-policy-preview - Phase 6A
  */
 
-import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
@@ -668,12 +668,13 @@ export class CalcPreviewService {
     interestVersions?: { engineVersion: string; ruleVersion: string },
     feeVersions?: { tariffVersion: string; tariffYear: number },
   ): CalcPreviewVersions {
+    const year = Number(turkeyToday().slice(0, 4)); // Türkiye takvimi: süreç saati UTC iken yıl geriden gelmez
     return {
       engineVersion: interestVersions?.engineVersion || ENGINE_VERSION,
       ruleVersion: interestVersions?.ruleVersion || RULE_VERSION,
       rateTableVersion: interestVersions?.ruleVersion || RULE_VERSION,
-      tariffVersion: feeVersions?.tariffVersion || `${new Date().getFullYear()}.1`,
-      tariffYear: feeVersions?.tariffYear || new Date().getFullYear(),
+      tariffVersion: feeVersions?.tariffVersion || `${year}.1`,
+      tariffYear: feeVersions?.tariffYear || year,
       policyVersion: POLICY_VERSION,
     };
   }

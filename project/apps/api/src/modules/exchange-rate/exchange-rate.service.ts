@@ -2,6 +2,7 @@ import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
+import { turkeyToday } from '../../common/turkey-calendar';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
 import { runWithOverlapGuard } from '../../common/scheduler-overlap-guard';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter';
@@ -79,7 +80,7 @@ export class ExchangeRateService {
       const rates = this.parseXML(xmlText);
 
       if (rates.length > 0) {
-        const today = new Date().toISOString().split('T')[0];
+        const today = turkeyToday();
         for (const rate of rates) {
           this.rateCache.set(rate.currency, { ...rate, date: today, source: 'TCMB' });
         }
@@ -133,7 +134,7 @@ export class ExchangeRateService {
 
   // Fallback kurlari yukle
   private loadFallbackRates(): void {
-    const today = new Date().toISOString().split('T')[0];
+    const today = turkeyToday();
     for (const [currency, rates] of Object.entries(this.fallbackRates)) {
       this.rateCache.set(currency, {
         currency,
@@ -165,7 +166,7 @@ export class ExchangeRateService {
         selling: fallback.selling,
         effectiveBuying: fallback.buying,
         effectiveSelling: fallback.selling,
-        date: new Date().toISOString().split('T')[0],
+        date: turkeyToday(),
         source: 'FALLBACK',
       };
       this.rateCache.set(currency, rate);

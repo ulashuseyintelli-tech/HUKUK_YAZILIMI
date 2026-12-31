@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
-import { turkeyDayStart } from "../../common/turkey-calendar";
+import { turkeyDayStart, turkeyMonthStartOf } from "../../common/turkey-calendar";
 import { PrismaService } from "../../prisma/prisma.service";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
 
@@ -39,10 +39,8 @@ export class CalendarService {
   }
 
   async getEvents(tenantId: string, year: number, month: number, caseVisibility?: CaseVisibility) {
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0, 23, 59, 59);
-
-    const where: Prisma.CalendarEventWhereInput = { tenantId, date: { gte: startDate, lte: endDate } };
+    // Ay sınırları Türkiye takvimindedir
+    const where: Prisma.CalendarEventWhereInput = { tenantId, date: { gte: turkeyMonthStartOf(year, month), lt: turkeyMonthStartOf(year, month + 1) } };
     return this.prisma.calendarEvent.findMany({
       where: { ...where, ...(await this.caseScope(where, caseVisibility)) },
       orderBy: { date: "asc" },
