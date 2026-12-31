@@ -29,16 +29,13 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
   let app: INestApplication;
   let w: ScopeWorld;
   const http = scopeHttp(() => app);
-  const savedFinanceScope = process.env.OFFICE_CLIENT_FINANCE_SCOPE;
 
   beforeAll(async () => {
-    delete process.env.OFFICE_CLIENT_FINANCE_SCOPE; // mali görünürlük kuralı açık koşar
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     app = await buildScopeApp(() => db, [CaseModule, CollectionModule]);
   });
   afterAll(async () => {
-    if (savedFinanceScope !== undefined) process.env.OFFICE_CLIENT_FINANCE_SCOPE = savedFinanceScope;
     await app?.close();
     await db.$disconnect();
   });

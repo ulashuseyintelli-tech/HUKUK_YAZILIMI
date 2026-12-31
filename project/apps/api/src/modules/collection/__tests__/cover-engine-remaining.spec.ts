@@ -15,6 +15,7 @@ function setup(dossier: Dossier, collections: Row[] = [], engine = true, verifie
     ledgerAllocation: { findMany: async () => [] },
     ledgerEntry: { count: async () => 0, findMany: async () => [], findFirst: async () => null },
     collectionAllocation: { findMany: async () => [] },
+    rateSchedule: { findMany: async () => [] },
   };
   const balance = engine ? balanceService(dossier) : undefined;
   const cover = new CollectionService(prisma as never, {} as never, {} as never, undefined, {} as never, undefined, {} as never, undefined, balance);
