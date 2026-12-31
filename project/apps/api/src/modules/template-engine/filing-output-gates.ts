@@ -188,6 +188,18 @@ export function assertNoFxInterestBeforeFiling(info: Pick<TemplateInterestInfo, 
     `alacak takip günündeki kurla Türk Lirasına çevriliyor, faizi ise ${trDate(info.fxInterestBeforeFiling)} gününden, yani takip gününden önce başlıyor. Takip gününden önce işleyen döviz faizi ile sonraki Türk Lirası faizini ayrı yazan cümle henüz onaylanmadı; belge önceki süreye de Türk Lirası faizi istemiş olurdu. Takip gününe kadar işlemiş faizi ayrı alacak kalemi olarak eklerseniz faiz takip gününden istenir.`, ['DOVIZ_TL_IKI_DONEM']);
 }
 
+/**
+ * Takip kuruyla Türk Lirasına çevrilen alacağın faizi Türk Lirasınadır; UYAP satırı ise döviz kalemini ve onun faiz türünü taşır. Bu ayrım
+ * UYAP biçimine yazılamadığından dosya üretilmez; metin, Word ve PDF bundan etkilenmez.
+ *
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() → XML / UDF ve UYAP yollarının (dışa aktarım, XML) engeli.</remarks>
+ */
+export function assertNoTlInterestInUyapFile(info: Pick<TemplateInterestInfo, 'onTlEquivalent'>): void {
+  if (!info.onTlEquivalent) return;
+  throw stopError('DOVIZ_TL_FAIZI_UYAP',
+    "döviz alacağı takip günündeki kurla Türk Lirasına çevriliyor ve faizi Türk Lirası karşılığına isteniyor; UYAP dosyası bu ayrımı taşımıyor. Takip talebi metin, Word ve PDF olarak alınabilir.");
+}
+
 const percent = (rate: number): string => `%${Number(rate.toFixed(4)).toString().replace('.', ',')}`;
 
 /**

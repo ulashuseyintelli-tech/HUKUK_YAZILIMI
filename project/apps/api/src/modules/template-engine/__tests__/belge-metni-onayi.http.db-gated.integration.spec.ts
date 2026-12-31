@@ -17,6 +17,7 @@ import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
+import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { DocumentModule } from '../../document/document.module';
 import { PREVIEW_MARK } from '../approval-preview';
 import { DOCUMENT_TEXT_KEYS } from '../document-text-registry';
@@ -52,7 +53,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule]);
+    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, UyapExportModule]);
     for (const id of [tenantId, other]) await db.tenant.create({ data: { id, name: id, slug: id } });
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
     const mkUser = async (name: string, tenant: string) => (await db.user.create({ data: { tenantId: tenant, email: `${name}-${suffix}@example.test`, name: 'Sentetik', surname: name, role: 'ADMIN' } })).id;
@@ -292,6 +293,23 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     expect(readable((await taslak(id, 'pdf')).body as Buffer)).toContain(aciklama);
     await metinOnayla(db, tenantId, user.sahip, 'FAIZ_ORAN_DONEMLERI');
     expect(stripWhitespace((await takip(id)).body.content)).toContain(aciklama);
+  });
+
+  it('S6: takip kuruyla çevrilen ve faizi takip gününde başlayan döviz alacağı Türk Lirası faiziyle çıkar; UYAP dosyası kapalı kalır', async () => {
+    const id = await mkCase([{ amount: 1_000, ad: 'İhracat faturası', schedule: USD }], { ...CEVRILEN, fxTlEquivalent: 41_250 });
+    for (const path of [`/template-engine/takip-talebi/case/${id}`, `/template-engine/case/${id}/pdf`, `/template-engine/case/${id}/word`, `/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) {
+      const res = await get(path).responseType('blob');
+      expect({ path, status: res.status, neden: bodyOf(res).message }).toEqual({ path, status: 200, neden: undefined });
+    }
+    const metin = stripWhitespace((await takip(id)).body.content);
+    for (const parca of ['41.250,00 TL', 'takip tarihinden itibaren asıl alacağın Türk Lirası karşılığına işleyecek (YILLIK %31,00 (YASAL) değişen oranlarda) faizi']) expect(metin).toContain(stripWhitespace(parca));
+    expect(metin).not.toContain(stripWhitespace('İşlemiş döviz faizi'));
+    for (const format of ['xml', 'udf']) {
+      const res = await get(`/template-engine/case/${id}/${format}?type=takip-talebi`);
+      expect([format, res.status, bodyOf(res).code]).toEqual([format, 400, 'DOVIZ_TL_FAIZI_UYAP']);
+    }
+    expect((await get(`/uyap-export/validate/${id}`)).body).toMatchObject({ isValid: false });
+    expect(await db.auditLog.count({ where: { tenantId, entityId: id, action: 'TAKIP_UYAP_FARKI_TESPIT' } })).toBe(0);
   });
 
   it.each([['takip kuruyla çevrilen', 'TAKIP_TARIHI_KURU'], ['dövizde kalan', 'FIILI_ODEME_KURU']])('S20: dayanağı olmayan döviz faizi, metinler onaylı olsa da ne kesin belgeye ne taslağa girer: %s', async (_ad, fxClaimForm) => {

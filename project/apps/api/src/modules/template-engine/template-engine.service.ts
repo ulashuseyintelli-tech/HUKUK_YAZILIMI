@@ -70,7 +70,7 @@ import { DOCUMENT_TEXT_KEYS, type DocumentTextKey } from './document-text-regist
 import { readApprovedTexts } from './document-text-approval';
 import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
 import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertNoTlInterestInUyapFile, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { assertMatchesLastFilingRequest } from './last-filing-request';
@@ -811,6 +811,7 @@ export class TemplateEngineService {
       if (interestDemanded) {
         assertNoInterestOnInterest(caseRecord);
         assertNoFxInterestBeforeFiling(interestInfo, texts);
+        if (purpose === 'CASE' || (document && isUyapFileFormat(document.format))) assertNoTlInterestInUyapFile(interestInfo);
         if (prints) assertEarlyStartConfirmed(caseRecord, filingDate, selection.kind);
       }
       const written = interestDemanded && !engine?.stop ? withFiledInterest({ claims, interestInfo }, interestLines, engine, interestSplit) : { claims, interestInfo };
@@ -1071,7 +1072,7 @@ export class TemplateEngineService {
       currency: totals.currency,
       principal: totals.principal,
       sideTotal: totals.total - totals.principal,
-      ...(info.fxInterestBeforeFiling ? { onTlEquivalent: true as const } : {}),
+      ...(info.onTlEquivalent ? { onTlEquivalent: true as const } : {}),
       ...takipTalebiItems(record, demandOf),
     };
   }
