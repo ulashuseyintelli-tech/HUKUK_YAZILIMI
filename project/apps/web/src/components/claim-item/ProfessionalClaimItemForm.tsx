@@ -3,6 +3,7 @@
 import { OpeningClaimDeclarationFields, type OpeningIlamInfo } from "./opening/OpeningClaimDeclarationFields";
 import {
   OPENING_INTEREST_DISPOSITION_NOTES,
+  asksJudgmentInterestSource,
   normalizeOpeningClaimDeclaration,
   openingInterestDisposition,
   type OpeningClaimDeclaration,
@@ -29,6 +30,7 @@ import { api, TemplateData } from "@/lib/api";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { parseRateRows, scheduleSegments, trDay, type RateRowForm } from "@/lib/claim-rate-records";
 import { RateScheduleRows } from "./RateScheduleRows";
+import { Ttk1530Fields, ttk1530FormOf, type Ttk1530Form } from "./Ttk1530Fields";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
 import { InterestPeriodTable, type InterestPeriodRow } from "@/components/interest/InterestPeriodTable";
@@ -334,6 +336,8 @@ interface AlacakKalemi {
   faizOrani: number | null;
   /** Dönemden döneme değişen sözleşme oranı; dosya açılışında onaya gider (case-opening-claims.ts). */
   oranCizelgesi?: RateRowForm[];
+  /** Faiz türü TTK 1530 iken yazılan koşullar; dosya açılışında onaya gider. */
+  ttk1530?: Ttk1530Form;
   faizsizGerekce: string;
   hesaplanmisFaiz: boolean;
   aciklama: string;
@@ -1818,6 +1822,15 @@ export function ProfessionalClaimItemForm({
               </div>
             </details>
           )}
+          {acilisBaglami && kalem.takipOncesiFaiz === "TTK_1530" && (
+            <details className="mt-1.5" open data-testid="ttk1530-kosullari">
+              <summary className="cursor-pointer text-[10px] text-blue-700">TTK 1530 koşulları</summary>
+              <div className="mt-1 space-y-2">
+                <p className="text-[10px] text-gray-600">Koşullar dosya açılınca ikinci kişinin onayına gider. Yazılmazsa ya da onaylanana kadar bu kalemin faizi hesaplanmaz.</p>
+                <Ttk1530Fields form={kalem.ttk1530 ?? ttk1530FormOf()} onChange={(ttk1530) => setKalem(prev => ({ ...prev, ttk1530 }))} />
+              </div>
+            </details>
+          )}
           <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz]} currency={kalem.currency} />
           {hasSplitInterestSelection(kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz) && (
             <p role="alert" data-testid="faiz-secimi-farkli" className="mt-1 text-[10px] text-amber-800">{SPLIT_INTEREST_MESSAGE}</p>
@@ -2217,6 +2230,7 @@ export function ProfessionalClaimItemForm({
               }))}
               debtors={openingDeclarations.debtors}
               interestIsNone={kalem.takipOncesiFaiz === "YOK"}
+              asksInterestSource={asksJudgmentInterestSource(kalem)}
               unavailableReason={openingDeclarations.unavailableReason?.(kalem.kalemTuru) ?? null}
               copySourceLabel={openingDeclarations.copySource?.label ?? null}
               onCopyFromLast={() => {

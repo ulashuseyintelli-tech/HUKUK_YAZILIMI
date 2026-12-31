@@ -22,7 +22,7 @@ import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
 import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
 import { IsClaimDescription } from "../../claim-item/claim-description.validator";
 import { IsKurusAmount } from "../../claim-item/claim-amount.validator";
-import { ClaimRateRowDto } from "../../claim-item/dto/claim-item.dto";
+import { ClaimRateRowDto, Ttk1530TermsDto } from "../../claim-item/dto/claim-item.dto";
 
 export enum CaseType {
   GENERAL_EXECUTION = "GENERAL_EXECUTION",
@@ -762,6 +762,23 @@ export class OpeningRateScheduleDto {
   rows: ClaimRateRowDto[];
 }
 
+/** Kalemin faiz türüne bağlı kaydı; dosya sayfasındaki "TTK 1530 koşulları" ve "İlam faizi" ile aynı kural. */
+export class OpeningInterestConditionDto {
+  @IsInt()
+  @Min(0)
+  dueIndex: number;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => Ttk1530TermsDto)
+  ttk1530Terms?: Ttk1530TermsDto;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  judgmentInterestSource?: string;
+}
+
 export class OpeningClaimDeclarationsDto {
   @IsOptional()
   @IsArray()
@@ -783,6 +800,13 @@ export class OpeningClaimDeclarationsDto {
   @ValidateNested({ each: true })
   @Type(() => OpeningRateScheduleDto)
   rateSchedules?: OpeningRateScheduleDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => OpeningInterestConditionDto)
+  interestConditions?: OpeningInterestConditionDto[];
 }
 
 export class OpeningClaimRequestsDto extends OpeningClaimDeclarationsDto {

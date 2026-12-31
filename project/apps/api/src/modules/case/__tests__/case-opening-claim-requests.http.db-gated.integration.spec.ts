@@ -934,6 +934,29 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     expect((await item()).interestRateSchedule).toMatchObject([{ validFrom: '2025-01-01', annualRatePercent: 40 }, { validFrom: '2026-01-01', annualRatePercent: 50.5 }]);
   });
 
+  it('sihirbazda yazılan TTK 1530 koşulları ve ilam faiz kaynağı açılışla onaya gider; onaydan önce kaleme yazılmaz', async () => {
+    const f = await fixture('kosul');
+    const ttk = { type: 'PRINCIPAL', description: 'Sentetik mal bedeli', amount: 777.43, dueDate: '2025-02-05', interestTypeCode: 'TTK_1530', interestStartDate: '2025-02-05' };
+    const avansli = { ...yargilama, interestType: undefined, interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' };
+    const terms = { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'FATURA', basisDate: '2025-01-05', sourceReference: 'Sentetik fatura 7' };
+    const requests = { interestAccruals: [faizIsler(1)], interestConditions: [{ dueIndex: 0, ttk1530Terms: terms }, { dueIndex: 1, judgmentInterestSource: 'Sentetik ilam hüküm 3' }] };
+    const dues = [ttk, avansli];
+    const previewed = await previewOpening(f, dues, requests);
+    expect(previewed.body).toMatchObject({ uygulanabilir: true, onayaGidecekFaizKosuluSayisi: 2 });
+    const opened = await openCase(f, caseBody(f, 'K', dues, { ...requests, previewHash: previewed.body.onizlemeOzeti }));
+    expect(opened.status).toBe(201);
+    const outcome = opened.body.openingClaimRequests;
+    expect(outcome.faizKosullari.map((row: any) => row.dueIndex)).toEqual([0, 1]);
+    expect(outcome.faizBeyanlari[0].approvalRequestId).toBe(outcome.faizKosullari[1].approvalRequestId);
+    const items = () => Promise.all(outcome.faizKosullari.map((row: any) => prisma.claimItem.findUniqueOrThrow({ where: { id: row.claimItemId } }))) as Promise<any[]>;
+    expect((await items()).map((item) => [item.ttk1530Terms, item.judgmentInterestSource])).toEqual([[null, null], [null, null]]);
+
+    for (const request of await pendingRequests(f.tenantId)) await approvals.approve(request.id, f.approver);
+    const [first, second] = await items();
+    expect(first.ttk1530Terms).toEqual(terms);
+    expect(second).toMatchObject({ judgmentInterestSource: 'Sentetik ilam hüküm 3', interestAccrualStatus: 'ACCRUES' });
+  });
+
   it('seçim bayrağı kapalı: seçim içeren açılış 409 ve hiçbir kayıt yok; yalnız faiz beyanı içeren açılış çalışır', async () => {
     const f = await fixture('bayrak');
     process.env[FLAG] = 'false';

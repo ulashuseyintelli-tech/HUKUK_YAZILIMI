@@ -305,6 +305,43 @@ describe('Sihirbaz — açılış kalem beyanları', () => {
     expect(mocked.createCase).not.toHaveBeenCalled();
   });
 
+  const TTK_FORM = { taraflar: true, ifa: true, konu: 'MAL', dayanak: 'FATURA', gun: '2025-01-05', kaynak: 'Sentetik fatura 7', baslangic: '', uzun: false };
+
+  it('TTK 1530 koşulları ve ilam faiz kaynağı açılışla onaya gider; sonucu söylenir', async () => {
+    routeApi();
+    seedDraft(true);
+    patchDraft(0, { takipOncesiFaiz: 'TICARI_DEGISEN', takipSonrasiFaiz: 'TICARI_DEGISEN', acilisBeyani: { ...BEYAN, sorumluluk: undefined, ilamFaizKaynagi: 'Sentetik ilam hüküm 3' } });
+    patchDraft(1, { takipOncesiFaiz: 'TTK_1530', takipSonrasiFaiz: 'TTK_1530', ttk1530: TTK_FORM });
+    const preview = serverPreview({ onayaGidecekFaizKosuluSayisi: 2 });
+    Object.assign(preview.kalemler[1].faiz, { onayBekleyecekKosul: 'TTK_1530' });
+    mocked.previewCaseOpeningClaims.mockResolvedValue(preview);
+    const row = { claimItemId: 'ci', status: 'REQUESTED' };
+    mocked.createCase.mockResolvedValue({
+      id: 'case-new',
+      openingClaimRequests: { requested: true, previewHash: 'sunucu-ozeti-1', faizBeyanlari: [], sorumlulukSecimi: null, tamami: true, onaySirasiNotu: null, aciklama: '', faizKosullari: [{ dueIndex: 0, ...row }, { dueIndex: 1, ...row }] },
+    });
+    render(<NewCasePage />);
+    expect((await screen.findByTestId('opening-preview-pending-condition')).textContent).toContain('TTK 1530 koşulları');
+    await clickCreate();
+    fireEvent.click(await screen.findByRole('button', { name: MODAL_BUTTON }));
+    await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('2 kalemin faiz koşulları onaya gönderildi')));
+    expect(mocked.createCase.mock.calls[0][0].openingClaimRequests.interestConditions).toEqual([
+      { dueIndex: 0, judgmentInterestSource: 'Sentetik ilam hüküm 3' },
+      { dueIndex: 1, ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'FATURA', basisDate: '2025-01-05', sourceReference: 'Sentetik fatura 7' } },
+    ]);
+  });
+
+  it('yarım yazılmış TTK 1530 koşulu sessizce düşmez; dosya açılmaz ve eksik yazılır', async () => {
+    routeApi();
+    seedDraft(false);
+    patchDraft(1, { takipOncesiFaiz: 'TTK_1530', takipSonrasiFaiz: 'TTK_1530', ttk1530: { ...TTK_FORM, ifa: false } });
+    mocked.previewCaseOpeningClaims.mockResolvedValue(serverPreview());
+    render(<NewCasePage />);
+    await clickCreate();
+    expect((await screen.findAllByText(/2\. kalemin faiz koşulları: Alacaklının kendi borcunu/)).length).toBeGreaterThan(0);
+    expect(mocked.createCase).not.toHaveBeenCalled();
+  });
+
   it('beyanlı açılış: kaleme yazılacak alanlar due gövdesinde; faiz beyanı + seçim ayrı blokta ve gösterilen önizlemenin özetiyle', async () => {
     routeApi();
     seedDraft(true);
