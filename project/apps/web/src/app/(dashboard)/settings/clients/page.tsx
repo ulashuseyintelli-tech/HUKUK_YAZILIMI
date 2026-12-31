@@ -367,7 +367,7 @@ export default function ClientsSettingsPage() {
           {deepLinkError}
         </div>
       )}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <h1 className="text-xl font-semibold">Müvekkiller (Alacaklılar)</h1>
           <p className="text-sm text-muted-foreground">Büronuzun müvekkil kayıtlarını yönetin</p>
@@ -417,8 +417,8 @@ export default function ClientsSettingsPage() {
       </div>
 
       {/* Filtreler ve Toplu İşlemler */}
-      <div className="flex gap-2 mb-4">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap gap-2 mb-4">
+        <div className="relative flex-1 max-md:basis-full">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Ad, TCKN/VKN veya e-posta ile ara..." className="w-full pl-8 pr-3 py-1.5 border rounded text-sm" />
         </div>

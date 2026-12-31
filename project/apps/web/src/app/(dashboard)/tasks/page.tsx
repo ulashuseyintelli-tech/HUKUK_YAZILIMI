@@ -889,7 +889,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
           </button>
         </div>
       ) : null}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold">Görevler</h1>
           {/* F01-B: sayaçlar sunucu toplamından (meta.summary); kapsamı açıkça yazılır. */}
@@ -947,12 +947,12 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
 
         {/* Atanana göre süzgeç (sunucu parametresi). Pasif kullanıcı listede kalır: geçmişte ona atanmış
             görevler süzülebilmeli; yeni atama J1 kapısında zaten reddedilir. */}
-        <label className="ml-auto flex items-center gap-2 text-sm">
+        <label className="ml-auto flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted-foreground">Atanana göre</span>
           <select
             value={assigneeFilter}
             onChange={(e) => selectAssignee(e.target.value)}
-            className="border rounded-lg px-2 py-1.5 text-sm"
+            className="max-w-full border rounded-lg px-2 py-1.5 text-sm"
           >
             <option value="">Tüm atananlar</option>
             <option value="me" disabled={!currentUserId}>Bana atananlar</option>
@@ -966,7 +966,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       </div>
 
       {/* Durum sekmeleri (sunucu parametresi); yalnız API'nin desteklediği durumlar */}
-      <div className="flex gap-2 border-b">
+      <div className="flex flex-wrap gap-2 border-b">
         {STATUS_TABS.map((tab) => (
           <button
             key={tab.value}

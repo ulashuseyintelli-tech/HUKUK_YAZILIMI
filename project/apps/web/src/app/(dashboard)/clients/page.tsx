@@ -83,14 +83,14 @@ export default function ClientsListPage() {
   return (
     <div className="space-y-6 pb-20">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
             <Users className="h-5 w-5 text-primary" /> Müvekkiller
           </h1>
           {!error && <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>}
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           {canReview && <Link href="/clients/statement-review" className="text-sm underline">Yenilenecek ekstreler</Link>}
           <Link
             href="/clients/new"

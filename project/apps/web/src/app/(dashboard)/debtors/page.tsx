@@ -330,11 +330,11 @@ export default function DebtorsPage() {
       )}
 
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
         <h1 className="text-2xl font-bold flex items-center gap-2">
           <Users className="w-6 h-6" /> Borçlular
         </h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={() => openNewModal(DebtorType.INDIVIDUAL)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-emerald-500 text-white rounded-lg hover:bg-emerald-600"
@@ -456,8 +456,8 @@ export default function DebtorsPage() {
       )}
 
       {/* Search and Filter */}
-      <div className="flex gap-4 mb-4">
-        <div className="relative flex-1 max-w-md">
+      <div className="flex flex-wrap gap-4 mb-4">
+        <div className="relative flex-1 max-w-md max-md:basis-full max-md:max-w-none">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
             type="text"
@@ -467,7 +467,7 @@ export default function DebtorsPage() {
             className="w-full pl-10 pr-4 py-2 border rounded-lg focus:outline-none focus:border-primary"
           />
         </div>
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {[
             { value: "ALL", label: "Tümü" },
             { value: DebtorType.INDIVIDUAL, label: "Şahıs" },
@@ -491,7 +491,7 @@ export default function DebtorsPage() {
       </div>
 
       {/* PR-D5-d: risk + şehir filtreleri */}
-      <div className="flex gap-3 mb-4 items-center">
+      <div className="flex flex-wrap gap-3 mb-4 items-center">
         <div className="flex items-center gap-2">
           <label className="text-sm text-gray-500">Risk:</label>
           <select
