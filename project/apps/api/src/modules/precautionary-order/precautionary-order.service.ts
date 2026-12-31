@@ -245,9 +245,29 @@ export class PrecautionaryOrderService {
   // ==================== MASRAF KALEMLERİ ====================
 
   /**
-   * İhtiyati haciz masraf kalemi ekle
+   * Masraf tutarı sütuna (Decimal(15,2)) sığan bir sayı, talep işareti evet / hayır olmalıdır; değilse yazılmadan 400.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderService.addCost(), updateCost()</remarks>
+   */
+  private assertCostValues(amount: unknown, isClaimedInEnforcement: unknown): void {
+    const numeric = typeof amount === 'number' || (typeof amount === 'string' && /^-?\d+(\.\d+)?$/.test(amount));
+    // Veritabanı kuruşa yuvarladıktan sonra en çok 13 tam basamak kabul eder
+    if (!numeric || !new Prisma.Decimal(amount as string | number).abs().toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).lt(1e13)) {
+      throw new BadRequestException('Masraf tutarı geçerli bir sayı olmalıdır.');
+    }
+    if (isClaimedInEnforcement !== undefined && typeof isClaimedInEnforcement !== 'boolean') {
+      throw new BadRequestException('Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir.');
+    }
+  }
+
+  /**
+   * İhtiyati haciz masraf kalemi ekle. Yazılmamış ya da sayı olmayan tutar ve evet / hayır olmayan talep işareti reddedilir (400);
+   * işaret hiç gönderilmezse masraf takipte istenir.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderController.addCost() → POST /precautionary-orders/:id/costs</remarks>
    */
   async addCost(tenantId: string, dto: CreatePrecautionaryCostDto, userId: string) {
+    this.assertCostValues(dto.amount, dto.isClaimedInEnforcement);
     if (dto.isClaimedInEnforcement !== false) {
       this.assertSupportedClaimedCostType(dto.costType);
     }
@@ -300,15 +320,7 @@ export class PrecautionaryOrderService {
    * <remarks>Çağrıldığı yerler: PrecautionaryOrderController.updateCost() → PUT /precautionary-orders/costs/:costId</remarks>
    */
   async updateCost(tenantId: string, costId: string, dto: Partial<CreatePrecautionaryCostDto>) {
-    const amount: unknown = dto.amount;
-    const numeric = typeof amount === 'number' || (typeof amount === 'string' && /^-?\d+(\.\d+)?$/.test(amount));
-    // Sütun Decimal(15,2): 13 basamaktan uzun tutar yazılamaz
-    if (amount !== undefined && (!numeric || !(Math.abs(Number(amount)) < 1e13))) {
-      throw new BadRequestException('Masraf tutarı geçerli bir sayı olmalıdır.');
-    }
-    if (dto.isClaimedInEnforcement !== undefined && typeof dto.isClaimedInEnforcement !== 'boolean') {
-      throw new BadRequestException('Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir.');
-    }
+    this.assertCostValues(dto.amount === undefined ? 0 : dto.amount, dto.isClaimedInEnforcement);
     const updateData: any = {};
 
     if (dto.costType) updateData.costType = dto.costType;

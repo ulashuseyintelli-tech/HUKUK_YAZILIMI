@@ -117,12 +117,32 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     expect(await footprint()).toEqual(before);
   });
 
+  it("masraf ekleme: tutar yazılmamış / sayı değil / sütuna sığmıyor ya da talep işareti evet / hayır değilse 400 ve açık ileti; hiçbir satır oluşmaz", async () => {
+    flag.off();
+    const { order } = await seed("gecersiz-ekleme", w.c.c4);
+    const before = await footprint();
+    const post = (body: object) => send(w.u.link, "post", `${ORDERS}/${order}/costs`, { costType: "POSTA", ...body });
+    for (const isClaimedInEnforcement of [undefined, false]) {
+      for (const amount of [undefined, null, "", "abc", "9,5", true, {}, [9], 1e13, 9999999999999.999, "9999999999999.995"]) {
+        const res = await post({ amount, isClaimedInEnforcement });
+        expect([amount, res.status, res.body.message]).toEqual([amount, 400, "Masraf tutarı geçerli bir sayı olmalıdır."]);
+      }
+    }
+    for (const isClaimedInEnforcement of [null, "false", "", 0]) {
+      const res = await post({ amount: 7.43, isClaimedInEnforcement });
+      expect([isClaimedInEnforcement, res.status, res.body.message]).toEqual([isClaimedInEnforcement, 400, "Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir."]);
+    }
+    expect(await footprint()).toEqual(before);
+    const added = await post({ amount: "7.43", isClaimedInEnforcement: false });
+    expect([added.status, Number(added.body.amount)]).toEqual([201, 7.43]);
+  });
+
   it("masraf güncelleme: tutar sayı, talep işareti evet / hayır değilse 400 ve açık ileti; hiçbir satır değişmez", async () => {
     flag.off();
     const { cost } = await seed("gecersiz", w.c.c4);
     const before = await footprint();
     const put = (body: object) => send(w.u.link, "put", `${ORDERS}/costs/${cost}`, body);
-    for (const amount of [null, "", "abc", "9,5", true, {}, [9], 1e13]) {
+    for (const amount of [null, "", "abc", "9,5", true, {}, [9], 1e13, 9999999999999.999, "9999999999999.995"]) {
       const res = await put({ amount });
       expect([amount, res.status, res.body.message]).toEqual([amount, 400, "Masraf tutarı geçerli bir sayı olmalıdır."]);
     }
