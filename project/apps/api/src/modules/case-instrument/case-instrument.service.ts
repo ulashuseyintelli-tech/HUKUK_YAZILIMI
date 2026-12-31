@@ -1,10 +1,12 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import type { CheckPresentmentDayDto } from './dto/check-presentment-day.dto';
+import { CheckPresentmentDayDto } from './dto/check-presentment-day.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { removeCaseRecord } from '../case/case-permanent-delete';
-import { InstrumentType } from '@prisma/client';
+import { InstrumentType, type Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { InstrumentChain } from './instrument-chain.contract';
 import { analyzeChain as runChainAnalysis, ChainAnalysis } from './instrument-chain-engine';
 import { AnalyzeChainDto } from './dto/analyze-chain.dto';
@@ -16,6 +18,8 @@ export interface CreateInstrumentDto {
   issueDate: string;
   maturityDate?: string;
   presentmentDate?: string;
+  /** İbraz günü yazılıyorsa dayanağı (zorunlu). */
+  sourceReference?: string;
   amount: number;
   currency?: string;
   // Banka bilgileri
@@ -57,7 +61,12 @@ export class CaseInstrumentService {
       throw new NotFoundException('Dosya bulunamadi');
     }
 
-    return this.prisma.caseInstrument.create({
+    // İbraz günü faizi etkiler: ilk kayıtta da PUT /:id/presentment-day kurallarından geçer
+    const presentment = dto.presentmentDate ? this.readPresentmentDay(dto) : null;
+    const day = presentment ? await this.assertPresentmentDayWritable(tenantId, dto.caseId, userId, presentment) : null;
+    if (day && dto.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
+
+    const args = {
       data: {
         tenantId,
         caseId: dto.caseId,
@@ -65,7 +74,7 @@ export class CaseInstrumentService {
         serialNo: dto.serialNo,
         issueDate: new Date(dto.issueDate),
         maturityDate: dto.maturityDate ? new Date(dto.maturityDate) : null,
-        presentmentDate: dto.presentmentDate ? new Date(dto.presentmentDate) : null,
+        presentmentDate: day,
         amount: dto.amount,
         currency: dto.currency || 'TRY',
         bankName: dto.bankName,
@@ -85,6 +94,43 @@ export class CaseInstrumentService {
         bounceDate: dto.bounceDate ? new Date(dto.bounceDate) : null,
         bounceReason: dto.bounceReason,
         notes: dto.notes,
+      },
+    };
+    if (!presentment) return this.prisma.caseInstrument.create(args);
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.caseInstrument.create(args);
+      await this.recordPresentmentDay(tx, { tenantId, userId, id: created.id, caseId: dto.caseId, before: null }, presentment);
+      return created;
+    });
+  }
+
+  /** İlk kayıtta gelen ibraz günü ve dayanağı, PUT ucunun DTO kurallarıyla. Çağrıldığı yerler: create(). */
+  private readPresentmentDay(dto: CreateInstrumentDto): CheckPresentmentDayDto {
+    const input = plainToInstance(CheckPresentmentDayDto, { presentmentDate: dto.presentmentDate, sourceReference: dto.sourceReference });
+    const messages = validateSync(input).flatMap((error) => Object.values(error.constraints ?? {}));
+    if (messages.length > 0) throw new BadRequestException(messages);
+    return input;
+  }
+
+  /** Mali izin, gerçek gün ve ileri gün denetimi. Çağrıldığı yerler: create(), setPresentmentDay(). */
+  private async assertPresentmentDayWritable(tenantId: string, caseId: string, actorUserId: string, dto: CheckPresentmentDayDto): Promise<Date> {
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
+    const day = new Date(`${dto.presentmentDate}T00:00:00.000Z`);
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== dto.presentmentDate) throw new BadRequestException('İbraz günü geçerli bir gün değil.');
+    if (dto.presentmentDate > turkeyToday()) throw new BadRequestException('İbraz günü bugünden sonra olamaz.');
+    return day;
+  }
+
+  /** Eski ve yeni gün dayanağıyla denetim kaydına yazılır. Çağrıldığı yerler: create(), setPresentmentDay(). */
+  private async recordPresentmentDay(
+    tx: Prisma.TransactionClient,
+    { tenantId, userId, id, caseId, before }: { tenantId: string; userId: string; id: string; caseId: string; before: Date | null },
+    dto: CheckPresentmentDayDto,
+  ): Promise<void> {
+    await tx.auditLog.create({
+      data: {
+        tenantId, userId, action: 'CHECK_PRESENTMENT_DAY_SET', entityType: 'CaseInstrument', entityId: id, description: 'Çekin ibraz günü yazıldı',
+        metadata: { caseId, oncekiGun: before?.toISOString().slice(0, 10) ?? null, yeniGun: dto.presentmentDate, dayanak: dto.sourceReference },
       },
     });
   }
@@ -152,22 +198,14 @@ export class CaseInstrumentService {
    */
   async setPresentmentDay(tenantId: string, id: string, actorUserId: string, dto: CheckPresentmentDayDto) {
     const { caseId } = await this.findOne(tenantId, id);
-    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
-    const day = new Date(`${dto.presentmentDate}T00:00:00.000Z`);
-    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== dto.presentmentDate) throw new BadRequestException('İbraz günü geçerli bir gün değil.');
-    if (dto.presentmentDate > turkeyToday()) throw new BadRequestException('İbraz günü bugünden sonra olamaz.');
+    const day = await this.assertPresentmentDayWritable(tenantId, caseId, actorUserId, dto);
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "CaseInstrument" WHERE id = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
       const before = await tx.caseInstrument.findFirst({ where: { id, tenantId }, select: { instrumentType: true, presentmentDate: true } });
       if (!before) throw new NotFoundException('Kambiyo senedi bulunamadi');
       if (before.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
       const saved = await tx.caseInstrument.update({ where: { id }, data: { presentmentDate: day }, select: { id: true, presentmentDate: true } });
-      await tx.auditLog.create({
-        data: {
-          tenantId, userId: actorUserId, action: 'CHECK_PRESENTMENT_DAY_SET', entityType: 'CaseInstrument', entityId: id, description: 'Çekin ibraz günü yazıldı',
-          metadata: { caseId, oncekiGun: before.presentmentDate?.toISOString().slice(0, 10) ?? null, yeniGun: dto.presentmentDate, dayanak: dto.sourceReference },
-        },
-      });
+      await this.recordPresentmentDay(tx, { tenantId, userId: actorUserId, id, caseId, before: before.presentmentDate }, dto);
       return saved;
     });
   }

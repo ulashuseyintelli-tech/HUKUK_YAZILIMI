@@ -1,4 +1,4 @@
-import { assertCaseOutputAllowed, isKambiyoCase, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
+import { assertCaseOutputAllowed, readPaymentOrderPath, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { interestDeclarationPendingError, interestUndecidedError, isInterestDemanded, itemDemandsInterest, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
@@ -83,6 +83,28 @@ function assertPreviousNoticeDates(first: unknown, second?: { value: unknown }):
 function assertThirdPartyName(details: { name?: unknown } | undefined): void {
   if (typeof details?.name !== 'string' || !details.name.trim()) {
     throw new BadRequestException({ code: 'UCUNCU_KISI_ADI_EKSIK', message: 'Üçüncü kişinin adı ya da unvanı yazılmadığı için ihbarname üretilmedi.' });
+  }
+}
+
+const isText = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+
+/** Müzekkerenin hedef türleri ve metne basılan zorunlu bilgi. Tapuya yazılan metin ayrı bilgi basmaz. */
+const SEIZURE_TARGETS = new Map<string, readonly [field: string, label: string] | null>([
+  ["BANK", ["bankName", "banka adı"]], ["VEHICLE", ["plate", "araç plakası"]], ["SALARY", ["employer", "işverenin adı"]], ["PROPERTY", null],
+]);
+
+/** Kime ve neye yazıldığı belli olmayan haciz müzekkeresi üretilmez (yer tutucu ya da boş muhatap basılmasın). */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - DocumentService.generateSeizureNotice()
+/// </remarks>
+function assertSeizureTarget(targetType: unknown, details: Record<string, unknown> | null | undefined): void {
+  const required = SEIZURE_TARGETS.get(String(targetType));
+  if (required === undefined) {
+    throw new BadRequestException({ code: "HACIZ_HEDEFI_TANINMIYOR", message: "Haczin neye konulacağı (banka hesabı, araç, taşınmaz, maaş) seçilmediği ya da tanınmadığı için haciz müzekkeresi üretilmedi." });
+  }
+  if (required && !isText(details?.[required[0]])) {
+    throw new BadRequestException({ code: "HACIZ_HEDEFI_EKSIK", message: `Haciz müzekkeresi için gereken bilgi (${required[1]}) yazılmadığı için belge üretilmedi.` });
   }
 }
 
@@ -310,9 +332,11 @@ export class DocumentService {
     await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
     // Takip talebindeki faiz isteği aynı kaynaktan yazılır; yazılamıyorsa ödeme emri kimlik okunmadan durur
     if (!this.templateEngine) throw new BadRequestException("Takip talebindeki faiz isteği okunamadı; ödeme emri üretilmedi.");
+    const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
+    if (!path) throw new NotFoundException("Dosya bulunamadı");
     const demand = await this.templateEngine.paymentOrderDemandOf(caseId, tenantId, actorUserId);
     const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
-    const docDefinition = this.templateService.getPaymentOrderTemplate(data, await isKambiyoCase(this.prisma, caseId, tenantId), demand);
+    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, demand);
     return this.generatePdf(docDefinition);
   }
 
@@ -328,6 +352,7 @@ export class DocumentService {
     tenantId?: string,
     actorUserId?: string,
   ): Promise<Buffer> {
+    assertSeizureTarget(targetType, targetDetails);
     // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
     const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId);
     const docDefinition = this.templateService.getSeizureNoticeTemplate(
@@ -344,7 +369,8 @@ export class DocumentService {
   /// - DocumentController.getSaleRequest() → POST /documents/case/:caseId/sale-request (satış talebi PDF)
   /// </remarks>
   async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string, actorUserId?: string): Promise<Buffer> {
-    if (!assetDetails || typeof assetDetails !== "object") {
+    // Belgeye yalnız `items` satırları yazılır; başka alanda gelen bilgi sessizce düşmesin
+    if (!Array.isArray(assetDetails?.items) || assetDetails.items.length === 0 || !assetDetails.items.every(isText)) {
       throw new BadRequestException({ code: "SATILACAK_MAL_EKSIK", message: "Satışı istenen hacizli mal yazılmadığı için satış talebi üretilmedi." });
     }
     const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId, undefined, actorUserId);

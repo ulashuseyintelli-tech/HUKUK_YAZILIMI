@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, basisLines, isBasisKind, readStoredBasis, type BasisField } from './ilam-basis-document';
+import { assertExecutionOrderPeriodKnown, resolvePaymentOrderPath, type PaymentOrderSource } from './payment-order-notice';
 import {
   hasRentMark,
   isTemplateEligibleClaimItem,
@@ -245,7 +246,7 @@ export function courtInfoError(resolution: Pick<CourtInfoResolution, 'missing' |
 /** ORTAK BELGE KAPISI: dosya kaydından üretilen her takip talebi / ödeme emri / icra emri, biçim seçilmeden önce. */
 export function assertCaseDocumentRequirements(input: {
   readonly selection: ProceedingSelection;
-  readonly source: ProceedingClassificationSource;
+  readonly source: PaymentOrderSource;
   readonly documentType: CaseDocumentType;
   readonly court: CourtInfoResolution;
   readonly evidence?: PathEvidence;
@@ -272,7 +273,14 @@ export function assertCaseDocumentRequirements(input: {
       });
     }
   }
+  // Yasal süresi bilinmeyen yolda ödeme / icra emri çıkmaz
+  if (documentType === 'odeme-emri') resolvePaymentOrderPath(source, selection);
+  if (documentType === 'icra-emri') assertExecutionOrderPeriodKnown(source);
 }
+
+/** Dosyasız taslağın ödeme emri yolu, istemcinin gönderdiği etiketlerden. Çağrıldığı yerler: assertClientDraftRequirements(), TemplateEngineService.generateOdemeEmri(). */
+export const draftPaymentOrderSource = (data: { readonly caseType?: string | null; readonly subCategory?: string | null; readonly executionPath?: string | null }): PaymentOrderSource =>
+  ({ takipTuruCode: data.caseType, subType: data.subCategory, executionPath: data.executionPath });
 
 /**
  * Dosyasız taslak (istemci gövdesi) kapısı. Gövdede ilam ve kira alanı YOK; bu bilgileri basması gereken taslak eksik
@@ -305,4 +313,5 @@ export function assertClientDraftRequirements(
   }
   if (requiresRentInfo({ type: data.caseType, subCategory: data.subCategory, executionPath: data.executionPath }, documentType)) throw rentInfoError();
   if (selections[0].kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selections[0].warnings);
+  if (documentType === 'odeme-emri') resolvePaymentOrderPath(draftPaymentOrderSource(data), selections[0]);
 }

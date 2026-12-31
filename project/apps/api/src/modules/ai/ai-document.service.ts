@@ -1,6 +1,8 @@
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
-import { Injectable, Logger } from '@nestjs/common';
+import { PAYMENT_ORDER_PATH_UNCLEAR_CODE, paymentOrderNoticeText, resolvePaymentOrderPath } from '../template-engine/payment-order-notice';
+import { isKambiyoKind, resolveProceedingSelection } from '../template-engine/template-case-classification';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -33,6 +35,8 @@ export interface GeneratedDocument {
   mimeType: string;
   filename: string;
 }
+
+const NOTICE_MARK = '{{odemeEmriIhtari}}';
 
 @Injectable()
 export class AiDocumentService {
@@ -246,8 +250,16 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   ): Promise<GeneratedDocument> {
     const template = this.getTemplate(templateCode);
     let content = template.content;
+    variables = variables ?? {};
     // Soru 56-A: kaynağı doğrulanamayan faiz tutarı belgeye yazılmaz; tutar sıfır değilse belge durur
     if (!interestAmountsVerified() && content.includes('{{faiz}}') && /[1-9]/.test(variables.faiz ?? '')) throw interestRateUnverifiedError();
+    if (content.includes(NOTICE_MARK)) content = content.replace(NOTICE_MARK, () => this.paymentOrderNotice(variables.takipYolu));
+
+    // Doldurulmayan alan belgeye "{{borclu}}" ya da boş satır olarak basılmaz
+    const missing = [...new Set([...content.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]))].filter((key) => !String(variables[key] ?? '').trim());
+    if (missing.length > 0) {
+      throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgenin zorunlu alanları doldurulmadığı için belge hazırlanmadı.', eksikler: missing });
+    }
 
     // Değişkenleri yerleştir
     Object.entries(variables).forEach(([key, value]) => {
@@ -264,6 +276,16 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
       mimeType: 'application/pdf',
       filename: this.generateFilename(template.title, 'PDF'),
     };
+  }
+
+  /** Ödeme emrinin süreleri takip yoluna göre değişir: `takipYolu` yazılmamışsa ya da bu taslağa uymuyorsa belge durur. */
+  private paymentOrderNotice(takipYolu?: string): string {
+    const source = { takipTuruCode: takipYolu };
+    const { kind, explicit } = resolveProceedingSelection(source);
+    if (!explicit || (kind !== 'ILAMSIZ' && !isKambiyoKind(kind))) {
+      throw new BadRequestException({ code: PAYMENT_ORDER_PATH_UNCLEAR_CODE, message: 'Ödeme emrinin yasal süreleri takip yoluna göre değişir. Takip yolu yazılmadığı ya da bu taslağa uymadığı için belge üretilmedi; ödeme emrini dosya sayfasından alın.' });
+    }
+    return paymentOrderNoticeText(resolvePaymentOrderPath(source, { kind }));
   }
 
   private getTemplate(code: string): { title: string; content: string } {
@@ -283,7 +305,7 @@ Ana Para: {{anaPara}} TL
 Faiz: {{faiz}} TL
 Toplam: {{toplam}} TL
 
-İşbu ödeme emrinin tebliğinden itibaren 10 gün içinde borcunuzu ödemeniz veya itiraz etmeniz gerekmektedir.
+${NOTICE_MARK}
 
 Tarih: {{date}}
         `.trim(),

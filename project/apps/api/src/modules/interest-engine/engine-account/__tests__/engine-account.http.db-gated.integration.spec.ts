@@ -170,6 +170,35 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
     }
   });
 
+  it('çek ilk kaydedilirken yazılan ibraz günü de aynı kurallardan geçer: gerçek gün, dayanak, yalnız çek, mali izin, denetim kaydı', async () => {
+    const caseId = await openCase('2026-01-10');
+    const sourceReference = 'Sentetik banka şerhi';
+    const base = { caseId, instrumentType: 'CEK', serialNo: 'SENTETIK-3', issueDate: '2026-01-05', amount: 1000 };
+    const create = (body: object) => request(app.getHttpServer()).post('/case-instruments').set('x-test-user-id', userId).send({ ...base, ...body });
+    const count = () => prisma.caseInstrument.count({ where: { caseId } });
+
+    for (const body of [
+      { presentmentDate: '2026-01-10' }, { presentmentDate: '2026-01-10', sourceReference: ' a ' }, { presentmentDate: '2026-01-10', sourceReference: 5 },
+      { presentmentDate: '2026-02-30', sourceReference }, { presentmentDate: '2999-01-01', sourceReference }, { presentmentDate: '2026-01-10T00:00:00.000Z', sourceReference },
+      { presentmentDate: 20260110, sourceReference }, { presentmentDate: '2026-01-10', sourceReference, instrumentType: 'SENET' },
+    ]) {
+      expect({ body, status: (await create(body)).status }).toEqual({ body, status: 400 });
+    }
+    await revokeClientFinance(prisma, tenantId, userId);
+    try {
+      expect((await create({ presentmentDate: '2026-01-10', sourceReference })).body.code).toBe('CLIENT_FINANCE_SCOPE_DENIED');
+      expect(await count()).toBe(0);
+      expect((await create({ serialNo: 'SENTETIK-4' })).status).toBe(201); // ibraz günü yazılmayan kayıt önceki gibidir
+    } finally {
+      await grantClientFinance(prisma, tenantId, userId, clientId);
+    }
+
+    const saved = await create({ presentmentDate: '2026-01-10', sourceReference });
+    expect([saved.status, saved.body.presentmentDate]).toEqual([201, '2026-01-10T00:00:00.000Z']);
+    const audit = await prisma.auditLog.findMany({ where: { tenantId, action: 'CHECK_PRESENTMENT_DAY_SET', entityId: saved.body.id } });
+    expect(audit.map((row) => [row.userId, row.metadata])).toEqual([[userId, { caseId, oncekiGun: null, yeniGun: '2026-01-10', dayanak: sourceReference }]]);
+  });
+
   it('faiz başlangıcı yoksa tutar yerine gerekçe döner', async () => {
     const account = await summary(await openCase(null), '2026-03-02');
     expect(account.durum).toBe('HESAPLANMADI');

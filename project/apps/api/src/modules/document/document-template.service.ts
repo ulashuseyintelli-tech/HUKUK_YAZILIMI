@@ -1,4 +1,5 @@
-import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
+import { assertStoredPeriodsMatch } from '../template-engine/payment-order-notice';
+import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
@@ -473,6 +474,10 @@ export class DocumentTemplateService {
     let outputStop: { code: string; message: string } | null = null;
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
+      if (String(template.category) === 'ODEME_EMRI' || template.code.includes('ODEME_EMRI')) {
+        const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
+        if (path) assertStoredPeriodsMatch(template.templateContent, path);
+      }
       // Soru 22-A / 23-A: kayıtlı takip talebi şablonu da takip talebidir; ödeme / icra emri faiz isteği yazmaz
       if (tenantId && isTakipTalebiTemplate(template)) {
         if (!this.templateEngine) throw new BadRequestException('UYAP dosyasıyla karşılaştırma yapılamadı; takip talebi oluşturulmadı.');
