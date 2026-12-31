@@ -9,4 +9,9 @@ describe('mentionsSecurityDeposit', () => {
   it.each(['Havale', 'Eylül taksidi', 'Depo kirası borcu', 'depo-kira bedeli', 'Depolama ücreti', 'sistemin ataması', 'geri ödeme', 'icra dosyası ödemesi', '', null, 777.43])('%s: sorulmaz', (text) => {
     expect(mentionsSecurityDeposit(text)).toBe(false);
   });
+  it.each(['tehir', 'geri', 'depo kira '])('%s ardından uzun işaret dizisi denetimi kilitlemez', (kok) => {
+    const basla = process.hrtime.bigint();
+    mentionsSecurityDeposit(`${kok}${'/'.repeat(200_000)}x`);
+    expect(Number(process.hrtime.bigint() - basla) / 1e6).toBeLessThan(2_000);
+  });
 });

@@ -35,11 +35,11 @@ export async function listSecurityDeposits(caseId: string): Promise<SecurityDepo
 }
 
 // Sunucudaki kuralın aynısı: apps/api/src/modules/case-security-deposit/security-deposit-text.ts
-const DEPOSIT_TEXT = /teminat|tehir[^a-z0-9]*i?[^a-z0-9]*icra|geri[^a-z0-9]*birakil|depozit|(?<![a-z0-9])depo(?:[^a-z0-9]*edil|(?![a-z0-9]|[^a-z0-9]*kira))/;
+const DEPOSIT_TEXT = /teminat|tehir ?i? ?icra|geri ?birakil|depozit|(?<![a-z0-9])depo(?: ?edil|(?![a-z0-9]| ?kira))/;
 const mentionsDeposit = (text: string): boolean => {
   const plain = text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").toLowerCase().replace(/ı/g, "i");
   const spelled = plain.replace(/(?<![a-z0-9])([a-z])[^a-z0-9]+(?=[a-z](?![a-z0-9]))/g, "$1");
-  return [plain, spelled, plain.replace(/[^a-z0-9\s]/g, "")].some((form) => DEPOSIT_TEXT.test(form));
+  return [plain, spelled, plain.replace(/[^a-z0-9\s]/g, "")].some((form) => DEPOSIT_TEXT.test(form.replace(/[^a-z0-9]+/g, " ")));
 };
 
 /**

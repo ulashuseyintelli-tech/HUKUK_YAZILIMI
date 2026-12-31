@@ -17,6 +17,13 @@ import { DocumentModule } from '../../document/document.module';
 import { RelatedLawsuitsModule } from '../../related-lawsuits/related-lawsuits.module';
 import { TemplateEngineModule } from '../template-engine.module';
 
+const XML_ISARET: Record<string, string> = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>' };
+/** Word gövdesinden yalnız metin düğümleri okunur; paragraf ve satır sonu yeni satırdır, XML işaretleri tek geçişte çözülür. */
+const wordMetni = (file: Buffer): string => Array.from(
+  new AdmZip(file).readAsText('word/document.xml').matchAll(/<\/w:p>|<w:br\/>|<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g),
+  (m) => (m[1] === undefined ? '\n' : m[1].replace(/&(amp|apos|quot|lt|gt);/g, (_, ad: string) => XML_ISARET[ad])),
+).join('');
+
 /** Belgeler doğru kişiye, tam tarafla ve asıl nedenle çıkar (R06i, D04). Bütün veriler sentetiktir. */
 const URL_ = resolveTestDatabaseUrl(process.env);
 (URL_ ? describe : describe.skip)('belgede taraf, numara, metin ve neden (HTTP)', () => {
@@ -33,7 +40,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     const raw = Buffer.isBuffer(res.body) ? res.body : Buffer.from(JSON.stringify(res.body ?? ''));
     const head = raw.subarray(0, 4).toString('latin1');
     if (head === '%PDF') return { status: res.status, message: '', metin: readableDocumentText(raw) };
-    if (head.startsWith('PK')) return { status: res.status, message: '', metin: new AdmZip(raw).readAsText('word/document.xml').replace(/<\/w:p>|<w:br\/>/g, '\n').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&apos;/g, "'").replace(/&quot;/g, '"') };
+    if (head.startsWith('PK')) return { status: res.status, message: '', metin: wordMetni(raw) };
     const text = raw.toString('utf8');
     try { const j = JSON.parse(text); return { status: res.status, code: j.code, message: String(j.message ?? ''), metin: typeof j.content === 'string' ? j.content : text }; } catch { return { status: res.status, message: '', metin: text }; }
   };
