@@ -29,6 +29,9 @@ import { SYSTEM_EXPENSE_REQUESTER } from '../expense-request.service';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
 import { OPENING_EXPENSE_TARGET_MISSING_STEP } from '../opening-expense-requirement';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * F06 R03 PR-5 — masraf dağıtım kararında GÖRÜNÜRLÜK ve masraf HEDEFİ tutarlılığı. GERÇEK HTTP + disposable PostgreSQL.

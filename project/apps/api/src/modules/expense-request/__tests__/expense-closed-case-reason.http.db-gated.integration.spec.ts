@@ -14,6 +14,9 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
 import { cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, officeFootprint } from "./expense-office-world.fixture";
 import { grantClientFinance } from "../../../../test/finance-access";
+import { useTariff2026 } from "../../tariff/__tests__/tariff-2026.fixture";
+
+useTariff2026();
 
 /**
  * FINAL R03 — K-EK-07 (2): kapalı ya da arşivdeki dosyada yeni masraf talebi yalnız GEREKÇEYLE açılır.

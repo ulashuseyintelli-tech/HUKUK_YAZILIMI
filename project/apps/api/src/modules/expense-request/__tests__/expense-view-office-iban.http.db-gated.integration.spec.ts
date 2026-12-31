@@ -21,6 +21,9 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Masraf okuma uçlarında büronun varsayılan banka hesabı (IBAN) — GERÇEK HTTP + disposable PostgreSQL.

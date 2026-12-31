@@ -21,6 +21,9 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Elle ve paket masraf talebi — İSTEK ANAHTARI (F06 R03 PR-1). GERÇEK HTTP + disposable PostgreSQL, sentetik veri.

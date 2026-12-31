@@ -198,9 +198,9 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       await grantClientFinance(db, tenantId, admin[k], parties[k].clientId);
     }
     rateIds.legal24 = await mkRate('LEGAL_3095', 0.24, '2024-06-01', '2026-07-30');
-    rateIds.legal31 = await mkRate('LEGAL_3095', 0.31, '2026-07-31', '2026-12-31');
+    rateIds.legal31 = await mkRate('LEGAL_3095', 0.31, '2026-07-31', null);
     rateIds.avans4425 = await mkRate('COMMERCIAL_AVANS_3095_2_2', 0.4425, '2025-07-01', '2025-12-31');
-    rateIds.avans3975 = await mkRate('COMMERCIAL_AVANS_3095_2_2', 0.3975, '2026-01-01', '2026-12-31');
+    rateIds.avans3975 = await mkRate('COMMERCIAL_AVANS_3095_2_2', 0.3975, '2026-01-01', null);
   });
 
   afterAll(async () => {

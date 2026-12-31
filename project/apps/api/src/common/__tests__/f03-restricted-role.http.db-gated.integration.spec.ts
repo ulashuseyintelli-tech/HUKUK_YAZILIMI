@@ -34,6 +34,9 @@ import { F03_DB_READ_RIGHTS, F03_RATE_READ_ADDITION, F03_TEST_RATE_READS, F03_TE
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
 import { extractPdfText, stripWhitespace } from '../../modules/template-engine/__tests__/pdf-text-extract';
+import { useTariff2026 } from '../../modules/tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('F03 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
