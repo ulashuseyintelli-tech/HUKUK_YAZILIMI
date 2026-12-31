@@ -643,7 +643,7 @@ export class AddressService {
           eligibilityDecidedById: cleared ? null : userId,
           eligibilityDecidedAt: cleared ? null : new Date(),
         },
-      }));
+      }), userId);
       if (!count || address.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
         throw new ConflictException("Adres siz incelerken değişti. Güncel kaydı açıp kararı yeniden verin.");
       }

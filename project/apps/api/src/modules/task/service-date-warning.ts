@@ -33,7 +33,7 @@ const sourceName = (source: string): string => (source.startsWith("THIRD_PARTY:"
 /**
  * Uyarıları tebligatı değiştiren işlemde yazar, yazılan uyarı sayısını döner. Tebligat satırı kilitliyken çağrılır.
  *
- * <remarks>Çağrıldığı yerler: TebligatService.recordPttResult, TebligatService.correctServiceDate, ThirdPartyService.recordIhbarname.</remarks>
+ * <remarks>Çağrıldığı yerler: TebligatService.recordPttResult, TebligatService.correctServiceDate, refreshServiceTerm, ThirdPartyService.recordIhbarname.</remarks>
  */
 export async function warnTasksOfServiceDate(tx: Prisma.TransactionClient, change: ServiceDateChange): Promise<number> {
   const { tenantId, caseId, caseDebtorId, tebligatId, from, to, actorUserId, thirdPartyName } = change;

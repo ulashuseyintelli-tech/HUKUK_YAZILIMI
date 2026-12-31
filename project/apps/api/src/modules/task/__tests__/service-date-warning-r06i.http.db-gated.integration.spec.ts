@@ -7,6 +7,7 @@ jest.mock("pdf-poppler", () => ({
 
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
+import * as request from "supertest";
 import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { createServiceDayWorld, utcDay } from "../../../../test/service-day-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
@@ -30,6 +31,7 @@ describeDb("S35-A — tebliğ günü düzelince görev uyarısı", () => {
   let w: ScopeWorld;
   const flag = scopeFlag();
   const http = scopeHttp(() => app);
+  const put = (path: string, body: object) => request(app.getHttpServer()).put(path).set("x-test-user-id", w.u.link).send(body);
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
@@ -89,6 +91,33 @@ describeDb("S35-A — tebliğ günü düzelince görev uyarısı", () => {
     const { status, body } = await t.result(id, { pttResult: "TASINMIS", pttResultDate: "2026-12-15", pttResultNote: reason });
     expect([status, body.message]).toEqual([201, expect.stringContaining("1 açık görevin vadesi değişmedi")]);
     expect((await read(row.id)).serviceDateWarnings).toEqual([{ id: expect.any(String), text: "Tebliğ günü değişti: 15.12.2026 günü artık geçerli değil, yeni gün yazılmadı. Bu görevin vadesi değişmedi; kontrol edin." }]);
+  });
+
+  it("gönderim günü tebliğ gününü geçersiz kılınca uyarı yazılır, düzelince düşer (D05-09)", async () => {
+    const { t, id } = await setup();
+    const row = await task(t);
+    const sentAt = async (day: string) => expect((await put( `/tebligat/${id}`, { sentAt: day })).status).toBe(200);
+    await sentAt("2026-12-20");
+    expect(await warnings(row.id)).toMatchObject([{ tebligatId: id, previousDay: utcDay("2026-12-15"), newDay: null, createdById: w.u.link }]);
+    expect((await read(row.id)).serviceDateWarnings).toEqual([{ id: expect.any(String), text: expect.stringContaining("15.12.2026 günü artık geçerli değil") }]);
+    await sentAt("2026-12-10");
+    expect((await warnings(row.id)).map((x) => x.resolution)).toEqual(["REVERTED"]);
+  });
+
+  it("adres kararı TK 21/2 tebliğinin gününü düşürünce uyarı yazılır, karar dönünce düşer (D05-09)", async () => {
+    const t = await createServiceDayWorld(db, app, w);
+    await t.assignLawyer();
+    const id = await t.send(t.toMernis);
+    expect((await t.result(id, { pttResult: "MUHTARLIGA_BIRAKILDI", muhtarlikDate: "2026-12-14", ilanDate: "2026-12-14" })).status).toBe(201);
+    const row = await task(t);
+    const decide = async (tk21_2Eligibility: string) => {
+      const address = await db.debtorAddress.findFirstOrThrow({ where: { debtorId: t.debtorId, type: "MERNIS" } });
+      expect((await put( `/addresses/${address.id}/eligibility`, { expectedUpdatedAt: address.updatedAt.toISOString(), basis: "Sentetik karar", tk21_2Eligibility })).status).toBe(200);
+    };
+    await decide("NOT_APPLICABLE");
+    expect(await warnings(row.id)).toMatchObject([{ tebligatId: id, newDay: null, resolvedAt: null, createdById: w.u.link }]);
+    await decide("APPLICABLE");
+    expect((await warnings(row.id)).map((x) => x.resolution)).toEqual(["REVERTED"]);
   });
 
   it("ikinci düzeltme tek uyarı bırakır; ilk güne dönülürse uyarı düşer", async () => {
