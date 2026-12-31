@@ -84,6 +84,14 @@ export async function approvedOfficeHolidays<T extends OfficeHoliday>(
   return { years, rows: [...years].flatMap((year) => rows.filter((row) => inYear(row, year)).map((row) => ({ ...row, isVariable: true, year }))) };
 }
 
+/**
+ * Süreye giren, takvimi onaylanmamış yıllar için gösterilen not; yıl yoksa null.
+ *
+ * <remarks>Çağrıldığı yerler: LegalPeriodCalculationService.termFor(), ThirdPartyService.getIhbarnameStatus().</remarks>
+ */
+export const calendarApprovalNote = (years: readonly number[]): string | null =>
+  years.length ? `${years.join(' ve ')} tatil takvimi henüz onaylanmadı; günler onay bekleyen listeyle hesaplandı.` : null;
+
 /** Sürenin geçtiği yıllardan resmî listesi olup onaylanmamış olanlar. */
 export async function unapprovedCalendarYears(db: Pick<Prisma.TransactionClient, 'ownerConfirmation'>, tenantId: string, from: Date, to: Date): Promise<number[]> {
   const years = OFFICIAL_CALENDAR_YEARS.filter((year) => year >= from.getUTCFullYear() && year <= to.getUTCFullYear());

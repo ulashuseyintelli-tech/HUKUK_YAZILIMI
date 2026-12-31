@@ -1,3 +1,4 @@
+import { previousNoticeBlock } from './garnishment-notice-period';
 import { ThirdPartyService } from './third-party.service';
 
 /**
@@ -47,6 +48,50 @@ describe('89 ihbarname süresi tebliğ gününden sayılır', () => {
     const kayit = { ihbarname89_1_date: gun('2026-12-15'), ihbarname89_1_status: 'TEBLIG_EDILDI', ihbarname89_1_served_on: gun('2026-12-19') };
     for (const simdi of ['2026-12-27T09:00:00Z', '2026-12-28T09:00:00Z']) expect(durum(kayit, simdi)).toMatchObject({ nextAction: 'WAIT_RESPONSE', canProceed: false, message: expect.stringContaining('cumartesiye rastlıyor') });
     expect(durum(kayit, '2026-12-29T09:00:00Z')).toMatchObject({ nextAction: 'SEND_89_2', canProceed: true });
+  });
+
+  it('önceki ihbarnamenin süresi dolmadan çıkmış görünen aşama uyarır; sonraki adım ve haciz açılmaz (D05-02)', () => {
+    // 89/1 tebliği sonradan 13.11 yapıldı: süre 20.11'de biter, 89/2 günü 16.11
+    const erken = { ihbarname89_1_date: gun('2026-11-02'), ihbarname89_1_served_on: gun('2026-11-13'), ihbarname89_2_date: gun('2026-11-16'), ihbarname89_2_served_on: gun('2026-11-18') };
+    const uyari = { nextAction: null, canProceed: false, daysRemaining: null, message: '89/2 günü (16.11.2026), 89/1 süresi 20.11.2026 günü dolmadan önce. Sonraki adım kapalı; günleri kontrol edin, avukat değerlendirsin.' };
+    expect(durum(erken, '2026-12-31T09:00:00Z')).toMatchObject({ currentStage: '89_2', ...uyari });
+    const uc = { ...erken, ihbarname89_3_date: gun('2026-12-01'), ihbarname89_3_served_on: gun('2026-12-03') };
+    expect(durum(uc, '2026-12-31T09:00:00Z')).toMatchObject({ currentStage: '89_3', ...uyari });
+    // Tebliğ günü henüz girilmemiş 89/2 için de aynı uyarı çıkar
+    expect(durum({ ...erken, ihbarname89_2_served_on: null }, '2026-12-31T09:00:00Z')).toMatchObject(uyari);
+  });
+
+  it('89/3 süresi dolsa da önceki tebliğ günü yoksa haciz başlatılabilir denmez', () => {
+    const uc = { ihbarname89_1_date: gun('2026-10-01'), ihbarname89_2_date: gun('2026-10-20'), ihbarname89_2_served_on: gun('2026-10-21'), ihbarname89_3_date: gun('2026-11-10'), ihbarname89_3_served_on: gun('2026-11-11') };
+    expect(durum(uc, '2026-12-31T09:00:00Z')).toMatchObject({ nextAction: 'ENTER_SERVICE_DAY', canProceed: false, message: expect.stringContaining('89/1 tebliğ günü girilmemiş') });
+  });
+
+  it('ileri tarihli kayıtlı 89/2 günü belgeyi süresi dolmadan açmaz (D05-03)', () => {
+    jest.useFakeTimers({ now: new Date('2026-12-31T09:00:00Z') });
+    try {
+      const kayit = { ihbarname89_1_date: gun('2026-12-28'), ihbarname89_1_served_on: gun('2026-12-29'), ihbarname89_2_date: gun('2027-02-15') };
+      expect(previousNoticeBlock(kayit, '89_2')).toMatchObject({ code: 'IHBARNAME_SURESI_DOLMADI' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('cevap süresinden sonra geldiyse ya da tebliğ günü yoksa söylenir (D05-12)', () => {
+    const tebligli = { ihbarname89_1_date: gun('2026-11-02'), ihbarname89_1_served_on: gun('2026-11-04') };
+    expect(durum({ ...tebligli, responseDate: gun('2026-11-11') }, '2026-12-31T09:00:00Z')).toMatchObject({ currentStage: 'COMPLETED', message: 'Üçüncü şahıstan cevap alındı' });
+    expect(durum({ ...tebligli, responseDate: gun('2026-11-12') }, '2026-12-31T09:00:00Z').message).toBe('Üçüncü şahıstan cevap alındı. Cevap günü 12.11.2026, 89/1 süresi 11.11.2026 günü dolduktan sonra; avukat değerlendirsin.');
+    expect(durum({ ihbarname89_1_date: gun('2026-11-02'), responseDate: gun('2026-11-12') }, '2026-12-31T09:00:00Z').message).toBe('Üçüncü şahıstan cevap alındı. 89/1 tebliğ günü girilmediği için cevabın süresinde olup olmadığı bilinmiyor.');
+  });
+
+  it('takvimi onaylanmamış yıl süreye giriyorsa not eklenir (D05-10)', () => {
+    const kayit = { ...BIR, ihbarname89_1_served_on: gun('2027-01-11') };
+    jest.useFakeTimers({ now: new Date('2027-01-12T09:00:00Z') });
+    try {
+      expect(servis.getIhbarnameStatus(kayit, [2027]).message).toContain('2027 tatil takvimi henüz onaylanmadı; günler onay bekleyen listeyle hesaplandı.');
+      expect(servis.getIhbarnameStatus(kayit, [2026]).message).not.toContain('onaylanmadı');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('89/3 süresi on beş gündür; önceki ihbarnamelerin tebliğ günü eksikse 89/3 açılmaz', () => {

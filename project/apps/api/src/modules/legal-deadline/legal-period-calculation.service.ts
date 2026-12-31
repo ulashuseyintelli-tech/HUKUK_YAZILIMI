@@ -4,7 +4,7 @@ import { LegalDeadlineService } from "./legal-deadline.service";
 import { ProceedingClassificationService } from "./proceeding-classification.service";
 import { addCalendarDays, calendarDay, executionPeriod, type ExecutionPeriod } from "./execution-period";
 import { PrismaService } from "@/prisma/prisma.service";
-import { unapprovedCalendarYears } from "../owner-confirmation/calendar-review";
+import { calendarApprovalNote, unapprovedCalendarYears } from "../owner-confirmation/calendar-review";
 import { resolveLegalPeriodRule } from "./legal-period-rule-matrix";
 
 /**
@@ -142,8 +142,7 @@ export class LegalPeriodCalculationService {
     const days = rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays);
     const period = executionPeriod(calendarDay(serviceDay), days);
     const waiting = this.prisma ? await unapprovedCalendarYears(this.prisma, tenantId, period.firstDay, period.lastDay) : [];
-    const calendarNote = waiting.length ? `${waiting.join(" ve ")} tatil takvimi henüz onaylanmadı; günler onay bekleyen listeyle hesaplandı.` : null;
-    return { ...period, objectionDays: rule.objectionDays, calendarNote };
+    return { ...period, objectionDays: rule.objectionDays, calendarNote: calendarApprovalNote(waiting) };
   }
 
   /**

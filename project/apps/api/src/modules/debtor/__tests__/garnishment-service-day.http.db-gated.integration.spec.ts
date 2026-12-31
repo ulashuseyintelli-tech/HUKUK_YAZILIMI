@@ -17,6 +17,7 @@ import { turkeyToday } from '../../../common/turkey-calendar';
 import { CaseModule } from '../../case/case.module';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { DocumentModule } from '../../document/document.module';
+import { serviceDateWarningsOf } from '../../task/service-date-warning';
 import { SchedulerService } from '../../scheduler/scheduler.service';
 import { extractPdfText, stripWhitespace } from '../../template-engine/__tests__/pdf-text-extract';
 import { DebtorModule } from '../debtor.module';
@@ -153,6 +154,60 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect(await kod(belge(bir.caseId, iki.id, 2))).toBe('UCUNCU_KISI_KAYDI_GEREKLI');
     expect((await post(`/third-parties/${bir.id}/ihbarname`, { ihbarnameType: '89_1', servedOn: once(94) }, 'baska')).status).toBe(404);
     expect((await kisi(bir.id)).ihbarname89_1_served_on).toEqual(new Date(`${once(95)}T00:00:00.000Z`));
+  });
+
+  it('ileri tarihli ihbarname ve cevap günü kaydedilmez (D05-03, D05-12)', async () => {
+    const { id } = await mkThird({ ihbarname89_1_date: new Date(once(40)), ihbarname89_1_served_on: new Date(once(2)) });
+    expect(await kaydet(id, { ihbarnameType: '89_2', date: once(-45) })).toBe('IHBARNAME_TARIHI_GECERSIZ');
+    expect(await kaydet(id, { ihbarnameType: '89_1', date: once(-1) })).toBe('IHBARNAME_TARIHI_GECERSIZ');
+    expect((await kisi(id)).ihbarname89_2_date).toBeNull();
+    for (const responseDate of [once(-1), '2031-01-01', '2026-02-30']) {
+      const res = await post(`/third-parties/${id}/response`, { responseDate, responseContent: 'Sentetik cevap' });
+      expect({ responseDate, status: res.status }).toEqual({ responseDate, status: 400 });
+    }
+    expect((await kisi(id)).responseDate).toBeNull();
+    expect((await post(`/third-parties/${id}/response`, { responseDate: once(0), responseContent: 'Sentetik cevap' })).status).toBe(201);
+  });
+
+  it('cevap, günü geldiğinde yürüyen ihbarnameye yazılır', async () => {
+    const { id } = await mkThird({ ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(95)), ihbarname89_1_status: 'TEBLIG_EDILDI', ihbarname89_2_date: new Date(once(70)), ihbarname89_2_status: 'GONDERILDI' });
+    expect((await post(`/third-parties/${id}/response`, { responseDate: once(90), responseContent: 'Sentetik cevap' })).status).toBe(201);
+    expect(await kisi(id)).toMatchObject({ ihbarname89_1_status: 'CEVAP_ALINDI', ihbarname89_2_status: 'GONDERILDI' });
+  });
+
+  it('89 tebliğ günü düzelince bağlı görev uyarılır, vadesi değişmez; başka üçüncü kişinin görevine yazılmaz (D05-04)', async () => {
+    const { caseId, id, name } = await mkThird({ ihbarname89_1_date: new Date(once(100)) });
+    const gorev = (title: string, over: object = {}) => db.task.create({ data: { tenantId, caseId, title, status: 'PENDING', dueDate: new Date(once(1)), createdById: user.sahip, ...over } as never });
+    const bagli = await gorev(`89/2 İhbarname Gönder - ${name}`);
+    const elle = await gorev('89/2 süresini kontrol et');
+    const ilgisiz = [await gorev('89/2 İhbarname Gönder - Sentetik Öteki Banka'), await gorev('Sentetik haciz talebi'), await gorev(`${name} ile görüş`, { status: 'COMPLETED' })];
+    const uyarilar = (taskId: string) => db.taskServiceDateWarning.findMany({ where: { taskId }, orderBy: { createdAt: 'asc' } });
+
+    expect((await post(`/third-parties/${id}/ihbarname`, { ihbarnameType: '89_1', servedOn: once(90) })).body.taskWarningNote).toBeNull(); // ilk giriş uyarı yazmaz
+    const res = await post(`/third-parties/${id}/ihbarname`, { ihbarnameType: '89_1', servedOn: once(3) });
+    expect([res.status, res.body.taskWarningNote]).toEqual([201, expect.stringContaining('2 açık görevin vadesi değişmedi')]);
+    for (const row of [bagli, elle]) {
+      expect(await uyarilar(row.id)).toMatchObject([{ previousDay: new Date(once(90)), newDay: new Date(once(3)), resolvedAt: null, createdById: user.sahip }]);
+      expect((await db.task.findUniqueOrThrow({ where: { id: row.id } })).dueDate).toEqual(row.dueDate);
+    }
+    for (const row of ilgisiz) expect(await uyarilar(row.id)).toEqual([]);
+    const goster = (iso: string) => iso.split('-').reverse().join('.');
+    const [metin] = (await serviceDateWarningsOf(db, tenantId, [bagli])).get(bagli.id)!;
+    expect(metin.text).toBe(`89/1 tebliğ günü düzeltildi: ${goster(once(90))} yerine ${goster(once(3))}. Bu görevin vadesi değişmedi; kontrol edin.`);
+
+    // Gün silinip aynı güne dönülünce uyarı düşer
+    expect(await kaydet(id, { ihbarnameType: '89_1', servedOn: null })).toBe('KAYDEDİLDİ');
+    expect((await serviceDateWarningsOf(db, tenantId, [bagli])).get(bagli.id)).toHaveLength(1);
+    expect(await kaydet(id, { ihbarnameType: '89_1', servedOn: once(90) })).toBe('KAYDEDİLDİ');
+    expect((await serviceDateWarningsOf(db, tenantId, [bagli])).get(bagli.id)).toBeUndefined();
+    expect((await uyarilar(bagli.id)).at(-1)).toMatchObject({ resolution: 'REVERTED' });
+  });
+
+  it('takvimi onaylanmamış büroda 89 süresinin yanında not çıkar (D05-10)', async () => {
+    const { caseId } = await mkThird({ ihbarname89_1_date: new Date(once(10)), ihbarname89_1_served_on: new Date(once(1)) });
+    const not = 'tatil takvimi henüz onaylanmadı';
+    expect((await durum(caseId)).message).toContain(not);
+    expect((await get(`/cases/${caseId}/ihbarname-summary`)).body.debtors[0].thirdParties[0].status.message).toContain(not);
   });
 
   it('zamanlayıcı ve gecikme listesi yalnız tebliğ gününden sayar', async () => {

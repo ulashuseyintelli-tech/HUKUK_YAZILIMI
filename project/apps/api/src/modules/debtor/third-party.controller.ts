@@ -99,9 +99,10 @@ export class ThirdPartyController {
   recordIhbarname(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() dto: RecordIhbarnameDto
+    @Body() dto: RecordIhbarnameDto,
+    @CurrentUser("id") actorUserId: string
   ) {
-    return this.thirdPartyService.recordIhbarname(tenantId, id, dto);
+    return this.thirdPartyService.recordIhbarname(tenantId, id, dto, actorUserId);
   }
 
   @CaseViewScopedByObject("thirdParty", "id") // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
