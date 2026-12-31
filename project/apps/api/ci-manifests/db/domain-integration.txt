@@ -665,6 +665,7 @@ src/modules/work-scope-permission/__tests__/client-finance-traces.http.db-gated.
 src/modules/work-scope-permission/__tests__/client-finance-twin-responses.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority-lifecycle.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/finance-authority-protection.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/departure-finance-lock.http.db-gated.integration.spec.ts

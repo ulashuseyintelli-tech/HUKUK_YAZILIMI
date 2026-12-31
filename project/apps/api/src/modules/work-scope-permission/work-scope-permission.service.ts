@@ -15,6 +15,7 @@ import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { CLIENT_FINANCE_KEY_PREFIX, clientIdOfFinanceKey } from './client-finance-scope';
 import {
+  financeManagerId,
   SECOND_FINANCE_APPROVER_KEY, areProvenDistinctPeople, assertFinanceManager, lockFinanceAuthorityInTx, readFinanceAuthority,
 } from './second-finance-approver';
 import {
@@ -242,6 +243,13 @@ export class WorkScopePermissionService {
         },
       },
     };
+  }
+
+  /** S39 (owner 31.12.2026) — bakan kişi mali yetki sahibi mi; sahip kurulmuş mu. Kimlik açılmaz. Caller: controller GET finance-manager (ADMIN, güncel DB rolü). */
+  async financeManager(tenantId: string, actorUserId: string): Promise<{ canManage: boolean; managerAssigned: boolean }> {
+    await this.assertAdmin(this.prisma, tenantId, actorUserId);
+    const managerUserId = await financeManagerId(this.prisma, tenantId);
+    return { canManage: managerUserId === actorUserId, managerAssigned: managerUserId !== null };
   }
 
   /** S2 (owner 31.12.2026) — mali yetki geçmişi: kim, ne zaman, kime, hangi gerekçeyle. Caller: controller GET finance-authority-history (ADMIN, güncel DB rolü). */

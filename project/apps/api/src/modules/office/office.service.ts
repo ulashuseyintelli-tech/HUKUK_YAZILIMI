@@ -11,6 +11,7 @@ import { AuditService } from "../audit/audit.service";
 import { withPublicLawyers } from "../lawyer/lawyer-public-projection";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { projectF01Office } from "./office-f01-projection";
+import { assertMessagingSettingsManagerInTx } from "../work-scope-permission/finance-authority-protection";
 import {
   encryptCredential,
   decryptCredential,
@@ -495,9 +496,10 @@ export class OfficeService {
       toPersist.smtpPass = encryptCredential(toPersist.smtpPass);
     }
 
-    const updated = await this.prisma.office.update({
-      where: { id: office.id },
-      data: toPersist,
+    // S39 (owner 31.12.2026): mali iletinin yönünü yalnız mali yetki sahibi değiştirir.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await assertMessagingSettingsManagerInTx(tx, tenantId, actor?.userId ?? userId);
+      return tx.office.update({ where: { id: office.id }, data: toPersist });
     });
     await this.logSettingsChange(tenantId, userId, "SMTP", office, data);
     return this.projectForActor(tenantId, updated, actor);
@@ -535,9 +537,10 @@ export class OfficeService {
       if (toPersist.smsApiSecret) toPersist.smsApiSecret = encryptCredential(toPersist.smsApiSecret);
     }
 
-    const updated = await this.prisma.office.update({
-      where: { id: office.id },
-      data: toPersist,
+    // S39 (owner 31.12.2026): mali iletinin yönünü yalnız mali yetki sahibi değiştirir.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await assertMessagingSettingsManagerInTx(tx, tenantId, actor?.userId ?? userId);
+      return tx.office.update({ where: { id: office.id }, data: toPersist });
     });
     await this.logSettingsChange(tenantId, userId, "SMS", office, data);
     return this.projectForActor(tenantId, updated, actor);

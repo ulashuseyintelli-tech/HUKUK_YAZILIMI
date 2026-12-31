@@ -27,6 +27,7 @@ const conflicts: Record<string, string> = {
   LAST_ACTIVE_PARTNER: "Büronun son etkin ortak avukatının erişimi kapatılamaz.",
   REPLACEMENT_NOT_ASSIGNED_TO_CASES: "Devralan avukat dosya ekibinde yok. Bir ekip üyesi seçin veya yetkiniz varsa dosyaya eklemeyi seçin.",
   OPEN_WORK_REMAINS: "Devredilecek işler var.",
+  FINANCE_MANAGER_ACCOUNT_PROTECTED: "Bu kişi büronun mali yetki sahibi; hesabı ekrandan kapatılamaz.",
   TASK_REVIEW_NO_ELIGIBLE_REVIEWER: "Uygun kontrolcü yok. Kontrol yetkilerini gözden geçirin.",
   TRANSFER_REQUEST_CONFLICT: "Bu isteğe ait kayıt değişti.",
 };
@@ -126,7 +127,10 @@ function DepartureSession({ person, candidates, candidateWarning, activeAtOpen, 
         setData(null);
         resetChoices();
         if (step !== "freeze") setCheckStatus("Devam etmek için güncel erişim durumunu kontrol edin.");
-        setError("İşlem yetkiniz veya kart erişiminiz doğrulanamadı.");
+        // S39 (owner 31.12.2026): ikinci mali yetkilinin hesabını yalnız mali yetki sahibi kapatır.
+        setError(failure.body?.code === "FINANCE_AUTHORITY_ACCOUNT_PROTECTED"
+          ? "Bu kişi mali yetki taşıyor; hesabını yalnız büronun mali yetki sahibi kapatabilir. Hiçbir değişiklik yapılmadı."
+          : "İşlem yetkiniz veya kart erişiminiz doğrulanamadı.");
       } else if (failure?.status === 400) {
         setError("İstek kabul edilmedi. Seçilen kişiyi, etkin hesap durumunu ve dosya üyeliğini kontrol edin.");
       } else {

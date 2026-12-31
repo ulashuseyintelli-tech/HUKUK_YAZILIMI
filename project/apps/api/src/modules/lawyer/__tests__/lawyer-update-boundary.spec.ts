@@ -1,3 +1,4 @@
+import { withFinanceManager } from '../../work-scope-permission/__tests__/finance-manager-stub';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { LawyerService } from '../lawyer.service';
 
@@ -38,6 +39,7 @@ const build = (isActive = true) => {
   // B11: ayricalikli/delegation degisikligi artik $transaction icinde; tx = ayni mock (mevcut iddialar DEGISMEZ).
   prisma.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(prisma));
   const audit = { log: jest.fn().mockResolvedValue(undefined), logInTransaction: jest.fn().mockResolvedValue(undefined) };
+  withFinanceManager(prisma);
   const service = new LawyerService(prisma as never, audit as never, {} as never);
   return { service, prisma, audit };
 };

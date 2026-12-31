@@ -1,4 +1,5 @@
 // F02 K-A1 B-1 (owner kararı 31.10.2026): AccountCardLinkService birim testleri (mock prisma / audit). Yan etki = updateMany + audit; e-posta yok.
+import { withFinanceManager } from '../../../work-scope-permission/__tests__/finance-manager-stub';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { AccountCardLinkService, ACCOUNT_CARD_LINK_AUDIT_ACTION } from "../account-card-link.service";
 import { assertManagerContinuityInTx, lockManagerScopeInTx } from "../../../person-availability/manager-continuity";
@@ -46,6 +47,7 @@ function make(opts?: { inactiveActor?: boolean; missingLock?: boolean; user?: an
     ];
   });
   const tx = { auditLog: { findFirst: jest.fn().mockResolvedValue(null) }, permissionGrant: { findFirst: jest.fn().mockResolvedValue(null) }, user, lawyer, staffMember, $queryRaw };
+  withFinanceManager(tx);
   const prisma = { user, lawyer, staffMember, $transaction: jest.fn(async (cb: any) => cb(tx)) } as any;
   const audit = { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any;
   return { svc: new AccountCardLinkService(prisma, audit), prisma, audit, user, lawyer, staffMember, tx };

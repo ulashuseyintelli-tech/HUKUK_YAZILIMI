@@ -11,6 +11,7 @@
  *
  * Kanıt sınıfı: TEST. PRODUCTION DAVRANIŞ KANITI DEĞİLDİR (disposable DB + derlenmiş API ölçümü ayrıca yapıldı).
  */
+import { withFinanceManager } from '../../work-scope-permission/__tests__/finance-manager-stub';
 import 'reflect-metadata';
 import {
   CanActivate,
@@ -121,6 +122,7 @@ describe('OFFICE yazma uçları — gerçek HTTP zincirinde gövde sınırı (7 
   beforeAll(async () => {
     process.env.CREDENTIAL_ENCRYPTION_KEY = 'office-write-body-boundary-http-test-key';
     const approval = new OfficeApprovalService(prisma as any, { log: jest.fn() } as any);
+    withFinanceManager(prisma, ACTORS.admin.id);
     const service = new OfficeService(prisma as any, audit as any, approval);
     (service as unknown as { workPoolMutation: unknown }).workPoolMutation = { applyTargetState };
     const moduleRef = await Test.createTestingModule({

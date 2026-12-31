@@ -123,6 +123,15 @@ describe("Bürodan ayrılış", () => {
     expect(onCompleted).not.toHaveBeenCalled();
   });
 
+  it("mali yetki taşıyan kişinin hesabı kapatılamadığında neden sade Türkçe yazılır", async () => {
+    get.mockResolvedValue({ data: active });
+    post.mockRejectedValue({ status: 403, body: { code: "FINANCE_AUTHORITY_ACCOUNT_PROTECTED" } });
+    render(<DepartureDialog {...props} />);
+    await click("Erişimi kapat"); await click("Erişimi kapatmayı onayla");
+    expect(await screen.findByText(/hesabını yalnız büronun mali yetki sahibi kapatabilir/)).toBeInTheDocument();
+    expect(onCompleted).not.toHaveBeenCalled();
+  });
+
   it.each([403, 500])("keeps the independent freeze action when the list fails (%s) and never exposes error data", async status => {
     get.mockRejectedValue({ status, message: "PRIVATE", body: { items: [task] } });
     post.mockRejectedValue({ status: 403, message: "PRIVATE" });

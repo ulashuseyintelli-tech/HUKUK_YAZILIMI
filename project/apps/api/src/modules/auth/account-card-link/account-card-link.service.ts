@@ -11,7 +11,7 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
 import { assertManagerContinuityInTx, lockManagerScopeInTx } from "../../person-availability/manager-continuity";
 import { AuditService } from "../../audit/audit.service";
-import { holdsFinanceAuthority } from "../../work-scope-permission/second-finance-approver";
+import { assertFinanceAccountManageable } from "../../work-scope-permission/finance-authority-protection";
 import { isValidTckn } from "../../../common/identity-validation.util";
 import { LinkAccountToCardDto } from "./dto/account-card-link.dto";
 
@@ -101,9 +101,8 @@ export class AccountCardLinkService {
       if (cards.some(c => c.userId === user.id)) throw new ConflictException("Hesap zaten bir kişi kartına bağlı");
       // Owner kararı 27.12.2026, soru 51 (B): kart, onay ayrılığının dayandığı kişi kimliğini taşır. Mali yetki sahibinin ve ikinci
       // mali yetkilinin hesabına kartı başkası bağlayamaz; yoksa yönetici bu hesapların kim sayılacağını belirlerdi.
-      if (user.id !== actor.id && await holdsFinanceAuthority(tx, actor.tenantId, user.id)) {
-        throw new ForbiddenException({ code: "FINANCE_AUTHORITY_ACCOUNT_PROTECTED", message: "Bu hesap mali yetki taşıyor; kişi kartını yalnız hesabın sahibi bağlayabilir." });
-      }
+      // S39 (owner 31.12.2026): bağlayan yalnız mali yetki sahibidir; ikinci mali yetkili kendi hesabına da bağlayamaz.
+      await assertFinanceAccountManageable(tx, actor.tenantId, actor.id, user.id);
 
       const candidate = dto.lawyerId
         ? lawyers.find(c => c.id === dto.lawyerId)

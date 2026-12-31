@@ -2,7 +2,6 @@ import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, Prisma } from '@pr
 import * as f03 from '../../common/f03-boundary';
 import type { AuditService } from '../audit/audit.service';
 import { CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE } from '../claim-item/claim-item-approval.constants';
-import { CLAIM_ITEM_FORMATION_APPROVAL_TARGET_TYPE } from '../claim-item/formation-intent/claim-item-formation-intent.contract';
 import { CLIENT_FINANCE_MANAGE_KEY, SECOND_FINANCE_APPROVER_KEY, holdsFinanceAuthority, isGivenUnder, lockFinanceAuthorityInTx, readFinanceHolders } from './second-finance-approver';
 
 /**
@@ -17,12 +16,15 @@ type Audit = Pick<AuditService, 'logInTransaction'>;
 export const ACCOUNT_CLOSED_REASON = 'Kişinin hesabı kapatıldı.';
 export const FINANCE_APPROVAL_REOPENED_NOTE = 'Önceki onay geçersiz: onayı veren kişinin mali yetkisi sona erdi. Yeniden onay gerekir.';
 
+/** Kapalı alacak oluşturma paketinin onay hedef türü. Paket dışarıdan içe aktarılamaz (dormancy denetimi); eşitliği `finance-authority-change.spec.ts` denetler. */
+export const FORMATION_APPROVAL_TARGET_TYPE = 'CLAIM_ITEM_FORMATION_INTENT';
+
 /** Onay ile yürütmesi ayrı işlemde olan türler. Öteki türler karar anında uygulanır; mali bildirimin iki onayını kendi yürütme denetimi geri çevirir. */
 const AWAITING_EXECUTION: Prisma.OfficeApprovalRequestWhereInput[] = [
   { actionCode: 'CLIENT_PAYOUT_POST' },
   { actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION' },
   { actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest' },
-  { actionCode: CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, targetType: CLAIM_ITEM_FORMATION_APPROVAL_TARGET_TYPE },
+  { actionCode: CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, targetType: FORMATION_APPROVAL_TARGET_TYPE },
 ];
 
 /** Ödemesi zaten kaydedilmiş mi: yürütme işareti yazılamamış olabilir; yeniden onaya dönerse ikinci kez ödenebilirdi. */
