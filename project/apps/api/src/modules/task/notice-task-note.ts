@@ -32,6 +32,11 @@ async function noticeTaskNotesOf(db: Db, tenantId: string, ids: readonly string[
     const own = inCase.filter((party) => isTaskOfThirdParty(
       task, { id: party.id, name: party.name, debtorName: party.caseDebtor.debtor?.name ?? null }, inCase.filter(({ id }) => id !== party.id).map(({ name }) => name),
     ));
+    // Kaynağı yazılmamış görev yalnız adla eşlenir: ad düzeltilmiş ya da elle yazılmış olabilir, kişinin silindiği söylenemez
+    if (own.length === 0 && !task.dedupeKey?.startsWith("THIRD_PARTY_NOTICE:") && inCase.length > 0) {
+      notes.set(task.id, `Görevde yazan üçüncü kişi adı (${task.title.slice(task.title.indexOf(" - ") + 3)}) bu dosyadaki kayıtların hiçbiriyle eşleşmiyor: ad sonradan düzeltilmiş ya da kayıt silinmiş olabilir. Görevi kapatmadan önce dosyanın üçüncü kişilerini kontrol edin.`);
+      continue;
+    }
     if (own.length === 0) {
       notes.set(task.id, `Görevin üçüncü kişisi (${task.title.slice(task.title.indexOf(" - ") + 3)}) bu dosyada artık kayıtlı değil. ${CLOSING}`);
       continue;

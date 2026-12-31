@@ -79,7 +79,7 @@ interface Task {
   addressId?: string | null;
   /** S35-A: tebliğ günü düzeltildi, vade kontrol edilecek. */
   serviceDateWarnings?: ServiceDateWarning[];
-  /** 89 görevi gereksiz kaldı: süresinde cevap var ya da üçüncü kişi silindi. */
+  /** 89 görevi gereksiz kaldı: süresinde cevap var ya da üçüncü kişi silindi; yahut görevdeki ad dosyadaki kayıtlarla eşleşmiyor. */
   noticeTaskNote?: string;
 }
 
