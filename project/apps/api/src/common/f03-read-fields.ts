@@ -75,6 +75,23 @@ export const addressRows = <T extends true | Prisma.DebtorAddressFindManyArgs>(a
   return { ...rest, select: { ...debtorAddress, ...include } } as unknown as T;
 };
 
+/** Politika 07'nin CaseCollateral sütunları. S45 ile gelen rehin bilgisi sütunları (malik, ipoteğin niteliği…) listede yoktur. */
+const caseCollateral = {
+  id: true, tenantId: true, caseId: true, collateralType: true, description: true,
+  propertyType: true, propertyAddress: true, propertyCity: true, propertyDistrict: true, tapuInfo: true,
+  vehiclePlate: true, vehicleType: true, vehicleBrand: true, vehicleModel: true, vehicleYear: true,
+  collateralAmount: true, currency: true, pledgorName: true, pledgorIdentity: true, isPledgorDebtor: true,
+  registrationDate: true, registrationNo: true, registrationOffice: true, rank: true, documentId: true,
+  notes: true, metadata: true, createdAt: true, updatedAt: true,
+} as const satisfies Prisma.CaseCollateralSelect;
+
+/**
+ * Bütün teminat satırını isteyen okumanın bağımsız değişkeni. Kısıtlı profilde yalnız okunabilen sütunları ister; gelmeyen rehin
+ * bilgisi boş sayılır, rehinli takip belgesi bu nedenle durur.
+ * <remarks>Çağrıldığı yerler: CaseCollateralService.findAllByCase(), findOne(); readPledgeRows(); ValidationGateService.</remarks>
+ */
+export const collateralRows = <T extends object>(args: T): T => (limited ? { ...args, select: caseCollateral } : args);
+
 export const notificationWithCase = { ...notificationQueue, case: { select: { fileNumber: true } } } as const;
 export const unmatched = {
   ...bankTransaction, bankAccount: { select: { bankName: true } },

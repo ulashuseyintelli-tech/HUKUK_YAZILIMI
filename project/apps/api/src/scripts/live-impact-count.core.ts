@@ -54,7 +54,7 @@ function rateRows(catalog: readonly VerifiedRateInput[]): string {
   satir AS (
     SELECT r.id, r."interestType" AS tur, r."tenantId" AS buro, r."validFrom"::date AS a, r."validTo"::date AS b, r."annualRate" AS oran,
       least(coalesce(r."validTo"::date, 'infinity'::date), coalesce((lead(r."validFrom"::date) OVER (PARTITION BY r."tenantId", r."interestType" ORDER BY r."validFrom", r.id)) - 1, 'infinity'::date)) AS etkili_b,
-      coalesce(to_jsonb(r)->>'status' = 'DOGRULANDI' AND to_jsonb(r)->>'verifiedAt' IS NOT NULL AND coalesce(to_jsonb(r)->>'sourceUrl', '') <> ''
+      coalesce(to_jsonb(r)->>'status' = 'DOGRULANDI' AND to_jsonb(r)->>'verifiedAt' IS NOT NULL AND coalesce(to_jsonb(r)->>'approvedById', '') <> '' AND coalesce(to_jsonb(r)->>'sourceUrl', '') <> ''
         AND r."validTo"::date >= r."validFrom"::date AND r."annualRate" > 0, false) AS dogrulanmis
     FROM rate_schedule r WHERE to_jsonb(r)->>'status' IS DISTINCT FROM 'YERINE_GECILDI'
   ), denetim AS (
@@ -76,7 +76,7 @@ function rateItems(catalog: readonly VerifiedRateInput[]): CountItem[] {
           [`${name}: kayıtlı satır`, `count(*) FROM denetim WHERE tur = '${type}'`],
           [`${name}: kendi döneminde resmî orandan farklı`, `count(*) FROM denetim WHERE tur = '${type}' AND doneminde_farkli`],
           [`${name}: yeni sürümün "oranı farklı" saydığı`, `count(*) FROM denetim WHERE tur = '${type}' AND urunde_farkli`],
-          [`${name}: oranı aynı, doğrulama bilgisi ya da bitişi yok`, `count(*) FROM denetim WHERE tur = '${type}' AND kaynakli AND NOT urunde_farkli AND NOT dogrulanmis`],
+          [`${name}: oranı aynı, doğrulama / onay bilgisi ya da bitişi yok`, `count(*) FROM denetim WHERE tur = '${type}' AND kaynakli AND NOT urunde_farkli AND NOT dogrulanmis`],
           [`${name}: dönemi için doğrulanmış oran yok`, `count(*) FROM denetim WHERE tur = '${type}' AND NOT kaynakli AND NOT dogrulanmis`],
         ] as Array<[string, string]>),
         ['farklı satırı olan büro', 'count(DISTINCT buro) FROM denetim WHERE doneminde_farkli'],

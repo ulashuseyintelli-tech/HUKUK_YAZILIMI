@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { collateralRows } from '../../common/f03-read-fields';
 import { removeCaseRecord } from '../case/case-permanent-delete';
 import { CollateralType } from '@prisma/client';
 import { pledgeWriteData, type PledgeFields } from './pledge-record';
@@ -83,16 +84,16 @@ export class CaseCollateralService {
   }
 
   async findAllByCase(tenantId: string, caseId: string) {
-    return this.prisma.caseCollateral.findMany({
+    return this.prisma.caseCollateral.findMany(collateralRows({
       where: { tenantId, caseId },
-      orderBy: { rank: 'asc' },
-    });
+      orderBy: { rank: 'asc' as const },
+    }));
   }
 
   async findOne(tenantId: string, id: string) {
-    const collateral = await this.prisma.caseCollateral.findFirst({
+    const collateral = await this.prisma.caseCollateral.findFirst(collateralRows({
       where: { id, tenantId },
-    });
+    }));
     if (!collateral) {
       throw new NotFoundException('Teminat bulunamadi');
     }

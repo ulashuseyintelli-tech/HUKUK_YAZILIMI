@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit, Logger, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { addressRows } from '@/common/f03-read-fields';
+import { addressRows, collateralRows } from '@/common/f03-read-fields';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -484,7 +484,7 @@ export class ValidationGateService implements OnModuleInit {
       } catch { /* Model sorgusu başarısız */ }
 
       try {
-        collateral = await this.prisma.caseCollateral.findFirst({ where: { caseId } });
+        collateral = await this.prisma.caseCollateral.findFirst(collateralRows({ where: { caseId } }));
       } catch { /* Model sorgusu başarısız */ }
 
       // Dosyadan çıkarılmış (pasif) borçlu için bilgi aranmaz.

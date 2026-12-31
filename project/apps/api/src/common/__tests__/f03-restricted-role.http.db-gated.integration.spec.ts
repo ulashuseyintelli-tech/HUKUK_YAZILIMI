@@ -831,6 +831,21 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       }
     });
 
+    it('yeni rehin sütunları (S45) teminat okumalarını kapatmaz; okunamayan rehin bilgisi yanıtta yer almaz', async () => {
+      const row = await db.caseCollateral.create({ data: { tenantId, caseId, collateralType: 'IPOTEK', description: 'Sentetik taşınmaz', ownerStatus: 'BORCLU', ownerName: 'Sentetik Malik' } });
+      try {
+        for (const path of [`/case-collaterals/case/${caseId}`, `/case-collaterals/${row.id}`]) {
+          const response = await call('GET', path);
+          expect({ path, status: response.status, refusals: (await sent()).refusals }).toEqual({ path, status: 200, refusals: [] });
+          const [body] = [response.body?.data ?? response.body].flat();
+          expect(body).toMatchObject({ id: row.id, description: 'Sentetik taşınmaz' });
+          expect(body).not.toHaveProperty('ownerName');
+        }
+      } finally {
+        await db.caseCollateral.delete({ where: { id: row.id } });
+      }
+    });
+
     it.each([
       '/reports/pre-haciz-risk-distribution',
       '/policy-engine/cases/:caseId/next-actions',

@@ -58,13 +58,13 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
   async function seedRates() {
     const row = (interestType: string, validFrom: string, validTo: string | null, annualRate: number, extra: object = {}) =>
       db.rateSchedule.create({ data: { tenantId: officeId, interestType, validFrom: new Date(validFrom), validTo: validTo ? new Date(validTo) : null, annualRate, source: 'TCMB', versionHash: randomUUID(), ...extra } });
-    const verified = { status: 'DOGRULANDI', verifiedAt: new Date('2026-12-27'), sourceUrl: 'https://example.test/oran' };
+    const verified = { status: 'DOGRULANDI', verifiedAt: new Date('2026-12-27'), sourceUrl: 'https://example.test/oran', approvedById: 'sayim-onaylayan' };
     const A = InterestTypeCode.COMMERCIAL_AVANS_3095_2_2;
     const wrong = await row(A, '2024-01-01', '2024-06-30', 0.5); // resmî 44,25
     await row(A, '2024-07-01', '2024-12-31', 0.5175, verified);
     await row(A, '2025-01-01', '2025-06-30', 0.4925); // oran doğru, doğrulama yok
     await row(A, '2025-07-01', null, 0.4425); // 31.12.2025'e kadar doğru; sonraki satır 2026'da başlar
-    await row(A, '2026-01-01', '2026-12-31', 0.3975, verified);
+    await row(A, '2026-01-01', '2026-12-31', 0.3975, { ...verified, approvedById: null }); // doğrulanmış ama onaylanmamış: hesaba girmez (S3-B)
     await row(A, '2023-01-01', '2023-06-30', 0.99, { status: 'YERINE_GECILDI' }); // hesaba girmez, sayılmaz
     await row(InterestTypeCode.TTK_1530, '2024-01-01', '2024-12-31', 0.45); // resmî 48
     await row(InterestTypeCode.TTK_1530, '2012-07-01', '2012-12-31', 0.15); // doğrulanmış oran yok
@@ -213,7 +213,7 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
       'avans: kayıtlı satır': 5,
       'avans: kendi döneminde resmî orandan farklı': 1,
       'avans: yeni sürümün "oranı farklı" saydığı': 2, // bitişi yazılmamış satır 2026'ya da uzar
-      'avans: oranı aynı, doğrulama bilgisi ya da bitişi yok': 1,
+      'avans: oranı aynı, doğrulama / onay bilgisi ya da bitişi yok': 2,
       'avans: dönemi için doğrulanmış oran yok': 0,
       'kanuni faiz: kayıtlı satır': 0,
       'TTK 1530: kendi döneminde resmî orandan farklı': 1,
@@ -228,7 +228,7 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
       const rows = (await db.rateSchedule.findMany({ where: { tenantId: officeId, interestType: type }, select: RATE_ROW_SELECT })).map(toStoredRateRow);
       const problems = diffRateTable(rows, verifiedRateCatalog(type)).stale.map((row) => row.problem);
       const own = added('ORAN');
-      expect([own[`${name}: yeni sürümün "oranı farklı" saydığı`], own[`${name}: oranı aynı, doğrulama bilgisi ya da bitişi yok`], own[`${name}: dönemi için doğrulanmış oran yok`]])
+      expect([own[`${name}: yeni sürümün "oranı farklı" saydığı`], own[`${name}: oranı aynı, doğrulama / onay bilgisi ya da bitişi yok`], own[`${name}: dönemi için doğrulanmış oran yok`]])
         .toEqual(['ORAN_FARKLI', 'DOGRULANMAMIS', 'KAYNAGI_YOK'].map((kind) => problems.filter((problem) => problem === kind).length));
     }
   });

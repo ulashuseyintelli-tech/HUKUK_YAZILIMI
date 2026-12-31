@@ -229,6 +229,10 @@ export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>
     'matchedAt', 'matchedById', 'rawData', 'referenceNo', 'settlementEvidenceId', 'updatedAt', 'valueDate',
   ],
   CaseBalance: ['createdAt', 'updatedAt'],
+  // S45 rehin bilgisi; teminat okuyan yollar `collateralRows` ile açık sütun ister.
+  CaseCollateral: [
+    'accountStatementServedAt', 'mortgageDeedNature', 'ownerAddress', 'ownerName', 'ownerStatus', 'subsequentAddress', 'subsequentCreditor',
+  ],
   CaseFeeAgreement: ['note'],
   ClientDocumentRequest: ['attemptCount', 'createdById', 'dedupeKey', 'idempotencyKey', 'lastError', 'notificationId', 'requestedDocumentCodes', 'templateCode'],
   ClientIntakeLinkDelivery: ['attemptCount', 'createdAt', 'createdById', 'dedupeKey', 'idempotencyKey', 'intakeLinkId', 'lastError', 'notificationId'],

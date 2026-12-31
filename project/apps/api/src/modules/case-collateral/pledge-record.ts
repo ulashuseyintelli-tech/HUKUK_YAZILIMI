@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { collateralRows } from '../../common/f03-read-fields';
 
 /**
  * Rehinli takipte belgeye yazılacak rehin bilgisi (S45-A, owner 31.12.2026). SAF çözücü; yalnız `readPledgeRows` veritabanı okur.
@@ -175,7 +176,7 @@ export function resolvePledgeInfo(rows: readonly PledgeRow[], path: PledgePath, 
 /// </remarks>
 export async function readPledgeRows(prisma: unknown, tenantId: string, caseId: string): Promise<PledgeRow[]> {
   const { caseCollateral } = prisma as { caseCollateral: { findMany(args: unknown): Promise<PledgeRow[]> } };
-  return caseCollateral.findMany({ where: { tenantId, caseId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] });
+  return caseCollateral.findMany(collateralRows({ where: { tenantId, caseId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] }));
 }
 
 export interface PledgeFields {

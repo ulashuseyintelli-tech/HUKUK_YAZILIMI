@@ -19,7 +19,7 @@ interface DisputeView {
   /** Süren fark kararla ya da kayıt düzeltilerek giderilemiyorsa nedeni; o durumda karar istenmez. */
   cozulemezNeden?: string | null;
   /** Fark olmasa da belgeleri durduran nedenler (faiz oranı / kodu, kart ile kalem çelişkisi, işlemiş faiz kalemi). */
-  engeller: string[];
+  engeller?: string[];
 }
 
 const CHOICES: ReadonlyArray<[string, string]> = [
@@ -83,18 +83,20 @@ export function CaseOutputDisputeCard({ caseId }: { caseId: string }) {
     }
   };
 
+  // Eski sunucu sürümünün yanıtında bu alan yoktur; dosya sayfası yine açılır
+  const blocks = data?.engeller ?? [];
   const stopped = data?.durum === "FARK_VAR" || data?.durum === "KARAR_BEKLIYOR";
   return (
     <div className="mb-2 rounded border bg-white p-2 text-[11px]">
       <button type="button" onClick={() => { setOpen(!open); if (!open) void load(); }} aria-expanded={open} className="flex w-full items-center justify-between gap-2">
         <span className="font-semibold text-gray-700">Takip talebi ve UYAP farkı</span>
         {stopped && <span className="rounded bg-red-100 px-1.5 text-red-800">{data?.durum === "FARK_VAR" ? "Takip belgeleri duruyor" : "Avukat kararı bekleniyor"}</span>}
-        {!stopped && data && data.engeller.length > 0 && <span className="rounded bg-amber-100 px-1.5 text-amber-800">Belge engeli var</span>}
+        {!stopped && blocks.length > 0 && <span className="rounded bg-amber-100 px-1.5 text-amber-800">Belge engeli var</span>}
         <span className="text-[10px] text-blue-600">{open ? "Gizle" : "Göster"}</span>
       </button>
       {open && data && (
         <div className="mt-2 space-y-2">
-          {data.engeller.map((engel) => <p key={engel} className="text-amber-800">{engel}</p>)}
+          {blocks.map((engel) => <p key={engel} className="text-amber-800">{engel}</p>)}
           {data.durum === "KARSILASTIRILAMADI" && <p>{`Karşılaştırma yapılamadı: ${data.neden ?? ""}`}</p>}
           {data.durum === "FARK_YOK" && <p>Takip talebi ile UYAP dosyası arasında fark bulunmadı.</p>}
           {data.durum === "FARK_VAR" && data.cozulemezNeden && <p>{`Takip talebi ile UYAP dosyası farklı. ${data.cozulemezNeden}`}</p>}
