@@ -52,6 +52,10 @@ vi.mock('@/components/debtor', () => ({
     ) : null,
 }));
 
+// Hesap özeti panelinin kendi yükleme / hata / yeniden deneme akışı kendi testlerinde ölçülür; burada ağa çıkıp ikinci bir
+// "Tekrar Dene" düğmesi göstermesin.
+vi.mock('@/components/finance/HesapOzetiPanel', () => ({ HesapOzetiPanel: () => null }));
+
 vi.mock('@/lib/api', () => {
   const registry: Record<string, ReturnType<typeof vi.fn>> = {};
   const handler: ProxyHandler<Record<string, unknown>> = {
