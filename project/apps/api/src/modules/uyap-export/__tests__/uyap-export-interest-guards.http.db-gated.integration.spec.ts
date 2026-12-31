@@ -386,7 +386,7 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
 
     it('takip talebi UDF ve XML biçimleri iptal edilmiş kalemi yazmaz', async () => {
       const caseId = await seedCase({}, [], [asil(), elenen()]);
-      for (const path of [`/template-engine/case/${caseId}/udf/download?type=takip-talebi`, `/template-engine/case/${caseId}/xml?type=takip-talebi`]) {
+      for (const path of [`/template-engine/case/${caseId}/udf?type=takip-talebi`, `/template-engine/case/${caseId}/xml?type=takip-talebi`]) {
         const { status, text } = await govde(path);
         expect({ status, asil: text.includes('ETKIN-ASIL'), elenen: text.includes('ELENEN-KALEM') }).toEqual({ status: 200, asil: true, elenen: false });
       }

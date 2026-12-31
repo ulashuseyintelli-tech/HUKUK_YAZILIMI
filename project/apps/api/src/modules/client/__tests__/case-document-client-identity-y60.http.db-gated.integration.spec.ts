@@ -68,7 +68,6 @@ const ROUTES: Route[] = [
   get('/template-engine/case/:id/xml'),
   get('/template-engine/case/:id/xml?type=odeme-emri'),
   get('/template-engine/case/:id/udf'),
-  get('/template-engine/case/:id/udf/download'),
   get('/template-engine/karsiliksiz-cek/case/:cek'),
   get('/template-engine/karsiliksiz-cek/case/:cek/preview'),
   get('/template-engine/karsiliksiz-cek/case/:cek/word', 'word'),
@@ -87,6 +86,7 @@ const ROUTES: Route[] = [
 
 /** UYAP dosyası verilmez: yanıt numara taşımaz, erişim izi de oluşmaz. */
 const UYAP_ROUTES: Route[] = [
+  get('/template-engine/case/:id/udf/download'),
   get('/documents/case/:id/uyap-xml'),
   get('/uyap/xml/case/:id'),
   get('/uyap/xml/case/:id/download'),

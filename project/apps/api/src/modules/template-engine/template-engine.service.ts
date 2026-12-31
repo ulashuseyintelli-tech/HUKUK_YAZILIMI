@@ -58,6 +58,7 @@ import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.se
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, mixedInterestPendingMessage, mixedInterestUyapStop, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { printableText, structuredClaimOf, withPrintableText } from './structured-output';
+import { uyapFileNotAvailableError } from '../uyap/uyap-file-gate';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
@@ -2576,7 +2577,6 @@ Borclu: ............................    Yediemin: ..............................
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.generateUdfFromCase() → GET /template-engine/case/:caseId/udf (case UDF üretimi)
-  /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (case UDF indirme)
   /// </remarks>
   async generateUdfFromCase(
     caseId: string,
@@ -2606,6 +2606,19 @@ Borclu: ............................    Yediemin: ..............................
   }
 
   // ============================================
+  /**
+   * `.udf` dosyası verilmez: `generateUdfFromCase` UDF dosyası değil, belgenin alanlarını taşıyan veridir; UYAP editörü açamaz (soru 10-B:
+   * UYAP'a yüklenebilir dosya üretilmez). Önce belgenin kendi engeli söylenir; belge verilmediğinden kimlik izi ve hesap kaydı yazılmaz.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (her zaman nedenle durur)
+  /// </remarks>
+  async refuseUdfFile(caseId: string, documentType: string, tenantId?: string, actorUserId?: string): Promise<never> {
+    await this.getCaseDataForOfficialTotals(caseId, tenantId, this.knownDocumentType(documentType), 'UDF', undefined, actorUserId, true);
+    throw uyapFileNotAvailableError();
+  }
+
   // XML EXPORT METODLARI
   // ============================================
 

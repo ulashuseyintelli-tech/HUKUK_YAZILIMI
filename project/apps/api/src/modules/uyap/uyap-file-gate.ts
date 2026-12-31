@@ -4,8 +4,8 @@ import { BadRequestException } from '@nestjs/common';
  * UYAP'a yüklenecek dosya hiçbir uçtan verilmez. UYAP'ın yayımladığı e-takip paketinde (11.12.2026) zorunlu `dosyaTipi`
  * değeri, `faizSureTip` ve `ref/@to` açıklanmıyor; tahmini değerle hazırlanan dosya talebi yanlış iletebilir.
  *
- * YOLU AÇMAK: UYAP teknik desteğin yazılı yanıtı ve owner izni gerekir. Takip talebi ve ödeme emri belgeleri (PDF, Word,
- * UDF) bu kapıya bağlı DEĞİLDİR.
+ * YOLU AÇMAK: UYAP teknik desteğin yazılı yanıtı ve owner izni gerekir. Takip talebi ve ödeme emri belgeleri (PDF, Word)
+ * bu kapıya bağlı DEĞİLDİR; `.udf` indirme ucu bağlıdır (program geçerli UDF dosyası üretmiyor).
  */
 export const UYAP_FILE_NOT_AVAILABLE_CODE = 'UYAP_DOSYASI_VERILMIYOR';
 
@@ -17,6 +17,7 @@ export const UYAP_FILE_NOT_AVAILABLE_MESSAGE =
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - UyapXmlService.generateFromCase(), DocumentService.generateUyapXml()
+///  - TemplateEngineService.refuseUdfFile() → GET /template-engine/case/:caseId/udf/download
 ///  - UyapExportService aynı kod ve iletiyi yanıtına yazar
 /// </remarks>
 export function uyapFileNotAvailableError(): BadRequestException {

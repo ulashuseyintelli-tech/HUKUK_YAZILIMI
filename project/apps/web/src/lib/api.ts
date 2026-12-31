@@ -1986,21 +1986,6 @@ class ApiClient {
   }
 
   /**
-   * Case ID'den UDF dosyası indir
-   */
-  async downloadUdfFromCase(caseId: string, documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi'): Promise<Blob> {
-    const token = this.getToken();
-    const response = await fetch(`${this.getApiUrl()}/api/template-engine/case/${caseId}/udf/download?type=${documentType}`, {
-      headers: {
-        ...(token && { Authorization: `Bearer ${token}` }),
-      },
-    });
-    if (!response.ok) throw new Error("UDF indirme hatası");
-    alertOutputWarnings(response);
-    return response.blob();
-  }
-
-  /**
    * Mevcut şablon listesi
    */
   async getTemplates(): Promise<Array<{ code: string; name: string; category: string }>> {

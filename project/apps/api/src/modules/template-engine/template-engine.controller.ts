@@ -598,7 +598,7 @@ export class TemplateEngineController {
   }
 
   /**
-   * UDF dosyası indir - Case ID ile
+   * UDF dosyası - Case ID ile; dosya verilmez, neden söylenir (bkz. refuseUdfFile)
    */
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -612,13 +612,8 @@ export class TemplateEngineController {
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
-  ): Promise<void> {
-    const udfDocument = await this.templateEngineService.generateUdfFromCase(caseId, documentType, tenantId, userId);
-    
-    res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.udf"`);
-    res.send(JSON.stringify(udfDocument, null, 2));
+  ): Promise<never> {
+    return this.templateEngineService.refuseUdfFile(caseId, documentType, tenantId, userId);
   }
 
   // ============================================

@@ -495,8 +495,8 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
       for (const [ad, yol, istek] of GUN_BELGELERI) await ekle(ad, gonder(`/documents/case/${caseId}/${yol}`, { ...istek, thirdPartyId: ucuncuKisiNo(caseId) }));
       return sonuc;
     };
-    // Ölçü duyarlıdır: eski ödeme yokken hepsi üretilir
-    expect((await belgeler()).filter(([, sonuc]) => sonuc !== 'üretildi')).toEqual([]);
+    // Ölçü duyarlıdır: eski ödeme yokken hepsi üretilir; `.udf` dosyası hiçbir dosyada verilmez (D08-03), dosyanın kendi engeli sayılmaz
+    expect((await belgeler()).filter(([, sonuc]) => sonuc !== 'üretildi')).toEqual([['case/:id/udf/download', expect.stringMatching(/^UYAP'a yüklenecek dosya şu an verilmiyor/)]]);
     const once = await kayitlar();
     await eskiOdeme(caseId, 7_000, 'TRY', odemeGunu);
     expect((await belgeler()).filter(([, sonuc]) => !/mahsup kaydı olmayan eski tahsilat/.test(sonuc))).toEqual([]);

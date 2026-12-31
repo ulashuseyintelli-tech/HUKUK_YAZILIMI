@@ -37,12 +37,13 @@ describe("belge ekranı", () => {
     show();
     expect(await screen.findByText((text) => text.includes(message))).toBeTruthy();
     const all = (await buttons()) as HTMLButtonElement[];
-    expect(all).toHaveLength(3);
+    expect(all).toHaveLength(2); // UDF düğmesi yok: .udf dosyası verilmez (D08-03)
+    expect(screen.getByText(/UYAP'a yüklenecek dosya \(UDF, XML\) şu an verilmiyor/)).toBeTruthy();
     for (const button of all) {
       fireEvent.click(button);
       await waitFor(() => expect(button.disabled).toBe(false));
     }
-    expect(fetch).toHaveBeenCalledTimes(5); // durum denetimi + kayıtlı eski belgeler (soru 56-A) + PDF + Word + UDF
+    expect(fetch).toHaveBeenCalledTimes(4); // durum denetimi + kayıtlı eski belgeler (soru 56-A) + PDF + Word
     await waitFor(() => expect(screen.getAllByText((text) => text.includes(message)).length).toBeGreaterThan(0));
     expect(createObjectURL).not.toHaveBeenCalled();
   });

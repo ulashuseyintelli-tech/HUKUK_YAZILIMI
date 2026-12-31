@@ -191,7 +191,8 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     }
     return out;
   }
-  const all = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value]));
+  /** `.udf` indirme ucu dosya vermez (D08-03): öteki yollar üretilirken yalnız genel kapıyı söyler, dosyanın kendi engeli varsa onu. */
+  const all = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value === 'ÜRETİLDİ' && name.startsWith('UDF indir') ? KAPI : value]));
 
   /** Belgenin okunur metni (PDF / Word açılarak). */
   async function contentOf(path: Path): Promise<string> {
@@ -393,7 +394,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       ['yalnız masraf kalemi var', [{ itemType: 'EXPENSE', ...FAIZSIZ }]],
     ])('%s: belge her biçimde çıkar ve faiz istemez', async (_ad, items) => {
       const caseId = await seedCase({}, items);
-      for (const path of [...ratePaths(caseId), ...orderPaths(caseId)]) {
+      for (const path of [...ratePaths(caseId), ...orderPaths(caseId)].filter(([ad]) => !ad.startsWith('UDF indir'))) { // .udf dosyası verilmez (D08-03)
         const iz = (await contentOf(path)).match(FAIZ_IZI)?.[0] ?? null;
         expect({ yol: path[0], iz }).toEqual({ yol: path[0], iz: null });
       }

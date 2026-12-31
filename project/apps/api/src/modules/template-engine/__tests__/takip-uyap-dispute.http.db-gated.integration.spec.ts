@@ -168,7 +168,8 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     }
     return out;
   }
-  const hepsi = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value]));
+  /** `.udf` indirme ucu dosya vermez (D08-03): öteki yollar üretilirken yalnız genel kapıyı söyler, dosyanın kendi engeli varsa onu. */
+  const hepsi = (paths: Path[], value: unknown) => Object.fromEntries(paths.map(([name]) => [name, value === 'ÜRETİLDİ' && name.startsWith('UDF indir') ? KAPI : value]));
   /** İki belgenin de bütün yolları; UYAP dışa aktarımı nedenini kodsuz listeler. */
   async function ikisiDeDurur(id: string, kod: string) {
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));

@@ -10,7 +10,6 @@ import {
   Loader2,
   X,
   FileDown,
-  Send,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
@@ -314,41 +313,6 @@ export function DocumentGenerator({
     }
   };
 
-  // UDF Oluştur (UYAP için)
-  const handleGenerateUdf = async (docType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi') => {
-    setDownloading('udf');
-    setError(null);
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/case/${caseId}/udf/download?type=${docType}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
-        throw new Error(errorData.message || `UDF oluşturulamadı (${response.status})`);
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${docType}-${caseId}.udf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      console.error('UDF oluşturma hatası:', err);
-      // WSMR-A3g: sessiz yutma YOK — merkezi reporter'a bildirilir.
-      reportClientError({
-        level: "WARN",
-        message: "okuma hatasi: DocumentGenerator",
-        metadata: { safeErrorCode: "READ_FAILED" },
-      });
-      setError(err.message || 'UDF oluşturma hatası');
-    } finally {
-      setDownloading(null);
-    }
-  };
-
   // Kategoriye göre grupla
   const groupedTemplates = templates.reduce(
     (acc, t) => {
@@ -538,7 +502,7 @@ export function DocumentGenerator({
           {/* Hızlı İndirme Butonları */}
           <div className="mt-4 pt-4 border-t">
             <h4 className="text-sm font-medium text-muted-foreground mb-3">Hızlı İndirme</h4>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => handleDownloadPdf('takip-talebi')}
                 disabled={downloading !== null}
@@ -555,18 +519,9 @@ export function DocumentGenerator({
                 <Download className="h-5 w-5 text-blue-600" />
                 <span className="text-xs font-medium">{downloading === 'word' ? 'İndiriliyor...' : 'Word'}</span>
               </button>
-              <button
-                onClick={() => handleGenerateUdf('takip-talebi')}
-                disabled={downloading !== null}
-                className="flex flex-col items-center gap-1 p-3 border rounded-lg hover:bg-gray-50 disabled:opacity-50 transition-colors"
-                title="UYAP'a gönderim için UDF formatı"
-              >
-                <Send className="h-5 w-5 text-purple-600" />
-                <span className="text-xs font-medium">{downloading === 'udf' ? 'Oluşturuluyor...' : 'UDF'}</span>
-              </button>
             </div>
             <p className="text-[10px] text-muted-foreground mt-2 text-center">
-              UDF: UYAP'a gönderim formatı
+              UYAP&apos;a yüklenecek dosya (UDF, XML) şu an verilmiyor. Belgeyi Word ya da PDF olarak alıp UYAP&apos;a elle girebilirsiniz.
             </p>
           </div>
         </>
