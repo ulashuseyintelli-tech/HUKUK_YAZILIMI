@@ -134,7 +134,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
       expect(body.metinler.map((row: any) => [row.anahtar, row.durum])).toEqual(DOCUMENT_TEXT_KEYS.map((key) => [key, 'ONAY_BEKLIYOR']));
       for (const row of body.metinler) {
         if (isOfficialTextKey(row.anahtar)) expect(row.ornek).toBe(officialText(row.anahtar)); // ihtarın tamamı
-        else expect(row.ornek).toMatch(row.anahtar === 'ISLEMIS_FAIZ' ? /İşlemiş faiz \(10\.01\.2026 - 10\.03\.2026\)/ : row.anahtar === 'TASLAK_ISLEMIS_FAIZ' ? /işlemiş faizin tutarı yoktur/ : /777,43|49,32|61,17/);
+        else expect(row.ornek).toMatch(row.anahtar === 'ISLEMIS_FAIZ' ? /İşlemiş faiz \(10\.01\.2026 - 10\.03\.2026\)/ : row.anahtar === 'TASLAK_ISLEMIS_FAIZ' ? /işlemiş faizin tutarı yoktur/ : row.anahtar === 'CEK_TAZMINATI_SORUMLUSU' ? /yalnız çeki düzenleyen \(keşideci\)/ : /777,43|49,32|61,17/);
       }
       expect((await get('/document-texts', 'yonetici')).body.kararVerebilir).toBe(false);
     });

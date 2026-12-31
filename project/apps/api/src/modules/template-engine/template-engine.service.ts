@@ -54,14 +54,16 @@ import {
   type DocumentFormat,
   type InterestDemandItem,
 } from './interest-rate-gate';
-import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
+import { DISPUTE_DIFFERENCE_CODE, disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
-import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
+import { assertDraftPenaltyWritten, needsPenaltyNote } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
+import { amountInWords } from './amount-in-words';
+import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, estateHeirsOf, executionOfficeTitle, fullAddressLine } from './document-party';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
@@ -69,11 +71,11 @@ import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filing
 import type { PrintedClaimAmounts } from './payment-order-parity';
 import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE } from './accrued-interest';
 import { PREVIEW_NOTICE, previewWordHeader, withPdfPreviewMark, withWordWatermark } from './approval-preview';
-import { DOCUMENT_TEXT_KEYS, documentTextDigest, type DocumentTextKey } from './document-text-registry';
+import { DOCUMENT_TEXTS, DOCUMENT_TEXT_KEYS, documentTextDigest, type DocumentTextKey } from './document-text-registry';
 import { printedUnderApproval, readApprovedTexts } from './document-text-approval';
 import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
 import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertNoTlInterestInUyapFile, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from './filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertNoTlInterestInUyapFile, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { assertMatchesLastFilingRequest } from './last-filing-request';
@@ -133,9 +135,6 @@ const FX_MARK = '{{fxClaim.lines}}';
 /** Rehin satırlarının yeri: ödeme / icra emrinde bu işaret, takip talebinde 5. maddenin başlığı. */
 const PLEDGE_MARK = '{{pledge.lines}}';
 const PLEDGE_HEADING = /^(5-Taşınır rehni [^\n]*:)\n/m;
-/** Metin ödeme / icra emirleri Türkçe harfsiz yazılır; ortak ihtar metni aynı biçime çevrilir. */
-const asciiTurkish = (text: string) => text.replace(/[çğıöşüâîÇĞİÖŞÜ]/g, (c) => 'cgiosuaiCGIOSU'['çğıöşüâîÇĞİÖŞÜ'.indexOf(c)]);
-const asciiUpper = (text: string) => asciiTurkish(text.toLocaleUpperCase('tr-TR'));
 /** Ödeme emrinde takip talebinin faiz isteği; faiz istenmiyorsa üstündeki boş satırla birlikte çıkar. */
 const DEMAND_LINE = '\n\n{{claimDemand}}';
 /** `withoutInterestDemand()` bu kalıbı metinden bütünüyle çıkarır; belgeye yazılmaz. */
@@ -208,11 +207,11 @@ export interface TemplateInstrumentInfo {
   bankName?: string;            // Banka adı
   branchName?: string;          // Şube adı
   drawerName?: string;          // Keşideci
+  drawerIdentity?: string;      // Keşidecinin TCKN / VKN'si
   endorsers?: string[];         // Cirantalar
   amount?: string;              // Tutar (formatlanmış)
   currency?: string;            // Para birimi
   amountText?: string;          // Tutar yazıyla (Birmilyon Türk Lirası)
-  issuePlace?: string;          // Tanzim yeri
   bounceAmount?: string;        // Karşılıksız tutar
   isBounced?: boolean;          // Karşılıksız mı
   bounceDate?: string;          // Karşılıksız tarihi
@@ -305,6 +304,8 @@ export interface TemplateData {
   interestSplit?: SplitInterestDemand;
   /** Onay bekleyen taslak ön izlemesi: belgede geçen, onayı aranan metinler. */
   previewTexts?: DocumentTextKey[];
+  /** Çek tazminatının yalnız keşideci ile onun avalistinden istendiği (sorumlu olmayan borçlu da takip ediliyorsa). */
+  penaltyNote?: string;
   /** Belgede basılan resmî ihtarın sürüm kaydı; üretim anahtarına özeti girer. */
   officialTextKey?: OfficialTextKey;
   caseType: string;
@@ -397,22 +398,7 @@ export interface UdfDocument {
  * - TemplateEngineService.generateTakipTalebiPdfFormatted()
  * - TemplateEngineService.generateTakipTalebiWordFormatted()
  */
-export function formatCreditorAddressLine(creditor: {
-  address?: string | null;
-  district?: string | null;
-  city?: string | null;
-}): string {
-  const fold = (value: string) => value.trim().toLocaleLowerCase('tr-TR');
-  const line = String(creditor.address ?? '');
-  const pieces = (value: string) => value.split(/[,/]/).map(fold).filter(Boolean);
-  const present = new Set(pieces(line));
-  const extras = [creditor.district, creditor.city].filter((part): part is string => {
-    if (typeof part !== 'string' || !part.trim()) return false;
-    const wanted = pieces(part);
-    return wanted.length === 0 || !wanted.every((piece) => present.has(piece));
-  });
-  return [line, ...extras].filter(Boolean).join(' / ');
-}
+export const formatCreditorAddressLine = fullAddressLine;
 
 /**
  * FINAL-R01 B15-6a — kayıtlı vergi dairesi (Client.taxOffice / Debtor.taxOffice) → resmî çıktı verisi.
@@ -442,6 +428,32 @@ function formatTaxIdentity(party: { taxNo?: string; taxOffice?: string }, label:
   const taxOffice = registeredTaxOffice(party.taxOffice);
   return ` (${taxOffice ? `Vergi Dairesi: ${taxOffice} ` : ''}${label}: ${party.taxNo})`;
 }
+
+/** Fark yalnız UYAP satırında faiz türünün (ve ona bağlı oranın) boş olmasından mı doğuyor? */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.assertSettledOrCause().</remarks>
+const onlyMissingTypeOnUyap = (differences: readonly InterestDifference[]): boolean =>
+  differences.some(({ alan }) => alan === 'faiz türü') && differences.every(({ alan, uyap }) => ['faiz türü', 'faiz oranı'].includes(alan) && uyap === 'kayıtlı değil');
+
+/** Biçimli PDF / Word takip talebinin 1. maddesindeki alacaklılar: ad, numara ve adres. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.generateTakipTalebiPdfFormatted(), generateTakipTalebiWordFormatted().</remarks>
+const creditorBlock = (creditors: TemplateData['creditors']): string =>
+  creditors
+    .map((creditor) => {
+      const number = creditor.taxNo ? formatTaxIdentity(creditor, 'Vergi Numarası') : creditor.identityNo ? ` (T.C. Kimlik No: ${creditor.identityNo})` : '';
+      return `${creditor.name}${number}${creditor.address ? `\n${formatCreditorAddressLine(creditor)}` : ''}`;
+    })
+    .join('\n\n');
+
+/** Takip talebinin dayandığı maddeler; bütün biçimlerde aynıdır. */
+const REQUEST_ARTICLES: Partial<Record<ProceedingKind, string>> = { ILAMLI: '(İİK m.8, 32 vd.)', NAFAKA: '(İİK m.8, 32 vd.)', KAMBIYO_CEK: '(İİK m.8, 58, 167 vd.)', KAMBIYO_SENET: '(İİK m.8, 58, 167 vd.)' };
+
+/** İmza bölümünün ilk satırı: sondaki girintili satırlar ile hemen üstlerindeki tarih ya da istem satırı. İmza yoksa satır sayısı. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.textToPdf(), textToWord().</remarks>
+const signatureStart = (lines: readonly string[]): number => {
+  let index = lines.length;
+  while (index > 0 && (!lines[index - 1].trim() || /^ {20,}\S/.test(lines[index - 1]))) index -= 1;
+  return index === lines.length ? index : Math.max(0, index - 1);
+};
 
 @Injectable()
 export class TemplateEngineService {
@@ -494,7 +506,7 @@ export class TemplateEngineService {
       this.logger.warn(`Sablon bulunamadi: ${templateCode}`);
       return { ...this.generateDefaultTakipTalebi(data), selection };
     }
-    return this.markedDraft({ title: 'TAKIP TALEBI (ORNEK 1)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
+    return this.markedDraft({ title: 'TAKİP TALEBİ (ÖRNEK 1)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
   }
 
   generateOdemeEmri(data: TemplateData): GeneratedDocument {
@@ -505,7 +517,7 @@ export class TemplateEngineService {
     const path = data.paymentOrderPath ?? resolvePaymentOrderPath(draftPaymentOrderSource(data), selection);
     const templateCode = path === 'KAMBIYO' ? 'ORNEK_7_KAMBIYO' : path === 'ILAMSIZ' ? 'ORNEK_7_ILAMSIZ' : `ODEME_EMRI_${path}`;
     const template = this.templates.get(templateCode);
-    const title = path === 'KAMBIYO' ? 'ODEME EMRI (ORNEK 10)' : path === 'ILAMSIZ' ? 'ODEME EMRI (ORNEK 7)' : `ODEME EMRI (ORNEK ${PAYMENT_ORDER_FORM_NUMBERS[path]}, ${asciiUpper(SPECIAL_PATH_TITLES[path])})`;
+    const title = path === 'KAMBIYO' ? 'ÖDEME EMRİ (ÖRNEK 10)' : path === 'ILAMSIZ' ? 'ÖDEME EMRİ (ÖRNEK 7)' : `ÖDEME EMRİ (ÖRNEK ${PAYMENT_ORDER_FORM_NUMBERS[path]}, ${SPECIAL_PATH_TITLES[path].toLocaleUpperCase('tr-TR')})`;
     return this.markedDraft({ title, content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
   }
 
@@ -514,17 +526,17 @@ export class TemplateEngineService {
     if (data.executionOrderPath === 'IPOTEK' || data.executionOrderPath === 'TASINIR_REHNI') {
       const isMortgage = data.executionOrderPath === 'IPOTEK';
       const code = isMortgage ? 'ORNEK_6_IPOTEK' : 'ORNEK_44_TASINIR_REHNI';
-      return { title: isMortgage ? 'ICRA EMRI (ORNEK 6, IPOTEK)' : 'ICRA EMRI (ORNEK 44, TASINIR REHNI)', content: this.renderTemplate(this.templates.get(code), data), format: 'text', templateCode: code, selection };
+      return { title: isMortgage ? 'İCRA EMRİ (ÖRNEK 6, İPOTEK)' : 'İCRA EMRİ (ÖRNEK 44, TAŞINIR REHNİ)', content: this.renderTemplate(this.templates.get(code), data), format: 'text', templateCode: code, selection };
     }
     const isNafaka = selection.kind === 'NAFAKA';
     const templateCode = isNafaka ? 'ORNEK_5_NAFAKA' : 'ORNEK_4_ILAMLI';
     const template = this.templates.get(templateCode);
-    return this.markedDraft({ title: isNafaka ? 'NAFAKA ICRA EMRI (ORNEK 4-5)' : 'ICRA EMRI (ORNEK 4-5)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
+    return this.markedDraft({ title: isNafaka ? 'NAFAKA İCRA EMRİ (ÖRNEK 4-5)' : 'İCRA EMRİ (ÖRNEK 4-5)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
   }
 
   generateHacizTutanagi(data: TemplateData): GeneratedDocument {
     const template = this.templates.get('HACIZ_TUTANAGI');
-    return { title: 'HACIZ TUTANAGI', content: this.renderTemplate(template, data), format: 'text', templateCode: 'HACIZ_TUTANAGI' };
+    return { title: 'HACİZ TUTANAĞI', content: this.renderTemplate(template, data), format: 'text', templateCode: 'HACIZ_TUTANAGI' };
   }
 
   /// <remarks>
@@ -721,7 +733,7 @@ export class TemplateEngineService {
     // Çek/Senet bilgilerini çek
     const instrumentInfos: TemplateInstrumentInfo[] = instruments.map((instrument: any) => {
       // Tutarı yazıyla ifade et
-      const amountText = this.numberToWords(Number(instrument.amount || 0));
+      const amountText = amountInWords(Number(instrument.amount || 0), instrument.currency || 'TRY');
 
       return {
         type: instrument.instrumentType || 'CEK',
@@ -733,11 +745,11 @@ export class TemplateEngineService {
         bankName: instrument.bankName,
         branchName: instrument.bankBranch || instrument.branchName,
         drawerName: instrument.drawerName,
+        drawerIdentity: instrument.drawerIdentity ?? undefined,
         endorsers: extractEndorserNames(instrument.endorsers),
         amount: this.formatMoney(Number(instrument.amount || 0)),
         currency: instrument.currency || 'TRY',
         amountText: amountText,
-        issuePlace: instrument.issuePlace || instrument.bankName || '',
         bounceAmount: this.formatMoney(Number(instrument.amount || 0)),
         isBounced: instrument.isBounced,
         bounceDate: instrument.bounceDate?.toISOString().split('T')[0],
@@ -764,6 +776,10 @@ export class TemplateEngineService {
     const printedSelection: ProceedingSelection =
       documentType === 'takip-talebi' && selection.kind === 'ILAMLI' && !courtInfo && mortgageDeedNature(pledges) ? { ...selection, kind: 'ILAMSIZ' } : selection;
     const executionPath = documentType ? filingExecutionPath(classificationSource) : caseRecord.executionPath || 'HACIZ';
+    const estateInfo = documentType === 'takip-talebi' ? estateHeirsOf(caseRecord.debtors, true) : undefined;
+    if (estateInfo && isUyapFileFormat(document!.format)) {
+      throw new BadRequestException({ code: 'TEREKE_UYAP_BICIMI_YOK', message: 'Takip terekeye karşı; mirasçıların bu biçimde nasıl yazılacağı doğrulanmadı, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
+    }
     if (documentType && hasClaimItemRecords && rows.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
     }
@@ -822,7 +838,7 @@ export class TemplateEngineService {
       if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, texts);
       if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
       // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
-      await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded, false, texts.has('FAIZ_KALEM_KALEM'), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KALEM_KALEM'])));
+      await this.assertSettledOrCause(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded, false, texts.has('FAIZ_KALEM_KALEM'), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KALEM_KALEM'])), interestDemanded ? engine?.stop : null, interestDemanded ? (caseRecord.claimItems ?? []) : []);
       if (interestDemanded) assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
@@ -863,8 +879,17 @@ export class TemplateEngineService {
       const missing = plan.required.filter((key) => !approved.has(key));
       if (missing.length > 0) throw textPendingError(missing);
     };
-    const officialPending = officialTextKey && (document!.preview || !approved.has(officialTextKey)) ? [officialTextKey] : [];
+    const penaltyNote = document && selection.kind === 'KAMBIYO_CEK' && needsPenaltyNote(claimItems, caseRecord.debtors) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
+    const fixedTexts: DocumentTextKey[] = [...(officialTextKey ? [officialTextKey] : []), ...(penaltyNote ? (['CEK_TAZMINATI_SORUMLUSU'] as const) : [])];
+    const officialPending = fixedTexts.filter((key) => document!.preview || !approved.has(key));
     let fxClaim = document ? outputGates(printsInterest) : null;
+    // Biçimin kendi engeli, alacağın eksiği (faiz, oran, onay) söylendikten SONRA: bütün biçimler önce aynı nedeni söyler (soru 54-A)
+    if (paymentOrderPath === 'KAMBIYO' && isUyapFileFormat(document!.format)) {
+      throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Kambiyo yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
+    }
+    if (penaltyNote && isUyapFileFormat(document!.format)) {
+      throw new BadRequestException({ code: 'CEK_TAZMINATI_UYAP_BICIMI_YOK', message: 'Çek tazminatı yalnız keşideci ile onun avalistinden istenebilir; bu biçim borçlular arasındaki ayrımı yazamıyor, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
+    }
     let writtenSplit = interestSplit;
     if (interestLines.length > 0) {
       const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
@@ -893,7 +918,6 @@ export class TemplateEngineService {
         outputStop = { code: code ?? 'BELGE_URETILEMEDI', message: message ?? error.message };
       }
     }
-    if (document?.type === 'takip-talebi' && document.format === 'TEXT' && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
 
     // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
     if (document && document.type !== 'takip-talebi' && filingDate && hasClaimItemRecords) {
@@ -916,17 +940,16 @@ export class TemplateEngineService {
 
     // Y-60 (16-A): alacaklının tam numarası yalnız görevli kişinin belgesine; ötekinde maskeli + not.
     // EN SON: denetim izi yazar; ret kapılarından (para birimi, faiz oranı) önce çalışırsa üretilmeyen belge için iz kalır.
-    // Belgeye yalnız TCKN / VKN sütunu taşınır; XML / UDF bütün alacaklıları, öteki biçimler yalnız ilkini basar.
-    const printsAllCreditors = identityAccess?.format === 'XML' || identityAccess?.format === 'UDF';
+    // Belgeye yalnız TCKN / VKN sütunu taşınır; bütün biçimler bütün alacaklıları basar.
     const { clients: creditorClients, notice: draftIdentityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, (caseRecord.caseClients || []).map((c: any) => c.client ?? {}),
-      (client, index) => (printsAllCreditors || index === 0 ? Object.values(effectiveClientIdentityColumns<any>(client)) : []), identityAccess,
+      (client) => Object.values(effectiveClientIdentityColumns<any>(client)), identityAccess,
     );
 
     return {
       fileNumber: caseRecord.fileNumber,
       filingDate,
-      executionNumber: caseRecord.executionNumber,
+      executionNumber: caseRecord.executionFileNumber || undefined,
       executionOffice: { name: caseRecord.executionOffice?.name || '', city: caseRecord.executionOffice?.city || '', uyapCode: caseRecord.executionOffice?.uyapCode },
       ...(draftIdentityNotice ? { draftIdentityNotice } : {}),
       creditors: creditorClients.map((client: any) => {
@@ -979,8 +1002,7 @@ export class TemplateEngineService {
         return { 
           type: d.debtor?.type || 'INDIVIDUAL', 
           name: d.debtor?.displayName || d.debtor?.name || '', 
-          identityNo: d.debtor?.tckn || d.debtor?.identityNo, 
-          taxNo: d.debtor?.vkn, 
+          ...debtorIdentityColumns(d.debtor),
           // FINAL-R01 B15-6a: kayıtlı vergi dairesi resmî çıktıya taşınır (boşsa alan taşınmaz; F08 EK-4: ilçe yedeği yok).
           taxOffice: registeredTaxOffice(d.debtor?.taxOffice),
           address: debtorAddress, 
@@ -989,6 +1011,8 @@ export class TemplateEngineService {
           district: debtorDistrict,
         };
       }),
+      ...(estateInfo ? { estateInfo } : {}),
+      ...(penaltyNote ? { penaltyNote } : {}),
       claimItems: filed.claims.claimItems,
       totals: filed.claims.totals,
       interestInfo: filed.interestInfo,
@@ -1116,6 +1140,25 @@ export class TemplateEngineService {
     };
   }
 
+  /**
+   * Fark kapısı; fark kaydedilir. Hesap motoru faizi eksik ya da çelişkili kayıt yüzünden hesaplayamıyorsa fark bunun sonucudur: kullanıcıya
+   * asıl neden söylenir, belge yine çıkmaz.
+   */
+  /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData().</remarks>
+  private async assertSettledOrCause(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim, engineStop: string | null | undefined, claimItems: ReadonlyArray<{ interestAccrualStatus?: unknown; interestTypeCode?: unknown; description?: string | null }>): Promise<void> {
+    try {
+      await this.dispute?.assertSettled(caseId, tenantId, claim);
+    } catch (error) {
+      const code = error instanceof BadRequestException ? (error.getResponse() as { code?: string }).code : undefined;
+      if (code === DISPUTE_DIFFERENCE_CODE && engineStop && engineStop !== SEE_ACCOUNT_SUMMARY) throw engineStopError(engineStop);
+      const untyped = code === DISPUTE_DIFFERENCE_CODE ? claimItems.find((item) => item.interestAccrualStatus === 'ACCRUES' && !item.interestTypeCode) : undefined;
+      if (untyped && onlyMissingTypeOnUyap(((error as BadRequestException).getResponse() as { farklar?: InterestDifference[] }).farklar ?? [])) {
+        throw engineStopError(`"${untyped.description || 'Alacak kalemi'}" kaleminde faiz isteniyor ama faiz türü seçilmemiş. Alacak kaleminde faiz türünü seçin.`);
+      }
+      throw error;
+    }
+  }
+
   /** UYAP yollarının fark kapısı (soru 23-A): fark kaydedilir; takip talebi de aynı kayıtla durur. */
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -1218,11 +1261,15 @@ export class TemplateEngineService {
   /** Biçimli PDF / Word takip talebinin 4. madde cümlesi. Faiz istenip oran yoksa belge kurulmaz: oran uydurulmaz. */
   private claimSentence(data: TemplateData): string {
     const total = `${this.formatMoney(data.totals.total)} ${this.getCurrencySymbol(data.totals.currency)}`;
+    const reserved = '(Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır)';
+    // Nafakada metin biçimiyle aynı istek: birikmiş alacakla birlikte işleyecek aylar da istenir
     const text = this.interestText(
-      `tutarındaki alacağın icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.`,
+      data.proceedingSelection?.kind === 'NAFAKA'
+        ? `tutarındaki birikmiş nafaka alacağının icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili ve devam eden aylık nafaka bedellerinin tahsili talebidir.{{interestInfo.statement}} ${reserved}`
+        : `tutarındaki alacağın icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} ${reserved} TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.`,
       data,
     );
-    return `${total} ${text}`;
+    return `${total} ${text}${data.penaltyNote ? ` ${data.penaltyNote}` : ''}`;
   }
 
   /**
@@ -1266,7 +1313,7 @@ export class TemplateEngineService {
   async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<{ demand: string; amounts: PrintedClaimAmounts }> {
     const data = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId, true);
     const { currency, principal, interest, fees, total } = data.totals;
-    return { demand: this.claimDemand(data), amounts: { currency, principal, interest, expenses: fees, total } };
+    return { demand: [this.claimDemand(data), data.penaltyNote].filter(Boolean).join('\n\n'), amounts: { currency, principal, interest, expenses: fees, total } };
   }
 
   /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. Ayrılamayan cümle basılmaz. */
@@ -1334,7 +1381,7 @@ export class TemplateEngineService {
     });
     // Soru 10-B: UYAP kodu doğrulanmamış faizi isteyen taslağın yalnız XML / UDF biçimi durur
     if (isUyapFileFormat(format)) assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
-    if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems, draft.draftPenaltyNotice);
+    if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertDraftPenaltyWritten(claimItems, draft.draftPenaltyNotice ?? (draft.draftExcludedItems?.length ? DRAFT_EXCLUDED_PENALTY_NOTICE : undefined));
     const resolved: TemplateData = documentType === 'takip-talebi' ? { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) } : { ...draft, interestInfo };
     const texts = this.draftTextsOf(resolved, documentType);
     if (texts.length === 0) return resolved;
@@ -1373,84 +1420,104 @@ export class TemplateEngineService {
 
   private renderTemplate(template: any, data: TemplateData): string {
     const fxLines = this.fxLines(data);
-    const claimed = hasCheckPenaltyItem(data.claimItems ?? []) ? withoutFixedCheckPenalty(template.content) : template.content;
-    const source = fxLines.length > 0 ? claimed.replace(TOTAL_LINE, (line: string) => `${line}\n${FX_MARK}`) : claimed;
+    const source: string = fxLines.length > 0 ? template.content.replace(TOTAL_LINE, (line: string) => `${line}\n${FX_MARK}`) : template.content;
     let content = this.interestText(source, data);
     if (content.includes(DEMAND_LINE)) {
-      const demand = this.claimDemand(data);
+      const demand = [this.claimDemand(data), data.penaltyNote].filter(Boolean).join('\n\n');
       content = content.replace(DEMAND_LINE, () => (demand ? `\n\n${demand}` : ''));
+    } else if (data.penaltyNote) {
+      content = content.replace(/mahsup edilecektir\./, (end) => `${end} ${data.penaltyNote}`);
     }
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data).replace(FX_MARK, () => fxLines.join('\n'));
     const pledge = data.collateralInfo?.lines ?? [];
-    content = content.replace(PLEDGE_MARK, () => (pledge.length > 0 ? `\n\nREHIN BILGISI   :\n${pledge.map((line) => `  ${line}`).join('\n')}` : ''));
+    content = content.replace(PLEDGE_MARK, () => (pledge.length > 0 ? `\n\nREHİN BİLGİSİ   :\n${pledge.map((line) => `  ${line}`).join('\n')}` : ''));
     if (pledge.length > 0) content = content.replace(PLEDGE_HEADING, (_match, heading: string) => `${heading}\n\n${pledge.join('\n')}\n`);
+    const heirs = data.estateInfo?.heirs ?? [];
+    if (heirs.length > 0) content = content.replace(/^(3-Takip terekeye [^\n]*:)\n/m, (_match, heading: string) => `${heading}\n\n${heirs.map(({ name, address }) => `${name}\n${address}`).join('\n\n')}\n`);
     if (/\{\{|\}\}/.test(content)) {
       throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgede doldurulamayan alan kaldı. Belge hazırlanmadı; bu durumu yazılım destek kişisine bildirin.' });
     }
     return content;
   }
 
-  private replaceVariables(content: string, data: TemplateData): string {
+  /** Birden çok alacaklı varsa şablondaki alacaklı bölümü her biri için yinelenir. */
+  /// <remarks>Çağrıldığı yerler: TemplateEngineService.replaceVariables().</remarks>
+  private expandCreditors(content: string, creditors: TemplateData['creditors']): string {
+    if (creditors.length < 2) return content;
+    const numbers = (c: TemplateData['creditors'][number], id: string, tax: string) => `${c.identityNo ? ` (${id}${c.identityNo})` : ''}${c.taxNo ? ` (${tax}${c.taxNo})` : ''}`;
+    const indented = (head: string, body: (c: TemplateData['creditors'][number], pad: string) => string) =>
+      creditors.map((c, index) => `${index === 0 ? head : ' '.repeat(head.length)}${body(c, ' '.repeat(head.length))}`).join('\n');
+    return content
+      .replace(/^\{\{creditor\.name\}\}\{\{#if creditor\.identityNo\}\}[^\n]*\n\{\{creditor\.address\}\}$/gm, () => creditors.map((c) => `${c.name}${numbers(c, 'T.C.Kimlik No:', 'Vergi No:')}\n${c.address ?? ''}`.trimEnd()).join('\n\n'))
+      .replace(/^(MÜŞTEKİ +: )\{\{creditor\.name\}\}[^\n]*\n +\{\{creditor\.address\}\}$/gm, (_match, head: string) => indented(head, (c, pad) => `${c.name}${numbers(c, 'TCKN: ', 'VKN: ')}\n${pad}${c.address ?? ''}`))
+      .replace(/^(ALACAKLI +: )\{\{creditor\.name\}\}\n +Adres: \{\{creditor\.address\}\}$/gm, (_match, head: string) => indented(head, (c, pad) => `${c.name}\n${pad}Adres: ${c.address ?? ''}`))
+      .replace(/^(ALACAKLI +: )\{\{creditor\.name\}\}$/gm, (_match, head: string) => indented(head, (c) => c.name));
+  }
+
+  private replaceVariables(source: string, data: TemplateData): string {
+    let content = this.expandCreditors(source, data.creditors);
     content = content.replace(/\{\{checkLines\}\}/g, () => this.formatTakipTalebiInstrumentText(data, 'pdf') || `${this.formatMoney(data.totals.principal)} ${this.getCurrencySymbol(data.totals.currency)} ÇEK ALACAĞI`);
-    content = content.replace(/\{\{fileNumber\}\}/g, data.fileNumber || '');
-    content = content.replace(/\{\{executionNumber\}\}/g, data.executionNumber || '....../......');
-    content = content.replace(/\{\{filingDate\}\}/g, this.formatDate(data.filingDate));
-    content = content.replace(/\{\{executionOffice\.name\}\}/g, data.executionOffice.name);
-    content = content.replace(/\{\{executionOffice\.city\}\}/g, data.executionOffice.city);
-    content = content.replace(/\{\{totals\.principal\}\}/g, this.formatMoney(data.totals.principal));
-    content = content.replace(/\{\{totals\.interest\}\}/g, this.formatMoney(data.totals.interest));
-    content = content.replace(/\{\{totals\.fees\}\}/g, this.formatMoney(data.totals.fees));
-    content = content.replace(/\{\{totals\.total\}\}/g, this.formatMoney(data.totals.total));
-    content = content.replace(/\{\{totals\.currency\}\}/g, this.getCurrencySymbol(data.totals.currency));
+    content = content.replace(/\{\{fileNumber\}\}/g, () => data.fileNumber || '');
+    content = content.replace(/\{\{executionNumber\}\}/g, () => data.executionNumber || BLANK_EXECUTION_NUMBER);
+    content = content.replace(/\{\{filingDate\}\}/g, () => this.formatDate(data.filingDate));
+    content = content.replace(/\{\{executionOffice\.title\}\}/g, () => executionOfficeTitle(data.executionOffice));
+    content = content.replace(/\{\{executionOffice\.name\}\}/g, () => data.executionOffice.name);
+    content = content.replace(/\{\{executionOffice\.city\}\}/g, () => data.executionOffice.city);
+    content = content.replace(/\{\{totals\.principal\}\}/g, () => this.formatMoney(data.totals.principal));
+    content = content.replace(/\{\{totals\.interest\}\}/g, () => this.formatMoney(data.totals.interest));
+    content = content.replace(/\{\{totals\.fees\}\}/g, () => this.formatMoney(data.totals.fees));
+    content = content.replace(/\{\{totals\.total\}\}/g, () => this.formatMoney(data.totals.total));
+    content = content.replace(/\{\{totals\.currency\}\}/g, () => this.getCurrencySymbol(data.totals.currency));
     if (data.creditors.length > 0) {
-      content = content.replace(/\{\{creditor\.name\}\}/g, data.creditors[0].name);
-      content = content.replace(/\{\{creditor\.identityNo\}\}/g, data.creditors[0].identityNo || '');
-      content = content.replace(/\{\{creditor\.taxNo\}\}/g, data.creditors[0].taxNo || '');
-      content = content.replace(/\{\{creditor\.address\}\}/g, data.creditors[0].address || '');
+      content = content.replace(/\{\{creditor\.name\}\}/g, () => data.creditors[0].name);
+      content = content.replace(/\{\{creditor\.identityNo\}\}/g, () => data.creditors[0].identityNo || '');
+      content = content.replace(/\{\{creditor\.taxNo\}\}/g, () => data.creditors[0].taxNo || '');
+      content = content.replace(/\{\{creditor\.address\}\}/g, () => data.creditors[0].address || '');
     }
     const clear = (prefix: string) => { content = content.replace(new RegExp(`\\{\\{${prefix}\\.[a-zA-Z]+\\}\\}`, 'g'), ''); };
     if (data.creditors.length === 0) clear('creditor');
     if (data.debtors.length === 0) clear('debtor');
     if (!data.lawyers[0]?.name) {
       // Vekil yoksa vekil satırı ve imza yerindeki vekil adı hiç basılmaz
-      content = content.replace(/\n?\nVEKILI +: Av\. \{\{lawyer\.name\}\}/g, '').replace(/^ *\{\{lawyer\.name\}\}\n/gm, '');
+      content = content.replace(/\n?\nVEKİLİ +: Av\. \{\{lawyer\.name\}\}/g, '').replace(/^ *\{\{lawyer\.name\}\}\n/gm, '');
       clear('lawyer');
     } else {
       // Şablon unvanı kendisi yazıyorsa ('Av.{{lawyer.name}}' / 'Av. {{lawyer.name}}') çift unvan üretilmez
       content = content.replace(/Av\.( ?)\{\{lawyer\.name\}\}/g, (_m: string, sep: string) => formatLawyerTitled(data.lawyers[0].name, sep));
-      content = content.replace(/\{\{lawyer\.name\}\}/g, data.lawyers[0].name);
-      content = content.replace(/\{\{lawyer\.barNumber\}\}/g, data.lawyers[0].barNumber);
-      content = content.replace(/\{\{lawyer\.barCity\}\}/g, data.lawyers[0].barCity);
-      content = content.replace(/\{\{lawyer\.address\}\}/g, data.lawyers[0].address || '');
-      content = content.replace(/\{\{lawyer\.phone\}\}/g, data.lawyers[0].phone || '');
-      content = content.replace(/\{\{lawyer\.fax\}\}/g, data.lawyers[0].fax || '');
+      content = content.replace(/\{\{lawyer\.name\}\}/g, () => data.lawyers[0].name);
+      content = content.replace(/\{\{lawyer\.barNumber\}\}/g, () => data.lawyers[0].barNumber);
+      content = content.replace(/\{\{lawyer\.barCity\}\}/g, () => data.lawyers[0].barCity);
+      content = content.replace(/\{\{lawyer\.address\}\}/g, () => data.lawyers[0].address || '');
+      content = content.replace(/\{\{lawyer\.phone\}\}/g, () => data.lawyers[0].phone || '');
+      content = content.replace(/\{\{lawyer\.fax\}\}/g, () => data.lawyers[0].fax || '');
       // Banka bilgisi formatı: BANKA ADI ŞUBE İBAN: TR...
       const bankInfo = data.lawyers[0].bankName && data.lawyers[0].iban 
         ? `${data.lawyers[0].bankName} İBAN: ${data.lawyers[0].iban}` 
         : '';
-      content = content.replace(/\{\{lawyer\.bankInfo\}\}/g, bankInfo);
+      content = content.replace(/\{\{lawyer\.bankInfo\}\}/g, () => bankInfo);
     }
     if (data.debtors.length > 0) {
-      content = content.replace(/\{\{debtor\.name\}\}/g, data.debtors[0].name);
-      content = content.replace(/\{\{debtor\.identityNo\}\}/g, data.debtors[0].identityNo || '');
-      content = content.replace(/\{\{debtor\.address\}\}/g, data.debtors[0].address || '');
+      content = content.replace(/\{\{debtor\.name\}\}/g, () => data.debtors[0].name);
+      content = content.replace(/\{\{debtor\.number\}\}/g, () => { const { identityNo, taxNo } = data.debtors[0]; return taxNo ? ` (VKN: ${taxNo})` : identityNo ? ` (TCKN: ${identityNo})` : ''; });
+      content = content.replace(/\{\{debtor\.identityNo\}\}/g, () => data.debtors[0].identityNo || '');
+      content = content.replace(/\{\{debtor\.address\}\}/g, () => fullAddressLine(data.debtors[0]));
     }
     if (data.courtInfo?.basis) {
       const { label, lines } = data.courtInfo.basis;
       content = content
         .replace(/\{\{court\.name\}\}\n( *)\{\{court\.caseNumber\}\} E\., \{\{court\.decisionNumber\}\} K\.\n *Karar Tarihi: \{\{court\.decisionDate\}\}/g, (_match, indent: string) => lines.join(`\n${indent}`))
-        .replace('DAYANAK ILAM    :', 'DAYANAK BELGE   :')
+        .replace('DAYANAK İLAM    :', 'DAYANAK BELGE   :')
         .replace('EK: İlam sureti', () => `EK: ${label} sureti`)
-        .replace('tutarındaki ilam alacağının', 'tutarındaki alacağın')
-        .replace('Yukarda yazili ilam alacaginin', 'Yukarda yazili alacagin');
+        .replace('tutarındaki ilam alacağının', 'tutarındaki alacağın');
     }
-    if (data.courtInfo) {
-      content = content.replace(/\{\{court\.name\}\}/g, data.courtInfo.name);
-      content = content.replace(/\{\{court\.caseNumber\}\}/g, data.courtInfo.caseNumber);
-      content = content.replace(/\{\{court\.decisionNumber\}\}/g, data.courtInfo.decisionNumber);
-      content = content.replace(/\{\{court\.decisionDate\}\}/g, this.formatDate(data.courtInfo.decisionDate));
-      content = content.replace(/\{\{court\.summary\}\}/g, data.courtInfo.summary || '');
+    const court = data.courtInfo;
+    if (court) {
+      content = content.replace(/\{\{court\.name\}\}/g, () => court.name);
+      content = content.replace(/\{\{court\.caseNumber\}\}/g, () => court.caseNumber);
+      content = content.replace(/\{\{court\.decisionNumber\}\}/g, () => court.decisionNumber);
+      content = content.replace(/\{\{court\.decisionDate\}\}/g, () => this.formatDate(court.decisionDate));
+      content = content.replace(/\{\{court\.summary\}\}/g, () => court.summary || '');
     } else {
       // İlam bilgisi yoksa boş bırak
       content = content.replace(/\{\{court\.name\}\}/g, '');
@@ -1460,35 +1527,37 @@ export class TemplateEngineService {
       content = content.replace(/\{\{court\.summary\}\}/g, '');
     }
     // Kira bilgileri
-    if (data.leaseInfo) {
-      content = content.replace(/\{\{leaseInfo\.leaseType\}\}/g, data.leaseInfo.leaseType || '');
-      content = content.replace(/\{\{leaseInfo\.yearlyRent\}\}/g, data.leaseInfo.yearlyRent || '');
-      content = content.replace(/\{\{leaseInfo\.contractType\}\}/g, data.leaseInfo.contractType || '');
-      content = content.replace(/\{\{leaseInfo\.propertyAddress\}\}/g, data.leaseInfo.propertyAddress || '');
+    const lease = data.leaseInfo;
+    if (lease) {
+      content = content.replace(/\{\{leaseInfo\.leaseType\}\}/g, () => lease.leaseType || '');
+      content = content.replace(/\{\{leaseInfo\.yearlyRent\}\}/g, () => lease.yearlyRent || '');
+      content = content.replace(/\{\{leaseInfo\.contractType\}\}/g, () => lease.contractType || '');
+      content = content.replace(/\{\{leaseInfo\.propertyAddress\}\}/g, () => lease.propertyAddress || '');
     } else {
       content = content.replace(/^.*\{\{leaseInfo\.[a-zA-Z]+\}\}.*\n/gm, ''); // kira bilgisi yoksa satırları basılmaz
     }
     // Takip yolu
-    content = content.replace(/\{\{executionPath\}\}/g, executionPathLabel(data.executionPath));
+    content = content.replace(/\{\{executionPath\}\}/g, () => executionPathLabel(data.executionPath));
     
     // Çek/Senet (instrument) bilgileri
-    if (data.instrumentInfo) {
-      content = content.replace(/\{\{instrument\.serialNo\}\}/g, data.instrumentInfo.serialNo || '');
-      content = content.replace(/\{\{instrument\.instrumentNo\}\}/g, data.instrumentInfo.instrumentNo || '');
-      content = content.replace(/\{\{instrument\.issueDate\}\}/g, this.formatDate(data.instrumentInfo.issueDate || ''));
-      content = content.replace(/\{\{instrument\.dueDate\}\}/g, this.formatDate(data.instrumentInfo.dueDate || ''));
-      content = content.replace(/\{\{instrument\.presentationDate\}\}/g, this.formatDate(data.instrumentInfo.presentationDate || ''));
-      content = content.replace(/\{\{instrument\.bankName\}\}/g, data.instrumentInfo.bankName || '');
-      content = content.replace(/\{\{instrument\.branchName\}\}/g, data.instrumentInfo.branchName || '');
-      content = content.replace(/\{\{instrument\.amount\}\}/g, data.instrumentInfo.amount || '');
-      content = content.replace(/\{\{instrument\.currency\}\}/g, data.instrumentInfo.currency || 'TRY');
-      content = content.replace(/\{\{instrument\.amountText\}\}/g, data.instrumentInfo.amountText || '');
-      content = content.replace(/\{\{instrument\.issuePlace\}\}/g, data.instrumentInfo.issuePlace || '');
-      content = content.replace(/\{\{instrument\.bounceAmount\}\}/g, data.instrumentInfo.bounceAmount || data.instrumentInfo.amount || '');
-      content = content.replace(/\{\{instrument\.drawerName\}\}/g, data.instrumentInfo.drawerName || '');
+    const instrument = data.instrumentInfo;
+    if (instrument) {
+      content = content.replace(/\{\{instrument\.serialNo\}\}/g, () => instrument.serialNo || '');
+      content = content.replace(/\{\{instrument\.instrumentNo\}\}/g, () => instrument.instrumentNo || '');
+      content = content.replace(/\{\{instrument\.issueDate\}\}/g, () => this.formatDate(instrument.issueDate || ''));
+      content = content.replace(/\{\{instrument\.dueDate\}\}/g, () => this.formatDate(instrument.dueDate || ''));
+      content = content.replace(/\{\{instrument\.presentationDate\}\}/g, () => this.formatDate(instrument.presentationDate || ''));
+      content = content.replace(/\{\{instrument\.bounceDate\}\}/g, () => this.formatDate(instrument.bounceDate || ''));
+      content = content.replace(/\{\{instrument\.bankName\}\}/g, () => instrument.bankName || '');
+      content = content.replace(/\{\{instrument\.branchName\}\}/g, () => instrument.branchName || '');
+      content = content.replace(/\{\{instrument\.amount\}\}/g, () => instrument.amount || '');
+      content = content.replace(/\{\{instrument\.currency\}\}/g, () => instrument.currency || 'TRY');
+      content = content.replace(/\{\{instrument\.amountText\}\}/g, () => instrument.amountText || '');
+      content = content.replace(/\{\{instrument\.bounceAmount\}\}/g, () => instrument.bounceAmount || instrument.amount || '');
+      content = content.replace(/\{\{instrument\.drawerName\}\}/g, () => instrument.drawerName || '');
       // presentationBank = bankName + branchName
-      const presentationBank = [data.instrumentInfo.bankName, data.instrumentInfo.branchName].filter(Boolean).join(' ');
-      content = content.replace(/\{\{instrument\.presentationBank\}\}/g, presentationBank);
+      const presentationBank = [instrument.bankName, instrument.branchName].filter(Boolean).join(' ');
+      content = content.replace(/\{\{instrument\.presentationBank\}\}/g, () => presentationBank);
     } else {
       // Instrument bilgisi yoksa boş bırak
       content = content.replace(/\{\{instrument\.[a-zA-Z]+\}\}/g, '');
@@ -1497,7 +1566,7 @@ export class TemplateEngineService {
     // Avukat isimleri (birden fazla avukat için)
     if (data.lawyers.length > 0) {
       const lawyerNames = data.lawyers.map(l => l.name).join('\n                                                    ');
-      content = content.replace(/\{\{lawyerNames\}\}/g, lawyerNames);
+      content = content.replace(/\{\{lawyerNames\}\}/g, () => lawyerNames);
     } else {
       content = content.replace(/\{\{lawyerNames\}\}/g, '');
     }
@@ -1513,12 +1582,12 @@ export class TemplateEngineService {
       return (principals.length > 0 ? principals : data.claimItems).map((item, index) => {
         let itemContent = template;
         itemContent = itemContent.replace(/\{\{@index\}\}/g, (index + 1).toString());
-        itemContent = itemContent.replace(/\{\{description\}\}/g, item.description);
-        itemContent = itemContent.replace(/\{\{amount\}\}/g, this.formatMoney(item.amount));
-        itemContent = itemContent.replace(/\{\{currency\}\}/g, this.getCurrencySymbol(item.currency));
-        itemContent = itemContent.replace(/\{\{dueDate\}\}/g, item.dueDate ? this.formatDate(item.dueDate) : '');
-        itemContent = itemContent.replace(/\{\{interestType\}\}/g, item.interestType || '');
-        itemContent = itemContent.replace(/\{\{interestAmount\}\}/g, item.interestAmount ? this.formatMoney(item.interestAmount) : '');
+        itemContent = itemContent.replace(/\{\{description\}\}/g, () => item.description);
+        itemContent = itemContent.replace(/\{\{amount\}\}/g, () => this.formatMoney(item.amount));
+        itemContent = itemContent.replace(/\{\{currency\}\}/g, () => this.getCurrencySymbol(item.currency));
+        itemContent = itemContent.replace(/\{\{dueDate\}\}/g, () => item.dueDate ? this.formatDate(item.dueDate) : '');
+        itemContent = itemContent.replace(/\{\{interestType\}\}/g, () => item.interestType || '');
+        itemContent = itemContent.replace(/\{\{interestAmount\}\}/g, () => item.interestAmount ? this.formatMoney(item.interestAmount) : '');
         // Conditional blocks
         if (item.dueDate) {
           itemContent = itemContent.replace(/\{\{#if dueDate\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
@@ -1541,11 +1610,11 @@ export class TemplateEngineService {
         let itemContent = template;
         itemContent = itemContent.replace(/\{\{@index\}\}/g, (index + 1).toString());
         itemContent = itemContent.replace(/Av\.( ?)\{\{name\}\}/g, (_m: string, sep: string) => formatLawyerTitled(lawyer.name, sep));
-        itemContent = itemContent.replace(/\{\{name\}\}/g, lawyer.name);
-        itemContent = itemContent.replace(/\{\{barNumber\}\}/g, lawyer.barNumber || '');
-        itemContent = itemContent.replace(/\{\{barCity\}\}/g, lawyer.barCity || '');
-        itemContent = itemContent.replace(/\{\{address\}\}/g, lawyer.address || '');
-        itemContent = itemContent.replace(/\{\{phone\}\}/g, lawyer.phone || '');
+        itemContent = itemContent.replace(/\{\{name\}\}/g, () => lawyer.name);
+        itemContent = itemContent.replace(/\{\{barNumber\}\}/g, () => lawyer.barNumber || '');
+        itemContent = itemContent.replace(/\{\{barCity\}\}/g, () => lawyer.barCity || '');
+        itemContent = itemContent.replace(/\{\{address\}\}/g, () => lawyer.address || '');
+        itemContent = itemContent.replace(/\{\{phone\}\}/g, () => lawyer.phone || '');
         return itemContent;
       }).join('\n');
     });
@@ -1555,12 +1624,12 @@ export class TemplateEngineService {
       return data.debtors.map((debtor, index) => {
         let itemContent = template;
         itemContent = itemContent.replace(/\{\{@index\}\}/g, (index + 1).toString());
-        itemContent = itemContent.replace(/\{\{name\}\}/g, debtor.name);
-        itemContent = itemContent.replace(/\{\{identityNo\}\}/g, debtor.identityNo || '');
-        itemContent = itemContent.replace(/\{\{taxNo\}\}/g, debtor.taxNo || '');
-        itemContent = itemContent.replace(/\{\{identityOrTaxNo\}\}/g, debtor.identityNo || debtor.taxNo || '');
-        itemContent = itemContent.replace(/\{\{address\}\}/g, debtor.address || '');
-        itemContent = itemContent.replace(/\{\{role\}\}/g, debtor.role || 'Borclu');
+        itemContent = itemContent.replace(/\{\{name\}\}/g, () => debtor.name);
+        itemContent = itemContent.replace(/\{\{identityNo\}\}/g, () => debtor.identityNo || '');
+        itemContent = itemContent.replace(/\{\{taxNo\}\}/g, () => debtor.taxNo || '');
+        itemContent = itemContent.replace(/\{\{identityOrTaxNo\}\}/g, () => debtor.identityNo || debtor.taxNo || '');
+        itemContent = itemContent.replace(/\{\{address\}\}/g, () => fullAddressLine(debtor));
+        itemContent = itemContent.replace(/\{\{role\}\}/g, () => debtor.role || 'Borçlu');
         // Conditional blocks
         if (debtor.identityNo) {
           itemContent = itemContent.replace(/\{\{#if identityNo\}\}([\s\S]*?)\{\{\/if\}\}/g, '$1');
@@ -1656,96 +1725,13 @@ export class TemplateEngineService {
     return amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
-  /**
-   * Sayıyı Türkçe yazıya çevirir
-   * Örnek: 1000000 -> "Birmilyon Türk Lirası"
-   */
-  private numberToWords(amount: number): string {
-    if (amount === 0) return 'Sıfır Türk Lirası';
-    
-    const birler = ['', 'Bir', 'İki', 'Üç', 'Dört', 'Beş', 'Altı', 'Yedi', 'Sekiz', 'Dokuz'];
-    const onlar = ['', 'On', 'Yirmi', 'Otuz', 'Kırk', 'Elli', 'Altmış', 'Yetmiş', 'Seksen', 'Doksan'];
-    const buyukSayilar = ['', 'Bin', 'Milyon', 'Milyar', 'Trilyon'];
-    
-    // Negatif sayı kontrolü
-    if (amount < 0) {
-      return 'Eksi ' + this.numberToWords(Math.abs(amount));
-    }
-    
-    // Tam sayı ve kuruş kısımlarını ayır
-    const tamSayi = Math.floor(amount);
-    const kurus = Math.round((amount - tamSayi) * 100);
-    
-    const ucluGruplariYaziyaCevir = (sayi: number): string => {
-      if (sayi === 0) return '';
-      
-      const yuzler = Math.floor(sayi / 100);
-      const onlarBirler = sayi % 100;
-      const onlarBasamagi = Math.floor(onlarBirler / 10);
-      const birlerBasamagi = onlarBirler % 10;
-      
-      let sonuc = '';
-      
-      // Yüzler basamağı
-      if (yuzler > 0) {
-        if (yuzler === 1) {
-          sonuc += 'Yüz';
-        } else {
-          sonuc += birler[yuzler] + 'yüz';
-        }
-      }
-      
-      // Onlar basamağı
-      if (onlarBasamagi > 0) {
-        sonuc += onlar[onlarBasamagi];
-      }
-      
-      // Birler basamağı
-      if (birlerBasamagi > 0) {
-        sonuc += birler[birlerBasamagi];
-      }
-      
-      return sonuc;
-    };
-    
-    // Sayıyı 3'lü gruplara ayır
-    const gruplar: number[] = [];
-    let kalan = tamSayi;
-    while (kalan > 0) {
-      gruplar.push(kalan % 1000);
-      kalan = Math.floor(kalan / 1000);
-    }
-    
-    // Grupları yazıya çevir
-    let sonuc = '';
-    for (let i = gruplar.length - 1; i >= 0; i--) {
-      const grup = gruplar[i];
-      if (grup === 0) continue;
-      
-      // "Bir bin" yerine sadece "Bin" yazılır
-      if (i === 1 && grup === 1) {
-        sonuc += 'Bin';
-      } else {
-        sonuc += ucluGruplariYaziyaCevir(grup) + buyukSayilar[i];
-      }
-    }
-    
-    // Kuruş varsa ekle
-    if (kurus > 0) {
-      const kurusYazi = ucluGruplariYaziyaCevir(kurus);
-      return sonuc + ' Türk Lirası ' + kurusYazi + ' Kuruş';
-    }
-    
-    return sonuc + ' Türk Lirası';
-  }
-
   private getCurrencySymbol(currency: string): string {
     const symbols: Record<string, string> = { TRY: 'TL', USD: '$', EUR: 'EUR', GBP: 'GBP' };
     return symbols[currency] || currency;
   }
 
   private generateDefaultTakipTalebi(data: TemplateData): GeneratedDocument {
-    return { title: 'TAKIP TALEBI (ORNEK 1)', content: this.renderTemplate(this.getIlamsizTemplate(), data), format: 'text', templateCode: 'ORNEK_1_DEFAULT' };
+    return { title: 'TAKİP TALEBİ (ÖRNEK 1)', content: this.renderTemplate(this.getIlamsizTemplate(), data), format: 'text', templateCode: 'ORNEK_1_DEFAULT' };
   }
 
   // ============================================
@@ -1847,7 +1833,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 +--------------
 {{totals.total}} {{totals.currency}}
 
-{{totals.total}} {{totals.currency}} tutarındaki çek alacağının icra gideri, vek.ücr., %10 çek tazminatı{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
+{{totals.total}} {{totals.currency}} tutarındaki çek alacağının icra gideri, vek.ücr.{{interestInfo.clause}} ile tahsili talebidir.{{interestInfo.statement}} (Fazlaya dair ve faiz oranlarındaki artıştan doğan talep hakkımız saklıdır) TBK. 100.mad. gereğince kısmi ödemeler öncelikle işlemiş faiz, masraf ve fer'ilere mahsup edilecektir.
 
 5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu rehnedilen üçüncü şahıslar tarafından verilmiş veya mülkiyeti üçüncü şahsa geçmiş ise adı ve soyadı, rehnedilen şey üzerinde, sonra gelen rehin hakkı varsa bu hakka sahip olan kişinin adı, soyadı, yerleşim yerindeki adresi:
 
@@ -2148,26 +2134,26 @@ Yukarıda yazdığım hakkımın alınmasını talep ederim.
 
   private getOdemeEmriIlamsizTemplate(): any {
     return { code: 'ORNEK_7_ILAMSIZ', name: 'Ilamsiz Odeme Emri', content: `
-                              ODEME EMRI
-                              (ORNEK NO: 7)
+                              ÖDEME EMRİ
+                              (ÖRNEK NO: 7)
 
-{{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
+{{executionOffice.title}}
 
 DOSYA NO        : {{executionNumber}}
 
 ALACAKLI        : {{creditor.name}}
                   Adres: {{creditor.address}}
 
-VEKILI          : Av. {{lawyer.name}}
+VEKİLİ          : Av. {{lawyer.name}}
 
-BORCLU          :
+BORÇLU          :
 {{#each debtors}}
   {{@index}}. {{name}} ({{role}})
      {{#if identityNo}}T.C. Kimlik No: {{identityNo}}  {{/if}}{{#if taxNo}}Vergi No: {{taxNo}}{{/if}}
      Adres: {{address}}
 {{/each}}
 
-ALACAGIN TUTARI :
+ALACAĞIN TUTARI :
 {{#each claimItems}}
   {{@index}}. {{description}}: {{amount}} {{currency}}
 {{/each}}
@@ -2178,12 +2164,12 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-${asciiTurkish(paymentOrderNoticeText('ILAMSIZ'))}
+${paymentOrderNoticeText('ILAMSIZ')}
 
-Teblig Tarihi: ....../....../..........
+Tebliğ Tarihi: ....../....../..........
 
-                                          Icra Muduru
-                                          Imza - Muhur
+                                          İcra Müdürü
+                                          İmza - Mühür
 ` };
   }
 
@@ -2191,35 +2177,35 @@ Teblig Tarihi: ....../....../..........
   private getSpecialPaymentOrderTemplate(path: SpecialPaymentOrderPath): any {
     const base = this.getOdemeEmriIlamsizTemplate().content as string;
     const content = base
-      .replace(/^ *\(ORNEK NO: 7\)$/m, () => `                              (ORNEK NO: ${PAYMENT_ORDER_FORM_NUMBERS[path]})\n                    ${asciiUpper(SPECIAL_PATH_TITLES[path])}`)
+      .replace(/^ *\(ÖRNEK NO: 7\)$/m, () => `                              (ÖRNEK NO: ${PAYMENT_ORDER_FORM_NUMBERS[path]})\n                    ${SPECIAL_PATH_TITLES[path].toLocaleUpperCase('tr-TR')}`)
       .replace(TOTAL_LINE, (line) => `${line}${PLEDGE_MARK}`)
-      .replace(asciiTurkish(paymentOrderNoticeText('ILAMSIZ')), () => asciiTurkish(paymentOrderNoticeText(path)));
-    return { code: `ODEME_EMRI_${path}`, name: `Odeme Emri - ${asciiTurkish(SPECIAL_PATH_TITLES[path])}`, content };
+      .replace(paymentOrderNoticeText('ILAMSIZ'), () => paymentOrderNoticeText(path));
+    return { code: `ODEME_EMRI_${path}`, name: `Odeme Emri - ${SPECIAL_PATH_TITLES[path]}`, content };
   }
 
   private getOdemeEmriKambiyoTemplate(): any {
     return { code: 'ORNEK_7_KAMBIYO', name: 'Kambiyo Odeme Emri', content: `
-                              ODEME EMRI
-                              (ORNEK NO: 10)
-                    KAMBIYO SENETLERINE MAHSUS HACIZ YOLU
+                              ÖDEME EMRİ
+                              (ÖRNEK NO: 10)
+                    KAMBİYO SENETLERİNE MAHSUS HACİZ YOLU
 
-{{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
+{{executionOffice.title}}
 
 DOSYA NO        : {{executionNumber}}
 
 ALACAKLI        : {{creditor.name}}
                   Adres: {{creditor.address}}
 
-VEKILI          : Av. {{lawyer.name}}
+VEKİLİ          : Av. {{lawyer.name}}
 
-BORCLU          :
+BORÇLU          :
 {{#each debtors}}
   {{@index}}. {{name}} ({{role}})
      T.C./Vergi No: {{identityOrTaxNo}}
      Adres: {{address}}
 {{/each}}
 
-ALACAGIN TUTARI :
+ALACAĞIN TUTARI :
 {{#each claimItems}}
   {{@index}}. {{description}}: {{amount}} {{currency}}
 {{/each}}
@@ -2230,45 +2216,45 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-${asciiTurkish(paymentOrderNoticeText('KAMBIYO'))}
+${paymentOrderNoticeText('KAMBIYO')}
 
-Teblig Tarihi: ....../....../..........
+Tebliğ Tarihi: ....../....../..........
 
-                                          Icra Muduru
-                                          Imza - Muhur
+                                          İcra Müdürü
+                                          İmza - Mühür
 ` };
   }
 
   // ============================================
-  // ICRA EMRI SABLONLARI (ORNEK 4-5)
+  // İCRA EMRİ SABLONLARI (ORNEK 4-5)
   // ============================================
 
   private getIcraEmriTemplate(): any {
     return { code: 'ORNEK_4_ILAMLI', name: 'Ilamli Icra Emri', content: `
-                              ICRA EMRI
-                              (ORNEK NO: 4-5)
+                              İCRA EMRİ
+                              (ÖRNEK NO: 4-5)
 
-{{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
+{{executionOffice.title}}
 
 DOSYA NO        : {{executionNumber}}
 
 ALACAKLI        : {{creditor.name}}
                   Adres: {{creditor.address}}
 
-VEKILI          : Av. {{lawyer.name}}
+VEKİLİ          : Av. {{lawyer.name}}
 
-BORCLU          :
+BORÇLU          :
 {{#each debtors}}
   {{@index}}. {{name}} ({{role}})
      {{#if identityNo}}T.C. Kimlik No: {{identityNo}}  {{/if}}{{#if taxNo}}Vergi No: {{taxNo}}{{/if}}
      Adres: {{address}}
 {{/each}}
 
-DAYANAK ILAM    : {{court.name}}
+DAYANAK İLAM    : {{court.name}}
                   {{court.caseNumber}} E., {{court.decisionNumber}} K.
                   Karar Tarihi: {{court.decisionDate}}
 
-ALACAGIN TUTARI :
+ALACAĞIN TUTARI :
 {{#each claimItems}}
   {{@index}}. {{description}}: {{amount}} {{currency}}
 {{/each}}
@@ -2279,12 +2265,12 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-${asciiTurkish(executionOrderNoticeText('PARA'))}
+${executionOrderNoticeText('PARA')}
 
-Teblig Tarihi: ....../....../..........
+Tebliğ Tarihi: ....../....../..........
 
-                                          Icra Muduru
-                                          Imza - Muhur
+                                          İcra Müdürü
+                                          İmza - Mühür
 ` };
   }
 
@@ -2296,40 +2282,40 @@ Teblig Tarihi: ....../....../..........
   private getPledgeExecutionOrderTemplate(path: 'IPOTEK' | 'TASINIR_REHNI'): any {
     const isMortgage = path === 'IPOTEK';
     const base = this.getIcraEmriTemplate().content as string;
-    const content = (isMortgage ? base.replace(/^DAYANAK ILAM[\s\S]*?(?=^ALACAGIN TUTARI)/m, '') : base)
-      .replace(/^ *\(ORNEK NO: 4-5\)$/m, () => `                              (ORNEK NO: ${isMortgage ? 6 : 44})\n                    ${asciiUpper(SPECIAL_PATH_TITLES[path])}`)
+    const content = (isMortgage ? base.replace(/^DAYANAK İLAM[\s\S]*?(?=^ALACAĞIN TUTARI)/m, '') : base)
+      .replace(/^ *\(ÖRNEK NO: 4-5\)$/m, () => `                              (ÖRNEK NO: ${isMortgage ? 6 : 44})\n                    ${SPECIAL_PATH_TITLES[path].toLocaleUpperCase('tr-TR')}`)
       .replace(TOTAL_LINE, (line) => `${line}${PLEDGE_MARK}`)
-      .replace(asciiTurkish(executionOrderNoticeText('PARA')), () => asciiTurkish(pledgeExecutionOrderNoticeText(path)));
+      .replace(executionOrderNoticeText('PARA'), () => pledgeExecutionOrderNoticeText(path));
     return { code: isMortgage ? 'ORNEK_6_IPOTEK' : 'ORNEK_44_TASINIR_REHNI', name: isMortgage ? 'Ipotek Icra Emri' : 'Ilamli Tasinir Rehni Icra Emri', content };
   }
 
   private getIcraEmriNafakaTemplate(): any {
     return { code: 'ORNEK_5_NAFAKA', name: 'Nafaka Icra Emri', content: `
-                              ICRA EMRI
-                              (ORNEK NO: 4-5)
-                         NAFAKA ALACAGI
+                              İCRA EMRİ
+                              (ÖRNEK NO: 4-5)
+                         NAFAKA ALACAĞI
 
-{{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
+{{executionOffice.title}}
 
 DOSYA NO        : {{executionNumber}}
 
 ALACAKLI        : {{creditor.name}}
                   Adres: {{creditor.address}}
 
-VEKILI          : Av. {{lawyer.name}}
+VEKİLİ          : Av. {{lawyer.name}}
 
-BORCLU          :
+BORÇLU          :
 {{#each debtors}}
   {{@index}}. {{name}} ({{role}})
      {{#if identityNo}}T.C. Kimlik No: {{identityNo}}  {{/if}}{{#if taxNo}}Vergi No: {{taxNo}}{{/if}}
      Adres: {{address}}
 {{/each}}
 
-DAYANAK ILAM    : {{court.name}}
-                  {{court.caseNumber}} E., {{court.decisionNumber}} K. sayili nafaka ilami
+DAYANAK İLAM    : {{court.name}}
+                  {{court.caseNumber}} E., {{court.decisionNumber}} K. sayılı nafaka ilamı
                   Karar Tarihi: {{court.decisionDate}}
 
-NAFAKA ALACAGI  :
+NAFAKA ALACAĞI  :
 {{#each claimItems}}
   {{@index}}. {{description}}: {{amount}} {{currency}}
 {{/each}}
@@ -2340,72 +2326,72 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-${asciiTurkish(executionOrderNoticeText('NAFAKA'))}
+${executionOrderNoticeText('NAFAKA')}
 
-Teblig Tarihi: ....../....../..........
+Tebliğ Tarihi: ....../....../..........
 
-                                          Icra Muduru
-                                          Imza - Muhur
+                                          İcra Müdürü
+                                          İmza - Mühür
 ` };
   }
 
   // ============================================
-  // HACIZ TUTANAGI
+  // HACİZ TUTANAĞI
   // ============================================
 
   private getHacizTutanagiTemplate(): any {
     return { code: 'HACIZ_TUTANAGI', name: 'Haciz Tutanagi', content: `
-                              HACIZ TUTANAGI
+                              HACİZ TUTANAĞI
 
-{{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
+{{executionOffice.title}}
 
 DOSYA NO        : {{executionNumber}}
-HACIZ TARIHI    : {{filingDate}}
-HACIZ SAATI     : .....:......
+HACİZ TARİHİ    : {{filingDate}}
+HACİZ SAATİ     : .....:......
 
 ALACAKLI        : {{creditor.name}}
-VEKILI          : Av. {{lawyer.name}}
+VEKİLİ          : Av. {{lawyer.name}}
 
-BORCLU          :
+BORÇLU          :
 {{#each debtors}}
   {{@index}}. {{name}} ({{role}})
      Adres: {{address}}
 {{/each}}
 
-HACIZ MAHALLI   : ................................................
+HACİZ MAHALLİ   : ................................................
 
                               *****
 
-Yukarda kimlik ve adresi yazili borclunun borcundan dolayi haciz mahallinde asagida yazili mallari haczedilmistir:
+Yukarıda kimlik ve adresi yazılı borçlunun borcundan dolayı haciz mahallinde aşağıda yazılı malları haczedilmiştir:
 
-HACZEDILEN MALLAR:
+HACZEDİLEN MALLAR:
 
-  Sira  Mal Cinsi ve Ozellikleri                    Takdir Edilen Deger
+  Sıra  Mal Cinsi ve Özellikleri                    Takdir Edilen Değer
   ----  ------------------------------------------  --------------------
   1.    ............................................  ................. TL
   2.    ............................................  ................. TL
   3.    ............................................  ................. TL
 
-TOPLAM DEGER    : ................. TL
+TOPLAM DEĞER    : ................. TL
 
                               *****
 
-Haczedilen mallar yediemin olarak asagida imzasi bulunan kisiye teslim edilmistir.
+Haczedilen mallar yediemin olarak aşağıda imzası bulunan kişiye teslim edilmiştir.
 
-YEDIEMIN        : ................................................
+YEDİEMİN        : ................................................
                   T.C. Kimlik No: ................................
                   Adres: ..........................................
 
-Yediemin, haczedilen mallari koruyacagini, muhafaza edecegini ve istendiginde teslim edecegini kabul ve taahhut etmistir.
+Yediemin, haczedilen malları koruyacağını, muhafaza edeceğini ve istendiğinde teslim edeceğini kabul ve taahhüt etmiştir.
 
-Isbu tutanak mahallinde tanzim edilmis ve ilgililere okunarak imza altina alinmistir.
+İşbu tutanak mahallinde tanzim edilmiş ve ilgililere okunarak imza altına alınmıştır.
 
-Haciz Memuru: ......................    Alacakli Vekili: ......................
+Haciz Memuru: ......................    Alacaklı Vekili: ......................
 
-Borclu: ............................    Yediemin: ..............................
+Borçlu: ............................    Yediemin: ..............................
 
-                                          Icra Muduru
-                                          Imza - Muhur
+                                          İcra Müdürü
+                                          İmza - Mühür
 ` };
   }
 
@@ -2813,7 +2799,6 @@ Borclu: ............................    Yediemin: ..............................
     <Amount>${escapeXml(data.instrumentInfo.amount)}</Amount>
     <Currency>${escapeXml(data.instrumentInfo.currency)}</Currency>
     <DrawerName>${escapeXml(data.instrumentInfo.drawerName)}</DrawerName>
-    <IssuePlace>${escapeXml(data.instrumentInfo.issuePlace)}</IssuePlace>
   </InstrumentInfo>`;
     }
 
@@ -2854,23 +2839,10 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     const PdfPrinterClass = await getPdfPrinter();
     const printer = new PdfPrinterClass(fonts);
     
-    // Alacaklı bilgisi - tam format
-    const creditor = data.creditors[0] || { name: '', address: '', identityNo: '', taxNo: '', taxOffice: '', city: '', district: '' };
-    
     // Avukat bilgisi - tam iletişim bilgileri
     const lawyer = data.lawyers[0] || { name: '', address: '', phone: '', fax: '', bankName: '', branchName: '', iban: '', barNumber: '', barCity: '' };
     
-    // Alacaklı metni oluştur - BESA GIDA formatında
-    let creditorText = `${creditor.name}`;
-    if (creditor.taxNo) {
-      creditorText += formatTaxIdentity(creditor, 'Vergi Numarası');
-    } else if (creditor.identityNo) {
-      creditorText += ` (T.C. Kimlik No: ${creditor.identityNo})`;
-    }
-    // Alacaklı adresi - tam format
-    if (creditor.address) {
-      creditorText += `\n${formatCreditorAddressLine(creditor)}`;
-    }
+    let creditorText = creditorBlock(data.creditors);
     
     // Avukat bilgisi ekle - tam format
     if (lawyer.name) {
@@ -3037,26 +3009,32 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
             paddingBottom: () => 3,
           }
         },
-        // Alt kısım - talep metni
+        // Talep metni, tarih ve imza sayfa sonunda bölünmez
         {
-          text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. (İİK m.8, 58)`,
-          style: 'content',
-          margin: [0, 8, 0, 3] as [number, number, number, number]
-        },
-        // Tarih ve İmza
-        {
-          columns: [
-            { text: this.formatDate(data.filingDate), style: 'content', width: 'auto' },
-            { text: '', width: '*' },
-            { 
-              text: `${lawyer.name || 'Alacaklı'}\nAlacaklı veya Vekilinin İmzası`, 
-              style: 'signature', 
-              alignment: 'right' as const,
-              width: 'auto'
+          unbreakable: true,
+          stack: [
+            // Alt kısım - talep metni
+            {
+              text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. ${REQUEST_ARTICLES[data.proceedingSelection?.kind as ProceedingKind] ?? '(İİK m.8, 58)'}`,
+              style: 'content',
+              margin: [0, 8, 0, 3] as [number, number, number, number]
+            },
+            // Tarih ve İmza
+            {
+              columns: [
+                { text: this.formatDate(data.filingDate), style: 'content', width: 'auto' },
+                { text: '', width: '*' },
+                { 
+                  text: `${lawyer.name || 'Alacaklı'}\nAlacaklı veya Vekilinin İmzası`, 
+                  style: 'signature', 
+                  alignment: 'right' as const,
+                  width: 'auto'
+                }
+              ],
+              margin: [0, 12, 0, 0] as [number, number, number, number]
             }
           ],
-          margin: [0, 12, 0, 0] as [number, number, number, number]
-        }
+        },
       ],
       styles: {
         header: {
@@ -3142,9 +3120,12 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     // İçerik satırları
     // Şablonlar tek aralıklı yazı tipine göre boşlukla hizalıdır: satır başı boşluk / `ETİKET   : değer` sütunları eski
     // Courier ızgarasındaki aynı konumlara oturtulur (metin değişmez) — bkz. template-pdf-text-grid.ts
-    lines.forEach(line => {
+    const signature = signatureStart(lines);
+    lines.slice(0, signature).forEach(line => {
       docContent.push(buildGridLine(line, 10, 'content'));
     });
+    // İmza yeri sayfa sonunda bölünmez, imza son sayfada tek başına kalmaz
+    if (signature < lines.length) docContent.push({ stack: lines.slice(signature).map((line) => buildGridLine(line, 10, 'content')), unbreakable: true });
 
     const docDefinition: TDocumentDefinitions = {
       content: docContent,
@@ -3186,23 +3167,10 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
    * Resmi Örnek No:1 formatında Takip Talebi Word belgesi oluştur
    */
   private async generateTakipTalebiWordFormatted(data: TemplateData): Promise<Buffer> {
-    // Alacaklı bilgisi - tam format
-    const creditor = data.creditors[0] || { name: '', address: '', identityNo: '', taxNo: '', taxOffice: '', city: '', district: '' };
-    
     // Avukat bilgisi - tam iletişim bilgileri
     const lawyer = data.lawyers[0] || { name: '', address: '', phone: '', fax: '', bankName: '', branchName: '', iban: '', barNumber: '', barCity: '' };
     
-    // Alacaklı metni oluştur - UYAP formatında
-    let creditorText = `${creditor.name}`;
-    if (creditor.taxNo) {
-      creditorText += formatTaxIdentity(creditor, 'Vergi Numarası');
-    } else if (creditor.identityNo) {
-      creditorText += ` (T.C. Kimlik No: ${creditor.identityNo})`;
-    }
-    // Alacaklı adresi - tam format
-    if (creditor.address) {
-      creditorText += `\n${formatCreditorAddressLine(creditor)}`;
-    }
+    let creditorText = creditorBlock(data.creditors);
     
     // Avukat bilgisi ekle - tam format
     if (lawyer.name) {
@@ -3296,9 +3264,9 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     
     // Madde 6 - İlam bilgisi
     const courtText = data.courtInfo?.basis
-      ? data.courtInfo.basis.lines.join('\n')
+      ? `${data.courtInfo.basis.lines.join('\n')}${data.courtInfo.summary ? `\nÖzet: ${data.courtInfo.summary}` : ''}`
       : data.courtInfo 
-      ? `${data.courtInfo.name}\nEsas No: ${data.courtInfo.caseNumber}\nKarar No: ${data.courtInfo.decisionNumber}\nKarar Tarihi: ${this.formatDate(data.courtInfo.decisionDate)}`
+      ? `${data.courtInfo.name}\nEsas No: ${data.courtInfo.caseNumber}\nKarar No: ${data.courtInfo.decisionNumber}\nKarar Tarihi: ${this.formatDate(data.courtInfo.decisionDate)}${data.courtInfo.summary ? `\nÖzet: ${data.courtInfo.summary}` : ''}`
       : '';
     
     // Madde 7 - Kira bilgisi
@@ -3396,17 +3364,20 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
           table,
           // Alt kısım
           new Paragraph({
-            children: [new TextRun({ text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. (İİK m.8, 58)`, size: 18, font: 'Courier New' })],
+            children: [new TextRun({ text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. ${REQUEST_ARTICLES[data.proceedingSelection?.kind as ProceedingKind] ?? '(İİK m.8, 58)'}`, size: 18, font: 'Courier New' })],
+            keepNext: true,
             spacing: { before: 150 }
           }),
           // Tarih
           new Paragraph({
             children: [new TextRun({ text: this.formatDate(data.filingDate), size: 18, font: 'Courier New' })],
+            keepNext: true,
             spacing: { before: 100 }
           }),
           // İmza
           new Paragraph({
-            children: [new TextRun({ text: `${lawyer.name || 'Alacaklı'}\nAlacaklı veya Vekilinin İmzası`, size: 18, font: 'Courier New' })],
+            children: [new TextRun({ text: lawyer.name || 'Alacaklı', size: 18, font: 'Courier New' }), new TextRun({ text: 'Alacaklı veya Vekilinin İmzası', break: 1, size: 18, font: 'Courier New' })],
+            keepLines: true,
             alignment: AlignmentType.RIGHT,
             spacing: { before: 200 }
           })
@@ -3447,7 +3418,8 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     );
     
     // İçerik satırları - boş satırları daha küçük spacing ile ekle
-    lines.forEach(line => {
+    const signature = signatureStart(lines);
+    lines.forEach((line, index) => {
       const isEmpty = !line.trim();
       paragraphs.push(
         new Paragraph({
@@ -3458,6 +3430,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
               font: 'Courier New'
             })
           ],
+          ...(index >= signature ? { keepLines: true, ...(index < lines.length - 1 ? { keepNext: true } : {}) } : {}),
           spacing: { 
             line: 240, // Single line spacing
             after: isEmpty ? 0 : 0 // Boş satırlar için ekstra boşluk yok
@@ -3609,14 +3582,12 @@ VEKİLLERİ      : {{#each lawyers}}{{name}}
                  {{address}}
                  {{/each}}
 
-SANIK          : {{debtor.name}} (TCKN: {{debtor.identityNo}})
+SANIK          : {{debtor.name}}{{debtor.number}}
                  {{debtor.address}}
 
 SUÇ            : 5941 sayılı Kanuna Muhalefet Suçu (Karşılıksız Çek Keşide Etme Suçu)
 
 SUÇ TARİHİ     : {{instrument.presentationDate}}
-
-TANZİM EDİLDİĞİ YER : {{instrument.issuePlace}}
 
 İBRAZ EDİLDİĞİ YER  : {{instrument.presentationBank}}
 
@@ -3626,28 +3597,24 @@ KONU           : Sanığın karşılıksız çek keşide etme suçundan cezaland
 
 AÇIKLAMALAR    :
 
-1. Sanık {{debtor.name}} (TCKN: {{debtor.identityNo}}), {{instrument.bankName}} {{instrument.branchName}} nezdinde ki "{{instrument.serialNo}}" seri numaralı, {{instrument.issueDate}} baskı tarihli, {{instrument.dueDate}} keşide tarihli, {{instrument.amount}} {{instrument.currency}} ({{instrument.amountText}}) bedelli çeki keşide etmiştir.
+1. Sanık {{debtor.name}}{{debtor.number}}, {{instrument.presentationBank}} nezdindeki "{{instrument.serialNo}}" seri numaralı, {{instrument.issueDate}} keşide tarihli, {{instrument.amount}} {{instrument.currency}} ({{instrument.amountText}}) bedelli çeki keşide etmiştir.
 
-2. Keşide tarihinde çek elinde olan hamil müvekkilim, {{instrument.serialNo}} seri numaralı çeki {{instrument.presentationDate}} tarihinde {{instrument.presentationBank}}'na ibraz etmiş ve çekin karşılıksız olduğu görülmüştür. Bu durum ise ibraz edilen banka şubesince "İşbu çekin ibraz tarihi itibariyle hesap bakiyesi 0,00 TRY'dir. {{instrument.bounceAmount}} TRY lik kısmı karşılıksızdır. Ancak takas sistemi kapsamında ödeme yapılamamıştır." denilerek çek arkasına işlenmiştir.
+2. Çekin hamili olan müşteki, {{instrument.serialNo}} seri numaralı çeki {{instrument.presentationDate}} tarihinde {{instrument.presentationBank}}'na ibraz etmiş ve çekin karşılıksız olduğu görülmüştür. Çek hakkında {{instrument.bounceDate}} tarihinde karşılıksızdır işlemi yapılmıştır.
 
 3. Bilindiği üzere karşılıksız çek keşide etme suçu, 5941 sayılı Kanun'un 5. Maddesinde düzenlenmiştir. Anılan kanunun maddesinde: "Üzerinde yazılı bulunan düzenleme tarihine göre kanuni ibraz süresi içinde ibrazında, çekle ilgili olarak "karşılıksızdır" işlemi yapılmasına sebebiyet veren kişi hakkında, hamilin şikâyeti üzerine, her bir çekle ilgili olarak binbeşyüz güne kadar adli para cezasına hükmolunur." denilmek suretiyle karşılıksız işlemine sebebiyet verilmesi halinde çeki bulunmasına sebebiyet veren kişi hakkında adli para cezasına hükmolunacağı açık bir şekilde belirtilmiştir. Somut olayda anılan hüküm uyarınca karşılıksız çek keşide etme suçunun tüm unsurlarının oluştuğu sabittir.
 
-   Nitekim Yargıtay 10. Ceza Dairesi'nin 2002/27847 E. 2003/17400 K. Sayılı 24/06/2003 tarihli ilamında:
-
-   "...Karşılıksız çek keşide etmek suçunda şikayet hakkı, çeki bankaya ibraz eden hamile ile bunun rücu hakkına sahip bulunduğu çek arkasındaki ciro zincirine imzaları bulunan kişilere ait olup..." denilerek şikayet hakkının, kendisine rücu edilen ve çeki elinde bulunduran cirantaya da ait olduğu belirtilmiştir. Somut olayda müvekkil şirketin, çeki bankaya ibraz eden hamil olarak yer aldığı ise tartışmasızdır.
-
-4. Anılan kanun maddesi ile korunan hukuki yarar, kamu nezdinde çekin güvenilir bir ödeme aracı olmasını sağlamaktır. Söz konusu suç ise çekin muhatap bankaya ibrazı ve ibrazında çekle ilgili kısmen veya tamamen karşılıksız işlemi yapılması halinde oluşacaktır. Somut olayda müvekkil şirket tarafından anılan çek bankaya ibraz edilmiş ve ibrazında ise banka tarafından karşılıksızdır işlemi yapılmıştır. Tüm bu hususlar birlikte dikkate alındığında sanığın, isnat edilen suçu işlediği sabit olup, 5941 sayılı Kanun'a muhalefet suçundan cezalandırılması ve koruma tedbiri olarak çek düzenleme ve çek hesabı açma yasağına karar verilmesi gerekmektedir.
+4. Anılan kanun maddesi ile korunan hukuki yarar, kamu nezdinde çekin güvenilir bir ödeme aracı olmasını sağlamaktır. Söz konusu suç ise çekin muhatap bankaya ibrazı ve ibrazında çekle ilgili kısmen veya tamamen karşılıksız işlemi yapılması halinde oluşacaktır. Somut olayda müşteki tarafından anılan çek bankaya ibraz edilmiş ve ibrazında ise banka tarafından karşılıksızdır işlemi yapılmıştır. Tüm bu hususlar birlikte dikkate alındığında sanığın, isnat edilen suçu işlediği sabit olup, 5941 sayılı Kanun'a muhalefet suçundan cezalandırılması ve koruma tedbiri olarak çek düzenleme ve çek hesabı açma yasağına karar verilmesi gerekmektedir.
 
 5. Bununla birlikte 15 Temmuz 2016 tarih ve 6728 sayılı Yatırım Ortamının İyileştirilmesi Amacıyla Bazı Kanunlarda değişiklik yapılmasına Dair Kanun'a göre 5941 sayılı Çek Kanunu'nda karşılıksız çek düzenleme suçu hüküm altına alınmıştır. Böylece 5941 sayılı Çek Kanunu'nun 5. Maddesine göre çekle ilgili olarak karşılıksızdır işlemi yapılmasına sebebiyet veren kişi hakkında koruma tedbiri (çek düzenleme ve çek hesabı açma yasağı) ve ceza yaptırımı öngörülmüştür.
 
    Ayrıca 5941 sayılı Kanunu'nun 5. Maddesine göre: "Bu davalar çekin tahsil için bankaya ibraz edildiği veya çek hesabının açıldığı banka şubesinin bulunduğu yer ya da hesap sahibinin yahut şikayetçinin, yerleşim yeri mahkemesinde görülür." denilmektedir. Bu doğrultuda değerlendirme yapıldığında Sayın Mahkemenizin yetkili olduğu sabittir.
 
-6. Sanığın, 5941 sayılı Kanuna muhalefet etmek suretiyle karşılıksız çek keşide etmiş olması ve anılan hükümlerdeki yasal unsurların vuku bulması ve müşteki müvekkilin çek bedelini tahsil etmesinin mümkün olmaması sebepleriyle işbu şikayet yoluna başvurma, sanığın, 5941 sayılı Kanuna muhalefet suçundan cezalandırılmasını ve sanık hakkında koruma tedbirlerine başvurulmasını talep etme zaruriyeti hasıl olmuştur.
+6. Sanığın, 5941 sayılı Kanuna muhalefet etmek suretiyle karşılıksız çek keşide etmiş olması ve anılan hükümlerdeki yasal unsurların vuku bulması ve müştekinin çek bedelini tahsil etmesinin mümkün olmaması sebepleriyle işbu şikayet yoluna başvurma, sanığın, 5941 sayılı Kanuna muhalefet suçundan cezalandırılmasını ve sanık hakkında koruma tedbirlerine başvurulmasını talep etme zaruriyeti hasıl olmuştur.
 
 HUKUKİ NEDENLER : 5941 sayılı Kanun, 5237 sayılı TCK, 5271 sayılı CMK ve ilgili sair mevzuat hükümleri.
 
 HUKUKİ DELİLLER :
-   • "{{instrument.serialNo}}" seri numaralı, {{instrument.issueDate}} baskı tarihli, {{instrument.dueDate}} keşide tarihli, {{instrument.amount}} {{instrument.currency}} ({{instrument.amountText}}) bedelli çek,
+   • "{{instrument.serialNo}}" seri numaralı, {{instrument.issueDate}} keşide tarihli, {{instrument.amount}} {{instrument.currency}} ({{instrument.amountText}}) bedelli çek,
    • Bilirkişi, yemin ve her türlü yasal delil.
 
 NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle:
@@ -3704,7 +3671,32 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
       );
     }
     
-    return this.withIdentityNotice(this.generateKarsiliksizCekSikayet(caseData), caseData);
+    const drawer = await this.complaintDrawerOf(caseId, tenantId!, caseData);
+    return this.withIdentityNotice(this.generateKarsiliksizCekSikayet({ ...caseData, debtors: [drawer] }), caseData);
+  }
+
+  /**
+   * Şikâyet edilecek kişi çeki düzenleyendir (5941 s.K. m. 5): dosyanın ilk borçlusu sayılmaz. Suçun kurucu bilgileri (karşılıksızdır
+   * işlemi, dayanağı yazılı ibraz günü) ya da düzenleyen kayıtlı değilse dilekçe eksikleri söyleyerek durur.
+   */
+  /// <remarks>Çağrıldığı yerler: TemplateEngineService.generateKarsiliksizCekSikayetFromCase().</remarks>
+  private async complaintDrawerOf(caseId: string, tenantId: string, { instrumentInfo: check, debtors }: TemplateData): Promise<TemplateData['debtors'][number]> {
+    const rows = await this.prisma.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, lifecycleStatus: 'ACTIVE' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], // getCaseData() ile aynı sıra
+      select: { role: true, debtor: { select: { name: true, type: true, tckn: true, vkn: true, identityNo: true } } },
+    });
+    const index = checkDrawerIndex(rows, check!);
+    const missing = [
+      ...(check!.isBounced && check!.bounceDate ? [] : ['çek hakkında yapılan "karşılıksızdır işlemi" ve günü']),
+      ...(check!.presentationDate ? [] : ['çekin ibraz günü ve bu günün dayanağı']),
+      ...(check!.issueDate ? [] : ['çekin keşide günü']),
+      ...(index === null ? ['çeki düzenleyen kişi (borçlulardan hangisinin keşideci olduğu)'] : []),
+    ];
+    if (missing.length > 0) {
+      throw new BadRequestException({ code: 'CEK_SIKAYETI_BILGISI_EKSIK', message: `Şikâyet dilekçesi hazırlanmadı. Dosyada eksik ya da çelişkili bilgi: ${missing.join('; ')}. Çek ve borçlu kaydını tamamlayıp yeniden deneyin.`, eksikler: missing });
+    }
+    return debtors[index!];
   }
 
   /**
@@ -3804,23 +3796,23 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const vekil = caseData.lawyers[0];
     
     const content = template
-      .replace('{{MAHKEME_ADI}}', `${caseData.executionOffice.city} ASLİYE HUKUK MAHKEMESİ'NE`)
-      .replace(/{{DAVACI_ADI}}/g, davaci?.name || '[DAVACI ADI]')
-      .replace('{{DAVACI_ADRES}}', davaci?.address || '[DAVACI ADRESİ]')
-      .replace(/{{VEKIL_ADI}}/g, vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
-      .replace('{{VEKIL_ADRES}}', vekil?.address || '[VEKİL ADRESİ]')
-      .replace(/{{DAVALI_ADI}}/g, davali?.name || '[DAVALI ADI]')
-      .replace('{{DAVALI_ADRES}}', davali?.address || '[DAVALI ADRESİ]')
-      .replace('{{DAVA_DEGERI}}', caseData.totals.total.toLocaleString('tr-TR'))
-      .replace('{{ALACAK_TUTARI}}', caseData.totals.total.toLocaleString('tr-TR'))
-      .replace(/{{ICRA_DAIRESI}}/g, caseData.executionOffice.name)
-      .replace(/{{DOSYA_NO}}/g, caseData.executionNumber || caseData.fileNumber)
+      .replace('{{MAHKEME_ADI}}', () => `${caseData.executionOffice.city} ASLİYE HUKUK MAHKEMESİ'NE`)
+      .replace(/{{DAVACI_ADI}}/g, () => davaci?.name || '[DAVACI ADI]')
+      .replace('{{DAVACI_ADRES}}', () => davaci?.address || '[DAVACI ADRESİ]')
+      .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
+      .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
+      .replace(/{{DAVALI_ADI}}/g, () => davali?.name || '[DAVALI ADI]')
+      .replace('{{DAVALI_ADRES}}', () => fullAddressLine(davali) || '[DAVALI ADRESİ]')
+      .replace('{{DAVA_DEGERI}}', () => this.formatMoney(caseData.totals.total))
+      .replace('{{ALACAK_TUTARI}}', () => this.formatMoney(caseData.totals.total))
+      .replace(/{{ICRA_DAIRESI}}/g, () => caseData.executionOffice.name)
+      .replace(/{{DOSYA_NO}}/g, () => caseData.executionNumber || '[İCRA DOSYA NO]')
       .replace('{{ITIRAZ_TARIHI}}', '[İTİRAZ TARİHİ]')
       .replace('{{ITIRAZ_NEDENLERI}}', '[İtiraz nedenleri ve çürütülmesi]')
-      .replace('{{ALACAK_KAYNAGI}}', caseData.caseType === 'KAMBIYO' ? 'kambiyo senedi' : 'sözleşme')
-      .replace('{{DIGER_DELILLER}}', caseData.instrumentInfo ? `${caseData.instrumentInfo.type === 'CEK' ? 'Çek' : 'Senet'} fotokopisi` : 'Sözleşme ve faturalar')
-      .replace('{{TARIH}}', today)
-      .replace('{{BARO_SICIL}}', vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
+      .replace('{{ALACAK_KAYNAGI}}', () => caseData.caseType === 'KAMBIYO' ? 'kambiyo senedi' : 'sözleşme')
+      .replace('{{DIGER_DELILLER}}', () => caseData.instrumentInfo ? `${caseData.instrumentInfo.type === 'CEK' ? 'Çek' : 'Senet'} fotokopisi` : 'Sözleşme ve faturalar')
+      .replace('{{TARIH}}', () => today)
+      .replace('{{BARO_SICIL}}', () => vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
     
     return {
       title: `İtirazın İptali Dilekçesi - ${caseData.fileNumber}`,
@@ -3925,25 +3917,25 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const vekil = caseData.lawyers[0];
     
     const content = template
-      .replace('{{MAHKEME_ADI}}', `${caseData.executionOffice.city} ASLİYE HUKUK MAHKEMESİ'NE`)
-      .replace(/{{DAVACI_ADI}}/g, davaci?.name || '[DAVACI ADI]')
-      .replace('{{DAVACI_ADRES}}', davaci?.address || '[DAVACI ADRESİ]')
-      .replace(/{{VEKIL_ADI}}/g, vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
-      .replace('{{VEKIL_ADRES}}', vekil?.address || '[VEKİL ADRESİ]')
-      .replace(/{{DAVALI_1_ADI}}/g, davali1?.name || '[BORÇLU ADI]')
-      .replace('{{DAVALI_1_ADRES}}', davali1?.address || '[BORÇLU ADRESİ]')
+      .replace('{{MAHKEME_ADI}}', () => `${caseData.executionOffice.city} ASLİYE HUKUK MAHKEMESİ'NE`)
+      .replace(/{{DAVACI_ADI}}/g, () => davaci?.name || '[DAVACI ADI]')
+      .replace('{{DAVACI_ADRES}}', () => davaci?.address || '[DAVACI ADRESİ]')
+      .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
+      .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
+      .replace(/{{DAVALI_1_ADI}}/g, () => davali1?.name || '[BORÇLU ADI]')
+      .replace('{{DAVALI_1_ADRES}}', () => fullAddressLine(davali1) || '[BORÇLU ADRESİ]')
       .replace(/{{DAVALI_2_ADI}}/g, '[3. KİŞİ ADI]')
       .replace('{{DAVALI_2_ADRES}}', '[3. KİŞİ ADRESİ]')
-      .replace(/{{DAVA_DEGERI}}/g, caseData.totals.total.toLocaleString('tr-TR'))
-      .replace(/{{ALACAK_TUTARI}}/g, caseData.totals.total.toLocaleString('tr-TR'))
-      .replace(/{{ICRA_DAIRESI}}/g, caseData.executionOffice.name)
-      .replace(/{{DOSYA_NO}}/g, caseData.executionNumber || caseData.fileNumber)
+      .replace(/{{DAVA_DEGERI}}/g, () => this.formatMoney(caseData.totals.total))
+      .replace(/{{ALACAK_TUTARI}}/g, () => this.formatMoney(caseData.totals.total))
+      .replace(/{{ICRA_DAIRESI}}/g, () => caseData.executionOffice.name)
+      .replace(/{{DOSYA_NO}}/g, () => caseData.executionNumber || '[İCRA DOSYA NO]')
       .replace('{{ACIZ_BELGESI_TARIHI}}', '[ACİZ BELGESİ TARİHİ]')
       .replace(/{{TASARRUF_TARIHI}}/g, '[TASARRUF TARİHİ]')
       .replace(/{{TASARRUF_KONUSU}}/g, '[TASARRUF KONUSU - Taşınmaz/Araç/Hisse vb.]')
       .replace('{{EK_IPTAL_NEDENLERI}}', '')
-      .replace('{{TARIH}}', today)
-      .replace('{{BARO_SICIL}}', vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
+      .replace('{{TARIH}}', () => today)
+      .replace('{{BARO_SICIL}}', () => vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
     
     return {
       title: `Tasarrufun İptali Dilekçesi - ${caseData.fileNumber}`,
@@ -4039,20 +4031,20 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     const vekil = caseData.lawyers[0];
     
     const content = template
-      .replace('{{SAVCILIK_ADI}}', `${caseData.executionOffice.city} CUMHURİYET BAŞSAVCILIĞI'NA`)
-      .replace(/{{SIKAYETCI_ADI}}/g, sikayetci?.name || '[ŞİKAYETÇİ ADI]')
-      .replace('{{SIKAYETCI_ADRES}}', sikayetci?.address || '[ŞİKAYETÇİ ADRESİ]')
-      .replace(/{{VEKIL_ADI}}/g, vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
-      .replace('{{VEKIL_ADRES}}', vekil?.address || '[VEKİL ADRESİ]')
-      .replace(/{{SUPHELI_ADI}}/g, supheli?.name || '[ŞÜPHELİ ADI]')
-      .replace('{{SUPHELI_ADRES}}', supheli?.address || '[ŞÜPHELİ ADRESİ]')
+      .replace('{{SAVCILIK_ADI}}', () => `${caseData.executionOffice.city} CUMHURİYET BAŞSAVCILIĞI'NA`)
+      .replace(/{{SIKAYETCI_ADI}}/g, () => sikayetci?.name || '[ŞİKAYETÇİ ADI]')
+      .replace('{{SIKAYETCI_ADRES}}', () => sikayetci?.address || '[ŞİKAYETÇİ ADRESİ]')
+      .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
+      .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
+      .replace(/{{SUPHELI_ADI}}/g, () => supheli?.name || '[ŞÜPHELİ ADI]')
+      .replace('{{SUPHELI_ADRES}}', () => fullAddressLine(supheli) || '[ŞÜPHELİ ADRESİ]')
       .replace('{{SUC_TARIHI}}', '[SUÇ TARİHİ]')
-      .replace(/{{ZARAR_TUTARI}}/g, caseData.totals.total.toLocaleString('tr-TR'))
+      .replace(/{{ZARAR_TUTARI}}/g, () => this.formatMoney(caseData.totals.total))
       .replace('{{OLAY_OZETI}}', '[Olayın detaylı anlatımı]')
       .replace('{{HILELI_DAVRANISLAR}}', '[Hileli davranışların listesi]')
       .replace('{{DIGER_DELILLER}}', '')
-      .replace('{{TARIH}}', today)
-      .replace('{{BARO_SICIL}}', vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
+      .replace('{{TARIH}}', () => today)
+      .replace('{{BARO_SICIL}}', () => vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
     
     return {
       title: `Dolandırıcılık Suç Duyurusu - ${caseData.fileNumber}`,
@@ -4289,6 +4281,9 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       courtInfo: data.courtInfo ?? null,
       leaseInfo: data.leaseInfo ?? null,
       collateralInfo: data.collateralInfo ?? null,
+      ...(data.estateInfo ? { estateInfo: data.estateInfo } : {}),
+      ...(data.penaltyNote ? { penaltyNote: data.penaltyNote } : {}),
+      sablonSurumu: 'R06I', // şablon metni değişti: önceki metinle saklanmış belge yeniden verilmez
       filingDate: (data as any).filingDate ?? null,
       executionNumber: (data as any).executionNumber ?? null,
     };

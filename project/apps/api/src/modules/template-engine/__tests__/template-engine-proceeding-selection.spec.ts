@@ -163,7 +163,7 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
     const takip = service.generateTakipTalebi(data);
     expect(takip.templateCode).toBe('ORNEK_1_ILAMSIZ');
     expect(takip.selection).toMatchObject({ explicit: false });
-    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ODEME EMRI (ORNEK 7)' });
+    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ÖDEME EMRİ (ÖRNEK 7)' });
   });
 
   it('DB çek dosyası, takip türü AÇIKÇA "Kambiyo - Çek": kambiyo takip talebi + kambiyo ödeme emri', async () => {
@@ -176,7 +176,7 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
     expect(service.generateTakipTalebi(data).templateCode).toBe('ORNEK_1_KAMBIYO_CEK');
     const odeme = service.generateOdemeEmri(data);
     expect(odeme.templateCode).toBe('ORNEK_7_KAMBIYO');
-    expect(odeme.title).toContain('ORNEK 10');
+    expect(odeme.title).toContain('ÖRNEK 10');
   });
 
   it('DB çek dosyası, takip türü AÇIKÇA "İlamsız Genel Haciz": çek olsa da ilamsız (alacaklının seçimi)', async () => {
@@ -216,7 +216,7 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
     const { service, getCaseData } = buildService();
     const data = await getCaseData();
     expect(service.generateTakipTalebi(data).templateCode).toBe('ORNEK_1_ILAMSIZ');
-    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ODEME EMRI (ORNEK 7)' });
+    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ÖDEME EMRİ (ÖRNEK 7)' });
   });
 });
 
@@ -300,7 +300,7 @@ describe('alacak kalemleri ve toplamlar', () => {
     // Tek belge, iki borçlu, tek toplam; borçlu başına ayrı belge/tutar yok
     expect(odeme.content).toContain('1. Keşideci Ali');
     expect(odeme.content).toContain('2. Ciranta Ayşe');
-    expect((odeme.content.match(/ODEME EMRI/g) ?? []).length).toBe(1);
+    expect((odeme.content.match(/ÖDEME EMRİ/g) ?? []).length).toBe(1);
   });
 
   it('dosyada ClaimItem var ama hiçbiri uygun değilse eski Due kayıtlarına DÜŞÜLMEZ (iptal edilen alacak geri gelmez)', async () => {
@@ -387,7 +387,7 @@ describe('çok borçlu, rol etiketi, unvan', () => {
     expect(takip).toContain('Av.Avni Kaya');
     expect(takip).not.toMatch(/Av\.\s?Av\./);
     const odeme = service.generateOdemeEmri(data).content;
-    expect(odeme).toContain('VEKILI          : Av. Avni Kaya');
+    expect(odeme).toContain('VEKİLİ          : Av. Avni Kaya');
     expect(odeme).not.toMatch(/Av\.\s?Av\./);
   });
 
@@ -405,7 +405,7 @@ describe('çok borçlu, rol etiketi, unvan', () => {
     expect(odeme.content).toContain('T.C./Vergi No: 9876543210');
     const ilamsiz = buildService({ debtors: [debtor('Kimliksiz Borçlu', 'ASIL_BORCLU', { tckn: null })] });
     const content = ilamsiz.service.generateOdemeEmri(await ilamsiz.getCaseData()).content;
-    const block = content.slice(content.indexOf('1. Kimliksiz Borçlu'), content.indexOf('ALACAGIN TUTARI'));
+    const block = content.slice(content.indexOf('1. Kimliksiz Borçlu'), content.indexOf('ALACAĞIN TUTARI'));
     expect(block.split('\n').slice(1).filter((l) => l.trim().length === 0 && l.length > 0)).toEqual([]);
   });
 

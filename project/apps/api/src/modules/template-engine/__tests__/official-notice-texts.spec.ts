@@ -41,23 +41,23 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
     expect(ihtar).toMatch(/itiraz etmezseniz .*mal beyanında bulunmanız.*bulunmazsanız alacaklının talebi üzerine.*üç ayı geçmemek üzere hapisle tazyik olunacağınız/);
     expect(ihtar).toMatch(/gerçeğe aykırı beyanda bulunursanız ayrıca hapisle cezalandırılacağınız/);
     const metin = motor.generateOdemeEmri(veri({ caseType: 'ILAMSIZ_GENEL' })).content;
-    expect(metin).toMatch(/alacaklinin talebi uzerine.*uc ayi gecmemek uzere hapisle tazyik/);
+    expect(metin).toMatch(/alacaklının talebi üzerine.*üç ayı geçmemek üzere hapisle tazyik/);
     expect(metin).not.toMatch(/mal beyaninda bulunmaniz, aksi halde hapisle tazyik/);
   });
 
   it('icra emri: ödeme, icranın geri bırakılması ve mal beyanı ihtarı madde 32 gibidir', () => {
     const metin = motor.generateIcraEmri(veri({ proceedingKind: 'ILAMLI' })).content;
-    expect(metin).toMatch(/7 GUN icinde/);
-    expect(metin).toMatch(/icranin geri birakilmasina dair .*karar getirmediginiz takdirde cebri icra yapilacagi/);
-    expect(metin).toMatch(/mal beyaninda bulunmaniz.*hapisle tazyik olunacaginiz/);
+    expect(metin).toMatch(/7 GÜN içinde/);
+    expect(metin).toMatch(/icranın geri bırakılmasına dair .*karar getirmediğiniz takdirde cebri icra yapılacağı/);
+    expect(metin).toMatch(/mal beyanında bulunmanız.*hapisle tazyik olunacağınız/);
     expect(metin).not.toMatch(/nafaka|344/i);
   });
 
   it('nafaka icra emri: tazyik hapsi alacaklının şikâyetine bağlıdır ve kararın gereği yerine gelince sona erer (m. 344)', () => {
     const metin = motor.generateIcraEmri(veri({ proceedingKind: 'NAFAKA' })).content;
-    expect(metin).toMatch(/alacaklinin sikayeti uzerine .*uc aya kadar tazyik hapsine karar verilecegi/);
-    expect(metin).toMatch(/geregi yerine getirilirse tahliye/);
-    expect(metin).not.toMatch(/tazyik hapsi ile cezalandiril/);
+    expect(metin).toMatch(/alacaklının şikâyeti üzerine .*üç aya kadar tazyik hapsine karar verileceği/);
+    expect(metin).toMatch(/gereği yerine getirilirse tahliye/);
+    expect(metin).not.toMatch(/tazyik hapsi ile cezalandırıl/);
   });
 
   it('89/1: itiraz etmemenin sonucu borcun zimmette sayılmasıdır; dayanağı olmayan "cezai yaptırım" tehdidi yoktur', () => {

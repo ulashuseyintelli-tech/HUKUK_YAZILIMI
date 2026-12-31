@@ -14,6 +14,7 @@ const BUGUNKU: Record<WrittenTextKey, [surum: string, ozet: string]> = {
   DOVIZ_TL_IKI_DONEM: ['2026-12-31.1', '079258ec18ff39fa'],
   ISLEMIS_FAIZ: ['2026-12-31.1', '07b31cb255bf42ef'],
   TASLAK_ISLEMIS_FAIZ: ['2026-12-31.1', '17a5172c259b55fe'],
+  CEK_TAZMINATI_SORUMLUSU: ['2026-12-31.1', '0ef13e4357bc6567'],
 };
 
 /** Belge metinlerinin kaydı (owner kararları 31.12.2026, sorular 6-B, 11, 19-A, 43). */

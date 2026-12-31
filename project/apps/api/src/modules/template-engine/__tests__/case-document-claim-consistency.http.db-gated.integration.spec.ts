@@ -376,21 +376,24 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(pdf).toContain('icragiderivevek.ücr.iletahsili');
     });
 
-    it('kalemi yoksa tutarı yazılmamış istek metne konmaz, isteğin düştüğü de gizlenmez: metin nedenini söyleyerek durur', async () => {
+    it('istenmemişse ya da istek iptal edilmişse metin çıkar ve tazminatı hiç anmaz', async () => {
       const id = await cekDosyasi();
-      expect(await metin(id)).toBe('CEK_TAZMINATI_KALEMI_YOK');
-      await kalem(id, { itemType: 'CHECK_PENALTY', amount: 77.74, status: 'CANCELLED' });
-      expect(await metin(id)).toBe('CEK_TAZMINATI_KALEMI_YOK');
+      for (const iptal of [false, true]) {
+        if (iptal) await kalem(id, { itemType: 'CHECK_PENALTY', amount: 77.74, status: 'CANCELLED' });
+        const talep = await metin(id);
+        expect(talep).toContain('777,43 TL tutarındaki çek alacağının icra gideri ve vek.ücr. ile tahsili');
+        expect(talep).not.toMatch(/tazminat|855,17/i);
+      }
       expect(await metin(id, 'odeme-emri')).toContain('777,43');
       expect(await pdfCumlesi(id)).toContain('777,43');
     });
 
-    it('tazminat başka türde kayıtlıysa ileti ikinci kalem açtırmaz', async () => {
+    it('tazminat başka türde kayıtlıysa tutarı toplamda bir kez yer alır, metin ikinci kez istemez', async () => {
       const id = await cekDosyasi();
       await kalem(id, { itemType: 'PENALTY', amount: 77.74 });
-      const hata = JSON.parse(govde(await iste(`/template-engine/takip-talebi/case/${id}`)));
-      expect(hata.code).toBe('CEK_TAZMINATI_KALEMI_YOK');
-      expect(hata.message).toContain('ikinci bir kalem eklemeyin');
+      const talep = await metin(id);
+      expect(talep).toContain('855,17 TL tutarındaki çek alacağının icra gideri ve vek.ücr. ile tahsili');
+      expect(talep).not.toContain('%10');
     });
   });
   describe('dosyasız çek taslağında tazminat, dosyalı yolla aynı kurala bağlıdır', () => {
@@ -403,8 +406,11 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       interestInfo: { type: 'TICARI', description: '', variableRate: true, demanded: false }, caseType: 'KAMBIYO', subCategory, executionPath: 'HACIZ',
     });
 
-    it('kalemi yoksa metin durur; PDF çıkar', async () => {
-      for (const uc of METIN_UCLARI) expect({ uc, sonuc: await sonuc(`/template-engine/takip-talebi${uc}`, taslak('CEK')) }).toEqual({ uc, sonuc: 'CEK_TAZMINATI_KALEMI_YOK' });
+    it('tazminat istenmemişse metin çıkar ve tazminatı anmaz; PDF çıkar', async () => {
+      for (const uc of METIN_UCLARI) {
+        const talep = await sonuc(`/template-engine/takip-talebi${uc}`, taslak('CEK'));
+        expect({ uc, tutar: talep === 'ÜRETİLDİ' || talep.includes('777,43'), tazminat: /tazminat|855,17/i.test(talep) }).toEqual({ uc, tutar: true, tazminat: false });
+      }
       expect(await sonuc('/template-engine/takip-talebi/pdf', taslak('CEK'))).toBe('ÜRETİLDİ');
     });
 
@@ -433,8 +439,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       await kalem(id, { ...KANUNI, dueId: await satir(id, KANUNI) });
       await senet(id, tur);
       const talep = await metin(id);
-      if (tur === 'CEK') expect(talep).toBe('CEK_TAZMINATI_KALEMI_YOK');
-      else expect(talep).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK %24,00 (YASAL)');
+      expect(talep).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK %24,00 (YASAL)');
       expect(talep).not.toMatch(/ticari faiz|vade tarihinden/i);
       const pdf = await iste(`/template-engine/case/${id}/pdf?type=takip-talebi`);
       expect(pdf.status).toBe(200);
@@ -451,8 +456,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
         interestInfo: { type: 'YASAL', rate: 24, description: '', variableRate: true }, caseType: 'KAMBIYO', subCategory, executionPath: 'HACIZ',
       };
       const talep = await sonuc('/template-engine/takip-talebi', taslak);
-      if (subCategory === 'CEK') expect(talep).toBe('CEK_TAZMINATI_KALEMI_YOK');
-      else expect(talep).toContain('YILLIK %24,00 (YASAL)');
+      expect(talep).toContain('YILLIK %24,00 (YASAL)');
       expect(talep).not.toMatch(/ticari faiz/i);
       const pdf = await iste('/template-engine/takip-talebi/pdf', taslak);
       expect(pdf.status).toBeLessThan(300);

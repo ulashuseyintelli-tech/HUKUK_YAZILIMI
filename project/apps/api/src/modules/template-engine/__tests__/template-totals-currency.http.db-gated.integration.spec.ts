@@ -151,6 +151,8 @@ type Fingerprints = Record<string, string>;
 // çevrilemez) ve iki `dataHash`; metin / XML / UDF / Word değerleri DEĞİŞMEDİ, eklenen satırlar `previousInterest` ile çıkarılıp karşılaştırılır.
 // S44 (31.12.2026): ihtar paragrafı ve icra emri örnek numarası değişti. Yenilenen: ödeme / icra emri PDF'leri (4 değer; akış geri çevrilemez);
 // metin ve Word değerleri DEĞİŞMEDİ, yeni paragraf `previousNotice` ile eski yazımına çevrilip karşılaştırılır.
+// R06i (31.12.2026): şablonlar Türkçe harfle yazıldı, imza bölünmez, dilekçe tutarı kuruşuyla ve icra dosya numarası boş yeriyle basılır. Yenilenen:
+// ödeme / icra emri PDF'leri (4 değer) ve iki `dataHash`; metin, Word, UDF ve dilekçeler eski yazımına çevrilip DEĞİŞMEYEN değerle karşılaştırılır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
@@ -162,13 +164,13 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:odeme-emri': '90e84aa80dd755cd24ca2abb3dd4d300e11f5b6abcd882535ff5b3b47050af42',
     'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
     'word:odeme-emri': 'a4668c55d17dd50e8df8d4be4e1417496c27f8c7e648a228d658184c9561aa83',
-    'pdf:odeme-emri': 'e50f1a82b93651df5c57ee378ab1478ccbb22d8d86e1ff63dcd307c40cec8894',
+    'pdf:odeme-emri': '3aa9363aa39e2f05dee65f52296638466a5bd4d0f2875b097fa72f91e859efc4',
     'metin:icra-emri isteksiz': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
     'metin:icra-emri': '4aaa26c7246b8222db15924ded4229615ef4d2eee9996bca1bcedf7c787d3d7f',
     'xml:icra-emri': '0c3c5d4180bf7ba8a9de12023b4f198c5d90326ffe4c539654e9ac97240bcedc',
     'udf:icra-emri': '80ddadc9caa3e3e7cb4989c055ff471ab35e269517ffd5b9cddca1c2d8fd0c15',
     'word:icra-emri': '79c251cae420549c4008efa3fad1e8a835f0415c86acc7349b974b9b9af53866',
-    'pdf:icra-emri': '827cb0d987588016c191cf8b2742de74fe718b17b1b9edb9c1ff63e6252d2a27',
+    'pdf:icra-emri': 'cabf65b280caab63d9969ead91bc54960ad1c301f21c5df886ba3e8ddacb59e8',
     'dilekce:itirazin-iptali': '4b99d48c12b168d5a2c1c7ee6692405fc606e2b398fefd6a88f7a7da298c95bb',
     'dilekce-word:itirazin-iptali': 'c1e9ca87149b327a84c4d2b439f14230db336077cfd37dd0480b4826f2ea1e6a',
     'dilekce:tasarrufun-iptali': '4128d2a923c85caee93154fff48ceea03b67c8b2e5ff703b108f32ab1a31e24c',
@@ -186,27 +188,27 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
     'word:odeme-emri': 'cff890a1b7e08dac57cbf24f914cd91f6faeda68c71507303b42dd1daabc0574',
-    'pdf:odeme-emri': 'd4a1aa4b5cd61c2b69ddc8e5ba1917f554abd88b7fc52ac8e550ff417cf1eaeb',
+    'pdf:odeme-emri': 'b2feb5a0d49fe5f3d71d87104ef7cd7270a9dc2261eda9706dd7137b8a0970f0',
     'metin:icra-emri isteksiz': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
     'metin:icra-emri': 'e1d9d20a797b7a0b384b7cf67766252f05bf7f889d0f1a621fbd1bbd8cb30a54',
     'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',
     'udf:icra-emri': 'd8bcedca60d5aefa77d51f0e21e3fded18060b8cd3621c3151abd2c8557a9ef3',
     'word:icra-emri': '5933e091574c7f0fe9165368785cf478e1ee50bd4a67a066136a46cb8ef67d3d',
-    'pdf:icra-emri': '1cd4c9ae2406816773d012ddae59e1323b606cc04368a185fdc032f48c9ac05d',
+    'pdf:icra-emri': 'c3be949e6a5df265c74dff9999982b7bc0a067f979833129bf255186c7268aab',
   },
   MERKEZI_TRY: {
     'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
     'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
-    'dataHash': 'f11d7ad2070c1ee2',
+    'dataHash': 'b489b33de9fe95e4',
   },
   MERKEZI_USD: {
     'xml': '3589ba273c4483db8565759cc16171e608354027f69fdad1050a1d421af10974',
     'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf': '0d6db02e5aed7158b6d5e4bd7a96335d4ddad444ecceb2926b33828f826401fd',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
-    'dataHash': 'cc93f8c639931ba5',
+    'dataHash': '38d139cd00c735cf',
   },
 };
 
@@ -388,12 +390,21 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     'odeme-emri': [paymentOrderNoticeText('ILAMSIZ'), 'Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren 7 gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.'],
     'icra-emri': [executionOrderNoticeText('PARA'), 'Yukarda yazili ilam alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde cebri icraya devam edilecegi ve mal beyaninda bulunmaniz gerektigi ihtar olunur.'],
   };
+  /** R06i (31.12.2026): ödeme / icra emri şablonu Türkçe harflerle yazılır ve daire adına ikinci "müdürlük" eklenmez; eski yazıma çevrilir. */
+  const ESKI_YAZIM: Array<[string, string]> = [
+    ['İstanbul 5. İcra Dairesi', 'İstanbul İstanbul 5. İcra Dairesi MUDURLUGU'],
+    ['ÖDEME EMRİ', 'ODEME EMRI'], ['İCRA EMRİ', 'ICRA EMRI'], ['(ÖRNEK', '(ORNEK'], ['VEKİLİ  ', 'VEKILI  '], ['BORÇLU  ', 'BORCLU  '], ['ALACAĞIN TUTARI', 'ALACAGIN TUTARI'], ['DAYANAK İLAM', 'DAYANAK ILAM'],
+    ['Tebliğ Tarihi', 'Teblig Tarihi'], ['İcra Müdürü', 'Icra Muduru'], ['İmza - Mühür', 'Imza - Muhur'],
+  ];
   const previousNotice = (kind: string, text: string): string => {
     if (!NOTICES[kind]) return text;
-    const present = NOTICES[kind][0].replace(/ı/g, 'i').normalize('NFD').replace(/\p{M}/gu, ''); // metin şablonları Türkçe harfsiz yazılır
+    const present = NOTICES[kind][0];
     if (text.split(present).length !== 2) throw new Error(`İhtar paragrafı bir kez bulunmalı: ${kind}`);
-    return text.replace(present, () => NOTICES[kind][1]);
+    return ESKI_YAZIM.reduce((eski, [yeni, once]) => eski.split(yeni).join(once), text.replace(present, () => NOTICES[kind][1]));
   };
+  /** İmza bölümü artık sayfa sonunda bölünmez ve ad ile unvan ayrı satırdır (R06i); eski yazıma çevrilir. */
+  const previousSignature = (text: string): string =>
+    text.replace(/<w:keep(?:Next|Lines)\/>/g, '').replace(/<w:pPr><\/w:pPr>/g, '').replace(/<\/w:t><\/w:r><w:r>(?:(?!<w:br\/>|<\/w:r>).)*<w:br\/><w:t xml:space="preserve">Alacaklı veya Vekilinin İmzası/g, () => '\nAlacaklı veya Vekilinin İmzası');
   async function previousInterest(caseId: string) {
     const { currency, interestDescription } = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
     const code = String(currency);
@@ -431,10 +442,12 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       text: (kind: string, body: { content: string }) => {
         const content = previousNotice(kind, once(body.content, FX_LINES));
         const title = (body as { title?: string }).title;
-        return { ...body, ...(kind === 'icra-emri' ? (expect(title).toBe('ICRA EMRI (ORNEK 4-5)'), { title: 'ICRA EMRI (ORNEK 4)' }) : {}), content: kind === 'takip-talebi' ? sentence(once(content, FX_STATEMENT), description) : content };
+        return { ...body, ...(kind === 'odeme-emri' ? (expect(title).toBe('ÖDEME EMRİ (ÖRNEK 7)'), { title: 'ODEME EMRI (ORNEK 7)' }) : {}), ...(kind === 'takip-talebi' ? (expect(title).toBe('TAKİP TALEBİ (ÖRNEK 1)'), { title: 'TAKIP TALEBI (ORNEK 1)' }) : {}), ...(kind === 'icra-emri' ? (expect(title).toBe('İCRA EMRİ (ÖRNEK 4-5)'), { title: 'ICRA EMRI (ORNEK 4)' }) : {}), content: kind === 'takip-talebi' ? sentence(once(content, FX_STATEMENT), description) : content };
       },
-      word: (kind: string) => (text: string) =>
-        text.startsWith('<') && text.includes('<w:document') ? wordBody(kind, kind === 'takip-talebi' ? dottedLine(text) : previousNotice(kind, once(text, FX_PARAGRAPHS)), rate).replace('ICRA EMRI (ORNEK 4-5)', 'ICRA EMRI (ORNEK 4)') : text,
+      word: (kind: string) => (present: string) => {
+        const text = previousSignature(present);
+        return text.startsWith('<') && text.includes('<w:document') ? wordBody(kind, kind === 'takip-talebi' ? dottedLine(text) : previousNotice(kind, once(text, FX_PARAGRAPHS)), rate).replace('ICRA EMRI (ORNEK 4-5)', 'ICRA EMRI (ORNEK 4)') : text;
+      },
       xml: (xml: string) =>
         // K-36: sözleşme faizli kaleme eskiden "YASAL" yazılırdı
         once(xml, /\n    <FxClaim>[\s\S]*?<TlEquivalent>410000\.00<\/TlEquivalent>\s*<\/FxClaim>/).replace('<InterestType>CONTRACTUAL</InterestType>', '<InterestType>YASAL</InterestType>').replace(
@@ -446,12 +459,15 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         content: {
           ...udf.content,
           sections: udf.content.sections.map((section: any) =>
-            section.type === 'CLAIMS' ? { ...section, data: withoutFxClaim(section.data) } : section.type === 'INTEREST' ? { ...section, data: { interestInfo: { type: 'YASAL', rate, description, variableRate: true } } } : section,
+            section.type === 'DEBTORS' ? { ...section, data: { debtors: section.data.debtors.map(({ type, name, ...rest }: Record<string, any>) => ({ type, name, identityNo: null, taxNo: null, ...rest })) } } : section.type === 'CLAIMS' ? { ...section, data: withoutFxClaim(section.data) } : section.type === 'INTEREST' ? { ...section, data: { interestInfo: { type: 'YASAL', rate, description, variableRate: true } } } : section,
           ),
         },
       }),
     };
   }
+
+  /** Dilekçenin eski yazımı: tutar kuruşsuzdu, icra dosya numarası yerine büro numarası yazılıyordu. */
+  const previousPetition = (text: string): string => withoutToday(text).split('10.250,00').join('10.250').split('[İCRA DOSYA NO]').join('2026/TEK-TRY');
 
   /** Dosya kaydından üretilen HER belgenin parmak izi (belge çıktısının değişmediğinin ölçüm birimi). */
   async function fingerprintsOf(caseId: string, withPetitions: boolean): Promise<Fingerprints> {
@@ -486,10 +502,10 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     for (const kind of withPetitions ? PETITION_KINDS : []) {
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
       expect(text.status).toBe(200);
-      fp[`dilekce:${kind}`] = sha256(withoutToday(JSON.stringify(text.body)));
+      fp[`dilekce:${kind}`] = sha256(previousPetition(JSON.stringify(text.body)));
       const word = await getBinary(`/template-engine/${kind}/case/${caseId}/word`);
       expect(word.status).toBe(200);
-      fp[`dilekce-word:${kind}`] = sha256(docxEntries(word.body as Buffer, withoutToday));
+      fp[`dilekce-word:${kind}`] = sha256(docxEntries(word.body as Buffer, (part) => previousPetition(previousSignature(part))));
     }
     return fp;
   }
@@ -736,13 +752,13 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   });
 
   describe('dava dilekçeleri — tutar sabit "TL" ile yazılır', () => {
-    it('TRY dosya: üretilir ("10.250 TL" geçerli)', async () => {
+    it('TRY dosya: üretilir (tutar kuruşuyla: "10.250,00 TL")', async () => {
       const caseId = await openCase('2026/DILEKCE-TRY', { dues: [principal(10_000), expense(250)] });
 
       const doc = await get(`/template-engine/itirazin-iptali/case/${caseId}`);
 
       expect(doc.status).toBe(200);
-      expect(doc.body.content).toContain('DAVA DEĞERİ     : 10.250 TL');
+      expect(doc.body.content).toContain('DAVA DEĞERİ     : 10.250,00 TL');
     });
 
     it('USD dosya (tek para birimli bile): dilekçe "10.250 TL" yazacağı için reddedilir; AYNI dosyanın icra belgeleri üretilir', async () => {

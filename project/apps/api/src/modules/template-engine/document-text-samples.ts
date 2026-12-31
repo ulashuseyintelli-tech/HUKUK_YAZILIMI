@@ -18,7 +18,7 @@ const contract = (over: Partial<InterestLine>) => line({ interestTypeCode: Inter
 const INPUT: InterestTextInput = { info: INFO, lines: [line({})], filingDate: FILING, split: null, withoutInterest: [], accrued: [], fxAccrued: [] };
 
 const SPLIT = { withInterest: { amount: 777.43, labels: ['Asıl Alacak'] }, withoutInterest: { amount: 61.17, labels: ['Masraf'] } };
-const SAMPLES: Readonly<Record<Exclude<WrittenTextKey, 'ISLEMIS_FAIZ' | 'TASLAK_ISLEMIS_FAIZ'>, InterestTextInput>> = {
+const SAMPLES: Readonly<Record<Exclude<WrittenTextKey, 'ISLEMIS_FAIZ' | 'TASLAK_ISLEMIS_FAIZ' | 'CEK_TAZMINATI_SORUMLUSU'>, InterestTextInput>> = {
   FAIZ_KARMA: { ...INPUT, split: SPLIT, withoutInterest: [{ amount: 61.17, currency: 'TRY', label: 'Masraf' }] },
   FAIZ_VADELERI_FARKLI: {
     ...INPUT, info: { ...INFO, startsFrom: 'DATES', startDates: [{ amount: 777.43, currency: 'TRY', date: '2026-04-01' }, { amount: 61.17, currency: 'TRY', date: '2026-05-05' }] },
@@ -38,6 +38,7 @@ export function documentTextSample(key: DocumentTextKey): string {
   if (isOfficialTextKey(key)) return officialText(key);
   if (key === 'ISLEMIS_FAIZ') return `[Alacak kalemi satırı: ${fillText(DOCUMENT_TEXTS.ISLEMIS_FAIZ.parts.row, { baslangic: '10.01.2026', bitis: '10.03.2026' })}]`;
   if (key === 'TASLAK_ISLEMIS_FAIZ') return DOCUMENT_TEXTS.TASLAK_ISLEMIS_FAIZ.parts.note;
+  if (key === 'CEK_TAZMINATI_SORUMLUSU') return DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note;
   const sample = SAMPLES[key];
   const { info } = planInterestText(sample, new Set(Object.keys(DOCUMENT_TEXTS) as DocumentTextKey[]));
   const sentence = `icra gideri, vek.ücr.${interestClause(info)} ile tahsili talebidir.`;

@@ -357,6 +357,7 @@ src/modules/template-engine/__tests__/template-artifact-tenant-scope.spec.ts
 src/modules/template-engine/__tests__/case-document-requirements.spec.ts
 src/modules/template-engine/__tests__/interest-rate-gate.spec.ts
 src/modules/template-engine/__tests__/kambiyo-text-gate.spec.ts
+src/modules/template-engine/__tests__/belge-tarafi-ve-tutar-yazisi.spec.ts
 src/modules/template-engine/__tests__/split-interest-sentence.spec.ts
 src/modules/template-engine/__tests__/document-text-registry.spec.ts
 src/modules/template-engine/__tests__/takip-talebi-interest-parity.spec.ts

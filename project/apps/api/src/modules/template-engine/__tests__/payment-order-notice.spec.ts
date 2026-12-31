@@ -35,7 +35,7 @@ describe('ödeme emri süreleri', () => {
     const metin = motor.generateOdemeEmri(veri({ caseType: source.takipTuruCode!, executionPath: source.executionPath! }));
     expect(gunler(metin.content)).toEqual(beklenen);
     expect(metin.content).not.toMatch(/\{\{/);
-    expect(JSON.stringify(metin.title + metin.content).includes('ORNEK 7') || metin.content.includes('ORNEK NO: 7')).toBe(path === 'ILAMSIZ');
+    expect(JSON.stringify(metin.title + metin.content).includes('ÖRNEK 7') || metin.content.includes('ÖRNEK NO: 7')).toBe(path === 'ILAMSIZ');
     const pdf = JSON.stringify(new TemplateService().getPaymentOrderTemplate({ fileNumber: 'T', creditor: { name: 'A' }, debtor: { name: 'B' }, amounts: { principal: 1, total: 1, currency: 'TRY' }, dates: { created: new Date() } } as never, path));
     expect(gunler(pdf)).toEqual(beklenen);
   });
@@ -43,8 +43,8 @@ describe('ödeme emri süreleri', () => {
   it.each<[PaymentOrderPath, number]>([['ILAMSIZ', 7], ['TASINIR_REHNI', 8], ['IPOTEK', 9], ['KAMBIYO', 10], ['IFLAS_ADI', 11], ['IFLAS_KAMBIYO', 12]])('%s: resmî örnek numarası %i', (path, numara) => {
     const source = YOLLAR.find(([yol]) => yol === path)![2];
     const { title, content } = motor.generateOdemeEmri(veri({ caseType: source.takipTuruCode!, executionPath: source.executionPath! }));
-    expect(title).toMatch(new RegExp(`ORNEK ${numara}\\b`));
-    expect(content.match(/\(ORNEK NO: \d+\)/g)).toEqual([`(ORNEK NO: ${numara})`]);
+    expect(title).toMatch(new RegExp(`ÖRNEK ${numara}\\b`));
+    expect(content.match(/\(ÖRNEK NO: \d+\)/g)).toEqual([`(ÖRNEK NO: ${numara})`]);
   });
 
   it('haciz dışı yollar mal beyanı ve hapis yazmaz; yolun kendi sonucunu yazar', () => {
