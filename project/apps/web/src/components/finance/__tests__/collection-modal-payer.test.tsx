@@ -128,6 +128,22 @@ describe("CollectionModal hesabına ödeme yapılan borçlu (K3-L)", () => {
     expect(document.body.textContent).not.toMatch(/ACCRUED_INTEREST/);
   });
 
+  it("Türk Lirasına çevrilen dövizli dosyada ödemeden sonra kur isteneceği önizlemede Türkçe yazılır", async () => {
+    previewCasePayment.mockResolvedValue({
+      nonPersistent: true,
+      caseId: "case-1",
+      input: { amount: 100, currency: "USD", caseDebtorId: null },
+      acceptance: { wouldAccept: true, blockingReasons: [], warnings: ["PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING"] },
+      balanceImpact: { currentOutstandingAmount: null, paymentAmount: 100, appliedAmount: null, overpaymentAmount: null, projectedOutstandingAmount: null },
+      distributionPreview: { status: "CLIENT_PAYABLE", source: "SINGLE_CASE_CLIENT", totalAmount: 100, requiresClientSelection: false, lines: [] },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/ödeme günündeki kur.*yazılana kadar kalan borç gösterilmez/));
+    expect(document.body.textContent).not.toMatch(/PAYMENT_DAY_RATE/);
+  });
+
   it("K3-L: mahsup bekletilecekse dağıtım önizlemesi satır GÖSTERMEZ; dağıtımın ertelendiği açıkça yazılır", async () => {
     previewCasePayment.mockResolvedValue({
       nonPersistent: true,

@@ -185,6 +185,18 @@ describe("CasePaymentPreviewService", () => {
     expectNoFinancialMutations(prisma);
   });
 
+  it.each([
+    ["TAKIP_TARIHI_KURU", "USD", true],
+    ["VADE_KURU", "USD", true],
+    ["FIILI_ODEME_KURU", "USD", false],
+    ["TAKIP_TARIHI_KURU", "TRY", false],
+  ])("Türk Lirasına çevrilen dövizli dosyada (%s, %s) ödemeden sonra kur isteneceği önceden söylenir: %s", async (fxClaimForm, currency, uyarir) => {
+    const prisma = makePrisma({ case: { ...modelWithCount(1), findFirst: jest.fn(async () => ({ id: "case-1", currency, caseStatus: "DERDEST", fxClaimForm })) } });
+    const result = await new CasePaymentPreviewService(prisma as any, balanceOf([computedRow(currency, 1500)]) as any).preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency } });
+    expect(result.acceptance.wouldAccept).toBe(true);
+    expect(result.acceptance.warnings.includes("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING")).toBe(uyarir);
+  });
+
   it("multi-client preview requires selection and does not create auto line", async () => {
     const prisma = makePrisma({
       caseClient: {

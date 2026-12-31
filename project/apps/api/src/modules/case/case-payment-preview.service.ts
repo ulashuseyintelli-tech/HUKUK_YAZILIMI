@@ -10,6 +10,7 @@ import { isExternalRealizedReceipt } from "../collection/collection.service";
 import { collectionCurrencyRefusal } from "../collection/collection-currency-refusal";
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import { caseAllocationVerified } from "../interest-engine/orchestration/collection-split-check";
+import { isConvertingForm, isForeignCurrency } from "../template-engine/fx-claim-output";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
 import {
   PaymentPreviewLiabilityDto,
@@ -125,7 +126,7 @@ export class CasePaymentPreviewService {
 
     const caseRow = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { id: true, currency: true, caseStatus: true },
+      select: { id: true, currency: true, caseStatus: true, fxClaimForm: true },
     });
     if (!caseRow) throw new NotFoundException("Dosya bulunamadi");
 
@@ -183,6 +184,9 @@ export class CasePaymentPreviewService {
         distributionPreview: { source: "UNKNOWN", status: "BLOCKED", totalAmount: paymentAmount, requiresClientSelection: false, lines: [] },
       };
     }
+
+    // Alacağı Türk Lirasına çevrilen dosyada dövizle alınan ödeme ancak ödeme günü kuru yazılınca borçtan düşülür; o ana kadar hesap durur
+    if (isForeignCurrency(currency) && isConvertingForm(caseRow.fxClaimForm)) warnings.push("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
 
     // K3-L (owner kararı 2026-09-28): yalnız bazı borçlulara bağlı kalem varsa ödeyen borçlu zorunlu; kalan borç
     // yalnız o borçlunun sorumlu olduğu kalemlerden (faiz hariç — borçlu bazlı kanonik bakiye ayrı iş).
