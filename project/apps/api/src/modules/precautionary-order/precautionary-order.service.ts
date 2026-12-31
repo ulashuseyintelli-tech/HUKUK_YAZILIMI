@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { lockCaseOrderForChange, writeCaseInOrder } from '@/common/case-task-order';
 import { assertCaseRecordRemovable } from '../case/case-permanent-delete';
+import { lockClaimItemCaseBeforeWrite } from '../claim-item/claim-item-lifecycle-contract';
 import { ClaimItemWriterRouterService } from '../claim-item/claim-item-writer-router.service';
 
 export interface CreatePrecautionaryOrderDto {
@@ -336,6 +337,8 @@ export class PrecautionaryOrderService {
         throw new NotFoundException('Masraf kalemi bulunamadı');
       }
 
+      // Kalem iptali mahsup kilidini alır; tahsilatla aynı sıra için dosya satırından ÖNCE alınır (D02-13 ile aynı kural).
+      if (cost.claimItemId) await lockClaimItemCaseBeforeWrite(tx, cost.precautionaryOrder.caseId);
       await assertCaseRecordRemovable(tx, {
         tenantId, actorUserId, caseId: cost.precautionaryOrder.caseId, instead: 'Masraf yanlış yazıldıysa kalemi düzeltin; takipte istenmeyecekse talep işaretini kaldırın.',
       });
