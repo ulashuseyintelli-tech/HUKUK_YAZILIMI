@@ -1097,6 +1097,16 @@ export class CaseService {
       const reason = caseInstrumentRejectionReason(input);
       return reason === null ? [] : [{ index, source: sourceOf(input), type: input.type, reason }];
     });
+    const future = unprocessable.filter(({ reason }) => reason === "PRESENTMENT_DAY_IN_FUTURE");
+    if (future.length > 0 && future.length === unprocessable.length) {
+      throw new BadRequestException({
+        code: "CASE_INSTRUMENT_UNPROCESSABLE",
+        message:
+          `${future.map(({ index }) => instruments[index].documentNo).join(", ")} numaralı çekin ibraz günü bugünden sonra yazılmış. ` +
+          "Faiz ibraz gününden başladığı için takip oluşturulmadı; ibraz gününü düzeltin.",
+        items: unprocessable,
+      });
+    }
     if (unprocessable.length > 0) {
       throw new BadRequestException({
         code: "CASE_INSTRUMENT_UNPROCESSABLE",

@@ -5,6 +5,7 @@ import {
   InstrumentPartyNode,
   ChainProvenance,
 } from '../case-instrument/instrument-chain.contract';
+import { turkeyToday } from '../../common/turkey-calendar';
 import { inferPartyType, isValidVkn, isValidTckn } from '../../common/identity-validation.util';
 
 /**
@@ -57,7 +58,8 @@ export type CaseInstrumentRejectionReason =
   | 'DOCUMENT_NO_MISSING'
   | 'AMOUNT_NOT_POSITIVE'
   | 'CURRENCY_MISSING'
-  | 'ISSUE_DATE_MISSING';
+  | 'ISSUE_DATE_MISSING'
+  | 'PRESENTMENT_DAY_IN_FUTURE';
 
 /**
  * INVARIANT GUARD (Ulaş): CaseInstrument SESSİZ create YOK. Üretilebilmesi için:
@@ -71,12 +73,15 @@ export type CaseInstrumentRejectionReason =
  */
 export function caseInstrumentRejectionReason(
   input: CaseInstrumentInputDto,
+  today: string = turkeyToday(),
 ): CaseInstrumentRejectionReason | null {
   if (mapOcrInstrumentTypeToCaseInstrumentType(input.type) === null) return 'NOT_KAMBIYO'; // FATURA/DIGER
   if (!input.documentNo || input.documentNo.trim() === '') return 'DOCUMENT_NO_MISSING'; // serialNo şart
   if (input.amount == null || input.amount <= 0) return 'AMOUNT_NOT_POSITIVE'; // amount şart (>0)
   if (!input.currency) return 'CURRENCY_MISSING'; // currency şart (sessiz TRY yok)
   if (!input.issueDate) return 'ISSUE_DATE_MISSING'; // issueDate şart (şema-zorunlu)
+  // Çekte dueDate ibraz günü olarak yazılır (K2) ve faizi başlatır: gelecekteki gün ibraz olamaz (PUT /presentment-day ile aynı kural)
+  if (input.type === OcrInstrumentInputType.CEK && input.dueDate && input.dueDate.slice(0, 10) > today) return 'PRESENTMENT_DAY_IN_FUTURE';
   return null;
 }
 

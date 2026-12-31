@@ -271,6 +271,16 @@ describeWithDisposableDb('Evrak kabul kapısı — POST /cases MANUAL + OCR fail
     );
   });
 
+  it('İLERİ İBRAZ GÜNÜ: çekte bugünden sonraki ibraz günü → 400, ileti çeki söyler; hiçbir satır yazılmaz', async () => {
+    setFlags({ manual: true, ocr: true });
+    const f = await fixture('ibraz');
+    await expectRejectedNothingWritten(f, body(f.fileNumber, [ocrCek('CK-O-8'), { ...manualCek('CK-M-8'), dueDate: '2099-01-01' }]), {
+      code: 'CASE_INSTRUMENT_UNPROCESSABLE',
+      message: expect.stringContaining('CK-M-8 numaralı çekin ibraz günü bugünden sonra'),
+      items: [{ index: 1, source: 'MANUAL', type: 'CEK', reason: 'PRESENTMENT_DAY_IN_FUTURE' }],
+    });
+  });
+
   it('POZİTİF: bayraklar açık + karışık MANUAL + OCR → iki evrak, her birine bağlı doğru PRINCIPAL, principalAmount toplamı; Due yok', async () => {
     setFlags({ manual: true, ocr: true });
     const f = await fixture('mix-on');

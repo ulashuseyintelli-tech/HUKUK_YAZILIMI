@@ -137,6 +137,13 @@ describe('buildCaseInstrumentData', () => {
     expect(data.maturityDate).toBeNull();
   });
 
+  it('çekin ibraz günü ileri bir gün olamaz; senedin vadesi olabilir', () => {
+    const at = (type: OcrInstrumentInputType, dueDate: string) => caseInstrumentRejectionReason(input({ type, dueDate }), '2026-03-01');
+    expect(at(OcrInstrumentInputType.CEK, '2026-03-02')).toBe('PRESENTMENT_DAY_IN_FUTURE');
+    expect(at(OcrInstrumentInputType.CEK, '2026-03-01')).toBeNull();
+    expect(at(OcrInstrumentInputType.SENET, '2026-03-02')).toBeNull();
+  });
+
   it('K2 tarih: SENET → maturityDate (presentmentDate null)', () => {
     const data = buildCaseInstrumentData('t1', 'c1', input({ type: OcrInstrumentInputType.SENET, dueDate: '2026-03-01' }), InstrumentType.SENET);
     expect(data.maturityDate).toEqual(new Date('2026-03-01'));
