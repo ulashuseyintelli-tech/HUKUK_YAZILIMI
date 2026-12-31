@@ -304,7 +304,13 @@ export class ClientFinanceWorld {
         data: { tenantId, caseId, amount: D(1700 + cents), currency: 'TRY', expenseDate: new Date('2026-11-03'), description: `${word} gider`, approvalRequestId: `gider-${tag}-${this.suffix}`, ...paper },
       })).id);
       keep('unownedExpenseTransfer', (await db.unownedExpenseTransfer.create({ data: { tenantId, unownedExpenseId: expense, target: 'OFFICE', approvalRequestId: `aktarim-${tag}-${this.suffix}`, ...paper } })).id);
-      const replaced = await db.collection.findFirstOrThrow({ where: { tenantId, caseId } });
+      // Yalnız iptal edilmiş tahsilat yeniden kaydedilir
+      const replaced = await db.collection.create({
+        data: {
+          tenantId, caseId, idempotencyKey: `fx-iptal-${tag}-${this.suffix}`, amount: D(1900 + cents), currency: 'USD', type: 'TAHSILAT', channel: 'BANKA', sourceType: 'MANUAL', status: 'CANCELLED',
+          date: new Date('2026-11-04'), createdById: actor, cancelledAt: new Date(), cancelReason: 'Sentetik iptal',
+        } as never,
+      });
       const collection = keep('fxCollection', (await db.collection.create({
         data: {
           tenantId, caseId, idempotencyKey: `fx-${tag}-${this.suffix}`, amount: D(1900 + cents), currency: 'USD', type: 'TAHSILAT', channel: 'BANKA', sourceType: 'MANUAL', status: 'CONFIRMED',

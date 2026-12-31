@@ -99,6 +99,10 @@ describeDb('F03 kısıtlı profil — R06 ek hak dosyası', () => {
   });
 
   it('uygulama rolüyle: listedekiler okunur, onay okunur; kapalı tablolar ve onay yazımı reddedilir', async () => {
+    // Mali yetki geçmişinin büro denetimi (tetikleyici) uygulama rolünün var olan kullanıcı okuma hakkıyla çalışır
+    const change = { tenantId, permissionKey: 'SENTETIK', action: 'ASSIGNED', subjectUserId: userId, actorUserId: userId, reason: 'Sentetik' };
+    await expect(app.financeAuthorityChange.create({ data: change })).resolves.toMatchObject({ reason: 'Sentetik' });
+    await expect(app.financeAuthorityChange.create({ data: { ...change, subjectUserId: 'baska-buro' } })).rejects.toThrow(/users of the tenant/);
     for (const [table, { SELECT = [] }] of Object.entries(F03_RELEASE_RIGHTS)) {
       if (SELECT.length) await app.$queryRawUnsafe(`SELECT ${SELECT.map((column) => `"${column}"`).join(', ')} FROM "${table}" LIMIT 1`);
     }

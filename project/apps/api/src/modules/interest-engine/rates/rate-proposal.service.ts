@@ -265,8 +265,10 @@ export class RateProposalService {
         const missing = rows.filter((row) => !row.sourceDocumentId);
         if (missing.length > 0) throw refuse('RATE_DOCUMENT_REQUIRED', `Onay verilmedi: ${missing.length} adayın kaynak belgesi yok. Önce resmî belgeyi ekleyin.`);
         const decision = { decidedById: actor.id, decidedAt: new Date(), decisionReason: why };
+        // Önce eski tutarın yerine geçilir, sonra karar yazılır, en son oran satırı: veritabanı satırı yalnız onaylı adaydan kabul eder
         if (rows[0].kind === MINIMUM_RECOVERY_KIND) await this.supersedeAmounts(tx, rows);
-        else {
+        await tx.rateProposal.updateMany({ where: { id: { in: rows.map((row) => row.id) } }, data: { status: PROPOSAL_STATUS.APPROVED, ...decision } });
+        if (rows[0].kind !== MINIMUM_RECOVERY_KIND) {
           await this.rateSchedule.applyApproved(tx, rows.map((row) => ({
             interestType: row.kind as InterestTypeCode, validFrom: isoDay(row.validFrom), validTo: isoDay(row.validTo), annualRate: Number(row.annualRate),
             source: row.source as RateSourceType, sourceRef: row.sourceRef, sourceUrl: row.sourceUrl,
@@ -275,7 +277,6 @@ export class RateProposalService {
             sourceDocumentId: row.sourceDocumentId, proposalId: row.id, preparedAt: row.createdAt,
           })), officeId, { actor: actor.id, approvedById: actor.id, reason: why });
         }
-        await tx.rateProposal.updateMany({ where: { id: { in: rows.map((row) => row.id) } }, data: { status: PROPOSAL_STATUS.APPROVED, ...decision } });
         return { approved: rows.length };
       });
     } catch (error) {
