@@ -114,7 +114,8 @@ export class ClientApprovalService {
   }
 
   /**
-   * Müvekkile gönderildi olarak işaretle (DRAFT → SENT). MAIL GÖNDERMEZ — yalnız state + event.
+   * Müvekkile gönderildi olarak işaretle (DRAFT → SENT), ardından ileti. Avukat olmayan kişinin iletisi hemen gitmez, dosyanın sorumlu
+   * avukatının onayını bekler (S34-A); kaydın durumu bundan etkilenmez.
    *
    * <remarks>
    * Çağrıldığı yerler:

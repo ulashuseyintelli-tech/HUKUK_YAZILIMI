@@ -6,6 +6,7 @@ import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance
 import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
+import { ClientApprovalModule } from '../../client-approval/client-approval.module';
 import { ClientSettlementModule } from '../../client-settlement/client-settlement.module';
 import { ClientStatementModule } from '../../client-statement/client-statement.module';
 import {
@@ -85,6 +86,7 @@ export class AdvanceLimitWorld {
     await this.db.clientStatementLine.deleteMany({ where: { statement: { tenantId } } });
     await this.db.clientStatement.deleteMany({ where: { tenantId } });
     await this.db.clientNotification.deleteMany({ where: { tenantId } });
+    await this.db.clientApprovalRequest.deleteMany({ where: { tenantId } });
     await this.db.caseLawyer.deleteMany({ where: { case: { tenantId } } });
     await cleanupRemainingWorld(this.db, this.w);
     expect(await this.db.tenant.count({ where: { id: tenantId } })).toBe(0);
@@ -324,7 +326,7 @@ export function useAdvanceLimitWorld(finance: AdvanceFinance = 'none'): AdvanceL
   beforeAll(async () => {
     world.db = new PrismaClient({ datasources: { db: { url } } });
     await world.db.$connect();
-    world.app = await buildScopeApp(() => world.db, [ExpenseRequestModule, ClientSettlementModule, ClientStatementModule, CaseBalanceModule]);
+    world.app = await buildScopeApp(() => world.db, [ExpenseRequestModule, ClientSettlementModule, ClientStatementModule, CaseBalanceModule, ClientApprovalModule]);
   });
   afterAll(async () => {
     await world.app?.close();

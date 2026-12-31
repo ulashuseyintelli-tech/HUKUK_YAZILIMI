@@ -19,7 +19,7 @@ import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-s
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
 import { CLIENT_FINANCE_HIDDEN_NOTICE, financeClientIds, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
-import { assertFinanceMessageLawyer, isFinanceNotification, isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
+import { assertFinanceMessageLawyer, CLIENT_APPROVAL_MESSAGE_TYPE, isFinanceNotification, isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 const BULK_CLIENT_STATE_UNREADABLE_MESSAGE =
@@ -1197,7 +1197,7 @@ export class ClientNotificationService {
    * <remarks>
    * Çağrıldığı yerler:
    * - CaseBalanceService.postExpenseActual() → typed EXPENSE_ACTUAL posting tx'i (aynı transaction)
-   * - NotificationDispatcherService.dispatch() → avukat onayı bekleyen ödeme bildirimi (S34-A)
+   * - NotificationDispatcherService.dispatch() → avukat onayı bekleyen ödeme bildirimi ve müvekkil onayı iletisi (S34-A)
    * </remarks>
    */
   async enqueueEmailIntentInTransaction(
@@ -1227,6 +1227,7 @@ export class ClientNotificationService {
         // Nötr placeholder — PII/render İÇERMEZ; gerçek içerik claim anında render edilip yazılır.
         subject: "Bildirim kuyruğa alındı",
         body: params.type === "PAYMENT_INFO" ? "Ödeme bildirimi avukat onayı bekliyor (henüz gönderilmedi)."
+          : params.type === CLIENT_APPROVAL_MESSAGE_TYPE ? "Müvekkil onayı iletisi avukat onayı bekliyor (henüz gönderilmedi)."
           : "Gerçekleşen masraf bildirimi kuyruğa alındı (henüz gönderilmedi).",
         status: "QUEUED",
         sentById: userId,

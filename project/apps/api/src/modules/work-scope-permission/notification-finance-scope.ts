@@ -32,12 +32,24 @@ const LAWYER_APPROVED_CODES: readonly string[] = [...LAWYER_APPROVED_MESSAGE_TYP
 export const isLawyerApprovedMessage = (...codes: (string | null | undefined)[]): boolean => codes.some((code) => !!code && LAWYER_APPROVED_CODES.includes(code));
 
 /**
+ * S34 (A) — müvekkil onayı iletisi (talep ve sonuç): avukatın kendi gönderdiği hemen gider, avukat olmayanınki hazırlanır ve dosyanın sorumlu
+ * avukatının onayını bekler. Yukarıdaki listede değildir: bekleyen satırı türünden değil `metadata.manualSendOnly` işaretinden tanınır.
+ */
+export const CLIENT_APPROVAL_MESSAGE_TYPE = 'CLIENT_APPROVAL';
+/** Caller: NotificationDispatcherService.dispatch */
+export const isClientApprovalMessage = (...codes: string[]): boolean => codes.some((code) => [CLIENT_APPROVAL_MESSAGE_TYPE, 'APPROVAL_REQUEST', 'APPROVAL_RESULT'].includes(code));
+
+/** Etkin hesap ve etkin avukat kartı. Callers: assertFinanceMessageLawyer; NotificationDispatcherService.dispatch (müvekkil onayı iletisi). */
+export async function isFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<boolean> {
+  return !!(await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true } }, select: { id: true } }));
+}
+
+/**
  * S34 (A) — elle yazılıp gönderilen mali iletinin onayı, gönderenin avukat olmasıdır: etkin hesap ve etkin avukat kartı ister.
  * Callers: ClientNotificationService.sendEmailForActor / sendSmsForActor; NotificationDispatcherService.resendForActor.
  */
 export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<void> {
-  const lawyer = await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true } }, select: { id: true } });
-  if (lawyer) return;
+  if (await isFinanceMessageLawyer(db, tenantId, userId)) return;
   throw new ForbiddenException({ code: 'FINANCE_MESSAGE_LAWYER_REQUIRED', message: 'Mali ileti avukat onayı olmadan gönderilmez. İletiyi büronun avukatı göndermelidir.' });
 }
 

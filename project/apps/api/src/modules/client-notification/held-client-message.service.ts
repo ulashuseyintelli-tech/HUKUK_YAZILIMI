@@ -8,7 +8,7 @@ import { isOutboundMessagingDisabled, OUTBOUND_MESSAGING_DISABLED } from '../not
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { financeClientIds } from '../work-scope-permission/client-finance-scope';
-import { LAWYER_APPROVED_MESSAGE_TYPES } from '../work-scope-permission/notification-finance-scope';
+import { CLIENT_APPROVAL_MESSAGE_TYPE, LAWYER_APPROVED_MESSAGE_TYPES } from '../work-scope-permission/notification-finance-scope';
 import { clientEmailRecipient } from './client-email-recipient';
 import { ClientNotificationService } from './client-notification.service';
 import { CLIENT_INACTIVE } from './inactive-client';
@@ -55,7 +55,8 @@ type Db = Prisma.TransactionClient;
  * Owner kararı 27.12.2026, soru 15 (A) ve S34 (A) — masraf ve ödeme bildirimi dosyada bir ya da birden çok müvekkil olsun kendiliğinden
  * gitmez; dosyanın sorumlu avukatı tek tek onaylayıp gönderir. Kuraldan önce yazılmış gönderilmemiş satır da aynı listededir.
  *
- * - Alıcı seçilmez, değiştirilemez: masrafın yazıldığı ya da ödemenin alındığı müvekkildir. Metin sabittir; dosya numarası, tutar ve öteki müvekkil yazmaz,
+ * - Avukat olmayan kişinin gönderdiği müvekkil onayı iletisi (talep / sonuç) de burada bekler; avukatın kendi gönderdiği bu listeye girmez.
+ * - Alıcı seçilmez, değiştirilemez: masrafın yazıldığı, ödemenin alındığı ya da onayı istenen müvekkildir. Metin sabittir; dosya numarası, tutar ve öteki müvekkil yazmaz,
  *   imza büronun kayıtlı adıdır.
  * - Müvekkilin mali iznini taşımayan kişi (sorumlu avukat dahil) iletiyi listede göremez; kimliğiyle denerse var olmayanla aynı yanıtı alır.
  * - Önizlemenin özeti ve açık onay şarttır. Kapılar kilit altında yeniden okunur; aynı ileti iki kez gönderilmez.
@@ -136,13 +137,16 @@ export class HeldClientMessageService {
   private async heldRows(db: Db, { tenantId, userId }: HeldMessageActor, caseId: string) {
     const ids = await financeClientIds(db, tenantId, userId);
     return db.clientNotification.findMany({
-      where: { tenantId, caseId, channel: 'EMAIL', type: { in: [...LAWYER_APPROVED_MESSAGE_TYPES] }, clientId: { in: ids } },
+      where: {
+        tenantId, caseId, channel: 'EMAIL', clientId: { in: ids },
+        OR: [{ type: { in: [...LAWYER_APPROVED_MESSAGE_TYPES] } }, { type: CLIENT_APPROVAL_MESSAGE_TYPE, metadata: { path: ['manualSendOnly'], equals: true } }],
+      },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, createdAt: true },
+      select: { id: true, clientId: true, status: true, type: true, dedupeKey: true, createdAt: true, metadata: true },
     });
   }
 
-  private async compose(db: Db, tenantId: string, caseId: string, row: { id: string; clientId: string; type: string }) {
+  private async compose(db: Db, tenantId: string, caseId: string, row: { id: string; clientId: string; type: string; metadata: Prisma.JsonValue }) {
     const client = await db.client.findFirstOrThrow({
       where: { id: row.clientId, tenantId },
       select: { displayName: true, name: true, firstName: true, lastName: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
@@ -151,7 +155,7 @@ export class HeldClientMessageService {
     const officeName = office?.name?.trim() ?? '';
     const linked = await db.caseClient.findFirst({ where: { caseId, clientId: row.clientId }, select: { id: true } });
     const recipient = clientEmailRecipient(client);
-    const text = heldFinanceNotice(row.type, officeName);
+    const text = heldFinanceNotice(row.type, officeName, (row.metadata as { templateCode?: string } | null)?.templateCode);
     return {
       client, recipient, ...text,
       refusal: !linked ? DETACHED : client.isActive === false ? CLIENT_INACTIVE : !recipient ? NO_RECIPIENT : !officeName ? NO_OFFICE_NAME : null,

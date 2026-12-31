@@ -1,5 +1,5 @@
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import { assertFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
+import { assertFinanceMessageLawyer, isClientApprovalMessage, isFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -88,7 +88,7 @@ export class NotificationDispatcherService {
    * <remarks>
    * Çağrıldığı yerler:
    * - ExpenseNotificationService.sendExpenseRequest/sendReminder; ExpenseRequestService.recordPayment
-   * - ClientApprovalService; ClientStatementService; ClientStatementNotificationDeliveryAdapter
+   * - ClientApprovalService (avukat olmayan kişide gönderilmez, onay bekler); ClientStatementService; ClientStatementNotificationDeliveryAdapter
    * - ClientService; ClientIntakeLinkService; resendForActor (HTTP resend adapter)
    * </remarks>
    */
@@ -100,7 +100,9 @@ export class NotificationDispatcherService {
 
     try {
       // S34 (A): bu iletiler buradan gönderilmez. Metin sabittir ve onay ekranında kurulur; tutar ve dosya alanları kayda da yazılmaz.
-      if (isLawyerApprovedMessage(input.type, input.templateCode)) {
+      // Müvekkil onayı iletisini avukat kendisi gönderebilir; avukat olmayanınki aynı kuyrukta bekler.
+      if (isLawyerApprovedMessage(input.type, input.templateCode)
+        || (isClientApprovalMessage(input.type, input.templateCode) && !(await isFinanceMessageLawyer(this.prisma, tenantId, userId)))) {
         const { notificationId } = await this.prisma.$transaction((tx) => this.clientNotification.enqueueEmailIntentInTransaction(tx, tenantId, userId, {
           clientId: input.clientId, caseId: input.caseId, type: input.type, dedupeKey, templateCode: input.templateCode, tokens: {}, manualSendOnly: true,
         }));
