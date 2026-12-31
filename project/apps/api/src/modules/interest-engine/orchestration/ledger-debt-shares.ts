@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { toCents } from '../allocation/minor-unit';
-import { needsSecurityOrder, orderDebtShares, type OrderedDebt } from '../allocation/tbk102-debt-order';
+import { debtOrderHold, orderDebtShares, type OrderedDebt } from '../allocation/tbk102-debt-order';
 import type { CaseBalanceReader } from './accrued-interest-coverage';
 
 /**
@@ -16,7 +16,7 @@ export interface LedgerPrincipal {
 }
 
 /** Borçların sırası kurulamadığında mahsubun bekletilme nedeni. */
-export type DebtOrderHold = 'DEBT_ORDER_NOT_COMPUTABLE' | 'SECURITY_ORDER_UNKNOWN' | 'DESIGNATED_DEBT_NOT_LIABLE';
+export type DebtOrderHold = 'DEBT_ORDER_NOT_COMPUTABLE' | 'SECURITY_ORDER_UNKNOWN' | 'DEBT_DUE_DATE_UNKNOWN' | 'DESIGNATED_DEBT_NOT_LIABLE';
 
 export type LedgerDebtShares =
   | { readonly resolved: true; readonly interestCents: bigint; readonly principals: ReadonlyMap<string, bigint> }
@@ -73,12 +73,10 @@ export async function planLedgerDebtShares(
   for (const [id, state] of states) {
     if (!input.allPrincipalIds.has(id) && state.accruedInterest > 0) debts.push({ id, due: null, interestCents: toCents(state.accruedInterest), principalCents: 0n, unassigned: true });
   }
-  const order = { paymentDay: scope.day, debts, first: input.firstDebt };
-  // Bütün borçları kapatan ya da seçilen borçta biten ödemede güvence sırası sonucu değiştirmez
-  const openOf = (rows: readonly OrderedDebt[]) => rows.reduce((sum, debt) => sum + debt.interestCents + debt.principalCents, 0n);
-  const ahead = openOf(debts.filter((debt) => debt.unassigned || debt.id === input.firstDebt));
-  if (input.availableCents > ahead && input.availableCents < openOf(debts) && needsSecurityOrder(order)) return { resolved: false, reason: 'SECURITY_ORDER_UNKNOWN' };
-  const shares = orderDebtShares({ ...order, availableCents: input.availableCents });
+  const order = { paymentDay: scope.day, debts, first: input.firstDebt, availableCents: input.availableCents };
+  const reason = debtOrderHold(order);
+  if (reason) return { resolved: false, reason };
+  const shares = orderDebtShares(order);
   return {
     resolved: true,
     interestCents: shares.reduce((sum, share) => sum + share.interestCents, 0n),

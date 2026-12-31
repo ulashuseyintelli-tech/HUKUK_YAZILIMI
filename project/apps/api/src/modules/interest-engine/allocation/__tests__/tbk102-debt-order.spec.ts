@@ -1,7 +1,7 @@
 import { AllocationEngineService, type ClaimDebtState } from '../allocation-engine.service';
 import { ClaimPriorityRule, ClaimPriorityService } from '../claim-priority.service';
 import { TBK100AllocatorService } from '../tbk100-allocator.service';
-import { needsSecurityOrder, orderDebtShares, type OrderedDebt } from '../tbk102-debt-order';
+import { debtOrderHold, orderDebtShares, type OrderedDebt } from '../tbk102-debt-order';
 import { AncillaryType, InterestTypeCode, type ClaimBucket, type Payment } from '../../types/domain.types';
 
 /** S22-A: TBK 100-101-102. Tutarlar kuruştur ve elle hesaplanmıştır. */
@@ -37,11 +37,25 @@ describe('TBK 102 — kanuni sıra', () => {
     expect(text(150n, [debt('a', '2025-01-01', 0n, 100n), debt('kayitli', null, 120n, 0n, true)], 'a')).toEqual(['kayitli:120+0', 'a:0+30']);
   });
 
-  it('güvence sırası yalnız vadesi gelmiş borç yokken ve birden çok borç açıkken aranır', () => {
-    const gelecek = [debt('a', '2025-07-01', 0n, 1n), debt('b', '2025-08-01', 0n, 1n)];
-    expect(needsSecurityOrder({ paymentDay: '2025-06-03', debts: gelecek })).toBe(true);
-    expect(needsSecurityOrder({ paymentDay: '2025-06-03', debts: gelecek, first: 'a' })).toBe(false);
-    expect(needsSecurityOrder({ paymentDay: '2025-07-01', debts: gelecek })).toBe(false);
+  it('güvence sırası, ödemenin muaccel borçtan artan kısmı vadesi gelmemiş birden çok borca kalınca aranır', () => {
+    const gelecek = [debt('a', '2025-07-01', 0n, 100n), debt('b', '2025-08-01', 0n, 100n)];
+    const hold = (availableCents: bigint, debts: OrderedDebt[], paymentDay = '2025-06-03', first?: string) => debtOrderHold({ availableCents, debts, paymentDay, first });
+    expect(hold(50n, gelecek)).toBe('SECURITY_ORDER_UNKNOWN');
+    expect(hold(200n, gelecek)).toBeNull();
+    expect(hold(150n, gelecek, '2025-06-03', 'a')).toBeNull();
+    expect(hold(50n, gelecek, '2025-07-01')).toBeNull();
+    const muaccel = [debt('m', '2025-06-03', 10n, 90n), ...gelecek];
+    expect([hold(100n, muaccel), hold(101n, muaccel), hold(299n, muaccel), hold(300n, muaccel)]).toEqual([null, 'SECURITY_ORDER_UNKNOWN', 'SECURITY_ORDER_UNKNOWN', null]);
+    expect(hold(150n, [debt('kayitli', null, 100n, 0n, true), ...gelecek])).toBe('SECURITY_ORDER_UNKNOWN');
+  });
+
+  it('vadesi yazılı olmayan borç vadesi gelmemişle birlikte açıksa sıra bilinmez; yalnız muaccel ya da vadesizse sıra kurulur', () => {
+    const [gelecek, vadesiz, vadesiz2, muaccel] = [debt('g', '2025-07-01', 0n, 100n), debt('v', null, 0n, 100n), debt('v2', null, 0n, 100n), debt('m', '2025-01-01', 0n, 100n)];
+    const hold = (availableCents: bigint, debts: OrderedDebt[]) => debtOrderHold({ availableCents, debts, paymentDay: '2025-06-03' });
+    expect(hold(50n, [gelecek, vadesiz])).toBe('DEBT_DUE_DATE_UNKNOWN');
+    expect(hold(150n, [muaccel, gelecek, vadesiz])).toBe('DEBT_DUE_DATE_UNKNOWN');
+    expect(hold(200n, [gelecek, vadesiz])).toBeNull();
+    expect(hold(150n, [muaccel, vadesiz, vadesiz2])).toBeNull();
   });
 });
 

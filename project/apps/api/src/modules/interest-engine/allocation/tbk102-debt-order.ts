@@ -6,7 +6,7 @@
  * 2. Borçlunun ödeme günündeki bildirimi ya da itiraz edilmemiş makbuz (`first`) — TBK 101.
  * 3. Muaccel borçlar, vadesi önce gelenden başlayarak; vadesi aynı olanlar kalan borçları oranında — TBK 102/1-2. Aynı dosyadaki
  *    borçlar aynı takipte istendiği için "ilk takip edilen borç" ölçütü eşittir.
- * 4. Vadesi gelmemiş, en sonda vadesi bilinmeyen borçlar.
+ * 4. Vadesi gelmemiş, en sonda vadesi bilinmeyen borçlar. Bu basamakta sıra sonucu değiştiriyorsa mahsup bekletilir (`debtOrderHold`).
  * Her borcun içinde önce faizi, sonra anaparası ödenir; seçim bu sırayı değiştirmez (TBK 100).
  *
  * Kanun metni: https://www.mevzuat.gov.tr/mevzuatmetin/1.5.6098.pdf (okuma 31.12.2026).
@@ -91,8 +91,21 @@ export function orderDebtShares(input: DebtOrderInput): DebtShare[] {
   return shares;
 }
 
-/** Vadesi gelmiş borç yokken birden çok açık borç kalıyorsa güvencesi en az olan aranır (TBK 102/3); o bilgi kayıtlı değildir. */
-export function needsSecurityOrder({ debts, paymentDay, first }: Omit<DebtOrderInput, 'availableCents'>): boolean {
-  const open = debts.filter((debt) => !debt.unassigned && openOf(debt) > 0n && debt.id !== first);
-  return open.length > 1 && open.every((debt) => debt.due !== null && debt.due > paymentDay);
+/**
+ * Ödemenin muaccel (ve seçilen) borçlardan ARTAN kısmı hangi borca gider? Vadesi gelmemiş birden çok borçtan güvencesi en az olan
+ * seçilir (TBK 102/2); güvence kayıtlı değildir. Vadesi yazılı olmayan borç kural olarak doğduğu anda muacceldir (TBK 90); vadesi
+ * gelmemiş borçla birlikte açıksa hangisinin önce geldiği, vade yazılmadan bilinemez. Artan tutar ikisini de kapatıyorsa ya da bu
+ * borçlara hiç ulaşmıyorsa sıra sonucu değiştirmez.
+ *
+ * <remarks>Çağrıldığı yerler: planLedgerDebtShares() → bekletme nedeni.</remarks>
+ */
+export function debtOrderHold({ debts, paymentDay, first, availableCents }: DebtOrderInput): 'SECURITY_ORDER_UNKNOWN' | 'DEBT_DUE_DATE_UNKNOWN' | null {
+  const sum = (rows: readonly OrderedDebt[]) => rows.reduce((total, debt) => total + openOf(debt), 0n);
+  const uncertain = debts.filter((debt) => !debt.unassigned && openOf(debt) > 0n && !(first != null && debt.id === first) && (debt.due === null || debt.due > paymentDay));
+  const left = availableCents - (sum(debts) - sum(uncertain));
+  if (left <= 0n || left >= sum(uncertain)) return null;
+  const upcoming = uncertain.filter((debt) => debt.due !== null).length;
+  if (upcoming === 0) return null;
+  if (upcoming < uncertain.length) return 'DEBT_DUE_DATE_UNKNOWN';
+  return upcoming > 1 ? 'SECURITY_ORDER_UNKNOWN' : null;
 }

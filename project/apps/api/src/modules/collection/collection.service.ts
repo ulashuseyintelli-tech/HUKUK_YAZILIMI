@@ -236,7 +236,9 @@ function mapSourceToConfidence(sourceType: CollectionSource | undefined): Occurr
 /** S22-A: borçların sırası kurulamadığı için bekletilen mahsubun nedeni (completeHeldAllocation). */
 const DEBT_ORDER_HOLD_MESSAGES: Record<string, string | undefined> = {
   SECURITY_ORDER_UNKNOWN:
-    'Ödeme gününde vadesi gelmiş alacak yok; kanuna göre önce güvencesi en az olan alacak ödenir (TBK 102) ve alacakların güvencesi kayıtlı değil. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Borçlu ödeme gününde hangi alacağı ödediğini bildirdiyse ya da makbuz bunu gösteriyorsa tahsilat iptal edilip bu bilgiyle yeniden girilmelidir.',
+    'Ödemenin vadesi gelmiş alacaklardan artan kısmı vadesi gelmemiş birden çok alacağa kalıyor; kanuna göre bunlardan önce güvencesi en az olan alacak ödenir (TBK 102) ve alacakların güvencesi kayıtlı değil. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Borçlu ödeme gününde hangi alacağı ödediğini bildirdiyse ya da makbuz bunu gösteriyorsa tahsilat iptal edilip bu bilgiyle yeniden girilmelidir.',
+  DEBT_DUE_DATE_UNKNOWN:
+    'Açık alacaklardan birinin vadesi yazılı değil, bir başkasının vadesi henüz gelmemiş. Vadesi kararlaştırılmamış borç hemen istenebilir (TBK 90) ve önce ödenir (TBK 102); hangisinin önce geldiği vade yazılmadan bilinemez. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Alacak kalemine vadesini yazıp mahsubu yeniden tamamlayın.',
   DEBT_ORDER_NOT_COMPUTABLE:
     'Alacakların ödeme sırası kurulamadı: hesap motoru alacaklardan birini hesaba katmıyor ya da işleyen faiz bu borçlunun faiz kalemlerine sığmıyor. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Alacak kalemlerini kontrol edin.',
   EARLIER_PAYMENT_RATE_PENDING:
