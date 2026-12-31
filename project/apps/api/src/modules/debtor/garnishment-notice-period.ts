@@ -39,11 +39,30 @@ export function noticePeriod(record: NoticeRecord, stage: NoticeStage): NoticePe
   return { lastDay: lastDay.toISOString().slice(0, 10), daysLeft: Math.round((lastDay.getTime() - today.getTime()) / 86_400_000), holidayNote };
 }
 
+/**
+ * Üçüncü kişinin cevabı bu ihbarnameye süresinde verilmiş mi? İkinci ve üçüncü ihbarnamenin gününden ÖNCEKİ cevap o ihbarnameye verilmiş
+ * sayılmaz; tebliğ gününden önceki cevap, ihbarname çıkmışsa sayılır (kuşkuda sonraki ihbarname kapalı kalır). Tebliğ günü yoksa sürenin
+ * dolduğu söylenemez, cevap süresinde kabul edilir.
+ */
+/// <remarks>Çağrıldığı yerler: timelyAnswerStage(), previousNoticeBlock().</remarks>
+function answeredInTime(record: NoticeRecord, stage: NoticeStage): boolean {
+  const answered = dayOf(record.responseDate);
+  const sent = noticeDayOf(record, stage);
+  if (!answered || !sent || (stage !== '89_1' && answered < sent)) return false;
+  const period = noticePeriod(record, stage);
+  return !period || answered <= period.lastDay;
+}
+
+/** Cevabın süresinde verildiği ihbarname; cevap yoksa ya da çıkan bütün ihbarnamelere göre geçse null. */
+/// <remarks>Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus() / getOverdueIhbarnames().</remarks>
+export const timelyAnswerStage = (record: NoticeRecord): NoticeStage | null => (['89_1', '89_2', '89_3'] as const).find((stage) => answeredInTime(record, stage)) ?? null;
+
 export interface NoticeBlock { readonly code: 'IHBARNAME_TARIHI_EKSIK' | 'TEBLIG_GUNU_EKSIK' | 'IHBARNAME_SURESI_DOLMADI' | 'IHBARNAMEYE_CEVAP_VAR'; readonly message: string }
 
 /**
  * Bu aşamanın ihbarnamesini engelleyen neden: önceki ihbarnamenin tarihi ya da tebliğ günü yok, ya da süresi dolmadı. Engel yoksa null.
- * Üçüncü kişi önceki ihbarnameye süresinde cevap vermişse sonraki ihbarname çıkmaz (İİK m. 89/3: "itiraz etmezse").
+ * Üçüncü kişi önceki ihbarnameye süresinde cevap vermişse sonraki ihbarname çıkmaz (İİK m. 89/3: "itiraz etmezse"). 89/1'e geç verilen
+ * cevap 89/2'ye verilmiş sayılmaz.
  * Süre, bu aşamanın kayıtlı ihbarname gününe (yoksa bugüne) göre dolmuş olmalıdır.
  *
  * <remarks>
@@ -59,9 +78,8 @@ export function previousNoticeBlock(record: NoticeRecord, stage: NoticeStage): N
     }
     const period = noticePeriod(record, previous);
     if (!period) return { code: 'TEBLIG_GUNU_EKSIK', message: `${noticeName(previous)} tebliğ günü girilmemiş: süre başlamadı, ${name} hazırlanamaz.` };
-    const answered = dayOf(record.responseDate);
-    if (answered && answered <= period.lastDay) {
-      return { code: 'IHBARNAMEYE_CEVAP_VAR', message: `Üçüncü kişi ${noticeName(previous)} ihbarnamesine süresinde, ${showDay(new Date(answered))} günü cevap vermiş: ${name} hazırlanamaz. Cevabı değerlendirin.` };
+    if (answeredInTime(record, previous)) {
+      return { code: 'IHBARNAMEYE_CEVAP_VAR', message: `Üçüncü kişi ${noticeName(previous)} ihbarnamesine süresinde, ${showDay(new Date(dayOf(record.responseDate)!))} günü cevap vermiş: ${name} hazırlanamaz. Cevabı değerlendirin.` };
     }
     const day = noticeDayOf(record, NEXT_NOTICE[previous]!) ?? turkeyToday();
     if (day <= period.lastDay) {

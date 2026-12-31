@@ -51,4 +51,19 @@ describe('89 ihbarname süresi tebliğ gününden sayılır', () => {
     expect(durum(uc, '2027-02-23T09:00:00Z')).toMatchObject({ nextAction: 'WAIT_RESPONSE', daysRemaining: 0 });
     expect(durum(uc, '2027-02-24T09:00:00Z')).toMatchObject({ nextAction: 'COMPLETED', canProceed: false });
   });
+
+  it('geç verilen cevap zinciri durdurmaz; 89/2 gününden önceki cevap 89/2 cevabı sayılmaz (D04-Y03)', () => {
+    // 89/1 tebliğ 11.01 → son gün 18.01; 89/2 günü 20.01, tebliğ 25.01 → son gün 01.02
+    const bir = { ...BIR, ihbarname89_1_served_on: gun('2027-01-11') };
+    const iki = { ...bir, ihbarname89_2_date: gun('2027-01-20'), ihbarname89_2_served_on: gun('2027-01-25') };
+    const cevapli = (kayit: object, cevap: string) => durum({ ...kayit, responseDate: gun(cevap) }, '2027-02-02T09:00:00Z');
+    expect(cevapli(bir, '2027-01-18')).toMatchObject({ currentStage: 'COMPLETED', canProceed: false });
+    expect(cevapli(bir, '2027-01-19')).toMatchObject({ nextAction: 'SEND_89_2', canProceed: true, message: expect.stringContaining('19.01.2027 günlü cevabı süresinde verilmemiş') });
+    expect(cevapli(iki, '2027-01-19')).toMatchObject({ nextAction: 'SEND_89_3', canProceed: true });
+    for (const suresinde of ['2027-01-15', '2027-01-20', '2027-01-25', '2027-02-01']) expect(cevapli(iki, suresinde)).toMatchObject({ currentStage: 'COMPLETED', canProceed: false });
+    expect(cevapli(iki, '2027-02-02')).toMatchObject({ nextAction: 'SEND_89_3', canProceed: true });
+    // tebliğ günü bilinmiyorsa cevabın geç olduğu söylenemez
+    expect(cevapli({ ...iki, ihbarname89_2_served_on: null }, '2027-01-28')).toMatchObject({ currentStage: 'COMPLETED', canProceed: false });
+    expect(cevapli(BIR, '2027-01-28')).toMatchObject({ currentStage: 'COMPLETED', canProceed: false });
+  });
 });

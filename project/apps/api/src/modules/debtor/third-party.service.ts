@@ -32,8 +32,8 @@ import {
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT, externalCaseReceiptsWhere } from "./external-case-receipts";
 import { toTurkeyCalendarDay, turkeyToday } from "@/common/turkey-calendar";
-import { showDay } from "../legal-deadline/execution-period";
-import { NEXT_NOTICE, noticeDayOf, noticeName, noticePeriod, previousNoticeBlock, servedDayOf, servedLongEnough, type NoticeStage } from "./garnishment-notice-period"; // 89 süreleri tek yerden, tebliğ gününden
+import { calendarDay, showDay } from "../legal-deadline/execution-period";
+import { NEXT_NOTICE, noticeDayOf, noticeName, noticePeriod, previousNoticeBlock, servedDayOf, servedLongEnough, timelyAnswerStage, type NoticeStage } from "./garnishment-notice-period"; // 89 süreleri tek yerden, tebliğ gününden
 import { readApprovedTexts } from "../template-engine/document-text-approval";
 import { officialTextNotice } from "../template-engine/official-notice-texts";
 
@@ -287,7 +287,7 @@ export class ThirdPartyService {
   // ==================== OVERDUE ALERTS ====================
 
   /**
-   * Süresi dolmuş, cevap gelmemiş ihbarnameler. Süre tebliğ gününden sayılır; tebliğ günü olmayan kayıt gecikmiş sayılmaz.
+   * Süresi dolmuş, süresinde cevap gelmemiş ihbarnameler. Süre tebliğ gününden sayılır; tebliğ günü olmayan kayıt gecikmiş sayılmaz.
    *
    * <remarks>Çağrıldığı yerler: ThirdPartyController.getOverdueIhbarnames() → GET /third-parties/overdue.</remarks>
    */
@@ -296,7 +296,6 @@ export class ThirdPartyService {
       where: {
         tenantId,
         ...(caseFilter ? { caseDebtor: { case: caseFilter } } : {}), // F02 P3 tarama S4: okuma ucu, bayrak açıkken
-        responseDate: null,
         OR: [
           { ihbarname89_1_served_on: servedLongEnough("89_1"), ihbarname89_2_date: null, ihbarname89_3_date: null },
           { ihbarname89_2_served_on: servedLongEnough("89_2"), ihbarname89_3_date: null },
@@ -314,6 +313,7 @@ export class ThirdPartyService {
     });
 
     return overdueThirdParties
+      .filter((tp) => !timelyAnswerStage(tp)) // geç verilen cevap ihbarnamenin süresini durdurmaz
       .map((tp) => ({ ...tp, daysOverdue: this.calculateDaysOverdue(tp) }))
       .filter(({ daysOverdue }) => daysOverdue > 0);
   }
@@ -342,8 +342,9 @@ export class ThirdPartyService {
     canProceed: boolean;
     message: string;
   } {
-    // Cevap alındıysa tamamlandı
-    if (thirdParty.responseDate) {
+    const stage = this.latestStage(thirdParty);
+    // Süresinde (ya da süresi bilinemeyen) cevap zinciri tamamlar; geç cevap sonraki ihbarnameyi engellemez (İİK m. 89)
+    if (thirdParty.responseDate && (!stage || timelyAnswerStage(thirdParty))) {
       return {
         currentStage: "COMPLETED",
         currentStatus: "CEVAP_ALINDI",
@@ -354,16 +355,16 @@ export class ThirdPartyService {
       };
     }
 
-    const stage = this.latestStage(thirdParty);
     if (stage) {
       const name = noticeName(stage);
       const next = NEXT_NOTICE[stage];
       const base = { currentStage: stage, currentStatus: thirdParty[`ihbarname${stage}_status`] ?? null };
       const period = noticePeriod(thirdParty, stage);
+      const lateAnswer = thirdParty.responseDate ? ` Üçüncü kişinin ${showDay(calendarDay(new Date(thirdParty.responseDate)))} günlü cevabı süresinde verilmemiş; cevabı ayrıca değerlendirin.` : "";
       if (!period) {
-        return { ...base, nextAction: "ENTER_SERVICE_DAY", daysRemaining: null, canProceed: false, message: `${name} tebliğ günü girilmemiş: süre başlamadı${next ? `, ${noticeName(next)} hazırlanamaz` : ""}.` };
+        return { ...base, nextAction: "ENTER_SERVICE_DAY", daysRemaining: null, canProceed: false, message: `${name} tebliğ günü girilmemiş: süre başlamadı${next ? `, ${noticeName(next)} hazırlanamaz` : ""}.${lateAnswer}` };
       }
-      const note = period.holidayNote ? ` ${period.holidayNote}` : "";
+      const note = `${period.holidayNote ? ` ${period.holidayNote}` : ""}${lateAnswer}`;
       if (period.daysLeft >= 0) {
         return {
           ...base, nextAction: "WAIT_RESPONSE", daysRemaining: period.daysLeft, canProceed: false,

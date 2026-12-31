@@ -552,8 +552,7 @@ export class SchedulerService {
                 // ThirdParty'de tenant İLİŞKİSİ yok (yalnız skaler); yol: caseDebtor.case.tenant
                 caseDebtor: { case: { tenant: ACTIVE_TENANT_WHERE } },
                 ihbarname89_1_served_on: servedLongEnough('89_1'),
-                ihbarname89_2_date: null,
-                responseDate: null,
+                ihbarname89_2_date: null, // cevaplı kayıt da okunur: geç cevap engel değildir, kararı previousNoticeBlock() verir
               },
               include: {
                 caseDebtor: {
@@ -576,7 +575,6 @@ export class SchedulerService {
                 caseDebtor: { case: { tenant: ACTIVE_TENANT_WHERE } },
                 ihbarname89_2_served_on: servedLongEnough('89_2'),
                 ihbarname89_3_date: null,
-                responseDate: null,
               },
               include: {
                 caseDebtor: {
@@ -795,14 +793,13 @@ export class SchedulerService {
       this.db.thirdParty.findMany({
         where: {
           tenantId,
-          responseDate: null,
           ihbarname89_3_date: null,
           OR: [
             { ihbarname89_1_served_on: servedLongEnough('89_1'), ihbarname89_2_date: null },
             { ihbarname89_2_served_on: servedLongEnough('89_2') },
           ],
         },
-        select: { ihbarname89_1_date: true, ihbarname89_1_served_on: true, ihbarname89_2_date: true, ihbarname89_2_served_on: true },
+        select: { ihbarname89_1_date: true, ihbarname89_1_served_on: true, ihbarname89_2_date: true, ihbarname89_2_served_on: true, responseDate: true },
       }).then((rows) => rows.filter((row) => !previousNoticeBlock(row, row.ihbarname89_2_date ? '89_3' : '89_2')).length),
       // Bekleyen dış dosyalar
       this.db.externalCase.count({
