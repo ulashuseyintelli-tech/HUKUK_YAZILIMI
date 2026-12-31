@@ -301,6 +301,7 @@ model Tenant {
   // canonical tenant karsi iliskisi.
   cpeExecutionRecords CpeExecutionRecord[] @relation("CpeExecutionRecordTenant")
   unownedExpenses UnownedExpense[] // soru 14-A
+  documentTextApprovals DocumentTextApproval[]
 
   @@index([slug])
   @@index([accountType])
@@ -9371,6 +9372,24 @@ model InterestCalculationRecord {
   case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, caseId, createdAt])
+}
+
+// Belge metni onayı (yalnız eklenir): son olay ONAY ve sürüm + özet bugünkü metinle aynıysa metin onaylıdır
+model DocumentTextApproval {
+  id          String   @id @default(cuid())
+  tenantId    String
+  textKey     String
+  version     String
+  digest      String
+  decision    String // ONAY | GERI_ALMA
+  fullText    String // karar anında ekranda görülen metin
+  note        String?
+  decidedById String
+  createdAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, textKey, createdAt])
 }
 
 // Faiz Segment Logu
