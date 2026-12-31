@@ -39,6 +39,8 @@ import {
 } from './invoice-claim-item.policy';
 import { interestWriteData, normalizeInterestWriteIntent } from './interest-write-admission';
 import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions, reference } from '../interest-engine/calc-prep/claim-rate-records';
+import { isTlDeposit } from '../interest-engine/calc-prep/rate-coverage';
+import type { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { parseTtk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { issueDateSourceOf, normalizeFeeDay } from './claim-item-fee-day';
@@ -1359,6 +1361,13 @@ export class ClaimItemService {
       if ('interestRateSchedule' in patch) {
         const rows = parseClaimRateSchedule(patch.interestRateSchedule, currency);
         patch.interestRateSchedule = rows.length > 0 ? rows : null;
+      }
+      if ('interestRateSchedule' in patch || 'interestTypeCode' in patch) {
+        const schedule = ('interestRateSchedule' in patch ? patch.interestRateSchedule : existing.interestRateSchedule) as Array<{ kind?: string }> | null;
+        const type = String(('interestTypeCode' in patch ? patch.interestTypeCode : existing.interestTypeCode) ?? '') as InterestTypeCode;
+        if (schedule?.length && schedule.some((row) => row.kind === 'MEVDUAT_BANKA') !== isTlDeposit(type)) {
+          throw new ClaimRateRecordError('TL mevduat banka yazısı yalnız TL mevduat faizi türünde yazılır ve o türde başka oran yazılmaz. Önce faiz türünü ya da oran çizelgesini düzeltin.');
+        }
       }
       if ('paymentConversions' in patch) {
         const rows = parsePaymentConversions(patch.paymentConversions, currency);

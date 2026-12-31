@@ -510,7 +510,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /cases/:id/debtors/notifications", "PATCH /cases/:id/debtors/:caseDebtorId/notification", "GET /cases/:id/lawyers",
     "POST /cases/:id/lawyers", "DELETE /cases/:id/lawyers/:caseLawyerId", "PATCH /cases/:id/lawyers/:caseLawyerId", "GET /cases/:id/staff",
     "POST /cases/:id/staff", "DELETE /cases/:id/staff/:caseStaffId", "PATCH /cases/:id/staff/:caseStaffId", "GET /cases/:id/dues",
-    "POST /cases/:id/dues", "DELETE /cases/:id/dues/:dueId",
+    "POST /cases/:id/dues", "POST /cases/:id/dues/minimum-recovery", "DELETE /cases/:id/dues/:dueId",
   ],
   "claim-engine/claim-engine.controller.ts": [
     "alacak hesabı",

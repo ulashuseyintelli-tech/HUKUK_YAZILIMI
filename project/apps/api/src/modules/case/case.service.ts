@@ -33,6 +33,8 @@ import { loadCaseClaimSummaries } from "./case-claim-total";
 import { canChangeCaseClientVisibility, lockCaseClientVisibilityActor } from "./case-client-visibility";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
+import { buildMinimumRecoveryDue, isMinimumRecoveryReference } from "./minimum-recovery-claim";
+import { MINIMUM_RECOVERY_KIND, PROPOSAL_STATUS } from "../interest-engine/rates/rate-candidates";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
 import { AttorneyFeeBasis, assertAttorneyFeeBasisMatchesItemType } from "../claim-item/attorney-fee-basis";
 import { interestWriteData, normalizeInterestWriteIntent } from "../claim-item/interest-write-admission";
@@ -5277,6 +5279,7 @@ export class CaseService {
       // Eksik değer DOSYA para birimini alır; açık değer FR-7 A denetiminden geçer. Çevirme yapılmaz.
       const currency = data.currency === undefined ? caseRow.currency : data.currency;
       assertCaseClaimCurrency(caseRow.currency, currency);
+      await this.assertSingleMinimumRecoveryInTx(tx, tenantId, caseId, data.sourceDocumentNo, true);
 
       const intent = buildCaseDueCreateIntent(caseId, data, String(currency));
       const request = await officeApproval.createPendingRequestInTransaction(
@@ -5300,6 +5303,46 @@ export class CaseService {
         message: CASE_DUE_CREATE_REQUESTED_MESSAGE,
       };
     });
+  }
+
+  /**
+   * TTK m.1530/7 asgari giderim tutarını, büronun onayladığı ilandan okuyup kalem ekleme onayına gönderir (S26).
+   *
+   * <remarks>Çağrıldığı yerler: CaseController.requestMinimumRecovery() → POST /cases/:id/dues/minimum-recovery</remarks>
+   */
+  async requestMinimumRecovery(tenantId: string, caseId: string, input: { claimItemId: string; year: number }, actorUserId: string): Promise<CaseDueCreateRequestResult> {
+    // Yetkisiz hesap, alacağın durumunu ret iletisinden öğrenmesin
+    await this.prisma.$transaction((tx) => this.assertDueWriteAuthorityInTx(tx, tenantId, caseId, actorUserId));
+    const claim = await this.prisma.claimItem.findFirst({
+      where: { id: input.claimItemId, caseId, tenantId },
+      select: { id: true, status: true, itemType: true, currency: true, interestTypeCode: true, interestStartDate: true, ttk1530Terms: true },
+    });
+    if (!claim) throw new NotFoundException("Alacak kalemi bulunamadı");
+    const office = await this.prisma.office.findUnique({ where: { tenantId }, select: { id: true } });
+    const approved = office && await this.prisma.rateProposal.findFirst({
+      where: { tenantId: office.id, kind: MINIMUM_RECOVERY_KIND, status: PROPOSAL_STATUS.APPROVED, validFrom: new Date(Date.UTC(input.year, 0, 1)) },
+      orderBy: { decidedAt: "desc" },
+      select: { amount: true, sourceRef: true },
+    });
+    return this.createDue(tenantId, caseId, buildMinimumRecoveryDue(claim, input.year, approved, turkeyToday()), actorUserId);
+  }
+
+  /** Aynı alacak için ikinci asgari giderim istenmez; talepte bekleyen onaya da bakılır. */
+  private async assertSingleMinimumRecoveryInTx(tx: Prisma.TransactionClient, tenantId: string, caseId: string, reference: unknown, checkPending: boolean): Promise<void> {
+    if (!isMinimumRecoveryReference(reference)) return;
+    const existing = await tx.claimItem.count({ where: { tenantId, caseId, referenceNo: reference, status: { not: "CANCELLED" } } });
+    const pending = checkPending ? await tx.officeApprovalRequest.count({
+      where: {
+        tenantId, targetType: CLAIM_ITEM_CASE_TARGET_TYPE, targetRef: caseId, status: "PENDING_APPROVAL",
+        savedIntent: { path: ["due", "sourceDocumentNo"], equals: reference },
+      },
+    }) : 0;
+    if (existing + pending > 0) {
+      throw new ConflictException({
+        code: "MINIMUM_RECOVERY_ALREADY_REQUESTED",
+        message: existing > 0 ? "Bu alacak için asgari giderim tutarı zaten yazılmış." : "Bu alacağın asgari giderim talebi zaten onay bekliyor.",
+      });
+    }
   }
 
   /**
@@ -5336,6 +5379,7 @@ export class CaseService {
     this.assertDueCreationAdmission([data]);
     const normalizedInterest = this.normalizeDueInterestForWrite(data, req.requesterUserId);
     assertCaseClaimCurrency(caseRow.currency, intent.due.currency);
+    await this.assertSingleMinimumRecoveryInTx(tx, req.tenantId, intent.caseId, data.sourceDocumentNo, false);
 
     const created = await this.writeDueWithBridgeInTx(tx, req.tenantId, intent.caseId, data, intent.due.currency, normalizedInterest, req.requesterUserId);
     await this.auditService.logInTransaction(tx, {

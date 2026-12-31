@@ -12,6 +12,7 @@
  * - Sözleşme türünde (CONTRACTUAL / COMMERCIAL_FIXED) günün oranı temerrüt satırı, yoksa akdi satırdır; ikisi de yoksa oran
  *   yoktur (kalemin tek sabit oranına düşülmez).
  * - Banka yazısı satırı varsa seçilen türün oranı yalnız o satırlardan gelir.
+ * - TL mevduat faizi yalnız TL mevduat banka yazısı satırından hesaplanır; oran tablosuna ve sözleşme oranına düşülmez.
  * - Döviz alacağında sözleşme türü sözleşme satırı, diğer türler banka yazısı satırı ister; yoksa oran yoktur.
  * - TL alacakta başka tür seçiliyken bütün akdi satırların bitişi yazılıysa bunlar vadeye kadarki akdi dönemdir (AKDI-05):
  *   o günlerde akdi oran, yüksek ya da düşük olmasına bakılmadan uygulanır; dönem bitince seçilen türün oranı işler.
@@ -36,6 +37,7 @@ import { ClaimBucket, InterestTypeCode } from '../types/domain.types';
 import { RateEntry } from '../rates/rate-entry.entity';
 import type { CoverageMap } from '../rates/coverage-map.builder';
 import { rateRowOn } from '../rates/rate-selection';
+import { isBankRate } from './claim-rate-records';
 import { addDays, calculateDays } from '../segments/day-count-calculator';
 
 /** Kapsanmayan dönem; iki uç da DAHİL (ISO YYYY-MM-DD). */
@@ -67,6 +69,9 @@ export interface RateLinePiece {
   warnings: string[];
 }
 
+/** Bankalarca (1475 m.14, 4857 m.34) ya da kamu bankalarınca uygulanan en yüksek TL mevduat faizi. */
+export const isTlDeposit = (type: InterestTypeCode): boolean => type === InterestTypeCode.MEVDUAT_TL_BANKALARCA || type === InterestTypeCode.MEVDUAT_TL_KAMU;
+
 type DayRate = Omit<RateLinePiece, 'from' | 'toExclusive'>;
 
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
@@ -80,7 +85,7 @@ const percentText = (rate: number): string => `%${Number(rateToPercent(rate).toF
  */
 export function closedContractPeriod(bucket: Pick<ClaimBucket, 'currency' | 'rateSchedule' | 'interestType' | 'fixedRate'>): NonNullable<ClaimBucket['rateSchedule']> {
   if (bucket.currency !== 'TRY' || bucket.fixedRate !== undefined || requiresFixedRate(bucket.interestType)) return [];
-  const rows = (bucket.rateSchedule ?? []).filter((row) => row.kind !== 'DOVIZ_BANKA');
+  const rows = (bucket.rateSchedule ?? []).filter((row) => !isBankRate(row.kind));
   return rows.every((row) => row.kind === 'AKDI' && !!row.validTo) ? rows : [];
 }
 
@@ -107,6 +112,11 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
     return bucket.fixedRate === undefined
       ? null
       : { annualRate: bucket.fixedRate, rateId: 'FIXED', rateSource: 'Sabit Oran', warnings: [] };
+  }
+
+  if (isTlDeposit(bucket.interestType)) {
+    const row = rateRowOn(day, schedule.filter((entry) => entry.kind === 'MEVDUAT_BANKA'));
+    return row ? fromSchedule(row) : null;
   }
 
   const period = closedContractPeriod(bucket);
@@ -159,7 +169,7 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
 
 /** Sözleşme oranı (akdi / temerrüt) çizelgede yazılı mı? Yazılıysa kalemin tek oran alanı aranmaz. */
 export function hasContractSchedule(schedule: ClaimBucket['rateSchedule']): boolean {
-  return (schedule ?? []).some((row) => row.kind !== 'DOVIZ_BANKA');
+  return (schedule ?? []).some((row) => !isBankRate(row.kind));
 }
 
 /** Döviz alacağında faiz yalnız alacağa bağlı, kaynağı yazılı çizelgeden hesaplanır (sözleşme ya da banka yazısı). */

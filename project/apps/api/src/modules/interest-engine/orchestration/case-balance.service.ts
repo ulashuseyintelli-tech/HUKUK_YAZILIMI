@@ -36,7 +36,8 @@ import type { LedgerPaymentRow, CollectionRow, PaymentMapDiagnostic } from '../c
 import { classifyCurrency, groupByCurrency } from '../calc-prep/currency-grouper';
 import type { CurrencyGroupDiagnostic } from '../calc-prep/currency-grouper';
 import { deriveRateRequirements } from '../calc-prep/rate-requirements';
-import { accrualPeriodOf, findUncoveredRateBuckets } from '../calc-prep/rate-coverage';
+import { depositPeriodStop } from '../calc-prep/claim-rate-records';
+import { accrualPeriodOf, findUncoveredRateBuckets, isTlDeposit } from '../calc-prep/rate-coverage';
 import type { UncoveredRateBucket } from '../calc-prep/rate-coverage';
 import {
   computedPrincipalFreeInterest,
@@ -92,10 +93,13 @@ const uncoveredReason = (bucket: { interestType: InterestTypeCode; currency: str
  * Kovanın türü faiz türü listesinde "hesaplanmıyor" ise nedeni (K-19): oran tablosunda satır bulunsa da hesaplanmaz. Tek
  * istisna, türün para birimindeki alacağa kaynağıyla yazılmış banka yazısı oranıdır (3095 m.4/a).
  */
-const unsupportedReasonOf = (bucket: ClaimBucket): string | null =>
-  bucket.nonAccruing || (rateAppliesToCurrency(bucket.interestType, bucket.currency) && bucket.rateSchedule?.some((row) => row.kind === 'DOVIZ_BANKA'))
-    ? null
+const unsupportedReasonOf = (bucket: ClaimBucket): string | null => {
+  const bankRate = isTlDeposit(bucket.interestType) ? 'MEVDUAT_BANKA' : 'DOVIZ_BANKA';
+  if (bucket.nonAccruing) return null;
+  return rateAppliesToCurrency(bucket.interestType, bucket.currency) && bucket.rateSchedule?.some((row) => row.kind === bankRate)
+    ? depositPeriodStop(bucket)
     : unsupportedInterestReason(bucket.interestType);
+};
 
 /** Hesaplanmayan türdeki anapara, faizi çözülemeyen anapara olarak taşınır; ön izleme ile dosya hesabı aynı nedenle durur. */
 function carryUnsupportedTypes(asm: ClaimBucketAssemblyResult): ClaimBucketAssemblyResult {

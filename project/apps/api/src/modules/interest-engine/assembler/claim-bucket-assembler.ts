@@ -31,7 +31,7 @@ import {
 } from '../mapping/interest-type-bridge';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { requiresFixedRate, percentToRate } from '@shared/types';
-import type { PaymentConversionRow } from '../calc-prep/claim-rate-records';
+import { isBankRate, type PaymentConversionRow } from '../calc-prep/claim-rate-records';
 import { buildRateLine, hasContractSchedule } from '../calc-prep/rate-coverage';
 import { addDays } from '../segments/day-count-calculator';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
@@ -573,7 +573,7 @@ export function resolvePrincipalInterest(
     const startDate = startDateOf(item, resolved, caseInterest) ?? undefined;
     if (!requiresFixedRate(interestTypeCode)) return { ...row, kind: 'VARIABLE', interestTypeCode, startDate };
     // Çizelge varsa belgeye takip günündeki sözleşme oranı yazılır
-    const agreed = (item.rateSchedule ?? []).filter((r) => r.kind !== 'DOVIZ_BANKA');
+    const agreed = (item.rateSchedule ?? []).filter((r) => !isBankRate(r.kind));
     const filingDay = caseInterest?.enforcementProceedingDate ?? startDate;
     const fixedRate = agreed.length > 0
       ? (filingDay && buildRateLine({ ...row, id: item.id, currency: 'TRY', startDate: filingDay, interestType: interestTypeCode, dayCountBasis: 365, rateSchedule: agreed }, [], filingDay, addDays(filingDay, 1)).pieces[0]?.annualRate) || null

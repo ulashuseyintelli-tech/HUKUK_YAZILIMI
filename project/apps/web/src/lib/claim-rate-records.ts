@@ -4,12 +4,13 @@
  *
  * Çağrıldığı yerler: ClaimRecordModals (dosya sayfası), RateScheduleRows ve ProfessionalClaimItemForm (sihirbaz ön izlemesi).
  */
-export type ClaimRateKind = "AKDI" | "TEMERRUT" | "DOVIZ_BANKA";
+export type ClaimRateKind = "AKDI" | "TEMERRUT" | "DOVIZ_BANKA" | "MEVDUAT_BANKA";
 
 export const CLAIM_RATE_KIND_LABELS: Record<ClaimRateKind, string> = {
   AKDI: "Akdi faiz (sözleşme)",
   TEMERRUT: "Temerrüt faizi (sözleşme)",
   DOVIZ_BANKA: "Banka yazısı (döviz mevduatı)",
+  MEVDUAT_BANKA: "Banka yazısı (en yüksek TL mevduat faizi)",
 };
 
 /** Çek / senet kaydıyla açılan kalemde açılış beyanı gönderilmez: yazılan oran dönemleri de onaya gitmez, bu söylenir. */
@@ -37,9 +38,11 @@ export const toRateRowForm = (row: ClaimRateRow): RateRowForm => ({
   sourceReference: row.sourceReference,
 });
 
-/** Banka yazısı oranı yalnız döviz alacağında sunulur. */
-export const rateKindsFor = (currency: string): ClaimRateKind[] =>
-  currency === "TRY" ? ["AKDI", "TEMERRUT"] : ["DOVIZ_BANKA", "AKDI", "TEMERRUT"];
+/** TL mevduat faizi türünde (sunucu ya da form kodu) yalnız banka yazısı; döviz banka yazısı yalnız döviz alacağında. */
+export const isTlDepositType = (interestType?: string | null): boolean =>
+  ["MEVDUAT_TL_BANKALARCA", "MEVDUAT_TL_KAMU", "BANKA_TL", "KAMU_BANKA_TL"].includes(interestType ?? "");
+export const rateKindsFor = (currency: string, interestType?: string | null): ClaimRateKind[] =>
+  currency !== "TRY" ? ["DOVIZ_BANKA", "AKDI", "TEMERRUT"] : isTlDepositType(interestType) ? ["MEVDUAT_BANKA"] : ["AKDI", "TEMERRUT"];
 
 /** "40,5" ya da "40.5" → sayı; başka biçim (binlik ayraç dahil) null. */
 export function decimalInput(text: string): number | null {
@@ -52,13 +55,13 @@ export const sourceMissing = (text: string): boolean => text.trim().length < 3 |
 export const trDay = (day: string): string => day.slice(0, 10).split("-").reverse().join(".");
 
 /** Form satırlarını denetler. Hatalı satır atlanmaz; ilk hata satır numarasıyla döner. */
-export function parseRateRows(forms: readonly RateRowForm[], currency: string): { rows: ClaimRateRow[] } | { error: string } {
+export function parseRateRows(forms: readonly RateRowForm[], currency: string, interestType?: string | null): { rows: ClaimRateRow[] } | { error: string } {
   const rows: ClaimRateRow[] = [];
   for (const [index, form] of forms.entries()) {
     const fail = (text: string) => ({ error: `${index + 1}. satır: ${text}` });
-    if (!form.kind || !rateKindsFor(currency).includes(form.kind)) return fail("oran türünü seçin.");
+    if (!form.kind || !rateKindsFor(currency, interestType).includes(form.kind)) return fail("oran türünü seçin.");
     if (!form.validFrom) return fail("oranın başlangıç gününü yazın.");
-    if (form.kind === "DOVIZ_BANKA" && !form.validTo) return fail("banka yazısındaki oranın bitiş gününü yazın.");
+    if ((form.kind === "DOVIZ_BANKA" || form.kind === "MEVDUAT_BANKA") && !form.validTo) return fail("banka yazısındaki oranın bitiş gününü yazın.");
     if (form.validTo && form.validTo < form.validFrom) return fail("oranın bitişi başlangıcından önce olamaz.");
     const annualRatePercent = decimalInput(form.annualRatePercent);
     if (annualRatePercent === null || annualRatePercent > 1000) return fail("yıllık oranı sıfırdan büyük bir sayı olarak yazın.");

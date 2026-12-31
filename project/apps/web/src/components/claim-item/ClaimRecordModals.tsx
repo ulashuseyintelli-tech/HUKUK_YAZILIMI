@@ -5,7 +5,7 @@ import { api, type CollectionDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { turkeyCalendarDate, turkeyToday } from "@/lib/turkey-calendar";
-import { decimalInput, parseRateRows, sourceMissing, toRateRowForm, trDay, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
+import { decimalInput, isTlDepositType, parseRateRows, sourceMissing, toRateRowForm, trDay, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
 import { TTK1530_BASIS_LABELS, TTK1530_SUBJECT_LABELS } from "./claim-item-labels";
 import { RateScheduleRows } from "./RateScheduleRows";
 
@@ -33,6 +33,7 @@ export interface StoredTtk1530Terms {
 export interface ClaimRecordItem {
   id: string;
   currency: string;
+  interestTypeCode?: string | null;
   interestRateSchedule?: ClaimRateRow[] | null;
   paymentConversions?: StoredPaymentConversion[] | null;
   ttk1530Terms?: StoredTtk1530Terms | null;
@@ -55,11 +56,13 @@ export interface ModalProps {
 const ALAN = "w-full rounded border px-2 py-1.5 text-xs";
 
 /** Ortak pencere: gönderir, sunucunun ret nedenini yazar. Kayıt ikinci kişinin onayıyla değişir. */
-export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, children }: ModalProps & {
+export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, gonderim, children }: ModalProps & {
   baslik: string;
   aciklama: string;
   /** İstek gövdesi ya da kullanıcıya yazılacak hata. */
   govde: () => Record<string, unknown> | string;
+  /** Verilmezse kalem güncelleme talebi gönderilir. */
+  gonderim?: (yuk: Record<string, unknown>) => Promise<unknown>;
   children: ReactNode;
 }) {
   const id = useId();
@@ -72,7 +75,7 @@ export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, a
     setGonderiliyor(true);
     setHata(null);
     try {
-      await api.put(`/claim-items/${item.id}`, yuk);
+      await (gonderim ? gonderim(yuk) : api.put(`/claim-items/${item.id}`, yuk));
       onRequested(`${kalemAdi}: ${baslik.toLocaleLowerCase("tr-TR")} onaya gönderildi. İkinci kişi onaylayana kadar hesap değişmez.`);
     } catch (error) {
       setHata({ metin: toActionErrorMessage(error, "Onaya gönderilemedi. Girdiğiniz bilgi duruyor; yeniden deneyin."), bilgi: JSON.stringify(yuk) });
@@ -117,16 +120,18 @@ export function RateScheduleModal(props: ModalProps) {
     <KayitPenceresi
       {...props}
       baslik="Oran çizelgesi"
-      aciklama={item.currency === "TRY"
+      aciklama={isTlDepositType(item.interestTypeCode)
+        ? "Bankaların bir yıllık mevduata fiilen uyguladığı en yüksek oranı yazın. İlk satır faizin başladığı günde başlar, her satır bir yıl sürer; yıl dönümünde yeni oran ayrı satıra yazılır. Yazılmayan dönemde hesap durur."
+        : item.currency === "TRY"
         ? "Sözleşmedeki oran dönemden döneme değişiyorsa yazın. Dönemi olmayan günde hesap durur; tek oran o günlere uygulanmaz."
         : `${item.currency} alacağının faizi yalnız buradaki kaynağı yazılı oranlarla hesaplanır. Türk Lirası oranları uygulanmaz.`}
       govde={() => {
         if (rows.length === 0 && kayitli.length === 0) return "En az bir dönem ekleyin.";
-        const sonuc = parseRateRows(rows, item.currency);
+        const sonuc = parseRateRows(rows, item.currency, item.interestTypeCode);
         return "error" in sonuc ? sonuc.error : { interestRateSchedule: sonuc.rows };
       }}
     >
-      <RateScheduleRows rows={rows} currency={item.currency} onChange={setRows} />
+      <RateScheduleRows rows={rows} currency={item.currency} interestType={item.interestTypeCode} onChange={setRows} />
       {rows.length === 0 && kayitli.length > 0 && <p role="status" className="text-xs text-amber-800">Bütün dönemler kaldırıldı; onaylanırsa çizelge silinir.</p>}
     </KayitPenceresi>
   );

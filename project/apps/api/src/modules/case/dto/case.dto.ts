@@ -431,6 +431,15 @@ export class CreateDueDto extends DueDto {
   isPrimary?: boolean;
 }
 
+/** POST /cases/:id/dues/minimum-recovery: tutar istemciden alınmaz. */
+export class MinimumRecoveryRequestDto {
+  @IsString()
+  claimItemId: string;
+
+  @IsInt()
+  year: number;
+}
+
 export class UpdateDueDto {
   @IsEnum(DueType)
   @IsOptional()

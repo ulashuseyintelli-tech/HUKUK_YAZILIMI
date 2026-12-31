@@ -4,7 +4,7 @@ import { InterestTypeCode, rateToPercent, requiresFixedRate } from '@shared/type
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { ClaimItemInput } from '../interest-engine/assembler/claim-bucket-assembler';
-import { ClaimRateRecordError, parseClaimRateSchedule, reference, toBucketRateSchedule, type ClaimRateRow } from '../interest-engine/calc-prep/claim-rate-records';
+import { ClaimRateRecordError, isBankRate, parseClaimRateSchedule, reference, toBucketRateSchedule, type ClaimRateRow } from '../interest-engine/calc-prep/claim-rate-records';
 import {
   CONTRACT_RATE_KINDS,
   LIMIT_FACTOR,
@@ -203,7 +203,7 @@ export class ClaimInterestChoiceService {
     if (exceeded('AKDI').length === 0) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
 
     const limitPercent = (kind: ContractRateKind): number => percentOf(legal.annualRate * LIMIT_FACTOR[kind].factor);
-    const highest = Math.max(single ? (fixed as number) : 0, ...rows.filter((row) => row.kind !== 'DOVIZ_BANKA').map((row) => row.annualRatePercent));
+    const highest = Math.max(single ? (fixed as number) : 0, ...rows.filter((row) => !isBankRate(row.kind)).map((row) => row.annualRatePercent));
     const declared = (chosen: InterestChoiceCode, rateKind: ContractRateKind | null, maxRatePercent: number) =>
       ({ kind: 'TBK_SINIR' as const, chosen, bothMerchants: true, rateKind, maxRatePercent });
     const options: Plan['options'] = [

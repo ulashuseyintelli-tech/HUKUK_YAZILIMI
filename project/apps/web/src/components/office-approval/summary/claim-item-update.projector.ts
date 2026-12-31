@@ -63,7 +63,7 @@ function datePart(value: unknown): string {
   return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
-const RATE_KIND_LABELS: Record<string, string> = { AKDI: "Akdi faiz", TEMERRUT: "Temerrüt faizi", DOVIZ_BANKA: "Banka yazısı" };
+const RATE_KIND_LABELS: Record<string, string> = { AKDI: "Akdi faiz", TEMERRUT: "Temerrüt faizi", DOVIZ_BANKA: "Banka yazısı", MEVDUAT_BANKA: "Banka yazısı (TL mevduat)" };
 
 const trDay = (value: unknown): string => datePart(value).split("-").reverse().join(".");
 const trNumber = (value: unknown): string => {

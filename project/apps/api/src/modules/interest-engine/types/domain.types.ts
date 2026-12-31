@@ -101,7 +101,7 @@ export const ClaimBucketSchema = z.object({
     .array(
       z.object({
         id: z.string().min(1),
-        kind: z.enum(['AKDI', 'TEMERRUT', 'DOVIZ_BANKA']),
+        kind: z.enum(['AKDI', 'TEMERRUT', 'DOVIZ_BANKA', 'MEVDUAT_BANKA']),
         validFrom: z.string().regex(isoDateRegex),
         validTo: z.string().regex(isoDateRegex).nullable().optional(),
         annualRate: z.number().positive(),

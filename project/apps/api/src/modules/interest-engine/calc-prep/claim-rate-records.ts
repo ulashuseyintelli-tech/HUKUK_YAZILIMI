@@ -5,6 +5,8 @@
  * - AKDI: sözleşmedeki akdi faiz · TEMERRUT: sözleşmede ayrıca yazılı temerrüt faizi. Sabit oranda bitiş boş olabilir.
  * - DOVIZ_BANKA: devlet bankasının yazısındaki, bir yıllık vadeli döviz hesabına ödediği en yüksek oran (3095 m.4/a).
  *   Bitişi yazılmalıdır; gelecek dönemin oranı varsayılmaz.
+ * - MEVDUAT_BANKA: TL alacakta bankaların bir yıllık mevduata fiilen uyguladığı en yüksek oran (1475 m.14, 4857 m.34). Faiz
+ *   başlangıcındaki oran bir yıl sabit kalır ve yıl dönümünde yenilenir (9. HD, 06.11.2025, E. 2025/6611, K. 2025/8610).
  * Ödeme çevrimi (`ClaimItem.paymentConversions`): alacaktan farklı para biriminde alınan ödemenin, ödeme günü kuruyla bu
  * alacağın para birimine çevrilmesi. Kur, yabancı paranın bir biriminin TL karşılığıdır.
  *
@@ -22,7 +24,7 @@ import type { ClaimBucket, Payment } from '../types/domain.types';
 import { isSupportedCurrency } from '../types/common.types';
 import { addDays } from '../segments/day-count-calculator';
 
-export const CLAIM_RATE_KINDS = ['AKDI', 'TEMERRUT', 'DOVIZ_BANKA'] as const;
+export const CLAIM_RATE_KINDS = ['AKDI', 'TEMERRUT', 'DOVIZ_BANKA', 'MEVDUAT_BANKA'] as const;
 export type ClaimRateKind = (typeof CLAIM_RATE_KINDS)[number];
 
 export interface ClaimRateRow {
@@ -53,8 +55,19 @@ export interface PaymentConversionRow {
 export class ClaimRateRecordError extends Error {}
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const KIND_LABEL: Record<ClaimRateKind, string> = { AKDI: 'Akdi faiz', TEMERRUT: 'Temerrüt faizi', DOVIZ_BANKA: 'Banka yazısı' };
+const KIND_LABEL: Record<ClaimRateKind, string> = { AKDI: 'Akdi faiz', TEMERRUT: 'Temerrüt faizi', DOVIZ_BANKA: 'Banka yazısı', MEVDUAT_BANKA: 'TL mevduat banka yazısı' };
 const MAX_ROWS = 200;
+
+/** Oran bankadan sorulup yazılmıştır; sözleşme oranı değildir. */
+export const isBankRate = (kind: ClaimRateKind): boolean => kind === 'DOVIZ_BANKA' || kind === 'MEVDUAT_BANKA';
+
+/** Bir yıl sonraki aynı gün; 29 Şubat'ın yıl dönümü 28 Şubat'tır, sonraki artık yılda yeniden 29 Şubat olur. */
+const nextAnniversary = (from: string): string => {
+  const year = Number(from.slice(0, 4)) + 1;
+  const next = `${year}${from.slice(4)}`;
+  if (from.endsWith('-02-28') && year % 4 === 0) return `${year}-02-29`;
+  return from.endsWith('-02-29') ? next.replace('-02-29', '-02-28') : next;
+};
 
 export const record = (value: unknown): Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ClaimRateRecordError('Kayıt biçimi geçersiz.');
@@ -92,7 +105,11 @@ export function parseClaimRateSchedule(value: unknown, claimCurrency: string): C
     const currency = raw.currency ?? claimCurrency;
     if (currency !== claimCurrency) throw new ClaimRateRecordError(`Oran çizelgesi ${String(currency)}, alacak ${claimCurrency}; çizelge alacağın para biriminde olmalı.`);
     if (kind === 'DOVIZ_BANKA' && claimCurrency === 'TRY') throw new ClaimRateRecordError('Banka yazısındaki döviz oranı TL alacağa uygulanmaz.');
-    if (kind === 'DOVIZ_BANKA' && !validTo) throw new ClaimRateRecordError('Banka yazısındaki oranın bitiş günü yazılmalı.');
+    if (kind === 'MEVDUAT_BANKA' && claimCurrency !== 'TRY') throw new ClaimRateRecordError('Banka yazısındaki TL mevduat oranı döviz alacağına uygulanmaz.');
+    if (isBankRate(kind) && !validTo) throw new ClaimRateRecordError('Banka yazısındaki oranın bitiş günü yazılmalı.');
+    if (kind === 'MEVDUAT_BANKA' && (validTo as string) >= nextAnniversary(validFrom)) {
+      throw new ClaimRateRecordError('TL mevduat oranının bir satırı en çok bir yıl sürer; yıl dönümündeki yeni oranı ayrı satır olarak yazın.');
+    }
     return {
       kind,
       currency: claimCurrency,
@@ -102,6 +119,9 @@ export function parseClaimRateSchedule(value: unknown, claimCurrency: string): C
       sourceReference: reference(raw.sourceReference),
     };
   });
+  if (rows.some((row) => row.kind === 'MEVDUAT_BANKA') && rows.some((row) => row.kind !== 'MEVDUAT_BANKA')) {
+    throw new ClaimRateRecordError('TL mevduat oranı ile sözleşme oranı aynı çizelgeye yazılmaz.');
+  }
   rows.sort((a, b) => a.kind.localeCompare(b.kind) || a.validFrom.localeCompare(b.validFrom));
   for (let i = 1; i < rows.length; i++) {
     const [previous, current] = [rows[i - 1], rows[i]];
@@ -163,6 +183,20 @@ export function convertPayment(payment: Payment, row: PaymentConversionRow, clai
     payment: { ...payment, amount, currency: claimCurrency as Payment['currency'] },
     note: `${trDate(payment.date)} günlü ${payment.amount} ${payment.currency} ödeme, ${trDate(row.rateDate)} günlü ${row.rate} kuruyla ${amount} ${claimCurrency} sayıldı (kaynak: ${row.sourceReference}).${late}`,
   };
+}
+
+/**
+ * TL mevduat oranının dönemleri faiz başlangıcının yıl dönümünde mi yenileniyor? Yenilenmiyorsa hesabı durduran cümle. Yıl
+ * içindeki değişme hesaba girmez: fesih (temerrüt) günündeki oran bir yıl sabittir.
+ *
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() (unsupportedReasonOf).</remarks>
+ */
+export function depositPeriodStop(bucket: Pick<ClaimBucket, 'startDate' | 'ibrazTarihi' | 'rateSchedule'>): string | null {
+  const start = bucket.ibrazTarihi || bucket.startDate;
+  const changed = midYearRateChange(start, (bucket.rateSchedule ?? []).filter((row) => row.kind === 'MEVDUAT_BANKA' && row.validFrom > start).map((row) => row.validFrom));
+  return changed
+    ? `TL mevduat faizinde oran, faiz başlangıcı olan ${trDate(start)} gününde belirlenir ve her yıl aynı günde yenilenir; oran çizelgesinde ${trDate(changed)} gününde başlayan dönem buna uymuyor. Dönemleri yıl dönümlerine göre yazın.`
+    : null;
 }
 
 /** Banka yazısı oranı faiz başlangıcından itibaren birer yıllık dönemlerde sabit mi? Dönem içinde değişen gün → o gün. */

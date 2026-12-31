@@ -220,6 +220,20 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     });
   });
 
+  it('S26: TL mevduat banka yazısı yalnız mevduat türünde yazılır; satır dururken tür değiştirilemez', async () => {
+    const deposit = { kind: 'MEVDUAT_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 36.5, sourceReference: 'Sentetik banka yazısı 2' };
+    const f = await fixture('mevduat', {
+      currency: 'TRY', interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: new Date('2025-01-01T00:00:00.000Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
+    });
+    const refused = await put(f, { interestRateSchedule: [deposit] });
+    expect([refused.status, refused.body.message]).toEqual([400, expect.stringContaining('yalnız TL mevduat faizi türünde')]);
+    expect((await approve(f, { interestTypeCode: 'MEVDUAT_TL_BANKALARCA' })).after.interestTypeCode).toBe('MEVDUAT_TL_BANKALARCA');
+    expect((await put(f, { interestRateSchedule: [{ ...deposit, kind: 'AKDI' }] })).status).toBe(400);
+    expect((await approve(f, { interestRateSchedule: [deposit] })).after.interestRateSchedule).toEqual([{ ...deposit, currency: 'TRY' }]);
+    const back = await put(f, { interestTypeCode: 'LEGAL_3095' });
+    expect([back.status, await requests(f.tenantId)]).toEqual([400, 2]);
+  });
+
   it('ilam faizinin dayanağı onayla yazılır, boş metin onayla kaldırır', async () => {
     const f = await fixture('ilam', { itemType: 'ATTORNEY_FEE', attorneyFeeBasis: 'JUDGMENT_AWARDED' });
     const written = await approve(f, { judgmentInterestSource: ' Sentetik ilam hüküm fıkrası 3 ' });

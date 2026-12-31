@@ -19,7 +19,7 @@ import {
   HttpStatus,
 } from "@nestjs/common";
 import { CaseService } from "./case.service";
-import { CreateCaseDto, CreateDueDto, OpeningClaimPreviewRequestDto, UpdateCaseDto, UpdateDueDto } from "./dto/case.dto";
+import { CreateCaseDto, CreateDueDto, MinimumRecoveryRequestDto, OpeningClaimPreviewRequestDto, UpdateCaseDto, UpdateDueDto } from "./dto/case.dto";
 import { CaseOpeningClaimRequestsService } from "./case-opening-claim-requests.service";
 import { HistoricalCaseImportDto } from "./dto/historical-case-import.dto";
 import { isCaseHistoricalImportEnabled } from "./historical-import/case-historical-import";
@@ -692,6 +692,22 @@ export class CaseController {
     @Body() body: CreateDueDto,
   ) {
     return this.caseService.createDue(tenantId, id, body, actorUserId);
+  }
+
+  /**
+   * TTK m.1530/7 asgari giderim tutarını ekleme TALEBİ (iki kişi onayı); tutarı sunucu onaylı ilandan okur.
+   * POST /cases/:id/dues/minimum-recovery → 202
+   */
+  @CaseViewScoped("id")
+  @Post(":id/dues/minimum-recovery")
+  @HttpCode(HttpStatus.ACCEPTED)
+  async requestMinimumRecovery(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("id") id: string,
+    @Body() body: MinimumRecoveryRequestDto,
+  ) {
+    return this.caseService.requestMinimumRecovery(tenantId, id, body, actorUserId);
   }
 
   /**

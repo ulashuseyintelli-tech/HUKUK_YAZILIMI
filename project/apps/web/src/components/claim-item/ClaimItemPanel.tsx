@@ -21,6 +21,7 @@ import { trDay } from "@/lib/claim-rate-records";
 import { CheckPresentmentDays } from "./CheckPresentmentDays";
 import { FeeDayModal, issueDateSourceOf, JudgmentInterestModal, PaymentConversionModal, RateScheduleModal, Ttk1530Modal, type ClaimRecordItem } from "./ClaimRecordModals";
 import { InterestChoiceModal } from "./InterestChoiceModal";
+import { MinimumRecoveryModal } from "./MinimumRecoveryModal";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
@@ -251,7 +252,7 @@ export function ClaimItemPanel({
   };
   const [addType, setAddType] = useState<string>("");
   const [editItem, setEditItem] = useState<ClaimItem | null>(null); // PR-5c: metadata-edit modal hedefi
-  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" | "TTK1530" | "ILAM" | "SECIM" } | null>(null);
+  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" | "TTK1530" | "ILAM" | "SECIM" | "GIDERIM" } | null>(null);
   // Seçimlik borçlu sorumluluğu: kalem başına durum (sunucu hesabı). Okunamazsa etiket ve yazma girişi yoktur; nedeni yazılır (Y-22).
   const [liability, setLiability] = useState<ClaimLiabilityStateDTO | null>(null);
   const [liabilityUnreadable, setLiabilityUnreadable] = useState<string | null>(null);
@@ -738,6 +739,11 @@ export function ClaimItemPanel({
                       TTK 1530 koşulları
                     </button>
                   )}
+                  {metadataEdit && item.itemType === "PRINCIPAL" && item.interestTypeCode === "TTK_1530" && item.ttk1530Terms && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "GIDERIM" })} className={KAYIT_DUGMESI} title="TTK m.1530/7 sabit tutarını ayrı kalem olarak iste (onaya gider)">
+                      Asgari giderim
+                    </button>
+                  )}
                   {metadataEdit && karsilastirilir(item) && (
                     <button type="button" onClick={() => setRecordTarget({ item, tur: "SECIM" })} className={KAYIT_DUGMESI} title="İki faiz hesabını ve farkını gör, birini gerekçesiyle seç (onaya gider)">
                       Faiz karşılaştırması
@@ -939,6 +945,7 @@ export function ClaimItemPanel({
         };
         if (recordTarget.tur === "ORAN") return <RateScheduleModal {...ortak} />;
         if (recordTarget.tur === "SECIM") return <InterestChoiceModal {...ortak} />;
+        if (recordTarget.tur === "GIDERIM") return <MinimumRecoveryModal {...ortak} caseId={caseId} />;
         if (recordTarget.tur === "ILAM") return <JudgmentInterestModal {...ortak} />;
         if (recordTarget.tur === "TTK1530") return <Ttk1530Modal {...ortak} />;
         if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} />;
@@ -1504,7 +1511,7 @@ function EditMetadataModal({
                 className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
               >
                 <option value="">Seçin…</option>
-                {interestTypeOptions(katalog, item.currency, form.interestType).map((o) => (
+                {interestTypeOptions(katalog, item.currency, form.interestType, true).map((o) => (
                   <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>
                 ))}
               </select>

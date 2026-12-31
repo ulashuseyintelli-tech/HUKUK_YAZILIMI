@@ -10,7 +10,7 @@ const ALAN = "w-full rounded border px-2 py-1.5 text-xs";
  *
  * Kullanıldığı yerler: RateScheduleModal (dosya sayfası), ProfessionalClaimItemForm (sihirbaz ön izlemesi).
  */
-export function RateScheduleRows({ rows, currency, onChange }: { rows: RateRowForm[]; currency: string; onChange: (rows: RateRowForm[]) => void }) {
+export function RateScheduleRows({ rows, currency, interestType, onChange }: { rows: RateRowForm[]; currency: string; interestType?: string | null; onChange: (rows: RateRowForm[]) => void }) {
   const id = useId();
   const guncelle = (index: number, patch: Partial<RateRowForm>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   return (
@@ -25,7 +25,7 @@ export function RateScheduleRows({ rows, currency, onChange }: { rows: RateRowFo
                 Oran türü
                 <select id={alan("tur")} value={row.kind} onChange={(e) => guncelle(i, { kind: e.target.value as ClaimRateKind | "" })} className={ALAN}>
                   <option value="">Seçin…</option>
-                  {rateKindsFor(currency).map((kind) => <option key={kind} value={kind}>{CLAIM_RATE_KIND_LABELS[kind]}</option>)}
+                  {rateKindsFor(currency, interestType).map((kind) => <option key={kind} value={kind}>{CLAIM_RATE_KIND_LABELS[kind]}</option>)}
                 </select>
               </label>
               <label htmlFor={alan("bas")} className="text-xs">
