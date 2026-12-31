@@ -683,6 +683,7 @@ src/modules/work-scope-permission/__tests__/finance-authority-ledger-corrections
 src/modules/work-scope-permission/__tests__/finance-authority-lifecycle.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority-protection.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/approval-identity-change.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/approval-identity-link.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-grant-report.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts

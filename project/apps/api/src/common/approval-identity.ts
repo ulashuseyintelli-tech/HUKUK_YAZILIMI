@@ -211,7 +211,7 @@ export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<Approval
   const who = unproven.map((p) => PARTY_LABEL[p]).join(' ve ');
   return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. `
     + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun (mali yetki sahibi tanımlıysa '
-    + 'TCKN alanını o doldurur), sonra yeniden deneyin.';
+    + 'TCKN yazılı kartı o bağlar, TCKN alanını o doldurur), sonra yeniden deneyin.';
 }
 
 /** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. `staffApproverId`: ikinci mali yetkili personel (S2); yalnız istenirse sayılır. */
