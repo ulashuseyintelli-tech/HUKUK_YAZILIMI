@@ -286,6 +286,11 @@ export async function executeCollectionCancelInTransaction(
     reversedAt: cancelledAt,
   });
 
+  // S7-A: kur kaydı silinmez; tersi yazılan defter kaydıyla birlikte geçersiz sayılır
+  if (originalLedger && collection.currency === 'TRY' && originalLedger.currency !== 'TRY') {
+    await tx.collectionFxConversion.updateMany({ where: { tenantId, collectionId: collection.id, reversedAt: null }, data: { reversedAt: cancelledAt } });
+  }
+
   const cancelJournalEntryId = await writeCollectionCancelJournal(
     tx,
     deps.journalWriter,

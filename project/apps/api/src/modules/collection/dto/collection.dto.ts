@@ -250,6 +250,8 @@ export interface CoverCalculation {
   /** K3-L: mahsubu BEKLETİLEN tahsilat — borçtan düşülmedi, totalCollected içinde DEĞİL */
   allocationHeldAmount: number;
   allocationHeldCount: number;
+  /** Bekletilen tutarlar para birimi başına; bekleyen yoksa yazılmaz. */
+  allocationHeldByCurrency?: Array<{ currency: string; amount: number }>;
   /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve kalan borç null */
   allocationVerified: boolean;
   collectionDetails: null | {

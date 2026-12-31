@@ -1341,35 +1341,42 @@ export class ClientStatementService {
           collectionId: { in: collectionIds },
           entryType: 'PAYMENT',
           status: 'CONFIRMED',
-          currency: currency,
+          // S7-A: kurla borca sayılan TL ödemenin defteri alacağın para birimindedir; müvekkile ödenen TL'dir
+          OR: [{ currency }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }],
         },
-        claimItem: {
-          tenantId,
-          itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] },
-          currency: currency,
-        },
+        claimItem: { tenantId, itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] } },
       },
       select: {
         id: true,
         amount: true,
-        ledgerEntry: { select: { collectionId: true, caseId: true, currency: true } },
+        ledgerEntry: { select: { id: true, collectionId: true, caseId: true, currency: true } },
         claimItem: { select: { caseId: true, tenantId: true, currency: true, itemType: true } },
       },
       orderBy: { id: 'asc' },
     });
 
+    // Kur kaydı yalnız çevrilmiş ödeme varsa okunur: kısıtlı rol bu tabloyu okuyamaz, öteki ekstreler etkilenmez
+    const convertedEntryIds = [...new Set(allocations.filter(({ ledgerEntry }) => ledgerEntry.currency !== currency).map(({ ledgerEntry }) => ledgerEntry.id))];
+    const conversions = new Map((convertedEntryIds.length === 0 ? [] : await reader.collectionFxConversion.findMany({
+      where: { tenantId, ledgerEntryId: { in: convertedEntryIds }, paymentCurrency: currency, reversedAt: null }, select: { ledgerEntryId: true, paymentAmount: true, rate: true },
+    })).map((row) => [row.ledgerEntryId, row]));
+    // Kuruş yuvarlaması ödemenin tutarını aşmaz
+    const paidInterest = ({ amount, ledgerEntry: { id } }: (typeof allocations)[number]): Prisma.Decimal => {
+      const conversion = conversions.get(id);
+      return conversion ? Prisma.Decimal.min(amount.times(conversion.rate).toDecimalPlaces(2), conversion.paymentAmount) : amount;
+    };
     const result = new Map<string, CollectedInterestShare[]>();
     for (const disposition of eligibleDispositions) {
       const exactAllocations = allocations
         .filter((allocation) =>
           allocation.ledgerEntry.collectionId === disposition.collectionId
           && allocation.ledgerEntry.caseId === disposition.caseId
-          && allocation.ledgerEntry.currency === disposition.currency
+          && (allocation.ledgerEntry.currency === disposition.currency || conversions.has(allocation.ledgerEntry.id))
           && allocation.claimItem.tenantId === tenantId
           && allocation.claimItem.caseId === disposition.caseId
-          && allocation.claimItem.currency === disposition.currency,
+          && allocation.claimItem.currency === allocation.ledgerEntry.currency,
         )
-        .map((allocation) => ({ id: allocation.id, amount: allocation.amount }));
+        .map((allocation) => ({ id: allocation.id, amount: paidInterest(allocation) }));
       const shares = projectCollectedInterestShares({
         dispositionTotal: disposition.totalAmount,
         allocations: exactAllocations,

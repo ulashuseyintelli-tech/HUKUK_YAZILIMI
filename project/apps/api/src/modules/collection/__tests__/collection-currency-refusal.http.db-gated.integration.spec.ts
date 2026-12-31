@@ -66,7 +66,8 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
   ];
 
   it.each<[string, Currency, string | null, string | undefined, string, RegExp]>([
-    ['fiilî ödeme kuru seçili USD dosyada TL ödeme', 'USD', 'FIILI_ODEME_KURU', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*dövize çevirip/s],
+    ['talep biçimi seçilmemiş USD dosyada TL ödeme', 'USD', null, 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*dövize çevirip/s],
+    ['aynen ödeme istenen USD dosyada TL ödeme', 'USD', 'AYNEN_ODEME', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi.*Fiilî ödeme günündeki kur/s],
     ['takip kuru seçili USD dosyada TL ödeme', 'USD', 'TAKIP_TARIHI_KURU', 'TRY', 'USD', /USD.*TRY.*kaydedilmedi/s],
     ['USD dosyada EUR ödeme', 'USD', 'FIILI_ODEME_KURU', 'EUR', 'USD', /USD.*EUR.*kaydedilmedi/s],
     ['TL dosyada USD ödeme', 'TRY', null, 'USD', 'TRY', /TRY.*USD.*kaydedilmedi/s],
@@ -100,7 +101,7 @@ describeDb('Para birimi uymayan ödeme: önizleme ve kayıt aynı nedeni söyler
   });
 
   it('aynı istek iki kez aynı anda gelirse ikisi de reddedilir, yarım kayıt kalmaz', async () => {
-    await setCase('USD', 'FIILI_ODEME_KURU');
+    await setCase('USD', 'TAKIP_TARIHI_KURU');
     await item('USD');
     const before = await records();
     const key = `curref-${randomUUID()}`;

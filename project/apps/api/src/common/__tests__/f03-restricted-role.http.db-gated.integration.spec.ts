@@ -25,6 +25,7 @@ import * as request from 'supertest';
 import { proveTestIdentities } from '../../modules/office-approval/__tests__/synthetic-tckn.fixture';
 import { allowCaseTaskCreate } from '../../../test/case-task-permission';
 import { grantClientFinance } from '../../../test/finance-access';
+import { INTEREST_FREE } from '../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
@@ -512,6 +513,59 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
   });
 
   // `select`siz okunan tabloya politikada olmayan bir sütun eklenirse buradaki 200'ler 403 olur (sütun denetimi: `f03-write-matrix.spec.ts`).
+  /** S7-A, S25-A, S32-A: yeni tabloların okuma hakkı yoktur. Kurla çevrilmiş ödeme ekranları kapatmaz, tutar defterden aynı okunur. */
+  it('kurla çevrilmiş TL ödemeli dosya okunur; teminat listesi ve yeni tahsilat yazımları açıkça reddedilir', async () => {
+    const file = await db.case.create({ data: { tenantId, fileNumber: `F03-KUR-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' as never, caseDate: new Date('2026-09-01') } });
+    try {
+      await db.caseClient.create({ data: { caseId: file.id, clientId } });
+      const item = await db.claimItem.create({ data: {
+        tenantId, caseId: file.id, itemType: 'PRINCIPAL', description: 'Sentetik alacak', originalAmount: 1000, demandedAmount: 1000, amount: 1000, collectedAmount: 500, currency: 'USD', status: 'ACTIVE', ...INTEREST_FREE,
+      } as never });
+      const day = new Date('2026-11-10');
+      const payment = await db.collection.create({ data: { tenantId, caseId: file.id, amount: 20_000, currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA', date: day, status: 'CONFIRMED', idempotencyKey: `f03-kur-${suffix}` } as never });
+      const entry = await db.ledgerEntry.create({ data: {
+        tenantId, caseId: file.id, collectionId: payment.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 500, currency: 'USD', entryDate: day, effectiveDate: day,
+        allocations: { create: [{ claimItemId: item.id, amount: 500, allocationOrder: 1 }] },
+      } as never });
+      await db.collectionFxConversion.create({ data: {
+        tenantId, caseId: file.id, collectionId: payment.id, ledgerEntryId: entry.id, paymentDate: day, paymentAmount: 20_000, paymentCurrency: 'TRY', debtCurrency: 'USD', debtAmount: 500,
+        rateType: 'DOVIZ_SATIS', rate: 40, rateDate: day, rateSource: 'Sentetik kur tablosu', allocatedAmount: 500, remainderAmount: 0, createdById: admin.userId,
+      } });
+      await sent();
+      const measured: Record<string, unknown> = {};
+      for (const path of ['/cases?limit=100', `/cases/${file.id}`, `/cases/${file.id}/collections`, `/cases/${file.id}/finance-summary`, `/cases/${file.id}/calculation-summary`, `/collections/cover/${file.id}`, `/reports/case-debt/${file.id}`]) {
+        const response = await call('GET', path);
+        const { refusals: refused } = await sent();
+        measured[path.replace(file.id, ':id')] = [response.status, ...new Set(refused.map((message) => /permission denied for table (\w+)/.exec(message)?.[1]))];
+        const body = response.body?.data ?? response.body;
+        if (path.startsWith('/cases?')) expect(body.find((row: any) => row.id === file.id)?.totalCollected).toBe(500);
+        if (path.endsWith('/calculation-summary')) expect(body.motorHesabi).toMatchObject({ durum: 'HESAPLANMADI', paraBirimleri: [] });
+        if (path.endsWith('/collections')) expect(body).toMatchObject([{ id: payment.id, currency: 'TRY' }]);
+      }
+      // Kalan borç mahsup defterini ister; owner kararı 4-B gereği kapalıdır. Kur kaydı yüzünden kapanan ekran yoktur.
+      const ledgerClosed = [403, 'LedgerAllocation'];
+      expect(measured).toEqual({
+        '/cases?limit=100': [200], '/cases/:id': [200], '/cases/:id/collections': [200], '/cases/:id/finance-summary': ledgerClosed, '/cases/:id/calculation-summary': [200, 'LedgerAllocation'], // sayfa açılır, motor hesabı tutarsız gelir
+        '/collections/cover/:id': ledgerClosed, '/reports/case-debt/:id': ledgerClosed,
+      });
+      const deposits = await call('GET', `/cases/${file.id}/security-deposits`);
+      expect([deposits.status, deposits.body.code]).toEqual([403, 'F03_ROLE_DENIED']);
+      await sent();
+      for (const path of ['security-deposits', `collections/${payment.id}/reentry`, `collections/${payment.id}/allocation/complete`]) {
+        const response = await call('POST', `/cases/${file.id}/${path}`, {});
+        expect([path, response.status, response.body.code, ...(await sent()).writes]).toEqual([path, 403, 'F03_READ_ONLY']);
+      }
+    } finally {
+      await db.collectionFxConversion.deleteMany({ where: { caseId: file.id } });
+      await db.ledgerAllocation.deleteMany({ where: { ledgerEntry: { caseId: file.id } } });
+      await db.ledgerEntry.deleteMany({ where: { caseId: file.id } });
+      await db.collection.deleteMany({ where: { caseId: file.id } });
+      await db.claimItem.deleteMany({ where: { caseId: file.id } });
+      await db.case.delete({ where: { id: file.id } });
+      await sent();
+    }
+  });
+
   it('dosya ve borçlu okumaları: açık olanlar yanıt verir, kapalı olan adıyla yazılıdır', async () => {
     const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
     const debtor = `/debtors/${link.debtorId}`;

@@ -4,6 +4,7 @@ import { fromCents, toCents } from '../allocation/minor-unit';
 import { claimedInterestAmount } from '../assembler/claim-bucket-assembler';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
+import { isPaymentRatePending } from '../../collection/collection-allocation-hold';
 import type { CaseBalanceResult, CaseBalanceService } from './case-balance.service';
 
 /**
@@ -20,6 +21,7 @@ import type { CaseBalanceResult, CaseBalanceService } from './case-balance.servi
  * - Birden çok asıl alacakta borçların sırası kurulamıyorsa (motor alacağı hesaba katmıyor ya da vadesi gelmiş borç yok ve güvence
  *   sırası bilinmiyor; TBK 102/3) mahsup bekletilir.
  * - Faiz işleyen dosyada daha geç tarihli bir ödeme mahsup edilmişse geriye tarihli ödeme onun ayrımını da değiştirirdi: bekletilir.
+ * - Daha önceki tarihli bir Türk Lirası ödeme kur bekliyorsa sonraki ödeme borca sayılmaz (S7-A, TBK 100): bekletilir.
  * - Geri alınmış eski ödemenin kalem satırları eksikse defter kalemin tahsil edilen tutarıyla uyuşmaz; o kaleme düşen mahsup yazılamaz: bekletilir (M-3).
  */
 export type AccruedInterestUnresolvedReason =
@@ -36,7 +38,7 @@ export type AccruedInterest =
 
 export interface AccruedInterestCoverage {
   readonly covered: boolean;
-  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | 'REVERSAL_ALLOCATION_MISSING' | DebtOrderHold | null;
+  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | 'EARLIER_PAYMENT_RATE_PENDING' | 'REVERSAL_ALLOCATION_MISSING' | DebtOrderHold | null;
   readonly asOfDate: string;
   /** Yalnız hesaplanabildiyse dolu. */
   readonly accruedInterest: number | null;
@@ -167,6 +169,23 @@ async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Pr
 }
 
 /**
+ * S7-A: ölçülen ödemeden önce sayılması gereken, kuru yazılmamış bir TL ödeme var mı? Aynı günde önce kaydedilen önce sayılır; kaydedilmemiş
+ * (önizlenen) ödeme aynı günün sonuncusudur. Caller: assessAccruedInterestCoverage().
+ */
+async function hasEarlierRatePending(db: Db, { tenantId, caseId, day, excludeCollectionId }: AccruedInterestScope): Promise<boolean> {
+  if (!db.collectionAllocationHold?.findMany) return false; // kısmi Prisma taklidi
+  const holds = (await db.collectionAllocationHold.findMany({
+    where: { tenantId, caseId, status: 'HELD' }, select: { collectionId: true, metadata: true, collection: { select: { date: true, createdAt: true } } },
+  }) ?? []).filter((hold) => isPaymentRatePending(hold) && hold.collectionId !== excludeCollectionId);
+  if (holds.length === 0) return false;
+  const own = excludeCollectionId ? await db.collection.findFirst({ where: { id: excludeCollectionId, tenantId }, select: { createdAt: true } }) : null;
+  return holds.some(({ collection }) => {
+    const pendingDay = turkeyCalendarDate(collection.date);
+    return pendingDay < day || (pendingDay === day && (!own || collection.createdAt <= own.createdAt));
+  });
+}
+
+/**
  * Ödemenin düşeceği kalemlerden (`plannedItemIds`) geri alınmış ödeme taşıyan birinde defter satırları tahsil edilen tutarla uyuşmuyor
  * mu? Ters kaydın kalem satırı yoksa böyledir; mahsup yazım sonrası denetimde (`reconcileLedgerAllocationWithCollectedAmountInTx`)
  * düşerdi. Ödemenin düşmediği kalem mahsubu engellemez.
@@ -220,6 +239,7 @@ async function readInterestRemainder(db: Db, scope: AccruedInterestScope): Promi
  * </remarks>
  */
 export async function assessAccruedInterestCoverage(balances: CaseBalanceReader | undefined, db: Db, scope: AccruedInterestScope): Promise<AccruedInterestCoverage> {
+  if (await hasEarlierRatePending(db, scope)) return { covered: false, reason: 'EARLIER_PAYMENT_RATE_PENDING', asOfDate: scope.day, accruedInterest: null, claimedInterest: null };
   const interest = await readAccruedInterest(balances, db, scope);
   if (!interest.resolved) return { covered: false, reason: interest.reason, asOfDate: scope.day, accruedInterest: null, claimedInterest: null };
   let reason: AccruedInterestCoverage['reason'] = null;

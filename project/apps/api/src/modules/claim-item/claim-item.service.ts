@@ -1,3 +1,4 @@
+import { isPaymentRatePending } from '../collection/collection-allocation-hold';
 import { Injectable, NotFoundException, BadRequestException, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
 import { OfficeApprovalStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -1355,6 +1356,7 @@ export class ClaimItemService {
           if (!payment || payment.currency !== row.paymentCurrency) {
             throw new ClaimRateRecordError(`Çevrilecek ${row.paymentCurrency} ödeme bu dosyada bulunamadı.`);
           }
+          if (payment.rateOwnedByCollection) throw new ClaimRateRecordError('Bu Türk Lirası tahsilatın kuru alacak kaleminden değil, Tahsilat sekmesinden yazılır.');
           if (row.rateDate > payment.date) throw new ClaimRateRecordError('Kur günü ödeme gününden sonra olamaz.');
           row.paymentId = payment.id;
           row.paymentDate = payment.date;
@@ -1371,17 +1373,19 @@ export class ClaimItemService {
   }
 
   /** Hesap motoru defter kaydı olan ödemeyi defter kimliğiyle tanır; ekrandan gelen tahsilat kimliği ona çevrilir. */
-  private async findCasePayment(db: any, tenantId: string, caseId: string, id: string): Promise<{ id: string; currency: string; date: string; amount: number } | null> {
+  private async findCasePayment(db: any, tenantId: string, caseId: string, id: string): Promise<{ id: string; currency: string; date: string; amount: number; rateOwnedByCollection: boolean } | null> {
     const entries = await db.ledgerEntry.findMany({
       where: { tenantId, caseId, OR: [{ id }, { collectionId: id, entryType: 'PAYMENT', status: 'CONFIRMED' }] },
-      select: { id: true, currency: true, amount: true, entryDate: true, effectiveDate: true },
+      select: { id: true, currency: true, amount: true, entryDate: true, effectiveDate: true, collection: { select: { currency: true } } },
       take: 2,
     });
     if (entries.length > 1) throw new ClaimRateRecordError('Bu tahsilatın birden çok defter kaydı var; önce tahsilat kayıtlarını düzeltin.');
     const ledger = entries[0];
-    const row = ledger ?? (await db.collection.findFirst({ where: { id, tenantId, caseId, cancelledAt: null }, select: { currency: true, amount: true, date: true } }));
+    const row = ledger ?? (await db.collection.findFirst({ where: { id, tenantId, caseId, cancelledAt: null }, select: { currency: true, amount: true, date: true, allocationHold: { select: { status: true, metadata: true } } } }));
     if (!row) return null;
-    return { id: ledger?.id ?? id, currency: row.currency, amount: Number(row.amount), date: turkeyCalendarDate(ledger ? (row.effectiveDate ?? row.entryDate) : row.date) };
+    const hold = ledger ? null : row.allocationHold;
+    const rateOwnedByCollection = (ledger?.collection?.currency === 'TRY' && ledger.currency !== 'TRY') || (hold?.status === 'HELD' && isPaymentRatePending(hold));
+    return { rateOwnedByCollection, id: ledger?.id ?? id, currency: row.currency, amount: Number(row.amount), date: turkeyCalendarDate(ledger ? (row.effectiveDate ?? row.entryDate) : row.date) };
   }
 
   private assertUpdateInvariants(existing: any, dto: Partial<UpdateClaimItemDto>): void {

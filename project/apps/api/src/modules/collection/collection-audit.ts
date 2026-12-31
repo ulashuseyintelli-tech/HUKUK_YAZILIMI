@@ -59,6 +59,8 @@ export interface CollectionAuditEvidence {
   designationBasis?: string;
   /** S32-A: yeniden kaydedilen iptal edilmiş tahsilat; gerekçe tahsilat satırındadır. */
   replacesCollectionId?: string;
+  /** S7-A: TL ödemenin kuru ve alacağın para birimindeki karşılığı; kaynağın serbest metni kur kaydındadır. */
+  paymentRate?: { rate: number; rateDate: string; rateType: string; noRateOnPaymentDay: boolean; debtAmount: number; debtCurrency: string };
 }
 
 export function createCollectionMutationTrace(
@@ -125,6 +127,7 @@ export async function logCollectionMutationInTransaction(
     designatedClaimItemId: evidence.designatedClaimItemId,
     designationBasis: evidence.designationBasis,
     replacesCollectionId: evidence.replacesCollectionId,
+    paymentRate: evidence.paymentRate,
   });
 
   await auditService.logInTransaction(tx, {

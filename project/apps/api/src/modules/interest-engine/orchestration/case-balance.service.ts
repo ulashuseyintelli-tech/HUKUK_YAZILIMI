@@ -30,7 +30,8 @@ import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, Pr
 import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
 import { legalDueOf } from '../allocation/claim-priority.service';
 import { readAllocationDirective } from './ledger-debt-shares';
-import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
+import { limited } from '../../../common/f03-boundary';
+import { findActiveCollectionAllocationHolds, isPaymentRatePending, PAYMENT_RATE_PENDING_REASON } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { UNLEDGERED_COLLECTION_REASON, unledgeredCollectionsOf } from './unledgered-collections';
 import { hasFatalPaymentMapDiagnostic, mapPayments, PaymentSource } from '../calc-prep/payment-mapper';
@@ -277,6 +278,8 @@ export interface CaseBalanceAllocationHold {
   holdReason: string;
   /** K3-L KP-7: bekletilen tahsilatın tarihi (Collection.date, ISO gün) — hesap tarihi kapsamı için; bilinmiyorsa null. */
   collectionDate?: string | null;
+  /** S7-A: ödeme günü kuru yazılmadığı için bekleyen TL ödeme; yalnız öyleyse yazılır. */
+  ratePending?: true;
 }
 
 export interface CaseBalanceBlockedOverpaymentReason {
@@ -554,6 +557,8 @@ export class CaseBalanceService {
           collectionId: true,
           createdAt: true,
           metadata: true,
+          // Kısıtlı rol kur kaydını okuyamaz; tutar defterdedir, yalnız kurun dayanağı gösterilmez
+          ...(limited ? {} : { fxConversion: { select: { paymentAmount: true, paymentCurrency: true, rate: true, rateDate: true, rateSource: true } } }),
         },
       }),
       (readContext ?? this.prisma).collection.findMany({ where: { caseId, tenantId } }),
@@ -690,6 +695,14 @@ export class CaseBalanceService {
       }),
     });
     const paymentsInScope = conversion.payments;
+    // S7-A: tahsilatın kendi kur kaydıyla deftere alacağın para biriminde yazılmış TL ödeme; tutar yeniden çevrilmez, dayanağı gösterilir
+    const recordedRates = new Map(ledgerRows.flatMap(({ id, fxConversion: row }) => (row ? [[id, {
+      amount: Number(row.paymentAmount), currency: row.paymentCurrency, rate: Number(row.rate), rateDate: toISO(row.rateDate) ?? '', source: row.rateSource,
+    }] as const] : [])));
+    const convertedFromOf = (payment: { id: string; currency: string }) => {
+      const source = conversion.converted.get(payment.id) ?? recordedRates.get(payment.id);
+      return source && source.currency !== payment.currency ? { convertedFrom: source } : {};
+    };
     // K3-L KP-7: motora giren net ödeme kümesi açıkça taşınır ("Toplam tahsilat"ın ödeme kısmı; yüz değer)
     const paymentsInScopeOut: CaseBalancePaymentInScope[] = paymentsInScope
       .map((payment) => ({
@@ -698,7 +711,7 @@ export class CaseBalanceService {
         amount: payment.amount,
         currency: payment.currency,
         ...(payment.source != null ? { source: payment.source } : {}),
-        ...(conversion.converted.has(payment.id) && conversion.converted.get(payment.id)?.currency !== payment.currency ? { convertedFrom: conversion.converted.get(payment.id) } : {}),
+        ...convertedFromOf(payment),
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     const paymentsAfterAsOf: CaseBalancePaymentAfterAsOf[] = pay.payments
@@ -778,11 +791,20 @@ export class CaseBalanceService {
       }
       split.principals.length = 0;
     }
-    // Soru 50-A: defterde karşılığı olmayan onaylı tahsilat aynı para biriminde de yok sayılmaz ve tahminle düşülmez: dosyanın hesabı durur
-    if (unledgeredCollectionsOf(collections, ledgerRows, asOfDate).length > 0) {
-      const code = 'COLLECTION_ALLOCATION_MISSING' as const;
+    // Ölçülen ödeme (`excludeCollectionId`) kendi kurunu beklemez; ondan sonra kaydedilen kur bekleyen ödeme de onu durdurmaz
+    const measured = options.excludeCollectionId ? allCollections.find((row) => row.id === options.excludeCollectionId) : undefined;
+    const ratePending = new Set(activeAllocationHolds.filter((hold) => hold.ratePending).map((hold) => hold.collectionId));
+    const awaitsRate = allCollections.some((row) => ratePending.has(row.id) && row.id !== measured?.id && (toISO(row.date) ?? '') <= asOfDate &&
+      !(measured && row.createdAt > measured.createdAt && (toISO(row.date) ?? '') >= (toISO(measured.date) ?? '')));
+    // Soru 50-A: defterde karşılığı olmayan onaylı tahsilat aynı para biriminde de yok sayılmaz ve tahminle düşülmez: dosyanın hesabı durur.
+    // S7-A: ödeme günü kuru yazılmamış TL ödeme de böyledir
+    for (const [stops, code, message] of [
+      [unledgeredCollectionsOf(collections, ledgerRows, asOfDate).length > 0, 'COLLECTION_ALLOCATION_MISSING', UNLEDGERED_COLLECTION_REASON],
+      [awaitsRate, 'COLLECTION_RATE_PENDING', PAYMENT_RATE_PENDING_REASON],
+    ] as const) {
+      if (!stops) continue;
       const currencies = new Set([...split.principals, ...principalCarry, ...asm.projectionItems].map((row) => classifyCurrency(row.currency).currency));
-      for (const currency of currencies) warnings.push({ claimItemId: '', currency, code, message: UNLEDGERED_COLLECTION_REASON });
+      for (const currency of currencies) warnings.push({ claimItemId: '', currency, code, message });
       principalCarry.push(...split.principals.map(({ id, amount, currency }) => ({ claimItemId: id, amount, currency, kind: 'UNRESOLVED' as const, reasonCode: code })));
       split.principals.length = 0;
       // Asıl alacağı olmayan dosyada masraf / fer'i dökümü de verilmez; kalemin tutarı asıl alacak sayılmaz
@@ -1169,6 +1191,7 @@ export class CaseBalanceService {
       amount: toNum(row.amount) ?? 0,
       currency: String(row.currency || 'TRY'),
       holdReason: String(row.holdReason),
+      ...(isPaymentRatePending(row) ? { ratePending: true as const } : {}),
     }));
   }
 

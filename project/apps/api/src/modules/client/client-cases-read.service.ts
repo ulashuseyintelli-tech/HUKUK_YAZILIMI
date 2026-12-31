@@ -151,10 +151,16 @@ export class ClientCasesReadService {
     // Finansal özet ve son işlem: `CaseService.findAll` ile aynı tanımlar, sayfa için toplu (groupBy) okunur.
     const caseIds = rows.map((row) => row.id);
     const financeVisible = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, caseIds);
-    const [collections, expenseSummaryOf, claimSummaryOf, lastActions] = await Promise.all([
+    const [collections, converted, expenseSummaryOf, claimSummaryOf, lastActions] = await Promise.all([
       this.prisma.collection.groupBy({
-        by: ['caseId'],
+        by: ['caseId', 'currency'],
         where: { tenantId, caseId: { in: caseIds }, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
+        _sum: { amount: true },
+      }),
+      // S7-A: kurla borca sayılan TL tahsilat, alacağın para birimindeki karşılığıyla girer
+      this.prisma.ledgerEntry.groupBy({
+        by: ['caseId', 'currency'],
+        where: { tenantId, caseId: { in: caseIds }, entryType: 'PAYMENT', status: 'CONFIRMED', currency: { not: 'TRY' }, collection: { is: { status: 'CONFIRMED', currency: 'TRY' } } },
         _sum: { amount: true },
       }),
       loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope, financeVisible),
@@ -169,7 +175,12 @@ export class ClientCasesReadService {
         _max: { createdAt: true },
       }),
     ]);
-    const collectedBy = new Map(collections.map((row) => [row.caseId, Number(row._sum.amount ?? 0)]));
+    // Tutar yalnız dosyanın para birimindedir; başka para birimindeki tahsilat bu sayıya eklenmez
+    const collectedBy = new Map(rows.map((row) => {
+      const own = row.currency || 'TRY';
+      return [row.id, Number(collections.find((c) => c.caseId === row.id && c.currency === own)?._sum.amount ?? 0)
+        + Number(converted.find((c) => c.caseId === row.id && c.currency === own)?._sum.amount ?? 0)] as const;
+    }));
     const lastActionBy = new Map(lastActions.map((row) => [row.caseId, row._max.createdAt]));
 
     const now = Date.now();

@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { debtSideAmount, DEBT_SIDE_LEDGER } from '../../../common/collection-confirmed.util';
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
@@ -33,7 +34,7 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
  * </remarks>
  */
 export async function measureCollectionSplit(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, tenantId: string, collectionId: string): Promise<CollectionSplit> {
-  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, currency: true, date: true, status: true } });
+  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, currency: true, date: true, status: true, ledgerEntries: DEBT_SIDE_LEDGER } });
   if (!collection || collection.status !== 'CONFIRMED') return { matches: false, recordedAt: null };
   const entries = await db.ledgerEntry.findMany({
     where: { tenantId, caseId: collection.caseId, ...LIVE_LEDGER_PAYMENT },
@@ -42,6 +43,8 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
       allocations: { select: { amount: true, claimItemId: true, claimItem: { select: { itemType: true, metadata: true } } } },
     },
   });
+  // S7-A: kurla çevrilen TL ödeme borca alacağın para birimindeki tutarıyla sayılmıştır
+  const paid = debtSideAmount(collection, 'TRY');
   const day = turkeyCalendarDate(collection.date);
   // Tahsilata bağlı olmayan eski defter ödemesi de faizi karşılar; günü kendi tarihidir.
   const rows = entries.map((entry) => ({ ...entry, own: entry.collectionId === collectionId, day: turkeyCalendarDate(entry.collection?.date ?? entry.effectiveDate ?? entry.entryDate) }))
@@ -69,9 +72,9 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   if (!interest.resolved) return { matches: false, recordedAt };
   const own = rows.filter((row) => row.own);
   const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
-  if (principals > 1 && interest.interestBearing) return { matches: await matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: collection.currency }, own), recordedAt };
+  if (principals > 1 && interest.interestBearing) return { matches: await matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own), recordedAt };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
-  const available = toCents(Number(collection.amount)) - beforeInterest;
+  const available = toCents(Number(paid.amount)) - beforeInterest;
   return { matches: recorded === (outstanding < available ? outstanding : available), recordedAt };
 }
 

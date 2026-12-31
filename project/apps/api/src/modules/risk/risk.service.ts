@@ -1,7 +1,7 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { Prisma, WorkflowStage } from "@prisma/client";
-import { filterConfirmedCollections, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
+import { filterConfirmedCollections, DEBT_SIDE_LEDGER, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
 
 export interface RiskFactors {
   debtorAssetScore: number;      // Borçlu varlık skoru (0-25)
@@ -31,7 +31,7 @@ export class RiskService {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        collections: true,
+        collections: { include: { ledgerEntries: DEBT_SIDE_LEDGER } },
         debtors: {
           include: {
             debtor: { include: { assets: true } },

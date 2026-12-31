@@ -189,6 +189,8 @@ export type PrincipalStopCode =
   | 'PAYMENT_CONVERSION_REQUIRED'
   /** Soru 50-A: onaylı tahsilatın mahsup (defter) kaydı yok; borçtan düşülmeden ya da tahminle düşülerek hesap yapılmaz. */
   | 'COLLECTION_ALLOCATION_MISSING'
+  /** S7-A: TL tahsilatın ödeme günü kuru yazılmadı; kur alacak kaleminde değil, tahsilatın kendisinde yazılır. */
+  | 'COLLECTION_RATE_PENDING'
   /** Döviz alacağın talep biçimi ya da kuru (orchestration/fx-claim-conversion.ts). */
   | 'FX_CLAIM_FORM_MISSING'
   | 'FX_TL_EQUIVALENT_NOT_SPLIT'

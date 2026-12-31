@@ -1,4 +1,5 @@
 import { AiService } from './ai.service';
+import { DEBT_SIDE_LEDGER } from '../../common/collection-confirmed.util';
 
 /**
  * COLLECTION-STATUS-FILTER-HOTFIX — AiService.
@@ -131,7 +132,7 @@ describe('AiService — collection status filtresi', () => {
     expect(prisma.case.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         include: expect.objectContaining({
-          collections: { include: { allocationHold: { select: { status: true } } } },
+          collections: { include: { allocationHold: { select: { status: true } }, ledgerEntries: DEBT_SIDE_LEDGER } },
         }),
       }),
     );

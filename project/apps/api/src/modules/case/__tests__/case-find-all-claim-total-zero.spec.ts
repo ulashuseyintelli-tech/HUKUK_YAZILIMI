@@ -104,6 +104,7 @@ describe('CaseService.findAll ClaimItem total authority', () => {
       where: {
         caseId: 'case-1',
         status: 'CONFIRMED',
+        currency: 'TRY', // S7-A: başka para birimi bu toplama eklenmez
         NOT: { allocationHold: { is: { status: 'HELD' } } },
       },
       _sum: { amount: true },

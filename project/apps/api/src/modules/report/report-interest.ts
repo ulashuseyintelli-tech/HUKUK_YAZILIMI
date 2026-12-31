@@ -162,8 +162,8 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
     return { available: false, reason: 'Faiz hesaplanamadı: dosyada bu para biriminde faiz işleyecek asıl alacak kalemi kayıtlı değil.' };
   }
   if (row.skippedReason === 'INTEREST_UNRESOLVED') {
-    // İlk cümle genel nedendir; sonrakiler motorun kaleme özgü gerekçeleridir
-    const reasons = accountRows(balance).find((item) => item.paraBirimi === currency)?.gerekceler.slice(1) ?? [];
+    // Genel neden (INTEREST_UNRESOLVED) dışındakiler motorun kendi gerekçeleridir
+    const reasons = accountRows(balance).find((item) => item.paraBirimi === currency)?.nedenler.filter((item) => item.kod !== row.skippedReason).map((item) => item.metin) ?? [];
     if (reasons.length > 0) return { available: false, reason: `Faiz hesaplanamadı: ${reasons.join(' ')}` };
     return { available: false, reason: 'Faiz hesaplanamadı: asıl alacak kaleminde faiz türü, oranı ya da başlangıç tarihi eksik. Alacak kalemini tamamlayın ya da "faiz istenmiyor" olarak işaretleyin.' };
   }

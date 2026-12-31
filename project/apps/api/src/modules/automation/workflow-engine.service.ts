@@ -17,7 +17,7 @@ import { ExpenseRequestService } from "../expense-request/expense-request.servic
 import { CasePolicyEngine } from "../policy-engine/case-policy-engine.service";
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
-import { sumConfirmedCollections } from "../../common/collection-confirmed.util";
+import { DEBT_SIDE_LEDGER, sumConfirmedCollections, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
 import { needsObjectionReview, OBJECTION_REVIEW_STAGE_MESSAGE, recordObjectionReview, recordObjectionReviewInTx } from "./objection-review";
 import { claimNotificationEvent, eventIdempotencyKey } from "./event-consumption";
 import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from "../expense-request/automatic-stage-expense-set";
@@ -101,7 +101,7 @@ export class WorkflowEngine {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        collections: true,
+        collections: { include: { ledgerEntries: DEBT_SIDE_LEDGER } },
         debtors: {
           include: {
             debtor: {
@@ -137,7 +137,9 @@ export class WorkflowEngine {
     // ayridir. Yalniz CONFIRMED Collection "payment exists" kanitidir; gross receipt
     // toplami FULL_PAYMENT/CLOSE_CASE otoritesi olamaz. Official Receivable legal
     // balance runtime'a baglanana kadar payment-derived rule'lar fail-closed no-op olur.
-    const collectedAmount = sumConfirmedCollections(caseData.collections);
+    const hasPayment = sumConfirmedCollections(caseData.collections) > 0;
+    // Tutar yalnız dosyanın para birimindedir; karışık para birimi bilinmiyor (0) sayılır, ödemenin varlığı ayrıca bildirilir
+    const collectedAmount = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency) ?? 0;
 
     const debtorAssets = caseData.debtors.flatMap((cd) => cd.debtor.assets);
 
@@ -150,7 +152,7 @@ export class WorkflowEngine {
       currentStage: caseData.workflowStage,
       daysSinceLastAction,
       lastActionAt: lastEvent?.createdAt ?? caseData.createdAt,
-      hasPayment: collectedAmount > 0,
+      hasPayment,
       hasObjection,
       totalDebt,
       collectedAmount,

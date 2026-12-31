@@ -782,9 +782,10 @@ describe('ClientStatementService', () => {
         collectionId: { in: ['col-interest'] },
         entryType: 'PAYMENT',
         status: 'CONFIRMED',
-        currency: 'TRY',
+        // S7-A: başka para birimindeki defter yalnız TL tahsilatınsa okunur; kalemin para birimi defterinkiyle ayrıca karşılaştırılır
+        OR: [{ currency: 'TRY' }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }],
       }));
-      expect(allocationWhere.claimItem).toEqual(expect.objectContaining({ tenantId: TENANT, currency: 'TRY' }));
+      expect(allocationWhere.claimItem).toEqual(expect.objectContaining({ tenantId: TENANT }));
     });
 
     it('canonical allocation yoksa POSTED payable faiz satırı üretmez', async () => {

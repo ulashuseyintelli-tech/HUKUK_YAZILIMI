@@ -4,7 +4,8 @@ import { genericExportCaseScope, genericExportClientNames } from '../export-impo
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { CollectionService } from "../collection/collection.service";
-import { readActiveAllocationHoldSummary } from "../collection/collection-allocation-hold";
+import { debtSideAmount, DEBT_SIDE_LEDGER } from "../../common/collection-confirmed.util";
+import { heldTotalsByCurrency, readActiveAllocationHoldSummary } from "../collection/collection-allocation-hold";
 import { collectionReportCurrency, resolveCollectionReportScope } from '../collection/collection-report-currency';
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { roleRefusal } from '../../common/f03-role-refusal';
@@ -297,13 +298,13 @@ export class ReportService {
             caseStatus: true,
             asama: { select: { name: true } },
             currency: true,
-            collections: { where: { status: 'CONFIRMED' }, select: { amount: true, currency: true } },
+            collections: { where: { status: 'CONFIRMED' }, select: { amount: true, currency: true, ledgerEntries: DEBT_SIDE_LEDGER } },
           },
         },
       },
     });
 
-    const cases = caseGroups.map(cg => cg.case);
+    const cases = caseGroups.map(cg => ({ ...cg.case, collections: cg.case.collections.map(col => debtSideAmount(col, cg.case.currency || 'TRY')) }));
     // Farklı para birimleri tek sayıda toplanmaz: toplam ve oran boş kalır
     const currencies = new Set(cases.flatMap(c => [c.currency || 'TRY', ...c.collections.map(col => col.currency || c.currency || 'TRY')]));
     const single = currencies.size <= 1;
@@ -528,7 +529,7 @@ export class ReportService {
       this.prisma.case.count({ where }),
       this.prisma.case.count({ where: { ...where, caseStatus: { in: ['DERDEST', 'ISLEMDE', 'DERKENAR'] } } }),
       this.prisma.case.count({ where: { ...where, caseStatus: { in: ['HITAM', 'INFAZ'] } } }),
-      this.prisma.collection.aggregate({ where: collectionWhere(tenantId, caseFilter), _sum: { amount: true } }),
+      this.prisma.collection.groupBy({ by: ['currency'], where: collectionWhere(tenantId, caseFilter), _sum: { amount: true } }),
       this.prisma.case.groupBy({
         by: ['takipTuruId'],
         where,
@@ -537,6 +538,9 @@ export class ReportService {
     ]);
 
     const takipTurleri = await this.prisma.lookupTakipTuru.findMany({ where: { tenantId } });
+    // Farklı para birimleri tek sayıda toplanmaz: ana sayı TL tahsilattır, ötekiler ayrı yazılır
+    const collectedIn = (code: string) => totalCollection.find((row) => row.currency === code)?._sum.amount ?? 0;
+    const otherCollections = totalCollection.filter((row) => row.currency !== 'TRY').map((row) => ({ currency: row.currency, amount: Number(row._sum.amount ?? 0) }));
 
     return {
       semantics: {
@@ -548,7 +552,8 @@ export class ReportService {
       totalCases,
       activeCases,
       closedCases,
-      totalCollection: totalCollection._sum.amount || 0,
+      totalCollection: collectedIn('TRY'),
+      ...(otherCollections.length > 0 ? { otherCollections: otherCollections.sort((a, b) => a.currency.localeCompare(b.currency)) } : {}),
       byTakipTuru: byTakipTuru.map(item => ({
         takipTuru: takipTurleri.find(t => t.id === item.takipTuruId)?.name || 'Belirsiz',
         count: item._count.id,
@@ -646,15 +651,17 @@ export class ReportService {
     // Tahsilatları ayrı sorgula
     const collections = await (this.prisma.collection as any).findMany({
       where: { tenantId, caseId, status: 'CONFIRMED' },
-      include: { allocations: true },
+      include: { allocations: true, ledgerEntries: DEBT_SIDE_LEDGER },
     });
     // K3-L: mahsubu bekletilen tahsilat borçtan DÜŞÜLMEZ ve "tahsil edilen" sayılmaz; ayrı gösterilir.
     const allocationHold = await readActiveAllocationHoldSummary(this.prisma, tenantId, caseId);
     const currency = caseData.currency || 'TRY';
     const asOfDate = calcDate.toISOString().slice(0, 10);
     // Hesap gününden sonraki tahsilat bu günün borcundan düşülmez; başka para birimindeki tahsilat bu toplama eklenmez
-    const countedCollections = collections.filter((c: any) => !allocationHold.collectionIds.has(c.id) && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate));
-    const collectedIn = (code: string) => countedCollections.filter((c: any) => (c.currency || currency) === code);
+    // S7-A: kurla borca sayılan TL tahsilat alacağın para birimindeki karşılığıyla girer
+    const countedCollections = collections.filter((c: any) => !allocationHold.collectionIds.has(c.id) && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate))
+      .map((c: any) => ({ ...c, ...debtSideAmount(c, currency) }));
+    const collectedIn = (code: string) => countedCollections.filter((c: any) => c.currency === code);
     const totalOf = (rows: any[]): number => Math.round(rows.reduce((sum: number, c: any) => sum + Number(c.amount || 0), 0) * 100) / 100;
     const allocatedCollections = collectedIn(currency);
 
@@ -726,6 +733,7 @@ export class ReportService {
         byType: allocationVerified ? allocatedByType : null,
         allocationHeldAmount: allocationHold.amount,
         allocationHeldCount: allocationHold.count,
+        ...(allocationHold.count > 0 ? { allocationHeldByCurrency: heldTotalsByCurrency(allocationHold.holds) } : {}),
         lastCollectionDate: allocatedCollections.length > 0 
           ? [...allocatedCollections].sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())[0]?.date?.toISOString()
           : undefined,

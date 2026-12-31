@@ -7,7 +7,7 @@ import { WorkflowEngine } from "./workflow-engine.service";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorCrossCaseNotificationService } from "../debtor/debtor-cross-case-notification.service";
 import { CaseStatus, WorkflowStage, NotificationStatus, LegalCaseStatus, PoaStatus, Prisma } from "@prisma/client";
-import { filterConfirmedCollections, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
+import { filterConfirmedCollections, DEBT_SIDE_LEDGER, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
@@ -335,7 +335,7 @@ export class AutomationService {
         const activeCases = await this.prisma.case.findMany({
           where: { tenant: ACTIVE_TENANT_WHERE, status: CaseStatus.ACTIVE },
           include: {
-            collections: true,
+            collections: { include: { ledgerEntries: DEBT_SIDE_LEDGER } },
             debtors: {
               include: {
                 debtor: { include: { assets: true } },

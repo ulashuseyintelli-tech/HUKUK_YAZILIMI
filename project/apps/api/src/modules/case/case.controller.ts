@@ -929,7 +929,7 @@ export class CaseController {
     @CurrentUser("id") userId: string,
     @Param("id") id: string,
     @Param("collectionId") collectionId: string,
-    @Body() body: { caseDebtorId: string; confirmationToken?: string },
+    @Body() body: { caseDebtorId?: string; paymentRate?: unknown; confirmationToken?: string },
     @Req() req: any,
   ) {
     const receiptAuthorization = this.requireReceiptAuthorization();
@@ -948,7 +948,7 @@ export class CaseController {
       tenantId,
       id,
       collectionId,
-      { caseDebtorId: completionInput.caseDebtorId, authorizationBasis: authorization.basis },
+      { caseDebtorId: completionInput.caseDebtorId, paymentRate: completionInput.paymentRate, authorizationBasis: authorization.basis },
       userId,
       getRequestId(req),
     );
