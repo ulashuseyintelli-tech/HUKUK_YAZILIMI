@@ -93,6 +93,7 @@ import {
   COLLECTION_VOID_TARGET_TYPE,
   executeCollectionCancelInTransaction,
 } from "./collection-cancel-executor";
+import { hasPendingCollectionVoid, PENDING_VOID_REASON } from "./collection-pending-void";
 import { resolveCanonicalCollectionReceiptCommand } from "./collection-receipt-command";
 import { holdExternalCaseForReceiptInTx } from "../debtor/external-case-receipts";
 import {
@@ -2407,8 +2408,8 @@ export class CollectionService {
   }
 
   /**
-   * Dosya kapanış kontrolü: kalan borç hesap motorundan okunur. Bilinmeyen kalan, başka para birimindeki borç ya da mahsubu
-   * bekleyen tahsilat varken "kapatılabilir" denmez.
+   * Dosya kapanış kontrolü: kalan borç hesap motorundan okunur. Bilinmeyen kalan, başka para birimindeki borç, mahsubu
+   * bekleyen ya da iptali onay bekleyen tahsilat varken "kapatılabilir" denmez.
    */
   async checkCaseCompletion(tenantId: string, caseId: string): Promise<{
     canClose: boolean;
@@ -2451,6 +2452,7 @@ export class CollectionService {
 
     const open = cover.otherCurrencies.filter((row) => row.remainingDebt !== 0);
     if (remainingDebt <= 0 && open.length === 0) {
+      if (await hasPendingCollectionVoid(this.prisma, tenantId, caseId)) return { canClose: false, remainingDebt, message: PENDING_VOID_REASON };
       return {
         canClose: true,
         remainingDebt,

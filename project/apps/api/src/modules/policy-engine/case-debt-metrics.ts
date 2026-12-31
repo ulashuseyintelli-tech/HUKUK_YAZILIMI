@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { readActiveAllocationHoldSummary } from '../collection/collection-allocation-hold';
+import { hasPendingCollectionVoid, PENDING_VOID_REASON } from '../collection/collection-pending-void';
 import type { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from '../report/report-interest';
@@ -24,7 +25,7 @@ const unavailable = (reason: string): CaseDebtReading => ({ metrics: {}, unavail
 
 /**
  * Borç hesap motorundan, kapanış kontrolüyle (CollectionService.checkCaseCompletion) aynı kurallarla okunur: hesap durduysa,
- * tahsilat ayrımı doğrulanamıyorsa ya da mahsup bekleyen tahsilat varsa ölçü yerine neden döner. İzin sorusu her okumadan önce
+ * tahsilat ayrımı doğrulanamıyorsa ya da mahsubu yahut iptali bekleyen tahsilat varsa ölçü yerine neden döner. İzin sorusu her okumadan önce
  * sorulur: izinsiz kişinin yanıtı tahsilat olsun olmasın aynıdır (soru 61-A).
  *
  * <remarks>Çağrıldığı yerler: PolicyEngineController.getNextActions() → GET /policy-engine/cases/:caseId/next-actions</remarks>
@@ -44,6 +45,7 @@ export async function readCaseDebtMetrics(
     if ((await readActiveAllocationHoldSummary(db, tenantId, caseId)).count > 0) {
       return unavailable('Dosyada mahsubu bekleyen tahsilat var; bu tahsilat borçtan düşülmedi.');
     }
+    if (await hasPendingCollectionVoid(db, tenantId, caseId)) return unavailable(PENDING_VOID_REASON);
     const unknown = others.find((row) => row.remainingDebt === null);
     if (unknown) return unavailable(unknown.reason ?? `${unknown.currency} borcu hesaplanamadı.`);
     const totals = interest.available ? interest.totals : undefined;

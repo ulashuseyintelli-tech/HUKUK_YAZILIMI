@@ -265,7 +265,8 @@ export const COMPILED_RULES: CompiledRule[] = [
     when: (facts: FactMap, state: StateInfo, metrics: ComputedMetrics) => {
       return metrics.collectionRate !== undefined &&
              metrics.collectionRate >= 100 &&
-             state.currentState !== 'CLOSED_PAID';
+             state.currentState !== 'CLOSED_PAID' &&
+             facts.get('case.is_closed') !== true; // infaz, feragat, sulh gibi kapanmış dosyaya kapatma önerilmez
     },
     then: {
       actionCode: ActionCode.FINALIZE_CASE,
