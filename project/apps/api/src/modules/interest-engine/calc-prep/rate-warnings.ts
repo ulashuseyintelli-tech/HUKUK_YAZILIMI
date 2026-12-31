@@ -8,6 +8,7 @@
  *   orandan düşükse (3095 m.2/3). Akdi ve temerrüt dönemlerinin çakışması hesabı durdurur (`contractPeriodOverlap`).
  * - Yazılı temerrüt oranı varken başka tür seçilmişse; temerrüt oranı yazılı değilken akdi oran o günkü kanuni oranın
  *   altındaysa; döviz alacağında TL faiz türünün adı seçilmişse.
+ * - Kanuni faiz 7589 sayılı Kanunun yürürlüğünü (31.07.2026) aşıyorsa geçiş istisnaları (3095 geçici m.1).
  * - Banka yazısı oranı faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyorsa (3095 m.4/a).
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance() → motor çağrısından önce.</remarks>
@@ -24,7 +25,7 @@ export interface RateWarning {
   claimItemId: string;
   currency: string;
   code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR'
-    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH';
+    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION';
   message: string;
 }
 
@@ -45,6 +46,12 @@ const contractRates = (bucket: ClaimBucket): Array<{ kind: 'AKDI' | 'TEMERRUT' |
 };
 const LIMIT_NOTE =
   'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi, avukat incelemesi gerekir.';
+/** 7589 sayılı Kanun m.10 ve m.26: 3095 m.1'in yeni hâli yayım gününde yürürlüğe girdi (RG 31.07.2026, 33326). */
+export const LEGAL_RATE_CHANGE_DAY = '2026-07-31';
+const TRANSITION_NOTE =
+  'Kanuni faiz 31.07.2026 gününden önce eski, bu günden itibaren yeni oranla dönem dönem hesaplandı (7589 sayılı Kanun m.10 ve m.26; 3095 sayılı Kanun geçici m.1). ' +
+  'Alacak 31.07.2026 gününden önce anlaşmayla ödeme planına bağlandıysa anlaşma günündeki oran istenir; borçlu plana uymadıysa bu istisna kalkar. ' +
+  'Bu istisnanın 2026 değişikliğine uygulandığını gösteren bir karar bulunamadı. Dosyada ödeme planı ya da oranı ayrıca belirleyen sözleşme varsa oranı avukat belirlemelidir; hesap istisnayı kendiliğinden uygulamaz.';
 const checked = (bucket: ClaimBucket): boolean => !bucket.nonAccruing && bucket.currency === 'TRY';
 
 /** Sözleşme türünde temerrüt oranı ayrıca yazılı değilse akdi oran kanuni oranla karşılaştırılır. */
@@ -112,6 +119,8 @@ export function rateWarnings(
       add('FX_TYPE_NAME_MISMATCH', `Alacak ${bucket.currency} cinsinden ama Türk Lirası faiz türü seçilmiş. Hesap banka yazısındaki oranla yapıldı (3095 sayılı Kanun m.4/a); faiz türünü düzeltin.`);
     }
     if (!checked(bucket)) continue;
+
+    if (bucket.interestType === InterestTypeCode.LEGAL_3095 && start < LEGAL_RATE_CHANGE_DAY && end > LEGAL_RATE_CHANGE_DAY) add('LEGAL_RATE_TRANSITION', TRANSITION_NOTE);
 
     const agreed = contractRates(bucket);
     const legalRates = comparison.filter((rate) => rate.interestType === InterestTypeCode.LEGAL_3095);
