@@ -45,7 +45,6 @@ import {
   isInterestDemanded,
   itemDemandsInterest,
   printsInterestDemand,
-  waitsForUyapMatch,
   undecidedInterestLabels,
   withoutInterestDemand,
   type DocumentFormat,
@@ -63,6 +62,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
+import type { PrintedClaimAmounts } from './payment-order-parity';
 import { assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
@@ -147,10 +147,7 @@ export const INTEREST_CONTRADICTORY_MESSAGE =
 /** Fark kapısı dosya düzeyinde tek tür, tek oran ve tek başlangıç karşılaştırır; ayrı ayrı istenen faiz tahminle eşlenmez. */
 export const INTEREST_NOT_COMPARABLE_CODE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
 export const INTEREST_NOT_COMPARABLE_MESSAGE =
-  'Dosyada alacak kalemlerine hem farklı faiz oranı hem farklı başlangıç günü isteniyor ve tutarlar kalemleri birbirinden ayırmıyor. Takip talebinin cümlesi hangi günün hangi orana ait olduğunu yazamadığı için takip talebi de UYAP dosyası da üretilmedi. Kalemleri ayrı tutarlarla yazın.';
-/** Aynı talep cümlesini yazan ödeme / icra emri de aynı nedenle durur. */
-const INTEREST_NOT_WRITABLE_MESSAGE =
-  'Dosyada alacak kalemlerine hem farklı faiz oranı hem farklı başlangıç günü isteniyor ve tutarlar kalemleri birbirinden ayırmıyor. Takip talebinin faiz cümlesi hangi günün hangi orana ait olduğunu yazamadığı için belge üretilmedi. Kalemleri ayrı tutarlarla yazın.';
+  'Dosyada alacak kalemlerine hem farklı faiz oranı hem farklı başlangıç günü isteniyor ve tutarlar kalemleri birbirinden ayırmıyor. Takip talebinin cümlesi hangi günün hangi orana ait olduğunu yazamadığı için takip talebi, ödeme emri ve UYAP dosyası üretilmedi. Kalemleri ayrı tutarlarla yazın.';
 
 // pdfmake için dinamik import kullanacağız
 let PdfPrinter: any = null;
@@ -780,16 +777,11 @@ export class TemplateEngineService {
     }
     if (printsInterest) {
       // Soru 10-B: UYAP kodu eksikse yalnız UYAP'a yüklenen biçim durur; metin, Word ve PDF öteki bütün kapılardan geçer
-      const codeStop = () => assertInterestCodesVerified(isUyapFileFormat(document!.format) ? this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems) : []);
-      if (waitsForUyapMatch(document!.type, document!.format)) {
-        if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo);
-        codeStop();
-        // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
-        await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
-      } else if (interestDemanded) {
-        if (!itemDemandsWritable(interestInfo)) throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_WRITABLE_MESSAGE });
-        assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
-      }
+      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo);
+      if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
+      // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
+      await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
+      if (interestDemanded) assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
       if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document!.format))) throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems));
@@ -1179,13 +1171,15 @@ export class TemplateEngineService {
     return `Alacaklının takip talebindeki isteği: ${this.formatMoney(data.totals.total)} ${this.getCurrencySymbol(data.totals.currency)} ${text}`;
   }
 
-  /** Dosyanın ödeme emrine yazılacak faiz isteği; ödeme emrinin bütün kapılarından geçer. */
+  /** Dosyanın ödeme emrine yazılacak faiz isteği ve takip talebinin tutarları; ödeme emrinin bütün kapılarından geçer. */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - DocumentService.generatePaymentOrder() → GET /documents/case/:caseId/payment-order
   /// </remarks>
-  async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<string> {
-    return this.claimDemand(await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId, true));
+  async paymentOrderDemandOf(caseId: string, tenantId?: string, actorUserId?: string): Promise<{ demand: string; amounts: PrintedClaimAmounts }> {
+    const data = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'odeme-emri', 'TEXT', undefined, actorUserId, true);
+    const { currency, principal, interest, fees, total } = data.totals;
+    return { demand: this.claimDemand(data), amounts: { currency, principal, interest, expenses: fees, total } };
   }
 
   /** Karma dosyada faizli ve faizsiz kısım ayrı yazılır (soru 53-A); öteki dosyanın cümlesi aynen kalır. Ayrılamayan cümle basılmaz. */

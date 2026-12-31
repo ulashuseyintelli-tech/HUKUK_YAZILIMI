@@ -200,11 +200,11 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
     expect(ret.message).toContain('ikisi de oluşturulmadı');
     expect((await kayitlar(id)).map((k) => k.action)).toEqual(['TAKIP_UYAP_FARKI_TESPIT']);
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
-    // Ödeme emri fark nedeniyle değil, kaleme bağlı olmayan masraf satırı eksik kalacağı için durur; satır bağlanınca çıkar
+    // Soru 12-A: aynı alacağı yazan ödeme emri de aynı farkla durur; fark giderilince avukat kararını o da bekler
     const odemeEmri: Path = ['', 'GET', `/template-engine/odeme-emri/case/${id}`];
-    expect(json(await send(odemeEmri))).toMatchObject({ code: 'ALACAK_SATIRI_BELGEYE_GIRMIYOR', message: expect.stringContaining('Masraf (1 satır)') });
+    expect(json(await send(odemeEmri))).toMatchObject({ code: 'TAKIP_UYAP_FARKI', message: expect.stringContaining('yan alacak tutarı') });
     await masrafiDuzelt(id);
-    expect((await send(odemeEmri)).status).toBe(200);
+    expect(json(await send(odemeEmri))).toMatchObject({ code: 'TAKIP_UYAP_KARAR_BEKLIYOR' });
   });
 
   it('olağan yasal faizli dosya: oran kaleme yazılmadığı hâlde iki taraf aynı doğrulanmış tablodan okur, takip talebi çıkar', async () => {

@@ -120,11 +120,6 @@ export function printsInterestDemand(documentType: CaseDocumentType, _format: Do
   return ['takip-talebi', 'odeme-emri', 'icra-emri'].includes(documentType);
 }
 
-/** UYAP kodu ve UYAP dosyasıyla fark (soru 22-A, 23-A) ödeme ve icra emrinin metin biçimlerini durdurmaz: kararlar takip talebi ile UYAP dosyasınındır. */
-export function waitsForUyapMatch(documentType: CaseDocumentType, format: DocumentFormat): boolean {
-  return documentType === 'takip-talebi' || format === 'XML' || format === 'UDF';
-}
-
 /** Faiz istenmeyen dosyada takip talebi cümlesinden yalnız faiz isteği çıkar; kalan metin aynen kalır. */
 export function withoutInterestDemand(text: string): string {
   return text

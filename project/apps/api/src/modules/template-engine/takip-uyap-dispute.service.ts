@@ -32,7 +32,7 @@ const RESOLVED = `${DISPUTE_ACTION_PREFIX}GIDERILDI`;
 export const DISPUTE_REASON_MIN = 10;
 
 const DECISION_PENDING_MESSAGE =
-  'Bu dosyada takip talebi ile UYAP dosyası farklıydı. Fark giderilmiş ama avukat kararı yazılmamış; karar yazılana kadar ikisi de oluşturulmaz. ' +
+  'Bu dosyada takip talebi ile UYAP dosyası farklıydı. Fark giderilmiş ama avukat kararı yazılmamış; karar yazılana kadar ikisi de, ödeme ve icra emri de oluşturulmaz. ' +
   'Avukat, dosya sayfasındaki "Takip talebi ve UYAP farkı" bölümünde gerekçesini yazmalıdır.';
 
 export const DISPUTE_CHOICES = ['TAKIP_TALEBI_DOGRU', 'UYAP_DOGRU', 'IKISI_DE_DUZELTILECEK'] as const;

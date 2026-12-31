@@ -203,7 +203,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
       expect(dogrulama.isValid).toBe(false);
       expect(String(dogrulama.errors)).toContain('Nafaka (1 satır)');
       for (const path of [`/uyap/xml/case/${id}`, `/uyap/xml/case/${id}/download`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI');
-      for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe(DISARIDA);
+      for (const path of [`/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) expect(await sonuc(path)).toBe('TAKIP_UYAP_FARKI'); // soru 12-A
     });
   });
   describe('bağı olmayan satır, yalnız kesin eşleşen kalemle yazılmış sayılır', () => {

@@ -88,7 +88,7 @@ export function CaseOutputDisputeCard({ caseId }: { caseId: string }) {
     <div className="mb-2 rounded border bg-white p-2 text-[11px]">
       <button type="button" onClick={() => { setOpen(!open); if (!open) void load(); }} aria-expanded={open} className="flex w-full items-center justify-between gap-2">
         <span className="font-semibold text-gray-700">Takip talebi ve UYAP farkı</span>
-        {stopped && <span className="rounded bg-red-100 px-1.5 text-red-800">{data?.durum === "FARK_VAR" ? "İki belge de duruyor" : "Avukat kararı bekleniyor"}</span>}
+        {stopped && <span className="rounded bg-red-100 px-1.5 text-red-800">{data?.durum === "FARK_VAR" ? "Takip belgeleri duruyor" : "Avukat kararı bekleniyor"}</span>}
         <span className="text-[10px] text-blue-600">{open ? "Gizle" : "Göster"}</span>
       </button>
       {open && data && (
@@ -97,8 +97,8 @@ export function CaseOutputDisputeCard({ caseId }: { caseId: string }) {
           {data.durum === "KARSILASTIRILAMADI" && <p>{`Karşılaştırma yapılamadı: ${data.neden ?? ""}`}</p>}
           {data.durum === "FARK_YOK" && <p>Takip talebi ile UYAP dosyası arasında fark bulunmadı.</p>}
           {data.durum === "FARK_VAR" && data.cozulemezNeden && <p>{`Takip talebi ile UYAP dosyası farklı. ${data.cozulemezNeden}`}</p>}
-          {data.durum === "FARK_VAR" && !data.cozulemezNeden && <p>Takip talebi ile UYAP dosyası farklı. Fark giderilene ve avukat gerekçesini yazana kadar ikisi de oluşturulmaz.</p>}
-          {data.durum === "KARAR_BEKLIYOR" && <p>Aşağıdaki fark giderilmiş. Avukat gerekçesini yazınca iki belge de alınabilir.</p>}
+          {data.durum === "FARK_VAR" && !data.cozulemezNeden && <p>Takip talebi ile UYAP dosyası farklı. Fark giderilene ve avukat gerekçesini yazana kadar ikisi de, aynı alacağı yazan ödeme ve icra emri de oluşturulmaz.</p>}
+          {data.durum === "KARAR_BEKLIYOR" && <p>Aşağıdaki fark giderilmiş. Avukat gerekçesini yazınca takip belgeleri alınabilir.</p>}
           {stopped && data.farklar.length > 0 && (
             <table className="w-full border text-left">
               <thead><tr className="bg-gray-50"><th className="p-1">Bilgi</th><th className="p-1">Takip talebi</th><th className="p-1">UYAP dosyası</th></tr></thead>

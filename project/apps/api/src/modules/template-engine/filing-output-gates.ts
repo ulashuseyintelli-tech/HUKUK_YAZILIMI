@@ -170,11 +170,11 @@ const percent = (rate: number): string => `%${Number(rate.toFixed(4)).toString()
 
 /**
  * Oranı doğrulanmış tablodan gelen türde (yasal, avans…) kaleme elle başka bir oran yazılmışsa hangisinin istendiği belirsizdir. Takip
- * talebi UYAP karşılaştırmasında zaten durur; ödeme ve icra emri de tablodaki oranla sessizce çıkmaz. Sözleşme / sabit oran kayıttan gelir.
+ * talebi, ödeme ve icra emri tablodaki oranla sessizce çıkmaz. Sözleşme / sabit oran kayıttan gelir.
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - TemplateEngineService.getCaseData() → ödeme emri, icra emri (bütün biçimler)
+ * - TemplateEngineService.getCaseData() → takip talebi, ödeme emri, icra emri (bütün biçimler)
  * - readCaseDocumentAmounts() → /documents ödeme emri ve önizleme
  * </remarks>
  */

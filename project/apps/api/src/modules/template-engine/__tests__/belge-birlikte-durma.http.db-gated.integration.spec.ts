@@ -120,6 +120,16 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
   const onizleme = async (id: string) => json(await get(`/documents/case/${id}/preview-data`));
   const farkKaydi = (id: string) => db.auditLog.count({ where: { tenantId, entityId: id, action: { startsWith: 'TAKIP_UYAP_FARKI_' } } });
 
+  /** Masrafın tutarı takip talebinin kaynağında ve eski dosya satırında farklıdır. */
+  const masrafFarki = async (asil: Kalem) => {
+    const id = await dosya([]);
+    const satir = (type: string, amount: number) => db.due.create({ data: { caseId: id, type, amount, currency: 'TRY', dueDate: day(GUN) } as never });
+    await kalemYaz(id, asil, (await satir('PRINCIPAL', 777.43)).id);
+    const { id: dueId } = await satir('EXPENSE', 70.02);
+    await kalemYaz(id, { itemType: 'EXPENSE', amount: 61.17, ...FAIZSIZ });
+    return { id, dueId };
+  };
+
   describe('S10-B — yalnız UYAP kodu eksik', () => {
     const SOZLESME: Kalem = { interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, interestStartDate: day(GUN) };
     const SABIT: Kalem = { interestType: 'SABIT', interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 36.5, interestStartDate: day(GUN) };
@@ -137,9 +147,7 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
     });
 
     it('kod eksikken başka bir fark da varsa iki belge de durur; ileti kodu fark diye saymaz', async () => {
-      const id = await dosya([SOZLESME]);
-      await db.due.create({ data: { caseId: id, type: 'PRINCIPAL', amount: 777.43, currency: 'TRY', dueDate: day(GUN), interestType: null, interestRate: 12, interestStartDate: day(GUN) } as never });
-      await db.claimItem.updateMany({ where: { caseId: id }, data: { interestRate: 36.5 } });
+      const { id } = await masrafFarki(SOZLESME);
       const red = await sonuc(ikiBelge(id));
       for (const [yol, neden] of Object.entries(red)) expect({ yol, neden }).toEqual({ yol, neden: 'TAKIP_UYAP_FARKI' });
       expect(json(await get(talep(id)[0][1])).message).not.toContain('faiz türü kodu');
@@ -153,15 +161,8 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
   });
 
   describe('S12-A — takip talebi ile ödeme emri birlikte durur', () => {
-    const masrafFarki = async () => {
-      const id = await dosya([YASAL]);
-      const due = await db.due.create({ data: { caseId: id, type: 'EXPENSE', amount: 70.02, currency: 'TRY', dueDate: day(GUN) } as never });
-      await kalemYaz(id, { itemType: 'EXPENSE', amount: 61.17, ...FAIZSIZ });
-      return { id, dueId: due.id };
-    };
-
     it('fark varken de, fark giderilip avukat kararı beklenirken de ikisi aynı nedenle durur', async () => {
-      const { id, dueId } = await masrafFarki();
+      const { id, dueId } = await masrafFarki(FAIZSIZ);
       expect(await sonuc(ikiBelge(id))).toEqual(hepsi(ikiBelge(id), 'TAKIP_UYAP_FARKI'));
       await db.due.update({ where: { id: dueId }, data: { amount: 61.17 } });
       expect(await sonuc(ikiBelge(id))).toEqual(hepsi(ikiBelge(id), 'TAKIP_UYAP_KARAR_BEKLIYOR'));

@@ -265,7 +265,7 @@ export const undecidableReason = (differences: readonly InterestDifference[]): s
 
 export function interestDifferenceMessage(differences: readonly InterestDifference[]): string {
   const list = differences.map((d) => `${d.alan} (takip talebi: ${d.takipTalebi}; UYAP dosyası: ${d.uyap})`).join('; ');
-  return `Takip talebi ile UYAP dosyası farklı; ikisi de oluşturulmadı. Farklar: ${list}. ${undecidableReason(differences) ?? 'Hangisinin doğru olduğuna avukat karar verip gerekçesini yazmalı ve alacak kaydı düzeltilmelidir; fark giderilmeden belge açılmaz.'}`;
+  return `Takip talebi ile UYAP dosyası farklı; ikisi de oluşturulmadı; aynı alacağı yazan ödeme ve icra emri de üretilmez. Farklar: ${list}. ${undecidableReason(differences) ?? 'Hangisinin doğru olduğuna avukat karar verip gerekçesini yazmalı ve alacak kaydı düzeltilmelidir; fark giderilmeden belge açılmaz.'}`;
 }
 
 /** Dışa aktarıma giren satırlar (kanonik kalem değeri bindirilmiş Due görünümü). */
