@@ -22,6 +22,7 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { UyapModule } from '../../uyap/uyap.module';
 import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
 import { UyapExportModule } from '../uyap-export.module';
+import { grantClientFinance, revokeClientFinance } from '../../../../test/finance-access';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
@@ -304,9 +305,27 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       ['dışa aktarım indirme', () => get(paths(id).indir)],
       ['dışa aktarım toplu indirme', () => post('/uyap-export/batch/download', { caseIds: [id] })],
     ];
+    const CEZAI_SART: [Kalem[], Kalem[]] = [[{ ...FAIZSIZ }, { type: 'CEZAI_SART', amount: 300 }], [{ ...FAIZSIZ, dueIndex: 0 }, { type: 'CONTRACTUAL_PENALTY', amount: 300, dueIndex: 1 }]];
+
+    // Hesap duruyorsa asıl nedeni yalnız müvekkilin mali bilgisini görebilen kişi okur (soru 61-A)
+    beforeAll(() => grantClientFinance(prisma, tenantId, adminId, clientId));
+    afterAll(() => revokeClientFinance(prisma, tenantId, adminId));
+
+    it('mali izni olmayan kişiye UYAP XML yine çıkmaz; neden yerine tarafsız cümle yazılır (soru 61-A)', async () => {
+      const caseId = await seedCase({}, ...CEZAI_SART);
+      await revokeClientFinance(prisma, tenantId, adminId);
+      try {
+        for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
+          const res = await get(path);
+          expect([res.status, res.body.code, res.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', 'Belge üretilmedi: Dosyanın tutar hesabı tamamlanamadı. Ayrıntı için dosyanın hesap özetine bakın.']);
+        }
+      } finally {
+        await grantClientFinance(prisma, tenantId, adminId, clientId);
+      }
+    });
 
     it.each<[string, Kalem[], Kalem[]]>([
-      ['faizsiz asıl alacağın yanında faiz işleyen cezai şart', [{ ...FAIZSIZ }, { type: 'CEZAI_SART', amount: 300 }], [{ ...FAIZSIZ, dueIndex: 0 }, { type: 'CONTRACTUAL_PENALTY', amount: 300, dueIndex: 1 }]],
+      ['faizsiz asıl alacağın yanında faiz işleyen cezai şart', ...CEZAI_SART],
       ['başlangıç günü yazılmamış faizli asıl alacak', [{ interestStartDate: null }], [{ interestStartDate: null, dueIndex: 0 }]],
       ['kalem kaydı olmayan faizli nafaka satırı', [{ ...FAIZSIZ }, { type: 'NAFAKA', amount: 400 }], [{ ...FAIZSIZ, dueIndex: 0 }]],
     ])('%s', async (_ad, dues, items) => {
