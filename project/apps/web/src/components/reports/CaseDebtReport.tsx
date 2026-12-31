@@ -26,6 +26,8 @@ interface CaseDebtReportData {
     interestUnavailableReason?: string;
     /** false: faiz tutarı doğrulanmamış oranla hesaplandı. */
     interestVerified?: boolean;
+    /** Bütün faiz dönemleri doğrulanmış oran satırına mı dayanıyor? Uyarı bandını belirler; gelmediyse `interestVerified` okunur. */
+    interestRatesVerified?: boolean;
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
@@ -100,7 +102,8 @@ export function CaseDebtReport() {
   };
 
   return (
-    <div className="space-y-6">
+    // pb-20: son değerler, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir.
+    <div className="space-y-6 pb-20">
       {/* Arama Formu */}
       <div className="bg-white rounded-xl border p-6">
         <h3 className="font-semibold mb-4 flex items-center gap-2">
@@ -144,7 +147,7 @@ export function CaseDebtReport() {
       {/* Rapor Sonucu */}
       {report && (
         <div className="space-y-4">
-          {report.claimDetails.interestVerified === false && <UnverifiedInterestNotice />}
+          {(report.claimDetails.interestRatesVerified ?? report.claimDetails.interestVerified) === false && <UnverifiedInterestNotice />}
           {/* Dosya Bilgileri */}
           <div className="bg-white rounded-xl border p-6">
             <div className="flex items-center justify-between mb-4">

@@ -1,6 +1,6 @@
 /** K-07 / K-08: Hesap Özeti faizi ve borcu motorun hesabından okur; motor durursa sıfır yerine gerekçe yazar. Değerler sentetik. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HesapOzetiPanel } from "../HesapOzetiPanel";
 import { apiClient } from "@/lib/api/client";
 import { formatTL } from "@/hooks/useCaseCalculation";
@@ -93,6 +93,15 @@ describe("Hesap Özeti: motor hesabı", () => {
     expect(screen.getByTestId("motor-hesabi")).toHaveTextContent(/günlü 10,00 USD ödeme .*400,00.* sayıldı\. Kur 40 .*Sentetik kur/);
   });
 
+  it("oran uyarısı yalnız bütün dönemler doğrulanmışsa kalkar; yazdırma kapısı (soru 56-A) kapalı kalır", async () => {
+    for (const [dogrulandi, sayi] of [[true, 0], [false, 1], [undefined, 1]] as const) {
+      await ac(hesaplandi, { faizOranlariDogrulandi: dogrulandi });
+      expect(screen.queryAllByTestId("unverified-interest")).toHaveLength(sayi);
+      expect(screen.getByTestId("hesap-ozeti")).toHaveClass("print:hidden");
+      cleanup();
+    }
+  });
+
   it("motor durursa sıfır yerine hesaplanamadı ve gerekçe yazar", async () => {
     const panel = await ac(durdu);
     for (const ad of ["takipOncesiFaiz", "takipSonrasiFaiz", "toplamBorc", "kalanBorc"]) {
@@ -100,6 +109,19 @@ describe("Hesap Özeti: motor hesabı", () => {
     }
     expect(within(panel).getByText("Asıl Alacak: faiz türü seçilmemiş.")).toBeInTheDocument();
     expect(panel).not.toHaveTextContent(/(^|[^0-9.,])0,00/);
+  });
+
+  it("duran dosyada tahsilat yoksa 'hesaplanamadı' değil 'tahsilat yok' yazar; tahsilat varsa ya da bekliyorsa hesaplanamadı kalır", async () => {
+    for (const [ek, metin] of [
+      [{ toplamTahsilat: 0 }, "tahsilat yok"],
+      [{ toplamTahsilat: 50 }, "hesaplanamadı"],
+      [{ toplamTahsilat: 0, mahsubuBekleyenTahsilat: 50 }, "hesaplanamadı"],
+      [{ toplamTahsilat: undefined }, "hesaplanamadı"],
+    ] as const) {
+      await ac(durdu, ek as Partial<CaseCalculationResult>);
+      expect(screen.getByTestId("motor-borcaSayilanTahsilat-TRY")).toHaveTextContent(metin);
+      cleanup();
+    }
   });
 
   const talepEdilenIslemisFaiz = {

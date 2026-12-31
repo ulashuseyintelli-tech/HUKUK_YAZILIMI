@@ -3,11 +3,12 @@ import { balanceService, day, feri, interestFree, payment, principal, rate, type
 import { ReportService } from '../report.service';
 
 const CASE_ROW = { id: 'c1', fileNumber: '2026/1', client: { displayName: 'Sentetik' }, caseStatus: 'DERDEST', caseDate: day('2025-01-01'), createdAt: day('2025-01-01'), debtors: [], principalAmount: 10_000, currency: 'TRY' };
-function reports(dossier: Dossier, collections: Array<Record<string, unknown>> = []) {
+function reports(dossier: Dossier, collections: Array<Record<string, unknown>> = [], rateRows: Array<{ id: string; verifiedAt: Date | null }> = []) {
   const prisma = {
     case: { findFirst: async () => CASE_ROW },
     collection: { findMany: async () => collections },
     collectionAllocationHold: { findMany: async () => [] },
+    rateSchedule: { findMany: async () => rateRows },
   };
   return new ReportService(prisma as never, { getCollectedBreakdown: async () => ({}), allocationVerified: async () => true } as never, {} as never, undefined, balanceService(dossier));
 }
@@ -48,6 +49,21 @@ it('T-10: başka para birimindeki borç raporda söylenir; o para birimindeki ta
     .getCaseDebtReport('t1', 'c1', '2025-01-11');
   expect(report.collectionDetails.totalCollected).toBe(100);
   expect(report.otherCurrencies).toEqual([{ currency: 'USD', totalClaim: 1_001, remainingDebt: 1_001, totalCollected: 40 }]);
+});
+
+it('kapak oran uyarısı: her para biriminin her dönemi doğrulanmış satırdansa kalkar; tek dönem yeter', async () => {
+  const verified = async (dossier: Dossier, rows: Array<[string, Date | null]>) => {
+    const { claimDetails } = await reports(dossier, [], rows.map(([id, verifiedAt]) => ({ id, verifiedAt }))).getCaseDebtReport('t1', 'c1', '2025-01-21');
+    expect(claimDetails.interestVerified).toBe(false); // belge / rapor kapısı (soru 56-A) değişmez
+    return claimDetails.interestRatesVerified;
+  };
+  const rates = [rate('l1', '2024-01-01', '2025-01-10', 36.5), rate('l2', '2025-01-11', null, 73)];
+  const ok = day('2025-01-01');
+  expect(await verified({ items: [asil], rates }, [['l1', ok], ['l2', ok]])).toBe(true);
+  expect(await verified({ items: [asil], rates }, [['l1', ok], ['l2', null]])).toBe(false);
+  expect(await verified({ items: [asil], rates }, [['l1', ok]])).toBe(false);
+  const usd = principal('u', 1_000, '2025-01-01', { currency: 'USD', interestTypeCode: 'MEVDUAT_USD_KAMU', interestRateSchedule: [{ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı' }] });
+  expect(await verified({ items: [asil, usd], rates }, [['l1', ok], ['l2', ok]])).toBe(false);
 });
 
 it.each(['2026-02-30', '30.02.2026', ''])('takvimde olmayan gün (%s) kaydırılmaz, reddedilir', async (value) => {

@@ -11,7 +11,7 @@ import { VersionPinningService } from '../../version/version-pinning.service';
 import { CaseBalanceService } from '../../orchestration/case-balance.service';
 import { InterestTypeCode } from '../../types/domain.types';
 import { unsupportedInterestReason } from '../../supported-types/interest-type-catalog';
-import { loadEngineAccount } from '../load-engine-account';
+import { interestRatesVerified, loadEngineAccount } from '../load-engine-account';
 
 const engine = () =>
   new InterestEngineService(
@@ -234,5 +234,28 @@ describe('dosya hesabının dökümü', () => {
   it('alacak yoksa boş dosya gerekçesi döner', async () => {
     const { account: result } = await account([]);
     expect(result).toMatchObject({ durum: 'HESAPLANMADI', paraBirimleri: [], gerekceler: ['Dosyada hesaplanacak alacak kalemi yok.'], nedenler: [{ kod: 'NO_CLAIM_ITEM', metin: 'Dosyada hesaplanacak alacak kalemi yok.' }] });
+  });
+});
+
+describe('faiz oranlarının doğrulanmışlığı (ekran uyarısı)', () => {
+  const rows = [{ id: 'r1', verifiedAt: d('2026-01-05') }, { id: 'r2', verifiedAt: d('2026-01-06') }, { id: 'r3', verifiedAt: null }];
+  const findMany = jest.fn(async ({ where }: any) => rows.filter((row) => where.id.in.includes(row.id)));
+  const oku = (segments: unknown[]) => interestRatesVerified({ rateSchedule: { findMany } } as never, 't1', segments as never);
+
+  it.each([
+    ['bütün dönemler doğrulanmış satırdan', [{ rateId: 'r1' }, { rateId: 'r1', rateIds: ['r1', 'r2'] }], true],
+    ['tek dönem doğrulanmamış', [{ rateId: 'r1' }, { rateId: 'r3' }], false],
+    ['birleşen satırlardan biri doğrulanmamış', [{ rateId: 'r1', rateIds: ['r1', 'r3'] }], false],
+    ['satırı bulunamayan dönem', [{ rateId: 'r1' }, { rateId: 'silinmis' }], false],
+    ['alacağa elle yazılmış oran', [{ rateId: 'r1' }, { rateId: 'FIXED' }], false],
+    ['kayıttan gelen takip öncesi faiz', [{ rateId: 'r1' }, { rateId: 'r1', component: 'RECORDED_INTEREST' }], false],
+    ['dönem yok', [], false],
+  ])('%s', async (_ad, segments, beklenen) => {
+    expect(await oku(segments)).toBe(beklenen);
+  });
+
+  it('oran satırını yalnız kiracının bürosunda arar', async () => {
+    await oku([{ rateId: 'r1' }]);
+    expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: { in: ['r1'] }, tenant: { tenantId: 't1' } } }));
   });
 });

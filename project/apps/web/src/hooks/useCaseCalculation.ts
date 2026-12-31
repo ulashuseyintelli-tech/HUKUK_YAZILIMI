@@ -60,6 +60,8 @@ export interface CheckPenaltySummary {
 export interface CaseCalculationResult {
   /** Faiz motorunun hesabı; faiz ve borç toplamı buradan gösterilir. Eski sunucu yanıtında bulunmaz. */
   motorHesabi?: MotorHesabi;
+  /** Bütün faiz dönemleri doğrulanmış oran satırına dayanıyor. Bilgi gelmediyse doğrulanmamış sayılır. */
+  faizOranlariDogrulandi?: boolean;
   // Temel bilgiler
   caseId: string;
   hesapTarihi: string;

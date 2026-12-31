@@ -2176,7 +2176,7 @@ export default function NewCasePage() {
         {/* Stepper - Kompakt */}
         <div className="flex items-center">
           {steps.map((step, index) => (
-            <div key={step.id} className="flex items-center flex-1">
+            <div key={step.id} className="flex items-center flex-1 max-lg:last:flex-none">
               {/* Step Circle */}
               <button
                 type="button"
@@ -2198,7 +2198,8 @@ export default function NewCasePage() {
                     <span>{step.id + 1}</span>
                   )}
                 </div>
-                <span className={`mt-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                {/* Altı ad telefona sığmaz: orada yalnız etkin adımın adı yazar, ötekiler ekran okuyucuya kalır. */}
+                <span className={`mt-1 text-[10px] font-medium whitespace-nowrap transition-colors ${currentStep === step.id ? '' : 'max-md:sr-only'} ${
                   currentStep === step.id 
                     ? 'text-primary' 
                     : currentStep > step.id 

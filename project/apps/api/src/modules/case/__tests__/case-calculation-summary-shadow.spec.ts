@@ -298,6 +298,8 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       'mahsubuBekleyenTahsilat',
       // K3-L KP-3 / TK-7: eklemeli — talep edilmiş işlemiş faiz (hesaba dahil DEĞİL; kayıt yoksa null)
       'talepEdilenIslemisFaiz',
+      // Eklemeli — bütün faiz dönemleri doğrulanmış oran satırına mı dayanıyor (yalnız ekran uyarısı)
+      'faizOranlariDogrulandi',
       'kalanBorc',
       'kalanAnapara',
       'mahsupDetaylari',

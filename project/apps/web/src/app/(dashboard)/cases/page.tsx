@@ -1890,7 +1890,7 @@ export default function CasesPage() {
         </div>
       )}
       {/* Header */}
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h1 className="text-lg font-bold">Takip Yönetimi</h1>
           <p className="text-xs text-muted-foreground">

@@ -130,6 +130,8 @@ export interface CaseDebtReportResult {
     interestUnavailableReason?: string;
     /** false: tutar doğrulanmamış oranla hesaplandı; ekran uyarır (soru 56-A). */
     interestVerified: boolean;
+    /** Bütün para birimlerindeki faiz dönemleri doğrulanmış oran satırına mı dayanıyor? Yalnız ekran uyarısı; belge kapısı değildir. */
+    interestRatesVerified: boolean;
     /** Tutar ve güne göre ağırlıklı yıllık yüzde. */
     interestRate?: number;
     interestType?: string;
