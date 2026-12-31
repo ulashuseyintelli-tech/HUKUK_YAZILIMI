@@ -301,6 +301,8 @@ model Tenant {
   // canonical tenant karsi iliskisi.
   cpeExecutionRecords CpeExecutionRecord[] @relation("CpeExecutionRecordTenant")
   unownedExpenses UnownedExpense[] // soru 14-A
+  officeLosses OfficeLoss[] // S33-A
+  unownedExpenseTransfers UnownedExpenseTransfer[] // S33-A
 
   @@index([slug])
   @@index([accountType])
@@ -1744,6 +1746,7 @@ model Case {
   clientApprovalRequests        ClientApprovalRequest[] // Müvekkil onay defteri (PR-2)
   clientStatements              ClientStatement[] // Müvekkil ekstresi (PR-3)
   unownedExpenses               UnownedExpense[] // soru 14-A
+  officeLosses                  OfficeLoss[] // S33-A
   clientPayoutAllocations       ClientPayoutAllocation[]
   clientPayoutManualReversals   ClientPayoutManualReversal[]
   clientIntelStatements         ClientIntelStatement[] // Müvekkil yumuşak-istihbarat beyanı (Faz 4.0)
@@ -5019,6 +5022,9 @@ model ExpenseRequest {
   // Yeni format - ayrı tablo
   requestItems ExpenseRequestItem[]
 
+  // S33-A: talep sahibi bekleyen giderden doğduysa aktarım kaydı
+  unownedExpenseTransfer UnownedExpenseTransfer?
+
   // YENİ: Ödeme kayıtları
   payments         ExpensePayment[]
   paymentReversals ExpensePaymentReversal[]
@@ -7983,7 +7989,56 @@ model UnownedExpense {
   approvedById      String
   createdAt         DateTime @default(now())
 
+  transfer UnownedExpenseTransfer? // S33-A
+
   @@unique([tenantId, caseId, documentRef, expenseDate, amount, currency], map: "UnownedExpense_same_receipt_key")
+  @@index([caseId])
+}
+
+/// Sahibi bekleyen giderin müvekkile ya da büroya aktarımı (owner kararı 31.12.2026, S33-A). Gider başına tek kayıt; değiştirilemez ve
+/// silinemez (tetikleyici). `target`: CLIENT (masraf talebi doğar) ya da OFFICE (büro gideri olarak kapanır).
+model UnownedExpenseTransfer {
+  id       String @id @default(cuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  unownedExpenseId String          @unique
+  unownedExpense   UnownedExpense  @relation(fields: [unownedExpenseId], references: [id], onDelete: NoAction)
+  target           String
+  expenseRequestId String?         @unique
+  expenseRequest   ExpenseRequest? @relation(fields: [expenseRequestId], references: [id], onDelete: NoAction)
+  reason           String
+  documentRef      String
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId])
+}
+
+/// Hareketlerle açıklanamayan avans eksiğinin büroca üstlenilen kısmı (owner kararı 31.12.2026, S33-A). Müvekkile hareket ve ekstre satırı
+/// yazılmaz; `amount` onay işleminde `CaseBalance.balance` tutarına bir kez eklenir. Değiştirilemez ve silinemez (tetikleyici).
+model OfficeLoss {
+  id       String @id @default(cuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  caseId   String
+  case     Case   @relation(fields: [caseId, tenantId], references: [id, tenantId], onDelete: NoAction)
+
+  amount           Decimal @db.Decimal(15, 2)
+  currency         String
+  differenceBefore Decimal @db.Decimal(15, 2)
+  reason           String
+  documentRef      String
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId])
   @@index([caseId])
 }
 

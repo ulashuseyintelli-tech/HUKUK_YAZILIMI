@@ -49,7 +49,8 @@ async function hasNoClient(db: Tx, tenantId: string, caseId: string): Promise<bo
 
 /**
  * Dosyada mali hareket var mı: tahsilat, defter, avans, ödeme, mahsup, dağıtım, müvekkile ödeme, yevmiye, eşleşmiş banka hareketi,
- * ekstre, ödenmiş haciz masrafı, yatırılmış teminat, haricî dosyadan alınan para ya da "sahibi bekleyen gider" (soru 14-A). İptal edilmiş /
+ * ekstre, ödenmiş haciz masrafı, yatırılmış teminat, haricî dosyadan alınan para, büronun üstlendiği avans
+ * eksiği (S33-A) ya da "sahibi bekleyen gider" (soru 14-A). İptal edilmiş /
  * ters kaydedilmiş hareket de geçmiştir, sayılır. `except: 'UNOWNED'` yalnız reddin METNİNİ seçmek içindir, silme kararında kullanılmaz.
  */
 export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId: string, except?: 'UNOWNED'): Promise<boolean> {
@@ -71,6 +72,7 @@ export async function caseHasFinancialMovement(db: Tx, tenantId: string, caseId:
     db.clientStatement.count({ where }),
     db.externalCase.count({ where: { tenantId, caseDebtor: { caseId }, receivedAmount: { gt: 0 } } }),
     except === 'UNOWNED' ? 0 : db.unownedExpense.count({ where }),
+    db.officeLoss.count({ where }),
     db.precautionaryCost.count({ where: { tenantId, precautionaryOrder: { caseId }, OR: [{ isPaid: true }, { paidAt: { not: null } }, { paidAmount: { gt: 0 } }] } }),
     db.precautionaryOrder.count({ where: { ...where, securityDepositPaidAt: { not: null } } }),
   ]);

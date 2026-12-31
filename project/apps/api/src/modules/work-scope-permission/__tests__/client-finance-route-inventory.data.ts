@@ -60,6 +60,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /cases/:caseId/balance/ledger/:ledgerId/owner/preview": "ICERDE",
     "GET /cases/:caseId/balance/difference/preview": "ICERDE",
     "POST /cases/:caseId/balance/difference": "ICERDE",
+    "POST /cases/:caseId/balance/office-loss": "ICERDE",
     "GET /cases/:caseId/balance/ledger/:ledgerId/offset-split/preview": "ICERDE",
     "POST /cases/:caseId/balance/ledger/:ledgerId/offset-split": "ICERDE",
     "GET /cases/:caseId/balance/expense-actual-summary": "ICERDE",
@@ -79,6 +80,9 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
   "case-balance/unowned-expense.controller.ts": {
     "GET /cases/:caseId/unowned-expenses": "case-balance/unowned-expense.service.ts::list",
     "POST /cases/:caseId/unowned-expenses": "case-balance/unowned-expense.service.ts::prepare",
+  },
+  "expense-request/unowned-expense-transfer.controller.ts": {
+    "POST /cases/:caseId/unowned-expenses/:expenseId/transfer": "expense-request/unowned-expense-transfer.service.ts::prepare",
   },
   "case/case.controller.ts": {
     "GET /cases": "case/case.service.ts::findAll",

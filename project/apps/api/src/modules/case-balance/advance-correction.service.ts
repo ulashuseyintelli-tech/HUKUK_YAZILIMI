@@ -9,13 +9,13 @@ import { assertCaseBalanceExpensesVisible } from '../client-settlement/expense-v
 import { lockCaseOwnership, type AdvanceAccount, type CaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
   ADVANCE_DIFFERENCE_ACTION_CODE, ADVANCE_DIFFERENCE_TARGET_TYPE, ADVANCE_OFFSET_SPLIT_ACTION_CODE, assertLedgerCorrectionCurrent,
-  BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey, ledgerCorrectionUnavailable,
+  BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey, ledgerCorrectionUnavailable, OFFICE_LOSS_ACTION_CODE,
   requireRequesterAuthority, type LedgerCorrectionIntent,
 } from '../office-approval/ledger-correction-approval';
 import { approvalRequestedMessage } from '../office-approval/office-approval-blocked-reason';
 import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
-import { MONEY_TEXT, type RecordBalanceDifferenceDto, type SplitAdvanceOffsetDto } from './advance-correction.dto';
+import { MONEY_TEXT, type RecordBalanceDifferenceDto, type RecordOfficeLossDto, type SplitAdvanceOffsetDto } from './advance-correction.dto';
 import { requireAdvanceEvidence, requireNamedEvidence } from './advance-evidence';
 import { addedMovementImpact, addedMovementOthersNote, AdvanceLedgerCurrencyException, lockCaseAdvance, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientNames, assertAdvanceActor, correctableClient, requireDetachedPeriod } from './balance-ledger-owner';
@@ -27,6 +27,15 @@ export const BALANCE_DIFFERENCE_SOURCE = 'balance_difference';
 interface DifferenceIntent extends LedgerCorrectionIntent {
   readonly clientId: string;
   readonly amount: string;
+  readonly reason: string;
+  readonly documentId: string;
+}
+
+interface OfficeLossIntent extends LedgerCorrectionIntent {
+  readonly amount: string;
+  readonly currency: string;
+  readonly differenceBefore: string;
+  readonly differenceAfter: string;
   readonly reason: string;
   readonly documentId: string;
 }
@@ -56,6 +65,10 @@ const notSplittable = () => new ConflictException({
  *
  * Soru 12 (A): dağıtımın avans mahsubu "borç kapattı" / "serbest avans" diye ayrılır (`AdvanceOffsetSplit`, satır başına tek kayıt).
  * Mahsup satırı ekstrede zaten sayılıdır: yeni defter satırı yazılmaz, serbest kısım `CaseBalance.balance` tutarına bir kez eklenir.
+ *
+ * S33 (A), owner kararı 31.12.2026: aynı eksiği büro üstlenebilir (`OfficeLoss`). Hiçbir müvekkile hareket ya da ekstre satırı yazılmaz;
+ * üstlenilen tutar `CaseBalance.balance` tutarına eklenir ve bakiye hareketlerin toplamına yaklaşır. Hiçbir fark kendiliğinden kapanmaz,
+ * fazla bakiye burada da kapalıdır. Yevmiyede büro zararı hesabı yoktur: fiş kendiliğinden yazılmaz.
  */
 @Injectable()
 export class AdvanceCorrectionService implements OnModuleInit {
@@ -69,6 +82,7 @@ export class AdvanceCorrectionService implements OnModuleInit {
 
   onModuleInit(): void {
     this.domainSync?.registerLedgerCorrectionHandler(ADVANCE_DIFFERENCE_ACTION_CODE, (tx, req) => this.applyDifference(tx, req));
+    this.domainSync?.registerLedgerCorrectionHandler(OFFICE_LOSS_ACTION_CODE, (tx, req) => this.applyOfficeLoss(tx, req));
     this.domainSync?.registerLedgerCorrectionHandler(ADVANCE_OFFSET_SPLIT_ACTION_CODE, (tx, req) => this.applySplit(tx, req));
   }
 
@@ -147,6 +161,14 @@ export class AdvanceCorrectionService implements OnModuleInit {
   private async difference(db: Prisma.TransactionClient, tenantId: string, caseId: string, selected: unknown, text: unknown) {
     const { account, ownership } = await this.load(db, tenantId, caseId);
     const { clientId, detached } = correctableClient(ownership, selected);
+    const { before, amount } = this.shortfall(ownership, account, text);
+    const impact: OwnerChangeImpact = addedMovementImpact(ownership, clientId, amount.negated(), account);
+    const names = await advanceClientNames(db, tenantId, [clientId]);
+    return { account, before, amount, clientId, detached, impact, names, othersNote: addedMovementOthersNote(ownership, clientId, amount.negated(), account) };
+  }
+
+  /** Düzeltilebilir eksik ve istenen tutar. Callers: difference() (müvekkile yazılan fark), prepareOfficeLoss() (büronun üstlendiği fark). */
+  private shortfall(ownership: CaseOwnership, account: AdvanceAccount, text: unknown): { before: Prisma.Decimal; amount: Prisma.Decimal } {
     const before = ownership.balanceDifference(account);
     if (!before) {
       throw new AdvanceLedgerCurrencyException({
@@ -167,9 +189,64 @@ export class AdvanceCorrectionService implements OnModuleInit {
     if (!amount || amount.lte(0) || amount.gt(before.abs())) {
       throw new BadRequestException({ code: 'ADVANCE_DIFFERENCE_AMOUNT_INVALID', message: 'Düzeltme tutarı sıfırdan büyük olmalı ve bugünkü farkı aşmamalıdır. Kayıt yapılmadı.' });
     }
-    const impact: OwnerChangeImpact = addedMovementImpact(ownership, clientId, amount.negated(), account);
-    const names = await advanceClientNames(db, tenantId, [clientId]);
-    return { account, before, amount, clientId, detached, impact, names, othersNote: addedMovementOthersNote(ownership, clientId, amount.negated(), account) };
+    return { before, amount };
+  }
+
+  /** Caller: CaseBalanceController.requestOfficeLoss → POST /cases/:caseId/balance/office-loss. */
+  async requestOfficeLoss(tenantId: string, caseId: string, dto: RecordOfficeLossDto, userId: string) {
+    if (limited) throw readOnlyRefusal();
+    if (!this.officeApproval) throw ledgerCorrectionUnavailable();
+    const officeApproval = this.officeApproval;
+    return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } });
+      const { intent, account } = await this.prepareOfficeLoss(tx, tenantId, caseId, dto, userId);
+      const request = await officeApproval.createPendingRequestInTransaction({
+        tenantId, actionCode: OFFICE_LOSS_ACTION_CODE, targetType: ADVANCE_DIFFERENCE_TARGET_TYPE, targetRef: account.id, requesterUserId: userId,
+        savedIntent: intent, reason: dto.reason, idempotencyKey: ledgerCorrectionKey(OFFICE_LOSS_ACTION_CODE, account.id, intent),
+      }, tx);
+      return { status: 'PENDING_APPROVAL' as const, officeApprovalRequestId: request.id, message: approvalRequestedMessage(request) };
+    });
+  }
+
+  private async applyOfficeLoss(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    const saved = req.savedIntent as unknown as OfficeLossIntent;
+    const { tenantId, requesterUserId: userId } = req;
+    await this.requireRequester(tx, tenantId, userId, saved.caseId);
+    const { intent, account, createdAt } = await this.prepareOfficeLoss(tx, tenantId, saved.caseId, {
+      amount: saved.amount, reason: saved.reason, documentRef: saved.documentId,
+    }, userId);
+    assertLedgerCorrectionCurrent(req, intent);
+    if (account.id !== req.targetRef) throw ledgerCorrectionUnavailable();
+    const loss = await tx.officeLoss.create({
+      data: {
+        tenantId, caseId: intent.caseId, amount: intent.amount, currency: intent.currency, differenceBefore: intent.differenceBefore, reason: intent.reason,
+        documentRef: intent.documentId, approvalRequestId: req.id, createdById: userId, approvedById: req.approverUserId!, createdAt,
+      },
+    });
+    await tx.caseBalance.update({ where: { id: account.id }, data: { balance: { increment: new Prisma.Decimal(intent.amount) } } });
+    await this.audit.logInTransaction(tx, {
+      tenantId, userId, action: 'OFFICE_LOSS_RECORDED', entityType: 'OfficeLoss', entityId: loss.id,
+      description: 'Hareketlerle açıklanamayan avans eksiği büro zararı olarak kaydedildi',
+      metadata: {
+        caseId: intent.caseId, amount: intent.amount, currency: intent.currency, differenceBefore: intent.differenceBefore, differenceAfter: intent.differenceAfter,
+        reason: intent.reason, documentRef: intent.documentId, officeApprovalRequestId: req.id, approvedById: req.approverUserId,
+      },
+    });
+  }
+
+  /** Büro zararının kilitleri ve denetimleri; talep ve onay AYNI yoldan geçer. Hiçbir şey yazmaz. */
+  private async prepareOfficeLoss(tx: Prisma.TransactionClient, tenantId: string, caseId: string, dto: RecordOfficeLossDto, userId: string) {
+    await assertAdvanceActor(tx, tenantId, userId);
+    const createdAt = await lockCaseOwnership(tx, tenantId, caseId);
+    await lockCaseAdvance(tx, tenantId, caseId);
+    const { account, ownership } = await this.load(tx, tenantId, caseId);
+    const { before, amount } = this.shortfall(ownership, account, dto.amount);
+    const document = await requireAdvanceEvidence(tx, { tenantId, caseId, userId }, dto.documentRef);
+    const intent: OfficeLossIntent = {
+      version: 'OFFICE_LOSS_V1', caseId, amount: amount.toFixed(2), currency: account.currency, differenceBefore: before.toFixed(2),
+      differenceAfter: before.plus(amount).toFixed(2), reason: dto.reason, documentId: document.id, display: { documentTitle: document.title },
+    };
+    return { intent, account, createdAt };
   }
 
   /** Kayıt yazmaz, talep açmaz. Caller: CaseBalanceController.previewOffsetSplit. */

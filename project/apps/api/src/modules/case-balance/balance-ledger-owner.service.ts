@@ -9,7 +9,7 @@ import { assertCaseBalanceExpensesVisible } from '../client-settlement/expense-v
 import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
 import { ledgerAssignRefusal, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
-  ADVANCE_OFFSET_SPLIT_ACTION_CODE, assertLedgerCorrectionCurrent, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
+  ADVANCE_OFFSET_SPLIT_ACTION_CODE, assertLedgerCorrectionCurrent, OFFICE_LOSS_ACTION_CODE, BALANCE_LEDGER_OWNER_ACTION_CODE, BALANCE_LEDGER_OWNER_TARGET_TYPE, ledgerCorrectionKey,
   ledgerCorrectionUnavailable, requireRequesterAuthority, type LedgerCorrectionIntent,
 } from '../office-approval/ledger-correction-approval';
 import { approvalRequestedMessage } from '../office-approval/office-approval-blocked-reason';
@@ -122,6 +122,11 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
     const [someClient] = ownership.linkedClientIds;
     // Soru 64 (A): farkı düzeltebilen kişi bütün hareketlerin görünümünde görür.
     const difference = canWrite && !narrowed && balance ? ownership.balanceDifference(balance) : null;
+    // S33 (A): büronun üstlendiği eksikler ve bekleyen talebi aynı görünümde; kayıt yoksa alan yazılmaz.
+    const losses = canWrite && !narrowed ? await this.prisma.officeLoss.findMany({ where: { tenantId, caseId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }) : [];
+    const lossPending = canWrite && !narrowed && balance ? await this.prisma.officeApprovalRequest.count({
+      where: { tenantId, actionCode: OFFICE_LOSS_ACTION_CODE, status: 'PENDING_APPROVAL', targetRef: balance.id },
+    }) : 0;
     const shortfall = selectionRequired && balance && someClient ? advanceLimits(ownership, someClient, balance)?.own?.unassignedShortfall : undefined;
     return {
       caseId,
@@ -130,6 +135,10 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       ...(narrowed ? { narrowed } : {}),
       ...(shortfall?.gt(0) ? { unownedShortfall: shortfall.toFixed(2) } : {}),
       ...(difference && !difference.isZero() ? { balanceDifference: difference.toFixed(2) } : {}),
+      ...(lossPending ? { officeLossPending: lossPending } : {}),
+      ...(losses.length ? { officeLosses: losses.map((row) => ({
+        id: row.id, amount: row.amount.toFixed(2), currency: row.currency, reason: row.reason, documentRef: documentLabel(row.documentRef), createdAt: row.createdAt,
+      })) } : {}),
       /** Ekran yazım girişlerini buna göre gösterir; yetkiyi yazım uçları ayrıca uygular. */
       canWrite,
       /** Atamada seçilebilecek dayanak evrak; yalnız yazım yetkilisine gelir. */

@@ -589,6 +589,8 @@ src/modules/case-balance/__tests__/advance-offset-in-review.http.db-gated.integr
 src/modules/case-balance/__tests__/advance-balance-difference.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/advance-offset-split.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/unowned-expense.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/office-loss.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/unowned-expense-transfer.http.db-gated.integration.spec.ts
 # R06b S41 / K-8: ortak dosyada bakiye, defter, sahiplik listesi ve yeni bakiye dosya toplamini / oteki muvekkili vermez; secilen muvekkilin kendi avansi doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 5'i duser.
 src/modules/case-balance/__tests__/advance-shared-case-view.http.db-gated.integration.spec.ts

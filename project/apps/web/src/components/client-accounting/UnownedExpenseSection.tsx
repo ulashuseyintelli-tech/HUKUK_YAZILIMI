@@ -17,6 +17,7 @@ const shownDay = (day: string) => day.split('-').reverse().join('.');
 export function UnownedExpenseSection({ caseId }: { caseId: string }) {
   const [data, setData] = useState<UnownedExpenses | null>(null);
   const [open, setOpen] = useState(false);
+  const [transferring, setTransferring] = useState('');
   const [notice, setNotice] = useState('');
   const current = useRef(caseId);
   const load = useCallback(async () => {
@@ -27,6 +28,7 @@ export function UnownedExpenseSection({ caseId }: { caseId: string }) {
   useEffect(() => {
     setData(null);
     setOpen(false);
+    setTransferring('');
     setNotice('');
     void load();
     return () => { current.current = ''; };
@@ -45,12 +47,68 @@ export function UnownedExpenseSection({ caseId }: { caseId: string }) {
       {data.rows.length === 0 ? <p className="mt-1 text-gray-600">Kayıtlı gider yok.</p> : (
         <ul className="mt-2 space-y-1">
           {data.rows.map((row) => (
-            <li key={row.id}>{shownDay(row.expenseDate)} · <strong>{formatMoneyString(row.amount, row.currency)}</strong> · {row.description} · Belge: {row.documentRef} · {row.reason}</li>
+            <li key={row.id}>{shownDay(row.expenseDate)} · <strong>{formatMoneyString(row.amount, row.currency)}</strong> · {row.description} · Belge: {row.documentRef} · {row.reason}
+              {row.transfer && <span className="block text-xs text-gray-700">{row.transfer.target === 'CLIENT' ? `Müvekkile aktarıldı: ${row.transfer.clientName ?? 'Müvekkil'}` : 'Büro gideri olarak kapatıldı'} · {new Date(row.transfer.createdAt).toLocaleDateString('tr-TR')} · Belge: {row.transfer.documentRef} · {row.transfer.reason}</span>}
+              {row.transferPending && <span className="block text-xs text-amber-800">Aktarım talebi onay bekliyor.</span>}
+              {data.canTransfer && !row.transfer && !row.transferPending && transferring !== row.id && <button type="button" className="ml-2 underline" aria-label={`Aktar: ${row.description}`} onClick={() => { setNotice(''); setTransferring(row.id); }}>Aktar</button>}
+              {data.canTransfer && transferring === row.id && <TransferForm caseId={caseId} expenseId={row.id} data={data} onCancel={() => setTransferring('')}
+                onDone={(message) => { setTransferring(''); setNotice(`${message} Onaylanana kadar gider aktarılmaz.`); void load(); }} />}
+            </li>
           ))}
         </ul>
       )}
       {open && <RecordForm caseId={caseId} data={data} onCancel={() => setOpen(false)} onDone={(message) => { setOpen(false); setNotice(`${message} Onaylanana kadar kayıt yazılmaz.`); void load(); }} />}
     </section>
+  );
+}
+
+/** S33 (A): giderin sahibi belli olunca bugün dosyaya bağlı müvekkile ya da büroya aktarma talebi. */
+function TransferForm({ caseId, expenseId, data, onCancel, onDone }: { caseId: string; expenseId: string; data: UnownedExpenses; onCancel: () => void; onDone: (message: string) => void }) {
+  const [target, setTarget] = useState('');
+  const [reason, setReason] = useState('');
+  const [documentRef, setDocumentRef] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const clients = data.clients ?? [];
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!target || !reason.trim() || !documentRef) return setError('Giderin kime aktarılacağı, gerekçe ve dayanak evrak zorunludur.');
+    setBusy(true);
+    setError('');
+    try {
+      onDone((await api.requestUnownedExpenseTransfer(caseId, expenseId, {
+        ...(target === 'OFFICE' ? { target: 'OFFICE' as const } : { target: 'CLIENT' as const, clientId: target.slice('CLIENT:'.length) }), reason: reason.trim(), documentRef,
+      })).message);
+    } catch (e) {
+      setError(actionRefusalText(e, 'Talep gönderilemedi.'));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} noValidate aria-label="Gideri aktar" className="mt-2 grid gap-3 rounded border bg-white p-3 sm:grid-cols-3">
+      <div>
+        <label htmlFor="transfer-target" className={labelClass}>Kime aktarılacak</label>
+        <select id="transfer-target" className={field} value={target} onChange={(e) => setTarget(e.target.value)}>
+          <option value="">Seçin</option>
+          {clients.map((client) => <option key={client.id} value={`CLIENT:${client.id}`}>{client.name}</option>)}
+          <option value="OFFICE">Büro (gideri büro karşılar)</option>
+        </select>
+        {clients.length === 0 && <p className="mt-1 text-xs text-amber-800">Dosyada bağlı müvekkil yok. Gider bir müvekkile aitse önce müvekkili dosyaya ekleyin.</p>}
+      </div>
+      <EvidenceSelect id="transfer-document" documents={data.documents ?? []} value={documentRef} onChange={setDocumentRef} />
+      <div className="sm:col-span-3">
+        <label htmlFor="transfer-reason" className={labelClass}>Aktarma gerekçesi</label>
+        <input id="transfer-reason" maxLength={500} className={field} value={reason} onChange={(e) => setReason(e.target.value)} />
+      </div>
+      <p className="text-xs text-gray-600 sm:col-span-3">
+        Talep farklı bir ikinci kişinin onayına gider. Müvekkile aktarılan gider onaylanınca o müvekkile masraf talebi olarak yazılır, müvekkile ileti gönderilmez; büroya aktarılan gider hiçbir müvekkile borç yazmadan kapanır. Bir gider yalnız bir kez aktarılır.
+      </p>
+      {error && <p role="alert" className="text-red-600 sm:col-span-3">{error}</p>}
+      <FormButtons busy={busy} onCancel={onCancel} />
+    </form>
   );
 }
 

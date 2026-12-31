@@ -659,6 +659,31 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Sahibi bekleyen giderin müvekkile aktarımında doğan masraf talebi (S33-A): elle talebin yazdıklarıyla aynı (talep, kalem, denetim,
+   * yevmiye); para birimi giderinkidir. Hedef müvekkil, yetki ve belge çağıranda, AYNI işlemde denetlenmiştir. Müvekkile ileti göndermez.
+   *
+   * <remarks>Çağrıldığı yerler: UnownedExpenseTransferService.apply().</remarks>
+   */
+  async createFromUnownedExpense(tx: Prisma.TransactionClient, input: {
+    tenantId: string; userId: string; caseId: string; clientId: string; amount: Prisma.Decimal; currency: string; description: string; auditDetails: Prisma.InputJsonObject;
+  }): Promise<{ id: string }> {
+    const { tenantId, userId, caseId, clientId, amount, currency, description, auditDetails } = input;
+    const entry = findExpenseCatalogEntry('DIGER')!;
+    const created = await tx.expenseRequest.create({
+      data: {
+        tenantId, caseId, clientId, currency, totalAmount: amount, status: 'PENDING', createdById: userId,
+        items: [{ type: entry.code, description, amount: amount.toNumber() }],
+        requestItems: { create: { itemCode: entry.code, label: entry.officeLabel, description, suggestedAmount: amount, finalAmount: amount, sortOrder: 0 } },
+      },
+    });
+    await tx.expenseAuditLog.create({
+      data: { expenseRequestId: created.id, action: 'CREATED', details: { source: 'UNOWNED_EXPENSE', itemCount: 1, totalAmount: amount.toNumber(), ...auditDetails }, userId },
+    });
+    await this.writeExpenseRequestRecordedJournal(tx, tenantId, userId, created as JournalableExpenseRequestRow);
+    return created;
+  }
+
+  /**
    * Paket bazlı masraf talebi oluştur
    * Yeni masraf otomasyon sistemi için
    */

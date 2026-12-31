@@ -144,6 +144,41 @@ export const projectUnownedExpense: ApprovalSummaryProjector = (intent) => {
   ] };
 };
 
+/** S33 (A) — hareketlerle açıklanamayan avans eksiğinin büroca üstlenilmesi. */
+export const projectOfficeLoss: ApprovalSummaryProjector = (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
+  if (!isRecord(intent) || intent.version !== 'OFFICE_LOSS_V1' || !isRecord(intent.display)
+    || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.differenceBefore) || !isNonEmptyString(intent.differenceAfter)
+    || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.display.documentTitle)) return { kind: 'unsafe', fields: [] };
+  return { kind: 'summary', fields: [
+    { label: 'İşlem', value: 'Açıklanamayan avans eksiğinin büro zararı yazılması' },
+    { label: 'Büronun üstleneceği tutar', value: formatAmountWithCurrency(intent.amount, intent.currency), tone: 'warning' },
+    { label: 'Dosyadaki fark', value: `${formatAmountWithCurrency(intent.differenceBefore, intent.currency)} → ${formatAmountWithCurrency(intent.differenceAfter, intent.currency)}` },
+    { label: 'Dayanak evrak', value: intent.display.documentTitle },
+    { label: 'Gerekçe', value: intent.reason },
+  ] };
+};
+
+/** S33 (A) — sahibi bekleyen giderin müvekkile ya da büroya aktarımı. */
+export const projectUnownedExpenseTransfer: ApprovalSummaryProjector = (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
+  if (!isRecord(intent) || intent.version !== 'UNOWNED_EXPENSE_TRANSFER_V1' || !isRecord(intent.display)
+    || (intent.target !== 'OFFICE' && !(intent.target === 'CLIENT' && isNonEmptyString(intent.display.clientName)))
+    || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency) || !isNonEmptyString(intent.expenseDate) || !isNonEmptyString(intent.description)
+    || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.display.documentTitle)) return { kind: 'unsafe', fields: [] };
+  return { kind: 'summary', fields: [
+    { label: 'İşlem', value: intent.target === 'CLIENT' ? 'Giderin müvekkile aktarılması' : 'Giderin büroca karşılanması' },
+    { label: 'Kime', value: intent.target === 'CLIENT' ? String(intent.display.clientName) : 'Büro' },
+    { label: 'Gider', value: intent.description },
+    { label: 'Tutar', value: formatAmountWithCurrency(intent.amount, intent.currency), tone: 'warning' },
+    { label: 'Belgedeki tarih', value: intent.expenseDate.split('-').reverse().join('.') },
+    { label: 'Dayanak evrak', value: intent.display.documentTitle },
+    { label: 'Gerekçe', value: intent.reason },
+  ] };
+};
+
 /** S16-A — elle yevmiye fişi ve ters kaydı. Tanınmayan hesap ya da eksik satır özetlenmez; onaycı satırların hepsini görür. */
 const journalSummary = (version: string, operation: string): ApprovalSummaryProjector => (intent) => {
   const hidden = hiddenEffect(intent);

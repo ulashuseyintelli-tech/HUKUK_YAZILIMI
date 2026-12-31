@@ -49,7 +49,7 @@ describeDb('açılış şema denetimi (B8)', () => {
     });
 
     it('sürümün tablosu yoksa açılmaz; eksik olanı ve yapılacak işi yazar', async () => {
-      const message = await check(['DROP TABLE public."UnownedExpense"'], restricted);
+      const message = await check(['DROP TABLE public."UnownedExpense" CASCADE'], restricted);
       expect(message).toMatch(/^DB_SCHEMA_BEHIND: Uygulama açılamaz\. .* eksik: UnownedExpense tablosu\. .*`prisma migrate deploy`/);
     });
 

@@ -156,8 +156,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/unowned-expenses", "KAPILI", ""],
     ["POST /cases/:caseId/unowned-expenses", "KAPILI", ""],
   ],
+  "expense-request/unowned-expense-transfer.controller.ts": [
+    ["POST /cases/:caseId/unowned-expenses/:expenseId/transfer", "KAPILI", ""],
+  ],
   "case-balance/case-balance.controller.ts": [
     ["GET /cases/:caseId/balance", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/office-loss", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ledger", "KAPILI", ""],
     ["GET /cases/:caseId/balance/expense-actual-summary", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ownership", "KAPILI", ""],

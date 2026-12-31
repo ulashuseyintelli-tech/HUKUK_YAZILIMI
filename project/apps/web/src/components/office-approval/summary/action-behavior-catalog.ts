@@ -34,6 +34,16 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     'Kaydı yalnız büronun bütün müvekkillerinin mali bilgilerini görebilen kişiler görür. Kayıt değiştirilemez ve silinemez.',
     'Talepten sonra dosyaya müvekkil eklendiyse ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
   ],
+  OFFICE_LOSS_RECORD: [
+    'Eksiği büro üstlenir: tutar dosyanın avans bakiyesine eklenir; hiçbir müvekkile hareket, borç ya da ekstre satırı yazılmaz.',
+    'Kayıt değiştirilemez ve silinemez. Muhasebe fişi kendiliğinden yazılmaz.',
+    'Talepten sonra fark, bakiye ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
+  UNOWNED_EXPENSE_TRANSFER: [
+    'Müvekkile aktarılırsa gider o müvekkile masraf talebi olarak yazılır ve sonraki ekstrelerinde görünür; müvekkile ileti gönderilmez.',
+    'Büroya aktarılırsa gider hiçbir müvekkile borç yazılmadan kapanır. Bir gider yalnız bir kez aktarılır; ilk kayıt değişmez.',
+    'Talepten sonra gider aktarıldıysa, müvekkil dosyadan ayrıldıysa ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
   MANUAL_JOURNAL_ENTRY: [
     'Muhasebe fişi yazılır ve mizana girer; onaya kadar hiçbir hesap değişmez.',
     'Müvekkilin avans hareketi, tahsilatı ya da ödemesi değişmez. Fiş silinemez; yalnız ikinci kişinin onayıyla ters çevrilir.',

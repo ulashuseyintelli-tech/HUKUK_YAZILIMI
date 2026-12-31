@@ -30,6 +30,26 @@ export class RecordBalanceDifferenceDto {
   documentRef: string;
 }
 
+/** S33 (A): açıklanamayan eksiğin büroca üstlenilen tutarı. */
+export class RecordOfficeLossDto {
+  @trimmed
+  @Matches(MONEY_TEXT, { message: AMOUNT_MESSAGE })
+  amount: string;
+
+  @trimmed
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  reason: string;
+
+  /** Bu dosyada kayıtlı evrakın kimliği. */
+  @trimmed
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  documentRef: string;
+}
+
 /** Soru 12 (A): avans mahsubunun ayrımı. İki tutarın toplamı mahsuba eşit olmalıdır. */
 export class SplitAdvanceOffsetDto {
   /** Borç kapattı: kullanılabilir avansa girmez. */

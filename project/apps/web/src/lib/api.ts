@@ -245,10 +245,18 @@ export interface UnownedExpenses {
   clientless: boolean;
   /** Bu kişi yeni gider talebi açabilir. */
   canRecord: boolean;
+  /** Bu kişi gideri müvekkile ya da büroya aktarma talebi açabilir (S33-A). */
+  canTransfer?: boolean;
+  /** Aktarımda seçilebilen, bugün dosyaya bağlı alacaklılar. */
+  clients?: { id: string; name: string }[];
   /** Onay bekleyen talep sayısı. */
   pending: number;
   documents?: AdvanceEvidence[];
-  rows: { id: string; amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string; createdAt: string }[];
+  rows: {
+    id: string; amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string; createdAt: string;
+    transferPending?: boolean;
+    transfer?: { target: 'CLIENT' | 'OFFICE'; clientName: string | null; reason: string; documentRef: string; createdAt: string };
+  }[];
 }
 
 /** Dosyanın elle yazılmış muhasebe fişleri (S16-A). */
@@ -3017,6 +3025,13 @@ class ApiClient {
   /** Kayıt talebi; ikinci kişi onaylayınca yazılır. */
   async requestUnownedExpense(caseId: string, input: { amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string }) {
     return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
+  /** Aktarım talebi (S33-A); ikinci kişi onaylayınca yazılır. */
+  async requestUnownedExpenseTransfer(caseId: string, expenseId: string, input: { target: 'CLIENT' | 'OFFICE'; clientId?: string; reason: string; documentRef: string }) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses/${encodeURIComponent(expenseId)}/transfer`, {
       method: 'POST', body: JSON.stringify(input),
     });
   }
