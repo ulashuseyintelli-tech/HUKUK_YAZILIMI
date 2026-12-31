@@ -14,6 +14,7 @@ const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
 const CLIENT_SPECIFIC_JOURNAL_SOURCE_FILTER = [
   { sourceType: 'COLLECTION_DISPOSITION_LINE', sourceAction: 'posted' },
   { sourceType: 'CLIENT_PAYOUT', sourceAction: 'recorded' },
+  { sourceType: 'CLIENT_PAYOUT', sourceAction: 'refunded' },
   { sourceType: 'CLIENT_OFFSET', sourceAction: 'apply' },
   { sourceType: 'CLIENT_OFFSET', sourceAction: 'reversal' },
 ] as const;
@@ -238,13 +239,13 @@ function movementClientEffect(
   sourceAction: ClientSpecificJournalSourceAction,
 ): MovementClientEffect {
   if (sourceType === 'COLLECTION_DISPOSITION_LINE') return 'INCREASE_CLIENT_PAYABLE';
-  if (sourceType === 'CLIENT_OFFSET' && sourceAction === 'reversal') return 'INCREASE_CLIENT_PAYABLE';
+  if (sourceAction === 'reversal' || sourceAction === 'refunded') return 'INCREASE_CLIENT_PAYABLE';
   return 'DECREASE_CLIENT_PAYABLE';
 }
 
 function movementLabel(sourceType: ClientSpecificJournalSourceType, sourceAction: ClientSpecificJournalSourceAction): string {
   if (sourceType === 'COLLECTION_DISPOSITION_LINE') return 'Journal: client payable disposition posted';
-  if (sourceType === 'CLIENT_PAYOUT') return 'Journal: client payout recorded';
+  if (sourceType === 'CLIENT_PAYOUT') return sourceAction === 'refunded' ? 'Journal: client payout refunded' : 'Journal: client payout recorded';
   if (sourceAction === 'reversal') return 'Journal: client offset reversal';
   return 'Journal: client offset applied';
 }
@@ -254,7 +255,7 @@ function movementStatus(
   sourceAction: ClientSpecificJournalSourceAction,
 ): string {
   if (sourceType === 'COLLECTION_DISPOSITION_LINE') return 'POSTED';
-  if (sourceType === 'CLIENT_PAYOUT') return 'RECORDED';
+  if (sourceType === 'CLIENT_PAYOUT') return sourceAction === 'refunded' ? 'REFUNDED' : 'RECORDED';
   return sourceAction.toUpperCase();
 }
 

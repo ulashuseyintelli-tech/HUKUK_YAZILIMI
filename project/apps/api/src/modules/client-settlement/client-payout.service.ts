@@ -8,6 +8,7 @@ import {
   type ClientPayoutJournalSource,
   type ValidatedJournalEntryDraft,
 } from '../accounting-journal';
+import { sumPayoutRefunds } from '../accounting-journal/client-payout-refund-lines';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { Capacity } from '../policy-engine/types/effective-permission.types';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
@@ -685,7 +686,9 @@ export class ClientPayoutService {
       where: { tenantId, caseId, caseClientId, currency, status: 'RECORDED' },
     });
 
-    let remainingPriorPaid = paidAgg._sum.amount ?? ZERO;
+    // Müvekkilin iade ettiği ödeme hiçbir satırın kapasitesini tüketmez
+    const refunded = await sumPayoutRefunds(tx, { tenantId, caseId, caseClientId, currency });
+    let remainingPriorPaid = (paidAgg._sum.amount ?? ZERO).minus(refunded);
     let remainingPayout = payoutAmount;
     const allocations: PlannedPayoutAllocation[] = [];
 

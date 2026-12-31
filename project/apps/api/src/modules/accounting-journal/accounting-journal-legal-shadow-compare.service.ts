@@ -353,6 +353,7 @@ export class AccountingJournalLegalShadowCompareService {
       journalLines,
       dispositionLines,
       clientPayouts,
+      payoutRefunds,
       clientOffsets,
       balanceLedgerRows,
       ledgerEntries,
@@ -360,6 +361,7 @@ export class AccountingJournalLegalShadowCompareService {
       this.readJournalLines(filters),
       this.readDispositionLines(filters),
       this.readClientPayouts(filters),
+      this.readPayoutRefunds(filters),
       this.readClientOffsets(filters),
       this.readBalanceLedgerRows(filters),
       this.readLedgerEntries(filters),
@@ -378,6 +380,9 @@ export class AccountingJournalLegalShadowCompareService {
     }
     for (const payout of clientPayouts) {
       contributions.push(...clientPayoutContributions(payout));
+    }
+    for (const refund of payoutRefunds) {
+      contributions.push(...clientPayoutContributions(refund, true));
     }
     for (const offset of clientOffsets) {
       contributions.push(...clientOffsetContributions(offset));
@@ -417,7 +422,7 @@ export class AccountingJournalLegalShadowCompareService {
     const coverage = coverageFromRows({
       rows,
       journalLineCount: journalLines.length,
-      projectionSourceCount: dispositionLines.length + clientPayouts.length + clientOffsets.length + balanceLedgerRows.length,
+      projectionSourceCount: dispositionLines.length + clientPayouts.length + payoutRefunds.length + clientOffsets.length + balanceLedgerRows.length,
       legalLedgerEntryCount: ledgerEntries.length,
       suppressedSourceCount,
     });
@@ -516,6 +521,22 @@ export class AccountingJournalLegalShadowCompareService {
         amount: true,
         currency: true,
       },
+    }) as Promise<ClientPayoutRow[]>;
+  }
+
+  /** Müvekkilin iade ettiği ödemeler: iade takibinin kendisi okunur, böylece fişi yazılmamış iade fark olarak görünür. */
+  private readPayoutRefunds(filters: AccountingJournalLegalShadowCompareFilters): Promise<ClientPayoutRow[]> {
+    const closedAt = dateRange(filters.postedFrom, filters.postedTo);
+    return this.prisma.clientPayoutManualReversal.findMany({
+      where: {
+        tenantId: filters.tenantId,
+        status: 'CLOSED',
+        closureMethod: 'REFUND',
+        ...(filters.caseId ? { caseId: filters.caseId } : {}),
+        ...(filters.currency ? { currency: filters.currency } : {}),
+        ...(closedAt ? { closedAt } : {}),
+      },
+      select: { id: true, tenantId: true, caseId: true, caseClientId: true, amount: true, currency: true },
     }) as Promise<ClientPayoutRow[]>;
   }
 
@@ -677,15 +698,15 @@ function dispositionLineContributions(
   ];
 }
 
-function clientPayoutContributions(payout: ClientPayoutRow): Contribution[] {
+function clientPayoutContributions(payout: ClientPayoutRow, refunded = false): Contribution[] {
   return [
     summaryContribution({
       domain: 'CLIENT_PAYOUT',
       sourceType: 'CLIENT_PAYOUT',
-      sourceAction: 'recorded',
+      sourceAction: refunded ? 'refunded' : 'recorded',
       sourceId: payout.id,
       accountCode: 'CLIENT_PAYABLE',
-      direction: 'DEBIT',
+      direction: refunded ? 'CREDIT' : 'DEBIT',
       amount: payout.amount,
       currency: payout.currency,
       caseId: payout.caseId,
@@ -695,10 +716,10 @@ function clientPayoutContributions(payout: ClientPayoutRow): Contribution[] {
     summaryContribution({
       domain: 'CLIENT_PAYOUT',
       sourceType: 'CLIENT_PAYOUT',
-      sourceAction: 'recorded',
+      sourceAction: refunded ? 'refunded' : 'recorded',
       sourceId: payout.id,
       accountCode: 'CASH_CLEARING',
-      direction: 'CREDIT',
+      direction: refunded ? 'DEBIT' : 'CREDIT',
       amount: payout.amount,
       currency: payout.currency,
       caseId: payout.caseId,

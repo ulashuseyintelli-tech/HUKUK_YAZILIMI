@@ -1,10 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ClientPayoutManualReversalClosureMethod, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccountingJournalWriterService, buildAccountingJournal, validateJournalDraft, type ValidatedJournalEntryDraft } from '../accounting-journal';
 import { AuditService } from '../audit/audit.service';
+import { requireAdvanceEvidence } from '../case-balance/advance-evidence';
 import { lockExecutionActorRows } from '../office-approval/office-approval-execution-authority';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { assertClientFinanceOfRecordInTx } from '../work-scope-permission/client-finance-scope.guard';
+import { payoutLockKey } from './payout-lock';
 import { CloseClientPayoutManualReversalDto } from './dto/close-client-payout-manual-reversal.dto';
 
 const REVERSAL_SELECT = {
@@ -42,14 +45,16 @@ interface NormalizedClosureInput {
 /**
  * TM47D-4 — ClientPayoutManualReversal closure service.
  *
- * Closure-only boundary: closes the workflow row and writes audit; it never mutates payout,
- * allocation, collection, disposition marker, statement, ledger, or ClientOffset rows.
+ * Takibi kapatır ve denetim kaydını yazar; ödeme, pay, tahsilat, dağıtım işareti ve mahsup satırlarını değiştirmez. Yalnız REFUND
+ * (müvekkil parayı iade etti) para hareketidir: dayanak evrakıyla ve AYNI işlemde yevmiyeye girer; bakiye, özet ve ekstre iadeyi o
+ * fişten okur. OFFSET (sonraki ödemeden düşülecek) borcu açık bırakır, fiş yazmaz.
  */
 @Injectable()
 export class ClientPayoutManualReversalService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly journalWriter: AccountingJournalWriterService = new AccountingJournalWriterService(prisma),
   ) {}
 
   /// <remarks>
@@ -90,6 +95,13 @@ export class ClientPayoutManualReversalService {
         });
       }
 
+      if (input.closureMethod === 'REFUND') {
+        // Ödenebilir tutarı değiştirir: müvekkile ödeme ve mahsupla aynı kilit
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${payoutLockKey(tenantId, existing.caseId, existing.caseClientId, existing.currency)}))`;
+        const link = await tx.caseClient.findFirst({ where: { id: existing.caseClientId, caseId: existing.caseId }, select: { clientId: true } });
+        await requireAdvanceEvidence(tx, { tenantId, caseId: existing.caseId, userId: actorUserId, ...(link ? { clientIds: [link.clientId] } : {}) }, input.evidenceRef);
+      }
+
       const updated = await tx.clientPayoutManualReversal.updateMany({
         where: { id: manualReversalId, tenantId, status: 'OPEN' },
         data: {
@@ -113,6 +125,8 @@ export class ClientPayoutManualReversalService {
         where: { id: manualReversalId, tenantId },
         select: REVERSAL_SELECT,
       });
+
+      if (input.closureMethod === 'REFUND') await this.writeRefundJournal(tx, existing, actorUserId, closedAt);
 
       await this.audit.logInTransaction(tx, {
         tenantId,
@@ -161,6 +175,26 @@ export class ClientPayoutManualReversalService {
     });
   }
 
+  /**
+   * İadenin fişi: kasa borçlanır, müvekkile borç alacaklanır (ödeme fişinin tersi yönde, yalnız geri gelen pay kadar).
+   *
+   * <remarks>Çağrıldığı yerler: ClientPayoutManualReversalService.close() → REFUND kapanışı.</remarks>
+   */
+  private async writeRefundJournal(tx: Prisma.TransactionClient, row: ClientPayoutManualReversalView, actorUserId: string, closedAt: Date): Promise<void> {
+    if (!row.clientPayoutId) {
+      throw new ConflictException({ code: 'CLIENT_PAYOUT_REFUND_SOURCE_MISSING', message: 'İade kaydedilmedi: hangi ödemenin iade edildiği kayıtlı değil.' });
+    }
+    const at = closedAt.toISOString();
+    const built = buildAccountingJournal({
+      tenantId: row.tenantId, sourceType: 'CLIENT_PAYOUT', sourceId: row.id, sourceVersion: `${at}:${row.id}`, sourceAction: 'refunded', occurredAt: at, effectiveDate: at.slice(0, 10),
+      actorId: actorUserId, currency: row.currency, sourceHash: null, metadata: { status: 'REFUNDED' },
+      payload: { amount: row.amount.toString(), caseId: row.caseId, caseClientId: row.caseClientId, clientId: null, payoutId: row.clientPayoutId },
+    });
+    const validated = built.ok ? validateJournalDraft(built.draft) : built;
+    const result = validated.ok ? await this.journalWriter.write({ draft: validated.draft as ValidatedJournalEntryDraft }, tx) : validated;
+    if (!result.ok) throw new ConflictException(`İade kaydedilmedi: yevmiye fişi yazılamadı (${result.errors.map((error) => error.code).join(', ')}).`);
+  }
+
   private async assertOfficeAdmin(actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
     const user = await db.user.findUnique({
       where: { id: actorUserId },
@@ -185,8 +219,8 @@ export class ClientPayoutManualReversalService {
     const closureNote = this.cleanOptionalText(dto.closureNote);
     const evidenceRef = this.cleanOptionalText(dto.evidenceRef);
 
-    if (closureMethod === 'REFUND' && !closureNote && !evidenceRef) {
-      throw new BadRequestException('REFUND kapanisi icin evidenceRef veya closureNote gerekir');
+    if (closureMethod === 'REFUND' && !evidenceRef) {
+      throw new BadRequestException('Müvekkilin iadesi için dosyada kayıtlı dayanak evrak seçilmelidir. Kayıt yapılmadı.');
     }
     if (closureMethod === 'OFFSET' && !closureNote) {
       throw new BadRequestException('OFFSET kapanisi icin closureNote gerekir');

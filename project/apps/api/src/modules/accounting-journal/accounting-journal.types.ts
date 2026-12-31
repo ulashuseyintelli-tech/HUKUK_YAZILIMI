@@ -37,7 +37,7 @@ export type AccountingAccountCode =
 
 export type AccountingJournalDirection = 'DEBIT' | 'CREDIT';
 
-export type JournalSourceAction = 'posted' | 'recorded' | 'apply' | 'reversal' | 'cancel' | 'manual-adjustment';
+export type JournalSourceAction = 'posted' | 'recorded' | 'refunded' | 'apply' | 'reversal' | 'cancel' | 'manual-adjustment';
 
 export type JournalMetadataValue =
   | string
@@ -154,7 +154,8 @@ export interface ClientPayoutRecordedPayload {
   payoutId: string;
 }
 
-export type ClientPayoutJournalSource = JournalSourceBase<'CLIENT_PAYOUT', 'recorded', ClientPayoutRecordedPayload>;
+/** `refunded`: müvekkil ödemeyi iade etti; kaynak kimliği iade takip kaydıdır, `payoutId` iade edilen ödemedir. */
+export type ClientPayoutJournalSource = JournalSourceBase<'CLIENT_PAYOUT', 'recorded' | 'refunded', ClientPayoutRecordedPayload>;
 
 export type BalanceLedgerRecordedType = 'CREDIT' | 'DEBIT' | 'ADJUST' | 'REFUND';
 

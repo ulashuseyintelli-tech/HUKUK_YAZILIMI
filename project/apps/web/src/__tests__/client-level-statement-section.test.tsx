@@ -61,6 +61,7 @@ function renderSection() {
 describe('Y-55 — ekstre satır adı', () => {
   it('masraf tahsilatının geri alınması kendi adıyla yazılır; diğer düzeltme kaydı teknik kodla görünmez', () => {
     expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'ExpensePaymentReversal' })).toBe('Masraf Tahsilatı Geri Alındı');
+    expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'ClientPayoutRefund' })).toBe('Müvekkil Ödemeyi İade Etti');
     expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'BalanceLedger' })).toBe('Düzeltme Kaydı');
     expect(clientStatementLineLabel({ lineType: 'CLIENT_PAYMENT', refType: 'ExpensePayment' })).toBe('Masraf Tahsil Edildi');
   });

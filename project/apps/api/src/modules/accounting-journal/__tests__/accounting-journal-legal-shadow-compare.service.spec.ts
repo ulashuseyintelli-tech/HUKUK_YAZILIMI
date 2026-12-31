@@ -7,6 +7,7 @@ function prismaMock(overrides: Record<string, unknown[]> = {}) {
   return {
     accountingJournalLine: { findMany: jest.fn().mockResolvedValue(overrides.journalLines ?? []) },
     collectionDispositionLine: { findMany: jest.fn().mockResolvedValue(overrides.dispositionLines ?? []) },
+    clientPayoutManualReversal: { findMany: jest.fn().mockResolvedValue(overrides.clientPayoutRefunds ?? []) },
     clientPayout: { findMany: jest.fn().mockResolvedValue(overrides.clientPayouts ?? []) },
     clientOffset: { findMany: jest.fn().mockResolvedValue(overrides.clientOffsets ?? []) },
     balanceLedger: { findMany: jest.fn().mockResolvedValue(overrides.balanceLedgerRows ?? []) },

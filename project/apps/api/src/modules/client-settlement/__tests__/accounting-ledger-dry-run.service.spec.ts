@@ -195,6 +195,7 @@ describe('AccountingLedgerDryRunService', () => {
     const forbiddenRead = jest.fn();
     const prisma: any = {
       collectionDispositionLine: { findMany: jest.fn().mockResolvedValue([dispositionLine()]) },
+      clientPayoutManualReversal: { findMany: jest.fn().mockResolvedValue([]) },
       clientPayout: { findMany: jest.fn().mockResolvedValue([]) },
       clientOffset: { findMany: jest.fn().mockResolvedValue([]) },
       balanceLedger: { findMany: jest.fn().mockResolvedValue([]) },

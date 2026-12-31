@@ -47,6 +47,10 @@ const SOURCE_TYPE_LABEL: Record<MovementSourceType, string> = {
   CASE_BALANCE: 'Dosya Avans Hareketi',
 };
 
+/** Müvekkilin iadesi ödemeyle aynı kaynaktan gelir ama borcu artırır; "ödeme yapıldı" diye yazılmaz. */
+const movementLabel = (m: { sourceType: MovementSourceType; clientEffect: string }): string =>
+  m.sourceType === 'CLIENT_PAYOUT' && m.clientEffect === 'INCREASE_CLIENT_PAYABLE' ? 'Müvekkil Ödemeyi İade Etti' : SOURCE_TYPE_LABEL[m.sourceType];
+
 /** Teknik durum kodları → Türkçe. Bilinmeyen değer ham gösterilir (sızıntı değil, güvenli fallback). */
 const STATUS_LABEL: Record<string, string> = {
   POSTED: 'İşlendi',
@@ -297,7 +301,7 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
                     {new Date(m.occurredAt).toLocaleDateString('tr-TR')}
                   </td>
                   <td className="px-2">
-                    <div className="text-gray-900">{SOURCE_TYPE_LABEL[m.sourceType]}</div>
+                    <div className="text-gray-900">{movementLabel(m)}</div>
                     {m.description && <div className="text-[10px] text-gray-400">{m.description}</div>}
                   </td>
                   <td className="px-2 whitespace-nowrap">{m.caseNo || '—'}</td>
@@ -316,7 +320,7 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
                   </td>
                   <td
                     className="px-2 whitespace-nowrap font-mono text-[10px] text-gray-400"
-                    title={`${SOURCE_TYPE_LABEL[m.sourceType]} · ${ref.full}`}
+                    title={`${movementLabel(m)} · ${ref.full}`}
                   >
                     {ref.short}
                   </td>

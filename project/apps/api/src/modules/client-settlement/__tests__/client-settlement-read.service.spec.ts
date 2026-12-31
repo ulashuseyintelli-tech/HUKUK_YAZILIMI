@@ -46,6 +46,7 @@ function buildPrisma(
       }),
     },
     collection: { findMany: jest.fn().mockResolvedValue(opts.confirmedCollections ?? []) },
+    accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
     clientPayout: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { amount: opts.paid ?? null } }),
       findMany: jest.fn().mockResolvedValue(opts.payouts ?? []),
@@ -329,6 +330,7 @@ function buildSummaryPrisma(o: {
   return {
     // Gerçek Case kaydı her zaman para birimi taşır; fikstürde belirtilmemişse TRY.
     caseClient: { findMany: jest.fn().mockResolvedValue(o.ccRows.map((r) => ({ ...r, case: { currency: 'TRY', ...r.case } }))) },
+    accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
     clientPayout: {
       aggregate: jest.fn().mockImplementation(({ where }: any) =>
         Promise.resolve({ _sum: { amount: o.payoutByCc?.[where.caseClientId] ?? null } }),
@@ -833,6 +835,7 @@ function buildMovPrisma(
         return Promise.resolve(rows);
       }),
     },
+    accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
     clientPayout: { findMany: jest.fn().mockResolvedValue(o.payouts ?? []) },
     expenseRequest: { findMany: jest.fn().mockResolvedValue(o.ers ?? []) },
     expensePayment: { findMany: jest.fn().mockResolvedValue(o.eps ?? []) },

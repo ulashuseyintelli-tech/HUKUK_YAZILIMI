@@ -258,10 +258,14 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
     ['POST /client-payout-manual-reversals/:id/close', {
       notFound: 'Manual reversal workflow bulunamadi',
       arrange: async () => {
-        const row = await db.clientPayoutManualReversal.create({
-          data: { tenantId: w.tenantId, caseId: w.caseId, caseClientId: w.caseClientId, amount: D(75), currency: 'TRY', dedupeKey: `kek09-${w.suffix}` } as never,
+        const payout = await db.clientPayout.create({
+          data: { tenantId: w.tenantId, caseId: w.caseId, caseClientId: w.caseClientId, amount: D(75), currency: 'TRY', idempotencyKey: `kek09-iade-${w.suffix}`, paidById: w.adminId, status: 'RECORDED' } as never,
         });
-        return byId(row.id, (id) => `/client-payout-manual-reversals/${id}/close`, { closureMethod: 'REFUND', closureNote: 'Sentetik iade belgesi' });
+        const evidence = await db.caseDocument.create({ data: { caseId: w.caseId, documentType: 'OTHER', title: 'Sentetik iade dekontu' } });
+        const row = await db.clientPayoutManualReversal.create({
+          data: { tenantId: w.tenantId, caseId: w.caseId, caseClientId: w.caseClientId, amount: D(75), currency: 'TRY', dedupeKey: `kek09-${w.suffix}`, clientPayoutId: payout.id } as never,
+        });
+        return byId(row.id, (id) => `/client-payout-manual-reversals/${id}/close`, { closureMethod: 'REFUND', evidenceRef: evidence.id });
       },
     }],
     ['POST /case-fee-agreements', {
