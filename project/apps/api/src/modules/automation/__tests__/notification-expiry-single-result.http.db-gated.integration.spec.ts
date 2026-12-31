@@ -26,6 +26,9 @@ import { claimNotificationEvent, eventIdempotencyKey } from '../event-consumptio
 import { OBJECTION_REVIEW_REQUIRED } from '../objection-review';
 import { RuleEngine } from '../rule-engine.service';
 import { WorkflowEngine } from '../workflow-engine.service';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Otomasyon — süresi dolan tebligat OLAYI (büro, olay, eylem) başına TEK sonuç. GERÇEK HTTP + disposable PostgreSQL.
@@ -236,7 +239,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect((await processVia(first, adminId, caseId)).status).toBe(201);
       const afterFirst = await effects(caseId);
       expect(afterFirst).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
-      expect(afterFirst.setTotal).toBe(790);
+      expect(afterFirst.setTotal).toBe(2068.8);
       expect(await marker(eventId)).toEqual([ACTION]);
 
       expect((await processVia(first, adminId, caseId)).status).toBe(201);
@@ -269,7 +272,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect(await marker(b)).toEqual([ACTION]);
       const afterBoth = await effects(caseId);
       expect(afterBoth).toMatchObject({ decisions: 2, lifecycles: 2, sets: 2, counter: 2 });
-      expect(afterBoth.setTotal).toBe(1580);
+      expect(afterBoth.setTotal).toBeCloseTo(4137.6, 2);
 
       await processVia(first, adminId, caseId);
       await processVia(second, adminId, caseId);

@@ -23,6 +23,9 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { StageTriggerModule } from '../stage-trigger.module';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * UYAP gönderim hazırlığı — büro / kullanıcı bağlamı ve GERÇEK ret gerekçesi. GERÇEK HTTP + disposable PostgreSQL.
@@ -66,7 +69,7 @@ class DbUserIdentityGuard implements CanActivate {
 }
 
 const REASON = {
-  unpaidTotal: '1 adet ödenmemiş masraf talebi var. Toplam: 1431.10 TL',
+  unpaidTotal: '1 adet ödenmemiş masraf talebi var. Toplam: 1400.56 TL',
   engineExpense: 'Ödenmemiş masraf talebi var. UYAP işlemi yapılamaz.',
   poa: 'UYAP işlemi için vekaletname gerekli.',
   outage: 'UYAP sistemi geçici olarak devre dışı. Gönderim yapılamaz.',
@@ -208,7 +211,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
   const settleOpening = (caseId: string, data: Record<string, unknown>) => prisma.expenseRequest.updateMany({ where: { tenantId, caseId }, data: data as never });
   const openPaidCase = async (label: string) => {
     const caseId = await openCase(label);
-    await settleOpening(caseId, { status: 'PAID', paidTotal: 1431.1 });
+    await settleOpening(caseId, { status: 'PAID', paidTotal: 1400.56 });
     return caseId;
   };
 
