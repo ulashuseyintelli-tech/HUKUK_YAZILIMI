@@ -166,6 +166,14 @@ describe("dış dosya (D09-Y1)", () => {
     }));
   });
 
+  it("sunucudan metin gelen tutar Türkçe biçimde yazılır", async () => {
+    external = [{ id: "ec-1", externalOffice: "Sentetik Daire", externalCaseNo: "2024/555", counterpartyName: "Sentetik Karşı", claimAmount: "15777.43", claimCurrency: "TRY", attachmentStatus: "HACIZ_KONDU", receivedAmount: "1777.4", attachedAt: null }];
+    await sekme();
+    expect(await screen.findByText("15.777,43 ₺")).toBeInTheDocument();
+    expect(screen.getByText("1.777,40 ₺")).toBeInTheDocument();
+    expect(screen.getByText("14.000,03 ₺")).toBeInTheDocument();
+  });
+
   it.each([[null, "", null], ["2026-11-10T00:00:00.000Z", "2026-11-10", "2026-11-10"]])("düzenleme: kayıtlı haciz tarihi %s alanda %s görünür", async (attachedAt, gorunen, giden) => {
     external = [{ id: "ec-1", externalOffice: "Sentetik Daire", externalCaseNo: "2024/555", counterpartyName: "Sentetik Karşı", claimAmount: 777.43, claimCurrency: "TRY", attachmentStatus: "HACIZ_TALEP", receivedAmount: 0, attachedAt }];
     await sekme();

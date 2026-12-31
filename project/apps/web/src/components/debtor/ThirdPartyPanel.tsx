@@ -122,6 +122,13 @@ interface ExternalCase {
   canManualClose?: boolean;
 }
 
+/**
+ * Dış dosya tutarı; sunucu ondalık tutarı metin olarak gönderir.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel ("Borçlunun Dosyaları" sekmesi), dış dosya tahsilat penceresi</remarks>
+ */
+const externalAmount = (value: number | string | null | undefined, currency: string) =>
+  `${Number(value ?? 0).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency === "TRY" ? "₺" : currency}`;
+
 /** 89/2 ve 89/3 belgesi, önceki ihbarnamenin tarihi girilmeden üretilmez (owner kararı 27.12.2026, soru 69-A). */
 const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
   ...((stage === "89_2" || stage === "89_3") && !tp.ihbarname89_1_date ? ["89/1"] : []),
@@ -930,19 +937,19 @@ interface OcrExternalCaseResult {
                     <div className="p-2 bg-gray-50 rounded-lg text-center">
                       <p className="text-xs text-gray-500">Alacak Tutarı</p>
                       <p className="font-semibold text-sm">
-                        {ec.claimAmount.toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}
+                        {externalAmount(ec.claimAmount, ec.claimCurrency)}
                       </p>
                     </div>
                     <div className="p-2 bg-emerald-50 rounded-lg text-center">
                       <p className="text-xs text-emerald-600">Tahsil Edilen</p>
                       <p className="font-semibold text-sm text-emerald-700">
-                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : <>{(ec.receivedAmount || 0).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}</>}
+                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : externalAmount(ec.receivedAmount, ec.claimCurrency)}
                       </p>
                     </div>
                     <div className="p-2 bg-amber-50 rounded-lg text-center">
                       <p className="text-xs text-amber-600">Kalan</p>
                       <p className="font-semibold text-sm text-amber-700">
-                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : <>{(ec.claimAmount - (ec.receivedAmount || 0)).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}</>}
+                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : externalAmount(Number(ec.claimAmount) - Number(ec.receivedAmount ?? 0), ec.claimCurrency)}
                       </p>
                     </div>
                   </div>
@@ -2053,7 +2060,7 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
     }
 
     if (amount > remainingAmount) {
-      alert(`Tahsilat tutarı kalan tutardan (${remainingAmount.toLocaleString('tr-TR')} ${externalCase.claimCurrency}) fazla olamaz`);
+      alert(`Tahsilat tutarı kalan tutardan (${externalAmount(remainingAmount, externalCase.claimCurrency)}) fazla olamaz`);
       return;
     }
 
@@ -2115,19 +2122,19 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
             <div>
               <p className="text-gray-500">Toplam Alacak</p>
               <p className="font-semibold">
-                {externalCase.claimAmount.toLocaleString('tr-TR')} {externalCase.claimCurrency === "TRY" ? "₺" : externalCase.claimCurrency}
+                {externalAmount(externalCase.claimAmount, externalCase.claimCurrency)}
               </p>
             </div>
             <div>
               <p className="text-emerald-600">Tahsil Edilen</p>
               <p className="font-semibold text-emerald-700">
-                {(externalCase.receivedAmount || 0).toLocaleString('tr-TR')} {externalCase.claimCurrency === "TRY" ? "₺" : externalCase.claimCurrency}
+                {externalAmount(externalCase.receivedAmount, externalCase.claimCurrency)}
               </p>
             </div>
             <div>
               <p className="text-amber-600">Kalan</p>
               <p className="font-semibold text-amber-700">
-                {remainingAmount.toLocaleString('tr-TR')} {externalCase.claimCurrency === "TRY" ? "₺" : externalCase.claimCurrency}
+                {externalAmount(remainingAmount, externalCase.claimCurrency)}
               </p>
             </div>
           </div>
@@ -2156,7 +2163,7 @@ function AddCollectionModal({ externalCase, onClose, onSaved }: AddCollectionMod
               onClick={() => setFormData({ ...formData, amount: remainingAmount.toString() })}
               className="text-xs text-indigo-600 hover:text-indigo-800 mt-1"
             >
-              Tamamını tahsil et ({remainingAmount.toLocaleString('tr-TR')})
+              Tamamını tahsil et ({externalAmount(remainingAmount, externalCase.claimCurrency)})
             </button>
           </div>
 
