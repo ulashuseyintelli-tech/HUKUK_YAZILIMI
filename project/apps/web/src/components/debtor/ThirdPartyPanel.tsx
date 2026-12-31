@@ -171,6 +171,19 @@ function ServiceDayField({ tp, stage, onSaved }: { tp: ThirdParty; stage: Notice
   );
 }
 
+/**
+ * Liste okunamadığında gösterilen kutu.
+ * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 ve "Borçlunun Dosyaları" sekmeleri)</remarks>
+ */
+function LoadErrorBox({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="py-6 text-center">
+      <p role="alert" className="text-sm text-red-700">{message}</p>
+      <button type="button" onClick={onRetry} className="mt-2 rounded border px-3 py-1 text-xs hover:bg-gray-50">Yeniden dene</button>
+    </div>
+  );
+}
+
 /** S44: yasal metni onaysız ihbarname üretilmez; sunucu da durdurur. */
 const isTextPending = (tp: ThirdParty): boolean => Boolean(tp.noticeText && tp.noticeText.approval !== "ONAYLI");
 
@@ -185,6 +198,8 @@ export function ThirdPartyPanel({ caseDebtorId, debtorName, caseId }: ThirdParty
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [externalCases, setExternalCases] = useState<ExternalCase[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Okunamayan liste "eklenmedi" gibi gösterilmez. */
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddExternalCaseModal, setShowAddExternalCaseModal] = useState(false);
   const [sendingIhbarname, setSendingIhbarname] = useState<string | null>(null);
@@ -227,10 +242,12 @@ interface OcrExternalCaseResult {
   const loadThirdParties = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await api.get(`/case-debtors/${caseDebtorId}/third-parties/with-status`);
       setThirdParties(res.data || []);
     } catch (err) {
       console.error("Üçüncü şahıslar yüklenemedi:", err);
+      setLoadError("Üçüncü şahıslar okunamadı; liste gösterilmiyor.");
     } finally {
       setLoading(false);
     }
@@ -239,12 +256,12 @@ interface OcrExternalCaseResult {
   const loadExternalCases = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await api.get(`/case-debtors/${caseDebtorId}/external-cases`);
       setExternalCases(res.data || []);
     } catch (err) {
       console.error("Dış dosyalar yüklenemedi:", err);
-      // API henüz yoksa boş liste göster
-      setExternalCases([]);
+      setLoadError("Dış dosyalar okunamadı; liste gösterilmiyor.");
     } finally {
       setLoading(false);
     }
@@ -449,7 +466,7 @@ interface OcrExternalCaseResult {
       </div>
 
       {/* Tab Seçimi */}
-      <div className="flex border-b mb-4">
+      <div className="flex flex-wrap border-b mb-4">
         <button
           type="button"
           onClick={() => setActiveTab("89")}
@@ -494,7 +511,7 @@ interface OcrExternalCaseResult {
           <Loader2 className="h-6 w-6 animate-spin mx-auto mb-2" />
           Yükleniyor...
         </div>
-      ) : thirdParties.length === 0 ? (
+      ) : loadError ? <LoadErrorBox message={loadError} onRetry={loadThirdParties} /> : thirdParties.length === 0 ? (
         <div className="text-center py-8 border-2 border-dashed rounded-lg">
           <Building2 className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
           <p className="text-muted-foreground">Henüz üçüncü şahıs eklenmedi</p>
@@ -511,8 +528,8 @@ interface OcrExternalCaseResult {
             return (
               <div key={tp.id} className="p-4 border rounded-lg hover:border-indigo-200 transition-colors">
                 {/* Üst Kısım: Bilgiler */}
-                <div className="flex items-start justify-between mb-3">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+                  <div className="flex min-w-0 items-start gap-3 break-words">
                     <div className="p-2 bg-indigo-100 rounded-lg">
                       <Icon className="h-5 w-5 text-indigo-600" />
                     </div>
@@ -567,7 +584,7 @@ interface OcrExternalCaseResult {
                 </div>
 
                 {/* 89 İhbarname Timeline */}
-                <div className="flex items-center gap-2 mb-3">
+                <div className="flex items-center gap-1 sm:gap-2 mb-3">
                   {/* 89/1 */}
                   <div className={`flex-1 p-2 rounded-lg text-center text-xs ${
                     tp.ihbarname89_1_date ? "bg-blue-100 text-blue-700" : "bg-gray-50 text-gray-400"
@@ -631,7 +648,7 @@ interface OcrExternalCaseResult {
 
                 {/* Durum Mesajı ve Aksiyon */}
                 {status && (
-                  <div className="flex items-center justify-between pt-2 border-t">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
                     <div className="flex items-center gap-2 text-sm">
                       {status.nextAction === "WAIT_RESPONSE" || status.nextAction === "ENTER_SERVICE_DAY" ? (
                         <>
@@ -680,6 +697,7 @@ interface OcrExternalCaseResult {
                         type="button"
                         onClick={() => handleSendNextIhbarname(tp.id)}
                         disabled={sendingIhbarname === tp.id}
+                        title="İhbarnamenin çıkış günü olarak bugünü kaydeder; kimseye ileti gitmez"
                         className="px-3 py-1.5 bg-indigo-500 text-white text-xs rounded-lg hover:bg-indigo-600 disabled:opacity-50 flex items-center gap-1"
                       >
                         {sendingIhbarname === tp.id ? (
@@ -705,7 +723,7 @@ interface OcrExternalCaseResult {
       {/* Tab İçeriği: Borçlunun Dosyaları (Alacak Haczi) */}
       {activeTab === "dosya" && (
         <>
-          <div className="flex justify-end gap-2 mb-3">
+          <div className="flex flex-wrap justify-end gap-2 mb-3">
             <ExternalCaseOcrScanner
               onScanComplete={(data) => {
                 // OCR sonuçlarını modal'a aktar
@@ -727,7 +745,7 @@ interface OcrExternalCaseResult {
               <Loader2 className="h-6 w-6 animate-spin mx-auto mb-2" />
               Yükleniyor...
             </div>
-          ) : externalCases.length === 0 ? (
+          ) : loadError ? <LoadErrorBox message={loadError} onRetry={loadExternalCases} /> : externalCases.length === 0 ? (
             <div className="text-center py-8 border-2 border-dashed rounded-lg">
               <FolderOpen className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
               <p className="text-muted-foreground">Henüz dış dosya eklenmedi</p>
@@ -740,8 +758,8 @@ interface OcrExternalCaseResult {
               {externalCases.map((ec) => (
                 <div key={ec.id} className="p-4 border rounded-lg hover:border-indigo-200 transition-colors">
                   {/* Üst Kısım: Dosya Bilgileri */}
-                  <div className="flex items-start justify-between mb-3">
-                    <div className="flex items-start gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+                    <div className="flex min-w-0 items-start gap-3 break-words">
                       <div className="p-2 bg-purple-100 rounded-lg">
                         <Scale className="h-5 w-5 text-purple-600" />
                       </div>
@@ -767,7 +785,7 @@ interface OcrExternalCaseResult {
                   </div>
 
                   {/* Tutar Bilgileri */}
-                  <div className="grid grid-cols-3 gap-3 mb-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
                     <div className="p-2 bg-gray-50 rounded-lg text-center">
                       <p className="text-xs text-gray-500">Alacak Tutarı</p>
                       <p className="font-semibold text-sm">
@@ -802,7 +820,7 @@ interface OcrExternalCaseResult {
                   )}
 
                   {/* Aksiyonlar */}
-                  <div className="flex items-center justify-end gap-2 mt-3 pt-2 border-t">
+                  <div className="flex flex-wrap items-center justify-end gap-2 mt-3 pt-2 border-t">
                     {/* Alacak Haczi Talebi Belgesi */}
                     {ec.attachmentStatus === "HACIZ_TALEP" && (
                       <button
