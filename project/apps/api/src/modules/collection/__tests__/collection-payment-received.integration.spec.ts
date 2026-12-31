@@ -796,7 +796,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
         response: expect.objectContaining({
           code: 'COLLECTION_CURRENCY_MISMATCH',
           collectionCurrency: 'TRY',
-          caseCurrency: 'TRY',
+          debtCurrency: 'TRY',
           ledgerCurrency: 'USD',
         }),
       });

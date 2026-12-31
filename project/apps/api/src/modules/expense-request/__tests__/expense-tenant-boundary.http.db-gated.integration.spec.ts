@@ -26,6 +26,9 @@ import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { formatTrAmount } from '../../client-statement/client-statement-pdf.document';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Masraf kapısı durum uçları ve paket hesabı — büro (tenant) sınırı. GERÇEK HTTP + disposable PostgreSQL.

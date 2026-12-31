@@ -13,6 +13,9 @@ import { lockFinanceAuthorityInTx, SECOND_FINANCE_APPROVER_KEY } from '../second
 import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
 import { RemainingMoneyWrites } from './remaining-money-writes.fixture';
 import { FINANCE_KEY, permissionApi, Reply, Row, SharedCase } from './shared-case-authority.fixture';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Kilit altında izin testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');

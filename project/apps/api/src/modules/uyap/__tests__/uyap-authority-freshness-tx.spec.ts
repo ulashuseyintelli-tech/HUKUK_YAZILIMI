@@ -56,7 +56,8 @@ const POA = 'poa-1';
 const POA_LAWYER = 'poalawyer-1';
 
 const PAST = new Date('2026-01-01T00:00:00.000Z');
-const FUTURE = new Date('2027-01-01T00:00:00.000Z');
+// Ürün gerçek saati okur: değer takvimin gerisinde kalırsa "gelecek" olmaktan çıkar.
+const FUTURE = new Date('2099-01-01T00:00:00.000Z');
 const T0 = new Date('2026-06-01T00:00:00.000Z');
 
 interface World {

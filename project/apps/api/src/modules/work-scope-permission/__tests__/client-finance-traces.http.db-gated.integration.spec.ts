@@ -9,6 +9,9 @@ import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { automationExpenseSetMetadata } from '../../expense-request/automatic-stage-expense-set';
 import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Müvekkil mali iz testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
