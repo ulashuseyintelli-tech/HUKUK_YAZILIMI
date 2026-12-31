@@ -187,9 +187,10 @@ export class TebligatController {
   update(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() dto: UpdateTebligatDto
+    @Body() dto: UpdateTebligatDto,
+    @CurrentUser("id") actorUserId: string
   ) {
-    return this.tebligatService.update(tenantId, id, dto);
+    return this.tebligatService.update(tenantId, id, dto, actorUserId);
   }
 
   /**

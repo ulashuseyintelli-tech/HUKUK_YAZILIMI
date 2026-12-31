@@ -1,6 +1,7 @@
 import type { Prisma, Task } from "@prisma/client";
 import { limited } from "../../common/f03-boundary";
 import { turkeyCalendarDate } from "../../common/turkey-calendar";
+import { isTaskOfThirdParty } from "./reminder-source";
 
 /**
  * Tebliğ günü düzelince bağlı görevlere yazılan uyarı (owner talimatı 31.12.2026, S35-A; tek tanım yeri). Görevin vadesi TAŞINMAZ. Bağlı görev:
@@ -17,29 +18,38 @@ export interface ServiceDateChange {
   caseId: string;
   caseDebtorId: string | null;
   tebligatId: string;
-  /** YYYY-AA-GG; evrakta daha önce tebliğ günü yoksa null ve uyarı yazılmaz. */
+  /** YYYY-AA-GG; önceki tebliğ günü yoksa null: yeni uyarı yazılmaz, duran uyarı yeni güne göre güncellenir ya da düşer. */
   from: string | null;
   /** Yeni gün; belirlenemiyorsa null. */
   to: string | null;
   actorUserId: string;
+  /** 89 ihbarnamesinde üçüncü kişi: yalnız onun görevleri ve kimsenin adını taşımayan 89 görevleri bağlı sayılır. */
+  thirdParty?: { id: string; name: string };
 }
+
+/** 89 ihbarnamesinin uyarı kaynağı (`tebligatId` alanına yazılır): üçüncü kişi + aşama. */
+export const noticeWarningSource = (thirdPartyId: string, stage: string): string => `THIRD_PARTY:${thirdPartyId}:${stage}`;
+const sourceName = (source: string): string => (source.startsWith("THIRD_PARTY:") ? `${source.split(":")[2].replace("_", "/")} tebliğ günü` : "Tebliğ günü");
 
 /**
  * Uyarıları tebligatı değiştiren işlemde yazar, yazılan uyarı sayısını döner. Tebligat satırı kilitliyken çağrılır.
  *
- * <remarks>Çağrıldığı yerler: TebligatService.recordPttResult, TebligatService.correctServiceDate.</remarks>
+ * <remarks>Çağrıldığı yerler: TebligatService.recordPttResult, TebligatService.correctServiceDate, refreshServiceTerm, ThirdPartyService.recordIhbarname.</remarks>
  */
 export async function warnTasksOfServiceDate(tx: Prisma.TransactionClient, change: ServiceDateChange): Promise<number> {
-  const { tenantId, caseId, caseDebtorId, tebligatId, from, to, actorUserId } = change;
-  if (limited || !from || from === to) return 0;
-  const debtor = caseDebtorId ? await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true } }) : null;
-  const earliest = to && to < from ? to : from;
+  const { tenantId, caseId, caseDebtorId, tebligatId, from, to, actorUserId, thirdParty } = change;
+  if (limited || from === to) return 0;
+  const standing = await tx.taskServiceDateWarning.findMany({ where: { tenantId, tebligatId, resolvedAt: null } });
+  if (!from && !standing.length) return 0;
+  const firstDays = new Map(standing.map((row) => [row.taskId, row]));
+  const debtor = caseDebtorId ? await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true, debtor: { select: { name: true } } } }) : null;
+  const earliest = from && to && to < from ? to : from;
+  const party = thirdParty && { ...thirdParty, debtorName: debtor?.debtor.name ?? null };
+  const otherNames = party ? (await tx.thirdParty.findMany({ where: { tenantId, caseDebtor: { caseId }, id: { not: party.id } }, select: { name: true } })).map(({ name }) => name) : [];
   const tasks = (await tx.task.findMany({
     where: { tenantId, caseId, status: { in: [...OPEN] }, dueDate: { not: null }, ...(debtor && { OR: [{ debtorId: null }, { debtorId: debtor.debtorId }] }) },
-    select: { id: true, dueDate: true, dedupeKey: true },
-  })).filter((task) => !task.dedupeKey?.startsWith("TK21_2_REVIEW:") && turkeyCalendarDate(task.dueDate!) >= earliest);
-  const standing = await tx.taskServiceDateWarning.findMany({ where: { tenantId, tebligatId, resolvedAt: null } });
-  const firstDays = new Map(standing.map((row) => [row.taskId, row]));
+    select: { id: true, title: true, description: true, dueDate: true, dedupeKey: true },
+  })).filter((task) => !task.dedupeKey?.startsWith("TK21_2_REVIEW:") && (firstDays.has(task.id) || (!!earliest && turkeyCalendarDate(task.dueDate!) >= earliest && (!party || isTaskOfThirdParty(task, party, otherNames)))));
   for (const row of standing) {
     await tx.taskServiceDateWarning.update({
       where: { id: row.id },
@@ -49,7 +59,8 @@ export async function warnTasksOfServiceDate(tx: Prisma.TransactionClient, chang
   const rows = tasks.flatMap((task) => {
     const earlier = firstDays.get(task.id);
     // Vade ilk uyarıdan sonra elle değiştiyse kişi o günü zaten görmüştür; karşılaştırma son günden başlar.
-    const previousDay = earlier && earlier.taskDueDate.getTime() === task.dueDate!.getTime() ? earlier.previousDay : day(from);
+    const previousDay = earlier && earlier.taskDueDate.getTime() === task.dueDate!.getTime() ? earlier.previousDay : from && day(from);
+    if (!previousDay) return [];
     if (to && previousDay.getTime() === day(to).getTime()) return [];
     return [{ tenantId, taskId: task.id, tebligatId, previousDay, newDay: to ? day(to) : null, taskDueDate: task.dueDate!, createdById: actorUserId }];
   });
@@ -78,8 +89,8 @@ export async function serviceDateWarningsOf(db: Pick<Prisma.TransactionClient, "
   for (const row of rows) {
     if (open.get(row.taskId)!.dueDate!.getTime() !== row.taskDueDate.getTime()) continue;
     const changed = row.newDay
-      ? `Tebliğ günü düzeltildi: ${show(row.previousDay)} yerine ${show(row.newDay)}.`
-      : `Tebliğ günü değişti: ${show(row.previousDay)} günü artık geçerli değil, yeni gün yazılmadı.`;
+      ? `${sourceName(row.tebligatId)} düzeltildi: ${show(row.previousDay)} yerine ${show(row.newDay)}.`
+      : `${sourceName(row.tebligatId)} değişti: ${show(row.previousDay)} günü artık geçerli değil, yeni gün yazılmadı.`;
     found.set(row.taskId, [...(found.get(row.taskId) ?? []), { id: row.id, text: `${changed} Bu görevin vadesi değişmedi; kontrol edin.` }]);
   }
   return found;

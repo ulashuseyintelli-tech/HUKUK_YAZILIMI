@@ -71,6 +71,30 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("önceki süre dolmadan çıkmış görünen ihbarname uyarı olarak yazılır, sonraki ihbarname düğmesi çıkmaz (D05-02)", async () => {
+    const message = "89/2 günü (16.11.2026), 89/1 süresi 20.11.2026 günü dolmadan önce. Sonraki adım kapalı; günleri kontrol edin, avukat değerlendirsin.";
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-11-02T00:00:00.000Z", ihbarname89_1_served_on: "2026-11-13T00:00:00.000Z", ihbarname89_2_date: "2026-11-16T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_2", nextAction: null, canProceed: false, message } };
+    vi.mocked(api.get).mockImplementation((endpoint: string) =>
+      Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [tp] : [] }) as never,
+    );
+    render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByText(/89\/3 Gönder/)).toBeNull();
+  });
+
+  it("tebliğ günü düzeltilince görevlere yazılan uyarının notu panelde görünür (D05-04)", async () => {
+    const note = "Dosyadaki 2 açık görevin vadesi değişmedi; görevlere uyarı yazıldı, vadeleri kontrol edin.";
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarname89_1_served_on: "2026-02-03T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_1", nextAction: "WAIT_RESPONSE", canProceed: false, message: "89/1 cevap bekleniyor" } };
+    vi.mocked(api.get).mockImplementation((endpoint: string) =>
+      Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [{ ...tp }] : [] }) as never,
+    );
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { taskWarningNote: note } } as never);
+    render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
+    fireEvent.change(await screen.findByLabelText("89/1 tebliğ günü"), { target: { value: "2026-02-05" } });
+    fireEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(await screen.findByText(note)).toBeInTheDocument();
+  });
+
   it("önceki ihbarnamenin tarihi yoksa düğme kapalıdır ve hangisinin eksik olduğu yazar (69-A)", async () => {
     const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_3" } };
     vi.mocked(api.get).mockImplementation((endpoint: string) =>

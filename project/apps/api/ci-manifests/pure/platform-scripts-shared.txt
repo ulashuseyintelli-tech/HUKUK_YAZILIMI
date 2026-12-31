@@ -254,6 +254,7 @@ src/modules/debtor/case-debtor.service.spec.ts
 src/modules/debtor/debtor-identity-format.spec.ts
 src/modules/debtor/ihbarname-summary.tenant-boundary.spec.ts
 src/modules/debtor/garnishment-notice-period.spec.ts
+src/modules/task/__tests__/reminder-source.spec.ts
 # K-EK-23: borcluya SMS / e-posta canli kipte sahte "gonderildi" kaydi uretmez
 src/modules/debtor/__tests__/debtor-communication-no-fake-success.spec.ts
 src/modules/debtor/quick-note-passive-writer.spec.ts
@@ -600,6 +601,7 @@ src/common/__tests__/bad-input-not-500.http.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
 src/modules/ai/ai.service.engine-remaining.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts
+src/modules/automation/__tests__/waiting-response-reason.spec.ts
 src/modules/automation/__tests__/poa-expiry-delivery.service.spec.ts
 src/modules/automation/__tests__/rfa007-enforcement-guard.spec.ts
 src/modules/automation/automation.service.collection-status.spec.ts
@@ -873,6 +875,7 @@ src/modules/interest-engine/orchestration/__tests__/case-balance-currency-order-
 src/modules/interest-engine/orchestration/__tests__/case-balance-receipts-kp7.spec.ts
 src/common/__tests__/impossible-calendar-day.spec.ts
 src/common/turkey-calendar.spec.ts
+src/modules/calendar/calendar-upcoming-today.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-kp2-case-interest-type.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-snapshot-readiness.spec.ts
 src/modules/interest-engine/segments/__tests__/day-count-calculator.characterization.spec.ts

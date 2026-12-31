@@ -1,7 +1,7 @@
 import { mortgageDeedNature, pledgePathOfRows, readPledgeRows } from "../case-collateral/pledge-record";
 import { PLEDGE_PERIOD_TYPES } from "./legal-period-rule-matrix";
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { ProceedingType } from "@prisma/client";
+import { Prisma, ProceedingType } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 
 /**
@@ -39,12 +39,14 @@ export class ProceedingClassificationService {
    * Tenant-scoped. Case bulunamazsa NotFoundException (repo standardı — cross-tenant
    * enumeration önlenir). Case bulunur ama proceedingType boşsa null (UNRESOLVED) döner —
    * bu bir hata değil, henüz sınıflandırılmamış bir dosyanın beklenen durumudur.
+   * `db`: çağıranın açık işlemi; verilirse ikinci bağlantı istenmez.
    */
   async resolveProceedingClassification(
     tenantId: string,
     caseId: string,
+    db: Pick<Prisma.TransactionClient, "case" | "caseCollateral"> = this.prisma,
   ): Promise<ProceedingClassification | null> {
-    const caseRecord = await this.prisma.case.findFirst({
+    const caseRecord = await db.case.findFirst({
       where: { id: caseId, tenantId },
       select: {
         proceedingType: true,
@@ -64,7 +66,7 @@ export class ProceedingClassificationService {
 
     return {
       proceedingType: caseRecord.proceedingType,
-      subTypeCode: (await this.pledgePeriodType(tenantId, caseId, caseRecord.proceedingType)) ?? this.resolveSubTypeCode(caseRecord as ClassificationSourceFields),
+      subTypeCode: (await this.pledgePeriodType(db, tenantId, caseId, caseRecord.proceedingType)) ?? this.resolveSubTypeCode(caseRecord as ClassificationSourceFields),
     };
   }
 
@@ -76,9 +78,9 @@ export class ProceedingClassificationService {
   /// Çağrıldığı yerler:
   ///  - resolveProceedingClassification()
   /// </remarks>
-  private async pledgePeriodType(tenantId: string, caseId: string, proceedingType: ProceedingType): Promise<string | null> {
+  private async pledgePeriodType(db: unknown, tenantId: string, caseId: string, proceedingType: ProceedingType): Promise<string | null> {
     if (proceedingType !== ProceedingType.PLEDGE && proceedingType !== ProceedingType.MORTGAGE) return null;
-    const rows = await readPledgeRows(this.prisma, tenantId, caseId);
+    const rows = await readPledgeRows(db, tenantId, caseId);
     if (proceedingType === ProceedingType.PLEDGE) return pledgePathOfRows(rows) === 'TASINIR_REHNI' ? PLEDGE_PERIOD_TYPES.MOVABLE_PAYMENT_ORDER : null;
     const nature = mortgageDeedNature(rows);
     if (!nature) return null;

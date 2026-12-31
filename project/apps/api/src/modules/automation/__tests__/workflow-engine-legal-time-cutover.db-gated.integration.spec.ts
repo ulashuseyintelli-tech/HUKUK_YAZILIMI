@@ -173,8 +173,8 @@ describeWithDisposableDb("MPB-028(a) PR-5: WorkflowEngine.calculateNextActionTim
 
     // GENERAL_EXECUTION: objectionDays=7, paymentDays=7 -> nextActionWaitingDays=7
     // periodStartDate = legalServiceDate(2026-05-01, DIRECT_DELIVERY) + 1 gün = 2026-05-02
-    // nextActionEligibleDate = periodStartDate + 7 - 1 = 2026-05-08
-    expect(result).toEqual(new Date("2026-05-08T00:00:00.000Z"));
+    // son gün 2026-05-08; süre ertesi gün dolmuş olur: nextActionEligibleDate = 2026-05-09
+    expect(result).toEqual(new Date("2026-05-09T00:00:00.000Z"));
     expect(result).not.toEqual(legacyExpected);
   });
 
@@ -232,8 +232,8 @@ describeWithDisposableDb("MPB-028(a) PR-5: WorkflowEngine.calculateNextActionTim
     const resultA = await workflowEngine.calculateNextActionTime(fixtureA.caseId, fixtureA.tenantId);
     const resultB = await workflowEngine.calculateNextActionTime(fixtureB.caseId, fixtureB.tenantId);
 
-    expect(resultA).toEqual(new Date("2026-05-08T00:00:00.000Z"));
-    expect(resultB).toEqual(new Date("2026-05-08T00:00:00.000Z"));
+    expect(resultA).toEqual(new Date("2026-05-09T00:00:00.000Z"));
+    expect(resultB).toEqual(new Date("2026-05-09T00:00:00.000Z"));
     expect(fixtureA.caseId).not.toBe(fixtureB.caseId);
   });
 });

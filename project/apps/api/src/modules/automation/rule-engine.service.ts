@@ -9,6 +9,13 @@ const NOTIFICATION_EXPIRED_ACTION = "NOTIFICATION_EXPIRED";
 const deprecatedTracker: any = null;
 
 /**
+ * Bekleme kurallarının gerekçesi. Kural yalnız dosyadaki son kaydın üstünden geçen günü bilir; tebliğ gününü ve sürenin dolduğunu bilmez.
+ *
+ * <remarks>Çağrıldığı yerler: RuleEngine.evaluateRules(), evaluateKambiyoRules(), evaluateRentalRules().</remarks>
+ */
+const noRecordReason = (days: number): string => `Dosyada ${days} gündür yeni kayıt yok; ödeme emrinin tebliğ günü ve süresi kontrol edilmeli.`;
+
+/**
  * @deprecated Bu servis CPE RuleEngine'e taşındı.
  * Yeni kod için: import { RuleEngineService } from '@/modules/policy-engine'
  * 
@@ -87,7 +94,7 @@ export class RuleEngine {
   async evaluateRules(context: RuleContext): Promise<RuleResult[]> {
     const results: RuleResult[] = [];
 
-    // Kural 1: Ödeme emri sonrası 10 gün geçti, kayıtlı itiraz yok → itiraz denetimi uyarısı (aşama değişmez)
+    // Kural 1: Dosyada 10 gündür yeni kayıt ve kayıtlı itiraz yok → itiraz denetimi uyarısı (aşama değişmez)
     if (
       context.currentStage === WorkflowStage.WAITING_RESPONSE &&
       context.daysSinceLastAction >= 10 &&
@@ -98,7 +105,7 @@ export class RuleEngine {
         shouldTrigger: true,
         action: "REQUEST_ENFORCEMENT",
         requiresObjectionReview: true,
-        reason: "Ödeme emri tebliğinden 10 gün geçti.",
+        reason: noRecordReason(10),
         priority: 1,
       });
     }
@@ -214,7 +221,7 @@ export class RuleEngine {
         shouldTrigger: true,
         action: "REQUEST_ENFORCEMENT",
         requiresObjectionReview: true,
-        reason: "Kambiyo takibinde 5 gün geçti.",
+        reason: noRecordReason(5),
         priority: 1,
       });
     }
@@ -235,7 +242,8 @@ export class RuleEngine {
       results.push({
         shouldTrigger: true,
         action: "EVICTION_REQUEST",
-        reason: "Kira ödemesi 30 gün içinde yapılmadı, tahliye talep edilebilir",
+        requiresObjectionReview: true, // tebliğ ve ödeme süresi bilinmeden tahliye önerilmez; avukata denetim uyarısı yazılır
+        reason: noRecordReason(30),
         priority: 1,
       });
     }

@@ -58,6 +58,7 @@ describe('ThirdPartyService.getIhbarnameSummary — tenant boundary (Gate-1)', (
       pending89_3: 0,
       waitingResponse: 0,
       missingServiceDay: 0,
+      earlyNotice: 0,
       completed: 0,
       overdueCount: 0,
       debtors: [],

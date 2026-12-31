@@ -8,8 +8,11 @@ import { turkeyCalendarDate } from "@/common/turkey-calendar";
  * - 2429 s. Kanun m.1-3: resmî ve dinî bayram günleri, yılbaşı, 1 Mayıs, 15 Temmuz ve pazar tatildir; tatil cuma akşamı biterse izleyen
  *   cumartesinin tamamı da tatildir. Dinî bayramların günü Diyanet İşleri Başkanlığı dinî günler listesinden alındı.
  *
+ * - Cumartesi 2429 s. Kanun'da tatil sayılmaz, ama icra dairesi kapalıdır: Yargıtay, son günü cumartesiye rastlayan sürenin izleyen iş günü
+ *   mesai bitimine uzadığını kabul eder (12. HD 2018/8945 E., 2018/5010 K.; 12. HD 2012/4986 E., 2012/21414 K.).
+ *
  * Büronun çalışma takvimi (arife ve büroya özgü tatiller) burada BİLEREK okunmaz: o takvim iç planlama içindir, yasal süreyi değiştirmez.
- * Doğrulanamayan durumda (cumartesi, öğleden sonra başlayan tatil, bayram günleri kayıtlı olmayan yıl) süre uzatılmaz, bu söylenir.
+ * Doğrulanamayan durumda (öğleden sonra başlayan tatil, bayram günleri kayıtlı olmayan yıl) süre uzatılmaz, bu söylenir.
  */
 const FIXED_HOLIDAYS: Record<string, string> = {
   "01-01": "yılbaşı",
@@ -87,7 +90,10 @@ const startsAtNoon = (day: Date) => iso(day).slice(5) === "10-28" || RELIGIOUS_H
 
 export const showDay = (day: Date): string => iso(day).split("-").reverse().join(".");
 
-const isFullWorkday = (day: Date) => !officialHolidayOf(day) && day.getUTCDay() !== SATURDAY && !startsAtNoon(day);
+/** Sürenin bitemeyeceği gün: resmî tatil ya da cumartesi. Cumartesi resmî tatil listesine YAZILMAZ (`officialHolidayOf`). */
+const isClosedDay = (day: Date) => Boolean(officialHolidayOf(day)) || day.getUTCDay() === SATURDAY;
+
+const isFullWorkday = (day: Date) => !isClosedDay(day) && !startsAtNoon(day);
 
 /** Sayılan son günden geriye doğru ilk tam iş günü. Süre içinde böyle gün yoksa ya da yılın bayram günleri kayıtlı değilse null; gün uydurulmaz. */
 function safeDayOf(firstDay: Date, counted: Date): Date | null {
@@ -101,7 +107,7 @@ function safeDayOf(firstDay: Date, counted: Date): Date | null {
 export interface ExecutionPeriod {
   /** Sürenin ilk hesap günü: tebliğ gününün ertesi. */
   firstDay: Date;
-  /** Sürenin son günü; resmî tatile rastlıyorsa tatili izleyen gün. */
+  /** Sürenin son günü; resmî tatile ya da cumartesiye rastlıyorsa izleyen iş günü. */
   lastDay: Date;
   /**
    * Büro içi güvenli işlem günü (owner talimatı 31.12.2026, S35-A): sürenin tatille uzadığı varsayılmadan, son tam iş günü. Yalnız iç
@@ -112,16 +118,23 @@ export interface ExecutionPeriod {
   holidayNote: string | null;
 }
 
-/** @param serviceDay hukuki tebliğ günü (calendarDay) */
+/**
+ * Sürenin ilk ve son günü.
+ *
+ * @param serviceDay hukuki tebliğ günü (calendarDay)
+ * <remarks>
+ * Çağrıldığı yerler: LegalPeriodCalculationService, ServiceOccurrenceDeadlineCalculationService (kayıtlı süre), noticePeriod() (89 süreleri).
+ * </remarks>
+ */
 export function executionPeriod(serviceDay: Date, days: number): ExecutionPeriod {
   const counted = addCalendarDays(serviceDay, days);
   const holiday = officialHolidayOf(counted);
   let lastDay = counted;
-  while (officialHolidayOf(lastDay)) lastDay = addCalendarDays(lastDay, 1);
+  while (isClosedDay(lastDay)) lastDay = addCalendarDays(lastDay, 1);
 
   const notes: string[] = [];
   if (holiday) notes.push(`Son gün ${showDay(counted)} resmî tatile rastlıyor (${holiday}); süre tatili izleyen ${showDay(lastDay)} günü biter.`);
-  if (lastDay.getUTCDay() === SATURDAY) notes.push(`${showDay(lastDay)} cumartesidir; sürenin uzayıp uzamadığını avukat belirlesin.`);
+  else if (counted.getUTCDay() === SATURDAY) notes.push(`Son gün ${showDay(counted)} cumartesiye rastlıyor; süre izleyen iş günü ${showDay(lastDay)} biter.`);
   if (startsAtNoon(lastDay)) notes.push(`${showDay(lastDay)} günü tatil 13.00'te başlar; sürenin uzayıp uzamadığını avukat belirlesin.`);
   const year = iso(counted).slice(0, 4);
   if (!KNOWN_YEARS.has(year)) notes.push(`${year} yılının dinî bayram günleri programda kayıtlı değil; son günün bayrama rastlayıp rastlamadığını kontrol edin.`);

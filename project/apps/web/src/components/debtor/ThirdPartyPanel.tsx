@@ -135,7 +135,7 @@ const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/I
  * İhbarnamenin muhataba tebliğ günü. Süre bu günden sayılır; girilmeden sonraki ihbarname hazırlanmaz.
  * /// <remarks>Çağrıldığı yerler: ThirdPartyPanel (89 sekmesi, gönderilmiş her ihbarname)</remarks>
  */
-function ServiceDayField({ tp, stage, onSaved }: { tp: ThirdParty; stage: NoticeStage; onSaved: () => Promise<void> }) {
+function ServiceDayField({ tp, stage, onSaved, onNote }: { tp: ThirdParty; stage: NoticeStage; onSaved: () => Promise<void>; onNote: (note: string | null) => void }) {
   const recorded = tp[`ihbarname${stage}_served_on`]?.slice(0, 10) ?? "";
   const [day, setDay] = useState(recorded);
   const [saving, setSaving] = useState(false);
@@ -147,7 +147,8 @@ function ServiceDayField({ tp, stage, onSaved }: { tp: ThirdParty; stage: Notice
     setSaving(true);
     setError(null);
     try {
-      await api.post(`/third-parties/${tp.id}/ihbarname`, { ihbarnameType: stage, servedOn: day || null });
+      const res = await api.post<{ taskWarningNote?: string | null }>(`/third-parties/${tp.id}/ihbarname`, { ihbarnameType: stage, servedOn: day || null });
+      onNote(res.data?.taskWarningNote ?? null);
       await onSaved();
     } catch (err: any) {
       setError(err.message || "Tebliğ günü kaydedilemedi");
@@ -202,6 +203,8 @@ export function ThirdPartyPanel({ caseDebtorId, debtorName, caseId }: ThirdParty
   // vardı, "Dış Dosya" sekmesinin aksine bu sekmede hiç wire edilmemişti.
   const [showEditThirdPartyModal, setShowEditThirdPartyModal] = useState(false);
   const [editingThirdParty, setEditingThirdParty] = useState<ThirdParty | null>(null);
+  /** Tebliğ günü değişince görevlere yazılan uyarının notu; liste yenilense de kalır. */
+  const [taskNote, setTaskNote] = useState<{ thirdPartyId: string; text: string } | null>(null);
   const [deletingThirdPartyId, setDeletingThirdPartyId] = useState<string | null>(null);
 
 // OCR tarama sonucu tipi
@@ -625,8 +628,9 @@ interface OcrExternalCaseResult {
                 {(["89_1", "89_2", "89_3"] as const).some((stage) => tp[`ihbarname${stage}_date`]) && (
                   <div className="mb-3 space-y-1">
                     {(["89_1", "89_2", "89_3"] as const).filter((stage) => tp[`ihbarname${stage}_date`]).map((stage) => (
-                      <ServiceDayField key={stage} tp={tp} stage={stage} onSaved={loadThirdParties} />
+                      <ServiceDayField key={stage} tp={tp} stage={stage} onSaved={loadThirdParties} onNote={(text) => setTaskNote(text ? { thirdPartyId: tp.id, text } : null)} />
                     ))}
+                    {taskNote?.thirdPartyId === tp.id && <p role="status" className="text-xs text-amber-700">{taskNote.text}</p>}
                   </div>
                 )}
 
@@ -643,6 +647,11 @@ interface OcrExternalCaseResult {
                         <>
                           <CheckCircle className="h-4 w-4 text-emerald-500" />
                           <span className="text-emerald-700">{status.message}</span>
+                        </>
+                      ) : status.nextAction === null ? (
+                        <>
+                          <AlertTriangle className="h-4 w-4 text-red-500" />
+                          <span role="alert" className="text-red-700">{status.message}</span>
                         </>
                       ) : status.canProceed ? (
                         <>

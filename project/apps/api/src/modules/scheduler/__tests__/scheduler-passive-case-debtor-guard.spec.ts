@@ -162,6 +162,21 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
     expect(prisma.task.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['89 ihbarnamesi', (svc: any) => svc.createIhbarnameReminderTask(thirdParty({ id: 'tp-1' }), '89_2'), '89/2 İhbarname Gönder - Banka A.Ş.', 'THIRD_PARTY_NOTICE:tp-1:89_2:'],
+    ['dış dosya takibi', (svc: any) => svc.createExternalCaseFollowupTask(externalCase({ id: 'ec-1' })), 'Alacak Haczi Takip - EC-1', 'EXTERNAL_CASE_FOLLOWUP:ec-1:'],
+  ])('%s: görev kaynağıyla, eski görev başlığı ve açıklamasıyla aranır; üzerinde çalışılan da kapsanır (D05-11, D05-Y1)', async (_ad, calistir, title, kaynak) => {
+    const { svc, prisma } = build();
+    await calistir(svc);
+    const { data } = prisma.task.create.mock.calls[0][0];
+    expect(data).toMatchObject({ title, dedupeKey: expect.stringMatching(new RegExp(`^${kaynak}.+`)) });
+    const acik = { caseId: 'case-1', status: { in: ['PENDING', 'IN_PROGRESS'] } };
+    const [yeni, eski] = prisma.task.findFirst.mock.calls.map(([args]: any) => args.where);
+    expect(yeni).toEqual({ ...acik, dedupeKey: { startsWith: kaynak } });
+    expect(eski).toEqual({ ...acik, dedupeKey: null, createdById: null, title, description: { startsWith: expect.any(String) } });
+    expect(data.description.startsWith(eski.description.startsWith)).toBe(true);
+  });
+
   // --- createExternalCaseFollowupTask (doğrudan çağrı) ---
 
   it('7) ACTIVE CaseDebtor için dış dosya takip task\'ı oluşturulur', async () => {
@@ -240,9 +255,8 @@ describe('P1-I13 (R02-B) SchedulerService — passive CaseDebtor için yeni iş 
 
   it('12) aynı ACTIVE kayıt için tekrarlı (iki ayrı cron tick) çağrı idempotent kalır: task.create yalnız bir kez tetiklenir', async () => {
     const { svc, prisma } = build();
-    prisma.task.findFirst
-      .mockResolvedValueOnce(null) // 1. tick: henüz yok
-      .mockResolvedValueOnce({ id: 'created-on-first-tick' }); // 2. tick: artık var
+    // 1. tick: henüz yok; 2. tick: artık var
+    prisma.task.findFirst.mockImplementation(async () => (prisma.task.create.mock.calls.length ? { id: 'created-on-first-tick' } : null));
 
     await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');
     await (svc as any).createIhbarnameReminderTask(thirdParty(), '89_2');

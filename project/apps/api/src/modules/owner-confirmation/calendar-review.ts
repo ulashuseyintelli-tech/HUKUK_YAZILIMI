@@ -33,7 +33,7 @@ export function calendarContent(year: number): ReviewContent | null {
     lines: calendar.map(({ day, name, half }) => ({ label: label(day), value: half ? `${name} (yarım gün, 13.00'ten sonra tatil)` : name })),
     warnings: [
       '28 Ekim ve arife yarım gün sayılır: güvenli işlem günü olarak gösterilmez; kanuni son gün bu güne rastlarsa süre kendiliğinden uzatılmaz, avukata sorulur.',
-      'Son günün cumartesiye rastlaması hâlinde sürenin uzayıp uzamadığı doğrulanmadı; program uzatmaz ve bunu yazar.',
+      'Cumartesi resmî tatil değildir ve listede yazmaz; son gün cumartesiye rastlarsa süre izleyen iş günü biter (Yargıtay 12. HD 2018/8945 E., 2018/5010 K.).',
       'İdari izin ve sonradan ilan edilen tatiller listede yoktur.',
     ],
     sources: ['2429 sayılı Kanun m.1-3', 'Diyanet İşleri Başkanlığı dinî günler listesi (vakithesaplama.diyanet.gov.tr)'],
@@ -83,6 +83,14 @@ export async function approvedOfficeHolidays<T extends OfficeHoliday>(
   const years = new Set(officeCalendarYears(rows).filter((year) => confirmed.has(officeCalendarSubject(year))));
   return { years, rows: [...years].flatMap((year) => rows.filter((row) => inYear(row, year)).map((row) => ({ ...row, isVariable: true, year }))) };
 }
+
+/**
+ * Süreye giren, takvimi onaylanmamış yıllar için gösterilen not; yıl yoksa null.
+ *
+ * <remarks>Çağrıldığı yerler: LegalPeriodCalculationService.termFor(), ThirdPartyService.getIhbarnameStatus().</remarks>
+ */
+export const calendarApprovalNote = (years: readonly number[]): string | null =>
+  years.length ? `${years.join(' ve ')} tatil takvimi henüz onaylanmadı; günler onay bekleyen listeyle hesaplandı.` : null;
 
 /** Sürenin geçtiği yıllardan resmî listesi olup onaylanmamış olanlar. */
 export async function unapprovedCalendarYears(db: Pick<Prisma.TransactionClient, 'ownerConfirmation'>, tenantId: string, from: Date, to: Date): Promise<number[]> {

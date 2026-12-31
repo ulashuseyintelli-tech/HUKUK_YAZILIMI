@@ -34,6 +34,8 @@ export interface TariffPostage {
   formula?: string;
   /** Yıl içinde değişen ücretin yürürlük günü (YYYY-MM-DD); bu günden önceki işlem için tutar bilinmiyor sayılır. */
   effectiveFrom?: string;
+  /** Aynı yılda daha önce yürürlükte olan ücretler, eskiden yeniye; her biri sonrakinin yürürlük gününe kadar geçerlidir. */
+  earlier?: Array<{ amount: number; effectiveFrom: string }>;
 }
 
 /** Aşama gideri / harcı (haciz, satış). `amount` yoksa hesaplanamaz. */

@@ -26,7 +26,7 @@ import { CALCULATION_VERSION, ServiceOccurrenceDeadlineCalculationService } from
 import { serviceDateConflicts, type ServiceDateConflict } from "../debtor/service-date-conflict";
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
-import { refreshServiceTerm } from "./service-term-refresh";
+import { refreshServiceTerm, usableServiceDay } from "./service-term-refresh";
 import { taskWarningNote, warnTasksOfServiceDate } from "../task/service-date-warning";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
 import { correctedNotice, enteredDay, entersOwnDay, isoDay, occurrenceTypeOf, recordedDays, sameNoticeDay, serviceFactsOf } from "./service-date-correction";
@@ -583,7 +583,7 @@ export class TebligatService {
    * R06d: sonucu girilmiş tebligatın durumu ve teslim tarihi buradan değişmez; değişirse sonuç inceleme listesinden düşer ya da borçluya
    * yazılan tebliğle çelişir. Düzeltme posta sonucu yeniden girilerek yapılır. Not, barkod ve gönderim tarihi düzenlenebilir.
    */
-  async update(tenantId: string, id: string, dto: UpdateTebligatDto) {
+  async update(tenantId: string, id: string, dto: UpdateTebligatDto, actorUserId?: string) {
     const tebligat = await this.findById(tenantId, id);
 
     if (tebligat.caseDebtorId) {
@@ -614,8 +614,11 @@ export class TebligatService {
     if (limited || !dto.sentAt || !isServed(tebligat)) return write(this.prisma);
     // Gönderim günü tebliğ gününden sonraya düşerse kayıtlı süre kalmaz.
     return this.prisma.$transaction(async (tx) => {
+      // Önceki gün kilitli satırdan okunur: aynı anda yazılan posta sonucu ya da düzeltme gözden kaçmaz
+      await tx.$queryRaw`SELECT "id" FROM "Tebligat" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      const { day: previousDay } = await usableServiceDay(tx, tenantId, await tx.tebligat.findFirstOrThrow({ where: { id, tenantId } }));
       const updated = await write(tx);
-      await refreshServiceTerm(tx, { periods: this.legalPeriods, deadlines: this.deadlines }, tenantId, updated);
+      await refreshServiceTerm(tx, { periods: this.legalPeriods, deadlines: this.deadlines }, tenantId, updated, actorUserId ? { previousDay, actorUserId } : undefined);
       return updated;
     });
   }
@@ -894,7 +897,8 @@ export class TebligatService {
       if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: separate ? "SEPARATE" : tk21Type === Tk21Type.TK_21_1 && !tebligSayilmaDate ? "TK_21_1_DATE" : "TK_21_2", description: [review.text, ...declared].filter(Boolean).join(" ") });
       else if (term?.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: "TERM", description: term.text });
       else if (hadResult) await closeTk212ReviewTask(tx, tenantId, id);
-      warnedTasks = await warnTasksOfServiceDate(tx, {
+      // İlk sonuçta önceki gün de duran uyarı da olamaz
+      if (hadResult) warnedTasks = await warnTasksOfServiceDate(tx, {
         tenantId, caseId: tebligat.caseId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, from: isoDay(servedDay), to: term?.serviceDay ?? null, actorUserId,
       });
 

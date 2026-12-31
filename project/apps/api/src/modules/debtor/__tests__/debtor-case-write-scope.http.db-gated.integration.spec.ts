@@ -31,7 +31,7 @@ const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 type Verb = "post" | "put" | "delete";
 /** Bir dosyanın borçlu tarafı: borçlu + iki adres + dosya borçlusu + üçüncü şahıs + dış dosya; `free` hiç dosyası olmayan, dosyayı gören aktörlerin açtığı borçlu. */
-type Side = { caseId: string; debtor: string; address: string; spare: string; cd: string; third: string; external: string; free: string };
+type Side = { caseId: string; debtor: string; address: string; spare: string; cd: string; third: string; notified: string; external: string; free: string };
 /** `open`: bugün (bayrak kapalı) ilişkisiz kişinin aldığı yanıt — 403 olanlar kapsamdan bağımsız işlem yetkisi ister. */
 type Op = readonly [name: string, verb: Verb, path: (s: Side) => string, body: (s: Side) => object | undefined, open: number];
 
@@ -66,7 +66,7 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
       ["üçüncü şahıs güncelleme", "put", (s) => `/third-parties/${s.third}`, () => ({ name: "Yeni ad" }), 200],
       ["üçüncü şahıs silme", "delete", (s) => `/third-parties/${s.third}`, nothing, 200],
       ["ihbarname kaydı", "post", (s) => `/third-parties/${s.third}/ihbarname`, () => ({ ihbarnameType: "89_1", date: "2026-12-01" }), 201],
-      ["ihbarname cevabı", "post", (s) => `/third-parties/${s.third}/response`, () => ({ responseDate: "2026-12-02", responseContent: "Sentetik cevap" }), 201],
+      ["ihbarname cevabı", "post", (s) => `/third-parties/${s.notified}/response`, () => ({ responseDate: "2026-12-02", responseContent: "Sentetik cevap" }), 201],
       ["sonraki ihbarname", "post", (s) => `/third-parties/${s.third}/send-next`, () => ({}), 201],
     ]],
     ["dış dosya kimlikli", "Dış dosya bulunamadı", [
@@ -114,13 +114,15 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
     const spare = (await db.debtorAddress.create({ data: addressData(debtor, `İki Sk. ${sequence}`, { type: "MERNIS", tk21_2Eligibility: "APPLICABLE" }) })).id;
     const cd = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor, serviceStatus: "RETURNED", selectedAddressId: address } as never })).id;
     const third = (await db.thirdParty.create({ data: { tenantId: rowTenant, caseDebtorId: cd, type: "BANKA", name: `UCUNCU-${k}-${w.suffix}`, address: "Sentetik" } as never })).id;
+    // Cevap yalnız ihbarnamesi kayıtlı kişiye yazılır (D05-Y3)
+    const notified = (await db.thirdParty.create({ data: { tenantId: rowTenant, caseDebtorId: cd, type: "BANKA", name: `UCUNCU-BILDIRILEN-${k}-${w.suffix}`, address: "Sentetik", ihbarname89_1_date: new Date("2026-12-01") } as never })).id;
     const external = (await db.externalCase.create({ data: { tenantId: rowTenant, caseDebtorId: cd, externalOffice: "Sentetik İcra", externalCaseNo: `2026/${sequence}`, counterpartyName: `KARSI-${k}-${w.suffix}`, claimAmount: 100 } as never })).id;
     const free = (await db.debtor.create({ data: debtorData(rowTenant, "serbest") })).id;
     // R06b S25: dosyasız borçlu yalnız kaydı açana (ve yetkili yöneticiye) açıktır; açan, denetim izinden okunur.
     await db.auditLog.createMany({ data: SEES().map(([userId]) => ({ tenantId: rowTenant, action: "DEBTOR_CREATE", entityType: "DEBTOR", entityId: free, userId })) });
-    return { caseId: w.c[k], debtor, address, spare, cd, third, external, free };
+    return { caseId: w.c[k], debtor, address, spare, cd, third, notified, external, free };
   };
-  const missingSide = (): Side => ({ caseId: w.missing, debtor: w.missing, address: w.missing, spare: w.missing, cd: w.missing, third: w.missing, external: w.missing, free: w.missing });
+  const missingSide = (): Side => ({ caseId: w.missing, debtor: w.missing, address: w.missing, spare: w.missing, cd: w.missing, third: w.missing, notified: w.missing, external: w.missing, free: w.missing });
   const notice = async (s: Side, recipientUserId: string, tenantId = w.tA) =>
     (await db.debtorCrossCaseNotification.create({
       data: {

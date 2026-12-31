@@ -1031,7 +1031,7 @@ export class DebtorService {
     // Tür değişince (ölüm hâlinde tereke gibi) tebliğ edilmiş evrakların kayıtlı süresi ve görevi aynı işlemde izler (soru 71).
     const services = { periods: this.legalPeriodCalculationService, deadlines: this.deadlines };
     const result = identityChanging || estateHeirs !== undefined || !sameType
-      ? await this.prisma.$transaction((tx) => (sameType ? write(tx) : refreshingDebtorTerms(tx, services, tenantId, id, () => write(tx))), DEBTOR_IDENTITY_TX_OPTIONS)
+      ? await this.prisma.$transaction((tx) => (sameType ? write(tx) : refreshingDebtorTerms(tx, services, tenantId, id, () => write(tx), actor?.userId)), DEBTOR_IDENTITY_TX_OPTIONS)
       : await write(this.prisma);
 
     // Task D1A: DEBTOR_UPDATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).

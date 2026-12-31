@@ -109,9 +109,14 @@ describe('sihirbaz önizlemesi ↔ dosya hesap özeti — masraf, tahsil harcı 
   });
 
   it('tebligat ücreti takip gününde yürürlükte değilse yalnız o satır ve toplam boş', async () => {
-    const summary = await summaryOf(777_430, 1, { caseDate: new Date('2026-05-04T00:00:00.000Z') });
-    expect(summary).toMatchObject({ basvurmaHarci: 732, pesinHarc: 3_887.15, tebligatGideri: null, icraMasraflari: null, pesinHarcDahilTahsilHarci: 35_373.07 });
+    const summary = await summaryOf(777_430, 1, { caseDate: new Date('2025-02-03T00:00:00.000Z') });
+    expect(summary).toMatchObject({ basvurmaHarci: 615.4, pesinHarc: 3_887.15, tebligatGideri: null, icraMasraflari: null, pesinHarcDahilTahsilHarci: 35_373.07 });
     expect(summary.tarifeDurumu.nedenler).toHaveLength(1);
+  });
+
+  it('yıl içinde değişen tebligat ücretinde takip gününün dönemi kullanılır (D05-07)', async () => {
+    const summary = await summaryOf(777_430, 1, { caseDate: new Date('2026-05-04T00:00:00.000Z') });
+    expect([summary.tebligatGideri, summary.tarifeDurumu.nedenler]).toEqual([265, []]);
   });
 
   it('tarife hizmeti yoksa sabit tutara düşülmez', async () => {

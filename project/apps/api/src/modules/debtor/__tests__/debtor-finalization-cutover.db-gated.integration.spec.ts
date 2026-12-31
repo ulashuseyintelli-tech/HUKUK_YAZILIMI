@@ -142,7 +142,7 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationRequestElig
 
     const [item] = (await debtorService.getDebtorsForCase(tenantId, caseId)).items;
 
-    expect([item.finalizationEligibilitySource, item.finalizationRequestEligibleDate]).toEqual(["CANONICAL", "2026-05-08T00:00:00.000Z"]);
+    expect([item.finalizationEligibilitySource, item.finalizationRequestEligibleDate]).toEqual(["CANONICAL", "2026-05-09T00:00:00.000Z"]);
     expect(item).not.toHaveProperty("finalizationDate");
   });
 
@@ -156,10 +156,10 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationRequestElig
 
     // GENERAL_EXECUTION: objectionDays=7, paymentDays=7 -> nextActionWaitingDays=7
     // periodStartDate = legalServiceDate(2026-05-01, DIRECT_DELIVERY) + 1 gün = 2026-05-02
-    // nextActionEligibleDate = periodStartDate + 7 - 1 = 2026-05-08
+    // son gün 2026-05-08; süre ertesi gün dolmuş olur: nextActionEligibleDate = 2026-05-09
     expect(result.items[0].finalizationEligibilitySource).toBe("CANONICAL");
     expect(result.items[0].finalizationRequestEligibleDate).toBe(
-      new Date("2026-05-08T00:00:00.000Z").toISOString(),
+      new Date("2026-05-09T00:00:00.000Z").toISOString(),
     );
   });
 

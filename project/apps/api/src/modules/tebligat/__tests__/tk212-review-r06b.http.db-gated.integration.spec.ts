@@ -142,7 +142,7 @@ describeDb("FINAL R06b S21 K7 — süre uyarısı ve inceleme görevi (gerçek H
       const t = await world({ file: { proceedingType: "CAMBIO" } });
       expectNoEstimate(await t.left());
       await t.decide("APPLICABLE");
-      expect((await t.left()).serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-07-20", firstDay: "2026-07-21", lastDay: "2026-07-25" });
+      expect((await t.left()).serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-07-20", firstDay: "2026-07-21", lastDay: "2026-07-27" });
     });
 
     it("gönderilmiş ve bekleyen borçluda 'takılı' uyarısı yerine inceleme uyarısı çıkar; birden çok sonuçta da gün gösterilmez", async () => {

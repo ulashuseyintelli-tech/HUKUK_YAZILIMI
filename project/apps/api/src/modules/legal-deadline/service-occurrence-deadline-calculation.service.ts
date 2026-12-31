@@ -31,8 +31,12 @@ import {
  *   (P04-A2) ile çözülen serviceOccurrenceId ve canonical objectionPeriodDays kaynağıyla.
  */
 
-/** v2: son gün resmî tatile rastlarsa tatili izleyen güne geçer (İİK m.19; owner kararı 27.12.2026, soru 27). v1 satırları değişmez. */
-export const CALCULATION_VERSION = "occurrence-deadline-v2";
+/**
+ * v2: son gün resmî tatile rastlarsa tatili izleyen güne geçer (İİK m.19; owner kararı 27.12.2026, soru 27).
+ * v3: cumartesiye rastlayan son gün de izleyen iş gününe geçer (12. HD 2018/8945 E., 2018/5010 K.). Eski sürüm satırları değişmez; evrak
+ * yeniden hesaplanırsa eski satır geçersiz sayılıp yenisi yazılır.
+ */
+export const CALCULATION_VERSION = "occurrence-deadline-v3";
 const MAX_TRANSACTION_ATTEMPTS = 3;
 const MAX_OBJECTION_PERIOD_DAYS = 365;
 

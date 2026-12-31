@@ -5,7 +5,8 @@
 # Kaynak (okuma 31.12.2026):
 # - Harçlar: Harçlar Kanunu Genel Tebliği Seri No 96 https://www.resmigazete.gov.tr/eskiler/2024/12/20241230M2-10-1.pdf
 # - Vekâlet pulu: TBB Duyuru 2024/67 https://www.barobirlik.org.tr/Haberler/duyuru-202467-85316
-# - Tebligat: 2025 PTT Posta ve Telgraf Ücret Tarifesi (100 grama kadar)
+# - Tebligat: PTT Posta ve Telgraf Ücret Tarifesi 03.03.2025 (100 grama kadar), UETS Ücret Tarifesi 10.03.2025
+#   (https://www.ptt.gov.tr/tarifeler; 01.01-09.03.2025 ücretlerinin belgesi belirsiz: o günler hesaplanmaz)
 # ============================================
 
 version: 1
@@ -69,17 +70,20 @@ rate_fees:
 # --------------------------------------------
 postage:
   UETS:
-    amount: null  # 2025 UETS ücretinin resmî belgesi bulunamadı
+    amount: 15.00
+    effective_from: "2025-03-10"  # önceki günlerin belgesi okunamadı: hesaplanmaz
     label: "UETS Tebligat"
     description: "Elektronik tebligat (KEP/UETS)"
     
   NORMAL:
     amount: 210.00
+    effective_from: "2025-03-10"
     label: "Normal Tebligat"
     description: "PTT normal tebligat"
     
   FAST:
     amount: 420.00
+    effective_from: "2025-03-10"
     label: "Hızlı Tebligat"
     description: "PTT hızlı tebligat"
     

@@ -19,7 +19,9 @@ export const noticeDayOf = (record: NoticeRecord, stage: NoticeStage): string | 
 export const servedDayOf = (record: NoticeRecord, stage: NoticeStage): string | null => dayOf(record[`ihbarname${stage}_served_on`]);
 
 export interface NoticePeriod {
-  /** Sürenin son günü (YYYY-MM-DD); resmî tatile rastlıyorsa izleyen iş günü. */
+  /** Sürenin ilk günü (YYYY-MM-DD): tebliğin ertesi. */
+  readonly firstDay: string;
+  /** Sürenin son günü (YYYY-MM-DD); resmî tatile ya da cumartesiye rastlıyorsa izleyen iş günü. */
   readonly lastDay: string;
   /** Bugünden son güne kalan gün; son gün 0, süre dolduysa eksi. */
   readonly daysLeft: number;
@@ -34,9 +36,9 @@ export interface NoticePeriod {
 export function noticePeriod(record: NoticeRecord, stage: NoticeStage): NoticePeriod | null {
   const served = servedDayOf(record, stage);
   if (!served) return null;
-  const { lastDay, holidayNote } = executionPeriod(new Date(`${served}T00:00:00.000Z`), DAYS[stage]);
+  const { firstDay, lastDay, holidayNote } = executionPeriod(new Date(`${served}T00:00:00.000Z`), DAYS[stage]);
   const today = new Date(`${turkeyToday()}T00:00:00.000Z`);
-  return { lastDay: lastDay.toISOString().slice(0, 10), daysLeft: Math.round((lastDay.getTime() - today.getTime()) / 86_400_000), holidayNote };
+  return { firstDay: firstDay.toISOString().slice(0, 10), lastDay: lastDay.toISOString().slice(0, 10), daysLeft: Math.round((lastDay.getTime() - today.getTime()) / 86_400_000), holidayNote };
 }
 
 /**
@@ -63,7 +65,7 @@ export interface NoticeBlock { readonly code: 'IHBARNAME_TARIHI_EKSIK' | 'TEBLIG
  * Bu aşamanın ihbarnamesini engelleyen neden: önceki ihbarnamenin tarihi ya da tebliğ günü yok, ya da süresi dolmadı. Engel yoksa null.
  * Üçüncü kişi önceki ihbarnameye süresinde cevap vermişse sonraki ihbarname çıkmaz (İİK m. 89/3: "itiraz etmezse"). 89/1'e geç verilen
  * cevap 89/2'ye verilmiş sayılmaz.
- * Süre, bu aşamanın kayıtlı ihbarname gününe (yoksa bugüne) göre dolmuş olmalıdır.
+ * Süre, bu aşamanın kayıtlı ihbarname gününe (yoksa bugüne) göre dolmuş olmalıdır; ileri tarihli kayıt bugünden sonrasını açmaz.
  *
  * <remarks>
  * Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus() / recordIhbarname(), DocumentService.generateIhbarname89_2() / 89_3(),
@@ -81,12 +83,57 @@ export function previousNoticeBlock(record: NoticeRecord, stage: NoticeStage): N
     if (answeredInTime(record, previous)) {
       return { code: 'IHBARNAMEYE_CEVAP_VAR', message: `Üçüncü kişi ${noticeName(previous)} ihbarnamesine süresinde, ${showDay(new Date(dayOf(record.responseDate)!))} günü cevap vermiş: ${name} hazırlanamaz. Cevabı değerlendirin.` };
     }
-    const day = noticeDayOf(record, NEXT_NOTICE[previous]!) ?? turkeyToday();
+    const today = turkeyToday();
+    const recorded = noticeDayOf(record, NEXT_NOTICE[previous]!);
+    const day = recorded && recorded < today ? recorded : today;
     if (day <= period.lastDay) {
       return { code: 'IHBARNAME_SURESI_DOLMADI', message: `${noticeName(previous)} süresi ${showDay(new Date(period.lastDay))} günü bitiyor: ${name} bu gün geçmeden hazırlanamaz.${period.holidayNote ? ` ${period.holidayNote}` : ''}` };
     }
   }
   return null;
+}
+
+/**
+ * Önceki ihbarnamenin süresi dolmadan çıkmış görünen ihbarname: tebliğ günü sonradan düzeltilince kayıtlı sıra bozulabilir. Yoksa null.
+ *
+ * <remarks>Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus().</remarks>
+ */
+export function earlyNoticeWarning(record: NoticeRecord, stage: NoticeStage): string | null {
+  for (const previous of (['89_1', '89_2'] as const).filter((candidate) => candidate < stage)) {
+    const next = NEXT_NOTICE[previous]!;
+    const day = noticeDayOf(record, next);
+    const period = noticePeriod(record, previous);
+    if (day && period && day <= period.lastDay) {
+      return `${noticeName(next)} günü (${showDay(new Date(day))}), ${noticeName(previous)} süresi ${showDay(new Date(period.lastDay))} günü dolmadan önce. Sonraki adım kapalı; günleri kontrol edin, avukat değerlendirsin.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Cevabın ait olduğu aşama: cevap günü yürüyen son ihbarname. Cevap günü bütün ihbarnamelerden önceyse ilk kayıtlı aşama; ihbarname yoksa null.
+ *
+ * <remarks>Çağrıldığı yerler: ThirdPartyService.recordResponse(), lateResponseNote().</remarks>
+ */
+export function answeredStage(record: NoticeRecord, responseDay: string): NoticeStage | null {
+  const sent = (['89_1', '89_2', '89_3'] as const).filter((stage) => noticeDayOf(record, stage));
+  return sent.filter((stage) => noticeDayOf(record, stage)! <= responseDay).at(-1) ?? sent[0] ?? null;
+}
+
+/**
+ * Zinciri tamamlayan cevabın süresi bilinmiyorsa ya da günü ihbarnameyle bağdaşmıyorsa bunu söyler. Geç cevap zinciri tamamlamaz; notu
+ * getIhbarnameStatus() yazar.
+ *
+ * <remarks>Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus().</remarks>
+ */
+export function lateResponseNote(record: NoticeRecord, response: Date | string): string {
+  const day = dayOf(response)!;
+  const stage = answeredStage(record, day);
+  if (!stage) return '. Kayıtlı ihbarname yok; kaydı kontrol edin.';
+  const before = ([['gününden', noticeDayOf(record, stage)], ['tebliğ gününden', servedDayOf(record, stage)]] as const).find(([, start]) => start && day < start);
+  if (before) return `. Cevap günü ${showDay(new Date(day))}, ${noticeName(stage)} ${before[0]} (${showDay(new Date(before[1]!))}) önce; kaydı kontrol edin.`;
+  if (!noticePeriod(record, stage)) return `. ${noticeName(stage)} tebliğ günü girilmediği için cevabın süresinde olup olmadığı bilinmiyor.`;
+  return '';
 }
 
 /**

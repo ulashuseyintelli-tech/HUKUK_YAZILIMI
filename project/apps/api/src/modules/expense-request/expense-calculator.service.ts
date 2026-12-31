@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { turkeyToday } from '@/common/turkey-calendar';
+import { postageAmountOn } from '@/modules/tariff/postage-on';
 import { TariffService } from '@/modules/tariff/tariff.service';
 import { Decimal } from '@prisma/client/runtime/library';
 import type { Tariff } from '@shared/types';
@@ -130,8 +131,9 @@ export class ExpenseCalculatorService {
   calculateTebligatGideri(count: number = 1, type: 'NORMAL' | 'UETS' | 'FAST' = 'NORMAL'): Decimal {
     const today = turkeyToday();
     const postage = this.tariffOn(today).postage?.[type];
-    if (postage?.effectiveFrom && today < postage.effectiveFrom) throw this.missing('Bugün için tebligat ücreti kayıtlı değil');
-    return this.amountOf(postage, 'Tebligat Gideri').times(count);
+    const amount = postageAmountOn(postage, today);
+    if (postage?.amount != null && amount === null) throw this.missing('Bugün için tebligat ücreti kayıtlı değil');
+    return this.amountOf(postage && { ...postage, amount }, 'Tebligat Gideri').times(count);
   }
 
   /**

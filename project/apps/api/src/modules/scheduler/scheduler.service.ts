@@ -7,10 +7,11 @@ import { recordObjectionReview } from '../automation/objection-review';
 import { runBatched } from './scheduler-batch.helper';
 import { SchedulerMetricsService } from './scheduler-metrics.service';
 import { TebligatService } from '../tebligat/tebligat.service'; // PR-S2: tebligat sonuç senkronu ortak kapı
-import { DueType } from '@prisma/client';
+import { DueType, type TaskStatus } from '@prisma/client';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter'; // PR-3
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service'; // P1-I13 (R02-B): NO-NEW-WORK-FOR-PASSIVE
 import { noticeName, previousNoticeBlock, servedLongEnough } from '../debtor/garnishment-notice-period'; // 89 süresi tebliğ gününden
+import { externalCaseTaskSource, newTaskKey, noticeTaskLead, noticeTaskTitle, thirdPartyTaskSource } from '../task/reminder-source';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 // C15 PR-4A: cross-tenant taramalar QUERY-LEVEL olarak ACTIVE tenant'a daraltılır;
 // "önce hepsini çek sonra ele" YAPILMAZ. Yalnız SEÇİM engellenir — backfill/catch-up
@@ -634,16 +635,10 @@ export class SchedulerService {
       return;
     }
 
-    // Aynı task zaten var mı kontrol et
-    const existingTask = await this.db.task.findFirst({
-      where: {
-        caseId: caseData.id,
-        title: { contains: `${nextIhbarname} - ${thirdParty.name}` },
-        status: 'PENDING',
-      },
-    });
-
-    if (existingTask) return;
+    const title = noticeTaskTitle(nextIhbarname, thirdParty.name);
+    const lead = noticeTaskLead(caseData.fileNumber, thirdParty.caseDebtor?.debtor?.name, thirdParty.name);
+    const source = `${thirdPartyTaskSource(thirdParty.id)}${stage}:`;
+    if (await this.hasOpenReminder(caseData.id, source, title, lead)) return;
 
     // Yeni task oluştur
     await this.db.task.create({
@@ -651,8 +646,9 @@ export class SchedulerService {
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
-        title: `${nextIhbarname} İhbarname Gönder - ${thirdParty.name}`,
-        description: `${caseData.fileNumber} dosyasında ${thirdParty.caseDebtor?.debtor?.name || 'borçlu'} için ${thirdParty.name}'a ${nextIhbarname} haciz ihbarnamesi gönderilmeli. Önceki ihbarname süresi doldu.`,
+        title,
+        dedupeKey: newTaskKey(source),
+        description: `${lead}${nextIhbarname} haciz ihbarnamesi gönderilmeli. Önceki ihbarname süresi doldu.`,
         status: 'PENDING',
         priority: 'HIGH',
         dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), // 2 gün içinde
@@ -660,6 +656,25 @@ export class SchedulerService {
     });
 
     this.logger.log(`✅ Task oluşturuldu: ${nextIhbarname} - ${thirdParty.name} (${caseData.fileNumber})`);
+  }
+
+  /**
+   * Bu kaynağın bekleyen ya da üzerinde çalışılan görevi var mı. Eski sürümün kaynağı yazılmamış görevi başlığı ve açıklamasının başıyla
+   * tanınır ve kaynağı yazılır: aynı adlı ikinci kayıt onu kendi görevi saymaz.
+   *
+   * <remarks>Çağrıldığı yerler: createIhbarnameReminderTask(), createExternalCaseFollowupTask().</remarks>
+   */
+  private async hasOpenReminder(caseId: string, source: string, title: string, descriptionLead: string): Promise<boolean> {
+    const open = { caseId, status: { in: ['PENDING', 'IN_PROGRESS'] as TaskStatus[] } };
+    if (await this.db.task.findFirst({ where: { ...open, dedupeKey: { startsWith: source } }, select: { id: true } })) return true;
+    const legacy = await this.db.task.findFirst({
+      where: { ...open, dedupeKey: null, createdById: null, title, description: { startsWith: descriptionLead } },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!legacy) return false;
+    await this.db.task.update({ where: { id: legacy.id }, data: { dedupeKey: newTaskKey(source) } });
+    return true;
   }
 
   /**
@@ -726,16 +741,10 @@ export class SchedulerService {
       return;
     }
 
-    // Aynı task zaten var mı kontrol et
-    const existingTask = await this.db.task.findFirst({
-      where: {
-        caseId: caseData.id,
-        title: { contains: `Alacak Haczi Takip - ${externalCase.externalCaseNo}` },
-        status: 'PENDING',
-      },
-    });
-
-    if (existingTask) return;
+    const title = `Alacak Haczi Takip - ${externalCase.externalCaseNo}`;
+    const lead = `${caseData.fileNumber} dosyasında ${externalCase.externalOffice} ${externalCase.externalCaseNo} nolu dış dosyaya konulan haciz 30 günü aştı. Durum sorgulanmalı.`;
+    const source = externalCaseTaskSource(externalCase.id);
+    if (await this.hasOpenReminder(caseData.id, source, title, lead)) return;
 
     // Yeni task oluştur
     await this.db.task.create({
@@ -743,8 +752,9 @@ export class SchedulerService {
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
-        title: `Alacak Haczi Takip - ${externalCase.externalCaseNo}`,
-        description: `${caseData.fileNumber} dosyasında ${externalCase.externalOffice} ${externalCase.externalCaseNo} nolu dış dosyaya konulan haciz 30 günü aştı. Durum sorgulanmalı.`,
+        title,
+        dedupeKey: newTaskKey(source),
+        description: `${lead} Borçlu: ${externalCase.caseDebtor?.debtor?.name || 'adı kayıtlı değil'}.`,
         status: 'PENDING',
         priority: 'MEDIUM',
         dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 gün içinde
