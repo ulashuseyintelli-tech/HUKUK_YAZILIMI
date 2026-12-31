@@ -185,9 +185,16 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
       await ok(api.take(w.admin, w.second, SECOND_FINANCE_APPROVER_KEY));
       const before = await c.trace();
       const finalize = (id: string, dto: Row) => w.post(doer, `/client-payouts/${id}/finalize`, dto);
-      expect(outcome(await finalize(old.id, old.payout))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      // S2 (owner 31.12.2026): yetkisi biten kişinin yürütülmemiş onayı geçersizleşir, talep yeniden onaya döner
+      const reopened = async () => {
+        const res = await finalize(old.id, old.payout);
+        expect([res.status, res.body.message]).toEqual([400, expect.stringContaining('PENDING_APPROVAL')]);
+        expect(await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: old.id }, select: { status: true, approverUserId: true, executionStatus: true } }))
+          .toEqual({ status: 'PENDING_APPROVAL', approverUserId: null, executionStatus: 'NOT_RUN' });
+      };
+      await reopened();
       await ok(api.give(w.admin, w.partner, SECOND_FINANCE_APPROVER_KEY));
-      expect(outcome(await finalize(old.id, old.payout))).toEqual([409, 'FINANCE_APPROVAL_SUPERSEDED']);
+      await reopened(); // yeni yetkili atanması eski onayı canlandırmaz
       expect(await c.trace()).toEqual(before);
 
       await see(w.partner, c.a, c.b);

@@ -10,6 +10,14 @@ import type { CalculationRecordService, RecordCalculationInput } from '../intere
 import type { EngineAccount } from '../interest-engine/engine-account/engine-account';
 
 /**
+ * Kısıtlı rolün hesap kaydına yetkisi yoksa belgeyi durduran açık neden; başka hata olduğu gibi döner.
+ * <remarks>Çağrıldığı yerler: keepDocumentCalculation(); last-filing-request assertMatchesLastFilingRequest().</remarks>
+ */
+export const calculationRecordRefusal = (error: unknown): unknown => (roleRefusal(error)
+  ? new BadRequestException({ code: 'HESAP_KAYDI_YAZILAMADI', message: 'Belge üretilmedi: belgenin dayandığı faiz hesabı saklanamıyor; sınırlı kurulumun veritabanı yetkisi hesap kaydını kapsamıyor. Sistem yöneticinize başvurun.' })
+  : error);
+
+/**
  * <remarks>
  * Çağrıldığı yerler:
  * - TemplateEngineService.getCaseData() → takip talebi, ödeme / icra emri (hesap günü: takip gününün faizini içeren ertesi gün)
@@ -36,7 +44,6 @@ export async function keepDocumentCalculation(
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 15_000, timeout: 30_000 },
     );
   } catch (error) {
-    if (!roleRefusal(error)) throw error;
-    throw new BadRequestException({ code: 'HESAP_KAYDI_YAZILAMADI', message: 'Belge üretilmedi: belgenin dayandığı faiz hesabı saklanamıyor; sınırlı kurulumun veritabanı yetkisi hesap kaydını kapsamıyor. Sistem yöneticinize başvurun.' });
+    throw calculationRecordRefusal(error);
   }
 }

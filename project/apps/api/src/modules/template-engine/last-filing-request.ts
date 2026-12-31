@@ -10,6 +10,7 @@ import { loadEngineAccount } from '../interest-engine/engine-account/load-engine
 import type { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { calculationRecordRefusal } from './document-calculation-record';
 import { amountLabel } from './takip-talebi-interest-parity';
 
 export const FILING_REQUEST_CHANGED_CODE = 'TAKIP_TALEBI_DEGISTI';
@@ -51,7 +52,7 @@ export async function assertMatchesLastFilingRequest(
   if (!caseBalance) return;
   const last = await prisma.interestCalculationRecord.findFirst({
     where: { tenantId, caseId, purpose: 'TAKIP_TALEBI' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { result: true },
-  });
+  }).catch((error: unknown) => { throw calculationRecordRefusal(error); });
   if (!last) return;
   const balance = await caseBalance.computeCaseBalance(tenantId, caseId, addDays(filingDate, 1));
   const farklar = filingRequestChanges(last.result as unknown as EngineAccount, await loadEngineAccount(prisma, { tenantId, caseId, balance }));
