@@ -597,6 +597,7 @@ src/common/__tests__/bad-input-not-500.http.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
 src/modules/ai/ai.service.engine-remaining.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts
+src/modules/automation/__tests__/waiting-response-reason.spec.ts
 src/modules/automation/__tests__/poa-expiry-delivery.service.spec.ts
 src/modules/automation/__tests__/rfa007-enforcement-guard.spec.ts
 src/modules/automation/automation.service.collection-status.spec.ts
