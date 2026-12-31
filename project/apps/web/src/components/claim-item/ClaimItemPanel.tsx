@@ -767,7 +767,7 @@ export function ClaimItemPanel({
                   <button
                     onClick={() => setEditItem(item)}
                     className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-lg"
-                    title="Metadata düzenle (tutar ve kalem tipi kilitli)"
+                    title="Faiz, gün ve kaynak bilgilerini düzenle (tutar ve kalem türü değişmez)"
                   >
                     <Pencil className="h-3.5 w-3.5" /> Düzenle
                   </button>
@@ -1228,7 +1228,7 @@ function EditMetadataModal({
   const interestDetailLocked = initialStatus === "NO_INTEREST" || requestNoInterest || (unconfirmedNoInterest && form.interestAccrualStatus !== "ACCRUES");
 
   const typeInfo = itemTypeLabels[item.itemType] || itemTypeLabels.OTHER;
-  const lockNote = "Tutar ve kalem tipi, bakiye cutover tamamlanana kadar düzenlenemez.";
+  const lockNote = "Tutar ve kalem türü bu pencereden değiştirilemez.";
   const amountLabel = new Intl.NumberFormat("tr-TR", {
     style: "currency",
     currency: item.currency || "TRY",
@@ -1360,7 +1360,7 @@ function EditMetadataModal({
         className="bg-white rounded-xl w-full max-w-md md:max-w-3xl max-h-[92vh] flex flex-col"
       >
         <div className="px-6 pt-5 pb-3 border-b">
-          <h3 id="claim-item-edit-title" className="font-semibold text-lg mb-1">Kalem Metadata Düzenle</h3>
+          <h3 id="claim-item-edit-title" className="font-semibold text-lg mb-1">Alacak kalemini düzenle</h3>
           <p className="text-xs text-muted-foreground">{lockNote}</p>
           {hasHighImpactChanges && (
             <p className="text-xs text-amber-700 mt-1">

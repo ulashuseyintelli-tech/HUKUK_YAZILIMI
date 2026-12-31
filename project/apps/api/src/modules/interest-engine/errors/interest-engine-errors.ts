@@ -220,7 +220,7 @@ export class InterestEngineError extends Error {
   static zeroDays(startDate: string, endDate: string): InterestEngineError {
     return new InterestEngineError(
       InterestEngineErrorCode.E_ZERO_DAYS,
-      `Sıfır gün faiz hesabı (${startDate} → ${endDate})`,
+      `Faiz başlangıcı ile hesap günü aynı gün (${endDate.split('-').reverse().join('.')}); işlemiş faiz yok.`,
       { startDate, endDate },
     );
   }

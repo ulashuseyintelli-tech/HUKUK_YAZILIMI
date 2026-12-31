@@ -148,7 +148,7 @@ export function detectZeroDays(
     warning: {
       code: InterestEngineErrorCode.E_ZERO_DAYS,
       severity: 'WARNING',
-      message: `Sıfır gün faiz hesabı (${startDate} → ${endDate})`,
+      message: `Faiz başlangıcı ile hesap günü aynı gün (${endDate.split('-').reverse().join('.')}); işlemiş faiz yok.`,
       suggestion: 'Tarihler aynı, faiz hesaplanmayacak',
       evidence: { startDate, endDate },
     },

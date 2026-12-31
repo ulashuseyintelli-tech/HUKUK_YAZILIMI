@@ -81,6 +81,21 @@ describe("WP-1d-1 TemporalResponsibilityService.getOperationOwnerAt", () => {
     expect(r.operationOwner).toMatchObject({ type: "STAFF", id: "stf-cur", confidence: "INFERRED_FROM_SNAPSHOT" });
   });
 
+  it("ekrana giden açıklamalar düz Türkçedir; teknik sözcük taşımaz (D09-8)", async () => {
+    const before = ev({ createdAt: new Date("2026-06-01T00:00:00.000Z") });
+    const kurulumlar = [
+      { latest: null, horizon: null },
+      { latest: null, horizon: before, snapshot: { responsibleLawyerId: null, responsibleStaffId: "stf-cur" } },
+      { latest: null, horizon: before, snapshot: null },
+    ];
+    for (const kurulum of kurulumlar) {
+      const { service } = makeService(kurulum);
+      const { horizon } = await service.getOperationOwnerAt("t1", "c1", ASOF);
+      expect(horizon.note).toMatch(/\.$/);
+      expect(horizon.note).not.toMatch(/event|snapshot|tenant|audit|asOf|owner|ufuk|enstrüman|reliable|CASE_/i);
+    }
+  });
+
   it("event yok + ufuk-içi + dosya bu tenant'ta YOK (cross-tenant/yanlış caseId) → UNKNOWN", async () => {
     const { service, caseFindFirst } = makeService({
       latest: null,

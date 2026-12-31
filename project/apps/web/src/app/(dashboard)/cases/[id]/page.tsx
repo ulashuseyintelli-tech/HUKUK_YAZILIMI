@@ -3447,7 +3447,7 @@ export default function CaseDetailPage() {
               >
                 <div className="text-left">
                   <h4 className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri (Kanonik)</h4>
-                  <p className="text-[9px] text-gray-400">Tahsilat ve TBK100 dağıtımında kullanılan kanonik alacak kalemleri. Metadata düzenlenebilir; tutar ve kalem tipi bakiye cutover tamamlanana kadar kilitlidir.</p>
+                  <p className="text-[9px] text-gray-400">Tahsilat ve TBK m.100 dağıtımında kullanılan kesin alacak kalemleri. Faiz, gün ve kaynak bilgileri buradan düzenlenir; tutar ve kalem türü buradan değiştirilemez.</p>
                 </div>
                 <span className="text-[10px] text-blue-600 whitespace-nowrap">{showCanonicalClaims ? "▲ Gizle" : "▼ Göster"}</span>
               </button>

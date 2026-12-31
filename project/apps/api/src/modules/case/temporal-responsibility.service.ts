@@ -122,7 +122,7 @@ export class TemporalResponsibilityService {
         operationOwner: { type: "UNKNOWN", id: null, confidence: "UNKNOWN_BEFORE_HORIZON" },
         horizon: {
           instrumentationStartedAt: horizonAt?.toISOString(),
-          note: "asOf enstrümantasyon ufkundan önce (veya hiç owner audit'i yok); kesin owner event'i yok.",
+          note: "Sorulan tarih, dosya operasyon sorumlusu değişikliklerinin kayda geçmeye başladığı günden önce ya da hiç kayıt yok; o günkü sorumlu bilinmiyor.",
         },
       };
     }
@@ -137,7 +137,7 @@ export class TemporalResponsibilityService {
         caseId,
         asOf: asOf.toISOString(),
         operationOwner: { type: "UNKNOWN", id: null, confidence: "UNKNOWN_BEFORE_HORIZON" },
-        horizon: { instrumentationStartedAt: horizonAt.toISOString(), note: "Dosya bu tenant'ta bulunamadı." },
+        horizon: { instrumentationStartedAt: horizonAt.toISOString(), note: "Dosya bulunamadı." },
       };
     }
     return {
@@ -149,7 +149,7 @@ export class TemporalResponsibilityService {
       },
       horizon: {
         instrumentationStartedAt: horizonAt.toISOString(),
-        note: "Bu dosya için asOf'a kadar owner event'i yok; current snapshot kullanıldı (geçmişe kesin teşmil edilemez).",
+        note: "Bu dosyada sorulan tarihe kadar operasyon sorumlusu değişikliği kayıtlı değil; dosyadaki bugünkü sorumlu gösteriliyor, o gün de aynı kişi olduğu kesin değildir.",
       },
     };
   }
@@ -247,7 +247,7 @@ export class TemporalResponsibilityService {
         legalResponsibleLawyer: { lawyerId: null, confidence: "UNKNOWN_BEFORE_HORIZON" },
         horizon: {
           instrumentationStartedAt: horizonAt?.toISOString(),
-          note: "asOf ufuk öncesi (veya hiç CASE_LAWYER audit'i yok).",
+          note: "Sorulan tarih, sorumlu avukat değişikliklerinin kayda geçmeye başladığı günden önce ya da hiç kayıt yok; o günkü sorumlu avukat bilinmiyor.",
         },
       };
     }
@@ -258,7 +258,7 @@ export class TemporalResponsibilityService {
         caseId,
         asOf: asOf.toISOString(),
         legalResponsibleLawyer: { lawyerId: null, confidence: "UNKNOWN_BEFORE_HORIZON" },
-        horizon: { instrumentationStartedAt: horizonAt.toISOString(), note: "Dosya bu tenant'ta bulunamadı." },
+        horizon: { instrumentationStartedAt: horizonAt.toISOString(), note: "Dosya bulunamadı." },
       };
     }
     const responsible = await this.prisma.caseLawyer.findFirst({
@@ -271,7 +271,7 @@ export class TemporalResponsibilityService {
       legalResponsibleLawyer: { lawyerId: responsible?.lawyerId ?? null, confidence: "INFERRED_FROM_SNAPSHOT" },
       horizon: {
         instrumentationStartedAt: horizonAt.toISOString(),
-        note: "Bu dosya için reliable CASE_LAWYER event'i yok; current snapshot kullanıldı (geçmişe kesin teşmil edilemez).",
+        note: "Bu dosyada kesin bir sorumlu avukat değişikliği kayıtlı değil; dosyadaki bugünkü sorumlu avukat gösteriliyor, o gün de aynı kişi olduğu kesin değildir.",
       },
     };
   }
@@ -302,7 +302,7 @@ export class TemporalResponsibilityService {
       horizon: {
         operationOwnerInstrumentationStartedAt: op.horizon.instrumentationStartedAt,
         legalResponsibleInstrumentationStartedAt: legal.horizon.instrumentationStartedAt,
-        note: [op.horizon.note, legal.horizon.note].filter(Boolean).join(" | ") || undefined,
+        note: [op.horizon.note, legal.horizon.note].filter(Boolean).join(" ") || undefined,
       },
     };
   }

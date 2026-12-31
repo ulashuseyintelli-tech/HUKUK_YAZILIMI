@@ -53,8 +53,8 @@ async function duzenle(itemId: string, items = ITEMS) {
   render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
   await screen.findByText(`Alacak Kalemleri (${items.length})`);
   const satir = screen.getByText(items.find((i) => i.id === itemId)!.description).closest("div.p-4") as HTMLElement;
-  fireEvent.click(satir.querySelector("button[title^='Metadata']") as HTMLElement);
-  await screen.findByText("Kalem Metadata Düzenle");
+  fireEvent.click(satir.querySelector("button[title^='Faiz, gün ve kaynak']") as HTMLElement);
+  await screen.findByText("Alacak kalemini düzenle");
 }
 
 beforeEach(() => {

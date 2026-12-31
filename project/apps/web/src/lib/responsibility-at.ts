@@ -48,17 +48,17 @@ export const RESPONSIBILITY_FIELD_LABELS = {
 } as const;
 
 const CONFIDENCE_LABEL: Record<ResponsibilityConfidence, string> = {
-  EVENT_CONFIRMED: "Audit kaydıyla doğrulandı",
+  EVENT_CONFIRMED: "Değişiklik kaydıyla doğrulandı",
   INFERRED_FROM_SNAPSHOT: "Mevcut kayıttan çıkarıldı",
   UNKNOWN_BEFORE_HORIZON: "Bu tarih için kesin kayıt yok",
 };
 
 const CONFIDENCE_TOOLTIP: Record<ResponsibilityConfidence, string> = {
-  EVENT_CONFIRMED: "Bu bilgi AuditLog event stream üzerinden doğrulanmıştır.",
+  EVENT_CONFIRMED: "Bu bilgi, o tarihte kaydedilmiş sorumluluk değişikliği kaydından okunmuştur.",
   INFERRED_FROM_SNAPSHOT:
-    "Bu bilgi doğrudan geçmiş event'ten değil, mevcut kayıt/snapshot üzerinden çıkarılmıştır.",
+    "Bu bilgi geçmiş bir değişiklik kaydından değil, dosyadaki bugünkü kayıttan çıkarılmıştır.",
   UNKNOWN_BEFORE_HORIZON:
-    "Bu tarih, ilgili sorumluluk audit enstrümantasyonu öncesinde olabilir veya yeterli kayıt bulunmamıştır.",
+    "Bu tarih, sorumluluk değişiklikleri için kayıt tutulmaya başlanmadan önce olabilir ya da yeterli kayıt yoktur.",
 };
 
 /** Güven düzeyi kısa kullanıcı etiketi (bilinmeyen → "—"). */
