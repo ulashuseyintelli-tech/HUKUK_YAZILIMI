@@ -91,7 +91,7 @@ export function applyPaymentConversions({ payments, records, principalCurrencies
     }
     if (own.length === 0) {
       stop('PAYMENT_CONVERSION_REQUIRED', payment.id, (claimCurrency) =>
-        `${trDate(payment.date)} günlü ${fromCents(total)} ${payment.currency} ödeme ${claimCurrency} alacağa sayılamadı: ${claimsConverted && payment.currency !== 'TRY' ? 'alacak dövizden Türk Lirasına çevrilmiş; bu dosyada dövizle alınan ödemenin kuru henüz yazılamıyor. Bu ödeme kayıtlıyken bakiye hesaplanmaz.' : 'ödeme günü kuru ve kaynağı kayıtlı değil. Kuru kaynağıyla alacak kalemine yazın; bakiye o zamana kadar hesaplanmaz.'}`);
+        `${trDate(payment.date)} günlü ${fromCents(total)} ${payment.currency} ödeme ${claimCurrency} alacağa sayılamadı: ${claimsConverted && payment.currency !== 'TRY' ? 'alacak dövizden Türk Lirasına çevrilmiş, bu ödeme ise ödeme günü kuru yazılmadan borçtan düşülmüş. Tahsilatı iptal edip gerekçesiyle yeniden kaydedin, ardından ödeme günü kurunu yazın; bakiye o zamana kadar hesaplanmaz.' : 'ödeme günü kuru ve kaynağı kayıtlı değil. Kuru kaynağıyla alacak kalemine yazın; bakiye o zamana kadar hesaplanmaz.'}`);
       return [payment];
     }
     const [{ row, currency: claimCurrency, claimItemId }] = own;

@@ -151,8 +151,10 @@ export async function assertCollectedStatusIsBacked(
   const rows = await db.ledgerAllocation.findMany({
     where: {
       claimItemId: item.id,
+      // S52-A: TL'ye çevrilmiş alacakta defter TL'dir; satırın `amount` alanı yine kalemin para birimindedir
+      OR: [{ ledgerEntry: { currency: String(item.currency) } }, { debtAmount: { not: null } }],
       ledgerEntry: {
-        tenantId: item.tenantId, caseId: item.caseId, status: 'CONFIRMED', entryType: 'PAYMENT', currency: String(item.currency),
+        tenantId: item.tenantId, caseId: item.caseId, status: 'CONFIRMED', entryType: 'PAYMENT',
         reversedByLedgerEntry: { is: null },
         collection: { is: { tenantId: item.tenantId, caseId: item.caseId, status: 'CONFIRMED' } },
       },

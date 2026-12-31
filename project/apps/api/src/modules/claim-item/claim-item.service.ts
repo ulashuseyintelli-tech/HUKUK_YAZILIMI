@@ -1356,7 +1356,7 @@ export class ClaimItemService {
           if (!payment || payment.currency !== row.paymentCurrency) {
             throw new ClaimRateRecordError(`Çevrilecek ${row.paymentCurrency} ödeme bu dosyada bulunamadı.`);
           }
-          if (payment.rateOwnedByCollection) throw new ClaimRateRecordError('Bu Türk Lirası tahsilatın kuru alacak kaleminden değil, Tahsilat sekmesinden yazılır.');
+          if (payment.rateOwnedByCollection) throw new ClaimRateRecordError('Bu tahsilatın kuru alacak kaleminden değil, Tahsilat sekmesinden yazılır.');
           if (row.rateDate > payment.date) throw new ClaimRateRecordError('Kur günü ödeme gününden sonra olamaz.');
           row.paymentId = payment.id;
           row.paymentDate = payment.date;
@@ -1384,7 +1384,7 @@ export class ClaimItemService {
     const row = ledger ?? (await db.collection.findFirst({ where: { id, tenantId, caseId, cancelledAt: null }, select: { currency: true, amount: true, date: true, allocationHold: { select: { status: true, metadata: true } } } }));
     if (!row) return null;
     const hold = ledger ? null : row.allocationHold;
-    const rateOwnedByCollection = (ledger?.collection?.currency === 'TRY' && ledger.currency !== 'TRY') || (hold?.status === 'HELD' && isPaymentRatePending(hold));
+    const rateOwnedByCollection = Boolean(ledger?.collection?.currency && ledger.collection.currency !== ledger.currency) || (hold?.status === 'HELD' && isPaymentRatePending(hold));
     return { rateOwnedByCollection, id: ledger?.id ?? id, currency: row.currency, amount: Number(row.amount), date: turkeyCalendarDate(ledger ? (row.effectiveDate ?? row.entryDate) : row.date) };
   }
 

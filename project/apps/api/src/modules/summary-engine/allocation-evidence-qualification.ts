@@ -244,6 +244,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
       + 'işlemiş faizi karşılamıyorsa mahsup beklemeye alınır. Yazma YOK.',
   },
   {
+    path: 'src/modules/interest-engine/orchestration/converted-debt.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'S52-A: Türk Lirasına çevrilmiş alacakta kalemin tahsilat sayacını salt OKUR ve TL mahsup satırlarıyla birlikte '
+      + 'kalemin TL görünümünü kurar. Yazma YOK.',
+  },
+  {
     path: 'src/modules/claim-liability/claim-liability.reader.ts',
     classification: 'RECONCILED_CACHE',
     access: 'READ',

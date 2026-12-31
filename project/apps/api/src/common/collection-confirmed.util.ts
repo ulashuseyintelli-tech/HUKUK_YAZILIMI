@@ -41,23 +41,23 @@ export function sumConfirmedCollections<T extends CollectionStatusLike & { amoun
 }
 
 /**
- * S7-A: kurla borca sayılan TL tahsilatın defteri alacağın para birimindedir; `debtSideAmount` karşılığı oradan okur. Kur kaydı tablosuna
+ * S7-A, S52-A: kurla borca sayılan tahsilatın defteri borcun para birimindedir (döviz alacağına TL ödeme, TL'ye çevrilmiş alacağa döviz ödeme); `debtSideAmount` karşılığı oradan okur. Kur kaydı tablosuna
  * bakılmaz: kısıtlı veritabanı rolü yeni tabloyu okuyamaz, defter ise iki profilde de aynı tutarı verir.
  */
 export const DEBT_SIDE_LEDGER = {
-  where: { entryType: 'PAYMENT', status: 'CONFIRMED', currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } },
+  where: { entryType: 'PAYMENT', status: 'CONFIRMED', OR: [{ currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }, { currency: 'TRY', collection: { is: { currency: { not: 'TRY' } } } }] },
   select: { amount: true, currency: true },
 } as const satisfies Prisma.Collection$ledgerEntriesArgs;
 
 export interface ConvertibleCollection {
   amount: unknown;
   currency?: string | null;
-  /** `DEBT_SIDE_LEDGER` ile okunan defter kaydı; yalnız kurla çevrilmiş TL tahsilatta vardır. */
+  /** `DEBT_SIDE_LEDGER` ile okunan defter kaydı; yalnız kurla borca sayılmış tahsilatta vardır. */
   ledgerEntries?: ReadonlyArray<{ amount: unknown; currency: string }> | null;
 }
 
 /**
- * Tahsilatın borçtan sayılan tutarı ve para birimi: kurla borca sayıldıysa alacağın para birimindeki karşılığı, yoksa kendisi.
+ * Tahsilatın borçtan sayılan tutarı ve para birimi: kurla borca sayıldıysa borcun para birimindeki karşılığı, yoksa kendisi.
  *
  * <remarks>
  * Çağrıldığı yerler: sumConfirmedInCaseCurrency(), CollectionService.calculateCover(), ReportService.getCaseDebtReport(),
@@ -65,7 +65,8 @@ export interface ConvertibleCollection {
  * </remarks>
  */
 export function debtSideAmount(collection: ConvertibleCollection, caseCurrency: string): { amount: number; currency: string } {
-  const converted = collection.currency === 'TRY' ? collection.ledgerEntries?.find((entry) => entry.currency !== 'TRY') : undefined;
+  const own = collection.currency;
+  const converted = own ? collection.ledgerEntries?.find((entry) => entry.currency !== own && (own === 'TRY' || entry.currency === 'TRY')) : undefined;
   if (converted) return { amount: Number(converted.amount), currency: converted.currency };
   return { amount: Number(collection.amount), currency: collection.currency || caseCurrency };
 }

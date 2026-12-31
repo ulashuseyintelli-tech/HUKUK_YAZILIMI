@@ -3227,6 +3227,7 @@ model CollectionFxConversion {
   rate               Decimal     @db.Decimal(18, 6) // Yabancı paranın bir biriminin TL karşılığı
   rateDate           DateTime    @db.Date
   rateSource         String
+  rateBasis          String? // S52-A: ödeme günü kurunun dayanağı; borç TL ise zorunlu (CHECK migration'da)
   noRateOnPaymentDay Boolean     @default(false) // Ödeme günü kur yayımlanmadığı kullanıcı tarafından onaylandı
   allocatedAmount    Decimal     @db.Decimal(15, 2) // Borca sayılan (debtCurrency)
   remainderAmount    Decimal     @db.Decimal(15, 2) // Borçtan artan (paymentCurrency)
@@ -6945,8 +6946,10 @@ model LedgerAllocation {
   claimItemId   String
   claimItem     ClaimItem   @relation(fields: [claimItemId], references: [id], onDelete: Cascade)
 
-  // Dağıtılan Tutar
-  amount Decimal @db.Decimal(15, 2)
+  // Dağıtılan Tutar (kalemin para biriminde)
+  amount     Decimal  @db.Decimal(15, 2)
+  // S52-A: alacak Türk Lirasına çevrildiyse borçtan düşen TL; öteki dosyalarda boş (tutar `amount`tur)
+  debtAmount Decimal? @db.Decimal(15, 2)
 
   // Sıra (TBK 100 mahsup sırası)
   allocationOrder Int

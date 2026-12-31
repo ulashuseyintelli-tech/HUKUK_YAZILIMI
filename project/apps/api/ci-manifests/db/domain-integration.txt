@@ -220,6 +220,7 @@ src/modules/collection/__tests__/collection-debt-order.http.db-gated.integration
 # B-1 / B-2: para birimi uymayan ödemede önizleme ve kayıt aynı nedeni söyler; kayıt oluşmaz
 src/modules/collection/__tests__/collection-currency-refusal.http.db-gated.integration.spec.ts
 # S7-A: döviz dosyasına TL ödeme kaydedilir; kuru yazılana kadar hesap, borç belgesi ve dağıtım durur
+src/modules/collection/__tests__/collection-fx-payment-converted-claim.http.db-gated.integration.spec.ts
 src/modules/collection/__tests__/collection-lira-payment-fx-case.http.db-gated.integration.spec.ts
 src/modules/report/__tests__/allocation-unverified-outputs.http.db-gated.integration.spec.ts
 #

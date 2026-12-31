@@ -38,7 +38,8 @@ export type ReportInterest =
       /** Motorun aynı para birimindeki toplamları; faiz henüz başlamadıysa ya da istenmiyorsa olmayabilir. */
       totals?: ReportEngineTotals;
     }
-  | { available: false; reason: string };
+  /** `convertedToTry`: bu para birimindeki alacağın tamamı Türk Lirasına çevrildi; borç TRY satırındadır (S52-A). */
+  | { available: false; reason: string; convertedToTry?: true };
 
 /** Tutar gruplarının ödemelerden önceki (`claimed`) ve kalan (`remaining`) toplamı. */
 export interface ReportComponentTotals { expense: number; fee: number; attorneyFee: number; other: number }
@@ -156,7 +157,7 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
   if ((!row || row.skippedReason === 'NO_BUCKETS') && currency !== 'TRY' && balance.diagnostics.perCurrency.some((d) => d.code === 'FX_CLAIM_CONVERTED')) {
     const converted = reportInterestOf(balance, 'TRY');
     const outcome = converted.available ? 'Faiz ve borç Türk Lirası üzerinden hesaplandı; tutarlar dosya borç raporunun "TRY borcu" bölümündedir.' : converted.reason;
-    return { available: false, reason: `Bu dosyada ${currency} üzerinden faiz hesaplanmaz: alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. ${outcome}` };
+    return { available: false, reason: `Bu dosyada ${currency} üzerinden faiz hesaplanmaz: alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. ${outcome}`, ...(unresolved.length === 0 ? { convertedToTry: true as const } : {}) };
   }
   if (!row || row.skippedReason === 'NO_BUCKETS' || row.skippedReason === 'NO_PRINCIPAL_BASIS') {
     return { available: false, reason: 'Faiz hesaplanamadı: dosyada bu para biriminde faiz işleyecek asıl alacak kalemi kayıtlı değil.' };

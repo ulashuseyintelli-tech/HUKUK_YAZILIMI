@@ -511,7 +511,7 @@ describe('CollectionService.create — G3a ledger forward write', () => {
       response: expect.objectContaining({
         code: 'COLLECTION_CURRENCY_MISMATCH',
         collectionCurrency: 'TRY',
-        caseCurrency: 'TRY',
+        debtCurrency: 'TRY',
         ledgerCurrency: 'USD',
       }),
     });

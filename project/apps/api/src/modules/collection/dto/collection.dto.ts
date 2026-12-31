@@ -254,6 +254,10 @@ export interface CoverCalculation {
   allocationHeldByCurrency?: Array<{ currency: string; amount: number }>;
   /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve kalan borç null */
   allocationVerified: boolean;
+  /** S52-A: alacak Türk Lirasına çevrildiyse kırılım TL borçtandır; yoksa dosyanın para birimindedir. */
+  collectionDetailsCurrency?: string;
+  /** Bu para birimindeki alacağın tamamı Türk Lirasına çevrildi; borç `otherCurrencies` içindeki TRY satırındadır. */
+  debtConvertedToTry?: true;
   collectionDetails: null | {
     principal: number;
     interest: number;

@@ -151,6 +151,8 @@ export interface CaseDebtReportResult {
     /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve bütün kalan tutarlar null */
     allocationVerified: boolean;
     byType: Record<string, number> | null;
+    /** S52-A: `byType` dosyanın para biriminde değilse (alacak Türk Lirasına çevrildiyse) onun para birimi. */
+    byTypeCurrency?: string;
     lastCollectionDate?: string;
     /** K3-L: mahsubu BEKLETİLEN tahsilat — borçtan düşülmedi, totalCollected / collectionCount içinde DEĞİL */
     allocationHeldAmount: number;

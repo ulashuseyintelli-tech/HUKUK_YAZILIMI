@@ -150,6 +150,8 @@ import {
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { CollectionService } from "../collection/collection.service";
 import { debtSideAmount, DEBT_SIDE_LEDGER } from "../../common/collection-confirmed.util";
+import { convertedDebtOf, isViewable, viewItemsInDebt } from "../interest-engine/orchestration/converted-debt";
+import { sharedLiabilityRefusal } from "../collection/payment-rate";
 import { assertFxClaimUnlocked } from "../collection/payment-rate";
 import { normalizeSourceIdentityText } from "../collection/collection-source-identity";
 import {
@@ -3842,7 +3844,11 @@ export class CaseService {
       if (conflict) throw new BadRequestException(conflict);
     }
 
-    const fxClaimChanges = (['fxClaimForm', 'fxRateType', 'currency'] as const).some((key) => data[key] !== undefined && (data[key] ?? null) !== ((existing as any)[key] ?? null));
+    const fxClaimChanges = (['fxClaimForm', 'fxRateType', 'currency'] as const).some((key) => data[key] !== undefined && (data[key] ?? null) !== ((existing as any)[key] ?? null))
+      // S52-A: alacak TL'ye çevrildiyse ödemeler o kurla hesaplanan borca sayılmıştır; kur ve kur günü de kilitlenir
+      || (convertedDebtOf(existing as any) !== null && (
+        (data.fxRate !== undefined && Number(data.fxRate ?? 0) !== Number((existing as any).fxRate ?? 0))
+        || (data.exchangeDate !== undefined && (data.exchangeDate ? new Date(data.exchangeDate as any).getTime() : null) !== ((existing as any).exchangeDate?.getTime() ?? null))));
     const write = async (db: Prisma.TransactionClient) => {
       await lockCaseOrderForChange(db, [id]);
       if (fxClaimChanges) {
@@ -5976,7 +5982,7 @@ export class CaseService {
         // Kısıtlı rol kur kaydını okuyamaz; ödeme satırı yine döner
         ...(limited ? {} : { fxConversion: {
           select: {
-            debtAmount: true, debtCurrency: true, allocatedAmount: true, remainderAmount: true, rateType: true, rate: true, rateDate: true, rateSource: true,
+            debtAmount: true, debtCurrency: true, allocatedAmount: true, remainderAmount: true, rateType: true, rate: true, rateDate: true, rateSource: true, rateBasis: true,
             noRateOnPaymentDay: true, reversedAt: true,
           },
         } }),
@@ -6056,7 +6062,7 @@ export class CaseService {
       const hold = collection.allocationHold;
       const base = {
         ...collection,
-        ...(hold ? { allocationHold: { status: hold.status, holdReason: hold.holdReason, ...(hold.status === "HELD" && isPaymentRatePending(hold) ? { ratePending: true } : {}) } } : {}),
+        ...(hold ? { allocationHold: { status: hold.status, holdReason: hold.holdReason, ...(hold.status === "HELD" && (isPaymentRatePending(hold) || (convertedDebtOf(caseExists) !== null && collection.currency === caseExists.currency)) ? { ratePending: true } : {}) } } : {}),
         ...(debtorFinancialBinding ? { debtorFinancialBinding } : {}),
         // Dağıtılmamış gibi görünmesin: dosyanın her tahsilatında aynı yazılır, dağıtımın varlığını söylemez.
         ...(financeHidden ? { accountingDispositionHidden: true } : {}),
@@ -6518,8 +6524,11 @@ export class CaseService {
       .filter((c: any) => c.status !== 'CANCELLED' && !heldCollectionIds.has(c.id))
       .map((c: any) => ({
         tarih: c.date?.toISOString().split('T')[0] || hesapTarihi,
-        tutar: debtSideAmount(c, String(caseData.currency || "TRY")).amount,
-      }));
+        ...debtSideAmount(c, String(caseData.currency || "TRY")),
+      }))
+      // S52-A: TL'ye çevrilmiş alacakta TL karşılık dosyanın döviz toplamına eklenmez; borç motorun TRY satırındadır
+      .filter((c: any) => !convertedDebtOf(caseData) || c.currency !== "TRY")
+      .map(({ tarih, amount }: any) => ({ tarih, tutar: amount as number }));
     const toplamTahsilat = aktiveTahsilatlar.reduce((sum: number, c: any) => sum + c.tutar, 0);
     const mahsubuBekleyenTahsilat = heldAllocations.reduce((sum, hold) => sum + Number(hold.amount), 0);
     // K3-L KP-7: tarih kapsamı açık — `toplamTahsilat` (dolayısıyla kalanBorc) tarih süzgeçsizdir; hesap tarihinden SONRA
@@ -6757,13 +6766,19 @@ export class CaseService {
       // Seçimlik sorumluluk: sorumluluğu aşan, ayrılamayan ödeme bekletmesi kendi ayrıntı koduyla gösterilir.
       holdReason: effectiveAllocationHoldReason(hold),
     }));
+    // S52-A: alacak TL'ye çevrildiyse borçlunun kalanı da TL'dir. Paylı / tutarla sınırlı seçimin sınırı kalemin dövizinde olduğu için o
+    // dosyada (ödeme de alınmaz) kalemler kendi para biriminde kalır.
+    const convertedDebt = convertedDebtOf(caseData);
+    const inDebtCurrency = convertedDebt !== null && isViewable(convertedDebt, caseData.claimItems) && !(await sharedLiabilityRefusal(this.prisma, { tenantId, caseId }));
+    const balanceItems = inDebtCurrency ? await viewItemsInDebt(this.prisma, { tenantId, caseId }, convertedDebt, caseData.claimItems) : caseData.claimItems;
     // Seçimlik sorumluluk (karar günlüğü 2026-11-15): kalem başına tür, pay / tavan, borçlu hesabına sayılan mahsup ve
     // kalan sorumluluk — her okumada kalem sayacı + defterden türetilir (saklanmaz). Mevcut alanlar aynı değerlerle kalır.
     const liability = await loadCaseLiabilityContext(this.prisma, {
       tenantId,
       caseId,
-      items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
+      items: balanceItems as unknown as DebtorLedgerItemRow[],
       always: true,
+      inDebtCurrency,
     });
     // Borçlu ADINA emanette tutulan fazla ödemeler (sorumluluğu aşan, mahsup edilemeyen tutar). Yalnız gösterim:
     // kalan / toplam hesabına girmez. Borçlu atfı olmayan (dosya düzeyi) fazla ödeme bu görünümün kapsamı değildir.
@@ -6787,7 +6802,7 @@ export class CaseService {
         lifecycleStatus: String(cd.lifecycleStatus),
         name: String(cd.debtor?.name ?? cd.debtorId),
       })),
-      items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
+      items: balanceItems as unknown as DebtorLedgerItemRow[],
       liability: { evaluations: liability.evaluations },
     });
     // YR-4: tahsilatların anapara / faiz ayrımı doğrulanamıyorsa bu ayrımdan türeyen kalan ve fazla ödeme tutarı kesin gösterilmez.

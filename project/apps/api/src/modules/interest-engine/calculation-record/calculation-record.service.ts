@@ -194,17 +194,17 @@ export class CalculationRecordService {
       select: { id: true, amount: true, currency: true, date: true, type: true, status: true },
       orderBy: { id: 'asc' },
     });
-    // S7-A: kurla borca sayılan TL ödemelerin dayanağı; yoksa yazılmaz (eski kayıtların özeti değişmez)
+    // S7-A, S52-A: kurla borca sayılan ödemelerin dayanağı; yoksa yazılmaz (eski kayıtların özeti değişmez)
     // Kısıtlı rol kur kaydını okuyamaz: tablo yalnız çevrilmiş ödeme varsa okunur, öteki dosyaların kaydı etkilenmez
-    const cevrilenVar = odemeler.some((row) => row.currency !== 'TRY') && tahsilatlar.some((row) => row.currency === 'TRY');
-    const odemeKurlari = !cevrilenVar ? [] : await db.collectionFxConversion.findMany({
+    const cevrilenVar = [[odemeler, tahsilatlar], [tahsilatlar, odemeler]].some(([a, b]) => a.some((row) => row.currency !== 'TRY') && b.some((row) => row.currency === 'TRY'));
+    const odemeKurlari = !cevrilenVar ? [] : (await db.collectionFxConversion.findMany({
       where: { caseId, tenantId },
       select: {
         collectionId: true, ledgerEntryId: true, paymentDate: true, paymentAmount: true, paymentCurrency: true, debtCurrency: true, debtAmount: true,
-        rateType: true, rate: true, rateDate: true, rateSource: true, noRateOnPaymentDay: true, allocatedAmount: true, remainderAmount: true, reversedAt: true,
+        rateType: true, rate: true, rateDate: true, rateSource: true, rateBasis: true, noRateOnPaymentDay: true, allocatedAmount: true, remainderAmount: true, reversedAt: true,
       },
       orderBy: { id: 'asc' },
-    });
+    })).map(({ rateBasis, ...row }) => (rateBasis === null ? row : { ...row, rateBasis }));
     const kesinlesmeler = await db.caseJudgment.findMany({
       where: { caseId, tenantId, isFinalized: true },
       select: { id: true, finalizationDate: true },

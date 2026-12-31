@@ -53,14 +53,14 @@ export const ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE = 'ACCRUED_INTEREST_NOT_COVE
 export const ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON: AllocationHoldReason = 'ON_BEHALF_DEBTOR_NOT_LIABLE';
 
 /**
- * S7-A: döviz alacağına yapılan Türk Lirası ödemenin ödeme günü kuru yazılmadı. Tahsilat gerçek tutarıyla kaydedilir, TAMAMI bekletilir;
+ * S7-A, S52-A: döviz alacağına Türk Lirasıyla ya da Türk Lirasına çevrilmiş alacağa dövizle yapılan ödemenin ödeme günü kuru yazılmadı. Tahsilat gerçek tutarıyla kaydedilir, TAMAMI bekletilir;
  * kur yazılınca borca sayılır. Enum değeri eklenmez; ayrıntı kodu yine `metadata.details.reasonCode` alanındadır.
  */
 export const PAYMENT_RATE_PENDING_HOLD_CODE = 'PAYMENT_RATE_PENDING' as const;
 export const PAYMENT_RATE_PENDING_HOLD_REASON: AllocationHoldReason = 'ON_BEHALF_DEBTOR_NOT_LIABLE';
 /** Kullanıcıya yazılan ortak cümle; tutar ve tarih taşımaz. */
 export const PAYMENT_RATE_PENDING_REASON =
-  'Dosyada ödeme günü kuru yazılmamış Türk Lirası tahsilat var; hesap ve borç belgeleri kur yazılana kadar durdu.';
+  'Dosyada ödeme günü kuru yazılmamış tahsilat var; hesap ve borç belgeleri kur yazılana kadar durdu.';
 
 export const isPaymentRatePending = (hold: { metadata?: unknown }): boolean =>
   (hold.metadata as { details?: { reasonCode?: unknown } } | null | undefined)?.details?.reasonCode === PAYMENT_RATE_PENDING_HOLD_CODE;

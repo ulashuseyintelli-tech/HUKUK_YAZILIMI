@@ -1,3 +1,4 @@
+import { convertedDebtOf } from '../interest-engine/orchestration/converted-debt';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { Prisma } from '@prisma/client';
 import { genericExportCaseScope, genericExportClientNames } from '../export-import/generic-export-access';
@@ -731,6 +732,7 @@ export class ReportService {
         collectionCount: allocatedCollections.length,
         allocationVerified,
         byType: allocationVerified ? allocatedByType : null,
+        ...(convertedDebtOf(caseData) ? { byTypeCurrency: 'TRY' } : {}),
         allocationHeldAmount: allocationHold.amount,
         allocationHeldCount: allocationHold.count,
         ...(allocationHold.count > 0 ? { allocationHeldByCurrency: heldTotalsByCurrency(allocationHold.holds) } : {}),

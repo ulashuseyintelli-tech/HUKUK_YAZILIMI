@@ -1,3 +1,4 @@
+import { convertedDebtOf, isViewable, itemShareOf, viewItemsInDebt, type ConvertedDebt } from '../interest-engine/orchestration/converted-debt';
 import { GoneException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import * as fs from 'fs';
@@ -218,6 +219,8 @@ type AllocationPlan =
   | {
       noItems: false;
       caseRecord: { currency?: string | null };
+      /** S52-A: alacak TL'ye çevrildiyse borç ve kalemlerin iki görünümü; dağıtım tutarları borcun para birimindedir. */
+      converted: { debt: ConvertedDebt; items: readonly any[]; viewed: readonly any[] } | null;
       liabilityScope: Awaited<ReturnType<typeof resolveCaseLiabilityAllocationScope>>;
       allocations: Array<{ claimItemId: string; amount: number; allocationOrder: number }>;
       diagnostics: LedgerAllocationDiagnostic[];
@@ -828,6 +831,7 @@ export class SummaryEngineService implements OnModuleInit {
       };
     }
     const { caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode } = plan;
+    const debtCurrency = plan.converted ? 'TRY' : caseRecord.currency || 'TRY';
     if (plan.orderHold) return heldFor({ ...accruedInterest, covered: false, reason: plan.orderHold });
     // M-3: ödemenin düşeceği kalemde eski ters kaydın satırı eksikse yazım sonrası denetim 500 verirdi; tahsilat bekletilir.
     if (await hasUnsettledReversal(tx, { tenantId, caseId }, allocations.map((allocation) => allocation.claimItemId))) {
@@ -888,13 +892,14 @@ export class SummaryEngineService implements OnModuleInit {
       }
     }
 
+    const rows = this.toItemRows(plan);
     const ledgerEntry = await tx.ledgerEntry.create({
       data: {
         tenantId,
         caseId,
         entryType: 'PAYMENT',
         amount,
-        currency: caseRecord.currency || 'TRY',
+        currency: debtCurrency,
         entryDate: options.entryDate || new Date(),
         description: options.description,
         referenceNo: options.referenceNo,
@@ -909,9 +914,10 @@ export class SummaryEngineService implements OnModuleInit {
           ...(plan.directive ? { allocationDirective: plan.directive as unknown as Prisma.InputJsonValue } : {}),
         },
         allocations: {
-          create: allocations.map((a) => ({
+          create: rows.map((a) => ({
             claimItemId: a.claimItemId,
             amount: a.amount,
+            ...(a.debtAmount === undefined ? {} : { debtAmount: a.debtAmount }),
             allocationOrder: a.allocationOrder,
           })),
         },
@@ -923,11 +929,11 @@ export class SummaryEngineService implements OnModuleInit {
     const comparisonContext = buildAllocationComparisonContext({
       tenantId,
       caseId,
-      currency: ledgerEntry.currency || caseRecord.currency || 'TRY',
+      currency: ledgerEntry.currency || debtCurrency,
       frozenInputId,
     });
     const runtimePersisted = classifyAllocationComparison({
-      canonical: allocations.map((allocation) => ({
+      canonical: rows.map((allocation) => ({
         key: `${allocation.allocationOrder}:${allocation.claimItemId}`,
         amount: allocation.amount,
       })),
@@ -944,7 +950,7 @@ export class SummaryEngineService implements OnModuleInit {
     );
 
     // ClaimItem'ların collectedAmount'larını güncelle
-    for (const allocation of allocations) {
+    for (const allocation of rows) {
       await tx.claimItem.update({
         where: { id: allocation.claimItemId },
         data: {
@@ -960,7 +966,7 @@ export class SummaryEngineService implements OnModuleInit {
       {
         tenantId,
         caseId,
-        currency: ledgerEntry.currency || caseRecord.currency || 'TRY',
+        currency: ledgerEntry.currency || debtCurrency,
         frozenInputId,
         claimItemIds: allocations.map((allocation) => allocation.claimItemId),
         failClosedBoundary: 'LEDGER_ALLOCATION_TO_CLAIM_ITEM_COLLECTED_AMOUNT',
@@ -997,6 +1003,22 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
+   * Dağıtımın defter satırları. S52-A: çevrilmiş alacakta satır, borçtan düşen TL'nin (`debtAmount`) yanında kalemin kendi para
+   * birimindeki karşılığını (`amount`) taşır; öteki dosyalarda plan aynen yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: allocatePaymentToLedgerInTx().</remarks>
+   */
+  private toItemRows(plan: Extract<AllocationPlan, { noItems: false }>): Array<{ claimItemId: string; amount: number; debtAmount?: number; allocationOrder: number }> {
+    const { converted } = plan;
+    if (!converted) return plan.allocations;
+    return plan.allocations.map((allocation) => {
+      const [item, viewed] = [converted.items, converted.viewed].map((list) => list.find((candidate) => candidate.id === allocation.claimItemId));
+      const debtAmount = fromKurus(toKurus(allocation.amount)); // dağıtıcının kayan nokta artığı kuruşa indirilir
+      return { ...allocation, amount: itemShareOf(converted.debt, item, viewed, debtAmount), debtAmount };
+    });
+  }
+
+  /**
    * Dağıtım PLANI (SALT OKUMA): dosya + etkin kalemler + sorumluluk kapsamı + TBK 100 dağıtımı. Ledger / kalem
    * yazımı YOKTUR. `allocatePaymentToLedgerInTx` yazımdan önce bu planı kullanır; `planPaymentAllocation` (önizleme)
    * AYNI plan üzerinden çalışır.
@@ -1029,8 +1051,18 @@ export class SummaryEngineService implements OnModuleInit {
       throw new Error('Dosya bulunamadı');
     }
 
-    const items = caseRecord.claimItems;
-    if (items.length === 0) return { noItems: true };
+    if (caseRecord.claimItems.length === 0) return { noItems: true };
+    // S52-A: TL'ye çevrilmiş alacakta borç, sıra ve kapasite TL üzerinden kurulur
+    const debt = convertedDebtOf(caseRecord);
+    const allocatorMode: AllocationAuthorityEvidence['allocatorMode'] = this.tbk100Allocator ? 'TBK100' : 'LEGACY';
+    if (debt && !isViewable(debt, caseRecord.claimItems)) {
+      return {
+        noItems: false, caseRecord, converted: null, liabilityScope: null, allocations: [], diagnostics: [], excludedOutstanding: 0, allocatorMode,
+        orderHold: 'DEBT_ORDER_NOT_COMPUTABLE', directive: null,
+      };
+    }
+    const items = debt ? await viewItemsInDebt(db, { tenantId, caseId }, debt, caseRecord.claimItems) : caseRecord.claimItems;
+    const converted = debt ? { debt, items: caseRecord.claimItems, viewed: items } : null;
 
     // Seçimlik sorumluluk: dosyada etkin seçim varsa kapsam ve kapasite seçim kaydından çözülür; yoksa (null) mevcut
     // K3-L kuralı AYNEN uygulanır (hesabına ödeme yapılan borçluya göre kapsam; kısıtlı kalem yoksa girdi aynen).
@@ -1039,6 +1071,7 @@ export class SummaryEngineService implements OnModuleInit {
       caseId,
       activeItems: items,
       onBehalfCaseDebtorId: options.onBehalfCaseDebtorId ?? null,
+      inDebtCurrency: debt !== null,
     });
     let payerScopedItems: typeof items;
     if (!liabilityScope) {
@@ -1055,8 +1088,6 @@ export class SummaryEngineService implements OnModuleInit {
     let excludedOutstanding = 0;
     let orderHold: Extract<AllocationPlan, { noItems: false }>['orderHold'] = null;
     let directive: AllocationDirective | null = null;
-    const allocatorMode: AllocationAuthorityEvidence['allocatorMode'] =
-      this.tbk100Allocator ? 'TBK100' : 'LEGACY';
     // TBK 100 Allocator varsa kullan (TEK KAYNAK). Sıra = allocator'ın mevcut hâli (PR-AO ayrı).
     if (this.tbk100Allocator) {
       const computation = this.allocateWithTBK100(payerScopedItems, amount);
@@ -1078,7 +1109,7 @@ export class SummaryEngineService implements OnModuleInit {
       });
     }
 
-    return { noItems: false, caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode, orderHold, directive };
+    return { noItems: false, caseRecord, converted, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode, orderHold, directive };
   }
 
   /**

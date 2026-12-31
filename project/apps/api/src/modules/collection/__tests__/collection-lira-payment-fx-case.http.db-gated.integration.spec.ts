@@ -102,7 +102,7 @@ if (process.env.CI && !url) throw new Error('Döviz dosyasına TL ödeme testi C
     const stopped = await usd(file);
     expect(stopped).toMatchObject({ durum: 'HESAPLANMADI', kalanBorc: null });
     // Tek neden yazılır: "farklı para biriminde ödeme" ya da "faizi hesaplanamadı" cümlesi kullanıcıyı kurun yazılmadığı ekrana gönderir
-    expect(stopped.nedenler).toEqual([{ kod: 'COLLECTION_RATE_PENDING', metin: expect.stringMatching(/dosyada ödeme günü kuru yazılmamış Türk Lirası tahsilat var/) }]);
+    expect(stopped.nedenler).toEqual([{ kod: 'COLLECTION_RATE_PENDING', metin: expect.stringMatching(/dosyada ödeme günü kuru yazılmamış tahsilat var/) }]);
     // Ödeme gününden önceki hesap bu ödemeyi beklemez
     expect(await usd(file, '2026-11-09')).toMatchObject({ durum: 'HESAPLANDI', kalanBorc: 1000 });
     const summary = await read(`/cases/${file.caseId}/finance-summary`);
@@ -173,7 +173,7 @@ if (process.env.CI && !url) throw new Error('Döviz dosyasına TL ödeme testi C
     expect(await state(later)).toMatchObject({ hold: ['HELD', 200, 'USD', 'ACCRUED_INTEREST_NOT_COVERED'], ledger: [] });
     const blocked = await complete(file, later, { caseDebtorId: file.caseDebtorId });
     expect(blocked.status).toBe(409);
-    expect(blocked.body.message).toMatch(/daha önceki tarihli bir Türk Lirası ödemenin kuru yazılmamış/);
+    expect(blocked.body.message).toMatch(/daha önceki tarihli bir ödemenin kuru yazılmamış/);
     const seen = await w.post(w.admin, `/cases/${file.caseId}/payment-preview`, { amount: 10, currency: 'USD', paymentDate: '2026-11-21', channel: 'BANKA' });
     expect(seen.body.acceptance.warnings).toContain('ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING');
 

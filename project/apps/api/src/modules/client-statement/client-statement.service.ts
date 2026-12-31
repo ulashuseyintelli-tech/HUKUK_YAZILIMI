@@ -1341,14 +1341,15 @@ export class ClientStatementService {
           collectionId: { in: collectionIds },
           entryType: 'PAYMENT',
           status: 'CONFIRMED',
-          // S7-A: kurla borca sayılan TL ödemenin defteri alacağın para birimindedir; müvekkile ödenen TL'dir
-          OR: [{ currency }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }],
+          // S7-A, S52-A: kurla borca sayılan ödemenin defteri borcun para birimindedir; müvekkile ödenen ise tahsilatın para birimidir
+          OR: [{ currency }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }, ...(currency === 'TRY' ? [] : [{ currency: 'TRY', collection: { is: { currency } } }])],
         },
         claimItem: { tenantId, itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] } },
       },
       select: {
         id: true,
         amount: true,
+        debtAmount: true,
         ledgerEntry: { select: { id: true, collectionId: true, caseId: true, currency: true } },
         claimItem: { select: { caseId: true, tenantId: true, currency: true, itemType: true } },
       },
@@ -1360,10 +1361,14 @@ export class ClientStatementService {
     const conversions = new Map((convertedEntryIds.length === 0 ? [] : await reader.collectionFxConversion.findMany({
       where: { tenantId, ledgerEntryId: { in: convertedEntryIds }, paymentCurrency: currency, reversedAt: null }, select: { ledgerEntryId: true, paymentAmount: true, rate: true },
     })).map((row) => [row.ledgerEntryId, row]));
-    // Kuruş yuvarlaması ödemenin tutarını aşmaz
-    const paidInterest = ({ amount, ledgerEntry: { id } }: (typeof allocations)[number]): Prisma.Decimal => {
+    // Kuruş yuvarlaması ödemenin tutarını aşmaz: bir ödemenin payları birlikte sınırlanır
+    const left = new Map([...conversions].map(([id, row]) => [id, row.paymentAmount]));
+    const paidInterest = ({ amount, debtAmount, ledgerEntry: { id } }: (typeof allocations)[number]): Prisma.Decimal => {
       const conversion = conversions.get(id);
-      return conversion ? Prisma.Decimal.min(amount.times(conversion.rate).toDecimalPlaces(2), conversion.paymentAmount) : amount;
+      if (!conversion) return debtAmount ?? amount;
+      const share = Prisma.Decimal.min((debtAmount ? debtAmount.div(conversion.rate) : amount.times(conversion.rate)).toDecimalPlaces(2), left.get(id)!);
+      left.set(id, left.get(id)!.minus(share));
+      return share;
     };
     const result = new Map<string, CollectedInterestShare[]>();
     for (const disposition of eligibleDispositions) {
@@ -1374,7 +1379,7 @@ export class ClientStatementService {
           && (allocation.ledgerEntry.currency === disposition.currency || conversions.has(allocation.ledgerEntry.id))
           && allocation.claimItem.tenantId === tenantId
           && allocation.claimItem.caseId === disposition.caseId
-          && allocation.claimItem.currency === allocation.ledgerEntry.currency,
+          && (allocation.claimItem.currency === allocation.ledgerEntry.currency || Boolean(allocation.debtAmount)),
         )
         .map((allocation) => ({ id: allocation.id, amount: paidInterest(allocation) }));
       const shares = projectCollectedInterestShares({

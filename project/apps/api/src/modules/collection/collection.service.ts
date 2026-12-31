@@ -10,9 +10,10 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { resolveCollectionReportScope } from './collection-report-currency';
-import { collectionCurrencyRefusal, isLiraPaymentOnFxCase } from './collection-currency-refusal';
+import { collectionCurrencyRefusal, debtCurrencyOf, isLiraPaymentOnFxCase } from './collection-currency-refusal';
+import { convertedDebtOf, debtShareOf } from '../interest-engine/orchestration/converted-debt';
 import {
-  convertedDebtAmount, PAYMENT_RATE_SHARED_LIABILITY, paymentCurrencyRemainder, readPaymentRate, samePaymentRate, sharedLiabilityRefusal,
+  convertedDebtAmount, PAYMENT_RATE_SHARED_LIABILITY, paymentCurrencyRemainder, readPaymentRate, convertedDebtRefusal, samePaymentRate, sharedLiabilityRefusal,
 } from './payment-rate';
 import { allocationHoldReason } from "../claim-item/payer-liability-scope";
 import { assertClientFinanceOfRecordInTx } from "../work-scope-permission/client-finance-scope.guard";
@@ -242,7 +243,7 @@ const DEBT_ORDER_HOLD_MESSAGES: Record<string, string | undefined> = {
   DEBT_ORDER_NOT_COMPUTABLE:
     'Alacakların ödeme sırası kurulamadı: hesap motoru alacaklardan birini hesaba katmıyor ya da işleyen faiz bu borçlunun faiz kalemlerine sığmıyor. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Alacak kalemlerini kontrol edin.',
   EARLIER_PAYMENT_RATE_PENDING:
-    'Dosyada daha önceki tarihli bir Türk Lirası ödemenin kuru yazılmamış; ödemeler tarih sırasıyla borca sayılır. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce o ödemenin ödeme günü kurunu yazın.',
+    'Dosyada daha önceki tarihli bir ödemenin kuru yazılmamış; ödemeler tarih sırasıyla borca sayılır. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce o ödemenin ödeme günü kurunu yazın.',
   DESIGNATED_DEBT_NOT_LIABLE:
     'Ödemenin sayılacağı seçilen alacaktan bu borçlu sorumlu değil. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur.',
 };
@@ -631,7 +632,8 @@ export class CollectionService {
       collectionId: string;
       collectionAmount: number;
       currency: string;
-      caseCurrency: string;
+      /** Borcun para birimi: dosyanınki ya da alacak çevrildiyse TRY (S52-A). */
+      debtCurrency: string;
       restrictedPaymentSignal: boolean;
       restrictedDetails: Record<string, unknown>;
       /**
@@ -644,7 +646,7 @@ export class CollectionService {
       userId?: string;
       trace: CollectionMutationTrace;
       ledger: Awaited<ReturnType<SummaryEngineService['allocatePaymentToLedgerInTx']>>;
-      /** S7-A: ödeme kurla alacağın para birimine çevrildi. Mahsup alacağın, artan tutar ödemenin para birimindedir. */
+      /** S7-A, S52-A: ödeme kurla borcun para birimine çevrildi. Mahsup borcun, artan tutar ödemenin para birimindedir. */
       conversion?: { debtAmount: number; rate: number };
     },
   ): Promise<{ ledgerAllocationCount: number; overpaymentId?: string; heldOverpaymentAmount: number; allocatedAmount: number }> {
@@ -652,22 +654,22 @@ export class CollectionService {
     if (!ledger.allocated || !ledger.ledgerEntry) {
       return { ledgerAllocationCount: 0, heldOverpaymentAmount: 0, allocatedAmount: 0 };
     }
-    const ledgerCurrency = String(ledger.ledgerEntry.currency || input.caseCurrency);
-    if (ledgerCurrency !== input.caseCurrency || (!input.conversion && ledgerCurrency !== input.currency)) {
+    const ledgerCurrency = String(ledger.ledgerEntry.currency || input.debtCurrency);
+    if (ledgerCurrency !== input.debtCurrency || (!input.conversion && ledgerCurrency !== input.currency)) {
       throw new BadRequestException({
         code: 'COLLECTION_CURRENCY_MISMATCH',
-        message: 'Defter kaydının para birimi ödeme ve dosyanınkiyle aynı çıkmadı; ödeme kaydedilmedi.',
+        message: 'Defter kaydının para birimi ödeme ve borcunkiyle aynı çıkmadı; ödeme kaydedilmedi.',
         collectionCurrency: input.currency,
-        caseCurrency: input.caseCurrency,
+        debtCurrency: input.debtCurrency,
         ledgerCurrency,
       });
     }
     const ledgerAllocationCount = ledger.allocations?.length ?? 0;
-    const allocatedAmount = sumAmounts(ledger.allocations || []);
+    const allocatedAmount = sumAmounts((ledger.allocations || []).map((row) => ({ amount: debtShareOf(row) })));
     const overpaymentAmount = input.conversion
-      ? paymentCurrencyRemainder(input.collectionAmount, input.conversion.debtAmount, allocatedAmount, input.conversion.rate)
+      ? paymentCurrencyRemainder(input.collectionAmount, input.conversion.debtAmount, allocatedAmount, input.conversion.rate, input.currency)
       : roundMoney(input.collectionAmount - allocatedAmount);
-    const allocatedIn = input.conversion ? { allocatedCurrency: input.caseCurrency } : {};
+    const allocatedIn = input.conversion ? { allocatedCurrency: input.debtCurrency } : {};
     if (overpaymentAmount <= 0) {
       return { ledgerAllocationCount, heldOverpaymentAmount: 0, allocatedAmount };
     }
@@ -878,7 +880,7 @@ export class CollectionService {
       // 2) Dosya (tenant kapsamlı, kapalı değil) → COL-LOCK-001 → tahsilat satırı FOR UPDATE
       const caseData = await tx.case.findFirst({
         where: { id: input.caseId, tenantId },
-        select: { id: true, caseStatus: true, currency: true, fxClaimForm: true, fxRateType: true },
+        select: { id: true, caseStatus: true, currency: true, fxClaimForm: true, fxRateType: true, fxRate: true, exchangeDate: true },
       });
       if (!caseData) throw new NotFoundException("Dosya bulunamadı");
       if (CLOSED_STATUSES.includes(caseData.caseStatus)) {
@@ -934,26 +936,39 @@ export class CollectionService {
       // 4) Para birimi ve kalem kapsamı (create() ile aynı kurallar)
       const currency = String(collection.currency || 'TRY');
       const caseCurrency = String(caseData.currency || 'TRY');
-      const ratePending = isPaymentRatePending(hold);
+      const convertedDebt = convertedDebtOf(caseData);
+      const debtCurrency = debtCurrencyOf({ caseCurrency, fxClaimForm: caseData.fxClaimForm });
+      // S52-A: alacak TL'ye çevrildiyse bekleyen döviz ödeme, neden beklerse beklesin, ancak kuruyla borca sayılır
+      const ratePending = isPaymentRatePending(hold) || (convertedDebt !== null && currency === caseCurrency);
       if (ratePending && !paymentRate) {
-        throw new BadRequestException({ code: 'PAYMENT_RATE_REQUIRED', message: 'Bu Türk Lirası ödeme döviz alacağına sayılacak; önce ödeme günü kurunu ve kaynağını yazın.' });
+        throw new BadRequestException({
+          code: 'PAYMENT_RATE_REQUIRED',
+          message: convertedDebt
+            ? 'Bu döviz ödemesi Türk Lirasına çevrilmiş borca sayılacak; önce ödeme günü kurunu, kaynağını ve dayanağını yazın.'
+            : 'Bu Türk Lirası ödeme döviz alacağına sayılacak; önce ödeme günü kurunu ve kaynağını yazın.',
+        });
       }
       if (!ratePending && paymentRate) {
         throw new BadRequestException({ code: 'PAYMENT_RATE_NOT_EXPECTED', message: 'Bu ödeme kur beklemiyor; kur yazılmadı ve hiçbir kayıt değişmedi.' });
       }
-      const convertible = ratePending && isLiraPaymentOnFxCase({ collectionCurrency: currency, caseCurrency, fxClaimForm: caseData.fxClaimForm });
-      if ((currency !== caseCurrency && !convertible) || String(hold.currency || 'TRY') !== currency) {
-        throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Bekletilen ödeme borca sayılamaz: ödemenin para birimi dosyanınkiyle aynı değil. Hiçbir kayıt değişmedi.' });
+      const convertible = ratePending && (convertedDebt
+        ? currency === caseCurrency
+        : isLiraPaymentOnFxCase({ collectionCurrency: currency, caseCurrency, fxClaimForm: caseData.fxClaimForm }));
+      if ((currency !== debtCurrency && !convertible) || String(hold.currency || 'TRY') !== currency) {
+        throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Bekletilen ödeme borca sayılamaz: ödemenin para birimi borcunkiyle aynı değil. Hiçbir kayıt değişmedi.' });
       }
       const activeAllocationItems = await tx.claimItem.findMany({
         where: { tenantId, caseId: input.caseId, status: 'ACTIVE' },
         select: { currency: true, isAllDebtorsLiable: true, liableDebtorIds: true },
       });
-      if (activeAllocationItems.some((item) => String(item.currency || 'TRY') !== caseCurrency)) {
+      if (activeAllocationItems.some((item) => ![caseCurrency, debtCurrency].includes(String(item.currency || 'TRY')))) {
         throw new BadRequestException({ code: 'COLLECTION_CURRENCY_MISMATCH', message: 'Bekletilen ödeme borca sayılamaz: etkin alacak kalemlerinden bazıları dosyadan farklı para biriminde. Hiçbir kayıt değişmedi.' });
       }
-      const sharedLiability = convertible ? await sharedLiabilityRefusal(tx, { tenantId, caseId: input.caseId }) : null;
+      const sharedLiability = convertible || convertedDebt ? await sharedLiabilityRefusal(tx, { tenantId, caseId: input.caseId }) : null;
       if (sharedLiability) throw new ConflictException({ code: PAYMENT_RATE_SHARED_LIABILITY, message: sharedLiability.replace('ödeme kaydedilmedi', 'kur yazılmadı') });
+      const day = turkeyCalendarDate(coerceDate(collection.date, new Date()));
+      const debtRefusal = convertedDebtRefusal(convertedDebt, day);
+      if (debtRefusal) throw new ConflictException(debtRefusal);
       await this.validateCaseDebtorForCollectionInTx(tx, tenantId, input.caseId, caseDebtorId);
       const scope = await this.resolveAllocationScopeInTx(tx, tenantId, input.caseId, caseDebtorId, activeAllocationItems);
       if (activeAllocationItems.length === 0 || scope.holdReason) {
@@ -981,11 +996,10 @@ export class CollectionService {
       // 6) Defter mahsubu — bekletilen tutarın tamamı, orijinal tahsilat tarihiyle
       const holdAmount = toFiniteAmount(hold.amount);
       const completionRestrictedSource = hasRestrictedSourceOrChannel({ sourceType: collection.sourceType, channel: collection.channel });
-      const day = turkeyCalendarDate(coerceDate(collection.date, new Date()));
       const conversion = paymentRate && convertible
         ? {
             debtAmount: convertedDebtAmount(
-              { id: input.collectionId, amount: holdAmount, currency, day }, { currency: caseCurrency, caseRateType: caseData.fxRateType }, paymentRate,
+              { id: input.collectionId, amount: holdAmount, currency, day }, { currency: debtCurrency, caseRateType: caseData.fxRateType, converted: convertedDebt !== null }, paymentRate,
             ),
             rate: paymentRate.rate,
           }
@@ -1030,8 +1044,8 @@ export class CollectionService {
                   ? DEBT_ORDER_HOLD_MESSAGES[ledger.accruedInterest.reason]
                   : 'Ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Takipten sonra işleyen faiz için dosyaya "Takip Sonrası Faiz" kalemi eklenmelidir.'
               : ledger.reason === 'UNRECONCILED_REMAINDER'
-                ? `Ödeme, seçilen borçlu için mevcut kurallarla mahsup edilebilen tutarı (${formatTl(ledger.unreconciled?.plannedAllocatedAmount ?? 0, caseCurrency)}) ` +
-                  `${formatTl(ledger.unreconciled?.excessAmount ?? 0, caseCurrency)} aşıyor ve aşan tutar kalıcı fazla ödeme / bekletme kaydına alınamıyor; ` +
+                ? `Ödeme, seçilen borçlu için mevcut kurallarla mahsup edilebilen tutarı (${formatTl(ledger.unreconciled?.plannedAllocatedAmount ?? 0, debtCurrency)}) ` +
+                  `${formatTl(ledger.unreconciled?.excessAmount ?? 0, debtCurrency)} aşıyor ve aşan tutar kalıcı fazla ödeme / bekletme kaydına alınamıyor; ` +
                   `hiçbir kayıt yazılmadı, bekletme korunur.`
                 : 'Defter mahsubu yapılamadı; bekletme korunur.',
           ...(ledger.liability ? { liability: ledger.liability } : {}),
@@ -1048,7 +1062,7 @@ export class CollectionService {
         collectionId: input.collectionId,
         collectionAmount: holdAmount,
         currency,
-        caseCurrency,
+        debtCurrency,
         restrictedPaymentSignal,
         restrictedDetails: { caseDebtorId, sourceType: collection.sourceType, channel: collection.channel },
         liabilityAttribution: ledger.liability?.shareOrCapBound && caseDebtorId
@@ -1070,24 +1084,26 @@ export class CollectionService {
             paymentDate: new Date(`${day}T00:00:00.000Z`),
             paymentAmount: holdAmount,
             paymentCurrency: currency,
-            debtCurrency: caseCurrency,
+            debtCurrency,
             debtAmount: conversion.debtAmount,
             rateType: paymentRate.rateType,
             rate: paymentRate.rate,
             rateDate: new Date(`${paymentRate.rateDate}T00:00:00.000Z`),
             rateSource: paymentRate.source,
+            ...(paymentRate.basis ? { rateBasis: paymentRate.basis } : {}),
             noRateOnPaymentDay: paymentRate.noRateOnPaymentDay,
             allocatedAmount: settled.allocatedAmount,
-            remainderAmount: paymentCurrencyRemainder(holdAmount, conversion.debtAmount, settled.allocatedAmount, conversion.rate),
+            remainderAmount: paymentCurrencyRemainder(holdAmount, conversion.debtAmount, settled.allocatedAmount, conversion.rate, currency),
             createdById: actorUserId,
           },
         });
       }
-      const allocatedCurrency = conversion ? { allocatedCurrency: caseCurrency } : {};
+      const allocatedCurrency = conversion ? { allocatedCurrency: debtCurrency } : {};
       const paymentRateEvidence = paymentRate && conversion ? {
         paymentRate: {
           rate: paymentRate.rate, rateDate: paymentRate.rateDate, rateType: paymentRate.rateType, noRateOnPaymentDay: paymentRate.noRateOnPaymentDay,
-          debtAmount: conversion.debtAmount, debtCurrency: caseCurrency,
+          debtAmount: conversion.debtAmount, debtCurrency,
+          ...(paymentRate.basis ? { basis: paymentRate.basis } : {}),
         },
       } : {};
 
@@ -1103,7 +1119,7 @@ export class CollectionService {
           releasedById: actorUserId,
           metadata: {
             // Borçlusuz tamamlanabilen tek bekletme budur; neden kayıtta kalır (veritabanı kuralı da buna bakar)
-            ...(ratePending ? { details: { reasonCode: PAYMENT_RATE_PENDING_HOLD_CODE, debtCurrency: caseCurrency } } : {}),
+            ...(ratePending ? { details: { reasonCode: PAYMENT_RATE_PENDING_HOLD_CODE, debtCurrency } } : {}),
             collectionAmount: holdAmount,
             allocatedAmount: settled.allocatedAmount,
             ...allocatedCurrency,
@@ -1394,14 +1410,19 @@ export class CollectionService {
         select: { currency: true, isAllDebtorsLiable: true, liableDebtorIds: true },
       });
       // Talep biçimi kilitten önce okundu; bu arada değişmiş olabilir
-      const fxClaimForm = currency === caseCurrency ? null : (await tx.case.findFirst({ where: { id: dto.caseId, tenantId }, select: { fxClaimForm: true } }))?.fxClaimForm;
+      const claim = caseCurrency === 'TRY' ? null : await tx.case.findFirst({ where: { id: dto.caseId, tenantId }, select: { currency: true, fxClaimForm: true, fxRate: true, exchangeDate: true } });
+      const fxClaimForm = claim?.fxClaimForm;
       const itemCurrencyRefusal = collectionCurrencyRefusal({
         collectionCurrency: writtenCurrency, caseCurrency, fxClaimForm, itemCurrencies: activeAllocationItems.map((claimItem) => claimItem.currency),
       });
       if (itemCurrencyRefusal) throw new BadRequestException(itemCurrencyRefusal);
-      // S7-A: döviz alacağına TL ödeme; kuru yazılana kadar hiçbir borca sayılmaz
-      const awaitsPaymentRate = currency !== caseCurrency;
-      const sharedLiability = awaitsPaymentRate ? await sharedLiabilityRefusal(tx, { tenantId, caseId: dto.caseId }) : null;
+      // S7-A: döviz alacağına TL ödeme, S52-A: TL'ye çevrilmiş alacağa döviz ödeme; kuru yazılana kadar hiçbir borca sayılmaz
+      const debtCurrency = debtCurrencyOf({ caseCurrency, fxClaimForm });
+      const awaitsPaymentRate = currency !== debtCurrency;
+      const convertedDebt = convertedDebtOf(claim);
+      const debtRefusal = awaitsPaymentRate ? null : convertedDebtRefusal(convertedDebt, turkeyCalendarDate(new Date(dto.date)));
+      if (debtRefusal) throw new BadRequestException({ ...debtRefusal, message: debtRefusal.message.replace('ödeme borca sayılmadı', 'ödeme kaydedilmedi').replace('Ödeme borca sayılmadı', 'Ödeme kaydedilmedi') });
+      const sharedLiability = awaitsPaymentRate || convertedDebt ? await sharedLiabilityRefusal(tx, { tenantId, caseId: dto.caseId }) : null;
       if (sharedLiability) throw new BadRequestException({ code: PAYMENT_RATE_SHARED_LIABILITY, message: sharedLiability });
 
       // ── 2. Duplicate pre-check (external source) ────────────────────────
@@ -1553,7 +1574,7 @@ export class CollectionService {
           currency,
           userId,
           holdReason: allocationHold,
-          ...(awaitsPaymentRate ? { details: { reasonCode: PAYMENT_RATE_PENDING_HOLD_CODE, debtCurrency: caseCurrency } } : {}),
+          ...(awaitsPaymentRate ? { details: { reasonCode: PAYMENT_RATE_PENDING_HOLD_CODE, debtCurrency } } : {}),
         });
         this.logger.warn(
           `collection allocation held (case=${dto.caseId}, collection=${collection.id}, reason=${allocationHold})`,
@@ -1693,7 +1714,7 @@ export class CollectionService {
             collectionId: collection.id,
             collectionAmount: toFiniteAmount(dto.amount),
             currency,
-            caseCurrency,
+            debtCurrency,
             restrictedPaymentSignal: hasUnsupportedRestrictedPaymentSignal(dto),
             restrictedDetails: { caseDebtorId: dto.caseDebtorId, sourceType: dto.sourceType, channel: dto.channel },
             liabilityAttribution:
@@ -2393,14 +2414,15 @@ export class CollectionService {
     const ledgerAllocs = await (this.prisma as any).ledgerAllocation.findMany({
       where: { ledgerEntry: { tenantId, caseId, status: "CONFIRMED" } },
       // D (vergi): TAX_* kovası metadata.taxParentCategory'den çözülür → metadata seç.
-      select: { amount: true, claimItem: { select: { itemType: true, metadata: true } } },
+      select: { amount: true, debtAmount: true, claimItem: { select: { itemType: true, metadata: true } } },
     });
 
     if (ledgerAllocs.length > 0) {
       // LEDGER-ONLY (CollectionAllocation'a BAKILMAZ → çift-sayım imkânsız)
       for (const la of ledgerAllocs) {
         const at = mapClaimItemTypeToAllocationType(la.claimItem.itemType, la.claimItem.metadata);
-        breakdown[at] += Number(la.amount);
+        // S52-A: çevrilmiş alacakta kırılım TL borçtandır
+        breakdown[at] = roundMoney(breakdown[at] + debtShareOf(la));
       }
       return breakdown;
     }
@@ -2454,6 +2476,7 @@ export class CollectionService {
     }
 
     const principalCurrency = caseData.currency || "TRY";
+    const debtCurrency = debtCurrencyOf({ caseCurrency: principalCurrency, fxClaimForm: caseData.fxClaimForm });
 
     // Tahsilatları al (totalCollected için; kırılım getCollectedBreakdown'dan gelir)
     const collections = await (this.prisma.collection as any).findMany({
@@ -2522,6 +2545,8 @@ export class CollectionService {
       ...(allocationHold.count > 0 ? { allocationHeldByCurrency: heldTotalsByCurrency(allocationHold.holds) } : {}),
       allocationVerified,
       collectionDetails,
+      ...(debtCurrency !== principalCurrency ? { collectionDetailsCurrency: debtCurrency } : {}),
+      ...(!interest.available && interest.convertedToTry ? { debtConvertedToTry: true as const } : {}),
       // YR-4: ayrımı doğrulanamayan mahsuptan kalan borç kesin değer olarak dönmez (borç raporuyla aynı)
       remainingDebt: allocationVerified ? (totals?.remainingDebt ?? null) : null,
       ...(reason ? { unavailableReason: reason } : {}),
@@ -2615,9 +2640,12 @@ export class CollectionService {
     allocationHeldAmount?: number;
   }> {
     const cover = await this.calculateCover(tenantId, caseId);
-    const { remainingDebt } = cover;
+    // S52-A: alacağın tamamı TL'ye çevrildiyse kalan borç TRY satırındadır
+    const converted = cover.debtConvertedToTry ? cover.otherCurrencies.find((row) => row.currency === 'TRY') : undefined;
+    const remainingDebt = converted ? converted.remainingDebt : cover.remainingDebt;
+    const debtCurrency = converted ? 'TRY' : cover.principalCurrency;
     const owed = (amount: number | null, currency: string): string => (amount === null ? `hesaplanamadı (${currency})` : `${amount.toLocaleString("tr-TR")} ${currency}`);
-    const remainingText = `Kalan borç: ${owed(remainingDebt, cover.principalCurrency)}`;
+    const remainingText = `Kalan borç: ${owed(remainingDebt, debtCurrency)}`;
 
     // YR-4: ayrımı doğrulanamayan mahsuba dayanarak kapanış önerilmez.
     if (!cover.allocationVerified) {
@@ -2645,10 +2673,10 @@ export class CollectionService {
     }
 
     if (remainingDebt === null) {
-      return { canClose: false, remainingDebt, message: `Kalan borç hesaplanamadı, dosya kapatılamaz. ${cover.unavailableReason ?? ""}`.trim() };
+      return { canClose: false, remainingDebt, message: `Kalan borç hesaplanamadı, dosya kapatılamaz. ${(converted ? converted.reason : cover.unavailableReason) ?? ""}`.trim() };
     }
 
-    const open = cover.otherCurrencies.filter((row) => row.remainingDebt !== 0);
+    const open = cover.otherCurrencies.filter((row) => row !== converted && row.remainingDebt !== 0);
     if (remainingDebt <= 0 && open.length === 0) {
       if (await hasPendingCollectionVoid(this.prisma, tenantId, caseId)) return { canClose: false, remainingDebt, message: PENDING_VOID_REASON };
       // Soru 49-A: kapatma ucunun reddedeceği dosyaya "kapatılabilir" denmez

@@ -5,6 +5,7 @@ import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
 import type { CaseBalanceResult } from './case-balance.service';
+import { debtShareOf } from './converted-debt';
 
 /** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
 export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
@@ -40,10 +41,10 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
     where: { tenantId, caseId: collection.caseId, ...LIVE_LEDGER_PAYMENT },
     select: {
       id: true, collectionId: true, createdAt: true, entryDate: true, effectiveDate: true, collection: { select: { date: true } },
-      allocations: { select: { amount: true, claimItemId: true, claimItem: { select: { itemType: true, metadata: true } } } },
+      allocations: { select: { amount: true, debtAmount: true, claimItemId: true, claimItem: { select: { itemType: true, metadata: true } } } },
     },
   });
-  // S7-A: kurla çevrilen TL ödeme borca alacağın para birimindeki tutarıyla sayılmıştır
+  // S7-A, S52-A: kurla sayılan ödeme borca, borcun para birimindeki tutarıyla sayılmıştır
   const paid = debtSideAmount(collection, 'TRY');
   const day = turkeyCalendarDate(collection.date);
   // Tahsilata bağlı olmayan eski defter ödemesi de faizi karşılar; günü kendi tarihidir.
@@ -60,7 +61,7 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
     const { own } = entry;
     if (!own && index > last) continue;
     for (const allocation of entry.allocations) {
-      const cents = toCents(Number(allocation.amount));
+      const cents = toCents(debtShareOf(allocation));
       const { category } = classifyClaimItemType(allocation.claimItem.itemType);
       // Faize bağlı vergi faiz kademesindedir ama ekstrede faiz satırı olmaz; ana motor da saymaz → fer'i gibi düşülür.
       const taxOnPrincipal = category === 'TAX' && (allocation.claimItem.metadata as { taxParentCategory?: unknown } | null)?.taxParentCategory === 'PRINCIPAL';
@@ -78,7 +79,7 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   return { matches: recorded === (outstanding < available ? outstanding : available), recordedAt };
 }
 
-type OwnEntry = { id: string; allocations: Array<{ amount: unknown; claimItemId: string; claimItem: { itemType: string } }> };
+type OwnEntry = { id: string; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string } }> };
 
 /** S22-A: birden çok asıl alacakta defterdeki faiz ve alacak başına anapara, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? */
 async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<boolean> {
@@ -98,8 +99,8 @@ async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBa
   }
   for (const row of own.flatMap((entry) => entry.allocations)) {
     const { category } = classifyClaimItemType(row.claimItem.itemType);
-    if (category === 'INTEREST') add('INTEREST', -toCents(Number(row.amount)));
-    if (category === 'PRINCIPAL') add(row.claimItemId, -toCents(Number(row.amount)));
+    if (category === 'INTEREST') add('INTEREST', -toCents(debtShareOf(row)));
+    if (category === 'PRINCIPAL') add(row.claimItemId, -toCents(debtShareOf(row)));
   }
   return [...sums.values()].every((difference) => difference === 0n);
 }

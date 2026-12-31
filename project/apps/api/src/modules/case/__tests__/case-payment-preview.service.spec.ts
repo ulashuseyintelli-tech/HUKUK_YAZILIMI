@@ -64,7 +64,7 @@ function makePrisma(overrides: Record<string, any> = {}) {
     // Mahsup edilmiş tahsilatı olmayan dosya: anapara / faiz ayrımı doğrulanmış sayılır (YR-4)
     collection: { ...models.collection, findMany: jest.fn(async () => []) },
     // Seçimlik sorumluluk: etkin seçim yok → mahsup kapsamı mevcut kuralla çözülür.
-    claimItemLiabilitySet: { findMany: jest.fn(async () => []) },
+    claimItemLiabilitySet: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
     claimItem: {
       ...modelWithCount(1),
       findMany: jest.fn(async () => []),
@@ -190,20 +190,21 @@ describe("CasePaymentPreviewService", () => {
     ["VADE_KURU", "USD", true],
     ["FIILI_ODEME_KURU", "USD", false],
     ["TAKIP_TARIHI_KURU", "TRY", false],
-  ])("Türk Lirasına çevrilen dövizli dosyada (%s, %s) ödemeden sonra kur isteneceği önceden söylenir: %s", async (fxClaimForm, currency, uyarir) => {
+  ])("Türk Lirasına çevrilen dövizli dosyada (%s, %s) dövizle ödemenin kur bekleyeceği önceden söylenir: %s", async (fxClaimForm, currency, uyarir) => {
     const prisma = makePrisma({ case: { ...modelWithCount(1), findFirst: jest.fn(async () => ({ id: "case-1", currency, caseStatus: "DERDEST", fxClaimForm })) } });
     const result = await new CasePaymentPreviewService(prisma as any, balanceOf([computedRow(currency, 1500)]) as any).preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency } });
     expect(result.acceptance.wouldAccept).toBe(true);
-    expect(result.acceptance.warnings.includes("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING")).toBe(uyarir);
+    expect(result.acceptance.warnings.includes("ALLOCATION_HELD_PAYMENT_RATE_PENDING")).toBe(uyarir);
+    expect(result.balanceImpact.currentOutstandingAmount).toBe(uyarir ? null : 1500);
+    expect(result.distributionPreview.status === "BLOCKED").toBe(uyarir);
   });
 
-  it("mahsubu bekletilecek ödemede kur uyarısı verilmez: bekletilen ödeme hesabı durdurmaz", async () => {
+  it("TL'ye çevrilmiş alacakta kur beklentisi öteki bekletme nedenlerinden önce gelir: mahsup planı kur yazılmadan kurulmaz", async () => {
     const prisma = makePrisma({ case: { ...modelWithCount(1), findFirst: jest.fn(async () => ({ id: "case-1", currency: "USD", caseStatus: "DERDEST", fxClaimForm: "TAKIP_TARIHI_KURU" })) } });
     const service = new CasePaymentPreviewService(prisma as any, balanceOf([computedRow("USD", 1500)]) as any);
     jest.spyOn(service as any, "allocationHoldOf").mockResolvedValue("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
     const { warnings } = (await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency: "USD" } })).acceptance;
-    expect(warnings).toContain("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
-    expect(warnings).not.toContain("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
+    expect(warnings).toEqual(["ALLOCATION_HELD_PAYMENT_RATE_PENDING", "DISTRIBUTION_DEFERRED_UNTIL_ALLOCATION_COMPLETED"]);
   });
 
   it("multi-client preview requires selection and does not create auto line", async () => {
