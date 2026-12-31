@@ -127,6 +127,7 @@ const B_PACKAGE_COMPUTATION = {
   ],
   totalSuggested: 5187,
   messageTemplateCode: null,
+  notices: [{ code: 'AMOUNT_YEAR_UNKNOWN', itemCodes: ['DOSYA_GIDERI'], message: 'Dosya Gideri: tutar yılın tarifesinden değil, paketteki kayıttan gelir; hangi yıla ait olduğu bilinmiyor. Kaydetmeden önce denetleyin.' }],
 };
 
 describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) sınırı (HTTP + disposable PostgreSQL)', () => {

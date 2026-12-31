@@ -2,7 +2,7 @@ import { recordedCommission } from '../interest-engine/orchestration/negotiable-
 import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { DUE_OVERLAY_CLAIM_ITEM_SELECT, dueSyncSourceDueId, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
 import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType, type Case, type ClaimItem, type Due, type OfficeApprovalRequest } from '@prisma/client';
 import { rateToPercent } from '@shared/types';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
@@ -61,6 +61,8 @@ import { readPolicyHoldClaimItemIds } from '@/modules/interest-engine/orchestrat
 import { INTEREST_RATE_UNAVAILABLE_CODE } from '@/modules/interest-engine/rates/interest-rate-unavailable';
 import { InterestTypeCode } from '@/modules/interest-engine/types/domain.types';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
+import { staleOfficialItems } from '@/modules/cost-package/cost-package-official-items';
+import { loadCasePrincipal, packagePrincipalOf, principalRequiredFor, readCasePrincipal } from './case-principal';
 import {
   buildExpenseEmailAcceptedOutcome,
   buildExpenseEmailNotResentOutcome,
@@ -77,6 +79,8 @@ import {
   openingExpenseBasisInputOfCase,
   OpeningExpenseAutomationStatus,
   OpeningExpenseBasisDecision,
+  OpeningExpenseBasisNotCalculable,
+  openingPrincipalMissing,
 } from './opening-expense-basis';
 import { evaluateStageExpenseBasis } from './stage-expense-basis';
 import {
@@ -688,6 +692,47 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Paket talebinin önerisi bugün geçerli mi? Resmî kalemin tutarı yılın tarifesinde yoksa ya da oranlı kalem bu dosyada
+   * hesaplanamıyorsa (dövizli matrah, kayıtlı olmayan asıl alacak) talep yazılmaz; kalemler elle girilerek (POST /expense-requests)
+   * kaydedilir. İstekteki resmî kalemler paket kodu tanınmasa da pakette bulunmasa da denetlenir; pasif paket de denetlenir.
+   * Öneri bugünkü tarifeyle aynı değilse (eski yılda açılmış pencere) 409; bilinçli değişiklik `finalAmount` ile yapılır.
+   *
+   * <remarks>Çağrıldığı yerler: ExpenseRequestService.createFromPackage() → POST /expense-requests/from-package (kayıt işlemi içinde)</remarks>
+   */
+  private async requireCurrentPackageSuggestion(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    caseItem: Prisma.CaseGetPayload<object>,
+    dto: { packageCode: string; items: Array<{ itemCode: string; label: string; suggestedAmount: number }> },
+  ): Promise<void> {
+    const costPackage = await tx.costPackage.findFirst({
+      where: { code: dto.packageCode, OR: [{ tenantId: null }, { tenantId }] },
+      include: { items: true },
+    });
+    const packageItems = costPackage?.items ?? [];
+    const extraItems = dto.items
+      .filter((item) => !packageItems.some((other) => other.itemCode === item.itemCode))
+      .map((item, index) => ({ itemCode: item.itemCode, label: item.label, isEditable: true, sortOrder: packageItems.length + index, calcRule: null }));
+    const principalAmount = await packagePrincipalOf(tx, caseItem);
+    const incomplete = await loadIncompleteSuggestion(
+      tx, caseItem, { name: costPackage?.name ?? dto.packageCode, items: [...packageItems, ...extraItems] }, this.expenseCalculator, principalAmount,
+    );
+    if (incomplete) throw new ConflictException(incompleteSuggestionConflictBody(incomplete));
+
+    const debtorCount = await tx.caseDebtor.count({ where: { caseId: caseItem.id } });
+    const stale = staleOfficialItems(this.expenseCalculator, dto.items, {
+      debtorCount, tebligatCount: debtorCount, principalAmount, feeCaseType: feeCaseTypeOfCase(caseItem),
+    });
+    if (stale.length > 0) {
+      throw new ConflictException({
+        code: 'COST_PACKAGE_SUGGESTION_STALE',
+        message: `Masraf önerisi güncel değil: ${stale.map((item) => item.label).join(', ')} tutarı bugünkü tarife ve dosya bilgisiyle farklı. Talep oluşturulmadı; güncel tutarları alıp yeniden deneyin.`,
+        staleItemCodes: stale.map((item) => item.itemCode),
+      });
+    }
+  }
+
+  /**
    * Paket bazlı masraf talebi oluştur
    * Yeni masraf otomasyon sistemi için
    */
@@ -750,21 +795,6 @@ export class ExpenseRequestService {
       }
     }
 
-    // Eksik paketten kayıt reddi: resmî kalemin tutarı yılın tarifesinde yoksa (eski yılın önerisi kaydedilmez) ya da pakette matraha bağlı (oranlı) kalem varsa ve bu dosyada TL olarak hesaplanamıyorsa
-    // (dövizli / karma dosya) paket modu talebi oluşturulmaz; kalemler elle girilerek (POST /expense-requests) kaydedilir.
-    // Hesap yapılmaz, kur ya da harç kuralı seçilmez. Paket kodu tanınmıyorsa bugünkü davranış (kayıt) değişmez; pasif
-    // paket de denetlenir (kapalı-hata: pencereden seçilemez ama kod doğrudan gönderilebilir).
-    const costPackage = await this.prisma.costPackage.findFirst({
-      where: { code: dto.packageCode, OR: [{ tenantId: null }, { tenantId }] },
-      include: { items: true },
-    });
-    if (costPackage) {
-      const incomplete = await loadIncompleteSuggestion(this.prisma, caseItem, costPackage, this.expenseCalculator);
-      if (incomplete) {
-        throw new ConflictException(incompleteSuggestionConflictBody(incomplete));
-      }
-    }
-
     // Kalem satırları (S9-169). Katalogdaki kalem kanonik kodla ve katalog açıklamasıyla yazılır. "Diğer" gibi açıklaması serbest
     // kalemde paketteki ad, elle talepteki gibi açıklama olur (e-postada görünür); katalog dışı kalemin adı aynen kalır.
     const rowItems = dto.items.map((item, sortOrder) => {
@@ -796,6 +826,8 @@ export class ExpenseRequestService {
       caseId: dto.caseId, clientId, packageCode: dto.packageCode, items: dto.items,
       dueDate: fingerprintDueDate(dto.dueDate), paidByLawyer: Boolean(dto.paidByLawyer),
     }), async (tx, clientId, idempotency, closedCase) => {
+      // Yineleme denetiminden SONRA: 31.12'de kaydedilen talebin 01.01'deki tekrarı yeni yılın tarifesine takılmaz.
+      await this.requireCurrentPackageSuggestion(tx, tenantId, caseItem, dto);
       const created = await tx.expenseRequest.create({
         data: {
           tenantId,
@@ -1223,19 +1255,27 @@ export class ExpenseRequestService {
   // ==================== YENİ METODLAR ====================
 
   /**
-   * Açılış masraf setinde peşin harç matrahı TL olarak hesaplanabilir mi? SALT OKUMA: kayıt yazmaz, tutar hesaplamaz.
+   * Açılış masraf seti bugün oluşturulabilir mi: matrah TL mi, takip gününün tarifesi kayıtlı mı, asıl alacak kayıtlı mı? SALT OKUMA:
+   * kayıt yazmaz, tutar döndürmez. Set oluşturma aynı nedenlerle reddeder; ekran ve dosya açılış yanıtı nedeni buradan söyler.
    *
    * <remarks>
    * Çağrıldığı yerler:
    * - CaseService.create() → POST /cases (otomatik açılış talebi denenmeden önce; sonuç yanıtta bildirilir)
    * - ExpenseRequestService.getOpeningExpenseAutomationStatus() → GET /expense-requests/case/:caseId/opening-status
+   * - ExpenseRequestService.getAutomaticExpenseSetStatus() → GET /expense-requests/case/:caseId/automatic-sets
    * </remarks>
    */
   async evaluateOpeningExpenseBasisForCase(caseId: string, tenantId: string): Promise<OpeningExpenseBasisDecision> {
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       select: {
+        id: true,
+        tenantId: true,
         currency: true,
+        type: true,
+        proceedingType: true,
+        caseDate: true,
+        principalAmount: true,
         claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } },
         dues: { where: { type: 'PRINCIPAL' }, select: { currency: true } },
       },
@@ -1245,14 +1285,34 @@ export class ExpenseRequestService {
       throw new NotFoundException('Takip bulunamadı');
     }
 
-    return evaluateOpeningExpenseBasis(openingExpenseBasisInputOfCase(caseItem));
+    const basis = evaluateOpeningExpenseBasis(openingExpenseBasisInputOfCase(caseItem));
+    if (!basis.calculable) return basis;
+    const caseType = feeCaseTypeOfCase(caseItem);
+    const message = this.missingTariffMessage(() => this.expenseCalculator.calculateOpeningExpenses({
+      principalAmount: 0,
+      caseType,
+      takipTarihi: caseItem.caseDate ? turkeyCalendarDate(caseItem.caseDate) : undefined,
+    }));
+    if (message !== null) {
+      return {
+        calculable: false,
+        reasonCode: TARIFF_ITEM_MISSING,
+        message,
+        requiredInfo: ['Takip gününün harç ve masraf tarifesi'],
+        notCalculableItems: [],
+        caseCurrency: 'TRY',
+        basisCurrencies: ['TRY'],
+        tariffCurrency: 'TRY',
+      };
+    }
+    return principalRequiredFor(caseType) && !((await loadCasePrincipal(this.prisma, caseItem)) > 0) ? openingPrincipalMissing() : basis;
   }
 
   /**
    * Set bugün oluşturulmak istense tarife eksiği yüzünden durur muydu? Tutarı değil yalnız nedeni döner (S42: tarifesi olmayan
    * yılda masraf hesaplanmaz); başka hata yutulmaz.
    *
-   * <remarks>Çağrıldığı yerler: ExpenseRequestService.openingSetBasis() ve getAutomaticExpenseSetStatus()</remarks>
+   * <remarks>Çağrıldığı yerler: ExpenseRequestService.evaluateOpeningExpenseBasisForCase() ve getAutomaticExpenseSetStatus()</remarks>
    */
   private missingTariffMessage(calculate: () => unknown): string | null {
     try {
@@ -1263,37 +1323,6 @@ export class ExpenseRequestService {
       if (body?.code !== TARIFF_ITEM_MISSING) throw error;
       return String(body.message);
     }
-  }
-
-  /**
-   * Durum okumalarının açılış seti kararı: matrah kuralına ek olarak takip yılının tarifesi de aranır. Yoksa ekran "hesaplanabilir"
-   * deyip set oluşturulmak istenince reddederdi.
-   *
-   * <remarks>
-   * Çağrıldığı yerler: ExpenseRequestService.getOpeningExpenseAutomationStatus() ve getAutomaticExpenseSetStatus()
-   * → GET /expense-requests/case/:caseId/opening-status, .../automatic-sets
-   * </remarks>
-   */
-  private async openingSetBasis(caseId: string, tenantId: string): Promise<OpeningExpenseBasisDecision> {
-    const basis = await this.evaluateOpeningExpenseBasisForCase(caseId, tenantId);
-    if (!basis.calculable) return basis;
-    const row = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { type: true, proceedingType: true, caseDate: true } });
-    if (!row) throw new NotFoundException('Takip bulunamadı');
-    const message = this.missingTariffMessage(() => this.expenseCalculator.calculateOpeningExpenses({
-      principalAmount: 0,
-      caseType: feeCaseTypeOfCase(row),
-      takipTarihi: row.caseDate ? turkeyCalendarDate(row.caseDate) : undefined,
-    }));
-    return message === null ? basis : {
-      calculable: false,
-      reasonCode: TARIFF_ITEM_MISSING,
-      message,
-      requiredInfo: ['Takip gününün harç ve masraf tarifesi'],
-      notCalculableItems: [],
-      caseCurrency: 'TRY',
-      basisCurrencies: ['TRY'],
-      tariffCurrency: 'TRY',
-    };
   }
 
   /**
@@ -1318,7 +1347,7 @@ export class ExpenseRequestService {
     }
 
     const [automaticCalculation, openingRequest, activeExpenseRequestCount, unsentOpeningRequest] = await Promise.all([
-      this.openingSetBasis(caseId, tenantId),
+      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
       this.prisma.expenseRequest.findFirst({
         where: { caseId, tenantId, stageCode: 'OPENING', status: { not: 'CANCELLED' } },
         select: { id: true },
@@ -1399,7 +1428,7 @@ export class ExpenseRequestService {
       // İptal edilmiş açılış talebi de "açılış seti oluşturuldu" sayılır (iptal kullanıcı kararıdır; eksik set değildir)
       this.prisma.expenseRequest.findFirst({ where: { caseId, tenantId, stageCode: 'OPENING' }, select: { id: true } }),
       this.prisma.expenseRequest.count({ where: { caseId, tenantId, status: { not: 'CANCELLED' } } }),
-      this.openingSetBasis(caseId, tenantId),
+      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
     ]);
 
     const expected = lifecycles
@@ -1670,44 +1699,16 @@ export class ExpenseRequestService {
     // Eksik tutar 0 sayılmaz ve talep tamamlanmış gibi kayda geçmez (PENDING talep muhasebe günlüğüne de yazılır,
     // UYAP kapısını kilitler) → hiçbir kayıt yazılmadan gerekçesiyle reddedilir.
     const basis = evaluateOpeningExpenseBasis(openingExpenseBasisInputOfCase(caseItem));
-    if (!basis.calculable) {
-      throw new ConflictException({
-        code: basis.reasonCode,
-        message: basis.message,
-        requiredInfo: basis.requiredInfo,
-        notCalculableItems: basis.notCalculableItems,
-        caseCurrency: basis.caseCurrency,
-        basisCurrencies: basis.basisCurrencies,
-        tariffCurrency: basis.tariffCurrency,
-      });
-    }
+    const refuse = ({ calculable: _calculable, reasonCode, ...detail }: OpeningExpenseBasisNotCalculable) => new ConflictException({ code: reasonCode, ...detail });
+    if (!basis.calculable) throw refuse(basis);
 
     // Asıl alacak tutarını hesapla (dues veya claimItems'dan)
     // Onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): Due'daki eski tutar / vade yerine kalemin onaylı
     // değeri matraha girer; bağlı kalemi iptal / feragat edilmiş Due matraha girmez. "Due varsa Due'lar, yoksa kalemler"
     // sırası DEĞİŞMEDİ (karar ham Due satırlarına göre verilir).
-    const hasPrincipalDueRows = Boolean(caseItem.dues && caseItem.dues.length > 0);
-    const canonicalPrincipalDues = hasPrincipalDueRows
-      ? overlayDuesWithCanonicalItems(
-          caseItem.dues,
-          await this.prisma.claimItem.findMany({ where: { caseId, tenantId }, select: DUE_OVERLAY_CLAIM_ITEM_SELECT }),
-          { caseId },
-        ).dues
-      : [];
-    let asilAlacak = 0;
-    if (hasPrincipalDueRows) {
-      asilAlacak = canonicalPrincipalDues.reduce(
-        (sum: number, due: any) => sum + Number(due.amount ?? 0),
-        0
-      );
-    } else if (caseItem.claimItems && caseItem.claimItems.length > 0) {
-      asilAlacak = caseItem.claimItems.reduce(
-        (sum: number, item: any) => sum + (item.amount?.toNumber() || 0),
-        0
-      );
-    } else if (caseItem.principalAmount) {
-      asilAlacak = caseItem.principalAmount.toNumber();
-    }
+    const { principal: asilAlacak, dues: canonicalPrincipalDues } = await readCasePrincipal(this.prisma, caseItem, caseItem.dues, caseItem.claimItems);
+    // Kayıtlı asıl alacak yoksa peşin harç 0 yazılmaz: talep oluşmaz, neden bildirilir.
+    if (!(asilAlacak > 0) && principalRequiredFor(feeCaseTypeOfCase(caseItem))) throw refuse(openingPrincipalMissing());
 
     // Çek/Senet takiplerinde tazminat ve komisyon ekle
     const isCek = caseItem.type === 'CHECK';

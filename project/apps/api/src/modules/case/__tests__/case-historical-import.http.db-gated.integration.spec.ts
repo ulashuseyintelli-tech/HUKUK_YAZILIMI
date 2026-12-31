@@ -25,6 +25,9 @@ import {
   HISTORICAL_IMPORT_ALREADY_EXISTS,
   HISTORICAL_IMPORT_FIELD_FORBIDDEN,
 } from '../historical-import/case-historical-import';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Tarihsel dosya aktarımı (MEŞE pilot; owner GO-COMPLETE 12.11.2026) — GERÇEK HTTP + disposable PostgreSQL.
@@ -222,7 +225,8 @@ describeWithDisposableDb('Tarihsel dosya aktarımı — POST /cases/historical-i
 
   it('normal POST /cases DEĞİŞMEDİ: varsayılan avukat + personel eklenir, bilgi talebi ve açılış masraf talebi denenir, bayraklar açık', async () => {
     const f = await fixture('normal');
-    const res = await postCase(f.admin, caseBody(f, 'N1'));
+    const body = caseBody(f, 'N1');
+    const res = await postCase(f.admin, { ...body, dues: [...body.dues, { type: 'PRINCIPAL', description: 'Sentetik asıl alacak', amount: 777.43, dueDate: '2025-03-14', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: '2025-03-14' }] });
     expect(res.status).toBe(201);
     expect(res.body.historicalImport).toBeUndefined();
 

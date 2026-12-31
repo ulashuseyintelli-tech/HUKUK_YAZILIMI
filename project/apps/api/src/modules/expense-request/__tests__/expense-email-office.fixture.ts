@@ -83,7 +83,10 @@ export async function startExpenseEmailWorld(db: PrismaClient) {
   const transport = new ClientNotificationService(prisma, officeStub as never, gate);
   const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);
   const notification = new ExpenseNotificationService(prisma, {} as never, { get: (key: string) => config[key] } as never, dispatcher);
-  const expenses = new ExpenseRequestService(prisma, new CaseBalanceService(prisma), {} as never, notification, dispatcher, officeStub as never,
+  // Sentetik tarife: paket sınamalarının önerileri (615,40 / 0,10) bu tarifenin tutarlarıdır
+  const tariff = { fixedFees: { application_fee: { amount: 615.4 } }, rateFees: {}, postage: { NORMAL: { amount: 0.1 } } };
+  const calculator = new ExpenseCalculatorService({ getActiveSharedTariff: () => tariff, getTariff: () => tariff } as never);
+  const expenses = new ExpenseRequestService(prisma, new CaseBalanceService(prisma), calculator, notification, dispatcher, officeStub as never,
     undefined, undefined, new WorkScopePermissionService(prisma, audit), approval, gate);
 
   const identity: CanActivate = {

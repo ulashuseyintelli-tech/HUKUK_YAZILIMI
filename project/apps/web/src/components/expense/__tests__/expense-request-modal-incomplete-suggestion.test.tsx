@@ -393,4 +393,29 @@ describe("ExpenseRequestModal — paket önerisi", () => {
     expect(totalBox()).toHaveTextContent("Toplam Tutar0 ₺");
     expect(submitButton()).toBeDisabled();
   });
+
+  it("önerinin sınırı (tutarın yılı bilinmiyor) sunucunun metniyle gösterilir; tutar ve kayıt değişmez", async () => {
+    const message = "Haciz Harcı: hangi yıla ait olduğu bilinmiyor.";
+    mocked.computeExpenseRequest.mockResolvedValue({ ...SEIZURE_SUGGESTION, notices: [{ code: "AMOUNT_YEAR_UNKNOWN", message, itemCodes: ["HACIZ_HARCI"] }] });
+    renderModal(SEIZURE);
+
+    expect((await screen.findByTestId("paket-oneri-uyarisi")).textContent).toBe(message);
+    expect(amountInputs().map((input) => input.value)).toEqual(["500", "350"]);
+    expect((submitButton() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("öneri eskidiyse (yıl dönümünde açık kalan pencere) sunucunun nedeni gösterilir ve öneri yeniden alınır; talep kendiliğinden oluşturulmaz", async () => {
+    mocked.computeExpenseRequest.mockResolvedValueOnce(SEIZURE_SUGGESTION);
+    renderModal(SEIZURE);
+    await waitFor(() => expect(amountInputs().map((input) => input.value)).toEqual(["500", "350"]));
+
+    const message = "Masraf önerisi güncel değil: Haciz Harcı.";
+    mocked.createExpenseRequestFromPackage.mockRejectedValueOnce(Object.assign(new Error(message), { body: { code: "COST_PACKAGE_SUGGESTION_STALE", message } }));
+    mocked.computeExpenseRequest.mockResolvedValue({ ...SEIZURE_SUGGESTION, items: [item("HACIZ_HARCI", "Haciz Harcı", 777.43, 1, true)], totalSuggested: 777.43 });
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(amountInputs().map((input) => input.value)).toEqual(["777.43"]));
+    expect(alertSpy).toHaveBeenCalledWith(message);
+    expect(mocked.createExpenseRequestFromPackage).toHaveBeenCalledTimes(1);
+  });
 });

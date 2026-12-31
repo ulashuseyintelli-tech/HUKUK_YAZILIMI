@@ -123,7 +123,11 @@ const mockPrismaService: any = {
   // F07 R03 PR-4: tam ödeme, talebe anahtarla bağlı açık takip görevlerini koşullu kapatır (bağlı görev yoksa 0 satır).
   taskHistoryEvent: { create: jest.fn() },
   task: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-  // Paket modu talebi: paket tanımı okunur (bulunamazsa eksik-öneri denetimi atlanır — bugünkü davranış)
+  // Asıl alacak ve borçlu sayısı: paket önerisinin sunucudaki karşılığı bunlarla hesaplanır (peşin harç 500)
+  due: { findMany: jest.fn().mockResolvedValue([]) },
+  claimItem: { findMany: jest.fn().mockResolvedValue([{ amount: new Decimal(100000) }]) },
+  caseDebtor: { count: jest.fn().mockResolvedValue(1) },
+  // Paket modu talebi: paket tanımı okunur (bulunamazsa istekteki resmî kalemler yine denetlenir)
   costPackage: {
     findFirst: jest.fn(),
   },
@@ -188,6 +192,16 @@ const mockTariffService = {
 // Property testleri e-posta göndermeyi test etmiyor → stub (yalnız servisin çağırdığı sendExpenseRequest).
 const mockExpenseNotificationService = {
   sendExpenseRequest: jest.fn().mockResolvedValue(undefined),
+};
+
+/** Paket sınamalarının önerileri (615,40 / 15) bu tarifenin tutarlarıdır: öneri sunucunun tarifesiyle aynı olmalıdır. */
+const usePackageTariff = () => {
+  beforeEach(() => mockTariffService.getActiveSharedTariff.mockReturnValue({
+    ...sharedTariff,
+    fixedFees: { ...sharedTariff.fixedFees, application_fee: { amount: 615.4 } },
+    postage: { NORMAL: { amount: 15 } },
+  }));
+  afterEach(() => mockTariffService.getActiveSharedTariff.mockReturnValue(sharedTariff));
 };
 
 describe('ExpenseRequestService - Property Tests', () => {
@@ -373,6 +387,7 @@ describe('ExpenseRequestService - Property Tests', () => {
     });
 
     describe('createFromPackage — kalem satırları ve gönderim ("Oluştur ve Gönder")', () => {
+      usePackageTariff();
       beforeEach(() => {
         mockPrismaService.case.findFirst.mockResolvedValue(mockCase);
         mockPrismaService.client.findFirst.mockResolvedValue({ id: 'client-1' });
@@ -469,6 +484,7 @@ describe('ExpenseRequestService - Property Tests', () => {
     });
 
     describe('createFromPackage — boş / eksik tutar reddi (eksik tutar 0 sayılmaz)', () => {
+      usePackageTariff();
       const send = (items: unknown) =>
         service.createFromPackage('tenant-1', 'user-1', { caseId: 'case-1', clientId: 'client-1', packageCode: 'OPENING', items } as never);
 
@@ -500,7 +516,7 @@ describe('ExpenseRequestService - Property Tests', () => {
 
         const result = await send([
           { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4 },
-          { itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 0, finalAmount: 0 },
+          { itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 500, finalAmount: 0 },
         ]);
 
         expect(result.id).toBe('package-exp-0');
@@ -511,7 +527,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       it('toplamı 0 olan talep bugün de (günlük doğrulaması) reddedilir — bu işte DEĞİŞMEDİ', async () => {
         mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'package-exp-z', totalAmount: new Decimal(0) });
 
-        await expect(send([{ itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 0, finalAmount: 0 }])).rejects.toThrow('journal validation failed');
+        await expect(send([{ itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 500, finalAmount: 0 }])).rejects.toThrow('journal validation failed');
       });
     });
 
@@ -1199,6 +1215,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       mockPrismaService.case.findFirst.mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY' }], claimItems: [] });
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue({ id: 'exp-1' });
       mockPrismaService.expenseRequest.count.mockResolvedValue(2);
+      mockPrismaService.claimItem.findMany.mockResolvedValue([{ amount: 77743 }]); // kayıtlı asıl alacak
 
       expect(await service.getOpeningExpenseAutomationStatus('case-1', 'tenant-1')).toEqual({
         caseId: 'case-1',

@@ -206,7 +206,7 @@ import { lockDebtorIdentitiesInTx } from "../debtor/debtor-identity";
 import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
 import { ClaimItemSourceIntegrityException } from "../claim-item/claim-item-source-integrity.guard";
-import { turkeyToday } from "../../common/turkey-calendar";
+import { turkeyMonthStart, turkeyToday } from "../../common/turkey-calendar";
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import { filingDayOf } from "../interest-engine/orchestration/claim-item-input";
 import { caseInterestTypeSourceForCreate, DEFAULT_CASE_INTEREST_DESCRIPTION, isUnconfirmedDefaultLegalInterest, readCaseInterestTypeSource } from "../../common/case-interest-type-source";
@@ -4139,7 +4139,7 @@ export class CaseService {
         where: {
           ...visible,
           createdAt: {
-            gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+            gte: turkeyMonthStart(),
           },
         },
       }),
@@ -4163,8 +4163,8 @@ export class CaseService {
 
   // Sıradaki dosya numarasını al
   async getNextFileNumber(tenantId: string): Promise<string> {
-    const currentYear = new Date().getFullYear();
-    
+    const currentYear = turkeyToday().slice(0, 4); // Türkiye takvimi
+
     // Bu yıla ait tüm dosya numaralarını bul ve en büyük numarayı hesapla
     const casesThisYear = await this.prisma.case.findMany({
       where: {

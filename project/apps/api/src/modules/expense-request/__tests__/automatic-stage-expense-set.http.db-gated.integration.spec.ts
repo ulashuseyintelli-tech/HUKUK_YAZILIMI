@@ -139,7 +139,7 @@ describeWithDisposableDb('Otomatik aşama masraf seti — geçişe bağlı anaht
     http().post(`/expense-requests/case/${caseId}/stage/${stageCode}`).set('x-test-user-id', userId).send(body);
 
   const openCase = async (label: string, creditors: string[], currency: 'TRY' | 'USD' = 'TRY'): Promise<string> => {
-    const row = await prisma.case.create({ data: { tenantId, fileNumber: `CI-ASES-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency } });
+    const row = await prisma.case.create({ data: { tenantId, fileNumber: `CI-ASES-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency, principalAmount: 10_000 } });
     for (const clientId of creditors) await prisma.caseClient.create({ data: { caseId: row.id, clientId } });
     return row.id;
   };

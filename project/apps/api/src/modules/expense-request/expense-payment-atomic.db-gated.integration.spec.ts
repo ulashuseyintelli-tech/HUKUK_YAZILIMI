@@ -17,6 +17,7 @@ import { ExpenseRequestController } from './expense-request.controller';
 import { ExpenseGateService } from './expense-gate.service';
 import { ExpenseViewService } from './expense-view.service';
 import { ExpenseCalculatorService } from './expense-calculator.service';
+import { TariffService } from '../tariff/tariff.service';
 import { AuditService } from '../audit/audit.service';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { ExpenseNotificationService } from './expense-notification.service';
@@ -134,7 +135,9 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       const credit = balance.credit.bind(balance);
       jest.spyOn(balance, 'credit').mockImplementation(async (...args) => { await credit(...args); throw new Error('injected-credit'); });
     }
-    return new ExpenseRequestService(access, balance, {} as any, { sendExpenseRequest: jest.fn() } as any,
+    const tariff = new TariffService().getTariff(2026);
+    const calculator = new ExpenseCalculatorService({ getActiveSharedTariff: () => tariff, getTariff: () => tariff } as any);
+    return new ExpenseRequestService(access, balance, calculator, { sendExpenseRequest: jest.fn() } as any,
       { dispatch } as any, { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as any, writer,
       undefined, undefined, undefined, approvedExpenseSendFixture());
   }
@@ -158,7 +161,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     const before = await snapshot();
     const args = { caseId, clientId, paidByLawyer: true, items: [{ type: 'TEBLIGAT_GIDERI', description: 'Synthetic posting', amount: 100 }] };
     const run = mode === 'manual' ? service().create(tenantId, userId, args) : service().createFromPackage(tenantId, userId, {
-      caseId, clientId, paidByLawyer: true, packageCode: 'H07-SYNTHETIC', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Synthetic', suggestedAmount: 100, finalAmount: 100 }],
+      caseId, clientId, paidByLawyer: true, packageCode: 'H07-SYNTHETIC', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Synthetic', suggestedAmount: 300, finalAmount: 100 }],
     });
     await expect(run).rejects.toMatchObject({ status: 409 });
     expect(await snapshot()).toEqual(before);

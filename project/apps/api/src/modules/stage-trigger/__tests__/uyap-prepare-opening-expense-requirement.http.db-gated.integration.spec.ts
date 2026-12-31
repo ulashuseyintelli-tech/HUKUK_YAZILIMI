@@ -495,7 +495,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
     it('paket modu talebi dövizli dosyada oluşturulmaz (peşin harç hesaplanamayan eksik paket, 409) — açılış masrafı belirlenmemiş kalır', async () => {
       const caseId = await openUsdCase('usd-paket');
-      const res = await post('/expense-requests/from-package', {
+      // 'Avukat karşıladı' yetkisi olan aktör: ret yalnız paketten doğar
+      const res = await http().post('/expense-requests/from-package').set('x-test-user-id', advanceUserId).send({
         idempotencyKey: randomUUID(),
         caseId,
         clientId,

@@ -53,7 +53,7 @@ describeDb("FINAL R03 K-EK-07 — kapalı dosyada masraf talebi gerekçe ister (
   }, userId);
   const fromPackage = (extra: object = {}, userId?: string) => post("/expense-requests/from-package", {
     caseId, packageCode: "K-EK-07-SENTETIK", idempotencyKey: newKey(),
-    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 150, finalAmount: 150 }], ...extra,
+    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 300, finalAmount: 150 }], ...extra,
   }, userId);
   const opening = (extra: object = {}, userId?: string) => post(`/expense-requests/case/${caseId}/opening`, extra, userId);
   const stage = (extra: object = {}, userId?: string) => post(`/expense-requests/case/${caseId}/stage/RE_NOTIFICATION`, extra, userId);
@@ -72,6 +72,7 @@ describeDb("FINAL R03 K-EK-07 — kapalı dosyada masraf talebi gerekçe ister (
     otherTenantId = await createOffice(db, "kek07-b");
     clientId = await createClient(db, tenantId);
     caseId = await createCase(db, tenantId, [[clientId, "ALACAKLI"]]);
+    await db.case.update({ where: { id: caseId }, data: { principalAmount: 10_000 } }); // açılış seti asıl alacak ister
     actorId = (await createActor(db, tenantId, ELIGIBLE_ACTORS.ortak, caseId)).userId;
     await grantClientFinance(db, tenantId, actorId, clientId);
   });

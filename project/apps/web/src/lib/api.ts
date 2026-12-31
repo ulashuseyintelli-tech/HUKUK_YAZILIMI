@@ -1,7 +1,7 @@
 import type { SecurityDeposit } from "./security-deposit";
 import type { InstrumentChain, ChainAnalysis } from "./instrument-chain";
 import type { CekFormationPreviewRequest, CekFormationPreviewResult } from "./check-penalty-formation";
-import type { CostPackageIncompleteSuggestion } from "./cost-package-suggestion";
+import type { CostPackageIncompleteSuggestion, CostPackageNotice } from "./cost-package-suggestion";
 import { createIdempotencyKey } from "./idempotency-key";
 import { buildResponsibilityAtPath, type CombinedResponsibilityResult } from "./responsibility-at";
 import { buildResponsibilityHistoryPath, type ResponsibilityHistoryResult, type ResponsibilityHistoryParams } from "./responsibility-history";
@@ -3043,6 +3043,7 @@ class ApiClient {
       totalSuggested: number;
       messageTemplateCode: string | null;
       incompleteSuggestion?: CostPackageIncompleteSuggestion;
+      notices?: CostPackageNotice[];
     }>('/cost-packages/compute', {
       method: 'POST',
       body: JSON.stringify({ caseId, packageCode, ...params }),

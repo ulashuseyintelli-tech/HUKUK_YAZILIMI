@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { X, Plus, Trash2, Send, Loader2, Package, AlertCircle, CheckCircle } from "lucide-react";
 import { api, ExpenseItem } from "@/lib/api";
-import { notCalculableLabels, type CostPackageIncompleteSuggestion } from "@/lib/cost-package-suggestion";
+import { COST_PACKAGE_SUGGESTION_STALE, type CostPackageNotice, notCalculableLabels, type CostPackageIncompleteSuggestion } from "@/lib/cost-package-suggestion";
 import { expenseSendRequestFailed, interpretExpenseSendResponse, type ExpenseSendUiState } from "@/lib/expense-send-result";
 import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { toActionError } from "@/lib/action-error";
@@ -100,6 +100,7 @@ export function ExpenseRequestModal({
   const [computedItems, setComputedItems] = useState<ComputedItem[]>([]);
   // Dövizli / karma dosyada oranlı kalem hesaplanamaz: sunucu o kalem için tutar üretmez ve nedeni bildirir
   const [incompleteSuggestion, setIncompleteSuggestion] = useState<CostPackageIncompleteSuggestion | null>(null);
+  const [packageNotices, setPackageNotices] = useState<CostPackageNotice[]>([]);
   const [loadingPackages, setLoadingPackages] = useState(false);
   const [computingItems, setComputingItems] = useState(false);
 
@@ -177,6 +178,7 @@ export function ExpenseRequestModal({
     // Önceki paketin kalemleri ve eksik öneri durumu, yeni paketin sonucu gibi ekranda / kayıtta kalmasın
     setComputedItems([]);
     setIncompleteSuggestion(null);
+    setPackageNotices([]);
     try {
       console.log('Computing expense for caseId:', caseId, 'packageCode:', packageCode);
       const result = await api.computeExpenseRequest(caseId, packageCode, { acceptIncomplete: true });
@@ -186,6 +188,7 @@ export function ExpenseRequestModal({
         wasOverridden: false,
       })));
       setIncompleteSuggestion(result.incompleteSuggestion ?? null);
+      setPackageNotices(result.notices ?? []);
     } catch (error: any) {
       console.error("Masraf hesaplanamadı:", error);
       alert(`Masraf hesaplama hatası: ${error.message || 'Bilinmeyen hata'}`);
@@ -284,6 +287,7 @@ export function ExpenseRequestModal({
     setItems([{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0, amountText: "" }]);
     setComputedItems([]);
     setIncompleteSuggestion(null);
+    setPackageNotices([]);
     setSelectedPackage("");
     setNotes("");
     setSendAfterCreate(false);
@@ -405,7 +409,11 @@ export function ExpenseRequestModal({
     } catch (error: any) {
       const failure = toActionError(error, "Masraf talebi oluşturulamadı");
       if (failure.code === CLOSED_CASE_REASON_REQUIRED) setClosedCaseWarning(failure.message);
-      else alert(error.message || "Masraf talebi oluşturulamadı");
+      else {
+        alert(error.message || "Masraf talebi oluşturulamadı");
+        // Pencere eski yılın tarifesiyle açılmış: eski tutarlar ekranda kalmaz, öneri yeniden alınır; kaydı kullanıcı yeniden başlatır.
+        if (failure.code === COST_PACKAGE_SUGGESTION_STALE) await computePackageItems(selectedPackage);
+      }
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -548,6 +556,9 @@ export function ExpenseRequestModal({
                         )}
                         {packageAmountError(item) && <p role="alert" className="w-full text-xs text-red-600">{packageAmountError(item)}</p>}
                       </div>
+                    ))}
+                    {packageNotices.map((notice) => (
+                      <p key={notice.code} data-testid="paket-oneri-uyarisi" className="text-xs text-amber-800">{notice.message}</p>
                     ))}
                     {/* Önerisi hesaplanamayan kalemler: tutar alanı YOK (0 yazılmaz); karar ve metin sunucudandır */}
                     {incompleteSuggestion?.notCalculableItems.map((item) => (
