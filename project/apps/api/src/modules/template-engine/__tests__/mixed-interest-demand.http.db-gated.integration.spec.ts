@@ -23,9 +23,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
-import * as splitSentence from '../split-interest-sentence';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /** Doğrulanmış oran VAR kabul edilir; böylece yalnız karma dosya kuralı ölçülür. */
@@ -196,8 +196,6 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
   const KARMA = [{ amount: 100000, ...FAIZLI }, { amount: 50000, ...FAIZSIZ }];
   const MASRAFLI = [{ amount: 100000, ...FAIZLI }, { amount: 777.43, itemType: 'EXPENSE', ...FAIZSIZ }];
 
-  afterEach(() => jest.restoreAllMocks());
-
   it.each([
     ['iki asıl alacaktan yalnız biri faizli', KARMA],
     ['asıl alacak faizli, masraf faizsiz', MASRAFLI],
@@ -229,8 +227,8 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
     }
   });
 
-  describe('metin onaylandığında (yalnız bu testte)', () => {
-    beforeEach(() => void jest.spyOn(splitSentence, 'splitInterestSentenceApproved').mockReturnValue(true));
+  describe('metin onaylandığında', () => {
+    beforeAll(() => metinOnayla(prisma, tenantId, adminId, 'FAIZ_KARMA'));
 
     it('metin, PDF ve Word iki kısmı ayrı tutarla yazar; XML ve UDF kapalı kalır', async () => {
       const caseId = await seedCase(KARMA);

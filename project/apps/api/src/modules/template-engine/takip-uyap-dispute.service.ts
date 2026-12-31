@@ -84,7 +84,8 @@ export class TakipUyapDisputeService {
     if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 
     const found: InterestDifference[] = [];
-    const withRates = (lines: UyapInterestLine[]) => withScheduleRates(this.rates, tenantId, filingDayOf(row.caseDate ?? row.startDate), lines);
+    const withRates = (lines: UyapInterestLine[]) => withScheduleRates(this.rates, tenantId, filingDayOf(row.caseDate ?? row.startDate), claim.onTlEquivalent ? lines.map((line) => ({ ...line, currency: 'TRY' })) : lines)
+        .then((rated) => rated.map((line, index) => ({ ...line, currency: lines[index].currency })));
     let eksik = exportNeedsInstrumentData(row);
     if (!eksik) {
       const { lines, durdu } = this.exportLines(row);

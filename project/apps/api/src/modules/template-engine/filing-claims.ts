@@ -30,7 +30,7 @@ import {
 import type { FilingEngine } from './filing-output-gates';
 import { fxStatementOf, isConvertingForm, isForeignCurrency } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
-import { claimedInterestStart, itemInterestDemands, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
+import { claimedInterestStart, everyInterestDemand, itemInterestDemands, resolveTemplateInterest, type ItemInterestDemand, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
   type: string;
@@ -304,8 +304,8 @@ export async function filingInterestOf(
   const statement = fxStatementOf(caseRecord, totals.currency);
   if (!filingDate) throw new InterestRateUnavailableError('INVALID_DATE');
   const requested = await filingInterestItems(prisma, tenantId, caseRecord, totals);
-  const inTry = isForeignCurrency(totals.currency) && isConvertingForm(caseRecord.fxClaimForm) && Number(caseRecord.fxRate) > 0;
-  const items = inTry ? requested.map((item) => toTryResolution(item, caseRecord)) : requested;
+  const inTry = convertsToTry(caseRecord, totals.currency);
+  const items = tryItemsOf(requested, caseRecord, totals.currency);
   const resolved = await resolveTemplateInterest(items, { tenantId, date: filingDate, statement, rateOf: (item) => engine?.rates.get(item.claimItemId) }, rates);
   const info: TemplateInterestInfo = inTry && resolved.accrual === 'ACCRUES' ? { ...resolved, onTlEquivalent: true } : resolved;
   const records = filingRecordsOf(caseRecord);
@@ -327,6 +327,45 @@ export async function filingInterestOf(
   }
   return { ...started, itemDemands: itemInterestDemands(started, own, filingDate) };
 }
+
+/** Faizi istenen asıl alacak kaleminin tutarı, türü, takip günü oranı ve istenen başlangıcı (takipten önceki gün dahil, ham). */
+export interface FilingInterestLine extends ItemInterestDemand {
+  amount: number;
+  currency: string;
+  variableRate: boolean;
+}
+
+/**
+ * Belgeye kalem kalem yazılacak faiz isteği. `info`: `filingInterestOf` sonucu; tür ve oran yeniden çözülmez, oradan okunur.
+ *
+ * <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), readCaseDocumentAmounts() → çevrilen döviz alacağının dönemleri.</remarks>
+ */
+export async function filingInterestLines(
+  prisma: PrismaService,
+  tenantId: string,
+  caseRecord: any,
+  { filingDate, totals }: Pick<FilingClaims, 'filingDate' | 'totals'>,
+  kind: ProceedingKind,
+  info: TemplateInterestInfo,
+): Promise<FilingInterestLine[]> {
+  if (info.accrual !== 'ACCRUES') return [];
+  const items = tryItemsOf(await filingInterestItems(prisma, tenantId, caseRecord, totals), caseRecord, totals.currency);
+  const records = filingRecordsOf(caseRecord);
+  const own = items.map((item) => ({ ...item, dueDate: toISO(records.find(({ id }) => id === item.claimItemId)?.dueDate) ?? undefined }));
+  const start = claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !hasRecordedInterestBeforeFiling(records));
+  return everyInterestDemand({ ...info, startsFrom: undefined, startDates: undefined, ...start }, own, filingDate).map((demand) => {
+    const item = items.find(({ claimItemId }) => claimItemId === demand.claimItemId)!;
+    return { ...demand, amount: item.amount, currency: item.currency, variableRate: item.kind !== 'FIXED' };
+  });
+}
+
+/** Takipte Türk Lirasına çevrilen talepte faiz TL karşılığına ve TL türüyle istenir. */
+function tryItemsOf(requested: PrincipalInterestResolution[], caseRecord: any, currency: string): PrincipalInterestResolution[] {
+  return convertsToTry(caseRecord, currency) ? requested.map((item) => toTryResolution(item, caseRecord)) : requested;
+}
+
+const convertsToTry = (caseRecord: any, currency: string): boolean =>
+  isForeignCurrency(currency) && isConvertingForm(caseRecord.fxClaimForm) && Number(caseRecord.fxRate) > 0;
 
 const TL_TYPES: ReadonlySet<InterestTypeCode> = new Set([InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530]);
 

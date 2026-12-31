@@ -23,6 +23,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
+import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
@@ -199,10 +200,16 @@ describeDb('22-A / 10-B — kodu doğrulanmamış faizde UYAP dosyası yok, Word
 
   it('farklı türlü iki kalem (yasal + avans): her tutar kendi oranıyla yazılır, iki belge aynıdır (GO-06H, 2)', async () => {
     const id = await seedCase({}, [FAIZLI('YASAL', 'LEGAL_3095'), { ...FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2'), amount: 61.17 }]);
+    // Kalem kalem yazılan cümle metin onayı bekler (soru 19-A); UYAP dosyası cümle basmaz, tür ve oran orada zaten kalem kalemdir
+    const bekleyen = Object.fromEntries(Object.keys(hepsi(talepYollari(id), '')).map((ad) => [ad, /XML|UDF/.test(ad) ? 'ÜRETİLDİ' : 'FAIZ_METNI_ONAY_BEKLIYOR']));
+    expect(await sonuc(talepYollari(id))).toEqual(bekleyen);
+    await metinOnayla(prisma, tenantId, adminId, 'FAIZ_KALEM_KALEM');
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));
-    expect(json(await send(talepYollari(id)[0])).content).toContain('777,43 TL için YILLIK %24,00 (YASAL) değişen oranlarda; 61,17 TL için YILLIK %40,00 (TİCARİ) değişen oranlarda');
+    const { content } = json(await send(talepYollari(id)[0]));
+    for (const part of ['1) 777,43 TL (', 'YILLIK %24,00 (YASAL) değişen oranlarda faiz; 2) 61,17 TL (', 'YILLIK %40,00 (TİCARİ) değişen oranlarda faiz.']) expect(content).toContain(part);
     await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'PRINCIPAL', interestType: 'YASAL' }, data: { interestRate: 40 } });
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'TAKIP_UYAP_FARKI'));
+    await metinOnayiniGeriAl(prisma, tenantId, adminId);
   });
 
   it('yalnız yan alacakta ticari faiz: kod kapısı değil, karma dosyanın onay bekleyen cümlesi durdurur (soru 53-A)', async () => {

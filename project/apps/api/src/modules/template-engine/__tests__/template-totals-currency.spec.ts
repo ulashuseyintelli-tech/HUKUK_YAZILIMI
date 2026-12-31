@@ -507,7 +507,8 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
     };
     const names = direct.map(({ no }) => methodOf(no)).sort();
     // Kapı yöntemi kendisi + karşılıksız çek şikayeti (tutar basmaz: yalnız çek tutarı) + faiz karşılaştırması (belge üretmez)
-    expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
+    // + onay bekleyen metnin ön izlemesi: aynı takip belgesi amacıyla çağırır, toplam kapısı getCaseData içindedir
+    expect(names).toEqual(['generateApprovalPreview', 'generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
     expect(
       (source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, ('(takip-talebi|odeme-emri|icra-emri|PETITION)'|this\.knownDocumentType\(documentType\))[,)]/g) ?? []).length,
     ).toBe(12); // + paymentOrderDemandOf: eski ödeme emri PDF'inin faiz isteği

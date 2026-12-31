@@ -19,13 +19,16 @@ import {
   DOCUMENT_KIND_UNKNOWN,
   filingClaimsOf,
   filingInterestItems,
+  filingInterestLines,
   filingInterestOf,
   filingRecordsOf,
   hasRecordedInterestBeforeFiling,
   readFilingSelection,
   type FilingClaims,
 } from '../template-engine/filing-claims';
-import { withAccruedInterest } from '../template-engine/accrued-interest';
+import { readApprovedTexts } from '../template-engine/document-text-approval';
+import { filedRowsOf, interestLinesOf, withFiledInterest } from '../template-engine/filing-interest-text';
+import { splitInterestDemand } from '../template-engine/split-interest-sentence';
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from '../template-engine/filing-output-gates';
 import { isConvertingForm, isForeignCurrency, type FxClaimOutput } from '../template-engine/fx-claim-output';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
@@ -103,13 +106,21 @@ export async function readCaseDocumentAmounts(
       const { kind } = (await readFilingSelection(deps.prisma, caseRecord)).selection;
       const raw = await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims, kind, engine);
       const accrues = raw.accrual === 'ACCRUES';
-      if (accrues) assertNoFxInterestBeforeFiling(raw);
+      const texts = accrues ? await readApprovedTexts(deps.prisma, tenantId) : undefined;
+      if (accrues) assertNoFxInterestBeforeFiling(raw, texts);
       // Soru 13-A: takip gününe kadar işlemiş faiz takip talebindeki gibi ayrı tutardır; okunamıyorsa tutar yazılmaz
-      const { claims: filed, interestInfo } = accrues && !engine?.stop ? withAccruedInterest({ claims, interestInfo: raw }, engine?.accrued) : { claims, interestInfo: raw };
+      const written = async () => {
+        const rows = filedRowsOf(caseRecord);
+        const split = splitInterestDemand(rows.map(({ demand }, index) => ({ ...demand, amount: claims.claimItems[index].amount })));
+        const principals = await filingInterestLines(deps.prisma, tenantId, caseRecord, claims, kind, raw);
+        const lines = split && texts!.size > 0 ? await interestLinesOf(deps.rates!, tenantId, caseRecord, rows, principals, engine, claims.filingDate) : principals;
+        return withFiledInterest({ claims, interestInfo: raw }, lines, engine, split && texts!.size > 0 ? split : null);
+      };
+      const { claims: filed, interestInfo } = accrues && !engine?.stop ? await written() : { claims, interestInfo: raw };
       const amounts: CaseDocumentAmounts = { ...known(filed.totals.interest, interestInfo), claims: filed };
       try {
         if (accrues) assertEarlyStartConfirmed(caseRecord, claims.filingDate, kind);
-        const fx = assertFilingOutput({ caseRecord, claims: filed, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine });
+        const fx = assertFilingOutput({ caseRecord, claims: filed, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine, texts });
         if (accrues) assertWrittenRatesMatchTable(caseRecord, currency, interestInfo, engine);
         return { ...amounts, ...(fx ? { fx } : {}), ...(claims.filingDate ? { calculation: { hesapGunu: addDays(claims.filingDate, 1) } } : {}) };
       } catch (error) {

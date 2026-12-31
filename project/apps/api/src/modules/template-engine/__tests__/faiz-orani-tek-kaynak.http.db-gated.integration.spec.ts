@@ -22,6 +22,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
+import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import type { DocumentTextKey } from '../document-text-registry';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -188,8 +190,14 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   const YAZILAMAYAN_KALEM = 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED';
 
   /** Kalemlerin türü, oranı ya da başlangıcı farklı: takip talebi her tutarı kendi günü ve oranıyla yazar; UYAP uçları kendi nedeniyle kapalıdır (dışa aktarım nedenleri kodsuz listeler; GO-06H, 2). */
-  const expectPerItem = async (caseId: string, clause: string | string[], uyap: { xml: string; aktarim: string | undefined } = { xml: KAPI, aktarim: KAPI }) => {
+  const expectPerItem = async (caseId: string, bekleyen: DocumentTextKey | null, clause: string | string[], uyap: { xml: string; aktarim: string | undefined } = { xml: KAPI, aktarim: KAPI }) => {
+    if (bekleyen) {
+      const waiting = await get(`/template-engine/takip-talebi/case/${caseId}`);
+      expect({ status: waiting.status, code: waiting.body.code, bekleyen: waiting.body.onayBekleyenMetinler?.map((row: { anahtar: string }) => row.anahtar) }).toEqual({ status: 400, code: 'FAIZ_METNI_ONAY_BEKLIYOR', bekleyen: [bekleyen] });
+      await metinOnayla(db, t.a, admin.a, bekleyen);
+    }
     const claim = await get(`/template-engine/takip-talebi/case/${caseId}`);
+    await metinOnayiniGeriAl(db, t.a, admin.a);
     expect({ status: claim.status, code: claim.body.code }).toEqual({ status: 200, code: undefined });
     for (const part of [clause].flat()) expect(claim.body.content).toContain(part);
     const codes = await Promise.all([`/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code ?? res.body.error]; }));
@@ -368,7 +376,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
 
     it('oranı farklı iki asıl alacak: tek oran uydurulmaz, her tutar kendi oranıyla yazılır', async () => {
       const caseId = await mkCase('a', '2026-08-15', [legal({ amount: 10_000 }), { amount: 5_000, code: 'CONTRACTUAL', rate: 36.5 }]);
-      await expectPerItem(caseId, '10.000,00 TL için YILLIK %31,00 (YASAL) değişen oranlarda; 5.000,00 TL için YILLIK %36,50 (SÖZLEŞME) sabit oranda', { xml: YAZILAMAYAN_KALEM, aktarim: undefined });
+      await expectPerItem(caseId, 'FAIZ_KALEM_KALEM', ['1) 10.000,00 TL (Asıl alacak) için takip tarihinden itibaren YILLIK %31,00 (YASAL) değişen oranlarda faiz; 2) 5.000,00 TL (Asıl alacak) için takip tarihinden itibaren YILLIK %36,50 (SÖZLEŞME) sabit oranda faiz.'], { xml: YAZILAMAYAN_KALEM, aktarim: undefined });
     });
 
     it('oranı da günü de farklı, tutarları eşit kalemler: aynı cümleyi yazan ödeme ve icra emri de takip talebi gibi durur', async () => {
@@ -483,9 +491,13 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     it('kalem türü yazılı değilse dosya düzeyi faiz türü kullanılır; türleri farklı kalemler karşılaştırılamaz, belge durur', async () => {
       expect((await outputs(await mkDueCase('2026-08-15', [{ amount: 10_000 }]))).udf).toMatchObject({ rate: 31, rateId: rateIds.legal31 });
       const caseId = await mkDueCase('2026-08-15', [{ amount: 10_000 }, { amount: 5_000, interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 }]);
+      const bekleyen = await get(`/template-engine/takip-talebi/case/${caseId}`);
+      expect([bekleyen.status, bekleyen.body.code]).toEqual([400, 'FAIZ_METNI_ONAY_BEKLIYOR']);
+      await metinOnayla(db, t.a, admin.a, 'FAIZ_KALEM_KALEM');
       const res = await get(`/template-engine/takip-talebi/case/${caseId}`);
-      expect(res.status).toBe(200); // her tutar kendi oranıyla (GO-06H, 2)
-      expect(res.body.content).toContain('10.000,00 TL için YILLIK %31,00 (YASAL) değişen oranlarda; 5.000,00 TL için YILLIK %36,50 (SÖZLEŞME) sabit oranda');
+      await metinOnayiniGeriAl(db, t.a, admin.a);
+      expect(res.status).toBe(200); // her tutar kendi oranıyla (GO-06H, 2; soru 19-A)
+      for (const part of ['1) 10.000,00 TL (', 'YILLIK %31,00 (YASAL) değişen oranlarda faiz; 2) 5.000,00 TL (', 'YILLIK %36,50 (SÖZLEŞME) sabit oranda faiz.']) expect(res.body.content).toContain(part);
     });
 
     it('sözleşme faizi seçilmiş ama oran yazılmamışsa ya da tür desteklenmiyorsa belge durur', async () => {
@@ -709,7 +721,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         await expectClause(single, '182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)');
         await expectLetters(single, 36_500 + 36.5 * daysFrom('2024-12-27'));
         const two = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' }), note({ amount: 3_650 })], { ...SENET, principalAmount: 40_150 });
-        await expectPerItem(two, ['182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)', '36,50 TL İşlemiş faiz (22.12.2024 - 01.01.2025)', ' ve takip tarihinden itibaren'], { xml: YAZILAMAYAN_KALEM, aktarim: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE' });
+        await expectPerItem(two, null, ['182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)', '36,50 TL İşlemiş faiz (22.12.2024 - 01.01.2025)', ' ve takip tarihinden itibaren'], { xml: YAZILAMAYAN_KALEM, aktarim: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE' });
         await expectLetters(two, 40_150 + 36.5 * daysFrom('2024-12-27') + 3.65 * daysFrom('2024-12-22'));
         const filing = await mkCase('a', '2025-01-01', [note({ start: '2025-01-01' })], SENET);
         await expectClause(filing);
@@ -920,7 +932,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       });
 
       it('biri takipten sonra başlayan iki taksitte tek gün uydurulmaz: her tutar kendi günüyle yazılır', async () => {
-        await expectPerItem(await mkCase('a', '2026-07-01', [legal(), legal({ amount: 3_650, start: '2026-09-01' })]), '36.500,00 TL için 01.07.2026, 3.650,00 TL için 01.09.2026 tarihinden itibaren');
+        await expectPerItem(await mkCase('a', '2026-07-01', [legal(), legal({ amount: 3_650, start: '2026-09-01' })]), 'FAIZ_VADELERI_FARKLI', '36.500,00 TL için 01.07.2026, 3.650,00 TL için 01.09.2026 tarihinden itibaren');
       });
 
       it('eski dosyada (yalnız Due) da dışa aktarım faizi takip gününden ister', async () => {

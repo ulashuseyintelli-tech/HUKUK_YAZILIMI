@@ -13,6 +13,7 @@ import { unresolvedInterestError } from '../interest-engine/orchestration/case-p
 import { InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import type { FilingDayRate } from './filing-output-gates';
+import { DOCUMENT_TEXTS, fillText } from './document-text-registry';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
 
@@ -67,6 +68,8 @@ export interface TemplateInterestInfo {
   itemStarts?: Array<{ claimItemId: string; amount: number; currency: string; date: string }>;
   /** Yalnız kalemlerin türü, oranı ya da başlangıcı farklıyken: UYAP karşılaştırması bunu kalem kalem okur; belgeye basılmaz. */
   itemDemands?: ItemInterestDemand[];
+  /** Kayıtlı onay metniyle yazılan istek (`planInterestText`): `clause` tek cümledeki faiz parçasının yerine, `notes` cümleden sonra basılır. */
+  written?: { clause?: string; notes: string };
 }
 
 const DOCUMENT_TYPE_LABELS: Readonly<Record<InterestTypeCode, string>> = {
@@ -92,13 +95,15 @@ const LEGACY_TYPE_NAMES: Partial<Record<InterestTypeCode, string>> = {
 const percentOf = (rate: number): number => Number(rateToPercent(rate).toFixed(4));
 
 /** En az iki ondalık: 31 → 31,00; 36.525 → 36,525. */
-const printPercent = (percent: number): string =>
+export const printPercent = (percent: number): string =>
   percent.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false });
 
-const printAmount = (amount: number, currency: string): string =>
+export const printAmount = (amount: number, currency: string): string =>
   `${amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency === 'TRY' ? 'TL' : currency}`;
 
-function describe(c: TemplateInterestComponent): string {
+export const interestTypeLabel = (code: InterestTypeCode): string => DOCUMENT_TYPE_LABELS[code];
+
+export function describeInterest(c: Pick<TemplateInterestComponent, 'currency' | 'rate' | 'interestTypeCode' | 'variableRate'>): string {
   const currencyLabel = c.currency === 'TRY' ? '' : ` (${c.currency})`;
   return `YILLIK %${printPercent(c.rate)} (${DOCUMENT_TYPE_LABELS[c.interestTypeCode]})${currencyLabel} ${c.variableRate ? 'değişen oranlarda' : 'sabit oranda'}`;
 }
@@ -161,7 +166,7 @@ export async function resolveTemplateInterest(
     return {
       type: LEGACY_TYPE_NAMES[c.interestTypeCode] ?? c.interestTypeCode,
       rate: c.rate,
-      description: describe(c),
+      description: describeInterest(c),
       variableRate: c.variableRate,
       accrual: 'ACCRUES',
       interestTypeCode: c.interestTypeCode,
@@ -172,7 +177,7 @@ export async function resolveTemplateInterest(
   }
   return {
     type: 'KARMA',
-    description: components.map((c) => `${printAmount(c.amount, c.currency)} için ${describe(c)}`).join('; '),
+    description: components.map((c) => `${printAmount(c.amount, c.currency)} için ${describeInterest(c)}`).join('; '),
     variableRate: components.some((c) => c.variableRate),
     accrual: 'ACCRUES',
     rateDate,
@@ -225,7 +230,19 @@ export function itemInterestDemands(
   items: ReadonlyArray<PrincipalInterestResolution & { dueDate?: string }>,
   filingDate: string,
 ): ItemInterestDemand[] | undefined {
-  const demands = items
+  const demands = everyInterestDemand(info, items, filingDate);
+  const keys = new Set(demands.map(({ interestTypeCode, rate, startDate }) => `${interestTypeCode}|${rate}|${startDate}`));
+  return keys.size > 1 ? demands : undefined;
+}
+
+/** Faizi istenen her kalemin türü, oranı ve başlangıcı; hepsi aynı olsa da. */
+/// <remarks>Çağrıldığı yerler: itemInterestDemands(); filingInterestLines() → kalem kalem yazılan belge.</remarks>
+export function everyInterestDemand(
+  info: TemplateInterestInfo,
+  items: ReadonlyArray<PrincipalInterestResolution & { dueDate?: string }>,
+  filingDate: string,
+): ItemInterestDemand[] {
+  return items
     .filter((item) => item.kind !== 'NO_INTEREST')
     .map((item, index): ItemInterestDemand => {
       const own = info.itemDemands?.find(({ claimItemId }) => claimItemId === item.claimItemId);
@@ -237,8 +254,6 @@ export function itemInterestDemands(
         startDate: info.startsFrom === 'VADE' ? (item.dueDate ?? null) : info.startsFrom === 'DATES' ? info.startDates![index].date : filingDate,
       };
     });
-  const keys = new Set(demands.map(({ interestTypeCode, rate, startDate }) => `${interestTypeCode}|${rate}|${startDate}`));
-  return keys.size > 1 ? demands : undefined;
 }
 
 /**
@@ -259,21 +274,24 @@ function startOf({ startsFrom, startDates = [] }: TemplateInterestInfo): string 
   const print = (date: string) => date.split('-').reverse().join('.');
   if (startDates.length === 0) return 'takip';
   if (startDates.every((s) => s.date === startDates[0].date)) return print(startDates[0].date);
-  return startDates.map((s) => `${printAmount(s.amount, s.currency)} için ${print(s.date)}`).join(', ');
+  const { parts } = DOCUMENT_TEXTS.FAIZ_VADELERI_FARKLI;
+  return startDates.map((s) => fillText(parts.start, { tutar: printAmount(s.amount, s.currency), baslangic: print(s.date) })).join(parts.separator);
 }
 
 /** Talep cümlesinin faiz parçası; faiz istenmiyorsa boş (" ... icra gideri, vek.ücr. ile tahsili"). */
 export function interestClause(info: TemplateInterestInfo): string {
   if (info.accrual === 'NO_INTEREST' || info.accrual === 'NO_PRINCIPAL') return '';
   if (info.accrual === 'NOT_RESOLVED' || !info.description) throw new InterestRateUnavailableError('INTEREST_UNRESOLVED');
+  if (info.written?.clause) return info.written.clause;
   return ` ve ${startOf(info)} tarihinden itibaren ${info.onTlEquivalent ? 'asıl alacağın Türk Lirası karşılığına' : 'asıl alacağa'} işleyecek (${info.description}) faizi`;
 }
 
-/** Dövizli dosyanın kayıtlı ödeme talebi; ayrı cümle olarak. */
+/** Dövizli dosyanın kayıtlı ödeme talebi ve onay metniyle yazılan faiz açıklaması; ayrı cümleler olarak. */
 export function interestStatement(info: TemplateInterestInfo): string {
   const text = info.statement?.trim();
-  if (!text) return '';
-  return ` ${text.charAt(0).toLocaleUpperCase('tr-TR')}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
+  const notes = info.written?.notes ?? '';
+  if (!text) return notes;
+  return ` ${text.charAt(0).toLocaleUpperCase('tr-TR')}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}${notes}`;
 }
 
 /**

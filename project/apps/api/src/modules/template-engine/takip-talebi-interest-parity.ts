@@ -48,6 +48,8 @@ export interface TakipTalebiInterestClaim {
   readonly rateStop?: string;
   /** Faizli ve faizsiz kalem birlikte: kalemler toplamla değil tek tek karşılaştırılır; faizsiz kalem fark sayılmaz. */
   readonly itemized?: boolean;
+  /** Takip kuruyla çevrilen alacak: belge Türk Lirası faizini yazar, UYAP satırı döviz kalemini taşır; oranı Türk Lirası tablosundan okunur. */
+  readonly onTlEquivalent?: true;
   /** Takip talebine giren kalemler, kendi para birimiyle. */
   readonly items?: readonly TakipTalebiClaimLine[];
   readonly type: string;

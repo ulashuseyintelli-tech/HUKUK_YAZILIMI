@@ -1,4 +1,5 @@
-import { MIXED_INTEREST_PENDING_MESSAGE, mixedInterestPendingMessage, SIDE_INTEREST_PENDING_MESSAGE, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence } from '../split-interest-sentence';
+import { MIXED_INTEREST_PENDING_MESSAGE, mixedInterestPendingMessage, SIDE_INTEREST_PENDING_MESSAGE, splitInterestDemand, withSplitInterestSentence } from '../split-interest-sentence';
+import { readApprovedTexts } from '../document-text-approval';
 import { TemplateEngineService } from '../template-engine.service';
 
 /** Soru 53-A (owner kararı 27.12.2026): ayrı hesap ve ayrı cümle; saf kurallar. HTTP karşılığı: mixed-interest-demand.http spec'i. */
@@ -6,7 +7,9 @@ const FAIZLI = { interestAccrualStatus: 'ACCRUES', interestType: 'YASAL' };
 const FAIZSIZ = { interestAccrualStatus: 'NO_INTEREST' };
 
 describe('faizli ve faizsiz kalemin ayrı hesabı', () => {
-  it('cümlenin metni onaylanmadı: yol kapalıdır', () => expect(splitInterestSentenceApproved()).toBe(false));
+  it('cümlenin metni için onay kaydı yoksa yol kapalıdır', async () => {
+    for (const db of [{}, { documentTextApproval: { findMany: async () => [] } }]) expect((await readApprovedTexts(db as never, 'buro')).size).toBe(0);
+  });
 
   it('iki kısım kuruşu kuruşuna ayrı toplanır ve toplamı korur', () => {
     const split = splitInterestDemand([

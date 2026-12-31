@@ -8,7 +8,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { RoundingMode } from '../interest-engine/types/common.types';
 import { roundMoney } from '../interest-engine/segments/interest-formula';
-import type { CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
+import type { CaseBalanceFxInterest, CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
+import { DOCUMENT_TEXTS, fillText } from './document-text-registry';
 import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } from './filing-claims';
 import { itemDemandsInterest } from './interest-rate-gate';
 import { computeTemplateTotals, isTemplateEligibleClaimItem, templateTotalsBucket } from './template-case-classification';
@@ -25,6 +26,8 @@ export interface AccruedBeforeFiling {
   readonly from: string;
   readonly amount: number;
   readonly currency: string;
+  /** Faiz takipten önce bittiyse bittiği gün. */
+  readonly to?: string;
 }
 
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
@@ -32,29 +35,30 @@ const cents = (value: number): number => Math.round(value * 100);
 
 /**
  * Motorun kalem başına takip öncesi faizi. Tutar tahmin gerektiriyorsa null: ödeme kümesi bilinmiyor, takipten önce ödeme var ya da
- * kalemlerin toplamı motorun kendi takip öncesi toplamını tutmuyor (yan alacağın faizi de işlemiş).
+ * kalemlerin toplamı motorun kendi takip öncesi toplamını tutmuyor (yan alacağın faizi de işlemiş; `sideItems` onları da kalem kalem okur).
  */
 /// <remarks>
 /// Çağrıldığı yerler: readFilingEngine() → takip belgeleri ve /documents ödeme emri.
 /// </remarks>
-export function accruedBeforeFiling(balance: Pick<CaseBalanceResult, 'currencyResults' | 'paymentsInScope'>, filingDate: string): ReadonlyMap<string, AccruedBeforeFiling> | null {
+export function accruedBeforeFiling(balance: Pick<CaseBalanceResult, 'currencyResults' | 'paymentsInScope'>, filingDate: string, sideItems = false): ReadonlyMap<string, AccruedBeforeFiling> | null {
   if (!balance.paymentsInScope || balance.paymentsInScope.some(({ date }) => date < filingDate)) return null;
   const accrued = new Map<string, AccruedBeforeFiling>();
   for (const { currency, result } of balance.currencyResults) {
-    const raw = new Map<string, { from: string; sum: number }>();
+    const raw = new Map<string, { from: string; to: string; sum: number }>();
     for (const segment of result?.segments ?? []) {
-      if (segment.phase !== 'PRE_ENFORCEMENT' || (segment.component ?? 'PRINCIPAL') !== 'PRINCIPAL' || !(segment.days > 0)) continue;
+      if (segment.phase !== 'PRE_ENFORCEMENT' || (!sideItems && (segment.component ?? 'PRINCIPAL') !== 'PRINCIPAL') || !(segment.days > 0)) continue;
       const known = raw.get(segment.claimBucketId);
       raw.set(segment.claimBucketId, {
         from: known && known.from < segment.periodStart ? known.from : segment.periodStart,
+        to: known && known.to > segment.periodEnd ? known.to : segment.periodEnd,
         sum: (known?.sum ?? 0) + segment.segmentInterest,
       });
     }
     let total = 0;
-    for (const [id, { from, sum }] of raw) {
+    for (const [id, { from, to, sum }] of raw) {
       const amount = roundMoney(sum, RoundingMode.HALF_UP);
       total += cents(amount);
-      accrued.set(id, { from, amount, currency });
+      accrued.set(id, { from, amount, currency, ...(to < filingDate ? { to } : {}) });
     }
     if (total !== cents(result?.preEnforcementInterest ?? 0)) return null;
   }
@@ -91,7 +95,7 @@ export function withAccruedInterest({ claims, interestInfo: info }: FiledClaim, 
   const added = early.map(({ claimItemId, date }) => {
     const row = accrued?.get(claimItemId);
     if (!row || row.from !== date || row.currency !== totals.currency || !(row.amount > 0)) throw accruedInterestRequired();
-    return { type: 'INTEREST', description: `İşlemiş faiz (${trDate(date)} - ${trDate(filingDate)})`, amount: row.amount, currency: row.currency };
+    return { type: 'INTEREST', description: `İşlemiş faiz (${trDate(date)} - ${trDate(row.to ?? filingDate)})`, amount: row.amount, currency: row.currency };
   });
   const claimItems = [...claims.claimItems, ...added];
   const { startsFrom: _from, startDates: _dates, itemStarts: _starts, ...rest } = info;
@@ -101,6 +105,33 @@ export function withAccruedInterest({ claims, interestInfo: info }: FiledClaim, 
     interestInfo: later
       ? { ...rest, startsFrom: 'DATES', startDates: starts.map(({ amount, currency, date }) => ({ amount, currency, date: date < filingDate ? filingDate : date })) }
       : rest,
+  };
+}
+
+/**
+ * Takip kuruyla Türk Lirasına çevrilen alacak (owner kararı 31.12.2026, soru 6-B): takip gününe kadar işlemiş döviz faizi dövizle ayrı
+ * satır olur, Türk Lirası faizi takip gününden istenir. `starts`: kalemlerin istenen başlangıçları. Takipten önce başlayan bir kalemin
+ * döviz faizi motordan okunamıyorsa belge durur.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), readCaseDocumentAmounts() → çevrilen döviz alacağı.</remarks>
+export function withFxAccruedInterest(
+  { claims, interestInfo: info }: FiledClaim,
+  accrued: readonly CaseBalanceFxInterest[] | undefined,
+  starts: ReadonlyArray<{ claimItemId: string; amount: number; currency: string; startDate: string | null }>,
+): FiledClaim {
+  const { filingDate, totals } = claims;
+  const { parts } = DOCUMENT_TEXTS.DOVIZ_TL_IKI_DONEM;
+  const added = starts.filter(({ startDate }) => startDate !== null && startDate < filingDate).map(({ claimItemId, startDate }) => {
+    const row = accrued?.find((item) => item.claimItemId === claimItemId);
+    if (!row || row.periods[0]?.from !== startDate || row.currency !== totals.currency || !(row.amount > 0)) throw accruedInterestRequired();
+    return { type: 'INTEREST', description: fillText(parts.row, { baslangic: trDate(startDate!), takip: trDate(filingDate) }), amount: row.amount, currency: row.currency };
+  });
+  const claimItems = [...claims.claimItems, ...added];
+  const { startsFrom: _from, startDates: _dates, itemStarts: _starts, fxInterestBeforeFiling: _early, ...rest } = info;
+  const days = starts.map(({ amount, currency, startDate }) => ({ amount, currency, date: startDate && startDate > filingDate ? startDate : filingDate }));
+  return {
+    claims: { ...claims, claimItems, totals: computeTemplateTotals(claimItems, totals.currency) },
+    interestInfo: days.some(({ date }) => date > filingDate) ? { ...rest, startsFrom: 'DATES', startDates: days } : rest,
   };
 }
 

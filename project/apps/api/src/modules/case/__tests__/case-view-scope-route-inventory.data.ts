@@ -1053,6 +1053,11 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /tebligat/electronic-channel/:tcVkn", "DOSYA_DISI", "dış sistem sorgusu (DB okumaz)"],
     ["PUT /tebligat/:id", "KAPILI", ""],
   ],
+  "template-engine/document-text.controller.ts": [
+    ["GET /document-texts", "DOSYA_DISI", "büronun belge metinleri; örnekler sentetik, dosya kimliği almaz"],
+    ["POST /document-texts/:anahtar/karar", "DOSYA_DISI", "metin onayı; yalnız büronun mali yetki sahibi, dosya kimliği almaz"],
+    ["GET /template-engine/case/:caseId/onay-taslagi", "KAPILI", ""],
+  ],
   "template-engine/takip-uyap-dispute.controller.ts": [
     ["GET /template-engine/cases/:caseId/uyap-farki", "KAPILI", ""],
     ["POST /template-engine/cases/:caseId/uyap-farki/karar", "KAPILI", ""],

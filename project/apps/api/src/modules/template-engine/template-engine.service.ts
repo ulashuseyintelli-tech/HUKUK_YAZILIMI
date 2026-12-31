@@ -53,7 +53,7 @@ import {
 } from './interest-rate-gate';
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
-import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
@@ -62,9 +62,14 @@ import { previewCekFormation, type CekFormationPreviewInput } from '../claim-ite
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
-import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
+import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filingInterestOf, readFilingSelection, type FilingInterestLine } from './filing-claims';
 import type { PrintedClaimAmounts } from './payment-order-parity';
-import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE, withAccruedInterest } from './accrued-interest';
+import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE } from './accrued-interest';
+import { previewWordHeader, withPdfPreviewMark, withWordWatermark } from './approval-preview';
+import { DOCUMENT_TEXT_KEYS, type DocumentTextKey } from './document-text-registry';
+import { readApprovedTexts } from './document-text-approval';
+import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
+import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
@@ -110,22 +115,9 @@ type CaseDataPurpose = {
   readonly actorUserId?: string;
   /** Yalnız talep cümlesi okunur: hesap kaydını belgeyi üreten çağıran bir kez saklar. */
   readonly demandOnly?: boolean;
+  /** Onay bekleyen metnin ön izlemesi: metin onayı aranmaz, hesap kaydı ve kimlik erişimi oluşmaz; öteki bütün kapılar geçerlidir. */
+  readonly preview?: boolean;
 } | 'PETITION' | 'CASE';
-
-/** Takip talebine giren ham kayıtlar; sırası `filingClaimsOf()` satırlarıyla aynıdır. */
-const filingRows = (caseRecord: { claimItems?: any[] | null; dues?: any[] | null }): any[] =>
-  caseRecord.claimItems?.length ? caseRecord.claimItems.filter((item) => isTemplateEligibleClaimItem(item)) : (caseRecord.dues ?? []);
-
-/** Kalemin ham faiz isteği; eski satırın (Due) "faiz işlemez" kaydını `declinesInterest` okur. */
-const demandItemOf = (item: any): InterestDemandItem => ({
-  type: item.type || item.itemType || 'PRINCIPAL',
-  interestAccrualStatus: item.interestAccrualStatus,
-  interestType: item.interestType,
-  interestTypeCode: item.interestTypeCode,
-  accruesInterest: item.accruesInterest,
-  interestRate: item.interestRate,
-  interestStartDate: item.interestStartDate,
-});
 
 /** Şablon metnindeki faiz yerleri (interestClause / interestStatement). */
 const CLAUSE_MARK = /\{\{interestInfo\.clause\}\}/g;
@@ -301,6 +293,8 @@ export interface TemplateData {
   unwrittenClaim?: UnwrittenClaim;
   /** Yalnız karma dosyada: faizli ve faizsiz kısmın ayrı hesabı (soru 53-A). */
   interestSplit?: SplitInterestDemand;
+  /** Onay bekleyen taslak ön izlemesi: belgede geçen, onayı aranan metinler. */
+  previewTexts?: DocumentTextKey[];
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -759,6 +753,10 @@ export class TemplateEngineService {
     const printsInterest = document !== undefined && printsInterestDemand(document.type, document.format);
     let interestInfo: TemplateData['interestInfo'] = INTEREST_NOT_RESOLVED;
     let itemDemands: ItemInterestDemand[] | undefined;
+    let principalLines: FilingInterestLine[] | undefined;
+    const filedRows = rows.map((record) => ({ record, demand: demandItemOf(record) }));
+    let texts: ReadonlySet<DocumentTextKey> = new Set();
+    let previewTexts: DocumentTextKey[] | undefined;
     // Hesap motorunun takip günü sonucu: oran motorun satırından yazılır, motor duruyorsa belge de durur (T-04, T-07)
     let engine: Awaited<ReturnType<typeof readFilingEngine>> = null;
     if (document || purpose === 'CASE') {
@@ -775,19 +773,28 @@ export class TemplateEngineService {
         const { itemDemands: perItem, ...resolved } = await (document ? stopWithoutRate(resolve) : this.withoutRate(resolve));
         [interestInfo, itemDemands] = [resolved, perItem];
       }
+      // Yan alacağın kendi faizi ve çevrilen döviz alacağının ham günü UYAP dosyasıyla kalem kalem karşılaştırılır (soru 6-B, 19-A)
+      if (interestDemanded && filingDate && interestInfo.accrual === 'ACCRUES' && !interestInfo.rateStop && (interestInfo.fxInterestBeforeFiling || interestSplit)) {
+        principalLines = await filingInterestLines(this.prisma, tenantId, caseRecord, claims, selection.kind, { ...interestInfo, itemDemands });
+        itemDemands = await comparedDemands(this.rateProvider, tenantId, caseRecord, filedRows, principalLines, filingDate, itemDemands, Boolean(interestInfo.fxInterestBeforeFiling));
+      }
       if (!interestDemanded) interestInfo = interestInfo.accrual === 'ACCRUES' ? interestInfo : { ...NO_INTEREST_DEMAND, ...(interestInfo.statement ? { statement: interestInfo.statement } : {}) };
     }
     if (printsInterest) {
       // Soru 10-B: UYAP kodu eksikse yalnız UYAP'a yüklenen biçim durur; metin, Word ve PDF öteki bütün kapılardan geçer
       if (interestDemanded) assertNoInterestOnInterest(caseRecord);
-      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo);
+      // Onaylı belge metinleri yalnız metin, PDF ve Word'de basılır; UYAP biçimi bu ayrımı taşımaz, onaydan sonra da durur
+      if (interestDemanded && !isUyapFileFormat(document!.format)) texts = document!.preview ? new Set(DOCUMENT_TEXT_KEYS) : await readApprovedTexts(this.prisma, tenantId);
+      if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, texts);
       if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
       // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
-      await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
+      await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded, false, texts.has('FAIZ_KALEM_KALEM'), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KALEM_KALEM'])));
       if (interestDemanded) assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
-      if (interestSplit && (!splitInterestSentenceApproved() || ['XML', 'UDF'].includes(document!.format))) throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems));
+      if (interestSplit && !texts.has('FAIZ_KARMA') && !texts.has('FAIZ_KALEM_KALEM')) {
+        throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KARMA']));
+      }
       if (interestDemanded !== (interestInfo.accrual === 'ACCRUES')) {
         throw new BadRequestException({ code: INTEREST_CONTRADICTORY_CODE, message: INTEREST_CONTRADICTORY_MESSAGE });
       }
@@ -796,18 +803,32 @@ export class TemplateEngineService {
     if (documentType || purpose === 'PETITION') assertClaimFullyWritten(unwrittenClaim);
     // Soru 13-A: takip öncesi faiz ayrı satır olur, cümle takip gününden başlar. UYAP karşılaştırması ('CASE') kayıttaki ham günü okur.
     let filed = { claims, interestInfo };
+    const interestLines = printsInterest && interestDemanded && !engine?.stop && !isUyapFileFormat(document!.format)
+      ? await interestLinesOf(this.rateProvider, tenantId, caseRecord, filedRows, principalLines ?? (await filingInterestLines(this.prisma, tenantId, caseRecord, claims, selection.kind, { ...interestInfo, itemDemands })), engine, filingDate)
+      : [];
     const outputGates = (prints: boolean) => {
       if (interestDemanded) {
         assertNoInterestOnInterest(caseRecord);
-        assertNoFxInterestBeforeFiling(interestInfo);
+        assertNoFxInterestBeforeFiling(interestInfo, texts);
         if (prints) assertEarlyStartConfirmed(caseRecord, filingDate, selection.kind);
       }
-      const written = interestDemanded && !engine?.stop ? withAccruedInterest({ claims, interestInfo }, engine?.accrued) : { claims, interestInfo };
-      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine });
+      const written = interestDemanded && !engine?.stop ? withFiledInterest({ claims, interestInfo }, interestLines, engine, interestSplit) : { claims, interestInfo };
+      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine, texts });
       if (document) filed = written;
       return fx;
     };
     let fxClaim = document ? outputGates(printsInterest) : null;
+    let writtenSplit = interestSplit;
+    if (interestLines.length > 0) {
+      const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
+      const pending = [...new Set([...plan.required, ...plan.explanations])].filter((key) => document!.preview || !texts.has(key));
+      if (document!.preview && pending.length === 0) throw noPendingTextError();
+      const missing = plan.required.filter((key) => !texts.has(key));
+      if (missing.length > 0) throw textPendingError(missing);
+      filed = { ...filed, interestInfo: plan.info };
+      writtenSplit = plan.info.written?.clause ? null : plan.split;
+      if (document!.preview) previewTexts = pending;
+    } else if (document?.preview) throw noPendingTextError();
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {
       try {
@@ -838,7 +859,7 @@ export class TemplateEngineService {
     // K-14: belgenin dayandığı hesap, bütün ret kapılarından sonra saklanır
     const usedRateIds = [...(engine?.rates.values() ?? [])].map(({ rateId }) => rateId);
     const calculationRecordId =
-      document && !document.demandOnly && filingDate && hasClaimItemRecords
+      document && !document.demandOnly && !document.preview && filingDate && hasClaimItemRecords
         ? await keepDocumentCalculation(
             this.prisma,
             this.calculationRecords,
@@ -930,7 +951,8 @@ export class TemplateEngineService {
       ...(calculationRecordId ? { calculationRecordId } : {}),
       ...(outputStop ? { outputStop } : {}),
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
-      ...(interestSplit ? { interestSplit } : {}),
+      ...(writtenSplit ? { interestSplit: writtenSplit } : {}),
+      ...(previewTexts ? { previewTexts } : {}),
       ...(interestOutsideItems ? { interestOutsideItems } : {}),
       ...(unwrittenClaim ? { unwrittenClaim } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
@@ -974,7 +996,7 @@ export class TemplateEngineService {
       undecided,
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
       ...(data.unwrittenClaim ? { unwrittenClaim: data.unwrittenClaim } : {}),
-      ...(data.interestSplit && !splitInterestSentenceApproved() ? { awaitsSplitSentence: mixedInterestPendingMessage(filingRows(recorded).map(demandItemOf)) } : {}),
+      ...(data.interestSplit ? { awaitsSplitSentence: mixedInterestPendingMessage(filingRows(recorded).map(demandItemOf)) } : {}),
       ...(data.interestInfo.rateStop ? { rateStop: data.interestInfo.rateStop } : {}),
       unverifiedCodes: this.unverifiedCodesOf(demanded, data.interestInfo, filingRows(recorded).map(demandItemOf)),
       ...(data.outputStop ? { belgeEngeli: data.outputStop } : {}),
@@ -1012,6 +1034,8 @@ export class TemplateEngineService {
     { interestInfo: info, itemDemands, filingDate, totals }: Pick<TemplateData, 'interestInfo' | 'itemDemands' | 'filingDate' | 'totals'>,
     demanded: boolean,
     incomplete = false,
+    itemized = false,
+    stopDetail: object = {},
   ): TakipTalebiInterestClaim {
     const demanding = filingRows(record).filter((row) => itemDemandsInterest(demandItemOf(row)));
     const only = <T>(values: readonly T[]): T | undefined => (new Set(values).size === 1 ? values[0] : undefined);
@@ -1019,8 +1043,8 @@ export class TemplateEngineService {
     const source = info.components?.length === 1 ? info.components[0] : info;
     const starts =
       info.startsFrom === 'VADE' ? demanding.map((row) => interestDay(row.dueDate)) : info.startsFrom === 'DATES' ? (info.startDates ?? []).map(({ date }) => date) : [filingDate || null];
-    if (!incomplete && demanded && !itemDemandsWritable(info)) {
-      throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_COMPARABLE_MESSAGE });
+    if (!incomplete && demanded && !itemized && !itemDemandsWritable(info)) {
+      throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_COMPARABLE_MESSAGE, ...stopDetail });
     }
     const code = source.interestTypeCode;
     const nameOf = (own: InterestTypeCode, written: string | null | undefined) => {
@@ -1039,6 +1063,7 @@ export class TemplateEngineService {
       currency: totals.currency,
       principal: totals.principal,
       sideTotal: totals.total - totals.principal,
+      ...(info.fxInterestBeforeFiling ? { onTlEquivalent: true as const } : {}),
       ...takipTalebiItems(record, demandOf),
     };
   }
@@ -2373,6 +2398,16 @@ Borclu: ............................    Yediemin: ..............................
     return this.renderCasePdf(caseData, documentType);
   }
 
+  /**
+   * Onay bekleyen metnin filigranlı ön izlemesi. Metin onayı dışındaki bütün kapılar geçerlidir; belge kaydı, hesap kaydı ve kimlik
+   * erişimi oluşmaz (alacaklının numarası maskeli yazılır). UYAP biçimi yoktur.
+   */
+  /// <remarks>Çağrıldığı yerler: DocumentTextController.preview() → GET /template-engine/case/:caseId/onay-taslagi.</remarks>
+  async generateApprovalPreview(caseId: string, documentType: CaseDocumentType, format: 'pdf' | 'docx', tenantId: string, actorUserId?: string): Promise<Buffer> {
+    const data = await this.getCaseData(caseId, tenantId, undefined, { type: documentType, format: format === 'pdf' ? 'PDF' : 'DOCX', actorUserId, preview: true });
+    return format === 'pdf' ? this.renderCasePdf(data, documentType) : withWordWatermark(await this.renderCaseWord(data, documentType));
+  }
+
   private async renderCasePdf(
     caseData: TemplateData,
     documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri',
@@ -2395,7 +2430,7 @@ Borclu: ............................    Yediemin: ..............................
         doc = this.generateTakipTalebi(caseData);
     }
     
-    return this.textToPdf(doc.content, doc.title);
+    return this.textToPdf(doc.content, doc.title, Boolean(caseData.previewTexts));
   }
 
   /**
@@ -2437,7 +2472,7 @@ Borclu: ............................    Yediemin: ..............................
         doc = this.generateTakipTalebi(caseData);
     }
     
-    return this.textToWord(doc.content, doc.title);
+    return this.textToWord(doc.content, doc.title, Boolean(caseData.previewTexts));
   }
 
   /**
@@ -2971,7 +3006,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
 
     return new Promise((resolve, reject) => {
       try {
-        const pdfDoc = printer.createPdfKitDocument(docDefinition);
+        const pdfDoc = printer.createPdfKitDocument(data.previewTexts ? withPdfPreviewMark(docDefinition) : docDefinition);
         const chunks: Buffer[] = [];
         
         pdfDoc.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -2988,7 +3023,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
   /**
    * Text içeriğini PDF'e dönüştür
    */
-  private async textToPdf(content: string, title: string): Promise<Buffer> {
+  private async textToPdf(content: string, title: string, preview = false): Promise<Buffer> {
     // Gömülü Roboto (Türkçe ı İ ş Ş ğ Ğ): standart Courier WinAnsi'dir, bu harfleri bozar — bkz. template-pdf-fonts.ts
     const fonts = getTemplatePdfFonts();
 
@@ -3040,7 +3075,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
 
     return new Promise((resolve, reject) => {
       try {
-        const pdfDoc = printer.createPdfKitDocument(docDefinition);
+        const pdfDoc = printer.createPdfKitDocument(preview ? withPdfPreviewMark(docDefinition) : docDefinition);
         const chunks: Buffer[] = [];
         
         pdfDoc.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -3241,6 +3276,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
 
     const doc = new Document({
       sections: [{
+        ...(data.previewTexts ? { headers: previewWordHeader() } : {}),
         properties: {
           page: { margin: { top: 454, right: 567, bottom: 454, left: 567 } } // 0.8cm top/bottom, 1cm left/right
         },
@@ -3291,7 +3327,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
   /**
    * Text içeriğini Word (DOCX) dosyasına dönüştür
    */
-  private async textToWord(content: string, title: string): Promise<Buffer> {
+  private async textToWord(content: string, title: string, preview = false): Promise<Buffer> {
     // Önce içeriği temizle - sondaki boşlukları kaldır ve ardışık boş satırları birleştir
     const cleanedContent = content
       .trim() // Baş ve sondaki boşlukları kaldır
@@ -3339,6 +3375,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
 
     const doc = new Document({
       sections: [{
+        ...(preview ? { headers: previewWordHeader() } : {}),
         properties: {
           page: {
             margin: {
