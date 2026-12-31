@@ -6,15 +6,48 @@
  * Çağrıldığı yerler:
  * - CaseService.requestMinimumRecovery() → POST /cases/:id/dues/minimum-recovery (onay talebi)
  * - CaseService.assertSingleMinimumRecoveryInTx() → aynı talep ve onay yürütmesi
+ * - CaseService.assertMinimumRecoveryCurrentInTx() → talep ve onay yürütmesi (koşul ve tutar yeniden ölçülür)
+ * - ClaimItemService.updateFromUser(), OfficeApprovalDomainSyncService.applyClaimItemUpdateOrDelete() → belge numarası kilidi
  * </remarks>
  */
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { parseTtk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { type CreateDueDto, DueType } from './dto/case.dto';
 
 const REFERENCE_PREFIX = 'TTK 1530/7 giderim: ';
 export const minimumRecoveryReference = (claimItemId: string): string => `${REFERENCE_PREFIX}${claimItemId}`;
 export const isMinimumRecoveryReference = (value: unknown): value is string => typeof value === 'string' && value.startsWith(REFERENCE_PREFIX);
+
+/** Tekrar denetimi giderimi belge numarasından bulur: numara giderimden kaldırılamaz ve başka kaleme yazılamaz. */
+export function assertMinimumRecoveryReferenceKept(current: unknown, patch: { referenceNo?: unknown }): void {
+  if (patch.referenceNo === undefined || patch.referenceNo === current) return;
+  if (!isMinimumRecoveryReference(current) && !isMinimumRecoveryReference(patch.referenceNo)) return;
+  throw new ConflictException({
+    code: 'MINIMUM_RECOVERY_REFERENCE_LOCKED',
+    message: 'TTK m.1530/7 asgari giderim kaleminin belge numarası, kalemi alacağına bağlar; elle yazılamaz ve değiştirilemez.',
+  });
+}
+
+const descriptionOf = (year: number, sourceRef: string): string => `TTK m.1530/7 asgari giderim tutarı (${year}; ${sourceRef})`.slice(0, 200);
+
+/** Giderim kaleminin bağlı olduğu alacak ve ilan yılı; giderim kalemi değilse null, yılı okunmayan kayıt reddedilir. */
+export function minimumRecoveryRequestOf(due: Pick<CreateDueDto, 'sourceDocumentNo' | 'description'>): { claimItemId: string; year: number } | null {
+  if (!isMinimumRecoveryReference(due.sourceDocumentNo)) return null;
+  const year = /^TTK m\.1530\/7 asgari giderim tutarı \((\d{4}); /.exec(due.description ?? '')?.[1];
+  if (!year) throw changed();
+  return { claimItemId: due.sourceDocumentNo.slice(REFERENCE_PREFIX.length), year: Number(year) };
+}
+
+/** Kalem, bugünkü alacak ve onaylı ilanla kurulacak kalemle aynı değilse eski değer borca yazılmaz. */
+export function assertMinimumRecoveryUnchanged(due: CreateDueDto, current: CreateDueDto): void {
+  const same = (['type', 'amount', 'dueDate', 'description', 'sourceDocumentNo'] as const).every((field) => due[field] === current[field]);
+  if (!same) throw changed();
+}
+
+const changed = (): ConflictException => new ConflictException({
+  code: 'MINIMUM_RECOVERY_CHANGED',
+  message: 'Asgari giderim kalemi, alacağın bugünkü kaydıyla ya da yılın onaylı tutarıyla uyuşmuyor; kalem eklenmedi. Bekleyen talebi reddedip alacaktan yeniden talep açın.',
+});
 
 const stop = (message: string): BadRequestException => new BadRequestException({ code: 'MINIMUM_RECOVERY_NOT_AVAILABLE', message });
 
@@ -42,7 +75,7 @@ export function buildMinimumRecoveryDue(claim: MinimumRecoveryClaim, year: numbe
     type: DueType.TAZMINAT,
     amount: Number(approved.amount),
     dueDate: start,
-    description: `TTK m.1530/7 asgari giderim tutarı (${year}; ${approved.sourceRef})`.slice(0, 200),
+    description: descriptionOf(year, approved.sourceRef),
     sourceDocumentNo: minimumRecoveryReference(claim.id),
   } as CreateDueDto;
 }

@@ -17,7 +17,7 @@ import { rateToPercent, requiresFixedRate } from '@shared/types';
 import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
 import { midYearRateChange } from './claim-rate-records';
-import { contractRates, writtenRateDeclared } from './interest-choice';
+import { COMMERCIAL_LIMIT_CHAMBERS, COMMERCIAL_LIMIT_NOTE, contractRates, writtenRateDeclared } from './interest-choice';
 import { MAX_PAYMENT_TERM_DAYS, paymentTermDays } from './ttk1530-terms';
 import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
@@ -41,7 +41,8 @@ export interface ComparisonNeed {
 const percent = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 const LIMIT_NOTE =
-  'İş ticari değilse sınır uygulanır; kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi; alacak kalemindeki "Faiz karşılaştırması" iki tutarı gösterir ve gerekçeli seçim ister.';
+  `İş ticari değilse sınır uygulanır. ${COMMERCIAL_LIMIT_NOTE} ` +
+  'Kredi kartı borcunda bu sınırlar yerine 5464 sayılı Kanun m.26 geçerlidir. Oran kendiliğinden düşürülmedi; alacak kalemindeki "Faiz karşılaştırması" iki tutarı gösterir ve gerekçeli seçim ister.';
 /** 7589 sayılı Kanun m.10 ve m.26: 3095 m.1'in yeni hâli yayım gününde yürürlüğe girdi (RG 31.07.2026, 33326). */
 export const LEGAL_RATE_CHANGE_DAY = '2026-07-31';
 const TRANSITION_NOTE =
@@ -95,7 +96,7 @@ export function rateWarnings(
   buckets: readonly ClaimBucket[],
   rates: readonly RateEntry[],
   comparison: readonly RateEntry[],
-  bornOn: (id: string) => string | null,
+  days: { bornOn: (id: string) => string | null; bornUnknown: (id: string) => string | null; startedOn: (id: string) => string | null },
   asOfDate: string,
 ): RateWarning[] {
   const out: RateWarning[] = [];
@@ -106,7 +107,10 @@ export function rateWarnings(
     const { pieces } = buildRateLine(bucket, [...rates], start, end);
 
     if ((bucket.rateSchedule ?? []).some((row) => row.kind === 'DOVIZ_BANKA')) {
-      const changed = midYearRateChange(start, pieces.map((piece) => piece.from));
+      // İşlemiş faiz ayrı kalemse parçalar takip gününde başlar; değişim günleri faizin asıl başlangıcından aranır
+      const since = days.startedOn(bucket.id) ?? start;
+      const whole = buildRateLine(bucket, [...rates], since, end).pieces;
+      const changed = midYearRateChange(since, whole.filter((piece, i) => whole[i - 1]?.toExclusive === piece.from).map((piece) => piece.from));
       if (changed) {
         add('BANK_RATE_CHANGED_MID_YEAR', `Banka yazısındaki oran ${trDate(changed)} gününde, faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyor; oranın dönem başında belirlenip dönem boyunca sabit kalması gerekip gerekmediğini doğrulayın.`);
       }
@@ -149,11 +153,14 @@ export function rateWarnings(
       }
     }
     if (agreed.length > 0 && writtenRateDeclared(bucket)) {
-      add('INTEREST_CHOICE_RECORDED', 'Sözleşme oranı, işin iki tarafın da ticari işletmesiyle ilgili olduğu beyanına dayanan avukat seçimiyle uygulandı (TTK m.8/1). Türk Borçlar Kanunu m.88 ve m.120 sınırının ticari işte de uygulandığını söyleyen Yargıtay kararı vardır (6. HD, 25.02.2015, E. 2015/1512, K. 2015/1793).');
+      add('INTEREST_CHOICE_RECORDED', `Sözleşme oranı, işin iki tarafın da ticari işletmesiyle ilgili olduğu beyanına dayanan avukat seçimiyle uygulandı (TTK m.8/1). ${COMMERCIAL_LIMIT_NOTE} ${COMMERCIAL_LIMIT_CHAMBERS}`);
     } else if (agreed.length > 0) {
-      const day = bornOn(bucket.id) ?? bucket.startDate;
+      const day = days.bornOn(bucket.id) ?? bucket.startDate;
       const legal = rateRowOn(day, legalRates);
-      if (!legal) {
+      const unknown = days.bornUnknown(bucket.id);
+      if (unknown) {
+        add('CONTRACT_RATE_LIMIT_NOT_CHECKED', `Sözleşme oranının üst sınırı (TBK m.88 ve m.120) ölçülemedi: ${unknown}`);
+      } else if (!legal) {
         add('CONTRACT_RATE_LIMIT_NOT_CHECKED', `Sözleşme oranının üst sınırı denetlenemedi: ${trDate(day)} günü için kanuni oran kayıtlı değil.`);
       } else {
         for (const [kind, factor, article] of [['AKDI', 1.5, 'm.88'], ['TEMERRUT', 2, 'm.120']] as const) {

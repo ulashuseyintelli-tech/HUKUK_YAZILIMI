@@ -185,6 +185,30 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       });
     };
 
+    it('faiz takip gününden, önceki dönem işlemiş faiz kalemiyle istenmişse sınır kaydın başladığı günün oranıyla ölçülür', async () => {
+      const f = await fixture('islemis', { ...contract, amount: 177_777.43, originalAmount: 177_777.43, demandedAmount: 177_777.43, interestRate: 20, interestStartDate: day('2025-06-01'), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+      await prisma.case.update({ where: { id: f.caseId }, data: { caseDate: day('2025-06-01') } });
+      await legalRate(f.tenantId);
+      const office = await prisma.office.findFirstOrThrow({ where: { tenantId: f.tenantId } });
+      await prisma.rateSchedule.create({
+        data: {
+          ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'LEGAL_3095', annualRate: '0.090000', validFrom: day('2006-01-01'), validTo: day('2024-05-31'),
+          source: 'MANUAL', sourceRef: 'sentetik test oranı', versionHash: `islemis-${randomUUID()}`,
+        },
+      });
+      expect((await read(f)).body.data).toMatchObject({ kind: null, alternatives: [] });
+      await prisma.claimItem.create({
+        data: {
+          tenantId: f.tenantId, caseId: f.caseId, itemType: 'INTEREST', originalAmount: 50_111.43, demandedAmount: 50_111.43, amount: 50_111.43, currency: 'TRY', liableDebtorIds: [],
+          interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik', noInterestConfirmedById: f.requesterUserId, noInterestConfirmedAt: new Date(), interestStartDate: day('2023-03-17'), interestEndDate: day('2025-06-01'),
+        },
+      });
+      const got = await read(f);
+      expect(got.body.data.alternatives.map((a: any) => a.ratePercent)).toEqual([20, 13.5, 18]);
+      // 177.777,43 × 30 / 365 × oran
+      expect(got.body.data.alternatives.map((a: any) => a.interest)).toEqual([2_922.37, 1_972.6, 2_630.13]);
+    });
+
     it('iki hesap okunur, okuma yazmaz; sınırdaki oran iki kişi onayıyla yazılır; sonra sınır üstü oran yazılamaz', async () => {
       const f = await fixture('secim', contract);
       await legalRate(f.tenantId);

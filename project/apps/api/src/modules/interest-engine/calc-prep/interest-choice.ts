@@ -7,8 +7,8 @@
  *   YAZILI_ORAN ya da SINIR_ORANI. Sınır emredicidir: aşan oran yalnız iş iki tarafın da ticari işletmesiyle ilgiliyse
  *   (TTK m.8/1) ve bu, kaynağıyla beyan edildiyse seçilebilir. Aksi hâlde kullanıcı tercihi sınırı aşamaz.
  *
- * Yargıtay'da görüş ayrılığı vardır: 6. HD 25.02.2015, E. 2015/1512, K. 2015/1793 sınırı ticari işte de uygular; 3. HD,
- * E. 2017/9085, K. 2018/6024 tacirler arasında oranın serbestçe kararlaştırılabileceğini söyler. Ekran bunu yazar.
+ * Hukuk Genel Kurulu ticari işte bu sınırı uygulamaz; kira alacağında daire kararları ayrılır (`COMMERCIAL_LIMIT_NOTE`, `COMMERCIAL_LIMIT_CHAMBERS`).
+ * Oran kesilmez; not hesaba ve ekrana yazılır.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -83,6 +83,11 @@ export const LIMIT_FACTOR: Record<ContractRateKind, { factor: number; article: s
   AKDI: { factor: 1.5, article: 'm.88', label: 'akdi' },
   TEMERRUT: { factor: 2, article: 'm.120', label: 'temerrüt' },
 };
+/** Ticari işte sınır için içtihat notu; ekrandaki metin (web InterestChoiceModal) aynı kararları anar. */
+export const COMMERCIAL_LIMIT_NOTE =
+  'Yargıtay Hukuk Genel Kurulu, ticari işte Türk Borçlar Kanunu m.88 ve m.120 sınırını uygulamıyor (02.05.2019, E. 2017/1650, K. 2019/507, oy çokluğu); kira alacağında daire kararları ayrılıyor.';
+export const COMMERCIAL_LIMIT_CHAMBERS =
+  '8. HD, E. 2017/4277, K. 2017/16524 kararında sınırı tacir kiracıya da uyguladı, E. 2018/9456, K. 2018/13056 kararında sözleşme oranını esas aldı; 6. HD, E. 2015/1512, K. 2015/1793 sınırı ticari işte de uyguladı.';
 const EPSILON = 1e-9;
 
 export interface ExceededLimit { kind: ContractRateKind; highest: number; limit: number }

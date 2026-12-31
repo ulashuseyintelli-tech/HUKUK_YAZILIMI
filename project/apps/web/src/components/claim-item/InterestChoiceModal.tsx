@@ -97,7 +97,7 @@ export function InterestChoiceModal(props: ModalProps) {
                 </select>
               </label>
               {ticari === "HAYIR" && <p role="status" className="text-xs text-amber-800">Bu durumda TBK m.88 ve m.120 sınırı emredicidir; sınırı aşan yazılı oran seçilemez.</p>}
-              {ticari === "EVET" && <p role="status" className="text-xs text-amber-800">Yargıtay kararları ayrılıyor: 3. HD, E. 2017/9085, K. 2018/6024 tacirler arasında oranı serbest sayar; 6. HD, E. 2015/1512, K. 2015/1793 sınırı ticari işte de uygular.</p>}
+              {ticari === "EVET" && <p role="status" className="text-xs text-amber-800">Yargıtay Hukuk Genel Kurulu, ticari işte TBK m.88 ve m.120 sınırını uygulamıyor (02.05.2019, E. 2017/1650, K. 2019/507, oy çokluğu); yazılı oran kesilmez. Kira alacağında daire kararları ayrılıyor: 8. HD, E. 2017/4277, K. 2017/16524 kararında sınırı tacir kiracıya da uyguladı, E. 2018/9456, K. 2018/13056 kararında sözleşme oranını esas aldı. 6. HD, E. 2015/1512, K. 2015/1793 sınırı ticari işte de uyguladı.</p>}
               {veri.rateKindRequired && !secilen?.rateKind && (
                 <label htmlFor={`${id}-tur`} className="block text-xs">
                   Yazılı oranın türü

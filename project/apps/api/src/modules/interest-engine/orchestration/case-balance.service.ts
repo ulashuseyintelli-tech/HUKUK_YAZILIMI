@@ -61,7 +61,7 @@ import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBuc
 import { checkInstrumentClaims, checkInstrumentFeeStarts } from './negotiable-instrument-rules';
 import { judgmentFeeTypeUnconfirmed, judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
 import { checkPrincipalRecords } from './principal-record-check';
-import { splitRecordedInterest } from './recorded-interest';
+import { recordedInterestStart, splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
 import { mandatoryLimitStop } from '../calc-prep/interest-choice';
 import { comparisonNeeds, contractPeriodOverlap, overlapMessage, rateWarnings } from '../calc-prep/rate-warnings';
@@ -785,6 +785,15 @@ export class CaseBalanceService {
     // Senet takibinde vadeden başlayan faizin dayanağı vadedir (takip belgesinin kuralıyla aynı: assertEarlyStartConfirmed)
     const noteCase = caseRow.type === 'BOND' || ['SENET', 'KAMBIYO_SENET'].includes(caseRow.subCategory ?? '');
     const instrumentStarts = new Set([...instruments.confirmedStarts, ...(noteCase ? finalPrincipals.filter((bucket) => bucket.startDate === inputById.get(bucket.id)?.dueDate).map((bucket) => bucket.id) : [])]);
+    // Kayıtlı faiz ayrılırken başlangıç takip gününe alınır; sınır ve yıllık dönem faizin asıl başladığı günden ölçülür
+    const original = new Map(finalPrincipals.map((bucket) => [bucket.id, bucket]));
+    // Önceki dönem ayrı kalemle istenmişse alacağın kendi başlangıcı takip günü yazılmış olabilir; faiz kaydın gününde başlamıştır
+    const bearing = finalPrincipals.filter((bucket) => !bucket.nonAccruing);
+    const recordedStart = new Map(bearing.map((bucket) => [bucket.id, recordedInterestStart(
+      itemInputs.filter((item) => classifyCurrency(item.currency).currency === bucket.currency),
+      bearing.filter((other) => other.currency === bucket.currency).map((other) => ({ start: other.ibrazTarihi || other.startDate })),
+      filingDay,
+    )]));
     // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
     const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate, instrumentStarts });
     principalCarry.push(...split.carry);
@@ -1009,7 +1018,10 @@ export class CaseBalanceService {
           });
           continue;
         }
-        const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? null;
+        const earlier = (id: string): string | null => { const found = recordedStart.get(id); return found && 'day' in found ? found.day : null; };
+        const startedOn = (id: string): string | null => earlier(id) ?? (original.get(id)?.ibrazTarihi || original.get(id)?.startDate || null);
+        const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? earlier(id) ?? original.get(id)?.startDate ?? null;
+        const bornUnknown = (id: string): string | null => { const found = recordedStart.get(id); return !inputById.get(id)?.issueDate && found && 'unknown' in found ? found.unknown : null; };
         const comparison: RateEntry[] = [];
         for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
           comparison.push(...(await this.fetchRates({ ...need, currency: 'TRY', tenantId }, readContext)));
@@ -1031,7 +1043,7 @@ export class CaseBalanceService {
           });
           continue;
         }
-        warnings.push(...rateWarnings(group.buckets, rates, comparison, bornOn, asOfDate));
+        warnings.push(...rateWarnings(group.buckets, rates, comparison, { bornOn, bornUnknown, startedOn }, asOfDate));
         const request: CalculationRequest = {
           caseId,
           claimBuckets: group.buckets,
