@@ -22,6 +22,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { TemplateEngineModule } from '../../template-engine/template-engine.module';
 import { CaseModule } from '../case.module';
+import { metinOnayla, SABIT_METINLER } from '../../../../test/belge-metni-onayi';
 
 /**
  * Dosya açılışında takip sınıflandırması (#2847 bulgusu) — GERÇEK HTTP + disposable PostgreSQL.
@@ -118,6 +119,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     const user = await prisma.user.create({
       data: { tenantId, email: `cls-${label}-${suffix}@example.test`, name: 'Cls', surname: 'Aktor', role: 'ADMIN' },
     });
+    await metinOnayla(prisma, tenantId, user.id, ...SABIT_METINLER); // resmî ihtar metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `CLS keşideci ${label}` } as never });
     const takipTuru = async (code: string, name: string) => (await prisma.lookupTakipTuru.create({ data: { tenantId, code, name } })).id;
     const lookups = {
