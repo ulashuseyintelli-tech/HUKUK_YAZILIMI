@@ -52,6 +52,8 @@ export function DocumentGenerator({
   const [downloading, setDownloading] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [previewContent, setPreviewContent] = useState<string | null>(null);
+  /** S44: hazır ihtar metninin sürümü ve onay durumu; sunucu bildirmediyse boştur. */
+  const [previewTextNotice, setPreviewTextNotice] = useState<string | null>(null);
   const [previewTitle, setPreviewTitle] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [documentStatus, setDocumentStatus] = useState<{
@@ -154,7 +156,7 @@ export function DocumentGenerator({
           title: "ÖDEME EMRİ",
           category: "ODEME_EMRI",
           subCategory: "GENEL",
-          iikMaddesi: "İİK m.32",
+          iikMaddesi: "İİK m.60",
           isRecommended: true,
         },
       ]);
@@ -170,6 +172,7 @@ export function DocumentGenerator({
         `/documents/case/${caseId}/generate/${templateCode}`
       );
       setPreviewContent(response.data.content);
+      setPreviewTextNotice(response.data.officialText?.message ?? null);
       setPreviewTitle(response.data.title);
     } catch (err: any) {
       setError(err.message || "Önizleme yüklenemedi");
@@ -196,6 +199,7 @@ export function DocumentGenerator({
 
       // İçeriği önizleme olarak göster
       setPreviewContent(response.data.content);
+      setPreviewTextNotice(response.data.officialText?.message ?? null);
       setPreviewTitle(response.data.title);
     } catch (err: any) {
       setError(err.message || "Belge oluşturulurken hata oluştu");
@@ -582,6 +586,11 @@ export function DocumentGenerator({
                 </button>
               </div>
             </div>
+            {previewTextNotice && (
+              <p role="note" className="px-4 py-2 border-b bg-amber-50 text-sm text-amber-800 flex-shrink-0">
+                {previewTextNotice}
+              </p>
+            )}
             <div className="p-6 overflow-y-auto flex-1 bg-gray-50">
               <div className="bg-white border shadow-sm rounded p-6 min-h-full">
                 <pre className="whitespace-pre-wrap font-serif text-sm leading-relaxed">

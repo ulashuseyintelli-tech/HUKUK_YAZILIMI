@@ -294,6 +294,21 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     }
   });
 
+  it('S46: hazır ihtar alanı dosyanın kendi yolunun paragrafını basar; ekrana metnin sürümü ve onay beklediği gider', async () => {
+    const hazir = await template('ODEME_EMRI_HAZIR', 'ODEME_EMRI', '{{paymentOrderNotice}}');
+    const elle = await template('ODEME_EMRI_ALANLI', 'ODEME_EMRI', '{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
+    for (const [data, extra, key, metin] of [
+      [{}, {}, 'ODEME_EMRI_ILAMSIZ', /7 GÜN içinde.*icra dairesine bildirmeniz/], [{ proceedingType: 'CAMBIO' }, { instrument: 'BONO' }, 'ODEME_EMRI_KAMBIYO', /10 GÜN içinde.*5 GÜN içinde icra mahkemesine/],
+      [{ proceedingType: 'MORTGAGE' }, {}, 'ODEME_EMRI_IPOTEK', /30 GÜN içinde.*taşınmazın satışını/],
+    ] as Array<[Record<string, unknown>, { instrument?: string }, string, RegExp]>) {
+      const caseId = await seedCase(data, [FAIZSIZ], extra);
+      const { body } = await get(`/documents/case/${caseId}/generate/${hazir}`).expect(200);
+      expect(body.content).toMatch(metin);
+      expect(body.officialText).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringContaining('avukat onayını bekliyor') });
+      expect((await get(`/documents/case/${caseId}/generate/${elle}`).expect(200)).body).not.toHaveProperty('officialText');
+    }
+  });
+
   it('haciz müzekkeresi ve satış talebi hedefi yazılmadan yer tutucuyla çıkmaz', async () => {
     const caseId = await seedCase({}, [FAIZSIZ]);
     const haciz = (body: object) => ({ x: () => post(`/documents/case/${caseId}/seizure-notice`, body) });

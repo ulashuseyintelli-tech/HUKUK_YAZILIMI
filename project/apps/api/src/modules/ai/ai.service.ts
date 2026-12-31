@@ -300,7 +300,7 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
       case 'WAITING_RESPONSE':
         suggestions.push({
           action: 'Tebligat durumunu kontrol et',
-          reasoning: '10 günlük ödeme süresi takibi gerekli',
+          reasoning: 'Tebliğ tarihine göre ödeme ve itiraz süresi takip edilmeli (süre takip yoluna göre değişir)',
           confidence: 90,
           priority: 'MEDIUM',
           estimatedImpact: 'Süre dolunca haciz aşamasına geçilebilir',

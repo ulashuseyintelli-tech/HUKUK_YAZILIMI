@@ -13,6 +13,9 @@ import {
 export type KambiyoSenetType = "BONO" | "POLICE" | "CEK";
 export type KambiyoTakipYolu = "HACIZ" | "IFLAS";
 
+/** Kambiyo haczinin süreleri; sunucudaki karşılığı `legal-period-rule-matrix` (CAMBIO). */
+const HACIZ_PERIOD_NOTE = "Ödeme süresi 10 gün, itiraz ve şikâyet süresi 5 gündür (İİK m. 168)";
+
 interface KambiyoWizardResult {
   senetType: KambiyoSenetType;
   takipYolu: KambiyoTakipYolu;
@@ -66,7 +69,7 @@ export function KambiyoWizard({ onComplete, onSkip, onBack }: KambiyoWizardProps
             warnings: [
               "Bono vadesinin geçmiş olması gerekir",
               "Protesto çekilmesi gerekebilir (ciranta takibi için)",
-              "5 günlük ödeme süresi vardır"
+              HACIZ_PERIOD_NOTE
             ],
             tips: [
               "Bono aslını saklamayı unutmayın",
@@ -86,7 +89,7 @@ export function KambiyoWizard({ onComplete, onSkip, onBack }: KambiyoWizardProps
             warnings: [
               "Poliçenin kabul edilmiş olması gerekir",
               "Protesto zorunluluğu vardır",
-              "5 günlük ödeme süresi vardır"
+              HACIZ_PERIOD_NOTE
             ],
             tips: [
               "Kabul şerhini kontrol edin",
@@ -107,7 +110,7 @@ export function KambiyoWizard({ onComplete, onSkip, onBack }: KambiyoWizardProps
             warnings: [
               "Çekin ibraz süresinde bankaya ibraz edilmiş olması gerekir",
               "Karşılıksız şerhi veya banka yazısı gereklidir",
-              "5 günlük ödeme süresi vardır"
+              HACIZ_PERIOD_NOTE
             ],
             tips: [
               "Karşılıksız şerhini kontrol edin",
@@ -242,7 +245,7 @@ export function KambiyoWizard({ onComplete, onSkip, onBack }: KambiyoWizardProps
                 <p className="font-medium mb-1">Kambiyo Takibi Hakkında:</p>
                 <ul className="space-y-1">
                   <li>• Kambiyo senetleri için özel takip yolu (İİK m.167-176)</li>
-                  <li>• 5 günlük ödeme süresi verilir</li>
+                  <li>• {HACIZ_PERIOD_NOTE}</li>
                   <li>• İtiraz icrayı durdurmaz (satış dışında)</li>
                 </ul>
               </div>
@@ -272,7 +275,7 @@ export function KambiyoWizard({ onComplete, onSkip, onBack }: KambiyoWizardProps
                 Standart kambiyo takibi (İİK m.167)
               </div>
               <div className="mt-2 text-xs text-green-600">
-                • 5 gün ödeme süresi<br/>
+                • 10 gün ödeme, 5 gün itiraz süresi<br/>
                 • Hızlı haciz imkanı
               </div>
             </button>

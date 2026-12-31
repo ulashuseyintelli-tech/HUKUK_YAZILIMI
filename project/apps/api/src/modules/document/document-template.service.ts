@@ -1,4 +1,5 @@
 import { assertStoredPeriodsMatch, paymentOrderPeriodVariables, PERIOD_PLACEHOLDER } from '../template-engine/payment-order-notice';
+import { officialTextNotice, type OfficialTextNotice } from '../template-engine/official-notice-texts';
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -27,6 +28,8 @@ export interface TemplateVariables {
   /** Ödeme emrinin yasal süreleri (gün); yalnız ödeme emri şablonunda dolar. */
   paymentDays?: string;
   objectionDays?: string;
+  /** Takip yolunun hazır ihtar paragrafı; yalnız ödeme emri şablonunda dolar. */
+  paymentOrderNotice?: string;
   
   // İcra Dairesi
   executionOffice?: {
@@ -464,6 +467,17 @@ export class DocumentTemplateService {
     return isCaseProceedingTemplate(template) ? findIlamRecordWarning(this.prisma, caseId, tenantId) : null;
   }
 
+  /** Hazır ihtar paragrafını basan ödeme emri şablonunda metnin sürümü ve onay durumu (öteki şablonda null). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentController.generateFromTemplate()
+  /// </remarks>
+  async findOfficialTextNotice(caseId: string, tenantId: string, template: { templateContent: string }): Promise<OfficialTextNotice | null> {
+    if (!/\{\{\s*paymentOrderNotice\s*\}\}/.test(template.templateContent)) return null;
+    const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
+    return path && officialTextNotice(`ODEME_EMRI_${path}`);
+  }
+
   // Belge üret
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -475,7 +489,7 @@ export class DocumentTemplateService {
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
     const isProceeding = isCaseProceedingTemplate(template);
     let outputStop: { code: string; message: string } | null = null;
-    let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays'> | undefined;
+    let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays' | 'paymentOrderNotice'> | undefined;
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
       if (String(template.category) === 'ODEME_EMRI' || template.code.includes('ODEME_EMRI')) {

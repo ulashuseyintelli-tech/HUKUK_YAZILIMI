@@ -97,3 +97,32 @@ describe('S44: metin sürümü', () => {
     }
   });
 });
+
+describe('S46: süre merkezden gelir', () => {
+  const kaynak = (yol: string) => readFileSync(join(__dirname, '../../../..', yol), 'utf8');
+  const YOLLAR: PaymentOrderPath[] = ['ILAMSIZ', 'KAMBIYO', 'TASINIR_REHNI', 'IPOTEK', 'IFLAS_ADI', 'IFLAS_KAMBIYO'];
+  const hazir = [...kaynak('prisma/seed-document-templates.ts').matchAll(/code: '(\w+)'[\s\S]*?templateContent: `([\s\S]*?)`/g)].map(([, code, metin]) => [code, metin] as const);
+
+  it('kurulumla gelen bütün ödeme emri şablonları altı takip yolunun hepsinde süre denetiminden geçer', () => {
+    const emirler = hazir.filter(([code]) => code.startsWith('ODEME_EMRI'));
+    expect(emirler.map(([code]) => code)).toEqual(['ODEME_EMRI_GENEL', 'ODEME_EMRI_NAFAKA', 'ODEME_EMRI_DOVIZ']);
+    for (const [, metin] of emirler) for (const yol of YOLLAR) expect(() => assertStoredPeriodsMatch(metin, yol)).not.toThrow();
+  });
+
+  it('hazır şablonlarda ve belge metinlerinde elle yazılmış gün sayısı yoktur', () => {
+    const ELLE = /(?<![\w$}{])\d+\s*(?:\([^)]*\)\s*)?g[uü]n(?:l[uü]k)?\b/gi;
+    for (const [code, metin] of hazir) expect({ code, bulunan: metin.match(ELLE) }).toEqual({ code, bulunan: null });
+    for (const yol of ['src/modules/document/template.service.ts', 'src/modules/template-engine/template-engine.service.ts', 'src/modules/ai/ai-document.service.ts', 'src/modules/ai/ai.service.ts']) {
+      const satirlar = kaynak(yol).split('\n').filter((satir) => !/^\s*(\/\/|\*|\/\*)/.test(satir));
+      expect({ yol, bulunan: satirlar.flatMap((satir) => satir.replace(/\/\/.*$/, '').match(ELLE) ?? []) }).toEqual({ yol, bulunan: [] });
+    }
+  });
+
+  it('89/3 muhatabına on beş gün tanınır: sekizinci günde süre dolmuş sayılmaz, on altıncı günde dolar', () => {
+    const servis = new ThirdPartyService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const once = (gun: number) => new Date(Date.now() - gun * 86_400_000);
+    expect(servis.getIhbarnameStatus({ ihbarname89_3_date: once(8) })).toMatchObject({ nextAction: 'WAIT_RESPONSE' });
+    expect(servis.getIhbarnameStatus({ ihbarname89_3_date: once(16) })).toMatchObject({ nextAction: 'COMPLETED' });
+    expect(servis.getIhbarnameStatus({ ihbarname89_2_date: once(8) })).toMatchObject({ nextAction: 'SEND_89_3' });
+  });
+});

@@ -276,14 +276,14 @@ const numberOf = (text: string): number | null => {
   return words.length > 0 && words.join('') === text.replace(/\s+/g, '') ? words.reduce((sum, word) => sum + NUMBER_WORDS[word], 0) : null;
 };
 
-/** Şablonda yasal sürenin yazılacağı yer tutucular; değeri dosyanın takip yolundan gelir. */
+/** Şablonda yasal sürenin ve ihtar paragrafının yazılacağı yer tutucular; değeri dosyanın takip yolundan gelir. */
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - DocumentTemplateService.generateDocument()
 /// </remarks>
-export const paymentOrderPeriodVariables = (path: PaymentOrderPath): { paymentDays: string; objectionDays: string } =>
-  ({ paymentDays: String(PAYMENT_ORDER_PERIODS[path].payment), objectionDays: String(PAYMENT_ORDER_PERIODS[path].objection) });
-export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays)\b/;
+export const paymentOrderPeriodVariables = (path: PaymentOrderPath): { paymentDays: string; objectionDays: string; paymentOrderNotice: string } =>
+  ({ paymentDays: String(PAYMENT_ORDER_PERIODS[path].payment), objectionDays: String(PAYMENT_ORDER_PERIODS[path].objection), paymentOrderNotice: paymentOrderNoticeText(path) });
+export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays|paymentOrderNotice)\b/;
 
 /**
  * Kayıtlı ödeme emri şablonunun süresi dosyanın takip yoluna uymuyorsa ya da okunamıyorsa belge durur. Ödeme ve itiraz süresi farklı olan
@@ -296,7 +296,7 @@ export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays)\b/;
 export function assertStoredPeriodsMatch(templateContent: string, path: PaymentOrderPath): void {
   const { payment, objection } = PAYMENT_ORDER_PERIODS[path];
   // § yasal sürenin yer tutucusudur; ¤ başka yer tutucudur, basacağı sayı bilinmez
-  const text = readable(templateContent.replace(/\{\{\s*(?:paymentDays|objectionDays)\s*\}\}/g, '§').replace(/\{\{([^}]*)\}\}/g, (_m, inner: string) => (inner.includes('?') ? ` ${inner} ¤` : '¤')));
+  const text = readable(templateContent.replace(/\{\{\s*paymentOrderNotice\s*\}\}/g, ' § gün ').replace(/\{\{\s*(?:paymentDays|objectionDays)\s*\}\}/g, '§').replace(/\{\{([^}]*)\}\}/g, (_m, inner: string) => (inner.includes('?') ? ` ${inner} ¤` : '¤')));
   const periods = [...text.matchAll(PERIOD)].filter(([, number, inside, , unit]) => !isDate(number, unit) && (number || (inside && numberOf(inside.trim()) !== null)));
   const ok = periods.every(([, number, inside, dayKind, unit]) => {
     const inDays = unit.startsWith('gün') && !/^i/.test(dayKind ?? '');
@@ -306,6 +306,6 @@ export function assertStoredPeriodsMatch(templateContent: string, path: PaymentO
   if (ok && (!isSpecialPaymentOrderPath(path) || periods.length > 0)) return;
   throw new BadRequestException({
     code: 'SABLON_SURESI_UYUSMUYOR',
-    message: `Kayıtlı ödeme emri şablonundaki süre bu dosyanın takip yoluna uymuyor ya da doğrulanamıyor (ödeme ${payment} gün, itiraz ${objection} gün). Belge üretilmedi; ödeme emrini dosya sayfasından alın ya da şablonda süreyi elle yazmak yerine {{paymentDays}} ve {{objectionDays}} alanlarını kullanın.`,
+    message: `Kayıtlı ödeme emri şablonundaki süre bu dosyanın takip yoluna uymuyor ya da doğrulanamıyor (ödeme ${payment} gün, itiraz ${objection} gün). Belge üretilmedi; ödeme emrini dosya sayfasından alın ya da şablonda süreyi elle yazmak yerine {{paymentOrderNotice}} alanını (hazır ihtar paragrafı) veya {{paymentDays}} ve {{objectionDays}} alanlarını kullanın.`,
   });
 }
