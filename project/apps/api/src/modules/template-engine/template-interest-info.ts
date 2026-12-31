@@ -27,6 +27,16 @@ export interface TemplateInterestComponent {
   rateId?: string;
 }
 
+/** Faizi istenen tek kalemin türü, oranı ve başlangıcı. */
+export interface ItemInterestDemand {
+  claimItemId: string;
+  interestTypeCode: InterestTypeCode;
+  /** Yıllık yüzde. */
+  rate: number;
+  /** Faizin istendiği gün; "vade" yazılan ama vadesi kayıtlı olmayan kalemde null. */
+  startDate: string | null;
+}
+
 export interface TemplateInterestInfo {
   /** 'YASAL' | 'TICARI' (eski çıktı adları), öteki türlerde kod; kalemler farklıysa 'KARMA'. */
   type: string;
@@ -49,6 +59,12 @@ export interface TemplateInterestInfo {
   startDates?: Array<{ amount: number; currency: string; date: string }>;
   /** Dövizli alacak takipte Türk Lirasına çevrildi: faiz TL karşılığına istenir. */
   onTlEquivalent?: true;
+  /** Oran bulunamadı: aynı dosyada duran belgenin iletisi (yalnız UYAP karşılaştırması ve ekran okur). */
+  rateStop?: string;
+  /** Takip kuruyla çevrilen alacakta faizin takipten önceki başlangıcı: o süre döviz faizidir, belge durur (`assertNoFxInterestBeforeFiling`). */
+  fxInterestBeforeFiling?: string;
+  /** Yalnız kalemlerin türü, oranı ya da başlangıcı farklıyken: UYAP karşılaştırması bunu kalem kalem okur; belgeye basılmaz. */
+  itemDemands?: ItemInterestDemand[];
 }
 
 const DOCUMENT_TYPE_LABELS: Readonly<Record<InterestTypeCode, string>> = {
@@ -108,6 +124,7 @@ export async function resolveTemplateInterest(
   if (items.length === 0) return { type: '', description: '', variableRate: false, accrual: 'NO_PRINCIPAL', ...statement };
 
   const components: TemplateInterestComponent[] = [];
+  const itemDemands: ItemInterestDemand[] = [];
   let source: string | undefined;
   for (const item of items) {
     if (item.kind === 'NO_INTEREST') continue;
@@ -129,6 +146,7 @@ export async function resolveTemplateInterest(
     const same = components.find(
       (c) => c.interestTypeCode === next.interestTypeCode && c.rate === next.rate && c.rateId === next.rateId && c.currency === next.currency,
     );
+    itemDemands.push({ claimItemId: item.claimItemId, interestTypeCode, rate: next.rate, startDate: date });
     if (same) same.amount = Math.round((same.amount + next.amount) * 100) / 100;
     else components.push(next);
   }
@@ -157,6 +175,7 @@ export async function resolveTemplateInterest(
     accrual: 'ACCRUES',
     rateDate,
     components,
+    ...(components.length > 1 ? { itemDemands } : {}),
     ...statement,
   };
 }
@@ -189,6 +208,45 @@ export function claimedInterestStart(
     startsFrom: 'DATES',
     startDates: accruing.map((item) => ({ amount: item.amount, currency: item.currency, date: ownInterestStart(item, filingDate) })),
   };
+}
+
+/**
+ * Kalemlerin faizi birbirinden farklıysa her kalemin kendi türü, oranı ve talep cümlesinin yazdığı başlangıcı; hepsi aynıysa undefined.
+ * `items`: `claimedInterestStart`'a verilen kalemler (günler aynı sıradadır).
+ */
+/// <remarks>Çağrıldığı yerler: filingInterestOf() → takip talebi / UYAP karşılaştırması.</remarks>
+export function itemInterestDemands(
+  info: TemplateInterestInfo,
+  items: ReadonlyArray<PrincipalInterestResolution & { dueDate?: string }>,
+  filingDate: string,
+): ItemInterestDemand[] | undefined {
+  const demands = items
+    .filter((item) => item.kind !== 'NO_INTEREST')
+    .map((item, index): ItemInterestDemand => {
+      const own = info.itemDemands?.find(({ claimItemId }) => claimItemId === item.claimItemId);
+      const single = info.components?.length === 1 ? info.components[0] : info;
+      return {
+        claimItemId: item.claimItemId,
+        interestTypeCode: own?.interestTypeCode ?? single.interestTypeCode!,
+        rate: own?.rate ?? single.rate!,
+        startDate: info.startsFrom === 'VADE' ? (item.dueDate ?? null) : info.startsFrom === 'DATES' ? info.startDates![index].date : filingDate,
+      };
+    });
+  const keys = new Set(demands.map(({ interestTypeCode, rate, startDate }) => `${interestTypeCode}|${rate}|${startDate}`));
+  return keys.size > 1 ? demands : undefined;
+}
+
+/**
+ * Talep cümlesi tutarları iki ayrı listede yazar: "A TL için gün" ve "B TL için oran". Oran da gün de kalemden kaleme değişiyorsa
+ * okuyan hangi günün hangi orana ait olduğunu ancak her tutar tek kaleme aitse bilir; değilse cümle isteği doğru anlatmaz.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.interestClaimOf().</remarks>
+export function itemDemandsWritable(info: TemplateInterestInfo): boolean {
+  const starts = info.startDates ?? [];
+  if ((info.components?.length ?? 0) < 2 || new Set(starts.map(({ date }) => date)).size < 2) return true;
+  const cents = (row: { amount: number }) => Math.round(row.amount * 100);
+  const amounts = starts.map(cents);
+  return new Set(amounts).size === amounts.length && info.components!.length === amounts.length && info.components!.every((c) => amounts.includes(cents(c)));
 }
 
 function startOf({ startsFrom, startDates = [] }: TemplateInterestInfo): string {

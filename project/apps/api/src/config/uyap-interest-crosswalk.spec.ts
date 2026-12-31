@@ -2,28 +2,31 @@ import { InterestTypeCode } from '@prisma/client';
 import {
   UYAP_INTEREST_CROSSWALK,
   resolveUyapInterestProjection,
+  verifiedOfficially,
 } from './uyap-interest-crosswalk';
-import { UYAP_FAIZ_KODLARI } from './uyap-resmi-kod-listesi';
+import { UYAP_FAIZ_KODLARI, UYAP_KOD_LISTESI_KAYNAGI } from './uyap-resmi-kod-listesi';
 
 describe('PR-A4-R1 canonical UYAP interest crosswalk', () => {
   const accepted = [
-    [InterestTypeCode.LEGAL_3095, 'FAIZT', 'FAIZT00002'],
-    [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, 'FAIZT', 'FAIZT00007'],
-    [InterestTypeCode.TTK_1530, 'FAIZT', 'FAIZT00017'],
+    [InterestTypeCode.LEGAL_3095, 'FAIZT', 'FAIZT00002', 'OWNER_LEGAL_ACCEPTED'],
+    [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, 'FAIZT', 'FAIZT00007', 'VERIFIED_OFFICIAL'],
+    [InterestTypeCode.TTK_1530, 'FAIZT', 'FAIZT00017', 'VERIFIED_OFFICIAL'],
   ] as const;
+  const RESMI = { kind: 'OFFICIAL_UYAP_DOCUMENT', reference: 'KodluBilgilerData.xml, paket 2026-12-11, sha256 8dbda33ce01de2214d4ac94a332985bf3db519afe3806aa41c68a726c24126a4' };
+  const kanit = (verification: string) => (verification === 'VERIFIED_OFFICIAL' ? RESMI : { kind: 'OWNER_DECISION', reference: 'PR-A4-3_D1_D9' });
 
   it('all 11 canonical rich codes are represented exactly once', () => {
     expect(Object.keys(UYAP_INTEREST_CROSSWALK).sort())
       .toEqual([...Object.values(InterestTypeCode)].sort());
   });
 
-  it.each(accepted)('%s %s projection is owner/legal accepted as %s', (canonicalCode, projection, code) => {
+  it.each(accepted)('%s %s projection is accepted as %s (%s)', (canonicalCode, projection, code, verification) => {
     const cell = UYAP_INTEREST_CROSSWALK[canonicalCode].faizt;
     expect(projection).toBe('FAIZT');
     expect(cell).toMatchObject({
-      verification: 'OWNER_LEGAL_ACCEPTED',
+      verification,
       code,
-      evidence: { kind: 'OWNER_DECISION', reference: 'PR-A4-3_D1_D9' },
+      evidence: kanit(verification),
     });
   });
 
@@ -44,22 +47,27 @@ describe('PR-A4-R1 canonical UYAP interest crosswalk', () => {
     }
   });
 
-  it('contains no VERIFIED_OFFICIAL projection', () => {
-    const cells = Object.values(UYAP_INTEREST_CROSSWALK)
-      .map((crosswalk) => crosswalk.faizt);
-    expect(cells.some((cell) => cell.verification === 'VERIFIED_OFFICIAL')).toBe(false);
+  it('resmî adıyla doğrulanmış yalnız iki tür vardır; kanıt, kod listesinin kaynağıyla aynı dosyadır', () => {
+    const resmi = Object.entries(UYAP_INTEREST_CROSSWALK).filter(([, { faizt }]) => faizt.verification === 'VERIFIED_OFFICIAL');
+    expect(resmi.map(([code]) => code).sort()).toEqual([InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530].sort());
+    for (const parca of [UYAP_KOD_LISTESI_KAYNAGI.dosya, UYAP_KOD_LISTESI_KAYNAGI.paketTarihi, UYAP_KOD_LISTESI_KAYNAGI.sha256]) expect(RESMI.reference).toContain(parca);
+  });
+
+  it('resmî ad kodla birlikte birebir aranır: ad ya da kod değişirse doğrulama düşer', () => {
+    expect(() => verifiedOfficially('FAIZT00007', 'Reeskont Avans')).not.toThrow();
+    expect(() => verifiedOfficially('FAIZT00007', 'Reeskont İskonto' as never)).toThrow('FAIZT00007');
   });
 
   it.each(accepted)(
     'resolves %s %s without cross-projecting the other code space',
-    (canonicalCode, projection, code) => {
+    (canonicalCode, projection, code, verification) => {
       expect(resolveUyapInterestProjection({ interestTypeCode: canonicalCode, projection })).toEqual({
         ok: true,
         status: 'PROJECTED',
         canonicalCode,
         projection,
-        verification: 'OWNER_LEGAL_ACCEPTED',
-        evidence: { kind: 'OWNER_DECISION', reference: 'PR-A4-3_D1_D9' },
+        verification,
+        evidence: kanit(verification),
         code,
         interestRate: null,
       });

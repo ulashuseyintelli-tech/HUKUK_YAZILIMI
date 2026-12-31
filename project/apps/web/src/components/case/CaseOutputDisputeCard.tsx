@@ -16,6 +16,8 @@ interface DisputeView {
   imza: string;
   karar: { karar: string; gerekce: string; kararVeren: string | null; tarih: string } | null;
   kararVerebilir: boolean;
+  /** Süren fark kararla ya da kayıt düzeltilerek giderilemiyorsa nedeni; o durumda karar istenmez. */
+  cozulemezNeden?: string | null;
   /** Fark olmasa da iki belgeyi durduran nedenler (doğrulanmamış faiz oranı / kodu). */
   engeller: string[];
 }
@@ -94,7 +96,8 @@ export function CaseOutputDisputeCard({ caseId }: { caseId: string }) {
           {data.engeller.map((engel) => <p key={engel} className="text-amber-800">{engel}</p>)}
           {data.durum === "KARSILASTIRILAMADI" && <p>{`Karşılaştırma yapılamadı: ${data.neden ?? ""}`}</p>}
           {data.durum === "FARK_YOK" && <p>Takip talebi ile UYAP dosyası arasında fark bulunmadı.</p>}
-          {data.durum === "FARK_VAR" && <p>Takip talebi ile UYAP dosyası farklı. Fark giderilene ve avukat gerekçesini yazana kadar ikisi de oluşturulmaz.</p>}
+          {data.durum === "FARK_VAR" && data.cozulemezNeden && <p>{`Takip talebi ile UYAP dosyası farklı. ${data.cozulemezNeden}`}</p>}
+          {data.durum === "FARK_VAR" && !data.cozulemezNeden && <p>Takip talebi ile UYAP dosyası farklı. Fark giderilene ve avukat gerekçesini yazana kadar ikisi de oluşturulmaz.</p>}
           {data.durum === "KARAR_BEKLIYOR" && <p>Aşağıdaki fark giderilmiş. Avukat gerekçesini yazınca iki belge de alınabilir.</p>}
           {stopped && data.farklar.length > 0 && (
             <table className="w-full border text-left">
@@ -113,8 +116,8 @@ export function CaseOutputDisputeCard({ caseId }: { caseId: string }) {
               {`Karar: ${CHOICES.find(([value]) => value === data.karar?.karar)?.[1] ?? data.karar.karar}. Gerekçe: ${data.karar.gerekce} (${data.karar.kararVeren ?? "Avukat"}, ${new Date(data.karar.tarih).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" })}). Belgeler fark giderilince açılır.`}
             </p>
           )}
-          {stopped && !data.karar && !data.kararVerebilir && <p className="text-gray-600">Bu farka yalnız büroda avukat olarak kayıtlı kullanıcı karar verebilir.</p>}
-          {stopped && !data.karar && data.kararVerebilir && (
+          {stopped && !data.karar && !data.kararVerebilir && !data.cozulemezNeden && <p className="text-gray-600">Bu farka yalnız büroda avukat olarak kayıtlı kullanıcı karar verebilir.</p>}
+          {stopped && !data.karar && data.kararVerebilir && !data.cozulemezNeden && (
             <div className="space-y-1 border-t pt-2">
               <label className="block">
                 Hangisi doğru?

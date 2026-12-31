@@ -56,6 +56,19 @@ describe("Takip talebi / UYAP farkı kartı", () => {
     expect(screen.queryByLabelText("Gerekçe")).toBeNull();
   });
 
+  it("kararla giderilemeyen farkta karar formu göstermez, yalnız nedeni yazar", async () => {
+    const neden = "Bu fark alacak kaydı düzeltilerek ya da avukat kararı yazılarak giderilemez.";
+    // Eski sunucu yanıtında kararVerebilir açık gelse de form çizilmez
+    mocked.get.mockResolvedValue({ data: view({ cozulemezNeden: neden }) });
+    render(<CaseOutputDisputeCard caseId="c1" />);
+    await ac();
+    expect(await screen.findByText(new RegExp(neden))).toBeInTheDocument();
+    for (const label of ["Hangisi doğru?", "Gerekçe"]) expect(screen.queryByLabelText(label)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kararı yaz" })).toBeNull();
+    expect(screen.queryByText(/avukat gerekçesini yazana kadar|yalnız büroda avukat/)).toBeNull();
+    expect(screen.getByText(FARK.uyap)).toBeInTheDocument();
+  });
+
   it("fark yokken doğrulanmamış faiz kodu engelini, karşılaştırılamayan dosyada nedeni yazar", async () => {
     mocked.get.mockResolvedValue({ data: view({ durum: "FARK_YOK", farklar: [], imza: "", engeller: ["Dosyada ticari faiz isteniyor."] }) });
     const { unmount } = render(<CaseOutputDisputeCard caseId="c1" />);

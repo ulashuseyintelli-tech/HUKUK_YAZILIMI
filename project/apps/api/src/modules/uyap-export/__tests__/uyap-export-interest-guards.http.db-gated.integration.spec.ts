@@ -211,14 +211,20 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       expect(await eTakip(caseId)).not.toMatch(/faiz/i);
     });
 
-    it('takip talebi oran yazarken UYAP satırında oran yoksa hiçbir uç çıktı vermez; iki değer ve avukat kararı gereği söylenir', async () => {
+    it('oran satıra yazılmamışsa iki taraf da takip gününün doğrulanmış oranını okur: fark yoktur (GO-06H, 1)', async () => {
       const caseId = await seedCase({}, [{ interestRate: null }]);
-      const parcalar = ['faiz oranı (takip talebi: yıllık %24; UYAP dosyası: kayıtlı değil)', 'avukat karar'];
+      await expectExported(caseId);
+      await eTakip(caseId);
+    });
+
+    it('kaleme tablodakinden farklı oran yazılmışsa hiçbir uç çıktı vermez; iki değer ve avukat kararı gereği söylenir', async () => {
+      const caseId = await seedCase({}, [{ interestRate: 25 }], [{ interestRate: 25 }]);
+      const parcalar = ['faiz oranı (takip talebi: yıllık %24; UYAP dosyası: yıllık %25)', 'avukat karar'];
       await expectExportStopped(caseId, parcalar);
       for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
         const res = await get(path);
-        expect({ status: res.status, code: res.body.code, eksik: parcalar.filter((p) => !String(res.body.message).includes(p)) }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', eksik: [] });
-        expect(res.body.message).toContain('oran girmek bu çıktıyı açmaz');
+        // Değişken faizde kaleme yazılmış oran bu biçimde karşılaştırmadan önce kendi nedeniyle durur
+        expect({ status: res.status, error: res.body.error }).toEqual({ status: 400, error: 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED' });
       }
     });
 
@@ -255,18 +261,18 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
       await expectExportStopped(caseId, ['toplamı uyuşmuyor']);
     });
 
-    it.each<[string, Record<string, unknown>, Kalem[], string]>([
-      // İki belge de kalemin kendi gününü yazar; geriye bu biçimin oran yazamaması kalır
-      ['başlangıç günü eski satırdan farklı', {}, [{ interestStartDate: new Date('2026-01-10') }], 'faiz oranı'],
+    it.each<[string, Record<string, unknown>, Kalem[], string, string]>([
+      // İki belge de kalemin kendi gününü yazar: fark yoktur; takipten önceki günün dayanağı seçilmediği için ikisi de durur
+      ['başlangıç günü eski satırdan farklı ve dayanaksız', {}, [{ interestStartDate: new Date('2026-01-10') }], '10.01.2026', 'FAIZ_BASLANGICI_DAYANAKSIZ'],
       // Karma dosyada talep de masrafa faiz yazar (soru 53-A): kalemlerden kurulan XML'de yan kalem aynıdır; fark dışa aktarım satırlarından söylenir
-      ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi'],
-      // Kalemde tür yazılıysa iki belge de kalemi esas alır; geriye yalnız oranın yazılmamış olması kalır
-      ['dosya türü avans, kalem yasal', { interestType: 'AVANS' }, [{}], 'faiz oranı'],
-    ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan) => {
+      ['yan kalemde faiz', {}, [{}, { type: 'EXPENSE', amount: 50 }], 'yan kalem faizi', 'TAKIP_UYAP_FARKI'],
+      // Kalemde tür yazılıysa iki belge de kalemi esas alır; kaleme tablodakinden başka oran yazılmışsa o farktır
+      ['dosya türü avans, kalem yasal ama başka oranlı', { interestType: 'AVANS' }, [{ interestRate: 25 }], '', 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED'],
+    ])('UYAP XML yolu — %s farkı: önizleme ve indirme durur', async (_ad, data, items, alan, code) => {
       const caseId = await seedCase(data, [{}], items);
       for (const path of [paths(caseId).xml, paths(caseId).xmlIndir]) {
         const res = await get(path);
-        expect({ status: res.status, code: res.body.code, alan: String(res.body.message).includes(alan) }).toEqual({ status: 400, code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', alan: true });
+        expect({ status: res.status, code: res.body.code ?? res.body.error, alan: String(res.body.message).includes(alan) }).toEqual({ status: 400, code, alan: true });
       }
       expect(await belgeIzi(caseId)).toBe(0);
     });

@@ -5,13 +5,16 @@ import { AuditService } from '../audit/audit.service';
 import { DueCanonicalViewUnsafeError, overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
 import { exportInterestLines, UYAP_MAPPED_INTEREST_TYPES } from '../uyap-export/uyap-case-mapper.service';
 import { exportedClaims } from '../uyap-export/uyap-export-claim-rows';
+import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { findCaseOutputBlock } from './case-output-boundary';
 import { filingInterestStartOf } from './filing-claims';
 import {
-  amountLabel, compareInterestClaims, dueLines, interestDifferenceMessage, UYAP_VALUE_NOT_RECORDED, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
+  amountLabel, compareInterestClaims, dueLines, hasItemDemands, interestDifferenceMessage, undecidableReason, writtenXmlLines, type InterestDifference, type TakipTalebiInterestClaim, type UyapInterestLine,
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 import { exportNeedsInstrumentData } from './uyap-instrument-gate';
+import { withScheduleRates } from './uyap-line-rates';
 
 /**
  * Takip talebi ile UYAP dosyası farklıysa ikisi de durur; belge ancak fark giderilmiş VE avukat gerekçeli karar yazmışsa açılır.
@@ -61,6 +64,7 @@ export class TakipUyapDisputeService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly rates: RateProviderService,
   ) {}
 
   /**
@@ -80,11 +84,12 @@ export class TakipUyapDisputeService {
     if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 
     const found: InterestDifference[] = [];
+    const withRates = (lines: UyapInterestLine[]) => withScheduleRates(this.rates, tenantId, filingDayOf(row.caseDate ?? row.startDate), lines);
     let eksik = exportNeedsInstrumentData(row);
     if (!eksik) {
       const { lines, durdu } = this.exportLines(row);
       eksik = durdu;
-      if (lines.length > 0) found.push(...compareInterestClaims(claim, lines, UYAP_MAPPED_INTEREST_TYPES));
+      if (lines.length > 0) found.push(...compareInterestClaims(claim, await withRates(lines), UYAP_MAPPED_INTEREST_TYPES));
       // Nafaka satırı alacak kalemi olmadığından talebe girmez; toplam farkı bunu tek başına anlatmaz
       if (found.length > 0 && row.claimItems.length > 0) {
         for (const due of row.dues.filter(({ id, type }) => type === 'NAFAKA' && lines.some((line) => line.ref === id))) {
@@ -95,11 +100,10 @@ export class TakipUyapDisputeService {
     const items = row.claimItems.filter(isTemplateEligibleClaimItem);
     const legacyWithoutInterest = row.claimItems.length === 0 && !row.interestType && !row.interestRate;
     if (items.length > 0 || legacyWithoutInterest) {
-      // UYAP XML biçimi kanuni faiz oranını hiç yazamaz; bu, kayıt düzeltilerek giderilecek bir fark değildir (o yol kendisi durur)
-      found.push(...compareInterestClaims(claim, writtenXmlLines({ ...row, claimItems: items }, filingInterestStartOf(row))).filter((d) => !(d.alan === 'faiz oranı' && d.uyap === UYAP_VALUE_NOT_RECORDED)));
+      found.push(...compareInterestClaims(claim, await withRates(writtenXmlLines({ ...row, claimItems: items }, filingInterestStartOf(row)))));
     }
     // Oran doğrulanmadan (soru 6-A) oran farkı anlamsızdır; faiz isteyen belge zaten durur
-    const relevant = claim.demanded && claim.rate === null ? found.filter((d) => d.alan !== 'faiz oranı') : found;
+    const relevant = claim.demanded && claim.rate === null && !hasItemDemands(claim) ? found.filter((d) => d.alan !== 'faiz oranı') : found;
     return { farklar: relevant.filter((d, index) => relevant.findIndex((other) => keyOf(other) === keyOf(d)) === index), eksik };
   }
 
@@ -161,9 +165,11 @@ export class TakipUyapDisputeService {
     const decided = open?.karar && covers(open.farklar, farklar) ? open.karar : null;
     const shown = farklar.length > 0 ? farklar : (open?.farklar ?? []);
     const durum: DisputeState = farklar.length > 0 ? 'FARK_VAR' : open && !decided ? 'KARAR_BEKLIYOR' : 'FARK_YOK';
+    // Giderilmiş farkın kararı yazılabilir; süren farkı karar da kayıt da gideremiyorsa karar istenmez
+    const cozulemezNeden = undecidableReason(farklar);
     return {
-      durum, farklar: shown, imza: disputeSignature(shown), karar: decided,
-      kararVerebilir: shown.length > 0 && (await this.isActiveLawyer(this.prisma, tenantId, userId)),
+      durum, cozulemezNeden, farklar: shown, imza: disputeSignature(shown), karar: decided,
+      kararVerebilir: shown.length > 0 && !cozulemezNeden && (await this.isActiveLawyer(this.prisma, tenantId, userId)),
     };
   }
 
@@ -176,6 +182,8 @@ export class TakipUyapDisputeService {
     if (gerekce.length < DISPUTE_REASON_MIN || gerekce.length > 1000) throw new BadRequestException(`Gerekçe en az ${DISPUTE_REASON_MIN}, en çok 1000 karakter olmalıdır.`);
 
     const farklar = await this.differences(caseId, tenantId, claim);
+    const cozulemezNeden = undecidableReason(farklar);
+    if (cozulemezNeden) throw new ConflictException({ code: 'TAKIP_UYAP_KARARLA_COZULMEZ', message: cozulemezNeden });
     await this.prisma.$transaction(async (tx) => {
       await this.lock(tx, caseId, tenantId);
       const open = await this.openDispute(tx, caseId, tenantId);

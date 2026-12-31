@@ -1,4 +1,4 @@
-import { splitInterestDemand, splitInterestSentenceApproved } from '../split-interest-sentence';
+import { MIXED_INTEREST_PENDING_MESSAGE, mixedInterestPendingMessage, SIDE_INTEREST_PENDING_MESSAGE, splitInterestDemand, splitInterestSentenceApproved } from '../split-interest-sentence';
 import { TemplateEngineService } from '../template-engine.service';
 
 /** Soru 53-A (owner kararı 27.12.2026): ayrı hesap ve ayrı cümle; saf kurallar. HTTP karşılığı: mixed-interest-demand.http spec'i. */
@@ -23,6 +23,12 @@ describe('faizli ve faizsiz kalemin ayrı hesabı', () => {
     ['faizli asıl alacak + faizsiz masraf', [{ type: 'PRINCIPAL', amount: 1, ...FAIZLI }, { type: 'EXPENSE', amount: 1, ...FAIZSIZ }], true],
     ['yalnız faizli cezai şart', [{ type: 'PENALTY', amount: 1, ...FAIZLI }], true],
   ])('karma mı: %s', (_ad, items, karma) => expect(splitInterestDemand(items) !== null).toBe(karma));
+
+  it.each<[string, Array<{ type: string; amount: number }>, string]>([
+    ['faizsiz masraf var', [{ type: 'PRINCIPAL', amount: 1, ...FAIZLI }, { type: 'EXPENSE', amount: 1, ...FAIZSIZ }], MIXED_INTEREST_PENDING_MESSAGE],
+    ['bütün kalemler faizli', [{ type: 'PRINCIPAL', amount: 1, ...FAIZLI }, { type: 'ATTORNEY_FEE', amount: 1, ...FAIZLI }], SIDE_INTEREST_PENDING_MESSAGE],
+    ['faizli kalemlerin yanında yalnız işlemiş faiz', [{ type: 'PRINCIPAL', amount: 1, ...FAIZLI }, { type: 'ATTORNEY_FEE', amount: 1, ...FAIZLI }, { type: 'INTEREST', amount: 1 }], SIDE_INTEREST_PENDING_MESSAGE],
+  ])('belge neden bekliyor: %s', (_ad, items, neden) => expect(mixedInterestPendingMessage(items)).toBe(neden));
 
   it('altı takip talebi şablonunun cümlesi de ayrılır; saklı haklar, TBK 100, çek tazminatı ve devam eden nafaka isteği düşmez', () => {
     const service = new TemplateEngineService({} as never, {} as never, { log: jest.fn() } as never);

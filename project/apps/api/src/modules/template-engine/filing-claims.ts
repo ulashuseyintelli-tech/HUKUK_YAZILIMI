@@ -30,7 +30,7 @@ import {
 import type { FilingEngine } from './filing-output-gates';
 import { fxStatementOf, isConvertingForm, isForeignCurrency } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
-import { claimedInterestStart, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
+import { claimedInterestStart, itemInterestDemands, resolveTemplateInterest, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
   type: string;
@@ -309,10 +309,21 @@ export async function filingInterestOf(
   const resolved = await resolveTemplateInterest(items, { tenantId, date: filingDate, statement, rateOf: (item) => engine?.rates.get(item.claimItemId) }, rates);
   const info: TemplateInterestInfo = inTry && resolved.accrual === 'ACCRUES' ? { ...resolved, onTlEquivalent: true } : resolved;
   const records = filingRecordsOf(caseRecord);
-  if (!kind || info.accrual !== 'ACCRUES') return info;
+  if (info.accrual !== 'ACCRUES') return info;
+  const recorded = hasRecordedInterestBeforeFiling(records);
+  const converted = inTry && caseRecord.fxClaimForm === 'TAKIP_TARIHI_KURU' && !recorded;
+  const early = converted ? items.flatMap((item) => (item.kind !== 'NO_INTEREST' && item.startDate && item.startDate < filingDate ? [item.startDate] : [])).sort()[0] : undefined;
+  if (early) return { ...info, fxInterestBeforeFiling: early };
+  if (!kind) return info;
   const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
   const own = items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) }));
-  return { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !hasRecordedInterestBeforeFiling(records)) };
+  const started = { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !recorded) };
+  // Günü yazılı olmayan senette faiz vadeden istenir; vade takipten önceyse o süre de döviz faizidir
+  if (converted && started.startsFrom === 'VADE') {
+    const due = own.flatMap(({ dueDate }) => (dueDate && dueDate < filingDate ? [dueDate] : [])).sort()[0];
+    if (due) return { ...started, fxInterestBeforeFiling: due };
+  }
+  return { ...started, itemDemands: itemInterestDemands(started, own, filingDate) };
 }
 
 const TL_TYPES: ReadonlySet<InterestTypeCode> = new Set([InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530]);

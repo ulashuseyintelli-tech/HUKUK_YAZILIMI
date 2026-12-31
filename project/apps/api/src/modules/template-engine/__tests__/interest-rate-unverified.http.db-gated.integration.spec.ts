@@ -208,6 +208,8 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       const { message } = json(await call(ratePaths(caseId)[0]));
       expect(message).toContain('oranı büronun oran tablosunda doğrulanmış olarak yok');
       expect(message).not.toMatch(/%|24/);
+      // B-5: dosya sayfasındaki kart aynı durma için aynı metni yazar
+      expect((await get(`/template-engine/cases/${caseId}/uyap-farki`)).body.engeller).toEqual([message]);
       expect(await prisma.documentArtifact.count({ where: { tenantId, caseId } })).toBe(0);
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
     });

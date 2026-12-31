@@ -73,23 +73,28 @@ describe('exportedClaims', () => {
   it('türü zengin kodda kayıtlı ama yazılamayan faiz "kayıtlı değil" diye bildirilmez; gerçekten eksik olan gün ayrıca söylenir', () => {
     const engeller = (item_: object) => missingInterestErrors(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues: [], claimItems: [item('x', 1, item_)] } as never));
     const start = { interestStartDate: new Date('2026-07-01') };
-    for (const [interestTypeCode, name] of [['CONTRACTUAL', 'sözleşme faizi'], ['MEVDUAT_TL_KAMU', 'mevduat faizi'], ['TTK_1530', 'TTK m.1530']]) {
+    for (const [interestTypeCode, name] of [['CONTRACTUAL', 'sözleşme faizi'], ['MEVDUAT_TL_KAMU', 'mevduat faizi']]) {
       const [text, ...rest] = engeller({ interestTypeCode, ...start });
       expect(rest).toEqual([]);
       expect(text).toContain(name);
       expect(text).toContain('UYAP dosyasına nasıl yazılacağı doğrulanmadı');
       expect(text).not.toMatch(/kayıtlı değil|tamamlayın/);
     }
+    // Avans ve TTK 1530'un kodu resmî listede adıyla vardır: yalnız gerçekten eksik olan bilgi söylenir
+    for (const interestTypeCode of ['TTK_1530', 'COMMERCIAL_AVANS_3095_2_2']) {
+      expect(engeller({ interestTypeCode, ...start })).toEqual([]);
+      expect(engeller({ interestTypeCode })).toEqual([expect.stringMatching(/"x": faiz başlangıç günü kayıtlı değil/)]);
+    }
     expect(engeller({ interestTypeCode: 'CONTRACTUAL' })[0]).toMatch(/doğrulanmadı.*faiz başlangıç günü kayıtlı değil/);
   });
 
-  it('bilgisi tam ama UYAP kodu yazılamayan faiz türü kalem adıyla bildirilir; yasal ve avans faizi bildirilmez', () => {
+  it('bilgisi tam ama UYAP kodu yazılamayan faiz türü kalem adıyla bildirilir; yasal, avans ve TTK 1530 faizi bildirilmez', () => {
     const engeller = (item_: object) =>
       unwritableInterestErrors(exportedClaims({ id: 'c', caseDate: new Date('2026-07-01'), dues: [], claimItems: [item('x', 1, { interestStartDate: new Date('2026-07-01'), ...item_ })] } as never));
     for (const interestType of ['SABIT', 'BANKA_MEVDUAT', 'KREDI_KARTI_AKDI', 'REESKONT', 'OZEL', 'TEMERRUT']) {
       expect(engeller({ interestType })).toEqual([expect.stringMatching(/^Alacak kalemi "x": .+ kayıtlı, ancak bu faiz türünün UYAP dosyasına nasıl yazılacağı doğrulanmadı\.$/)]);
     }
-    for (const satir of [{ interestType: 'YASAL' }, { interestType: 'AVANS' }, { interestType: 'SABIT', interestAccrualStatus: 'NO_INTEREST' }]) expect(engeller(satir)).toEqual([]);
+    for (const satir of [{ interestType: 'YASAL' }, { interestType: 'AVANS' }, { interestType: 'TICARI' }, { interestTypeCode: 'TTK_1530' }, { interestType: 'SABIT', interestAccrualStatus: 'NO_INTEREST' }]) expect(engeller(satir)).toEqual([]);
   });
 
   it('bağsız eski kayıt: masraf / işlemiş faiz satırının yazılmayan faiz alanları fark sayılmaz; eşdeğer tür adları aynıdır', () => {

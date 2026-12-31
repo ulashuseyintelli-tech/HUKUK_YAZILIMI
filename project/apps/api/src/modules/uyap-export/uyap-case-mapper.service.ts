@@ -4,7 +4,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { interestDay, interestRateOf, type UyapInterestLine } from '../template-engine/takip-talebi-interest-parity';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
-import { exportedClaims, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { exportedClaims, interestNameOf, knownInterestNameOf, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
@@ -59,10 +59,11 @@ export const DEFAULT_INTEREST_BLOCK_MESSAGE = `Temerrüt faizi seçili alacak va
 
 /**
  * Takip talebiyle KARŞILAŞTIRMADA adı tanınan faiz türleri; kodunun yazılabildiği anlamına gelmez (bkz. mapInterestTypeToCode).
- * Listede olmayan tür fark sayılır ve takip talebini de durdurur (S19-d). TEMERRUT ve TICARI bilerek yoktur (soru 22-A).
+ * Listede olmayan tür fark sayılır ve takip talebini de durdurur (S19-d). TEMERRUT bilerek yoktur (soru 22-A); avans (TICARI / AVANS) ve
+ * TTK m. 1530'un kodu resmî listede adıyla doğrulandı (UYAP_INTEREST_CROSSWALK).
  */
 export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
-  'YASAL', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
+  'YASAL', 'AVANS', 'TICARI', 'TTK_1530', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
 ]);
 
 /**
@@ -79,7 +80,7 @@ export function exportInterestLines(rows: readonly ExportedClaimRow[]): UyapInte
     principal: isPrincipalClaimType(row.type),
     amount: Number(row.amount),
     currency: row.currency,
-    interestType: row.noInterest ? null : (row.interestType ?? row.interestTypeCode),
+    interestType: row.noInterest ? null : interestNameOf(row),
     interestRate: row.noInterest ? null : interestRateOf(row.interestRate),
     interestStartDate: row.noInterest ? null : (row.interestStart ?? interestDay(row.interestStartDate)),
   }));
@@ -410,14 +411,15 @@ export class UyapCaseMapperService {
         paraBirimi: this.mapCurrency(due.currency),
       };
 
+      const faizTuru = knownInterestNameOf(due);
       // Dayanağı takip tarihi olan kalemde gün takip günüdür: eksik sayılmaz
       const baslangicTarihi = due.interestStart ?? due.interestStartDate?.toISOString().split('T')[0];
       // Bilginin bir parçası yazılıysa faiz istenmiştir: eksiğiyle sessizce faizsiz yazılmaz, çıktı durur.
       const eksik = [
-        ...(due.interestType ? [] : ['faiz türü']),
+        ...(faizTuru ? [] : ['faiz türü']),
         ...(baslangicTarihi ? [] : ['faiz başlangıç günü']),
       ];
-      if (!due.noInterest && eksik.length > 0 && (due.interestType || due.interestTypeCode || baslangicTarihi || due.interestRate !== null && due.interestRate !== undefined)) {
+      if (!due.noInterest && eksik.length > 0 && (faizTuru || due.interestTypeCode || baslangicTarihi || due.interestRate !== null && due.interestRate !== undefined)) {
         throw new BadRequestException({
           code: UYAP_INTEREST_INCOMPLETE_CODE,
           message: `Alacak satırında faiz bilgisi eksik (${eksik.join(', ')}): ${kalem.aciklama}. Faiz isteği düşeceği için UYAP dosyası oluşturulmadı.`,
@@ -425,11 +427,11 @@ export class UyapCaseMapperService {
       }
 
       // Faiz bilgisi ekle
-      if (due.interestType && baslangicTarihi && !due.noInterest) {
+      if (faizTuru && baslangicTarihi && !due.noInterest) {
         kalem.faiz = {
           baslangicTarihi,
-          faizTuruKodu: this.mapInterestTypeToCode(due.interestType),
-          faizTuruAciklama: this.getInterestTypeDescription(due.interestType),
+          faizTuruKodu: this.mapInterestTypeToCode(faizTuru),
+          faizTuruAciklama: this.getInterestTypeDescription(faizTuru),
           faizOrani: due.interestRate ? Number(due.interestRate) : undefined,
         };
       }
@@ -500,14 +502,15 @@ export class UyapCaseMapperService {
   private mapInterestTypeToCode(interestType: string): UyapFaizKodu {
     // Temerrüt faizinin UYAP kodu doğrulanmadı; yasal faiz kodu yazılmaz (doğrulama ucu daha önce durdurur, bu son savunmadır)
     if (interestType === 'TEMERRUT') throw new BadRequestException(DEFAULT_INTEREST_BLOCK_MESSAGE);
-    if (interestType === 'TICARI') throw new BadRequestException(interestCodeUnverifiedMessage(['ticari faiz'])); // soru 22-A; doğrulanınca adayı avans kodudur (UYAP_INTEREST_CROSSWALK)
     // Kodu bilinmeyen tür (ör. sabit oranlı ticari) "Diğer" yazılmaz (S19-d)
     if (!UYAP_MAPPED_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage([interestType === 'SABIT' ? 'sabit oranlı faiz' : 'bu türde faiz']));
-    // Yalnız adı açık olan iki türün kodu vardır; mevduat, kredi kartı, reeskont ve özel oran için kod yazılmaz (karar 27.12.2026)
+    // Yalnız adı açık olan türlerin kodu vardır (UYAP_INTEREST_CROSSWALK); mevduat, kredi kartı, reeskont ve özel oran için kod yazılmaz (karar 27.12.2026)
     if (!WRITABLE_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage(['bu türde faiz']));
     const codeMap: Record<string, UyapFaizKodu> = {
       YASAL: 'FAIZT00002',
       AVANS: 'FAIZT00007',
+      TICARI: 'FAIZT00007',
+      TTK_1530: 'FAIZT00017',
     };
     return codeMap[interestType];
   }

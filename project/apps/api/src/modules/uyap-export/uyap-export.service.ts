@@ -6,16 +6,17 @@ import { DEFAULT_INTEREST_BLOCK_MESSAGE, exportInterestLines, UYAP_MAPPED_INTERE
 import { exportedClaims, missingInterestErrors, missingInterestWarnings, unwritableInterestErrors, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { ExportResultDto, ExportStop } from './dto/uyap-export.dto';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { findCaseOutputBlock, findIlamRecordWarning } from '../template-engine/case-output-boundary';
 import { requireFilingInterest } from '../template-engine/filing-claims';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { INTEREST_OUTSIDE_MESSAGE, INTEREST_RATE_UNVERIFIED_MESSAGE, interestUndecidedMessage } from '../template-engine/interest-rate-gate';
-import { MIXED_INTEREST_PENDING_MESSAGE } from '../template-engine/split-interest-sentence';
-import { compareInterestClaims, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
+import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, type InterestDifference, type TakipTalebiInterestClaim } from '../template-engine/takip-talebi-interest-parity';
 import { NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { unwrittenClaimMessage } from '../template-engine/unwritten-dues';
 import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
+import { withScheduleRates } from '../template-engine/uyap-line-rates';
 import { UYAP_FILE_NOT_AVAILABLE_CODE, UYAP_FILE_NOT_AVAILABLE_MESSAGE } from '../uyap/uyap-file-gate';
 import { uyapParaKodu } from '../uyap/uyap-kod-eslemesi';
 
@@ -216,6 +217,7 @@ export class UyapExportService {
     else if (rows && !rows.some((row) => Number(row.amount) > 0)) errors.push(NO_CLAIM_UYAP_MESSAGE);
     if (rows?.some((row) => row.interestType === 'TEMERRUT' && !row.noInterest)) errors.push(DEFAULT_INTEREST_BLOCK_MESSAGE);
 
+    const needsInstrument = exportNeedsInstrumentData({ ...caseData, caseInstruments: caseData.caseInstruments ?? [], claimItems: caseData.claimItems ?? [] });
     // S19: fark varsa kesin çıktı durur. Dosya başka nedenle zaten durmuşsa karşılaştırma yapılmaz.
     if (errors.length === 0 && !this.templateEngine) errors.push('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
     let claim: TakipTalebiInterestClaim | null = null;
@@ -228,20 +230,21 @@ export class UyapExportService {
     }
     if (claim && rows && this.templateEngine) {
       const undecided = claim.undecided ?? []; // soru 69-A
-      const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null; // soru 6-A: oran yokken fark listesi anlamsızdır
+      const rateUnverified = undecided.length === 0 && claim.demanded && claim.rate === null && !hasItemDemands(claim); // soru 6-A: oran yokken fark listesi anlamsızdır
       const unverifiedCodes = claim.unverifiedCodes ?? []; // soru 22-A: kod doğrulanmadan iki çıktı da durur
       if (claim.outsideItems) errors.push(INTEREST_OUTSIDE_MESSAGE);
       if (undecided.length > 0) errors.push(interestUndecidedMessage(undecided));
       const comparable = errors.length === 0 && !rateUnverified && unverifiedCodes.length === 0;
       // Soru 23-A: bu dosyanın öteki UYAP yolundaki fark da kaydedilir; takip talebiyle birlikte hepsi durur
       const dispute = comparable ? await this.templateEngine.settleTakipUyap(caseId, tenantId, claim) : null;
-      const own = comparable ? compareInterestClaims(claim, exportInterestLines(rows), UYAP_MAPPED_INTEREST_TYPES) : [];
+      // Çek / senet dosyasında bu çıktı hiç yazılmaz: takip talebini durdurmayan satır farkı da söylenmez (TakipUyapDisputeService ile aynı kural)
+      const own = comparable && !needsInstrument ? compareInterestClaims(claim, await withScheduleRates(this.rateProvider, tenantId, filingDayOf(caseData.caseDate ?? caseData.startDate), exportInterestLines(rows)), UYAP_MAPPED_INTEREST_TYPES) : [];
       farklar = [...own, ...(dispute?.farklar ?? []).filter((d) => !own.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
-      if (rateUnverified) errors.push(INTEREST_RATE_UNVERIFIED_MESSAGE);
+      if (rateUnverified) errors.push(claim.rateStop ?? INTEREST_RATE_UNVERIFIED_MESSAGE);
       else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
       else if (dispute?.engel) errors.push(dispute.engel.message);
-      else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(MIXED_INTEREST_PENDING_MESSAGE); // soru 53-A
+      else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(claim.awaitsSplitSentence); // soru 53-A
       if (claim.unwrittenClaim) errors.push(unwrittenClaimMessage(claim.unwrittenClaim)); // eksik alacakla dosya hazırlanmaz
     }
 
@@ -254,7 +257,7 @@ export class UyapExportService {
         if (!para.ok) errors.push(`${para.neden}. Başka para birimi yazılmaz.`);
       }
     }
-    if (exportNeedsInstrumentData({ ...caseData, caseInstruments: caseData.caseInstruments ?? [], claimItems: caseData.claimItems ?? [] })) stopWith(instrumentDataUnavailableError());
+    if (needsInstrument) stopWith(instrumentDataUnavailableError());
     // Özel engel varsa yanıtın kodu onundur; yalnız genel kapı kaldıysa kapınındır
     if (errors.length === 0) stop = { code: UYAP_FILE_NOT_AVAILABLE_CODE };
     errors.push(UYAP_FILE_NOT_AVAILABLE_MESSAGE);

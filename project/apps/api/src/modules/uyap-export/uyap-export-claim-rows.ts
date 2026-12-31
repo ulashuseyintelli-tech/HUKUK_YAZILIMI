@@ -11,6 +11,7 @@ import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-ty
 import { INTEREST_TYPE_NAMES } from '../interest-engine/rates/interest-rate-unavailable';
 import { filingInterestStartOf, type FilingInterestStart } from '../template-engine/filing-claims';
 import { getClaimItemTypeLabel, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
+import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 
 export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestTypeCode' | 'interestStartDate' | 'interestRate'> & {
   /** Satırın kaynağı (dosya satırı ya da kalem); takip talebindeki kalemle eşleme bundan yapılır. */
@@ -200,8 +201,22 @@ export function missingInterestWarnings(rows: readonly ExportedClaimRow[]): stri
   return warnings;
 }
 
+/** Satırın faiz türünün adı; yalnız ayrıntılı kod yazılıysa takip talebinin kullandığı adla (`interestClaimOf` ile aynı kural). */
+/// <remarks>
+/// Çağrıldığı yerler: exportInterestLines(), knownInterestNameOf()
+/// </remarks>
+export const interestNameOf = (row: Pick<ExportedClaimRow, 'interestType' | 'interestTypeCode'>): string | null =>
+  row.interestType ?? (row.interestTypeCode ? (EXPECTED_LEGACY_MIRROR[row.interestTypeCode] ?? row.interestTypeCode) : null);
+
 /** Resmî listede karşılığı adıyla açık olan faiz türleri (karar 27.12.2026); kodları UyapCaseMapperService.mapInterestTypeToCode'da. */
-export const WRITABLE_INTEREST_TYPES: ReadonlySet<string> = new Set(['YASAL', 'AVANS']);
+export const WRITABLE_INTEREST_TYPES: ReadonlySet<string> = new Set(['YASAL', 'AVANS', 'TICARI', 'TTK_1530']);
+
+/** Çıktıya yazılacak tür: yazılı ad ya da kodu resmî listede olan ayrıntılı tür; kodu olmayan ayrıntılı tür eksik sayılır (null). */
+/// <remarks>Çağrıldığı yerler: missingInterestErrors(), UyapCaseMapperService.mapDuesToAlacakKalemleri()</remarks>
+export function knownInterestNameOf(row: Pick<ExportedClaimRow, 'interestType' | 'interestTypeCode'>): string | null {
+  const name = interestNameOf(row);
+  return row.interestType ?? (name && WRITABLE_INTEREST_TYPES.has(name) ? name : null);
+}
 
 /** Bilgisi tam olduğu halde türünün UYAP karşılığı doğrulanmamış faizler; kalem adıyla. */
 /// <remarks>
@@ -209,7 +224,7 @@ export const WRITABLE_INTEREST_TYPES: ReadonlySet<string> = new Set(['YASAL', 'A
 /// </remarks>
 export function unwritableInterestErrors(rows: readonly ExportedClaimRow[]): string[] {
   return rows.filter(claimsInterestOn(rows)).flatMap((row) => {
-    if (row.noInterest || !row.interestType || WRITABLE_INTEREST_TYPES.has(row.interestType)) return [];
+    if (row.noInterest || !row.interestType || WRITABLE_INTEREST_TYPES.has(row.interestType)) return []; // yalnız kodu yazılı satırı missingInterestErrors söyler
     const tur = INTEREST_TYPE_NAMES[interestCodeOf(row) as keyof typeof INTEREST_TYPE_NAMES] ?? 'seçilen faiz türü';
     return [`Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}": ${tur} kayıtlı, ancak bu faiz türünün UYAP dosyasına nasıl yazılacağı doğrulanmadı.`];
   });
@@ -223,13 +238,14 @@ export function unwritableInterestErrors(rows: readonly ExportedClaimRow[]): str
  */
 export function missingInterestErrors(rows: readonly ExportedClaimRow[]): string[] {
   return rows.filter(claimsInterestOn(rows)).flatMap((row) => {
-    if (row.noInterest || (row.interestType && row.interestStart)) return [];
+    const known = knownInterestNameOf(row);
+    if (row.noInterest || (known && row.interestStart)) return [];
     const name = `Alacak kalemi "${row.description || getClaimItemTypeLabel(row.type)}"`;
-    if (!row.interestType && row.interestTypeCode) {
+    if (!known && row.interestTypeCode) {
       const day = row.interestStart ? '' : ' Ayrıca faiz başlangıç günü kayıtlı değil; kalemde tamamlayın.';
       return [`${name}: ${INTEREST_TYPE_NAMES[row.interestTypeCode]} kayıtlı, ancak bu faiz türünün UYAP dosyasına nasıl yazılacağı doğrulanmadı.${day}`];
     }
-    const missing = [row.interestType ? '' : 'faiz türü', row.interestStart ? '' : 'faiz başlangıç günü'].filter(Boolean).join(' ve ');
+    const missing = [known ? '' : 'faiz türü', row.interestStart ? '' : 'faiz başlangıç günü'].filter(Boolean).join(' ve ');
     return [`${name}: ${missing} kayıtlı değil. Kalemin faiz bilgisini tamamlayın.`];
   });
 }

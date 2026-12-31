@@ -3,7 +3,7 @@ jest.mock('pdf-poppler', () => ({
     throw new Error('pdf-poppler is stubbed in unit tests');
   },
 }));
-// Oran kapısı (soru 6-A) bugün faiz isteyen belgeyi zaten durdurur; burada oran doğrulanmış sayılıp yalnız KOD kapısı ölçülür.
+// Oranlar sentetik ve doğrulanmıştır; burada yalnız KOD kapısı ölçülür.
 import { KAPI } from '../../uyap/__tests__/uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -25,7 +25,10 @@ import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
-/** Owner kararı 27.12.2026, soru 22-A: ticari ve temerrüt faizinin UYAP kodu doğrulanana kadar iki çıktı da durur. */
+/**
+ * Owner kararı 27.12.2026, soru 22-A: kodu doğrulanmamış faizde iki çıktı da durur. Koşul (güncel resmî kod dosyası) avans ve
+ * TTK 1530 için gerçekleşti (paket 11.12.2026); temerrüt, sabit oran, sözleşme, mevduat ve kredi kartı durmaya devam eder.
+ */
 const TEST_DB_URL = resolveTestDatabaseUrl();
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 const KOD = 'FAIZ_KODU_DOGRULANMADI';
@@ -33,7 +36,7 @@ const KOD = 'FAIZ_KODU_DOGRULANMADI';
 const TUR_YOK = 'INTEREST_RATE_UNAVAILABLE';
 type Path = [name: string, method: 'GET' | 'POST', path: string];
 
-describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (HTTP + DB)', () => {
+describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 1530 kod nedeniyle durmaz (HTTP + DB)', () => {
   jest.setTimeout(300_000);
   let prisma: PrismaClient;
   let app: INestApplication;
@@ -90,7 +93,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     await prisma.caseClient.create({ data: { caseId, clientId } });
     await prisma.caseDebtor.create({ data: { caseId, debtorId } });
     for (const { itemType = 'PRINCIPAL', amount = 777.43, interestType = null, interestTypeCode = null } of items) {
-      const faiz = interestType || interestTypeCode ? { interestType, interestTypeCode, interestRate: interestType ? 24 : null, interestStartDate: GUN } : {};
+      const faiz = interestType || interestTypeCode ? { interestType, interestTypeCode, interestRate: interestTypeCode === 'COMMERCIAL_FIXED' || interestTypeCode === 'CONTRACTUAL' ? 24 : null, interestStartDate: GUN } : {};
       const faizsiz = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: 'sentetik-onay', noInterestConfirmedAt: GUN };
       const due = await prisma.due.create({ data: { caseId, type: itemType, amount, currency: 'TRY', description: 'Sentetik kalem', dueDate: GUN, ...faiz } as never });
       await prisma.claimItem.create({
@@ -135,33 +138,71 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
 
   const FAIZLI = (interestType: string, interestTypeCode?: string): Kalem => ({ interestType, interestTypeCode });
   it.each<[string, Record<string, unknown>, Kalem[], string | undefined, string, string?]>([
-    ['açıkça seçilmiş ticari faiz', { interestType: 'TICARI' }, [FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2')], undefined, 'ticari faiz'],
+    ['sabit oranlı ticari faiz', {}, [FAIZLI('SABIT', 'COMMERCIAL_FIXED')], undefined, 'sabit oranlı ticari faiz'],
+    ['sözleşme oranı', {}, [{ interestTypeCode: 'CONTRACTUAL' }], undefined, 'sözleşme faizi', 'TAKIP_UYAP_FARKI'],
+    ['mevduat faizi', {}, [{ interestTypeCode: 'MEVDUAT_TL_KAMU' }], undefined, 'mevduat', TUR_YOK],
     ['açıkça seçilmiş temerrüt faizi', { interestType: 'TEMERRUT' }, [FAIZLI('TEMERRUT')], undefined, 'temerrüt faizi', TUR_YOK],
-    ['yalnız yan alacakta ticari faiz', {}, [{}, { itemType: 'OTHER', amount: 61.17, interestType: 'TICARI' }], undefined, 'ticari faiz'],
-    ['kalemde yalnız ayrıntılı kod (TTK m. 1530)', {}, [{ interestTypeCode: 'TTK_1530' }], undefined, 'temerrüt faizi'],
-    ['kambiyo senedi: oran yazmayan metin dahil', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI('TICARI')], 'SENET', 'ticari faiz'],
+    ['kambiyo senedinde sabit oran: oran yazmayan metin dahil', { type: 'BOND', proceedingType: 'CAMBIO' }, [FAIZLI('SABIT', 'COMMERCIAL_FIXED')], 'SENET', 'sabit oranlı ticari faiz'],
   ])('%s: takip talebi de UYAP dosyası da hiçbir yoldan çıkmaz', async (_ad, data, items, instrument, ad, kod = KOD) => {
     const id = await seedCase(data, items, instrument);
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), kod));
     if (kod === KOD) {
       const { message } = json(await send(talepYollari(id)[0]));
       expect(message).toContain(`${ad} isteniyor`);
-      // Avans ve TTK 1530 kodu resmî listede doğrulandı; durdurma owner onayını bekler, yeni kod dosyası beklenmez
-      expect(message).toContain('UYAP kodu resmî listede doğrulandı; ancak kodun kullanılması henüz onaylanmadığı için');
-      expect(message).not.toContain('yüklendiğinde');
+      expect(message).toContain('Bu faizin UYAP kodu doğrulanmadığı için');
     }
 
     const uyap: Path[] = [['indir', 'GET', `/uyap-export/download/${id}`], ['XML', 'GET', `/uyap/xml/case/${id}`], ['XML indir', 'GET', `/uyap/xml/case/${id}/download`], ['eski XML', 'GET', `/documents/case/${id}/uyap-xml`]];
     for (const path of uyap) expect({ yol: path[0], durum: (await send(path)).status }).toEqual({ yol: path[0], durum: 400 });
     for (const [yol, body] of [['/uyap-export/single', { caseId: id }], ['/uyap-export/batch', { caseIds: [id] }]] as const) {
       const res = json(await send(['', 'POST', yol], body));
-      expect({ yol, success: res.success, xml: res.xml, neden: JSON.stringify(res.errors).includes(`${ad} isteniyor`) }).toEqual({ yol, success: false, xml: undefined, neden: true });
+      expect({ yol, success: res.success, xml: res.xml, neden: kod !== KOD || JSON.stringify(res.errors).includes(`${ad} isteniyor`) }).toEqual({ yol, success: false, xml: undefined, neden: true });
     }
     expect((await send(['', 'POST', '/uyap-export/batch/download'], { caseIds: [id] })).status).toBe(400);
 
-    // Kod kapısı ödeme emri metnini durdurmaz (22-A takip talebi ve UYAP dosyası içindir); karma dosyanın cümlesi onay bekler; oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
-    expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod !== KOD ? kod : _ad.startsWith('yalnız yan alacakta') ? 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR' : 'ÜRETİLDİ'));
+    // Kod kapısı ödeme emri metnini durdurmaz (22-A takip talebi ve UYAP dosyası içindir); oranı aranamayan tür durdurur. Kimlik erişim izi oluşmaz
+    expect(await sonuc(emirYollari(id))).toEqual(hepsi(emirYollari(id), kod === TUR_YOK ? kod : 'ÜRETİLDİ'));
     expect(await prisma.documentArtifact.count({ where: { caseId: id } })).toBe(0);
+  });
+
+  it.each<[string, Record<string, unknown>, Kalem, string]>([
+    ['avans (ticari) faizi', { interestType: 'TICARI' }, FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2'), '%40,00 (TİCARİ)'],
+    ['avans, kalemde yalnız ayrıntılı kod', {}, { interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' }, '%40,00 (TİCARİ)'],
+    ['TTK m. 1530 (yalnız ayrıntılı kod)', {}, { interestTypeCode: 'TTK_1530' }, '%41,00 (TTK 1530)'],
+  ])('%s: kodu resmî listede adıyla doğrulandı, takip talebi her biçimde çıkar; UYAP dosyası yine yalnız genel kapıda durur', async (_ad, data, kalem, oran) => {
+    const id = await seedCase(data, [kalem]);
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));
+    expect(json(await send(talepYollari(id)[0])).content).toContain(oran);
+    for (const path of [`/uyap-export/download/${id}`, `/uyap/xml/case/${id}`]) {
+      const res = await send(['', 'GET', path]);
+      expect({ path, durum: res.status, kod: json(res).code }).toEqual({ path, durum: 400, kod: KAPI });
+    }
+  });
+
+  it('avansın oranı doğrulanmamışsa kod açık olsa da iki belge durur', async () => {
+    const id = await seedCase({ interestType: 'TICARI' }, [FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2')]);
+    const satir = { tenant: { tenantId }, interestType: 'COMMERCIAL_AVANS_3095_2_2' as const };
+    await prisma.rateSchedule.updateMany({ where: satir, data: { status: 'TASLAK' } });
+    try {
+      for (const neden of Object.values(await sonuc(talepYollari(id)))) expect(neden).not.toBe('ÜRETİLDİ');
+      for (const path of [`/uyap-export/download/${id}`, `/uyap/xml/case/${id}`]) expect(json(await send(['', 'GET', path])).code).not.toBe(KAPI);
+    } finally {
+      await prisma.rateSchedule.updateMany({ where: satir, data: { status: 'DOGRULANDI' } });
+    }
+  });
+
+  it('farklı türlü iki kalem (yasal + avans): her tutar kendi oranıyla yazılır, iki belge aynıdır (GO-06H, 2)', async () => {
+    const id = await seedCase({}, [FAIZLI('YASAL', 'LEGAL_3095'), { ...FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2'), amount: 61.17 }]);
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));
+    expect(json(await send(talepYollari(id)[0])).content).toContain('777,43 TL için YILLIK %24,00 (YASAL) değişen oranlarda; 61,17 TL için YILLIK %40,00 (TİCARİ) değişen oranlarda');
+    await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'PRINCIPAL', interestType: 'YASAL' }, data: { interestRate: 40 } });
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'TAKIP_UYAP_FARKI'));
+  });
+
+  it('yalnız yan alacakta ticari faiz: kod kapısı değil, karma dosyanın onay bekleyen cümlesi durdurur (soru 53-A)', async () => {
+    const id = await seedCase({}, [{}, { itemType: 'OTHER', amount: 61.17, interestType: 'TICARI' }]);
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR'));
+    for (const path of [`/uyap-export/download/${id}`, `/uyap/xml/case/${id}`]) expect((await send(['', 'GET', path])).status).toBe(400);
   });
 
   it('kodu gerçekten doğrulanmamış tür (sabit oranlı ticari) kendi nedenini söyler', async () => {
@@ -187,7 +228,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     }
   });
 
-  it.each(['TICARI', 'TEMERRUT'])('dosyasız taslak (%s): hiçbir biçim üretilmez; kanuni faizli ve faizsiz taslak üretilir', async (type) => {
+  it.each([['TICARI', null], ['TEMERRUT', TUR_YOK]])('dosyasız taslak (%s): temerrüt faizinde hiçbir biçim üretilmez; ticari, kanuni faizli ve faizsiz taslak üretilir', async (type, engel) => {
     const yollar = ['', '/preview', '/download', '/pdf', '/word', '/udf', '/xml'].map((p): Path => [p || 'metin', 'POST', `/template-engine/takip-talebi${p}`]);
     const taslak = (interestInfo: object) => ({
       fileNumber: 'TASLAK', filingDate: '2026-02-01', executionOffice: { name: 'Sentetik İcra Dairesi', city: 'İstanbul' },
@@ -199,7 +240,7 @@ describeDb('22-A — ticari / temerrüt faizi kodu doğrulanmadan çıktı yok (
     });
     for (const yol of yollar) {
       const res = await send(yol, taslak({ type }));
-      expect({ yol: yol[0], durum: res.status, kod: res.status === 400 ? json(res).code : null }).toEqual({ yol: yol[0], durum: 400, kod: type === 'TEMERRUT' ? TUR_YOK : KOD });
+      expect({ yol: yol[0], durum: res.status, kod: res.status === 400 ? json(res).code : null }).toEqual({ yol: yol[0], durum: engel ? 400 : 201, kod: engel });
       expect((await send(yol, taslak({ type: 'YASAL' }))).status).toBe(201);
       expect((await send(yol, taslak({ type, demanded: false }))).status).toBe(201);
     }
