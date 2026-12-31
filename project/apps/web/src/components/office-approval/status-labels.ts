@@ -22,3 +22,7 @@ export const STATUS_OPTIONS: { value: OfficeApprovalStatusValue; label: string }
   { value: "CANCELLED", label: "İptal Edildi" },
   { value: "EXPIRED", label: "Süresi Doldu" },
 ];
+
+/** Onay talebi okuması reddedildiğinde (403) gösterilen neden. */
+export const OFFICE_APPROVAL_DENIED =
+  "Yetkiniz yok. Onay taleplerini yalnız onay yetkisi olanlar ve talebi açan kişi görebilir; görmeniz gerekiyorsa büro yöneticisine başvurun.";

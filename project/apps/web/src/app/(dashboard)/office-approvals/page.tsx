@@ -12,7 +12,7 @@ import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNot
 import { ClipboardCheck } from "lucide-react";
 import { officeApprovalApi, type OfficeApprovalSummary, type OfficeApprovalStatusValue } from "@/lib/api/office-approval";
 import { OfficeApprovalDetailDrawer } from "@/components/office-approval/OfficeApprovalDetailDrawer";
-import { STATUS_LABELS, STATUS_OPTIONS } from "@/components/office-approval/status-labels";
+import { OFFICE_APPROVAL_DENIED, STATUS_LABELS, STATUS_OPTIONS } from "@/components/office-approval/status-labels";
 import { actionLabel, targetTypeLabel } from "@/components/office-approval/labels";
 import { relativeTime } from "@/lib/relative-time";
 
@@ -49,7 +49,7 @@ function ApprovalInbox() {
       .catch((e) => {
         if (!current) return;
         setItems([]);
-        setError(e?.status === 403 ? "Yetkiniz yok" : toActionErrorMessage(e, e?.message || "Onay talepleri yüklenemedi"));
+        setError(e?.status === 403 ? OFFICE_APPROVAL_DENIED : toActionErrorMessage(e, e?.message || "Onay talepleri yüklenemedi"));
       })
       .finally(() => {
         if (current) setLoading(false);
