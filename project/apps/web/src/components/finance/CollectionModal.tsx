@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { X, Loader2, XCircle, Eye } from "lucide-react";
-import { api, type PaymentPreviewResponseDTO } from "@/lib/api";
+import { DebtorRoleLabels, api, type PaymentPreviewResponseDTO } from "@/lib/api";
 import { confirmNotSecurityDeposit } from "@/lib/security-deposit";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { turkeyToday } from "@/lib/turkey-calendar";
@@ -61,9 +61,7 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
   ALLOCATION_HELD_PAYMENT_RATE_PENDING:
     "Tahsilat kaydedilecek; ödeme günü kuru yazılana kadar borçtan düşülmez, dosya hesabı ve borç belgeleri durur. Kuru, kayıttan sonra ödemeyi açıp yazabilirsiniz.",
   ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING:
-    "Tahsilat kaydedilecek; dosyada daha önceki bir Türk Lirası ödemenin kuru yazılmadığı için tahsilatın tamamı mahsup bekletilecek. Önce o ödemenin kurunu yazın.",
-  PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING:
-    "Bu dosyada döviz alacağı Türk Lirasına çevrildi. Dövizle alınan ödemenin kuru bu dosyada henüz yazılamıyor: ödeme kaydedilirse kalan borç hesaplanamaz ve borç yazan belgeler çıkmaz. Ödeme iptal edilirse hesap geri gelir.",
+    "Tahsilat kaydedilecek; dosyada daha önceki bir ödemenin kuru yazılmadığı için tahsilatın tamamı mahsup bekletilecek. Önce o ödemenin kurunu yazın.",
   ALLOCATION_PLAN_UNAVAILABLE:
     "Mahsup planı önizlemede kurulamadı; kayıt anında sunucu aynı denetimi yeniden yapar.",
 };
@@ -548,7 +546,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 {payerOptions.map((cd) => (
                   <option key={cd.id} value={cd.id}>
                     {cd.debtor?.name || cd.id}
-                    {cd.role ? ` (${cd.role})` : ""}
+                    {cd.role ? ` (${(DebtorRoleLabels as Record<string, string>)[cd.role] ?? cd.role})` : ""}
                   </option>
                 ))}
               </select>
@@ -756,7 +754,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 <p className="font-medium">Dağıtım önizlemesi</p>
                 {previewResult.distributionPreview.status === "BLOCKED" ? (
                   <p className="mt-1 text-amber-800" data-testid="collection-preview-distribution-blocked">
-                    {previewResult.acceptance.blockingReasons.includes("COLLECTION_CURRENCY_MISMATCH")
+                    {previewResult.acceptance.blockingDetails?.length || previewResult.acceptance.blockingReasons.includes("COLLECTION_CURRENCY_MISMATCH")
                       ? "Ödeme kaydedilemeyeceği için dağıtım yapılmaz."
                       : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_PAYMENT_RATE_PENDING")
                       ? "Ödeme günü kuru yazılıp ödeme borca sayıldıktan sonra dağıtım yapılabilir."

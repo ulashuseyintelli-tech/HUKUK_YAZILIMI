@@ -117,7 +117,7 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
 
 /** Kodsuz uyarılar için cümle eşleşmesi. Sıra önemlidir: ilk eşleşen satır geçerlidir. */
 const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
-  [/ödeme günü kuru yazılmamış Türk Lirası tahsilat/, TAHSILAT_KURU],
+  [/ödeme günü kuru yazılmamış (Türk Lirası )?tahsilat/, TAHSILAT_KURU],
   [/döviz alacağının faiz oranı ve yazılı kaynağı/, ORAN_CIZELGESI],
   [/bir bölümü için oran kayıtlı değil/, EKSIK_ORAN],
   [/mahsup kaydı olmayan eski tahsilat/, ESKI_TAHSILAT],

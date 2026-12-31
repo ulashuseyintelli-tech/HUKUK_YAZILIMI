@@ -15,7 +15,7 @@ export function isAllocationHeldCollection(collection: AllocationHoldAwareCollec
   return collection?.allocationHold?.status === "HELD";
 }
 
-/** S7-A: döviz alacağına yapılan Türk Lirası ödeme, ödeme günü kuru yazılmadığı için bekliyor. */
+/** S7-A, S52-A: döviz alacağına yapılan Türk Lirası ödeme ya da Türk Lirasına çevrilmiş alacağa dövizle ödeme, ödeme günü kuru yazılmadığı için bekliyor. */
 export function isPaymentRatePendingCollection(collection: AllocationHoldAwareCollection | null | undefined): boolean {
   return isAllocationHeldCollection(collection) && collection?.allocationHold?.ratePending === true;
 }

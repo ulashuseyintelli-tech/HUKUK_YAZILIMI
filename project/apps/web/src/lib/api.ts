@@ -842,8 +842,8 @@ class ApiClient {
     collectionId: string,
     data: {
       caseDebtorId?: string;
-      /** S7-A: döviz alacağına yapılan Türk Lirası ödemenin ödeme günü kuru */
-      paymentRate?: { rate: number; rateDate: string; rateType: string; source: string; noRateOnPaymentDay: boolean };
+      /** S7-A, S52-A: ödeme günü kuru; `basis` (kurun dayanağı) Türk Lirasına çevrilmiş alacakta zorunludur */
+      paymentRate?: { rate: number; rateDate: string; rateType: string; source: string; noRateOnPaymentDay: boolean; basis?: string };
       confirmationToken?: string;
     },
   ) {

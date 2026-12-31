@@ -74,6 +74,28 @@ describe("PaymentRateBox", () => {
     expect(screen.queryByRole("button", { name: "Kuru yaz" })).toBeNull();
   });
 
+  it("S52-A: Türk Lirasına çevrilmiş alacağa dövizle ödemede kur ödemenin dövizinden yazılır, dayanağı zorunludur, dosyanın kur türü bağlamaz", async () => {
+    complete.mockResolvedValue({ status: "RELEASED", replayed: false });
+    open({ ...pending, amount: "123.45", currency: "USD" }, { caseRateType: "EFEKTIF_SATIS" });
+    expect(screen.getByTestId("payment-rate-pending").textContent).toMatch(/123,45 USD kaydedildi.*Türk Lirasına çevrilip kalan borçtan düşülür; tahsilat USD olarak kalır/);
+    type(/1 USD kaç TL/, "42,5");
+    expect(screen.getByText("Kur türünü seçin.")).toBeTruthy();
+    type(/Kur türü/, "DOVIZ_SATIS");
+    type(/Kurun kaynağı/, "Sentetik kur tablosu");
+    expect(screen.getByText("Kurun dayanağını yazın.")).toBeTruthy();
+    expect(button().disabled).toBe(true);
+    type(/Kurun dayanağı/, " Sentetik sözleşme maddesi ");
+    fireEvent.click(button());
+    await waitFor(() => expect(complete).toHaveBeenCalledWith("case-1", "c1", expect.objectContaining({
+      paymentRate: { rate: 42.5, rateDate: "2026-11-10", rateType: "DOVIZ_SATIS", source: "Sentetik kur tablosu", noRateOnPaymentDay: false, basis: "Sentetik sözleşme maddesi" },
+    })));
+  });
+
+  it("S52-A: kayıtlı kurda ödenen döviz, Türk Lirası karşılığı, borca sayılan, artan ve dayanak ayrı gösterilir", () => {
+    open({ ...pending, amount: "1100.00", currency: "USD", allocationHold: { status: "RELEASED" }, fxConversion: { debtAmount: "46200.00", debtCurrency: "TRY", allocatedAmount: "42000.00", remainderAmount: "100.00", rateType: "DOVIZ_SATIS", rate: "42.000000", rateDate: "2026-11-10T00:00:00.000Z", rateSource: "Sentetik kur tablosu", rateBasis: "Sentetik sözleşme maddesi", noRateOnPaymentDay: false } });
+    expect(screen.getByTestId("payment-rate-saved").textContent).toMatch(/1 USD = 42 TRY.*Dayanağı: Sentetik sözleşme maddesi.*Ödenen 1\.100,00 USD; Türk Lirası karşılığı 46\.200,00 TRY; borca sayılan 42\.000,00 TRY; borçtan artan 100,00 USD/);
+  });
+
   it("kur beklemeyen ödemede kutu yoktur; iptal edilmiş ödemede kur istenmez", () => {
     open({ ...pending, status: "CANCELLED" });
     expect(screen.queryByTestId("payment-rate-pending")).toBeNull();
@@ -96,7 +118,7 @@ describe("PaymentRateBox", () => {
   });
 
   it("hesap durma nedeni Ödemeler bölümüne götürür; alacak kaleminden yazılan kurun yönü değişmez", () => {
-    expect(reasonGuide("Dosyada ödeme günü kuru yazılmamış Türk Lirası tahsilat var; hesap ve borç belgeleri kur yazılana kadar durdu.", "COLLECTION_RATE_PENDING")?.hedef).toBe("#odemeler");
+    expect(reasonGuide("Dosyada ödeme günü kuru yazılmamış tahsilat var; hesap ve borç belgeleri kur yazılana kadar durdu.", "COLLECTION_RATE_PENDING")?.hedef).toBe("#odemeler");
     expect(reasonGuide("farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil", "PAYMENT_CONVERSION_REQUIRED")?.hedef).toBe("#alacak-kalemleri");
   });
 });
