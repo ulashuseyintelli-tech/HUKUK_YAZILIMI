@@ -1,8 +1,9 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
-import { BLANK_EXECUTION_NUMBER } from "../template-engine/document-party";
-import { garnishmentNotice, garnishmentStatute, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
+import { BLANK_EXECUTION_NUMBER, executionOfficeAccount } from "../template-engine/document-party";
+import { formatLawyerTitled } from "../template-engine/template-case-classification";
+import { garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentParty {
   name: string;
@@ -146,21 +147,8 @@ export class TemplateService {
           stack: [
             { text: paymentOrderNotice(path).map((part) => ({ ...part })), style: "warning" },
             { text: "\n\n" },
-            ...(data.executionOfficeDetails?.iban ? [
-              { text: "\n" },
-              { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-              {
-                table: {
-                  widths: ["30%", "70%"],
-                  body: [
-                    ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                    ["IBAN:", data.executionOfficeDetails.iban],
-                    ...(data.executionOfficeDetails.taxNumber ? [["Vergi No:", data.executionOfficeDetails.taxNumber]] : []),
-                  ],
-                },
-                layout: "noBorders",
-              },
-            ] : []),
+            { text: "\n" },
+            ...this.officeAccountContent(data),
             { text: "\n\n" },
             { columns: [{ text: "" }, { text: ["İcra Müdürü\n\n\n", "İmza - Mühür"], alignment: "center" }] },
           ],
@@ -177,6 +165,20 @@ export class TemplateService {
     };
   }
 
+  /** Paranın yatırılacağı icra dairesi hesabı; kayıtta yoksa yeri görünür biçimde boş kalır. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - getPaymentOrderTemplate(), getSeizureNoticeTemplate(), getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template()
+  /// </remarks>
+  private officeAccountContent(data: DocumentData): Content[] {
+    const { bank, iban } = executionOfficeAccount(data.executionOfficeDetails);
+    const taxNumber = data.executionOfficeDetails?.taxNumber;
+    return [
+      { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
+      { table: { widths: ["30%", "70%"], body: [["Banka:", bank], ["IBAN:", iban], ...(taxNumber ? [["Vergi No:", taxNumber]] : [])] }, layout: "noBorders" },
+    ];
+  }
+
   // Haciz Müzekkeresi şablonu
   getSeizureNoticeTemplate(
     data: DocumentData,
@@ -191,19 +193,19 @@ export class TemplateService {
     switch (targetType) {
       case "BANK":
         recipientText = targetDetails.bankName;
-        targetText = `Borçlu ${data.debtor.name} adına bankanızda bulunan tüm hesaplara haciz konulması`;
+        targetText = "borçlu adına bankanızda bulunan tüm hesaplara haciz konulması";
         break;
       case "VEHICLE":
         recipientText = "TRAFİK TESCİL ŞUBE MÜDÜRLÜĞÜ";
-        targetText = `Borçlu ${data.debtor.name} adına kayıtlı ${targetDetails.plate} üzerine haciz şerhi konulması`;
+        targetText = `borçlu adına kayıtlı ${targetDetails.plate} üzerine haciz şerhi konulması`;
         break;
       case "PROPERTY":
         recipientText = "TAPU MÜDÜRLÜĞÜ";
-        targetText = `Borçlu ${data.debtor.name} adına kayıtlı taşınmaz üzerine haciz şerhi konulması`;
+        targetText = `borçlu adına kayıtlı ${typeof targetDetails.description === "string" && targetDetails.description.trim() ? `${targetDetails.description.trim()} taşınmaz` : "taşınmaz"} üzerine haciz şerhi konulması`;
         break;
       case "SALARY":
         recipientText = targetDetails.employer;
-        targetText = `Borçlu ${data.debtor.name} adına ödenen maaşın 1/4'üne haciz konulması`;
+        targetText = "borçluya ödenen maaş ve ücretin 1/4'üne haciz konulması";
         break;
     }
 
@@ -229,6 +231,7 @@ export class TemplateService {
         {
           text: `Borçlunun ${this.formatCurrency(data.amounts.total, data.amounts.currency)} tutarındaki borcundan dolayı ${targetText} rica olunur.`,
         },
+        ...(targetType === "SALARY" ? [{ text: "\n" }, { text: salarySeizureNoticeText() }] : []),
         { text: "\n\n" },
 
         // Borçlu bilgileri
@@ -238,7 +241,7 @@ export class TemplateService {
             widths: ["30%", "70%"],
             body: [
               ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
+              ...(data.debtor.identityNo ? [["TC/Vergi No:", data.debtor.identityNo]] : []),
             ],
           },
           layout: "noBorders",
@@ -246,21 +249,7 @@ export class TemplateService {
         { text: "\n\n" },
 
         // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "\n" },
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-                ...(data.executionOfficeDetails.taxNumber ? [["Vergi No:", data.executionOfficeDetails.taxNumber]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] : []),
+        ...this.officeAccountContent(data),
         { text: "\n\n" },
 
         // İmza (sayfa sonunda bölünmez)
@@ -303,7 +292,7 @@ export class TemplateService {
         { text: "\n\n" },
 
         {
-          text: `Dairenizin yukarıda numarası yazılı dosyasından alacaklı vekili olarak, borçlu ${data.debtor.name} hakkında haczedilen ve aşağıda belirtilen malların satışını talep ediyorum.`,
+          text: `Dairenizin yukarıda numarası yazılı dosyasından alacaklı ${data.creditor.name} vekili olarak, borçlu ${data.debtor.name} hakkında haczedilen ve aşağıda belirtilen malların satışını talep ediyorum.`,
         },
         { text: "\n\n" },
 
@@ -328,7 +317,7 @@ export class TemplateService {
             { text: "" },
             {
               text: [
-                `${data.lawyer?.name || "Alacaklı Vekili"}\n`,
+                `${formatLawyerTitled(data.lawyer?.name, " ") || "Alacaklı Vekili"}\n`,
                 data.lawyer?.barNumber ? `Baro Sicil No: ${data.lawyer.barNumber}` : "",
               ],
               alignment: "center",
@@ -439,26 +428,14 @@ export class TemplateService {
                 widths: ["30%", "70%"],
                 body: [
                   ["Ad Soyad / Unvan:", data.debtor.name],
-                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                  ...(data.debtor.identityNo ? [["TC/Vergi No:", data.debtor.identityNo]] : []),
                 ],
               },
               layout: "noBorders",
             },
 
             // İcra Dairesi Hesap Bilgileri
-            ...(data.executionOfficeDetails?.iban ? [
-              { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-              {
-                table: {
-                  widths: ["30%", "70%"],
-                  body: [
-                    ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                    ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-                  ],
-                },
-                layout: "noBorders",
-              },
-            ] as Content[] : []),
+            ...this.officeAccountContent(data),
             { text: "\n" },
 
             // İmza
@@ -517,7 +494,11 @@ export class TemplateService {
 
         {
           text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından tarafınıza `,
+            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
+            { text: data.creditor.name, bold: true },
+            ` tarafından borçlu `,
+            { text: data.debtor.name, bold: true },
+            ` aleyhine başlatılan icra takibinde tarafınıza `,
             { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
             ` tarihli Birinci Haciz İhbarnamesi (89/1) gönderilmiştir.`,
           ],
@@ -537,11 +518,12 @@ export class TemplateService {
                 widths: ["30%", "70%"],
                 body: [
                   ["Ad Soyad / Unvan:", data.debtor.name],
-                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                  ...(data.debtor.identityNo ? [["TC/Vergi No:", data.debtor.identityNo]] : []),
                 ],
               },
               layout: "noBorders",
             },
+            ...this.officeAccountContent(data),
             { text: "\n" },
 
             // İmza
@@ -601,7 +583,11 @@ export class TemplateService {
 
         {
           text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından tarafınıza `,
+            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
+            { text: data.creditor.name, bold: true },
+            ` tarafından borçlu `,
+            { text: data.debtor.name, bold: true },
+            ` aleyhine başlatılan icra takibinde tarafınıza `,
             { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
             ` tarihli Birinci ve `,
             { text: thirdPartyDetails.secondIhbarnameDate, bold: true },
@@ -623,12 +609,13 @@ export class TemplateService {
                 widths: ["30%", "70%"],
                 body: [
                   ["Ad Soyad / Unvan:", data.debtor.name],
-                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                  ...(data.debtor.identityNo ? [["TC/Vergi No:", data.debtor.identityNo]] : []),
                   ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
                 ],
               },
               layout: "noBorders",
             },
+            ...this.officeAccountContent(data),
             { text: "\n" },
 
             // İmza
@@ -782,7 +769,7 @@ export class TemplateService {
             { text: "" },
             {
               text: [
-                `${data.lawyer?.name || "Alacaklı Vekili"}\n`,
+                `${formatLawyerTitled(data.lawyer?.name, " ") || "Alacaklı Vekili"}\n`,
                 data.lawyer?.barNumber ? `Baro Sicil No: ${data.lawyer.barNumber}` : "",
               ],
               alignment: "center",

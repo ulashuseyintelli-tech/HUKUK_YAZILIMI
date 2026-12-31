@@ -12,7 +12,7 @@ import { keepAmountsCalculation, readCaseDocumentAmounts, type InterestCutoff } 
 import { TemplateService, DocumentData, DocumentParty } from "./template.service";
 import { addressRows } from "@/common/f03-read-fields";
 import { debtorDocumentParty } from "./document-parties";
-import { pickDocumentDebtor } from "../template-engine/document-party";
+import { executionOfficeTitle, pickDocumentDebtor } from "../template-engine/document-party";
 import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
@@ -262,7 +262,7 @@ export class DocumentService {
     return {
       fileNumber: caseData.fileNumber,
       executionFileNumber: caseData.executionFileNumber || undefined,
-      executionOffice: caseData.executionOffice?.name || (caseData.metadata as any)?.executionOffice as string,
+      executionOffice: (caseData.executionOffice?.name && executionOfficeTitle(caseData.executionOffice)) || (caseData.metadata as any)?.executionOffice as string,
       // İcra Dairesi Detay Bilgileri
       executionOfficeDetails: caseData.executionOffice ? {
         name: caseData.executionOffice.name,
@@ -378,6 +378,7 @@ export class DocumentService {
     target?: DocumentTarget,
   ): Promise<Buffer> {
     assertSeizureTarget(targetType, targetDetails);
+    if (targetType === "SALARY") await assertTextsApproved(this.prisma, tenantId, ["MAAS_HACZI"]); // işverenin ödevleri resmî metindir (S44)
     // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
     const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId, target);
     const docDefinition = this.templateService.getSeizureNoticeTemplate(
