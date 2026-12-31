@@ -248,6 +248,11 @@ const CANCELLED_RECEIPT = [409, 'EXTERNAL_RECEIPT_CANCELLED', 'Bu tahsilat bu do
       const res = await reenter(caseId, paid.id);
       expect([res.status, res.body.message]).toEqual([201, undefined]);
       expect((await db.bankTransaction.findUniqueOrThrow({ where: { id: movement.id } })).matchedCollectionId).toBe(res.body.id);
+      // Eski eşleştirme isteğinin tekrarı yeni kaydı döner, ikinci tahsilat oluşturmaz
+      const count = await db.collection.count({ where: { caseId } });
+      const again = await w.post(w.admin, `/bank/transactions/${movement.id}/match`, { caseId });
+      expect([again.status, again.body.message, (again.body.data ?? again.body).collection?.id]).toEqual([201, undefined, res.body.id]);
+      expect(await db.collection.count({ where: { caseId } })).toBe(count);
     });
 
     it('elle girilen tahsilat da yeniden kaydedilir; dağıtımı geri alınmamış tahsilat kaydedilmez', async () => {

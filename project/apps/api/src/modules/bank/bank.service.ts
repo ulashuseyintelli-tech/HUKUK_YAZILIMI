@@ -630,13 +630,20 @@ export class BankService {
             // parmak izi aynı kalır). Tekrar isteğiyle borçlu DEĞİŞTİRİLEMEZ; bekletilen mahsup tamamlama ucu kullanılır.
             const persisted = await tx.collection.findFirst({
               where: { id: transaction.matchedCollectionId, tenantId },
-              select: { caseDebtorId: true, payerName: true },
+              select: { caseDebtorId: true, payerName: true, replacesCollectionId: true },
             });
             if (requestedCaseDebtorId && persisted && persisted.caseDebtorId !== requestedCaseDebtorId) {
               throw new ConflictException({
                 code: 'BANK_TRANSACTION_MATCH_DEBTOR_CONFLICT',
                 message: 'Banka hareketi zaten eşleşmiş; hesabına ödeme yapılan borçlu tekrar isteğinde değiştirilemez.',
               });
+            }
+            // S32-A: eşleşme, iptalden sonra yeniden kaydedilen tahsilata taşındıysa ilk isteğin anahtarı eski kaydı gösterir; yeni kayıt döner
+            if (persisted?.replacesCollectionId) {
+              const reentered = await tx.collection.findFirst({
+                where: { id: transaction.matchedCollectionId, tenantId, caseId, sourceType: CollectionSource.BANK_INTEGRATION, sourceId: transaction.id },
+              });
+              if (reentered) return { transaction, collection: reentered };
             }
             const collection = await this.collectionService.create(
               ...buildCollectionArgs({ caseDebtorId: persisted?.caseDebtorId, payerName: persisted?.payerName }),
