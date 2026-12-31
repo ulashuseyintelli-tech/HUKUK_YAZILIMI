@@ -103,7 +103,7 @@ describe('RCV-P2-WS01-P03 static ClaimItem direct-write absence', () => {
     expect(source).not.toMatch(/claimItem\.create\s*\(/);
   });
 
-  it('precautionary cost create and P04 retained-tombstone cancel are routed', () => {
+  it('precautionary cost create is routed; the claimed item is never cancelled or written by the cost service', () => {
     const source = methodSlice(
       precautionaryService,
       'private async createClaimItemFromCost(',
@@ -111,8 +111,10 @@ describe('RCV-P2-WS01-P03 static ClaimItem direct-write absence', () => {
     );
     expect(source).toContain("route: 'PRECAUTIONARY_COST_WRITER'");
     expect(source).not.toMatch(/claimItem\.create\s*\(/);
-    expect(precautionaryService).toContain('cancelSystemClaimItem');
-    expect(precautionaryService).not.toMatch(/claimItem\.delete\s*\(/);
+    // U-MALI-3: bu rotanın iptal yetkisi yok (REC-AUTH-002 yalnız CREATE); iptal iki kişi onaylı insan yolundadır.
+    expect(precautionaryService).not.toContain('cancelSystemClaimItem');
+    expect(precautionaryService).toContain("code: 'PRECAUTIONARY_COST_CLAIM_ACTIVE'");
+    expect(precautionaryService).not.toMatch(/claimItem\.(create|update|upsert|delete)(Many)?\s*\(/);
   });
 
   it('authorized backfill prepares every create through the shared source-integrity guard', () => {
