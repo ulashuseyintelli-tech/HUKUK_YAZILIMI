@@ -923,6 +923,9 @@ export class DispositionPostingService {
         throw new BadRequestException(`Satır ${i}: geçersiz tutar`);
       }
       if (amount.lte(0)) throw new BadRequestException(`Satır ${i}: tutar pozitif olmalı`);
+      // Sütun iki ondalıktır: kuruş altı satır yuvarlanır, onaylanan dağıtım tahsilat tutarını tutmaz ve kesinleşemezdi.
+      if (amount.decimalPlaces() > 2) throw new BadRequestException(`Satır ${i}: tutar en çok iki ondalık basamak taşıyabilir`);
+      if (ln.note != null && typeof ln.note !== 'string') throw new BadRequestException(`Satır ${i}: not metin olmalı`);
       sum = sum.plus(amount);
 
       let caseClientId: string | null;
