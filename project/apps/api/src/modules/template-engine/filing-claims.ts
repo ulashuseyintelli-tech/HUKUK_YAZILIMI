@@ -318,10 +318,12 @@ export async function filingInterestOf(
   const dueDates = new Map(records.map((item) => [item.id, toISO(item.dueDate) ?? undefined]));
   const own = items.map((item) => ({ ...item, dueDate: dueDates.get(item.claimItemId) }));
   const started = { ...info, ...claimedInterestStart(own, filingDate, claimsInterestBeforeFiling(kind, records), !recorded) };
-  // Günü yazılı olmayan senette faiz vadeden istenir; vade takipten önceyse o süre de döviz faizidir
-  if (converted && started.startsFrom === 'VADE') {
-    const due = own.flatMap(({ dueDate }) => (dueDate && dueDate < filingDate ? [dueDate] : [])).sort()[0];
-    if (due) return { ...started, fxInterestBeforeFiling: due };
+  // Günü yazılı olmayan senette faiz vadeden istenir; vade takipten önceyse o süre de döviz faizidir. Kalemlerin günü ayrı ayrı
+  // yazılıyorsa (DATES) cümlenin yazacağı en erken güne bakılır
+  if (converted) {
+    const claimed = started.startsFrom === 'DATES' ? started.startDates!.map(({ date }) => date) : started.startsFrom === 'VADE' ? own.map(({ dueDate }) => dueDate) : [];
+    const first = claimed.flatMap((day) => (day && day < filingDate ? [day] : [])).sort()[0];
+    if (first) return { ...started, fxInterestBeforeFiling: first };
   }
   return { ...started, itemDemands: itemInterestDemands(started, own, filingDate) };
 }
