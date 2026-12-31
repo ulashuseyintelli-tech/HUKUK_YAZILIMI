@@ -99,6 +99,8 @@ export interface PaymentPreviewResponseDto {
   acceptance: {
     wouldAccept: boolean;
     blockingReasons: string[];
+    /** Kaydın aynı durumda döneceği ret metni (kod + Türkçe açıklama); yalnız sunucunun metin ürettiği nedenlerde. */
+    blockingDetails?: Array<{ code: string; message: string }>;
     warnings: string[];
   };
   /** null: kalan borç hesaplanamadı (0 değildir); neden `unavailableReason`da. */

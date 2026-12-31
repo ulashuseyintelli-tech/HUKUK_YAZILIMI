@@ -54,6 +54,7 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
 
 const PREVIEW_BLOCKING_LABELS: Record<string, string> = {
   CASE_CLOSED_FOR_COLLECTION: "Dosya tahsilata kapalı görünüyor.",
+  COLLECTION_CURRENCY_MISMATCH: "Ödemenin, dosyanın ve alacak kalemlerinin para birimi aynı değil; ödeme kaydedilemez.",
   DEBTOR_PAYMENT_EXCEEDS_ALLOCATABLE_NO_SELECTION:
     "Borçlu hesabına belirtilmiş bu ödeme, alacak kalemlerinde mevcut kurallarla mahsup edilebilen tutarı aşıyor. Bu kalemlerde paylı / tutarla sınırlı sorumluluk seçimi olmadığı için aşan tutar borçlu adına fazla ödeme olarak ayrılamaz; ödeme kaydedilmez ve hiçbir mali kayıt oluşmaz.",
   LIABILITY_LIMIT_EXCEEDED_RESTRICTED_SOURCE:
@@ -557,7 +558,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 <div className="rounded border border-red-200 bg-white px-2 py-1 text-red-700">
                   {previewResult.acceptance.blockingReasons.length > 0
                     ? previewResult.acceptance.blockingReasons
-                        .map((code) => labelPreviewMessage(code, PREVIEW_BLOCKING_LABELS))
+                        .map((code) =>
+                          previewResult.acceptance.blockingDetails?.find((detail) => detail.code === code)?.message ??
+                          labelPreviewMessage(code, PREVIEW_BLOCKING_LABELS))
                         .join(" ")
                     : "Bu ödeme şu anda kabul edilebilir görünmüyor."}
                 </div>
@@ -654,7 +657,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 <p className="font-medium">Dağıtım önizlemesi</p>
                 {previewResult.distributionPreview.status === "BLOCKED" ? (
                   <p className="mt-1 text-amber-800" data-testid="collection-preview-distribution-blocked">
-                    {previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
+                    {previewResult.acceptance.blockingReasons.includes("COLLECTION_CURRENCY_MISMATCH")
+                      ? "Ödeme kaydedilemeyeceği için dağıtım yapılmaz."
+                      : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
                       ? "Mahsup bekletileceği için dağıtım önerilmez; işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca bekletilen tahsilat mahsup edilebilir."
                       : previewResult.remainder?.handling === "ALLOCATION_HELD"
                       ? "Mahsup bekletileceği için dağıtım önerilmez; ödeme mevcut kurallarla mahsup edilebilen tutarı aştığı için mahsup yapılmaz. Alacak kalemleri ya da sorumluluk seçimi güncellenip tutar mahsup edilebilir olduğunda bekletilen tahsilat tamamlanabilir."
