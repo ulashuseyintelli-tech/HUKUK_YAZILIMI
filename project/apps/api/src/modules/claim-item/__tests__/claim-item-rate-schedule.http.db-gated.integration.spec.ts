@@ -207,6 +207,23 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       expect(got.body.data.alternatives.map((a: any) => a.ratePercent)).toEqual([20, 13.5, 18]);
       // 177.777,43 × 30 / 365 × oran
       expect(got.body.data.alternatives.map((a: any) => a.interest)).toEqual([2_922.37, 1_972.6, 2_630.13]);
+
+      // DOG-1: sınır seçildikten sonra kaydın gününde başlayan ikinci alacak eklenmesi yazılı sınırı gevşetmez
+      const chosen = await approve(f, { interestChoice: { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'AKDI' } });
+      expect(Number(chosen.after.interestRate)).toBe(13.5);
+      await prisma.claimItem.create({
+        data: {
+          tenantId: f.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL', originalAmount: 100.43, demandedAmount: 100.43, amount: 100.43, currency: 'TRY', liableDebtorIds: [],
+          interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day('2023-03-17'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
+        },
+      });
+      const opened = await requests(f.tenantId);
+      for (const interestRate of [20, 36]) {
+        const raised = await put(f, { interestRate });
+        expect([interestRate, raised.status, raised.body.code]).toEqual([interestRate, 400, 'EMREDICI_SINIR_ASILAMAZ']);
+      }
+      expect([await requests(f.tenantId), Number((await row(f.claimItemId)).interestRate)]).toEqual([opened, 13.5]);
+      expect(Number((await approve(f, { interestRate: 12 })).after.interestRate)).toBe(12);
     });
 
     it('iki hesap okunur, okuma yazmaz; sınırdaki oran iki kişi onayıyla yazılır; sonra sınır üstü oran yazılamaz', async () => {
