@@ -273,8 +273,21 @@ const RANDOM_VALUE = new RegExp([
   '(?<![0-9a-z])c[0-9a-z]{24}(?![0-9a-z])',
 ].join('|'), 'gi');
 
+/** Rastgele değerler çıkarılmış yanıt metni. Tek başına gizlilik kanıtı değildir: `amountTraces` kullanılır. */
+const withoutRandomValues = (body: unknown): string => JSON.stringify(body).replace(RANDOM_VALUE, '*');
+
 /**
- * Gizli tutar araması için yanıt metni: rastgele değerler çıkarılır, geri kalan her şey durur. Aranan sayı düz `toContain` ile aranır;
- * böylece onu içeren daha büyük sayı (1777) da yakalanır, kimliğin içinde rastlanan rakam ise testi düşürmez.
+ * Yanıtta gizli tutarın izi (owner kararı 27.12.2026, satır 88). Kuruşlu tutar YANITIN BÜTÜN METNİNDE aranır; kimlik, özet ve saat dahil hiçbir
+ * yer dışarıda kalmaz, kuruşlu yazım da rastgele değerle çakışmaz. Ek olarak tam kısım (777, 1777 içinde de) rastgele değerler çıkarılmış
+ * metinde aranır. `amount` iki ondalıklı yazılır: '777.43'. Dönen liste boş olmalıdır.
  */
-export const withoutRandomValues = (body: unknown): string => JSON.stringify(body).replace(RANDOM_VALUE, '*');
+export function amountTraces(body: unknown, amount: string): string[] {
+  const [whole, cents] = amount.split('.');
+  if (!whole || !/^\d\d$/.test(cents ?? '')) throw new Error('amountTraces: tutar iki ondalıklı yazılır');
+  const grouped = whole.replace(/\B(?=(\d{3})+$)/g, '.');
+  const [text, stripped] = [JSON.stringify(body) ?? '', withoutRandomValues(body) ?? ''];
+  return [
+    ...[`${whole}.${cents}`, `${whole},${cents}`, `${grouped},${cents}`].filter((form) => text.includes(form)),
+    ...[whole, grouped].filter((form) => stripped.includes(form)),
+  ];
+}

@@ -6,7 +6,7 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import { AuditService } from '../../audit/audit.service';
-import { withoutRandomValues } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { amountTraces } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { describeAdvanceDb, Row, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
@@ -196,7 +196,7 @@ describeAdvanceDb('soru 12 (A) — avans mahsubunun ayrılması', () => {
       const refused = [await ask(ledgerId, '0', '777.43', {}, partial), await t.http.get(partial, `${base(ledgerId)}/preview?freeAmount=777.43`), await t.approve(id, partial)];
       for (const res of refused) {
         expect([403, 404]).toContain(res.status);
-        expect(withoutRandomValues(res.body)).not.toContain('777');
+        expect(amountTraces(res.body, '777.43')).toEqual([]);
       }
       expect(await splits()).toEqual([]);
       await grant(partial, t.b);
