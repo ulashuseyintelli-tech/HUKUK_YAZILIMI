@@ -1,6 +1,6 @@
 import { DEFAULT_SPECIAL_DAYS } from '../../greeting/default-special-days';
 import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
-import { describesFinance, LAWYER_APPROVED_MESSAGE_TYPES } from '../notification-finance-scope';
+import { describesFinance, LAWYER_APPROVED_MESSAGE_TYPES, withoutTags } from '../notification-finance-scope';
 
 /** S34 (A) — serbest metnin para ya da mali işlem anlattığını tanıyan ölçü. */
 describe('describesFinance', () => {
@@ -34,4 +34,21 @@ describe('describesFinance', () => {
   });
 
   it('konu ya da metinden biri yeter', () => expect(describesFinance('Bilgi', 'Avansınız bitti')).toBe(true));
+});
+
+describe('withoutTags', () => {
+  it('etiketi, içinde ikinci bir ayraç olsa da ilk kapanışa kadar atar; kapanmamış ayracı bırakır', () => {
+    expect(withoutTags('5.0<b class="x">00</b> TL', '')).toBe('5.000 TL');
+    expect(withoutTags('tahsilat<br>yapıldı', ' ')).toBe('tahsilat yapıldı');
+    expect(withoutTags('a<b<c>d', '')).toBe('ad');
+    expect(withoutTags('a > b < c', '')).toBe('a > b < c');
+    expect(withoutTags('<>', '')).toBe('');
+    expect(withoutTags('', ' ')).toBe('');
+  });
+
+  it('kapanmamış 200.000 ayraç süreyi büyütmez', () => {
+    const start = Date.now();
+    expect(describesFinance('<'.repeat(200_000))).toBe(false);
+    expect(Date.now() - start).toBeLessThan(2_000);
+  });
 });

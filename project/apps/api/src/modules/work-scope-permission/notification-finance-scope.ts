@@ -96,13 +96,26 @@ const plainText = (text: string): string => text
 const withoutLayout = (text: string): string =>
   text.replace(/<[a-z][^<>]*>/gi, (tag) => tag.replace(/\s(?:style|class|width|height)\s*=\s*(?:"[^"]*"|'[^']*')/gi, ''));
 
+/** `<` ile onu izleyen ilk `>` arasını `gap` ile değiştirir. Tek geçişte tarar: kapanmamış çok sayıda `<` süreyi büyütmez. */
+export const withoutTags = (text: string, gap: string): string => {
+  const parts: string[] = [];
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf('<', from);
+    const close = open < 0 ? -1 : text.indexOf('>', open);
+    if (close < 0) return [...parts, text.slice(from)].join(gap);
+    parts.push(text.slice(from, open));
+    from = close + 1;
+  }
+};
+
 /**
  * S34 (A) — türü mali olmayan iletinin metni para ya da mali işlem anlatıyor mu? Sözcük ve tutar biçimi arar; kuşkulu metni mali sayar.
  * Bu sözcükler ve biçimler geçmeden kurulmuş dolaylı anlatımı ("beklediğiniz sonuç bugün geldi" gibi) tanımaz.
  */
 export const describesFinance = (...texts: (string | null | undefined)[]): boolean =>
   texts.some((text) => !!text && [
-    text.replace(/<[^>]*>/g, ''), text.replace(/<[^>]*>/g, ' '), // etiket sözcüğü bölebilir ya da iki sözcüğü ayırabilir
+    withoutTags(text, ''), withoutTags(text, ' '), // etiket sözcüğü bölebilir ya da iki sözcüğü ayırabilir
     withoutLayout(text).replace(/[<>]/g, ' '), // portal iletisi düz metindir: ayraç içini müvekkil okur
   ].some((variant) => {
     const plain = plainText(variant);
