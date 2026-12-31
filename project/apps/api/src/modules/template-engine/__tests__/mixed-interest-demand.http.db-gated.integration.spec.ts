@@ -183,7 +183,15 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
     return body.toString('utf8');
   }
   /** PDF metin çıkarımı boşlukları atar: iki taraf da boşluksuz karşılaştırılır. */
-  const flat = (text: string) => text.replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+  const flat = (text: string) => {
+    // Etiket kalmayana kadar temizlenir: tek geçiş, parçaları birleşince yeni bir etiket bırakabilir
+    let current = text;
+    for (let previous = ''; previous !== current; ) {
+      previous = current;
+      current = current.replace(/<[^>]+>/g, '');
+    }
+    return current.replace(/\s+/g, '');
+  };
 
   const KARMA = [{ amount: 100000, ...FAIZLI }, { amount: 50000, ...FAIZSIZ }];
   const MASRAFLI = [{ amount: 100000, ...FAIZLI }, { amount: 777.43, itemType: 'EXPENSE', ...FAIZSIZ }];

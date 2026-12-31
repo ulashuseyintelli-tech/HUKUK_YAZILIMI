@@ -47,4 +47,14 @@ describe('faizli ve faizsiz kalemin ayrı hesabı', () => {
       }).toEqual({ code, eski: false, faizli: true, faizsiz: true, hak: true, tbk: true, tazminat: true, nafaka: true });
     }
   });
+
+  it('cümlesi tamamlanmayan çok uzun metin takılmadan ve değişmeden geçer', () => {
+    const split = splitInterestDemand([{ type: 'PRINCIPAL', amount: 100000, ...FAIZLI }, { type: 'EXPENSE', amount: 50000, ...FAIZSIZ }])!;
+    const head = 'icra gideri, vek.ücr. ve vade tarihinden itibaren asıl alacağa işleyecek ';
+    for (const text of [head + ' faizi ile tahsilia'.repeat(200_000), head + ' faizi ile tahsili'.repeat(200_000), head.repeat(50_000)]) {
+      const started = process.hrtime.bigint();
+      expect(withSplitInterestSentence(text, split, String) === text).toBe(true);
+      expect(Number(process.hrtime.bigint() - started) / 1e6).toBeLessThan(2_000);
+    }
+  });
 });

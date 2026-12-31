@@ -55,6 +55,20 @@ export function resolveTestDatabaseUrl(env: NodeJS.ProcessEnv = process.env): st
 }
 
 /**
+ * CI manifest koşucusunda jest işçisinin kendi veritabanı: `<ad>_w<işçi no>`. Kopyaları test/ci-db-global-setup.ts kurar.
+ * İşçi numarası beklenen aralıkta değilse hata verir: iki işçi sessizce aynı veritabanına düşemez.
+ */
+export function workerDatabaseUrl(baseUrl: string, worker: number, workers: number): string {
+  if (!Number.isInteger(workers) || workers < 1) throw new Error(`Geçersiz işçi sayısı: '${workers}'.`);
+  if (!Number.isInteger(worker) || worker < 1 || worker > workers) {
+    throw new Error(`Jest işçi numarası 1–${workers} aralığında değil: '${worker}'.`);
+  }
+  const url = new URL(baseUrl);
+  url.pathname = `${url.pathname}_w${worker}`;
+  return url.toString();
+}
+
+/**
  * process.env.DATABASE_URL'i fail-safe değere set eder. setupFiles tarafından çağrılır —
  * @prisma/client require'ından ÖNCE çalışmalıdır (yoksa .env sızıntısı önlenemez).
  */
