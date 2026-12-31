@@ -2605,7 +2605,6 @@ Borclu: ............................    Yediemin: ..............................
     );
   }
 
-  // ============================================
   /**
    * `.udf` dosyası verilmez: `generateUdfFromCase` UDF dosyası değil, belgenin alanlarını taşıyan veridir; UYAP editörü açamaz (soru 10-B:
    * UYAP'a yüklenebilir dosya üretilmez). Önce belgenin kendi engeli söylenir; belge verilmediğinden kimlik izi ve hesap kaydı yazılmaz.
@@ -2619,6 +2618,7 @@ Borclu: ............................    Yediemin: ..............................
     throw uyapFileNotAvailableError();
   }
 
+  // ============================================
   // XML EXPORT METODLARI
   // ============================================
 
@@ -2685,6 +2685,7 @@ Borclu: ............................    Yediemin: ..............................
 
     const creditor = data.creditors[0] || { name: '', address: '', identityNo: '', taxNo: '' };
     const lawyer = data.lawyers[0] || { name: '', barNumber: '', barCity: '', address: '' };
+    const { claimItems, startDate } = structuredClaimOf(data);
 
     let xml = `<?xml version="1.0" encoding="UTF-8"?>
 <TakipTalebi version="1.0" documentType="${documentType}" documentCode="${documentCode}">
@@ -2699,7 +2700,6 @@ Borclu: ............................    Yediemin: ..............................
   ${data.draftIdentityNotice ? `<!--${xmlCommentText(escapeXml(data.draftIdentityNotice))}-->` : ''}
   <ExecutionOffice>
     <Name>${escapeXml(data.executionOffice.name)}</Name>
-    const { claimItems, startDate } = structuredClaimOf(data);
     <City>${escapeXml(data.executionOffice.city)}</City>
     <UyapCode>${escapeXml(data.executionOffice.uyapCode)}</UyapCode>
   </ExecutionOffice>
@@ -3510,6 +3510,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
   private createUdfDocument(data: TemplateData, documentType: string, documentCode: string): UdfDocument {
     const now = new Date().toISOString();
     const instrumentInfos = this.getInstrumentInfos(data);
+    const { claimItems, startDate } = structuredClaimOf(data);
     
     return {
       version: '1.0',
@@ -3524,7 +3525,6 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
         ...(data.draftIdentityNotice ? { identityNotice: data.draftIdentityNotice } : {}),
       },
       content: {
-    const { claimItems, startDate } = structuredClaimOf(data);
         sections: [
           {
             type: 'HEADER',
