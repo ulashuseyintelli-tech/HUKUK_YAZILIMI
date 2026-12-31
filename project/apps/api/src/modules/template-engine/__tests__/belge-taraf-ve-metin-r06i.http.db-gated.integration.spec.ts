@@ -149,6 +149,15 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       for (const [bicim, { status, metin }] of Object.entries(await bicimler(id, 'takip-talebi'))) expect({ bicim, status, eksik: icerir(metin, 'Mirasçı Şükriye Sentetik', 'Mirasçı Adresi 5 / Bornova / İzmir') }).toEqual({ bicim, status: 200, eksik: [] });
       const yok = await dosya({}, [{ amount: 777.43 }], { borclu: ['mirascisiz'] });
       for (const { code } of Object.values(await bicimler(yok.id, 'takip-talebi'))) expect(code).toBe('MIRASCI_BILGISI_EKSIK');
+      // Yalnız ili ya da ilçesi yazılı mirasçının adresi yoktur (VB-2)
+      for (const address of ['', '  ']) {
+        const tereke = await db.debtor.create({ data: { tenantId, type: 'ESTATE', name: 'Adresi Eksik Sentetik Tereke' } as never });
+        P.adresiEksik = tereke.id;
+        await db.estateHeir.create({ data: { debtorId: tereke.id, name: 'Sentetik Mirasçı', address, district: 'Bornova', city: 'İzmir' } as never });
+        const ilsiz = await dosya({}, [{ amount: 777.43 }], { borclu: ['adresiEksik'] });
+        const kodlar = [...Object.values(await bicimler(ilsiz.id, 'takip-talebi')), ...Object.values(await bicimler(ilsiz.id, 'odeme-emri')), await eski(ilsiz.id)].map(({ code }) => code);
+        expect(kodlar).toEqual(Array(7).fill('MIRASCI_BILGISI_EKSIK'));
+      }
     });
 
     it('adında $ geçen borçlu olduğu gibi yazılır; daire adı bir kez geçer', async () => {

@@ -76,7 +76,7 @@ export function estateHeirsOf(debtors: ReadonlyArray<any>, required: boolean): E
   const heirs = estates.flatMap((debtor) =>
     [...(debtor.estateHeirs ?? [])]
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || String(a.id).localeCompare(String(b.id)))
-      .map((heir) => ({ name: String(heir.name ?? '').trim(), address: fullAddressLine(heir) })),
+      .map((heir) => ({ name: String(heir.name ?? '').trim(), address: String(heir.address ?? '').trim() && fullAddressLine(heir) })), // yalnız il / ilçe adres değildir
   );
   const incomplete = estates.some((debtor) => !debtor.estateHeirs?.length) || heirs.some(({ name, address }) => !name || !address);
   if (incomplete && required) {
