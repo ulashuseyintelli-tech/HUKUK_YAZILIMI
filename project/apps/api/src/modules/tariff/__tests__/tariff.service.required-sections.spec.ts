@@ -39,6 +39,11 @@ describe('TariffService — fail-closed required tariff sections (FEE-TARIFF-202
     expect(Object.keys(tariff!.penalties).length).toBeGreaterThan(0);
   });
 
+  it.each([[2025, 1445], [2026, 1718.8]])('%d haciz ve satış harcı maktu %d TL (Harçlar Kanunu (1) sayılı tarife B/III)', (year, amount) => {
+    const tariff = service.getTariff(year)!;
+    expect([tariff.seizureFees?.haciz_harci, tariff.saleFees?.satis_harci]).toEqual([expect.objectContaining({ amount }), expect.objectContaining({ amount })]);
+  });
+
   describe('test-only kasıtlı-eksik fixture — gerçek dosya yükleme/parse/validation zinciri (fs mock sınırında)', () => {
     // Production'daki gerçek 2025.yaml/2026.yaml dosyalarına HİÇ dokunulmaz: yalnız
     // fs.existsSync/readdirSync/readFileSync bu describe kapsamında mocklanır; TariffService

@@ -90,6 +90,23 @@ postage:
     formula: "ilan_satir_sayisi * satir_ucreti"
 
 # --------------------------------------------
+# HACİZ VE SATIŞ HARCI
+# (1) sayılı tarife B/III, 96 seri no.lu Harçlar Kanunu Genel Tebliği (RG 30.12.2024, 2. mükerrer): daire dışında her işlem için maktu.
+# Yolluk, muhafaza ve ilan gideri için 2025 dayanağı yok; "hesaplanamadı" yazılır.
+# --------------------------------------------
+seizure_fees:
+  haciz_harci:
+    amount: 1445.00
+    label: "Haciz Harcı"
+    item_type: FEE
+
+sale_fees:
+  satis_harci:
+    amount: 1445.00
+    label: "Satış Harcı"
+    item_type: FEE
+
+# --------------------------------------------
 # CEZA/TAZMİNAT ORANLARI
 # --------------------------------------------
 penalties:
