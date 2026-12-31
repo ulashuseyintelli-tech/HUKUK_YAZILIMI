@@ -142,7 +142,23 @@ export function pickPetitionDebtors(active: readonly DebtorChoiceRow[], caseDebt
 
 const matchKey = (value: unknown) => String(value ?? '').toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N}]/gu, '');
 
-export interface CheckDrawerRow { readonly role?: string | null; readonly debtor?: (PartyIdentity & { name?: string | null }) | null }
+export interface CheckDrawerRow { readonly role?: string | null; readonly debtor?: (PartyIdentity & { name?: string | null; deceasedName?: string | null; deceasedTckn?: string | null }) | null }
+
+/**
+ * Borçlunun çekte yazılı olabilecek adları. Terekenin kaydı "<Muris> Mirasçıları" adını taşır, çekte ise murisin kendi adı yazar.
+ *
+ * <remarks>Çağrıldığı yerler: checkDrawerIndex(), checkDrawnByAnother().</remarks>
+ */
+function drawerNamesOf(debtor: CheckDrawerRow['debtor']): string[] {
+  const names = [debtor?.name];
+  if (debtor?.type === 'ESTATE') {
+    const bare = (value?: string | null) => String(value ?? '').trim().toLocaleLowerCase('tr-TR').replace(/^(müteveffa|merhume?)\s+/, '').replace(/\s+(mirasçıları|terekesi)$/, '');
+    names.push(debtor.deceasedName, bare(debtor.deceasedName), bare(debtor.name));
+  }
+  return names.map(matchKey).filter(Boolean);
+}
+const drawerDigitsOf = (debtor: CheckDrawerRow['debtor']): string[] =>
+  [debtor?.tckn, debtor?.vkn, debtor?.identityNo, debtor?.type === 'ESTATE' ? debtor.deceasedTckn : null].map((value) => String(value ?? '').replace(/\D/g, '')).filter(Boolean);
 
 /**
  * Çeki düzenleyen borçlunun sırası. Önce çekteki kimlik numarası, sonra ad aranır; ikisi de yoksa tek "keşideci" rolü. Kayıtlar
@@ -156,9 +172,9 @@ export function checkDrawerIndex(debtors: readonly CheckDrawerRow[], check: { dr
   const digits = String(check.drawerIdentity ?? '').replace(/\D/g, '');
   const name = matchKey(check.drawerName);
   const found = digits
-    ? indexes(({ debtor }) => [debtor?.tckn, debtor?.vkn, debtor?.identityNo].some((value) => value && value.replace(/\D/g, '') === digits))
+    ? indexes(({ debtor }) => drawerDigitsOf(debtor).includes(digits))
     : name
-      ? indexes(({ debtor }) => matchKey(debtor?.name) === name)
+      ? indexes(({ debtor }) => drawerNamesOf(debtor).includes(name))
       : byRole;
   if (found.length !== 1) return null;
   return byRole.length > 0 && !byRole.includes(found[0]) ? null : found[0];
@@ -168,12 +184,18 @@ export function checkDrawerIndex(debtors: readonly CheckDrawerRow[], check: { dr
  * Çekte düzenleyen olarak bu borçludan BAŞKA biri mi yazılı? Kimlik numarası aynıysa adın yazımına bakılmaz; aynı türden (aynı uzunlukta)
  * iki numara farklıysa kişi başkadır; numara karşılaştırılamıyorsa ad belirler. Çekte ya da borçluda bilgi yoksa false: bilinmiyor.
  */
-/// <remarks>Çağrıldığı yerler: needsPenaltyNote() (kambiyo-text-gate.ts).</remarks>
+/// <remarks>Çağrıldığı yerler: penaltyDrawersOf() (kambiyo-text-gate.ts).</remarks>
 export function checkDrawnByAnother(debtor: CheckDrawerRow['debtor'], check: { drawerName?: string | null; drawerIdentity?: string | null }): boolean {
-  const digitsOf = (value?: string | null) => String(value ?? '').replace(/\D/g, '');
-  const digits = digitsOf(check.drawerIdentity);
-  const own = [debtor?.tckn, debtor?.vkn, debtor?.identityNo].map(digitsOf).filter((value) => value.length === digits.length);
-  if (digits && own.length > 0) return !own.includes(digits);
-  const [drawer, name] = [matchKey(check.drawerName), matchKey(debtor?.name)];
-  return Boolean(drawer && name && drawer !== name);
+  const sameNumber = drawerNumberMatches(debtor, check);
+  if (sameNumber !== null) return !sameNumber;
+  const [drawer, names] = [matchKey(check.drawerName), drawerNamesOf(debtor)];
+  return Boolean(drawer && names.length > 0 && !names.includes(drawer));
+}
+
+/** Çekteki kimlik numarası borçlununkiyle aynı mı; aynı türden (aynı uzunlukta) iki numara yoksa null: karşılaştırılamıyor. */
+/// <remarks>Çağrıldığı yerler: checkDrawnByAnother(), assertPenaltyHeirsClear() (kambiyo-text-gate.ts).</remarks>
+export function drawerNumberMatches(debtor: CheckDrawerRow['debtor'], check: { drawerIdentity?: string | null }): boolean | null {
+  const digits = String(check.drawerIdentity ?? '').replace(/\D/g, '');
+  const own = drawerDigitsOf(debtor).filter((value) => value.length === digits.length);
+  return digits && own.length > 0 ? own.includes(digits) : null;
 }

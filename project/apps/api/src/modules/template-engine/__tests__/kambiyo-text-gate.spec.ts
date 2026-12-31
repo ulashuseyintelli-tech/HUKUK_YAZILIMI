@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { assertDraftPenaltyWritten, needsPenaltyNote } from '../kambiyo-text-gate';
+import { assertDraftPenaltyWritten, assertPenaltyHeirsClear, needsPenaltyNote } from '../kambiyo-text-gate';
 import { withSplitInterestSentence } from '../split-interest-sentence';
 
 describe('çek / senet takip talebinin sabit cümlesi', () => {
@@ -53,6 +53,44 @@ describe('çek / senet takip talebinin sabit cümlesi', () => {
     }
     const aval = { debtorId: 'a', role: 'AVAL', avalForDebtorId: 'k', debtor: { name: 'Sentetik Aval' } };
     expect([needsPenaltyNote(ceza, [kisi('KESIDECI'), aval], [baska]), needsPenaltyNote(ceza, [kisi('KESIDECI'), aval], [{}])]).toEqual([true, false]);
+  });
+
+  describe('çeki düzenleyen ölmüşse (VD-1)', () => {
+    const ceza = [{ type: 'CHECK_PENALTY' }];
+    const tereke = (role: string, ek: object = {}) => ({ debtorId: 't', role, debtor: { type: 'ESTATE', name: 'Sentetik Muris Mirasçıları', deceasedName: 'Sentetik Muris', identityNo: '10000000146', ...ek } });
+    const kisi = (debtorId: string, role: string) => ({ debtorId, role, debtor: { type: 'COMPANY', name: `Sentetik ${debtorId}` } });
+    const sonuc = (borclular: any[], cek: object, kalem = ceza) => {
+      try {
+        assertPenaltyHeirsClear(kalem, borclular, [cek]);
+      } catch (error) {
+        return ((error as BadRequestException).getResponse() as { code: string }).code;
+      }
+      return needsPenaltyNote(kalem, borclular, [cek]) ? 'CÜMLE' : 'YOK';
+    };
+    const DURUR = 'CEK_TAZMINATI_MIRASCI_BELIRSIZ';
+
+    it('muris düzenlediyse terekeye karşı takipte cümle yazılmaz; belirsizse belge durur', () => {
+      for (const role of ['KESIDECI', 'ASIL_BORCLU']) {
+        const tek = (cek: object, ek?: object) => sonuc([tereke(role, ek)], cek);
+        expect([role, tek({ drawerName: 'SENTETİK MURİS' }), tek({ drawerName: 'Sentetik Muris', drawerIdentity: '10000000146' }), tek({}), tek({ drawerName: 'Sentetik Muris' }, { deceasedName: null }), tek({ drawerName: 'Sentetik Muris' }, { name: 'Müteveffa Sentetik Muris Terekesi', deceasedName: 'Müteveffa Sentetik Muris' })]).toEqual([role, 'YOK', 'YOK', 'YOK', 'YOK', 'YOK']);
+        // ad tutmuyor ve numara karşılaştırılamıyor: muris mi başkası mı belli değil; numara farklıysa başkası olduğu bellidir
+        expect([role, tek({ drawerName: 'Sentetik Mürüs' }), tek({ drawerName: 'Başka Sentetik', drawerIdentity: '10000000146' }), tek({ drawerName: 'Başka Sentetik', drawerIdentity: '11111111110' })]).toEqual([role, DURUR, 'YOK', 'CÜMLE']);
+      }
+    });
+
+    it('cümle murisi ya da mirasçısını sorumluluk dışında gösterecekse belge durur', () => {
+      const muris = { drawerName: 'Sentetik Muris' };
+      const mirasci = kisi('m', 'MIRASCI');
+      expect([sonuc([tereke('KESIDECI'), kisi('c', 'CIRANTA')], muris), sonuc([tereke('ASIL_BORCLU'), kisi('c', 'CIRANTA')], muris), sonuc([tereke('ASIL_BORCLU'), kisi('c', 'CIRANTA')], {}), sonuc([tereke('KESIDECI'), mirasci], muris), sonuc([mirasci], muris), sonuc([mirasci], {})]).toEqual(Array(6).fill(DURUR));
+      // avalist: murisin avalisti de sorumludur; ölen avalistin terekesi ciranta ile birlikte cümleye sığmaz
+      const aval = (row: object, avalForDebtorId: string) => ({ ...row, role: 'AVAL', avalForDebtorId });
+      expect([sonuc([tereke('KESIDECI'), aval(kisi('a', 'AVAL'), 't')], muris), sonuc([kisi('k', 'KESIDECI'), aval(tereke('AVAL'), 'k'), kisi('c', 'CIRANTA')], {})]).toEqual(['YOK', DURUR]);
+    });
+
+    it('düzenleyen yaşayan borçluysa ya da tazminat istenmiyorsa durulmaz', () => {
+      const kesideci = kisi('k', 'KESIDECI');
+      expect([sonuc([kesideci, tereke('CIRANTA')], { drawerName: 'Sentetik k' }), sonuc([kesideci, kisi('m', 'MIRASCI')], {}), sonuc([kisi('m', 'MIRASCI')], { drawerName: 'Sentetik m' }), sonuc([kisi('m', 'MIRASCI')], {}, [{ type: 'PRINCIPAL' }])]).toEqual(['CÜMLE', 'CÜMLE', 'YOK', 'YOK']);
+    });
   });
 
   it('ayrılmış cümlede senedin başlangıcı "vade tarihi" kalır', () => {

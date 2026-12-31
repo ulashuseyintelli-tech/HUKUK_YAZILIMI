@@ -369,6 +369,19 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect((await notlar())[0]).toBeNull();
   });
 
+  it('kaynağı yazılmamış 89 görevinde ad eşleşmiyorsa üçüncü kişinin silindiği söylenmez, kontrol istenir (VD-2)', async () => {
+    const { caseId, id, name } = await mkThird({ ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(90)) });
+    await zamanlayici().checkIhbarnameDeadlines();
+    const kaynakli = await db.task.findFirstOrThrow({ where: { caseId } });
+    const ac = (title: string) => db.task.create({ data: { tenantId, caseId, title, status: 'PENDING', dueDate: new Date(once(1)) } as never });
+    const [eski, elle] = [await ac(kaynakli.title), await ac('89/2 İhbarname Gönder - Elle Yazılan Sentetik Kişi')];
+    const not = async (taskId: string) => (await get(`/tasks/${taskId}`)).body.noticeTaskNote ?? null;
+    const duzelt = await request(app.getHttpServer()).put(`/third-parties/${id}`).set('x-test-user-id', user.sahip).send({ name: `${name} A.Ş.` });
+    expect([duzelt.status, duzelt.body.name]).toEqual([200, `${name} A.Ş.`]);
+    const belirsiz = (ad: string) => `Görevde yazan üçüncü kişi adı (${ad}) bu dosyadaki kayıtların hiçbiriyle eşleşmiyor: ad sonradan düzeltilmiş ya da kayıt silinmiş olabilir. Görevi kapatmadan önce dosyanın üçüncü kişilerini kontrol edin.`;
+    expect([await not(kaynakli.id), await not(eski.id), await not(elle.id)]).toEqual([null, belirsiz(name), belirsiz('Elle Yazılan Sentetik Kişi')]);
+  });
+
   it('dış dosya takibinde aynı numara iki borçluda varsa iki görev açılır ve açıklama borçluyu yazar (D05-Y1)', async () => {
     const { caseId } = await mkThird();
     const ilk = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });

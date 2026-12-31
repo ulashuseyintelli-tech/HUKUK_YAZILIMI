@@ -243,6 +243,38 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     });
   });
 
+  describe('çeki muris düzenlemişse (VD-1)', () => {
+    const cumle = 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir';
+    const kalemler = [{ amount: 10000 }, { itemType: 'CHECK_PENALTY', amount: 1000, ad: 'Çek tazminatı' }];
+    const muris = 'Sentetik Muris';
+    const belgeler = async (id: string) => ({ ...(await bicimler(id, 'takip-talebi')), ...Object.fromEntries(Object.entries(await bicimler(id, 'odeme-emri')).map(([ad, sonuc]) => [`emir-${ad}`, sonuc])), eski: await eski(id) });
+    beforeAll(async () => {
+      const { status, body } = await post('/debtors', { type: 'ESTATE', deceasedName: muris, deceasedTckn: '10000000146', estateHeirs: [{ name: 'Mirasçı Sentetik', address: 'Mirasçı Adresi 5', city: 'İzmir' }] });
+      expect([status, body.name]).toEqual([201, `${muris} Mirasçıları`]);
+      P.muris = body.id;
+      P.mirasci = (await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Mirasçı Sentetik' } as never })).id;
+    });
+
+    it.each(['KESIDECI', 'ASIL_BORCLU'])('terekeye karşı takipte (%s) cümle yazılmaz; düzenleyen belirsizse belge nedenini söyleyerek durur', async (role) => {
+      const ac = async (drawerName: string) => (await dosya({ proceedingType: 'CAMBIO' }, kalemler, { borclu: [{ b: 'muris', role }], senet: { instrumentType: 'CEK', drawerName } })).id;
+      for (const [bicim, { status, metin }] of Object.entries(await belgeler(await ac(muris)))) expect({ bicim, status, cumle: icerir(metin, cumle).length === 0, mirasci: icerir(metin, 'Mirasçı Adresi 5') }).toEqual({ bicim, status: 200, cumle: false, mirasci: [] });
+      for (const [bicim, { status, code, message }] of Object.entries(await belgeler(await ac('Sentetik Başka Ad')))) expect({ bicim, status, code, neden: /muris/.test(message) }).toEqual({ bicim, status: 400, code: 'CEK_TAZMINATI_MIRASCI_BELIRSIZ', neden: true });
+    });
+
+    it('tereke ciranta ile birlikteyse ya da yalnız mirasçı takip ediliyorsa sorumluluk cümlesi yazılmaz, belge durur', async () => {
+      for (const borclu of [[{ b: 'muris', role: 'KESIDECI' }, { b: 'b2', role: 'CIRANTA' }], [{ b: 'mirasci', role: 'MIRASCI' }]]) {
+        const { id } = await dosya({ proceedingType: 'CAMBIO' }, kalemler, { borclu, senet: { instrumentType: 'CEK', drawerName: muris } });
+        for (const [bicim, { status, code }] of Object.entries(await belgeler(id))) expect({ bicim, status, code }).toEqual({ bicim, status: 400, code: 'CEK_TAZMINATI_MIRASCI_BELIRSIZ' });
+      }
+    });
+
+    it('şikâyet dilekçesi muris adıyla eşleşen terekede düzenleyenin öldüğünü söyler', async () => {
+      const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 10000 }], { borclu: ['muris', 'b2'], senet: { instrumentType: 'CEK', drawerName: muris } });
+      const { status, message } = await oku(get(`${T}/karsiliksiz-cek/case/${id}`));
+      expect([status, message.includes('çeki düzenleyen kişi ölmüş')]).toEqual([400, true]);
+    });
+  });
+
   describe('karşılıksız çek şikâyeti (D04-02, 03, 04)', () => {
     const cek = { instrumentType: 'CEK', bankName: 'Sentetik Bank', bankBranch: 'Şube', drawerName: 'İKİNCİ Borçlu A.Ş.', isBounced: true, bounceDate: day('2026-01-06'), presentmentDate: day('2026-01-06'), presentmentDateSource: 'Sentetik banka yazısı' };
     const sikayet = (id: string) => oku(get(`${T}/karsiliksiz-cek/case/${id}`));

@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { checkDrawerIndex, checkDrawnByAnother, type CheckDrawerRow } from './document-party';
+import { checkDrawerIndex, checkDrawnByAnother, drawerNumberMatches, type CheckDrawerRow } from './document-party';
 import { CLIENT_PENALTY_TYPES } from './template-case-classification';
 
 /**
@@ -36,15 +36,58 @@ interface PenaltyCheck { readonly drawerName?: string | null; readonly drawerIde
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest(), DocumentTemplateService.generateDocument().</remarks>
 export function needsPenaltyNote(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly PenaltyDebtorRow[], checks: readonly PenaltyCheck[] = []): boolean {
   if (!hasCheckPenaltyItem(items)) return false;
-  const byRole = debtors.filter(({ role }) => role === 'KESIDECI' || (debtors.length === 1 && role === 'ASIL_BORCLU'));
-  const bounced = checks.filter(({ isBounced }) => isBounced);
-  const penalised: readonly PenaltyCheck[] = bounced.length > 0 ? bounced : checks.length > 0 ? checks : [{}];
-  return penalised.some((check) => {
-    const index = checkDrawerIndex(debtors, check);
-    const drawers = new Set((index === null ? byRole.filter(({ debtor }) => !checkDrawnByAnother(debtor, check)) : [debtors[index]]).map(({ debtorId }) => debtorId));
-    return debtors.some(({ debtorId, role, avalForDebtorId }) => !drawers.has(debtorId) && !(role === 'AVAL' && avalForDebtorId && drawers.has(avalForDebtorId)));
-  });
+  return penalisedChecks(checks).some((check) => unliableDebtors(debtors, penaltyDrawersOf(debtors, check)).length > 0);
 }
+
+/** Tazminatı istenen çekler: karşılıksız işaretliler, işaretli yoksa hepsi; çek kaydı yoksa bilgisiz tek çek. */
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), assertPenaltyHeirsClear().</remarks>
+function penalisedChecks(checks: readonly PenaltyCheck[]): readonly PenaltyCheck[] {
+  const bounced = checks.filter(({ isBounced }) => isBounced);
+  return bounced.length > 0 ? bounced : checks.length > 0 ? checks : [{}];
+}
+
+/** Çeki düzenleyen sayılan borçlular. */
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), assertPenaltyHeirsClear().</remarks>
+function penaltyDrawersOf(debtors: readonly PenaltyDebtorRow[], check: PenaltyCheck): readonly PenaltyDebtorRow[] {
+  const index = checkDrawerIndex(debtors, check);
+  if (index !== null) return [debtors[index]];
+  return debtors.filter(({ role, debtor }) => (role === 'KESIDECI' || (debtors.length === 1 && role === 'ASIL_BORCLU')) && !checkDrawnByAnother(debtor, check));
+}
+
+/** Ne düzenleyen ne de onun avalisti olan borçlular. */
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), assertPenaltyHeirsClear().</remarks>
+function unliableDebtors(debtors: readonly PenaltyDebtorRow[], drawers: readonly PenaltyDebtorRow[]): readonly PenaltyDebtorRow[] {
+  const ids = new Set(drawers.map(({ debtorId }) => debtorId));
+  return debtors.filter(({ debtorId, role, avalForDebtorId }) => !ids.has(debtorId) && !(role === 'AVAL' && avalForDebtorId && ids.has(avalForDebtorId)));
+}
+
+/**
+ * "Tazminat yalnız keşideci ile avalistinden istenir, öteki borçlulardan istenmez" cümlesi ölen keşidecinin terekesine ya da mirasçısına
+ * karşı takipte yanlış anlam verir: takip edilen, keşidecinin kendisi değil onun yerine geçendir. Cümle gerekecekse ve düzenleyen (ya da
+ * avalisti) ölmüşse yahut borçlunun onun yerine geçip geçmediği kayıttan anlaşılamıyorsa belge nedenini söyleyerek durur.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest().</remarks>
+export function assertPenaltyHeirsClear(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly PenaltyDebtorRow[], checks: readonly PenaltyCheck[] = []): void {
+  if (!hasCheckPenaltyItem(items)) return;
+  const isEstate = ({ debtor }: PenaltyDebtorRow) => debtor?.type === 'ESTATE';
+  for (const check of penalisedChecks(checks)) {
+    const drawers = penaltyDrawersOf(debtors, check);
+    const unliable = unliableDebtors(debtors, drawers);
+    if (unliable.length === 0) continue;
+    if (debtors.some((row) => isEstate(row) && !unliable.includes(row))) {
+      throw heirsUnclearError('çeki düzenleyen ya da onun avalisti ölmüş (borçlu tereke olarak kayıtlı) ve dosyada tazminattan sorumlu olmayan ya da sorumluluğu belirlenemeyen başka borçlu da var; tazminatın terekeden istendiğini, ötekilerden istenmediğini yazan bir belge metni yok. Tazminat kalemini çıkarın ya da terekeye karşı takibi ayrı dosyada açın.');
+    }
+    // Düzenleyen yaşayan bir borçluysa tereke ya da mirasçı onun yerine geçmiş olamaz
+    if (drawers.length > 0) continue;
+    const unclear = unliable.some((row) => (isEstate(row) ? ['KESIDECI', 'ASIL_BORCLU', 'MIRASCI'].includes(row.role) && drawerNumberMatches(row.debtor, check) === null : row.role === 'MIRASCI'));
+    if (unclear) {
+      throw heirsUnclearError('takip terekeye ya da mirasçıya karşı, ama çeki murisin düzenleyip düzenlemediği kayıttan anlaşılamıyor. Çeki muris düzenlediyse borçluyu tereke olarak girin; çekteki keşideci adı ve kimlik numarası ile borçlu kaydındaki muris adını ve kimlik numarasını aynı yazın. Çeki başkası düzenlediyse tazminat kalemini çıkarın.');
+    }
+  }
+}
+
+const heirsUnclearError = (reason: string): BadRequestException =>
+  new BadRequestException({ code: 'CEK_TAZMINATI_MIRASCI_BELIRSIZ', message: `Belge üretilmedi: çek tazminatı isteniyor; ${reason}` });
 
 /** Çek tazminatının sorumlusunu yazamayan UYAP biçimi. */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest().</remarks>
