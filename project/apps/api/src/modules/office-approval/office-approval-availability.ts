@@ -2,7 +2,7 @@ import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { applicableDelegations, currentDelegations, isDelegable } from './approval-delegation-policy';
-import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-identity';
+import { isUsableApproverCard, readApprovalPeople, readReplacedApprovalIdentities } from '../../common/approval-identity';
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
@@ -30,7 +30,7 @@ export type Availability = {
   independentApproverCount: number | null; canDecide: boolean; canCancel: boolean; viaDelegation?: true;
   blockedReason?: ApprovalBlockedReason;
 };
-type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
+type Pending = { savedIntent: unknown; payloadHash: string; expiresAt?: Date | null } & Pick<OfficeApprovalRequest, 'id' | 'createdAt' | 'tenantId' | 'requesterUserId' | 'actionCode' | 'targetRef' | 'targetType'>;
 type Candidate = {
   tenantId: string | null; isActive: boolean; staffMember: unknown;
   lawyer: { lawyerRank: string; canApproveOfficeActions: boolean; tenantId?: string; isActive: boolean } | null;
@@ -72,6 +72,9 @@ export async function readApprovalAvailability(
     : requests.some(isClientFinanceApproval) ? await readApprovalCaseAccess(db, tenantId, requests, undefined) : undefined;
   // Soru 51 (B): mali talepte yalnız mali yetki sahibi ve ikinci mali yetkili onaycı sayılır (karar kuralıyla aynı yardımcı).
   const finance = requests.some(isFinancialApproval) ? await financeApprovers(db, tenantId) : null;
+  // Talepten sonra TCKN'si değişen tarafla onay verilemez (karar yolu 409); kural genel onay motorunundur, kendi karar yolu olan türe uygulanmaz.
+  const dated = requests.filter(req => !isDomainOwnedApprovalActionCode(req.actionCode)).map(req => req.createdAt.getTime());
+  const identityChanged = dated.length ? await readReplacedApprovalIdentities(db, tenantId, new Date(Math.min(...dated))) : () => false;
   for (const req of requests) {
     const financeOnly = finance && isFinancialApproval(req) ? finance : null;
     const hidden = !!access && !(await access.isCaseVisible(actorId, req.id));
@@ -87,6 +90,7 @@ export async function readApprovalAvailability(
     let withoutFinanceAccess = false; // dosyayı görüyor, müvekkil mali izni eksik (soru 17)
     let withoutExpenseAccess = false; // dosyayı görüyor, avans düzeltmesinin tutarlarını göremiyor (R06b)
     let withoutFinanceAuthority = false; // onaycı ama mali yetki sahibi ya da ikinci mali yetkili değil (soru 51)
+    let withoutStableIdentity = false; // yeterli onaycı, ama TCKN'si talepten sonra değişmiş
     let canDecide = false;
     let viaDelegation = false;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
@@ -95,11 +99,13 @@ export async function readApprovalAvailability(
     const targetReadable = !expense || (req.targetType === 'ExpenseRequest' && !!creatorId);
     const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
     const caseMissing = hidden && await access!.isCaseMissing(req.id);
+    const requesterChanged = generic && identityChanged(req.requesterUserId, req.createdAt);
     const uncountable: ApprovalBlockedReason | undefined = caseMissing && targetReadable && generic ? 'APPROVAL_CASE_NOT_FOUND'
+      : requesterChanged ? 'APPROVAL_IDENTITY_CHANGED'
       : !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
       : !targetReadable ? 'EXPENSE_NOT_FOUND'
       : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
-    if (targetReadable) {
+    if (targetReadable && !requesterChanged) {
       for (const user of people.independent(req.requesterUserId, excluded, staffSecondApproverMayDecide(req))) {
         if (isOfficeWriteDeniedForRole(user.role)) continue;
         const authorized = user.id === staffSecond ? true
@@ -124,6 +130,10 @@ export async function readApprovalAvailability(
           else withoutExpenseAccess = true;
           continue;
         }
+        if (generic && identityChanged(user.id, req.createdAt)) {
+          withoutStableIdentity = true;
+          continue;
+        }
         if (user.id === actorId && !authorized) viaDelegation = true;
         eligible.add(user.person);
         if (generic && user.id === actorId) canDecide = true;
@@ -136,6 +146,7 @@ export async function readApprovalAvailability(
       ?? (eligible.size === 0 && withoutExpenseAccess ? 'NO_APPROVER_WITH_EXPENSE_ACCESS' as const : undefined)
       ?? (eligible.size === 0 && withoutFinanceAccess ? 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' as const : undefined)
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
+      ?? (eligible.size === 0 && withoutStableIdentity ? 'APPROVAL_IDENTITY_CHANGED' as const : undefined)
       ?? (eligible.size === 0 && withoutFinanceAuthority ? 'NO_FINANCE_AUTHORIZED_APPROVER' as const : undefined)
       ?? (eligible.size === 0 ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {

@@ -2,9 +2,10 @@ import { Controller, Get, Post, Put, Delete, Param, Body, UseGuards, Request, Re
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
-import { CaseInstrumentService, CreateInstrumentDto, UpdateInstrumentDto } from './case-instrument.service';
+import { CaseInstrumentService } from './case-instrument.service';
 import { AnalyzeChainDto } from './dto/analyze-chain.dto';
 import { CheckPresentmentDayDto } from './dto/check-presentment-day.dto';
+import { CreateInstrumentDto, UpdateInstrumentDto } from './dto/write-instrument.dto';
 
 @Controller('case-instruments')
 // F02-D / J-27: VIEWER yazma reddi (kapalı kural; B4/B6 yüklemi). Saf zincir analizi POST'u açık kalır.
@@ -63,7 +64,7 @@ export class CaseInstrumentController {
   @CaseViewScopedByObject("caseInstrument", "id") // K-EK-09: yazım dosya kapsamı ister (dosya kaydın satırından)
   @Put(':id')
   async update(@Request() req: any, @Param('id') id: string, @Body() dto: UpdateInstrumentDto) {
-    return this.service.update(req.user.tenantId, id, dto);
+    return this.service.update(req.user.tenantId, id, req.user.id, dto);
   }
 
   /**

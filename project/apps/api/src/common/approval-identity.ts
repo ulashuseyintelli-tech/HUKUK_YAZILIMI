@@ -80,6 +80,44 @@ export function isUsableApproverCard<T extends { tenantId?: string | null; isAct
   return !!card && card.isActive !== false && (!card.tenantId || card.tenantId === tenantId);
 }
 
+/** Karttaki değerin onayda kişiyi belirleyen hâli; geçersiz ya da boş değer kimlik değildir. */
+export const approvalIdentityKey = (tckn: string | null | undefined): string | null =>
+  isValidTckn(tckn) ? String(tckn).replace(/\D/g, '') : null;
+
+/** Hesaba bağlı kartta KANITLI bir kimliğin değiştiğini ya da silindiğini yazan denetim eylemi (hedef: hesap). */
+export const APPROVAL_IDENTITY_REPLACED = 'APPROVAL_IDENTITY_REPLACED';
+
+/**
+ * Talep açıldıktan sonra kanıtlı kimliği değişen taraf var mı. Kişi ayrılığı kararın verildiği andaki karttan okunur; arada değişen
+ * kimlik iki hesabı ayrı kişi gibi gösterebilir. İlk kez doldurulan kimlik değişiklik sayılmaz (B03-b: talep kart tamamlanınca açılır).
+ *
+ * <remarks>Çağrıldığı yer: OfficeApprovalService.authorizeDecisionInTx (yalnız onay; ret açıktır).</remarks>
+ */
+export async function hasReplacedApprovalIdentity(
+  db: Pick<Prisma.TransactionClient, 'auditLog'>, tenantId: string, userIds: readonly string[], since: Date,
+): Promise<boolean> {
+  return !!(await db.auditLog.findFirst({
+    where: { tenantId, action: APPROVAL_IDENTITY_REPLACED, entityType: 'USER', entityId: { in: [...userIds] }, createdAt: { gte: since } },
+    select: { id: true },
+  }));
+}
+
+/**
+ * Toplu okuma: hesapların kanıtlı kimliğinin son değiştiği an. `hasReplacedApprovalIdentity` ile aynı izi ve sınırı (>=) kullanır.
+ *
+ * <remarks>Çağrıldığı yer: readApprovalAvailability (onay kutusu; yalnız bilgi, karar kendi işleminde yeniden bakar).</remarks>
+ */
+export async function readReplacedApprovalIdentities(
+  db: Pick<Prisma.TransactionClient, 'auditLog'>, tenantId: string, since: Date,
+): Promise<(userId: string, requestedAt: Date) => boolean> {
+  const rows = await db.auditLog.findMany({
+    where: { tenantId, action: APPROVAL_IDENTITY_REPLACED, entityType: 'USER', createdAt: { gte: since } },
+    select: { entityId: true, createdAt: true }, orderBy: { createdAt: 'asc' },
+  });
+  const last = new Map(rows.map((row) => [row.entityId, row.createdAt]));
+  return (userId, requestedAt) => (last.get(userId)?.getTime() ?? -Infinity) >= requestedAt.getTime();
+}
+
 /** Aynı hesap ya da aynı tenant'ta geçerli TCKN kesişimi → aynı kişi. */
 export async function isSameApprovalIdentity(
   db: ApprovalIdentityDb,
@@ -188,7 +226,8 @@ const PARTY_LABEL: Record<ApprovalIdentityParty, string> = {
 export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<ApprovalIdentityParty>): string {
   const who = unproven.map((p) => PARTY_LABEL[p]).join(' ve ');
   return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. `
-    + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun, sonra yeniden deneyin.';
+    + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun (mali yetki sahibi tanımlıysa '
+    + 'TCKN yazılı kartı o bağlar, TCKN alanını o doldurur), sonra yeniden deneyin.';
 }
 
 /** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. `staffApproverId`: ikinci mali yetkili personel (S2); yalnız istenirse sayılır. */

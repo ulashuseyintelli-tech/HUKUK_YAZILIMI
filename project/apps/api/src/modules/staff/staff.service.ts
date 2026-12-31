@@ -1,6 +1,8 @@
 import { assertCardOfficeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import * as f03 from '../../common/f03-boundary';
-import { assertFinanceAccountManageable, STAFF_AUTHORITY_FIELDS } from '../work-scope-permission/finance-authority-protection';
+import {
+  assertApprovalIdentityManageable, assertFinanceAccountManageable, recordApprovalIdentityReplacedInTx, STAFF_AUTHORITY_FIELDS,
+} from '../work-scope-permission/finance-authority-protection';
 import { runDeparture } from '../office-lifecycle/departure-transaction';
 import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
 import { assertNotOffboardingInTx } from '../office-lifecycle/access-state';
@@ -325,11 +327,14 @@ export class StaffService {
     const authorityChanged = (card: StaffMember) => STAFF_AUTHORITY_FIELDS.some((key) =>
       data[key] !== undefined && (data[key] || null) !== (card[key] || null) && !(key === 'tckn' && String(data.tckn).includes('*')));
 
+    const writesTckn = data.tckn !== undefined && !String(data.tckn).includes('*');
+
     return this.prisma.$transaction(async tx => {
       const writer = await this.lockStaffWriter(tx, tenantId, actor, id);
       const current = await tx.staffMember.findFirst({ where: { id, tenantId } });
       if (!current) throw new NotFoundException('Personel bulunamadı');
       if (authorityChanged(current)) await assertFinanceAccountManageable(tx, tenantId, writer.userId, current.userId);
+      if (writesTckn) await assertApprovalIdentityManageable(tx, tenantId, writer.userId, current.userId, current.tckn, data.tckn);
       if (STAFF_REACTIVATION_FIELDS.some(key => data[key] !== undefined)
         && (current.isActive !== existing.isActive || current.updatedAt?.getTime() !== existing.updatedAt?.getTime())) {
         throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
@@ -341,7 +346,9 @@ export class StaffService {
         throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
       }
       f03.checkFinance(data, current);
-      return this.updateInTx(tx, id, tenantId, data, writer, current);
+      const updated = await this.updateInTx(tx, id, tenantId, data, writer, current);
+      if (writesTckn) await recordApprovalIdentityReplacedInTx(this.audit, tx, tenantId, writer.userId, current.userId, current.tckn, updated.tckn);
+      return updated;
     });
   }
 

@@ -264,6 +264,7 @@ const fakePrisma: any = {
   // B1: F01 hedef ofisi verilmezse tenant'ın tek ofisi (Office.tenantId @unique) okunur.
   office: { findUnique: jest.fn(async () => ({ id: 'office-A' })) },
   approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+  auditLog: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) }, // talepten sonra kimlik değişikliği izi yok
   permissionGrant: financeGrants('partner'),
   case: { count: jest.fn(async ({ where }: { where: Row }) => (financeMatches(where) ? 1 : 0)) },
   officeApprovalRequest: {

@@ -437,6 +437,8 @@ src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-g
 src/common/__tests__/f03-guard-install.db-gated.integration.spec.ts
 #   Kurulum provasi B8: migration'i eksik veritabaniyla API acilmaz (tam ve kisitli rol); bekleyen gecmis icin uyari.
 src/common/__tests__/schema-startup-check.db-gated.integration.spec.ts
+#   R06i D06-06: kaydedilemeyen karakter, sigmayan tutar ve buyuk govde 500 degil 400 / 413 alir.
+src/common/__tests__/bad-input-full-app.http.db-gated.integration.spec.ts
 #   R06b S27: tarife yazimi yalniz ADMIN + ortak / yonetici; dayanak zorunlu, onceki surum ve denetim izi kalir.
 src/modules/tariff/__tests__/tariff-change.http.db-gated.integration.spec.ts
 #
@@ -682,6 +684,8 @@ src/modules/work-scope-permission/__tests__/finance-authority.http.db-gated.inte
 src/modules/work-scope-permission/__tests__/finance-authority-ledger-corrections.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority-lifecycle.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-authority-protection.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/approval-identity-change.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/approval-identity-link.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/finance-grant-report.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/office-rights-matrix.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/second-finance-approver.http.db-gated.integration.spec.ts

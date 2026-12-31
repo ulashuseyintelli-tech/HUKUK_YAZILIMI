@@ -31,17 +31,19 @@ describe('RateSyncService — oran adayları dönem kuralıyla hazırlanır', ()
     ...TCMB_REESKONT_AVANS_HISTORY.changes.filter((c) => c.from >= '2020-01-01' && c.from < iso(items[0][0])).map((c): Item => [iso(c.from), String(c.avans)]),
     ...items,
   ];
+  /** Veri servisi yanıtı: gövde gerçek akıştır. */
+  const reply = (body: unknown, redirected = false) => ({ ok: true, redirected, body: new Response(typeof body === 'string' ? body : JSON.stringify(body)).body });
   const answer = (given: Item[], names = ['TP.PY.AVANS', 'TP.PY.REESKONT']) => async (url: string) => {
     const avans = url.includes('AVANS');
     const items = withKnown(given);
-    return { ok: true, redirected: false, json: async () => ({
+    return reply({
       items: items.map(([Tarih, value]) => ({ Tarih, [names[avans ? 0 : 1]]: value && !avans ? String(Number(value) - 1) : value })),
-    }) };
+    });
   };
   const run = async (today: string, fetchImpl: unknown) => {
-    jest.useFakeTimers({ now: new Date(`${today}T09:00:00Z`) });
+    jest.useFakeTimers({ now: new Date(`${today}T09:00:00Z`), doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
     (fetchWithTimeout as jest.Mock).mockReset().mockImplementation((async (url: string) => url === TTK_1530_PAGE
-      ? { status: 200, headers: new Headers({ 'content-type': 'text/html' }), arrayBuffer: async () => new TextEncoder().encode(ttk1530Page()).buffer } : (fetchImpl as (url: string) => unknown)(url)) as never);
+      ? { status: 200, headers: new Headers({ 'content-type': 'text/html' }), body: new Response(ttk1530Page()).body } : (fetchImpl as (url: string) => unknown)(url)) as never);
     const service = new RateSyncService(
       { rateSchedule: { findMany: async ({ where }: any) => rows.filter((r) => r.interestType === where.interestType) }, office: { findUnique: async () => ({ tenantId: 'kiraci-1' }) } } as any,
       { prepare } as any, { report } as any,
@@ -138,14 +140,14 @@ describe('RateSyncService — oran adayları dönem kuralıyla hazırlanır', ()
   });
 
   it.each<[string, unknown, RegExp]>([
-    ['web sayfasına yönlenme', async () => ({ ok: true, redirected: true, json: async () => { throw new SyntaxError('<html>'); } }), /veri yerine başka bir sayfa döndürdü/],
-    ['yönlenmeden web sayfası', async () => ({ ok: true, redirected: false, json: async () => { throw new SyntaxError('<html>'); } }), /veri yerine başka bir sayfa döndürdü/],
+    ['web sayfasına yönlenme', async () => reply('<html>', true), /veri yerine başka bir sayfa döndürdü/],
+    ['yönlenmeden web sayfası', async () => reply('<html>'), /veri yerine başka bir sayfa döndürdü/],
     ['hata kodu', async () => ({ ok: false, status: 403 }), /hata döndürdü \(403\)/],
     ['erişilemiyor', async (url: string) => { throw new Error(`zaman aşımı ${url}`); }, /ulaşılamadı/],
     ['boş yanıt', answer([]), /oranı döndürmedi/],
     ['bir seride dayanak günü boş', async (url: string) => {
-      const full = await (await answer([['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '35.75'], ['20-01-2027', '35.75']])(url)).json();
-      return { ok: true, redirected: false, json: async () => ({ items: full.items.map((item: any) => (item.Tarih === '31-12-2026' && url.includes('REESKONT') ? { Tarih: item.Tarih, 'TP.PY.REESKONT': null } : item)) }) };
+      const full = await new Response((await answer([['20-12-2025', '39.75'], ['17-12-2026', '37.75'], ['31-12-2026', '35.75'], ['20-01-2027', '35.75']])(url)).body).json();
+      return reply({ items: full.items.map((item: any) => (item.Tarih === '31-12-2026' && url.includes('REESKONT') ? { Tarih: item.Tarih, 'TP.PY.REESKONT': null } : item)) });
     }, /31\.12\.2026 günü.*yalnız birinde/],
     ['bilinen 17.12.2026 değişikliği yanıtta yok', answer([['20-12-2025', '39.75'], ['31-12-2026', '35.75'], ['20-01-2027', '35.75']]), /17\.12\.2026.*içermiyor/],
     ['kayıtlı resmî tarihçeyle çelişen oran', answer([['20-12-2025', '99.75'], ['31-12-2026', '37.75']]), /20\.12\.2025.*uyuşmuyor/],
@@ -157,6 +159,49 @@ describe('RateSyncService — oran adayları dönem kuralıyla hazırlanır', ()
     expect(text).toContain('Yeni satır için 31.12.2026 günkü TCMB oranı görülmeli ve onaylanmalıdır');
     expect(JSON.stringify(report.mock.calls)).not.toMatch(/gizli-anahtar|https?:|<html>/);
     expect(report.mock.calls[0][0]).toMatchObject({ source: 'CRON', level: 'WARN', tenantId: 'kiraci-1', metadata: { reasonCode: 'RATE_NOT_FOUND' } });
+  });
+
+  /** Sonu gelmeyen ya da çok büyük gövde: sınır, gövde belleğe alınırken işler. */
+  const stream = (chunks: number, close: boolean) => {
+    const seen = { bytes: 0, cancelled: false };
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (seen.bytes >= chunks * 65_536) return close ? controller.close() : new Promise<void>(() => undefined);
+        seen.bytes += 65_536;
+        controller.enqueue(new Uint8Array(65_536).fill(32));
+      },
+      cancel() { seen.cancelled = true; },
+    });
+    return { seen, body };
+  };
+  const page = (body: unknown) => ({ status: 200, ok: true, redirected: false, headers: new Headers({ 'content-type': 'text/html' }), body, arrayBuffer: async () => new Response(body as never).arrayBuffer(), json: async () => new Response(body as never).json() });
+  const start = async (source: 'sayfa' | 'veri servisi', body: unknown) => {
+    if (source === 'sayfa') delete process.env.TCMB_EVDS_API_KEY;
+    return run('2027-01-02', async (url: string) => {
+      if (source === 'veri servisi' && url.includes('REESKONT')) return answer([])(url);
+      return page(body);
+    });
+  };
+
+  it.each(['sayfa', 'veri servisi'] as const)('%s: 2 MB sınırı aşan gövdenin tamamı belleğe alınmaz', async (source) => {
+    const { seen, body } = stream(256, true); // 16 MB
+    expect(await start(source, body)).toEqual([]);
+    expect(seen.bytes).toBeLessThanOrEqual(2 * 1024 * 1024 + 4 * 65_536);
+    expect(seen.cancelled).toBe(true);
+    if (source === 'sayfa') expect(warning()).toContain('beklenenden büyük');
+  });
+
+  it.each(['sayfa', 'veri servisi'] as const)('%s: gövdesi yarıda kalan yanıt süre dolunca bırakılır', async (source) => {
+    const { seen, body } = stream(1, false);
+    let done = false;
+    const running = start(source, body).then(() => { done = true; });
+    for (let second = 0; second < 25 && !done; second += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await jest.advanceTimersByTimeAsync(1_000);
+    }
+    expect([done, seen.cancelled]).toEqual([true, true]);
+    await running;
+    expect(warning()).toMatch(/ulaşılamadı/);
   });
 
   it('denetim varsayılan kapalıdır: istek atılmaz, aday çıkmaz; bugünün oranı varsa uyarı da yoktur, yoksa yazılır', async () => {

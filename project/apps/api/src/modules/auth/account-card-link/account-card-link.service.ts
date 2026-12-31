@@ -11,7 +11,7 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
 import { assertManagerContinuityInTx, lockManagerScopeInTx } from "../../person-availability/manager-continuity";
 import { AuditService } from "../../audit/audit.service";
-import { assertFinanceAccountManageable } from "../../work-scope-permission/finance-authority-protection";
+import { APPROVAL_IDENTITY_LINK_PROTECTED, assertApprovalIdentityManageable, assertFinanceAccountManageable } from "../../work-scope-permission/finance-authority-protection";
 import { isValidTckn } from "../../../common/identity-validation.util";
 import { LinkAccountToCardDto } from "./dto/account-card-link.dto";
 
@@ -104,6 +104,11 @@ export class AccountCardLinkService {
       // S39 (owner 31.12.2026): bağlayan yalnız mali yetki sahibidir; ikinci mali yetkili kendi hesabına da bağlayamaz.
       await assertFinanceAccountManageable(tx, actor.tenantId, actor.id, user.id);
 
+      // Kimlikli kartı (geçerli TCKN) yalnız mali yetki sahibi bağlar: kartsız yönetici kendi hesabına başka TCKN'li kart bağlayıp
+      // kendi talebini öteki hesabıyla onaylayamaz. TCKN'siz kartı yönetici bağlar; o hesap kanıtsız kalır, TCKN'yi sahip doldurur.
+      const assertCardIdentity = (cardTckn: string | null) =>
+        assertApprovalIdentityManageable(tx, actor.tenantId, actor.id, user.id, null, cardTckn, APPROVAL_IDENTITY_LINK_PROTECTED);
+
       const candidate = dto.lawyerId
         ? lawyers.find(c => c.id === dto.lawyerId)
         : staff.find(c => c.id === dto.staffMemberId);
@@ -118,6 +123,7 @@ export class AccountCardLinkService {
         });
         if (!card || !candidate || !inOffice(candidate)) throw new NotFoundException("Avukat kartı bulunamadı, kiracı dışı ya da pasif");
         if (card.userId) throw new ConflictException("Bu avukat kartı zaten bir hesaba bağlı");
+        await assertCardIdentity(card.tckn);
         // Yarış güvenliği: WHERE userId IS NULL — eşzamanlı iki bağlama denemesinden yalnız biri satırı günceller.
         await assertNotOffboardingInTx(tx, actor.tenantId, "LAWYER", card.id);
         const linked = await tx.lawyer.updateMany({ where: { id: card.id, tenantId: actor.tenantId, isActive: true, userId: null }, data: { userId: user.id } });
@@ -130,6 +136,7 @@ export class AccountCardLinkService {
         });
         if (!card || !candidate || !inOffice(candidate)) throw new NotFoundException("Personel kartı bulunamadı, kiracı dışı ya da pasif");
         if (card.userId) throw new ConflictException("Bu personel kartı zaten bir hesaba bağlı");
+        await assertCardIdentity(card.tckn);
         await assertManagerContinuityInTx(tx, actor.tenantId, user.id, "STAFF_LINK");
         await assertNotOffboardingInTx(tx, actor.tenantId, "STAFF", card.id);
         const linked = await tx.staffMember.updateMany({ where: { id: card.id, tenantId: actor.tenantId, isActive: true, userId: null }, data: { userId: user.id } });

@@ -4,6 +4,7 @@
  * Kod, onay okumalarında (`GET /office-approvals/inbox | mine | :id`) `blockedReason` alanıyla döner; talebi açan yüzeye
  * `createPendingRequest` sonucunda da verilir. Yetki ÜRETMEZ ve kapı DEĞİLDİR: karar kuralı
  * `OfficeApprovalService.authorizeDecisionInTx` içindedir; bu dosya yalnız aynı durumun nedenini ve çözümünü yazar.
+ * `APPROVAL_IDENTITY_CHANGED`: talep edenin ya da tek uygun onaycının TCKN'si talepten sonra değişti; onay 409 verir, ret ve geri çekme açıktır.
  * `NO_INDEPENDENT_APPROVER` (K-EK-03) tek avukatlı büronun durumudur: kilit sürer, öz-onay istisnası yoktur.
  * `NO_APPROVER_WITH_CASE_ACCESS` (Y-8) yalnız dosya kapsamı açıkken yazılır: yeterli onaycı var, dosyayı gören yok.
  * `NO_APPROVER_WITH_EXPENSE_ACCESS` (R06b) yalnız avans düzeltmesinde ve masraf kapsamı açıkken: onaycı dosyayı görüyor, tutarları göremiyor.
@@ -17,6 +18,7 @@
  */
 export const APPROVAL_BLOCKED_REASONS = [
   'REQUESTER_IDENTITY_UNPROVEN',
+  'APPROVAL_IDENTITY_CHANGED',
   'EXPENSE_CREATOR_IDENTITY_UNPROVEN',
   'EXPENSE_NOT_FOUND',
   'NO_INDEPENDENT_APPROVER',
@@ -35,6 +37,11 @@ export const APPROVAL_BLOCKED_TEXT: Record<ApprovalBlockedReason, { title: strin
     title: 'Talep karara kapalı',
     reason: 'Talep edenin kimliği doğrulanamıyor: kişi kartı ya da kartında tek ve geçerli TCKN yok.',
     solution: 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar ya da Personel) talep edenin giriş hesabını kendi kartına bağlayın ve TCKN alanını doldurun. Talep bekler; bilgi tamamlanınca karara açılır.',
+  },
+  APPROVAL_IDENTITY_CHANGED: {
+    title: 'Talep onaylanamaz',
+    reason: 'Talep açıldıktan sonra talep edenin ya da onay verebilecek kişinin TCKN bilgisi değişti; iki ayrı kişi şartı bu taleple doğrulanamaz.',
+    solution: 'Talep eden bu talebi geri çekmeli; işlem hâlâ gerekiyorsa yeniden istemeli.',
   },
   EXPENSE_CREATOR_IDENTITY_UNPROVEN: {
     title: 'Talep karara kapalı',

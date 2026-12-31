@@ -10,6 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import * as yaml from 'js-yaml';
 import * as request from 'supertest';
 import { buildScopeApp, createScopeWorld, ScopeWorld } from '../../../../test/p3-scope-world';
+import { appointFinanceManager } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditModule } from '../../audit/audit.module';
 import { AuditService } from '../../audit/audit.service';
@@ -61,7 +62,7 @@ describeDb('R06b S27 — tarife değişikliği (gerçek HTTP + PostgreSQL + geç
     app = await buildScopeApp(() => db, [AuditModule, TariffModule]);
     app.useLogger(false);
     w = await createScopeWorld(db, 'tarife');
-    // `admin`: ADMIN hesap + ortak kartı. `link`: ortak ama ADMIN değil. `resp`: ADMIN ama kartı ortak / yönetici değil.
+    // `admin`: ADMIN hesap + ortak kartı + büronun mali yetki sahibi. `link`: ortak ama ADMIN değil. `resp`: ADMIN ama kartı ortak / yönetici değil.
     await db.lawyer.create({ data: { tenantId: w.tA, userId: w.u.admin, name: 'Av', surname: 'Ortak', lawyerRank: 'PARTNER', isActive: true } });
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { lawyerRank: 'PARTNER' } });
     await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { lawyerRank: 'LAWYER' } });
@@ -75,6 +76,7 @@ describeDb('R06b S27 — tarife değişikliği (gerçek HTTP + PostgreSQL + geç
     cache.clear();
     cache.set(NOW, tariff(NOW, 100));
     await db.auditLog.deleteMany({ where: { tenantId: w.tA } });
+    await appointFinanceManager(db, w.tA, w.u.admin);
   });
 
   afterAll(async () => {
@@ -96,6 +98,16 @@ describeDb('R06b S27 — tarife değişikliği (gerçek HTTP + PostgreSQL + geç
     for (const actor of [w.u.link, w.u.resp, w.u.nobody, w.u.viewer]) {
       expect((await send(actor, verb, url, { ...body, basis: BASIS })).status).toBe(403);
     }
+    expect({ files: listing(), trail: await trail() }).toEqual({ files: before, trail: [] });
+  });
+
+  it.each(WRITES)('%s: mali yetki sahibi olmayan yönetici ortak yazamaz (KARAR 36); sahip hiç yoksa da kimse yazamaz', async (_name, verb, url, body) => {
+    const before = listing();
+    const attempt = async () => { const res = await send(w.u.admin, verb, url, { ...body, basis: BASIS }); return [res.status, res.body.code]; };
+    await appointFinanceManager(db, w.tA, w.u.link);
+    expect(await attempt()).toEqual([403, 'TARIFF_WRITE_FORBIDDEN']);
+    await db.permissionGrant.deleteMany({ where: { tenantId: w.tA } });
+    expect(await attempt()).toEqual([403, 'TARIFF_WRITE_FORBIDDEN']);
     expect({ files: listing(), trail: await trail() }).toEqual({ files: before, trail: [] });
   });
 

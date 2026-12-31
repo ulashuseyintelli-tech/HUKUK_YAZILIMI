@@ -39,10 +39,9 @@ export interface CaseInstrument {
   amount: number;
   currency: string;
   bankName?: string;
-  branchName?: string;
-  checkNo?: string;
+  bankBranch?: string;
   drawerName?: string;
-  drawerIdentityNo?: string;
+  drawerIdentity?: string;
   notes?: string;
   createdAt: string;
 }

@@ -58,8 +58,8 @@ describeDb('RateSyncService — avans satırları dönem sonunda kapalı yazıl�
     jest.useFakeTimers({ now: new Date(`${today}T09:00:00Z`), doNotFake: [...REAL_TIMERS] });
     (fetchWithTimeout as jest.Mock).mockImplementation(async (url: string) => url === TTK_1530_PAGE ? { status: 404, headers: new Headers() } : ({
       ok: true,
-      json: async () => ({ items: items.map(([Tarih, value]) => // reeskont = avans − 1 puan (TCMB tarihçesindeki son satırlar gibi)
-        url.includes('TP.PY.AVANS') ? { Tarih, 'TP.PY.AVANS': value } : { Tarih, 'TP.PY.REESKONT': String(Number(value) - 1) }) }),
+      body: new Response(JSON.stringify({ items: items.map(([Tarih, value]) => // reeskont = avans − 1 puan (TCMB tarihçesindeki son satırlar gibi)
+        url.includes('TP.PY.AVANS') ? { Tarih, 'TP.PY.AVANS': value } : { Tarih, 'TP.PY.REESKONT': String(Number(value) - 1) }) })).body,
     }));
     return new RateSyncService(db as never, proposals(), { report } as never).syncRatesForTenant(officeId);
   }

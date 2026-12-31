@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { requireCalendarDay } from '../../common/calendar-day-input';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { CheckPresentmentDayDto } from './dto/check-presentment-day.dto';
@@ -7,49 +8,35 @@ import { OfficeApprovalService } from '../office-approval/office-approval.servic
 import { PRESENTMENT_CHANGE_REQUESTED_MESSAGE, presentmentChangeDigest, presentmentChangeKey, readPresentmentChangeIntent, type PresentmentChangeIntent } from './presentment-change-approval';
 import { PrismaService } from '../../prisma/prisma.service';
 import { removeCaseRecord } from '../case/case-permanent-delete';
-import { InstrumentType, type OfficeApprovalRequest, type Prisma } from '@prisma/client';
+import { type CaseInstrument, type OfficeApprovalRequest, Prisma } from '@prisma/client';
+import { isDeepStrictEqual } from 'node:util';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { InstrumentChain } from './instrument-chain.contract';
 import { analyzeChain as runChainAnalysis, ChainAnalysis } from './instrument-chain-engine';
 import { AnalyzeChainDto } from './dto/analyze-chain.dto';
+import { CreateInstrumentDto, UpdateInstrumentDto } from './dto/write-instrument.dto';
 
-export interface CreateInstrumentDto {
-  caseId: string;
-  instrumentType: InstrumentType;
-  serialNo: string;
-  issueDate: string;
-  maturityDate?: string;
-  presentmentDate?: string;
-  /** İbraz günü yazılıyorsa dayanağı (zorunlu). */
-  sourceReference?: string;
-  amount: number;
-  currency?: string;
-  // Banka bilgileri
-  bankName?: string;
-  bankBranch?: string;
-  bankCode?: string;
-  accountNo?: string;
-  // Taraflar
-  drawerName?: string;
-  drawerIdentity?: string;
-  payeeName?: string;
-  payeeIdentity?: string;
-  // Ciranta/Aval (JSON)
-  endorsers?: any;
-  avals?: any;
-  // Protesto/Karşılıksız
-  isProtested?: boolean;
-  protestDate?: string;
-  protestNo?: string;
-  isBounced?: boolean;
-  bounceDate?: string;
-  bounceReason?: string;
-  // Diger
-  notes?: string;
-}
+/** Düzeltmede yazılabilen sütunlar; ibraz günü ayrı uçtadır, dosya bağı değişmez. */
+const EDITABLE_FIELDS = [
+  'instrumentType', 'serialNo', 'issueDate', 'maturityDate', 'amount', 'currency', 'bankName', 'bankBranch', 'bankCode', 'accountNo', 'drawerName',
+  'drawerIdentity', 'payeeName', 'payeeIdentity', 'endorsers', 'avals', 'isProtested', 'protestDate', 'protestNo', 'isBounced', 'bounceDate', 'bounceReason', 'notes',
+] as const;
+/** Eski ve yeni değeri ize yazılan alanlar. Öteki alanların (kişi, kimlik, not) yalnız adı yazılır. */
+const TRACED_VALUES = ['instrumentType', 'amount', 'currency', 'issueDate', 'maturityDate', 'isProtested', 'protestDate', 'isBounced', 'bounceDate'] as const;
 
-export interface UpdateInstrumentDto extends Partial<CreateInstrumentDto> {}
+const checkTypeLocked = () => new BadRequestException({ code: 'IBRAZ_GUNU_YAZILI_CEK_TURU', message: 'İbraz günü yazılı çekin evrak türü değiştirilemez.' });
+const day = (value: string): Date => new Date(`${requireCalendarDay(value)}T00:00:00.000Z`);
+const dayOrNull = (value: string | null | undefined): Date | null => (value ? day(value) : null);
+const json = (value: object | null | undefined) => (value === null ? Prisma.DbNull : (value as Prisma.InputJsonValue | undefined));
+/** Sütun değerinin karşılaştırma ve iz biçimi: gün YYYY-AA-GG, tutar iki ondalık, öteki değer kendisi. */
+const comparable = (value: unknown): unknown => {
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (Prisma.Decimal.isDecimal(value)) return value.toFixed(2);
+  return value ?? null;
+};
+const traced = (row: CaseInstrument, fields: readonly string[]) =>
+  Object.fromEntries(TRACED_VALUES.filter((key) => fields.includes(key)).map((key) => [key, comparable(row[key])])) as Prisma.InputJsonObject;
 
 @Injectable()
 export class CaseInstrumentService {
@@ -66,8 +53,8 @@ export class CaseInstrumentService {
 
     // İbraz günü faizi etkiler: ilk kayıtta da PUT /:id/presentment-day kurallarından geçer
     const presentment = dto.presentmentDate ? this.readPresentmentDay(dto) : null;
-    const day = presentment ? await this.assertPresentmentDayWritable(tenantId, dto.caseId, userId, presentment) : null;
-    if (day && dto.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
+    const presentmentDay = presentment ? await this.assertPresentmentDayWritable(tenantId, dto.caseId, userId, presentment) : null;
+    if (presentmentDay && dto.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
 
     const args = {
       data: {
@@ -75,9 +62,9 @@ export class CaseInstrumentService {
         caseId: dto.caseId,
         instrumentType: dto.instrumentType,
         serialNo: dto.serialNo,
-        issueDate: new Date(dto.issueDate),
-        maturityDate: dto.maturityDate ? new Date(dto.maturityDate) : null,
-        presentmentDate: day,
+        issueDate: day(dto.issueDate),
+        maturityDate: dayOrNull(dto.maturityDate),
+        presentmentDate: presentmentDay,
         presentmentDateSource: presentment?.sourceReference ?? null,
         amount: dto.amount,
         currency: dto.currency || 'TRY',
@@ -89,21 +76,26 @@ export class CaseInstrumentService {
         drawerIdentity: dto.drawerIdentity,
         payeeName: dto.payeeName,
         payeeIdentity: dto.payeeIdentity,
-        endorsers: dto.endorsers,
-        avals: dto.avals,
+        endorsers: json(dto.endorsers),
+        avals: json(dto.avals),
         isProtested: dto.isProtested || false,
-        protestDate: dto.protestDate ? new Date(dto.protestDate) : null,
+        protestDate: dayOrNull(dto.protestDate),
         protestNo: dto.protestNo,
         isBounced: dto.isBounced || false,
-        bounceDate: dto.bounceDate ? new Date(dto.bounceDate) : null,
+        bounceDate: dayOrNull(dto.bounceDate),
         bounceReason: dto.bounceReason,
         notes: dto.notes,
       },
     };
-    if (!presentment) return this.prisma.caseInstrument.create(args);
     return this.prisma.$transaction(async (tx) => {
       const created = await tx.caseInstrument.create(args);
-      await this.recordPresentmentDay(tx, { tenantId, userId, id: created.id, caseId: dto.caseId, before: null }, presentment);
+      await tx.auditLog.create({
+        data: {
+          tenantId, userId, action: 'CASE_INSTRUMENT_CREATED', entityType: 'CaseInstrument', entityId: created.id, description: 'Çek / senet kaydı eklendi',
+          newValues: traced(created, TRACED_VALUES), metadata: { caseId: dto.caseId },
+        },
+      });
+      if (presentment) await this.recordPresentmentDay(tx, { tenantId, userId, id: created.id, caseId: dto.caseId, before: null }, presentment);
       return created;
     });
   }
@@ -157,44 +149,64 @@ export class CaseInstrumentService {
     return instrument;
   }
 
-  async update(tenantId: string, id: string, dto: UpdateInstrumentDto) {
+  /**
+   * Çek / senet kaydını düzeltir; değişen alanlar eski ve yeni tutar, para birimi, tür ve günle aynı işlemde ize yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: CaseInstrumentController.update() → PUT /case-instruments/:id</remarks>
+   */
+  async update(tenantId: string, id: string, userId: string, dto: UpdateInstrumentDto) {
     const existing = await this.findOne(tenantId, id);
     // S32: evrak türü değişince ibraz günü hesaptan düşer; yazılı günle bu yoldan yapılamaz
     if (existing.presentmentDate && dto.instrumentType && dto.instrumentType !== existing.instrumentType) {
-      throw new BadRequestException({ code: 'IBRAZ_GUNU_YAZILI_CEK_TURU', message: 'İbraz günü yazılı çekin evrak türü değiştirilemez.' });
+      throw checkTypeLocked();
     }
     // İbraz günü faizi etkiler: dayanağı, ileri gün denetimi, mali izni ve denetim kaydı ayrı uçtadır; burada sessizce yazılmaz.
     if (dto.presentmentDate !== undefined) {
       throw new BadRequestException({ code: 'IBRAZ_GUNU_AYRI_YAZILIR', message: 'Çekin ibraz günü bu işlemle değiştirilemez. Çek kaydındaki "İbraz günü" alanından, dayanağıyla birlikte yazın.' });
     }
 
-    return this.prisma.caseInstrument.update({
-      where: { id },
-      data: {
-        ...(dto.instrumentType && { instrumentType: dto.instrumentType }),
-        ...(dto.serialNo && { serialNo: dto.serialNo }),
-        ...(dto.issueDate && { issueDate: new Date(dto.issueDate) }),
-        ...(dto.maturityDate !== undefined && { maturityDate: dto.maturityDate ? new Date(dto.maturityDate) : null }),
-        ...(dto.amount !== undefined && { amount: dto.amount }),
-        ...(dto.currency && { currency: dto.currency }),
-        ...(dto.bankName !== undefined && { bankName: dto.bankName }),
-        ...(dto.bankBranch !== undefined && { bankBranch: dto.bankBranch }),
-        ...(dto.bankCode !== undefined && { bankCode: dto.bankCode }),
-        ...(dto.accountNo !== undefined && { accountNo: dto.accountNo }),
-        ...(dto.drawerName !== undefined && { drawerName: dto.drawerName }),
-        ...(dto.drawerIdentity !== undefined && { drawerIdentity: dto.drawerIdentity }),
-        ...(dto.payeeName !== undefined && { payeeName: dto.payeeName }),
-        ...(dto.payeeIdentity !== undefined && { payeeIdentity: dto.payeeIdentity }),
-        ...(dto.endorsers !== undefined && { endorsers: dto.endorsers }),
-        ...(dto.avals !== undefined && { avals: dto.avals }),
-        ...(dto.isProtested !== undefined && { isProtested: dto.isProtested }),
-        ...(dto.protestDate !== undefined && { protestDate: dto.protestDate ? new Date(dto.protestDate) : null }),
-        ...(dto.protestNo !== undefined && { protestNo: dto.protestNo }),
-        ...(dto.isBounced !== undefined && { isBounced: dto.isBounced }),
-        ...(dto.bounceDate !== undefined && { bounceDate: dto.bounceDate ? new Date(dto.bounceDate) : null }),
-        ...(dto.bounceReason !== undefined && { bounceReason: dto.bounceReason }),
-        ...(dto.notes !== undefined && { notes: dto.notes }),
-      },
+    const data: Prisma.CaseInstrumentUpdateInput = {
+      ...(dto.instrumentType && { instrumentType: dto.instrumentType }),
+      ...(dto.serialNo && { serialNo: dto.serialNo }),
+      ...(dto.issueDate && { issueDate: day(dto.issueDate) }),
+      ...(dto.maturityDate !== undefined && { maturityDate: dayOrNull(dto.maturityDate) }),
+      ...(dto.amount !== undefined && { amount: dto.amount }),
+      ...(dto.currency && { currency: dto.currency }),
+      ...(dto.bankName !== undefined && { bankName: dto.bankName }),
+      ...(dto.bankBranch !== undefined && { bankBranch: dto.bankBranch }),
+      ...(dto.bankCode !== undefined && { bankCode: dto.bankCode }),
+      ...(dto.accountNo !== undefined && { accountNo: dto.accountNo }),
+      ...(dto.drawerName !== undefined && { drawerName: dto.drawerName }),
+      ...(dto.drawerIdentity !== undefined && { drawerIdentity: dto.drawerIdentity }),
+      ...(dto.payeeName !== undefined && { payeeName: dto.payeeName }),
+      ...(dto.payeeIdentity !== undefined && { payeeIdentity: dto.payeeIdentity }),
+      ...(dto.endorsers !== undefined && { endorsers: json(dto.endorsers) }),
+      ...(dto.avals !== undefined && { avals: json(dto.avals) }),
+      ...(dto.isProtested !== undefined && { isProtested: dto.isProtested }),
+      ...(dto.protestDate !== undefined && { protestDate: dayOrNull(dto.protestDate) }),
+      ...(dto.protestNo !== undefined && { protestNo: dto.protestNo }),
+      ...(dto.isBounced !== undefined && { isBounced: dto.isBounced }),
+      ...(dto.bounceDate !== undefined && { bounceDate: dayOrNull(dto.bounceDate) }),
+      ...(dto.bounceReason !== undefined && { bounceReason: dto.bounceReason }),
+      ...(dto.notes !== undefined && { notes: dto.notes }),
+    };
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "CaseInstrument" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      const before = await tx.caseInstrument.findFirst({ where: { id, tenantId } });
+      if (!before) throw new NotFoundException('Kambiyo senedi bulunamadi');
+      // S32 kuralı kilit altında yeniden bakılır: arada ibraz günü yazılmış olabilir.
+      if (before.presentmentDate && dto.instrumentType && dto.instrumentType !== before.instrumentType) throw checkTypeLocked();
+      const updated = await tx.caseInstrument.update({ where: { id }, data });
+      const changedFields = EDITABLE_FIELDS.filter((key) => !isDeepStrictEqual(comparable(before[key]), comparable(updated[key])));
+      if (changedFields.length > 0) {
+        await tx.auditLog.create({
+          data: {
+            tenantId, userId, action: 'CASE_INSTRUMENT_UPDATED', entityType: 'CaseInstrument', entityId: id, description: 'Çek / senet kaydı düzeltildi',
+            oldValues: traced(before, changedFields), newValues: traced(updated, changedFields), metadata: { caseId: before.caseId, changedFields: [...changedFields] },
+          },
+        });
+      }
+      return updated;
     });
   }
 

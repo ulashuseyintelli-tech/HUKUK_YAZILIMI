@@ -2297,7 +2297,9 @@ export default function CaseDetailPage() {
       setLawyerDrawerOpen(false);
     } catch (error) {
       console.error('Profil kaydetme hatası:', error);
-      alert('Profil güncelleme başarısız');
+      const refusal = (error as { body?: { code?: string; message?: string } } | null)?.body;
+      // Mali yetki korumasının nedeni kullanıcıya yazılır; öteki hataların metni değişmedi.
+      alert(refusal?.message && ['APPROVAL_IDENTITY_PROTECTED', 'FINANCE_AUTHORITY_ACCOUNT_PROTECTED'].includes(refusal.code ?? '') ? refusal.message : 'Profil güncelleme başarısız');
     }
   };
 

@@ -15,6 +15,11 @@ export const APPROVAL_BLOCKED_TEXT = {
     reason: 'Talep edenin kimliği doğrulanamıyor: kişi kartı ya da kartında tek ve geçerli TCKN yok.',
     solution: 'ADMIN hesabıyla Büro Ayarları ekranında (Avukatlar ya da Personel) talep edenin giriş hesabını kendi kartına bağlayın ve TCKN alanını doldurun. Talep bekler; bilgi tamamlanınca karara açılır.',
   },
+  APPROVAL_IDENTITY_CHANGED: {
+    title: 'Talep onaylanamaz',
+    reason: 'Talep açıldıktan sonra talep edenin ya da onay verebilecek kişinin TCKN bilgisi değişti; iki ayrı kişi şartı bu taleple doğrulanamaz.',
+    solution: 'Talep eden bu talebi geri çekmeli; işlem hâlâ gerekiyorsa yeniden istemeli.',
+  },
   EXPENSE_CREATOR_IDENTITY_UNPROVEN: {
     title: 'Talep karara kapalı',
     reason: 'Masrafı oluşturanın kimliği doğrulanamıyor: kişi kartı ya da kartında tek ve geçerli TCKN yok.',

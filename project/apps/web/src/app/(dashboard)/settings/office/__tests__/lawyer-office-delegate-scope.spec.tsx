@@ -153,6 +153,7 @@ describe('Büro yönetiminde son etkin ortak veya yönetici korunur', () => {
   const reasons = [
     ['LAST_ACTIVE_PARTNER', 'etkin ortak avukat'],
     ['LAST_ACTIVE_ADMIN', 'etkin yönetici'],
+    ['APPROVAL_IDENTITY_PROTECTED', 'TCKN bilgisi mali onayda iki ayrı kişi şartını belirler; yalnız büronun mali yetki sahibi'],
   ];
 
   it.each(reasons)('%s güncelleme hatasını açık kartta gösterir ve yeni karta taşımaz', async (code, reason) => {
