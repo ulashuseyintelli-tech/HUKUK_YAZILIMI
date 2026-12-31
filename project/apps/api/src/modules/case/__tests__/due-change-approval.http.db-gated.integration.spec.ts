@@ -337,6 +337,41 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       expect(dues[0]).toMatchObject({ type: 'NAFAKA', description: 'Sentetik nafaka taksiti' });
     });
 
+    it('S27: aylık nafaka onayda ayrı alacak kalemi olur; aynı ay ikinci kez ve takvim satırı varken istenemez', async () => {
+      const f = await fixture('nafaka-ay');
+      const ay = (month: string, extra: Record<string, unknown> = {}) => ({
+        type: 'PRINCIPAL', description: `Nafaka ${month}`, amount: 777.43, dueDate: `${month}-05`, nafakaPeriodKey: `ISTIRAK:1. çocuk:${month}`,
+        interestTypeCode: 'LEGAL_3095', interestStartDate: `${month}-05`, ...extra,
+      });
+      const ocak = await requestId(await post(f.duesPath, f.yetkili.userId, ay('2025-01')));
+      const ocakTekrar = await requestId(await post(f.duesPath, f.yetkili.userId, ay('2025-01', { amount: 777.44 })));
+      const subat = await requestId(await post(f.duesPath, f.yetkili.userId, ay('2025-02', { interestTypeCode: undefined, interestStartDate: undefined, interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' })));
+      const onayla = (id: string) => post(`/office-approvals/${id}/approve`, f.onayci.userId, {});
+      expect((await onayla(ocak)).status).toBe(201);
+      expect((await onayla(subat)).status).toBe(201);
+      const ikinci = await onayla(ocakTekrar);
+      expect({ status: ikinci.status, code: ikinci.body?.code }).toEqual({ status: 409, code: 'NAFAKA_AYI_KAYITLI' });
+
+      const { dues, claims } = await rows(f);
+      expect(dues.map((due) => due.type)).toEqual(['PRINCIPAL', 'PRINCIPAL']);
+      expect(claims.map((item) => [item.nafakaPeriodKey, item.itemType, item.dueDate?.toISOString().slice(0, 10), item.interestStartDate?.toISOString().slice(0, 10) ?? null, item.interestAccrualStatus, item.noInterestReason])).toEqual([
+        ['ISTIRAK:1. çocuk:2025-01', 'PRINCIPAL', '2025-01-05', '2025-01-05', 'UNKNOWN', null],
+        ['ISTIRAK:1. çocuk:2025-02', 'PRINCIPAL', '2025-02-05', null, 'NO_INTEREST', 'Sentetik gerekçe'],
+      ]);
+
+      const yeniden = await post(f.duesPath, f.yetkili.userId, ay('2025-01'));
+      expect({ status: yeniden.status, code: yeniden.body?.code }).toEqual({ status: 409, code: 'NAFAKA_AYI_KAYITLI' });
+      await prisma.due.create({ data: { caseId: f.caseId, type: 'NAFAKA', description: 'Mart 2025 Nafaka', amount: 777.43, dueDate: new Date('2025-03-01T05:00:00.000Z') } });
+      const mart = await post(f.duesPath, f.yetkili.userId, ay('2025-03'));
+      expect({ status: mart.status, code: mart.body?.code }).toEqual({ status: 409, code: 'NAFAKA_AYI_TAKVIM_SATIRI' });
+
+      // Veritabanı da ikinci kaydı kabul etmez; iptal edilen kalem ayı serbest bırakır
+      const { id: _id, createdAt: _c, updatedAt: _u, metadata: _m, ...kopya } = claims[0];
+      await expect(prisma.claimItem.create({ data: kopya as never })).rejects.toThrow(/Unique constraint/);
+      await prisma.claimItem.update({ where: { id: claims[0].id }, data: { status: 'CANCELLED' } });
+      await expect(prisma.claimItem.create({ data: kopya as never })).resolves.toMatchObject({ nafakaPeriodKey: 'ISTIRAK:1. çocuk:2025-01' });
+    });
+
     it('ret ve iptal hiçbir kayıt oluşturmaz; sonuçlanan talepten sonra aynı kalem yeniden istenebilir', async () => {
       const f = await fixture('ret');
       const rejected = await requestId(await post(f.duesPath, f.yetkili.userId, ASIL_ALACAK));

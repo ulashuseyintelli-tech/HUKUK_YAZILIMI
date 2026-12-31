@@ -343,6 +343,7 @@ src/modules/case/__tests__/case-interest-type-source.kp2.spec.ts
 src/modules/case/__tests__/case-status-side-gate.spec.ts
 src/modules/case/__tests__/case-type-mapping.spec.ts
 src/modules/case/__tests__/due-to-claim-item.mapper.spec.ts
+src/modules/case/__tests__/nafaka-period.spec.ts
 src/modules/case/__tests__/due-type-transition.policy.spec.ts
 src/modules/case/__tests__/ocr-instrument-to-case-instrument.mapper.spec.ts
 src/modules/case/backfill/__tests__/due-to-claimitem-backfill.core.spec.ts

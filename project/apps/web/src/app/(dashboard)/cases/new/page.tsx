@@ -1,5 +1,7 @@
 "use client";
 
+import { NafakaMonthsForm } from "@/components/claim-item/NafakaMonthsForm";
+import { claimInterestStart, nafakaClaimRaw, nafakaDueFields, type NafakaMonth } from "@/lib/nafaka-months";
 import { instrumentCommissionDue } from "@/lib/instrument-commission";
 import React, { type Dispatch, type SetStateAction, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
@@ -32,7 +34,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
 import { documentedPresentmentDay, withoutCopiedPresentmentDay } from "@/lib/presentment-day";
-import { assertPresentmentDay, ClaimPresentmentDayError, buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
+import { assertNafakaMonth, assertPresentmentDay, ClaimPresentmentDayError, buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
 import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
@@ -239,6 +241,7 @@ interface DueItem {
   // ("faiz işler" beyanı + sorumluluk seçimi) ve due gövdesiyle gönderilmez (bkz. buildOpeningClaimRequests).
   attorneyFeeBasis?: "JUDGMENT_AWARDED" | "ENFORCEMENT_TARIFF";
   commissionBasis?: "KAMBIYO_SENEDI" | "DIGER";
+  nafakaPeriodKey?: string;
   ilamKesinlesmeTarihi?: string;
   opening?: OpeningDueDeclaration;
 }
@@ -314,6 +317,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   if (item.__legacyDue) return [item.__legacyDue as DueItem];
   const kalemTuru = item.kalemTuru as string;
   assertPresentmentDay(item);
+  assertNafakaMonth(item);
 
   // 1. Ana Alacak Kalemi
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
@@ -346,12 +350,14 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
         // S41: çekte başlangıç yalnız dayanaklı ibraz günüdür; yoksa boş kalır ve faiz hesaplanmaz
         : kalemTuru === 'CEK'
           ? documentedPresentmentDay(item.cekBilgileri)
-          : item.vadeTarihi,
+          : claimInterestStart(item),
       interestEndDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" ? undefined : startDate,
       // PR-2c-2: belge-özel alanlar (FATURA/İLAM/KİRA) → PRINCIPAL due (kambiyo-dışı; CEK/SENET → {})
       ...buildClaimDocumentFields(item),
       // K3-L KP-8: taramadan gelen fatura KDV bilgisi — yalnız kalem tutarı taramadaki tutarla aynı kaldıysa
       ...ocrKdvFieldsForDue(item),
+      // S27: aylık nafakanın ay anahtarı ve adı
+      ...nafakaDueFields(item),
       // Açılış beyanları: ilamdan doğan fer'i kalemin ilam bilgisi, kesinleşme tarihi, vekâlet ücreti kaynağı
       ...(opening.sourceDocumentType ? { sourceDocumentType: opening.sourceDocumentType } : {}),
       ...(opening.ilamMahkeme ? { ilamMahkeme: opening.ilamMahkeme } : {}),
@@ -1575,6 +1581,20 @@ export default function NewCasePage() {
       .filter(d => d.type === 'PRINCIPAL')
       .reduce((sum, d) => sum + parseFloat(d.amount || '0'), 0);
     if (principalTotal > 0) setCaseData(prev => ({ ...prev, principalAmount: principalTotal }));
+  };
+  // S27: nafaka ay ay ayrı kalemdir
+  const nafakaCase = caseData.subCategory === "NAFAKA" || caseData.mahiyetKodu === "NAFAKA" || lookups.takipTuru.find(t => t.id === caseData.takipTuruId)?.code === "NAFAKA"
+    || String(claimFormBuffer?.kalemTuru ?? "").startsWith("NAFAKA");
+  const addNafakaMonths = (rows: NafakaMonth[]) => {
+    try {
+      assertCaseClaimDraftCurrencies(caseData.currency, rows.map(nafakaClaimRaw));
+      applyClaimDraftItems([...claimDraftItems, ...rows.map((row) => ({ id: genClaimDraftItemId(), raw: { id: row.key, ...nafakaClaimRaw(row) } }))]);
+      setError("");
+      return true;
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : "Nafaka ayları eklenemedi.");
+      return false;
+    }
   };
   const resetClaimEditor = () => {
     setEditingItemIndex(null);
@@ -3049,7 +3069,7 @@ export default function NewCasePage() {
                       className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-sm bg-white ${editingItemIndex === i ? 'ring-2 ring-blue-400' : ''}`}
                     >
                       <span className="truncate">
-                        <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
+                        <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || nafakaDueFields(ci.raw).description || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
                         {ci.raw?.bakiyeTutar ? ` — ${Number(ci.raw.bakiyeTutar).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${ci.raw?.currency || 'TRY'}` : ''}
                         {ci.raw?.vadeTarihi ? ` · ${ci.raw.vadeTarihi}` : ''}
                         {uncheckedLimitationInput(ci.raw) ? <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800" data-testid="claim-item-limitation-unchecked">Zamanaşımı denetlenemedi</span> : null}
@@ -3095,6 +3115,9 @@ export default function NewCasePage() {
                   </div>
                 )}
               </div>
+            )}
+            {nafakaCase && (
+              <NafakaMonthsForm existingKeys={claimDraftItems.flatMap((ci) => ci.raw?.nafakaAnahtari ?? [])} onSubmit={addNafakaMonths} />
             )}
             {hasBouncedCheckItem(claimDraftItems.map((ci) => ci.raw)) && !cekFormationAvailable && (
               <p

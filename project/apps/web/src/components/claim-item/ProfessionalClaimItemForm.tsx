@@ -1,5 +1,7 @@
 "use client";
 
+import { claimInterestStart, NAFAKA_MONTHLY_REQUIRED } from "@/lib/nafaka-months";
+import { monthLabel } from "@/lib/nafaka-month-label";
 import { requestedInstrumentCommission } from "@/lib/instrument-commission";
 import { OpeningClaimDeclarationFields, type OpeningIlamInfo } from "./opening/OpeningClaimDeclarationFields";
 import {
@@ -357,6 +359,9 @@ interface AlacakKalemi {
     karsiliksiz?: boolean;
     karsiliksizTarihi?: string;
   };
+  /** Aylık nafaka (S27): ay anahtarı ve o ayın faiz başlangıcı. */
+  nafakaAnahtari?: string;
+  nafakaFaizBaslangici?: string;
   /** Kambiyo komisyonu istendi mi (S25); işaretlenmeden hesaba da dosyaya da girmez. */
   kambiyoKomisyonu?: boolean;
   // K3-L Faz 2b: sunucudan alınan TASLAK tazminat önizlemesi (hash açılışta talebe bağlanır)
@@ -1099,7 +1104,7 @@ export function ProfessionalClaimItemForm({
       faizHatasi = PRESENTMENT_MISSING_NOTE;
     } else if (kalem.takipOncesiFaiz !== "YOK" && !faizKapsamDisi) {
       // Backend API'den faiz hesapla
-      const faizBaslangic = documentedPresentmentDay(kalem.kalemTuru === "CEK" ? kalem.cekBilgileri : null) ?? kalem.vadeTarihi;
+      const faizBaslangic = documentedPresentmentDay(kalem.kalemTuru === "CEK" ? kalem.cekBilgileri : null) ?? claimInterestStart(kalem) ?? kalem.vadeTarihi;
       
       const result = await onIzlemeFaizi(kalem, kalem.takipOncesiFaiz, faizBaslangic, takipTarihi);
       
@@ -1279,7 +1284,7 @@ export function ProfessionalClaimItemForm({
     }, 500);
     
     return () => clearTimeout(timer);
-  }, [kalem.bakiyeTutar, kalem.kambiyoKomisyonu, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.ibrazDayanagi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
+  }, [kalem.bakiyeTutar, kalem.kambiyoKomisyonu, kalem.nafakaFaizBaslangici, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.ibrazDayanagi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
 
   // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et. Sonuç gelene kadar kalem denetlenmemiş sayılır.
   useEffect(() => {
@@ -1841,6 +1846,20 @@ export function ProfessionalClaimItemForm({
         </div>
 
         {/* Çek Bilgileri */}
+        {kalem.kalemTuru.startsWith("NAFAKA") && (kalem.nafakaAnahtari ? (
+          <label className="block text-sm">
+            {monthLabel(kalem.nafakaAnahtari.slice(-7))} nafakasının faiz başlangıcı
+            <input
+              type="date"
+              value={kalem.nafakaFaizBaslangici ?? ""}
+              onChange={(e) => setKalem(prev => ({ ...prev, nafakaFaizBaslangici: e.target.value || undefined }))}
+              className="mt-1 w-full rounded-lg border px-3 py-2 text-sm"
+            />
+          </label>
+        ) : (
+          <p role="note" className="text-sm text-amber-800">{NAFAKA_MONTHLY_REQUIRED}</p>
+        ))}
+
         {(TAKIP_TIPI_CONFIG[kalem.kalemTuru]?.komisyonOrani ?? 0) > 0 && (
           <label className="flex items-start gap-2 text-sm">
             <input

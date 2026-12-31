@@ -177,6 +177,7 @@ export function buildClaimItemData(
     ...(due.sourceDocumentType ? { sourceDocumentType: due.sourceDocumentType } : {}),
     ...(due.attorneyFeeBasis ? { attorneyFeeBasis: due.attorneyFeeBasis } : {}),
     ...(due.commissionBasis ? { commissionBasis: due.commissionBasis } : {}),
+    ...(due.nafakaPeriodKey ? { nafakaPeriodKey: due.nafakaPeriodKey } : {}),
     ...(hasMetadata ? { metadata: metadata as Prisma.InputJsonObject } : {}),
   };
 }

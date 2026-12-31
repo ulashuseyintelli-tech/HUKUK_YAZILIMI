@@ -47,6 +47,7 @@ export const CASE_DUE_CREATE_FIELDS = [
   'interestEndDate',
   'attorneyFeeBasis',
   'commissionBasis',
+  'nafakaPeriodKey',
   'sourceDocumentNo',
   'hasKdv',
   'kdvRate',

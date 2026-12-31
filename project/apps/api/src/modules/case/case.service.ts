@@ -1,3 +1,4 @@
+import { assertNafakaMonthFree, assertNafakaPeriods, type NafakaPeriodInput } from './nafaka-period';
 import type { CommissionBasis } from '../claim-item/commission-basis';
 import { recordedCommission } from '../interest-engine/orchestration/negotiable-instrument-rules';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Inject, forwardRef, Optional } from "@nestjs/common";
@@ -558,6 +559,8 @@ export type DueForClaimItemSync = {
   attorneyFeeBasis?: AttorneyFeeBasis | null;
   // Komisyonun hukuki dayanağı (S25) — Due kolonu değil; istekten taşınır.
   commissionBasis?: CommissionBasis | null;
+  // Aylık nafaka anahtarı (S27) — Due kolonu değil; istekten taşınır.
+  nafakaPeriodKey?: string | null;
 };
 
 function normalizeDueInterestRate(value: unknown): number | null | undefined {
@@ -609,6 +612,7 @@ export function buildSyncDueDto(due: DueForClaimItemSync): DueDto {
     kiraDonemBitis: due.kiraDonemBitis ?? undefined,
     attorneyFeeBasis: due.attorneyFeeBasis ?? undefined,
     commissionBasis: due.commissionBasis ?? undefined,
+    nafakaPeriodKey: due.nafakaPeriodKey ?? undefined,
   };
 }
 
@@ -1054,7 +1058,8 @@ export class CaseService {
     return this.openingClaimRequests.assertAdmissible(dto);
   }
 
-  private assertDueCreationAdmission(dues: ReadonlyArray<Pick<DueDto, "type" | "attorneyFeeBasis" | "commissionBasis">>): void {
+  private assertDueCreationAdmission(dues: ReadonlyArray<Pick<DueDto, "type" | "attorneyFeeBasis" | "commissionBasis"> & NafakaPeriodInput>): void {
+    assertNafakaPeriods(dues);
     if (dues.some((due) => due.type === DueType.OTHER)) {
       throw new BadRequestException({
         code: "UNSUPPORTED_COMPONENT",
@@ -3385,6 +3390,7 @@ export class CaseService {
               // Vekâlet ücreti kaynağı (owner K1): Due kolonu değil → in-memory, yalnız açık girdi.
               attorneyFeeBasis: dueDto.attorneyFeeBasis,
               commissionBasis: dueDto.commissionBasis,
+              nafakaPeriodKey: dueDto.nafakaPeriodKey,
             });
           }
 
@@ -5342,6 +5348,7 @@ export class CaseService {
       // Eksik değer DOSYA para birimini alır; açık değer FR-7 A denetiminden geçer. Çevirme yapılmaz.
       const currency = data.currency === undefined ? caseRow.currency : data.currency;
       assertCaseClaimCurrency(caseRow.currency, currency);
+      await assertNafakaMonthFree(tx, tenantId, caseId, data.nafakaPeriodKey);
 
       // S24: büro tercihi talebe yazılır; onaylayan gerekçeyi görür
       const due = withOfficeNoInterestDefault(data, caseRow.proceedingType === "JUDGMENT_ENFORCEMENT");
@@ -5403,6 +5410,7 @@ export class CaseService {
     this.assertDueCreationAdmission([data]);
     const normalizedInterest = this.normalizeDueInterestForWrite(data, req.requesterUserId);
     assertCaseClaimCurrency(caseRow.currency, intent.due.currency);
+    await assertNafakaMonthFree(tx, req.tenantId, intent.caseId, data.nafakaPeriodKey);
 
     const created = await this.writeDueWithBridgeInTx(tx, req.tenantId, intent.caseId, data, intent.due.currency, normalizedInterest, req.requesterUserId);
     await this.auditService.logInTransaction(tx, {
@@ -5471,6 +5479,7 @@ export class CaseService {
       ...normalizedInterest.bridge,
       attorneyFeeBasis: data.attorneyFeeBasis ?? null,
       commissionBasis: data.commissionBasis ?? null,
+      nafakaPeriodKey: data.nafakaPeriodKey ?? null,
     });
     if (!claimItemData) return { due, claimItemId: null };
 

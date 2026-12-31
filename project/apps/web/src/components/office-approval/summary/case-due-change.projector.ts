@@ -2,6 +2,7 @@
 // İşlemler: DUE_CREATE (yeni dosya kalemi), DUE_UPDATE (hesap / dışa aktarım çıktısını etkileyen değişiklik),
 // DUE_DELETE (bağlı alacak kalemi olmayan dosya kaleminin silinmesi).
 // Kaynak: kayıtlı niyet. Alan yoksa UYDURULMAZ; tanınmayan alan, değer ya da biçim → "unsafe" (yarım özet yok).
+import { monthLabel } from "@/lib/nafaka-month-label";
 import type { ApprovalSummaryField, ApprovalSummaryProjector, ApprovalSummaryResult } from "./types";
 import { formatAmountWithCurrency, formatDecimalString } from "./format";
 import { isNonEmptyString, isRecord } from "./guards";
@@ -34,7 +35,7 @@ const IMPACT_DELETE = [
 class Unsupported extends Error {}
 const unsupported = (): ApprovalSummaryResult => ({ kind: "unsafe", fields: [], reason: CASE_DUE_CHANGE_UNSUPPORTED_REASON });
 
-type Kind = "type" | "amount" | "rate" | "date" | "text" | "currency" | "interestTypeCode" | "interestType" | "status" | "attorneyFeeBasis" | "commissionBasis" | "bool" | "number";
+type Kind = "type" | "amount" | "rate" | "date" | "text" | "currency" | "interestTypeCode" | "interestType" | "status" | "attorneyFeeBasis" | "commissionBasis" | "nafakaPeriod" | "bool" | "number";
 
 /** Özetlenebilen alanlar (sıra = gösterim sırası). Listede olmayan alan → unsafe. */
 const FIELDS: { key: string; label: string; kind: Kind }[] = [
@@ -51,6 +52,7 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "interestStartDate", label: "Faiz başlangıcı", kind: "date" },
   { key: "interestEndDate", label: "Faiz bitişi", kind: "date" },
   { key: "attorneyFeeBasis", label: "Vekâlet ücreti türü", kind: "attorneyFeeBasis" },
+  { key: "nafakaPeriodKey", label: "Nafaka ayı", kind: "nafakaPeriod" },
   { key: "commissionBasis", label: "Komisyonun dayanağı", kind: "commissionBasis" },
   { key: "sourceDocumentNo", label: "Kaynak belge no", kind: "text" },
   { key: "hasKdv", label: "KDV dahil", kind: "bool" },
@@ -117,6 +119,9 @@ function show(kind: Kind, value: unknown): string {
       if (!label) throw new Unsupported();
       return label;
     }
+    case "nafakaPeriod":
+      if (typeof value !== "string" || !/:\d{4}-(0[1-9]|1[0-2])$/.test(value)) throw new Unsupported();
+      return monthLabel(value.slice(-7));
     case "commissionBasis":
       if (value !== "KAMBIYO_SENEDI" && value !== "DIGER") throw new Unsupported();
       return COMMISSION_BASIS_LABELS[value];

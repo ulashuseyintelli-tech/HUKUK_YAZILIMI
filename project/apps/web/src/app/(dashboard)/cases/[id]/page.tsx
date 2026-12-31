@@ -1,5 +1,7 @@
 "use client";
 
+import { NafakaMonthsDialog } from "@/components/claim-item/NafakaMonthsForm";
+import { isNafakaCase } from "@/lib/nafaka-months";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
@@ -1004,6 +1006,7 @@ export default function CaseDetailPage() {
   
   // Due Modal State
   const [dueModalOpen, setDueModalOpen] = useState(false);
+  const [nafakaMonthsOpen, setNafakaMonthsOpen] = useState(false);
   // PR-5a: kanonik ClaimItem paneli collapsible + lazy (yalnız açılınca mount → GET /claim-items).
   const [showCanonicalClaims, setShowCanonicalClaims] = useState(false);
   // Hesap Özeti'ndeki yönlendirme bu bölüme gelince kapalı bölüm açılır
@@ -3179,6 +3182,11 @@ export default function CaseDetailPage() {
                     >
                       + Düzenle
                     </button>
+                    {isNafakaCase(caseData) && (
+                      <button type="button" className="text-[9px] text-blue-600 hover:text-blue-800 hover:underline" onClick={() => setNafakaMonthsOpen(true)}>
+                        + Nafaka ayları
+                      </button>
+                    )}
                   </div>
                   <div className="bg-[#FAFAFB] border border-[#E5E7EB] rounded-lg p-2 min-h-[80px] max-h-[150px] overflow-y-auto">
                     {loadingFinance ? (
@@ -4853,6 +4861,10 @@ export default function CaseDetailPage() {
             fetchCase();
           }}
         />
+      )}
+
+      {caseData && nafakaMonthsOpen && (
+        <NafakaMonthsDialog caseId={caseData.id} onClose={() => setNafakaMonthsOpen(false)} onChanged={refreshCollectionDependentViews} />
       )}
 
       {/* ALACAK KALEMİ MODAL */}

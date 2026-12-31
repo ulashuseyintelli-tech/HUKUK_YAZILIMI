@@ -1,3 +1,4 @@
+import { nafakaClaimProblem } from '@/lib/nafaka-months';
 import { turkeyToday } from '@/lib/turkey-calendar';
 import { claimPresentmentProblem } from '@/lib/presentment-day';
 import { INSTRUMENT_TYPE_LABELS, type InstrumentType } from '@/components/debtor/ocr-instrument';
@@ -32,6 +33,8 @@ export interface CreateCaseDueInput {
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
   /** Komisyonun hukuki dayanağı (S25); yalnız KOMISYON. */
   commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
+  /** Aylık nafaka anahtarı (S27). */
+  nafakaPeriodKey?: string;
   ilamKesinlesmeTarihi?: string;
   // GEÇİCİ: "faiz işler" beyanı + sorumluluk seçimi. Due gövdesiyle GÖNDERİLMEZ; `buildOpeningClaimRequests`
   // (case-opening-claims) bunları `openingClaimRequests` bloğuna, gönderilen sıra numarasıyla taşır.
@@ -66,6 +69,8 @@ export interface CreateCaseDuePayload {
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
   /** Komisyonun hukuki dayanağı (S25); yalnız KOMISYON. */
   commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
+  /** Aylık nafaka anahtarı (S27). */
+  nafakaPeriodKey?: string;
   ilamKesinlesmeTarihi?: string;
 }
 
@@ -103,6 +108,7 @@ export function buildCreateCaseDuesPayload(dues: CreateCaseDueInput[]): CreateCa
       // Açılış beyanları: kaleme açılışta yazılan iki alan (yoksa undefined). `opening` bilinçli olarak TAŞINMAZ.
       attorneyFeeBasis: due.attorneyFeeBasis,
       commissionBasis: due.commissionBasis,
+      nafakaPeriodKey: due.nafakaPeriodKey,
       ilamKesinlesmeTarihi: due.ilamKesinlesmeTarihi,
     }));
 }
@@ -397,6 +403,18 @@ export class ClaimPresentmentDayError extends Error {
 /// </remarks>
 export function assertPresentmentDay(item: Parameters<typeof claimPresentmentProblem>[0], today: string = turkeyToday()): void {
   const problem = claimPresentmentProblem(item, today);
+  if (problem) throw new ClaimPresentmentDayError(problem);
+}
+
+/// <summary>
+/// Nafaka tek toplam olarak yazılmaz; her ayın faizi kendi vadesinden önce başlamaz (S27).
+/// </summary>
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - buildDuesFromClaimItem() → takip açılış sihirbazı (kalem ekleme ve gönderim)
+/// </remarks>
+export function assertNafakaMonth(item: Parameters<typeof nafakaClaimProblem>[0]): void {
+  const problem = nafakaClaimProblem(item);
   if (problem) throw new ClaimPresentmentDayError(problem);
 }
 

@@ -6234,6 +6234,8 @@ export interface CreateDueDTO {
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
   /** Yalnız komisyon; boş = bilinmiyor. */
   commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
+  /** Aylık nafaka anahtarı (tür:etiket:YYYY-MM). */
+  nafakaPeriodKey?: string;
   interestStartDate?: string;
   interestEndDate?: string;
   sourceDocumentNo?: string;

@@ -1,3 +1,4 @@
+import { NAFAKA_PERIOD_KEY } from '../nafaka-period';
 import { CommissionBasis } from '../../claim-item/commission-basis';
 import {
   IsString,
@@ -364,6 +365,12 @@ export class DueDto {
   @IsOptional()
   commissionBasis?: CommissionBasis;
 
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsString()
+  @Matches(NAFAKA_PERIOD_KEY, { message: 'Nafaka ayı ya da türü geçersiz' })
+  @IsOptional()
+  nafakaPeriodKey?: string;
+
   @IsNumber()
   @IsOptional()
   interestAmount?: number;
@@ -496,6 +503,12 @@ export class UpdateDueDto {
   @IsEnum(CommissionBasis)
   @IsOptional()
   commissionBasis?: CommissionBasis;
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsString()
+  @Matches(NAFAKA_PERIOD_KEY, { message: 'Nafaka ayı ya da türü geçersiz' })
+  @IsOptional()
+  nafakaPeriodKey?: string;
 
   @IsString()
   @IsOptional()

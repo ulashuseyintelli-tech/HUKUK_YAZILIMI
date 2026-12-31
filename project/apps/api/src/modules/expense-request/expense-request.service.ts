@@ -1644,7 +1644,7 @@ export class ExpenseRequestService {
         where: { caseId, tenantId, itemType: { in: ['CHECK_PENALTY', 'EXPENSE'] }, status: { notIn: ['CANCELLED', 'WAIVED'] } },
         select: { itemType: true, description: true, commissionBasis: true, status: true, currency: true, demandedAmount: true, amount: true },
       });
-      tazminat = recorded.filter((item) => item.itemType === 'CHECK_PENALTY').reduce((sum, item) => sum + Number(item.demandedAmount ?? item.amount), 0);
+      tazminat = recorded.filter((item) => item.itemType === 'CHECK_PENALTY' && (item.currency || 'TRY') === (loaded.currency || 'TRY')).reduce((sum, item) => sum + Number(item.demandedAmount ?? item.amount), 0);
       komisyon = recordedCommission(recorded, loaded.currency);
     }
 
