@@ -104,7 +104,7 @@ describeDb('Rehin ve ipotek belgeleri kayıtlı rehin bilgisine göre çıkar (g
     expect(kayit).toMatchObject({ mortgageDeedNature: 'DIGER', ownerName: 'Sentetik Malik', isPledgorDebtor: false });
     expect(await sonuc(caseId)).toEqual({ talep: 200, odeme: 200, icra: 'IPOTEKTE_ODEME_EMRI', eski: 200 });
     const [odeme, eski, talep] = await Promise.all([belge(yollar(caseId).odeme), belge(yollar(caseId).eski), belge(yollar(caseId).talep)]);
-    has(odeme.text, '(ORNEK NO: 9)');
+    has(odeme.text, '(ÖRNEK NO: 9)');
     has(eski.text, '(Örnek No: 9)');
     for (const { text } of [odeme, eski]) for (const parca of ['777,43', '7774 ada 3 parsel', 'Rehni veren üçüncü kişi: Sentetik Malik, Adres: Malik Sokak 3', 'İpotek belgesi: 05.01.2025', 'İİK m. 149/b']) has(text, parca);
     has(talep.text, 'Rehni veren üçüncü kişi: Sentetik Malik, Adres: Malik Sokak 3');
@@ -112,8 +112,8 @@ describeDb('Rehin ve ipotek belgeleri kayıtlı rehin bilgisine göre çıkar (g
     await send('put', `/case-collaterals/${kayit.id}`, { mortgageDeedNature: 'KAYITSIZ_SARTSIZ_IKRAR' }).expect(200);
     expect(await sonuc(caseId)).toEqual({ talep: 200, odeme: 'IPOTEKTE_ICRA_EMRI', icra: 200, eski: 'IPOTEKTE_ICRA_EMRI' });
     const icra = await belge(yollar(caseId).icra);
-    for (const parca of ['(ORNEK NO: 6)', '30 GUN icinde', 'Sentetik Malik']) has(icra.text, parca);
-    expect(icra.text).not.toMatch(/DAYANAK ILAM/);
+    for (const parca of ['(ÖRNEK NO: 6)', '30 GÜN içinde', 'Sentetik Malik']) has(icra.text, parca);
+    expect(icra.text).not.toMatch(/DAYANAK İLAM/);
 
     await send('put', `/case-collaterals/${kayit.id}`, { mortgageDeedNature: 'KREDI_HESAP_OZETI' }).expect(200);
     expect((await belge(yollar(caseId).icra)).text).toMatch(/noterden tebliğ günü/);
@@ -139,7 +139,7 @@ describeDb('Rehin ve ipotek belgeleri kayıtlı rehin bilgisine göre çıkar (g
     await db.caseJudgment.create({ data: { tenantId: t.a, caseId, courtName: 'Sentetik Mahkeme', caseNo: '2025/101', decisionNo: '2026/202', decisionDate: day('2026-01-20') } as never });
     expect(await sonuc(caseId)).toEqual({ talep: 200, odeme: 'ILAMLI_TAKIPTE_ICRA_EMRI', icra: 200, eski: 'ILAM_BOLUMU_YAZILAMIYOR' });
     const icra = await belge(yollar(caseId).icra);
-    for (const parca of ['(ORNEK NO: 44)', 'Sentetik Mahkeme', '00 SNT 777', '7 GUN icinde']) has(icra.text, parca);
+    for (const parca of ['(ÖRNEK NO: 44)', 'Sentetik Mahkeme', '00 SNT 777', '7 GÜN içinde']) has(icra.text, parca);
   });
 
   it('haciz yolundaki dosyada rehin kaydı belgeyi değiştirmez', async () => {

@@ -105,18 +105,18 @@ describe('belge metni', () => {
   it('ipotek icra emri: Örnek 6, 30 gün, rehin bilgisi; ilam satırı yok', () => {
     const collateralInfo = casePledgeInfo(MORTGAGE, [{ ...IPOTEK, ...UCUNCU, mortgageDeedNature: 'KAYITSIZ_SARTSIZ_IKRAR' }], 'icra-emri')!;
     const { title, content } = motor.generateIcraEmri(veri({ executionOrderPath: 'IPOTEK', collateralInfo }));
-    expect(title).toContain('ORNEK 6');
-    expect(content).toContain('(ORNEK NO: 6)');
-    expect(content).toMatch(/TOPLAM[^\n]*777,43[^\n]*\n\nREHIN BILGISI   :\n  Rehnedilen: Sentetik taşınmaz/);
+    expect(title).toContain('ÖRNEK 6');
+    expect(content).toContain('(ÖRNEK NO: 6)');
+    expect(content).toMatch(/TOPLAM[^\n]*777,43[^\n]*\n\nREHİN BİLGİSİ   :\n  Rehnedilen: Sentetik taşınmaz/);
     expect(content).toMatch(/Sentetik Malik Sokak 3[\s\S]*icra emri, rehin maliki üçüncü kişiye de ayrıca gönderilir \(İİK m\. 149\)/);
-    expect(content).toMatch(/30 GUN icinde/);
-    expect(content).not.toMatch(/ILAM|hapis|ORNEK NO: 4-5|\{\{/);
+    expect(content).toMatch(/30 GÜN içinde/);
+    expect(content).not.toMatch(/İLAM|hapis|ÖRNEK NO: 4-5|\{\{/);
   });
 
   it('ilamlı taşınır rehni icra emri: Örnek 44, 7 gün, ilam ve rehin bilgisi', () => {
     const collateralInfo = casePledgeInfo(FORM_44, [REHIN], 'icra-emri')!;
     const { content } = motor.generateIcraEmri(veri({ executionPath: 'REHIN', executionOrderPath: 'TASINIR_REHNI', collateralInfo, courtInfo: ILAM }));
-    for (const parca of ['(ORNEK NO: 44)', 'DAYANAK ILAM    : Sentetik Mahkeme', 'Rehnedilen: Sentetik araç (plaka: 00 SNT 777)', '7 GUN icinde', 'rehnedilmis malin satisini']) expect(content).toContain(parca);
+    for (const parca of ['(ÖRNEK NO: 44)', 'DAYANAK İLAM    : Sentetik Mahkeme', 'Rehnedilen: Sentetik araç (plaka: 00 SNT 777)', '7 GÜN içinde', 'rehnedilmiş malın satışını']) expect(content).toContain(parca);
   });
 
   it('dövizli ipotekte Türk Lirası karşılığı ödeme ve icra emrinde toplamın altında, rehin bilgisinden önce yazılır (İİK m. 58/3)', () => {
@@ -124,7 +124,7 @@ describe('belge metni', () => {
       claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 777.43, currency: 'USD' }], totals: { principal: 777.43, interest: 0, fees: 0, total: 777.43, currency: 'USD' },
       fxClaim: { form: 'FIILI_ODEME_KURU' as const, formName: 'Fiili ödeme günü kuru', rateType: 'EFEKTIF_SATIS' as const, rateTypeName: 'efektif satış kuru', rate: 40, rateDay: '2026-02-01', rateSource: 'Sentetik kur', tlEquivalent: 31_097.2 },
     };
-    const beklenen = /TOPLAM[^\n]*777,43[^\n]*\nTürk Lirası karşılığı: 31\.097,20 TL\nKur: [^\n]*\nTalep biçimi: [^\n]*\n\nREHIN BILGISI/;
+    const beklenen = /TOPLAM[^\n]*777,43[^\n]*\nTürk Lirası karşılığı: 31\.097,20 TL\nKur: [^\n]*\nTalep biçimi: [^\n]*\n\nREHİN BİLGİSİ/;
     const icra = casePledgeInfo(MORTGAGE, [{ ...IPOTEK, mortgageDeedNature: 'KAYITSIZ_SARTSIZ_IKRAR' }], 'icra-emri')!;
     expect(motor.generateIcraEmri(veri({ ...doviz, executionOrderPath: 'IPOTEK', collateralInfo: icra })).content).toMatch(beklenen);
     expect(motor.generateOdemeEmri(veri({ ...doviz, paymentOrderPath: 'IPOTEK', collateralInfo: casePledgeInfo(MORTGAGE, [IPOTEK], 'odeme-emri')! })).content).toMatch(beklenen);

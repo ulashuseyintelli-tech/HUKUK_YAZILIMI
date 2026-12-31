@@ -27,6 +27,7 @@ import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
+import { executionOrderNoticeText } from '../official-notice-texts';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
@@ -360,8 +361,11 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
       for (const [cikti, content] of Object.entries(outputs)) {
         expect({ cikti, eksik: [ad, ...basilan].filter((line) => !has(content, line)) }).toEqual({ cikti, eksik: [] });
       }
-      for (const text of [outputs.talep, outputs.icra]) {
-        expect(text).not.toMatch(/ E\., |Karar Tarihi|\{\{court|ilam alacağı|İlam sureti|DAYANAK ILAM|ilam alacaginin/);
+      // İhtar paragrafı onaylı resmî metindir ("ilam alacağını"); belgenin geri kalanı ilam sözü taşımaz
+      const ihtar = executionOrderNoticeText('PARA');
+      expect(outputs.icra.split(ihtar)).toHaveLength(2);
+      for (const text of [outputs.talep, outputs.icra.replace(ihtar, '')]) {
+        expect(text).not.toMatch(/ E\., |Karar Tarihi|\{\{court|ilam alacağı|İlam sureti|DAYANAK İLAM|ilam alacağının/);
       }
     });
 
@@ -387,7 +391,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     it('nafaka icra emri ilam bilgisini boş noktalı satırla değil kayıttaki değerle basar', async () => {
       const caseId = await seedCase({ subCategory: 'NAFAKA' }, { judgments: [TAM_KARAR] });
       const text = String((await get(`/template-engine/icra-emri/case/${caseId}`)).body.content);
-      expect(text).toContain(`DAYANAK ILAM    : ${ILAM.mahkemeAdi}`);
+      expect(text).toContain(`DAYANAK İLAM    : ${ILAM.mahkemeAdi}`);
       expect(text).toContain('2025/101 E., 2026/202 K.');
       expect(text).not.toContain('....../....... E.');
     });
@@ -445,13 +449,16 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
 
     it('türü belli kambiyo dosyası üretilmeye devam eder', async () => {
       const KANUNI = { metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } }; // kanuni faiz açıkça seçilmiş (soru 22-A: ticari faizde belge çıkmaz)
-      // Çek metni sabit sözle tazminat ister: tazminat kalemi yoksa yalnız o biçim durur. Faiz cümlesi kayıttan yazıldığından senet metni çıkar
-      const metindenKurulan = ([yol]: Path) => ['metin takip-talebi', 'eski PDF ucu'].includes(yol);
+      // Kambiyo ödeme emrinin UYAP belge kodu doğrulanmadı: yalnız XML / UDF ödeme emri durur, kalan her biçim çıkar
+      const kodsuz = ([yol]: Path) => /odeme-emri/.test(yol) && /xml|udf/i.test(yol);
       const yollar = casePaths(await seedCase({ proceedingType: 'CAMBIO', ...KANUNI }, { instruments: [CEK] }), ['takip-talebi', 'odeme-emri']);
-      await expectProduced(yollar.filter((yol) => !metindenKurulan(yol)));
-      await expectRejected(yollar.filter(metindenKurulan), 'CEK_TAZMINATI_KALEMI_YOK', ['çek tazminatı kalemi yok']);
+      expect(yollar.filter(kodsuz).length).toBeGreaterThan(0);
+      await expectProduced(yollar.filter((yol) => !kodsuz(yol)));
+      await expectRejected(yollar.filter(kodsuz), 'ODEME_EMRI_BELGE_KODU_YOK', []);
       const senet = await seedCase({ proceedingType: 'CAMBIO', type: 'BOND', ...KANUNI });
-      await expectProduced(casePaths(senet, ['takip-talebi', 'odeme-emri']));
+      const senetYollari = casePaths(senet, ['takip-talebi', 'odeme-emri']);
+      await expectProduced(senetYollari.filter((yol) => !kodsuz(yol)));
+      await expectRejected(senetYollari.filter(kodsuz), 'ODEME_EMRI_BELGE_KODU_YOK', []);
       const metin = String(json(await call(['', 'GET', `/template-engine/takip-talebi/case/${senet}`])).content);
       expect(metin).toContain('(YASAL)');
       expect(metin).not.toMatch(/ticari faiz/i);

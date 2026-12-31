@@ -619,16 +619,16 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       return String(res.body.content);
     };
     const adi = await metin({});
-    expect(adi).toContain('tebliginden itibaren 7 GUN icinde yukarida yazili borcu ve takip masraflarini icra dairesinin banka hesabina odemeniz');
-    expect(adi).toContain('takip hakkina itiraziniz varsa bunu ayni sure icinde icra dairesine bildirmeniz');
+    expect(adi).toContain('tebliğinden itibaren 7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz');
+    expect(adi).toContain('takip hakkına itirazınız varsa bunu aynı süre içinde icra dairesine bildirmeniz');
     const kambiyo = await metin({ proceedingType: 'CAMBIO' });
-    expect(kambiyo).toContain('10 GUN icinde yukarida yazili borcu ve takip masraflarini icra dairesinin banka hesabina odemeniz'); // m. 168/2
-    expect(kambiyo.match(/5 GUN icinde/g)).toHaveLength(3); // m. 168/3, 4, 5
-    expect(kambiyo).not.toContain('ayni sure');
+    expect(kambiyo).toContain('10 GÜN içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz'); // m. 168/2
+    expect(kambiyo.match(/5 GÜN içinde/g)).toHaveLength(3); // m. 168/3, 4, 5
+    expect(kambiyo).not.toContain('aynı süre');
   });
 
   it.each([['2026-02-02', true], [null, false]] as const)('çek numarası ve ibraz günü bütün biçimlerde çek kaydından okunur; kalemin vadesi ibraz günü diye basılmaz: %s', async (presentment, printed) => {
-    const caseId = await mkCase('a', FILED, [{ noInterest: true, due: '2026-03-03' }, recorded('CHECK_PENALTY', 3_650)], { proceedingType: 'CAMBIO', type: 'CHECK' }); // çek metni tazminat kalemi ister
+    const caseId = await mkCase('a', FILED, [{ noInterest: true, due: '2026-03-03' }, recorded('CHECK_PENALTY', 3_650)], { proceedingType: 'CAMBIO', type: 'CHECK' });
     await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'SNT-77743', issueDate: day('2026-01-05'), presentmentDate: presentment && day(presentment), presentmentDateSource: presentment && 'Sentetik banka şerhi', bankName: 'Sentetik Banka', amount: 36_500, currency: 'TRY' } as never });
     const out = await outputs(caseId);
     for (const [name, text] of Object.entries({ metin: out.text, word: out.word, pdf: out.pdf })) {

@@ -164,9 +164,9 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
     await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", principalAmount: 1000, currency: "TRY", interestType: "YASAL", metadata: { interestTypeSource: "REQUEST_EXPLICIT" } } });
     // Resmî çıktı etkin borçlu ister.
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: "Sentetik Borçlu" } });
-    await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "ASIL_BORCLU" } });
+    await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "KESIDECI" } });
     await db.caseInstrument.create({
-      data: { tenantId: w.tA, caseId: w.c.c4, instrumentType: "CEK", serialNo: "SNT-1", amount: 1000, issueDate: new Date("2026-02-01") },
+      data: { tenantId: w.tA, caseId: w.c.c4, instrumentType: "CEK", serialNo: "SNT-1", bankName: "Sentetik Banka", amount: 1000, issueDate: new Date("2026-02-01"), isBounced: true, bounceDate: new Date("2026-02-02"), presentmentDate: new Date("2026-02-02"), presentmentDateSource: "Sentetik banka şerhi" },
     });
   });
   afterEach(async () => {

@@ -291,7 +291,9 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
       expect(await outcomes(orderPaths(caseId))).toEqual(all(orderPaths(caseId), BEKLIYOR));
       expect((await get(`/uyap/xml/case/${caseId}`)).status).toBe(400);
       await prisma.officeApprovalRequest.update({ where: { id: istek.id }, data: { status: 'REJECTED', decidedAt: new Date() } });
-      expect(await outcomes(ratePaths(caseId))).toEqual(all(ratePaths(caseId), items[0] === FAIZSIZ ? 'ÜRETİLDİ' : 'FAIZ_DURUMU_BELIRSIZ'));
+      // Kambiyo ödeme emrinin UYAP belge kodu doğrulanmadı: o biçim faiz engeli kalkınca da çıkmaz
+      const kodsuz = extra && items[0] === FAIZSIZ ? ratePaths(caseId).filter(([yol]) => yol.endsWith('odeme-emri')) : [];
+      expect(await outcomes(ratePaths(caseId))).toEqual({ ...all(ratePaths(caseId), items[0] === FAIZSIZ ? 'ÜRETİLDİ' : 'FAIZ_DURUMU_BELIRSIZ'), ...all(kodsuz, 'ODEME_EMRI_BELGE_KODU_YOK') });
     });
 
     it('yan alacağa yalnız faiz türü seçen talep de belgeyi durdurur; faizle ilgisiz talep durdurmaz', async () => {

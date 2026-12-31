@@ -45,4 +45,16 @@ describe('RelatedLawsuitsPanel — karşılıksız çek dilekçesi (Y-1)', () =>
     fireEvent.click(await screen.findByText(/Word İndir/));
     await waitFor(() => expect(window.alert).toHaveBeenCalledWith(expect.stringContaining(NO_CHECK)));
   });
+
+  it('birden çok karşılıksız çekte hangisi olduğu sorulur; Word seçilen çekle iner ve uyarılar görünür (D04-Y05, Y06, Y07)', async () => {
+    get.mockRejectedValueOnce(Object.assign(new Error('sec'), { body: { code: 'CEK_SECILMEDI', cekler: [{ id: 'cek-1', serialNo: 'A-1' }, { id: 'cek-2', serialNo: 'B-2', bankName: 'Sentetik Bank', amount: '5.000,00', currency: 'TRY' }] } }))
+      .mockResolvedValue({ data: { document: { title: 'Dilekçe', content: 'Sentetik içerik', warnings: ['İbraz süresini kontrol edin'] }, addressWarnings: ['Adres uyarısı'] } });
+    await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Çek B-2 - Sentetik Bank - 5.000,00 TRY' }));
+    expect(await screen.findByText('Sentetik içerik')).toBeTruthy();
+    expect(window.alert).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toBe('İbraz süresini kontrol edinAdres uyarısı');
+    fireEvent.click(screen.getByText(/Word İndir/));
+    await waitFor(() => expect(get.mock.calls.map(([url]) => url)).toEqual(['', '?instrumentId=cek-2', '/word?instrumentId=cek-2'].map((son) => `/related-lawsuits/generate/karsiliksiz-cek/c1${son}`)));
+  });
 });

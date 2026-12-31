@@ -354,6 +354,7 @@ src/modules/template-engine/__tests__/faiz-orani-tek-kaynak.http.db-gated.integr
 # R06 belge: takip belgeleri ve muzekkereler hesap motorunun oranini, baslangic gununu ve kalan borcunu yazar; motor durursa belge de durur; dayanilan
 #   hesap saklanir; dovizli belge kur, karsilik ve talep bicimi olmadan uretilmez. Duzeltmesiz kodda 21/23 DUSER.
 src/modules/template-engine/__tests__/belge-motor-esitligi.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/belge-taraf-ve-metin-r06i.http.db-gated.integration.spec.ts
 src/modules/template-engine/__tests__/pledge-documents.http.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/rate-sync-avans-rows.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/official-rate-check.db-gated.integration.spec.ts

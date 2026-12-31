@@ -49,13 +49,13 @@ describe('faiz oranı kapısı', () => {
     await expect(service.resolveDraftInterest(taslak({ type: 'TICARI', description: '', variableRate: true }, { subCategory }), 't1')).rejects.toMatchObject(ORAN_YOK);
   });
 
-  it('hiçbir takip talebi şablonunda faiz isteği kalmaz; çek tazminatı isteği korunur', () => {
+  it('hiçbir takip talebi şablonunda faiz isteği ve sabit çek tazminatı isteği kalmaz', () => {
     const templates = [...(service as unknown as { templates: Map<string, { content: string }> }).templates].filter(([code]) => code.startsWith('ORNEK_1_'));
     expect(templates).toHaveLength(6);
     for (const [code, { content }] of templates) {
       const text = (service as unknown as { interestText(t: string, d: TemplateData): string }).interestText(content, taslak({ type: 'YOK', description: '', variableRate: false, demanded: false }));
       expect({ code, kalan: /faizi ile|asıl alacağa işleyecek|oranlarındaki artış|interestInfo/.test(text), degisti: text !== content }).toEqual({ code, kalan: false, degisti: true });
-      expect(text.includes('%10 çek tazminatı ile tahsili')).toBe(code === 'ORNEK_1_KAMBIYO_CEK');
+      expect(text).not.toContain('çek tazminatı');
     }
   });
 

@@ -236,8 +236,9 @@ export class RelatedLawsuitsController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
+    @Query('instrumentId') instrumentId?: string,
   ) {
-    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId);
+    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId, instrumentId);
     return { document };
   }
 
@@ -256,14 +257,15 @@ export class RelatedLawsuitsController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
+    @Query('instrumentId') instrumentId?: string,
   ) {
-    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId);
+    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId, instrumentId);
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${document.content.replace(/\n/g, '<br>')}
       </div>
     `;
-    return { html };
+    return { html, ...(document.warnings ? { warnings: document.warnings } : {}) };
   }
 
   /**
@@ -281,9 +283,10 @@ export class RelatedLawsuitsController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('instrumentId') instrumentId?: string,
   ) {
-    const wordBuffer = await this.relatedLawsuitsService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId);
+    const wordBuffer = await this.relatedLawsuitsService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId, instrumentId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.docx"`);

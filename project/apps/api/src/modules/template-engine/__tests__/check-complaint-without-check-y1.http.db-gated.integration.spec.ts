@@ -30,6 +30,8 @@ describeDb("Y-1 — çeksiz dosyada karşılıksız çek dilekçesi (gerçek HTT
     message: "Dosyada çek kaydı var; ancak bu dilekçe yalnız ilk kıymetli evrakı çek olan kambiyo dosyasında otomatik hazırlanır",
     error: "Bad Request",
   };
+  /** Dilekçenin zorunlu bilgisi: dayanağı yazılı ibraz günü ve "karşılıksızdır işlemi" (eksiğin reddi: belge-taraf-ve-metin-r06i). */
+  const KARSILIKSIZ = { isBounced: true, bounceDate: new Date("2026-01-05T00:00:00.000Z"), presentmentDate: new Date("2026-01-05T00:00:00.000Z"), presentmentDateSource: "Sentetik banka şerhi" };
   const ROUTES = [
     "/related-lawsuits/generate/karsiliksiz-cek/:id",
     "/related-lawsuits/generate/karsiliksiz-cek/:id/preview",
@@ -51,11 +53,11 @@ describeDb("Y-1 — çeksiz dosyada karşılıksız çek dilekçesi (gerçek HTT
     await db.case.updateMany({ where: { id: { in: ids } }, data: { type: "CHECK" } });
     for (const caseId of [...ids, w.c.c6]) {
       const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: `BORCLU-${w.suffix}` } as never });
-      await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id } as never });
+      await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: "KESIDECI" } as never });
     }
     const instrument = (caseId: string, instrumentType: string, serialNo: string, minute: number) =>
       db.caseInstrument.create({
-        data: { tenantId: w.tA, caseId, instrumentType, serialNo, amount: 100, currency: "TRY", bankName: "Sentetik Banka", issueDate: new Date("2026-01-01T00:00:00.000Z"), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)) } as never,
+        data: { tenantId: w.tA, caseId, instrumentType, serialNo, amount: 100, currency: "TRY", bankName: "Sentetik Banka", issueDate: new Date("2026-01-01T00:00:00.000Z"), ...(instrumentType === "CEK" ? KARSILIKSIZ : {}), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)) } as never,
       });
     await instrument(w.c.c1, "CEK", serial("c1"), 0); // çekli dosya
     await instrument(w.c.c3, "SENET", "SENET-1", 0); // yalnız senet
@@ -89,7 +91,7 @@ describeDb("Y-1 — çeksiz dosyada karşılıksız çek dilekçesi (gerçek HTT
     }
   });
 
-  it.each(ROUTES)("%s: çekli dosyada üretim değişmez (200)", async (route) => {
+  it.each(ROUTES)("%s: bilgisi tam çekli dosyada dilekçe üretilir (200)", async (route) => {
     expect((await http.get(w.u.nobody, route.replace(":id", w.c.c1))).status).toBe(200);
   });
 

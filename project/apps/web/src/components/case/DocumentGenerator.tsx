@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { reportClientError } from "@/lib/error-reporter";
 import { AddressWarningList } from "./AddressWarningList";
+import { DocumentSubjectChoice } from "./DocumentSubjectChoice";
 import { PendingTextPreview } from "./PendingTextPreview";
 import { SavedCaseDocuments } from "./SavedCaseDocuments";
 
@@ -59,6 +60,8 @@ export function DocumentGenerator({
   const [error, setError] = useState<string | null>(null);
   /** Belge yalnız onay bekleyen metin yüzünden durdu: filigranlı taslağı görülebilir. */
   const [textPending, setTextPending] = useState(false);
+  /** Tek borçluya ilişkin şablon (haciz müzekkeresi) çok borçlu dosyada borçlu sorar. */
+  const [debtorChoice, setDebtorChoice] = useState<{ templateCode: string; debtors: Array<{ id: string; name: string }> } | null>(null);
   const [documentStatus, setDocumentStatus] = useState<{
     canGenerate: boolean;
     missingFields: string[];
@@ -67,6 +70,7 @@ export function DocumentGenerator({
 
   // Şablonları ve belge durumunu yükle
   useEffect(() => {
+    setDebtorChoice(null);
     loadTemplates();
     checkDocumentStatus();
   }, [caseId]);
@@ -170,46 +174,39 @@ export function DocumentGenerator({
     }
   };
 
-  const handlePreview = async (templateCode: string) => {
+  /** Şablondan belge üretir ve önizlemede gösterir; sunucu borçlu seçimi isterse seçenekleri açar. */
+  const showTemplate = async (templateCode: string, caseDebtorId?: string): Promise<boolean> => {
+    setGenerating(true);
+    setError(null);
+    setDebtorChoice(null);
     try {
-      setGenerating(true);
       const response = await api.get(
-        `/documents/case/${caseId}/generate/${templateCode}`
+        `/documents/case/${caseId}/generate/${templateCode}${caseDebtorId ? `?caseDebtorId=${encodeURIComponent(caseDebtorId)}` : ""}`
       );
       setPreviewContent(response.data.content);
       setPreviewTextNotice(response.data.officialText?.message ?? null);
       setPreviewTitle(response.data.title);
+      return true;
     } catch (err: any) {
-      setError(err.message || "Önizleme yüklenemedi");
+      if (err.body?.code === "BORCLU_SECILMEDI" && err.body.borclular?.length) {
+        setDebtorChoice({ templateCode, debtors: err.body.borclular });
+      } else {
+        setError(err.message || "Belge oluşturulurken hata oluştu");
+      }
+      return false;
     } finally {
       setGenerating(false);
     }
   };
 
+  const handlePreview = (templateCode: string) => showTemplate(templateCode);
+
   const handleGenerate = async () => {
     if (!selectedTemplate) return;
-
-    setGenerating(true);
-    setError(null);
-
-    try {
-      const response = await api.get(
-        `/documents/case/${caseId}/generate/${selectedTemplate}`
-      );
-
-      // 4. madde talebi oluşturulduysa flag'i güncelle
-      if (selectedTemplate.startsWith("TAKIP_TALEBI")) {
-        onArticle4Change(true);
-      }
-
-      // İçeriği önizleme olarak göster
-      setPreviewContent(response.data.content);
-      setPreviewTextNotice(response.data.officialText?.message ?? null);
-      setPreviewTitle(response.data.title);
-    } catch (err: any) {
-      setError(err.message || "Belge oluşturulurken hata oluştu");
-    } finally {
-      setGenerating(false);
+    const shown = await showTemplate(selectedTemplate);
+    // 4. madde talebi oluşturulduysa flag'i güncelle
+    if (shown && selectedTemplate.startsWith("TAKIP_TALEBI")) {
+      onArticle4Change(true);
     }
   };
 
@@ -511,6 +508,15 @@ export function DocumentGenerator({
               </div>
             ))}
           </div>
+
+          {debtorChoice && (
+            <DocumentSubjectChoice
+              question="Dosyada birden çok borçlu var. Belge hangi borçlu için hazırlansın?"
+              options={debtorChoice.debtors.map(({ id, name }) => ({ id, label: name }))}
+              disabled={generating}
+              onChoose={(id) => showTemplate(debtorChoice.templateCode, id)}
+            />
+          )}
 
           {/* Üret Butonu */}
           <button

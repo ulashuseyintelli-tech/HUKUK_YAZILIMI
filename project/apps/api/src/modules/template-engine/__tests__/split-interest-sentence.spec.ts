@@ -33,7 +33,7 @@ describe('faizli ve faizsiz kalemin ayrı hesabı', () => {
     ['faizli kalemlerin yanında yalnız işlemiş faiz', [{ type: 'PRINCIPAL', amount: 1, ...FAIZLI }, { type: 'ATTORNEY_FEE', amount: 1, ...FAIZLI }, { type: 'INTEREST', amount: 1 }], SIDE_INTEREST_PENDING_MESSAGE],
   ])('belge neden bekliyor: %s', (_ad, items, neden) => expect(mixedInterestPendingMessage(items)).toBe(neden));
 
-  it('altı takip talebi şablonunun cümlesi de ayrılır; saklı haklar, TBK 100, çek tazminatı ve devam eden nafaka isteği düşmez', () => {
+  it('altı takip talebi şablonunun cümlesi de ayrılır; saklı haklar, TBK 100 ve devam eden nafaka isteği düşmez', () => {
     const service = new TemplateEngineService({} as never, {} as never, { log: jest.fn() } as never);
     const split = splitInterestDemand([{ type: 'PRINCIPAL', amount: 100000, ...FAIZLI }, { type: 'EXPENSE', amount: 50000, ...FAIZSIZ }])!;
     const templates = [...(service as unknown as { templates: Map<string, { content: string }> }).templates].filter(([code]) => code.startsWith('ORNEK_1_'));
@@ -46,7 +46,7 @@ describe('faizli ve faizsiz kalemin ayrı hesabı', () => {
       expect({
         code, eski: text.includes('faizi ile tahsili'), faizli: text.includes('yalnız 100.000,00 TL tutarındaki kısmına (Asıl Alacak) '), faizsiz: text.includes('Kalan 50.000,00 TL (Masraf) için faiz istenmemektedir.'),
         hak: text.includes('talep hakkımız saklıdır)'), tbk: text.includes('TBK. 100.mad.') === content.includes('TBK. 100.mad.'),
-        tazminat: text.includes('%10 çek tazminatı ile tahsili') === (code === 'ORNEK_1_KAMBIYO_CEK'), nafaka: text.includes('devam eden aylık nafaka') === content.includes('devam eden aylık nafaka'),
+        tazminat: !text.includes('çek tazminatı'), nafaka: text.includes('devam eden aylık nafaka') === content.includes('devam eden aylık nafaka'),
       }).toEqual({ code, eski: false, faizli: true, faizsiz: true, hak: true, tbk: true, tazminat: true, nafaka: true });
     }
   });

@@ -18,6 +18,7 @@ const WRITTEN_TEXT_KEYS = [
   'DOVIZ_TL_IKI_DONEM',
   'ISLEMIS_FAIZ',
   'TASLAK_ISLEMIS_FAIZ',
+  'CEK_TAZMINATI_SORUMLUSU',
 ] as const;
 export type WrittenTextKey = (typeof WRITTEN_TEXT_KEYS)[number];
 export type DocumentTextKey = WrittenTextKey | OfficialTextKey;
@@ -136,6 +137,13 @@ export const DOCUMENT_TEXTS = define({
     usedWhen: 'Kaydedilmemiş takip talebi taslağında faiz vadeden isteniyorsa',
     basis: 'Soru 13-A',
     parts: { note: 'Taslakta vadeden takip gününe kadar işlemiş faizin tutarı yoktur; dosya kaydedilince belgeye ayrı alacak kalemi olarak yazılır.' },
+  },
+  CEK_TAZMINATI_SORUMLUSU: {
+    version: '2026-12-31.1',
+    title: 'Çek tazminatının kimden istendiği',
+    usedWhen: 'Çek tazminatı istenen dosyada çeki düzenleyen ile onun avalisti dışında bir borçlu da (ciranta, kefil, müşterek borçlu, lehdar ya da düzenleyen olduğu belirlenemeyen borçlu) takip ediliyorsa; takip talebi ve ödeme emrinde',
+    basis: 'TTK m. 783/3 ve m. 810; Yargıtay 12. HD, 2022/10853 E., 2023/3478 K.',
+    parts: { note: 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir; öteki borçlulardan istenmemektedir.' },
   },
 });
 

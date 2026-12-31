@@ -21,6 +21,12 @@ import { filingInterestStartDays } from '../template-engine/filing-claims';
 import { assertNoFxInterestBeforeFiling } from '../template-engine/filing-output-gates';
 import { isForeignCurrency } from '../template-engine/fx-claim-output';
 
+import { addressRows } from '../../common/f03-read-fields';
+import { BLANK_EXECUTION_NUMBER, pickDocumentDebtor } from '../template-engine/document-party';
+import { hasCheckPenaltyItem, needsPenaltyNote } from '../template-engine/kambiyo-text-gate';
+import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
+import { debtorDocumentParty, repeatPartyBlocks, type PartyKey } from './document-parties';
+
 export interface TemplateVariables {
   // Dosya Bilgileri
   fileNumber?: string;
@@ -267,6 +273,7 @@ export class DocumentTemplateService {
     identityAccess?: CaseDocumentIdentityAccess,
     template?: StoredTemplate,
     actorUserId?: string,
+    caseDebtorId?: string,
   ): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
@@ -287,12 +294,18 @@ export class DocumentTemplateService {
             },
           },
         },
+        // Takip belgesi dosyanın bütün alacaklılarını yazar (İİK m. 58/2-1)
+        caseClients: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: { client: { include: { addresses: { where: { isCurrent: true }, orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] } } } },
+        },
         executionOffice: true,
         debtors: {
           where: { lifecycleStatus: 'ACTIVE' },
-          include: { debtor: true },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          include: { debtor: { include: { debtorAddresses: addressRows(true) } }, selectedAddress: addressRows(true) },
         },
-        lawyers: { include: { lawyer: true } },
+        lawyers: { include: { lawyer: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         formType: true,
         takipTuru: { select: { code: true } },
         dues: true,
@@ -309,14 +322,17 @@ export class DocumentTemplateService {
       await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
     }
 
-    const debtor = caseData.debtors[0]?.debtor;
-    if (!debtor) {
+    if (caseData.debtors.length === 0) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
+    // Takip belgesi bütün borçluları yazar; öteki şablon (haciz müzekkeresi) tek borçluya ilişkindir, ilki tahmin edilmez (D04-Y01)
+    const isProceeding = !!template && isCaseProceedingTemplate(template);
+    const caseDebtor = !template || isProceeding ? caseData.debtors[0] : pickDocumentDebtor(caseData.debtors, caseDebtorId);
     const lawyer = caseData.lawyers[0]?.lawyer;
     const claimItems = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
     // Üretilmeyecek belge kimlik erişim izi bırakmasın diye kapılar alacaklı numarasından ÖNCE
     if (template) await this.assertClaimsPrintable(tenantId, caseData, claimItems, template);
+    if (isProceeding) await this.assertPartiesPrintable(caseId, caseData.debtors, claimItems);
     const caseRecord = { ...caseData, claimItems };
     // Takip talebi ve ödeme emri takip gününün tutarını, öteki belgeler belge gününün tutarını basar (bkz. InterestCutoff)
     const amounts = await readCaseDocumentAmounts(
@@ -345,14 +361,25 @@ export class DocumentTemplateService {
       await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actorUserId ?? identityAccess?.actorUserId ?? undefined }, amounts);
     }
     const interestStart = startDays.length === 1 ? startDays[0] : undefined;
-    const { clients: [creditorClient], notice: identityNotice } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.client ? [caseData.client] : [],
+    const linked = (caseData.caseClients ?? []).flatMap(({ client }) => (client ? [client] : []));
+    const creditorRows = linked.length > 0 ? linked : caseData.client ? [caseData.client] : [];
+    const { clients: creditorClients, notice: identityNotice } = await protectCaseDocumentClients(
+      this.prisma, this.auditService, tenantId, caseId, creditorRows,
       (client) => [effectiveClientIdentityNo(client)], identityAccess,
     );
 
+    const creditors = creditorRows.map((client, index) => ({
+      name: client.name || client.displayName || undefined,
+      identityNo: effectiveClientIdentityNo(creditorClients[index]) || undefined, // K-EK-20: etkin tür
+      // C2-I08 E2: doğrudan flat okuma kaldırıldı — kanonik resolveClientAddress.
+      address: resolveClientAddress(client).line || undefined,
+    }));
+    const debtors = (isProceeding ? caseData.debtors : [caseDebtor]).map(debtorDocumentParty);
+    const names = (parties: ReadonlyArray<{ name?: string }>) => parties.map(({ name }) => name).filter(Boolean).join(', ') || undefined;
+
     return {
       ...(identityNotice ? { identityNotice } : {}),
-      fileNumber: caseData.fileNumber,
+      fileNumber: caseData.executionFileNumber || BLANK_EXECUTION_NUMBER, // büro numarası icra dosya numarası diye yazılmaz
       date: new Date().toLocaleDateString('tr-TR'),
       caseType: caseData.type,
 
@@ -365,25 +392,11 @@ export class DocumentTemplateService {
         taxNumber: caseData.executionOffice.taxNumber || undefined,
       } : undefined,
 
-      creditor: caseData.client ? {
-        name: caseData.client.name || undefined,
-        identityNo: effectiveClientIdentityNo(creditorClient) || undefined, // K-EK-20: etkin tür
-        // C2-I08 E2: doğrudan flat okuma kaldırıldı — kanonik resolveClientAddress.
-        address: resolveClientAddress({
-          address: caseData.client.address,
-          city: caseData.client.city,
-          district: caseData.client.district,
-          region: caseData.client.region,
-          postalCode: caseData.client.postalCode,
-          addresses: (caseData.client as any).addresses,
-        }).line || undefined,
-      } : undefined,
-
-      debtor: debtor ? {
-        name: debtor.name,
-        identityNo: debtor.identityNo || undefined,
-        address: (debtor.addresses as any)?.primary || undefined,
-      } : undefined,
+      // Tek satırda bütün adlar; taraf bölümü yinelenen şablonda numaralı alanlar (bkz. repeatPartyBlocks)
+      creditor: creditors.length > 0 ? { ...creditors[0], name: names(creditors) } : undefined,
+      debtor: { ...debtors[0], name: names(debtors) },
+      ...Object.fromEntries([...creditors.map((party, index) => [`creditor${index + 1}`, party]), ...debtors.map((party, index) => [`debtor${index + 1}`, party])]),
+      partyCounts: { creditor: creditors.length, debtor: debtors.length },
 
       lawyer: lawyer ? {
         name: `${lawyer.name} ${lawyer.surname}`,
@@ -418,6 +431,23 @@ export class DocumentTemplateService {
       // Alt kategori
       subCategory: (caseData as any).subCategory || 'GENEL',
     };
+  }
+
+  /** Eski takip şablonunun yazamadığı taraf bilgisi: mirasçılar ve çek tazminatının yalnız kimden istendiği. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentTemplateService.prepareVariablesFromCase() (yalnız takip belgesi üretilirken)
+  /// </remarks>
+  private async assertPartiesPrintable(caseId: string, debtors: ReadonlyArray<any>, claimItems: ReadonlyArray<any>): Promise<void> {
+    if (debtors.some(({ debtor }) => debtor?.type === 'ESTATE')) {
+      throw templateNotSuitable('takip terekeye karşı; bu şablon mirasçıların adını ve adresini yazamıyor.');
+    }
+    const items = claimItems.filter(isTemplateEligibleClaimItem).map(({ itemType }) => ({ type: String(itemType) }));
+    if (!hasCheckPenaltyItem(items)) return;
+    const instruments = await this.prisma.caseInstrument.findMany({ where: { caseId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    if (needsPenaltyNote(items, debtors, instruments.filter(({ instrumentType }) => (instrumentType || 'CEK') === 'CEK'))) {
+      throw templateNotSuitable('çek tazminatı yalnız keşideci ile onun avalistinden istenebilir; bu şablon borçlular arasındaki ayrımı yazamıyor.');
+    }
   }
 
   /** Şablonun basacağı alacağın ve faiz isteğinin kapısı; kimlik erişim izninden ÖNCE çalışır. */
@@ -496,7 +526,7 @@ export class DocumentTemplateService {
   /// Çağrıldığı yerler:
   /// - DocumentController.generateFromTemplate() → GET /documents/case/:caseId/generate/:templateCode (şablondan belge üretimi)
   /// </remarks>
-  async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string): Promise<string> {
+  async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string, caseDebtorId?: string): Promise<string> {
     const stored = await this.findByCode(templateCode);
     const template: StoredTemplate = { code: templateCode, category: stored.category, templateContent: stored.templateContent };
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
@@ -535,7 +565,7 @@ export class DocumentTemplateService {
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables: TemplateVariables = {
       ...(await this.prepareVariablesFromCase(
-        caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId,
+        caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId, caseDebtorId,
       )),
       ...periods,
     };
@@ -545,7 +575,11 @@ export class DocumentTemplateService {
     if (carriesInterestDemand(storedContent, isTakipTalebiTemplate(template))) throw storedTemplateInterestError(false);
     // Alacak tutarı dışındaki sabit "TL" (ör. nafaka) da yalnız TL dosyada doğrudur; alacak tutarında belge yukarıda durdu
     const templateContent = variables.currency === 'TRY' ? storedContent : storedContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');
-    const content = this.renderTemplate(templateContent, variables);
+    const counts = variables.partyCounts as Record<PartyKey, number>;
+    const withCreditors = repeatPartyBlocks(templateContent, 'creditor', counts.creditor);
+    const withParties = withCreditors && repeatPartyBlocks(withCreditors, 'debtor', counts.debtor);
+    if (!withParties) throw templateNotSuitable('dosyada birden çok taraf var; şablon kimlik ya da adresi taraf adının altında yazmadığı için hepsini yazamıyor.');
+    const content = this.renderTemplate(withParties, variables);
     return variables.identityNotice ? `${variables.identityNotice}\n\n${content}` : content;
   }
 }

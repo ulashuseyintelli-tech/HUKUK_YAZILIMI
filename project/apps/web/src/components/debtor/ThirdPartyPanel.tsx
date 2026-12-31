@@ -324,6 +324,7 @@ interface OcrExternalCaseResult {
           counterpartyName: ec.counterpartyName,
           claimAmount: ec.claimAmount,
           claimCurrency: ec.claimCurrency,
+          caseDebtorId, // dosyada birden çok borçlu varsa belge bu borçlu için yazılır
         },
         `alacak-haczi-talebi-${ec.externalCaseNo.replace(/\//g, '-')}.pdf`
       );

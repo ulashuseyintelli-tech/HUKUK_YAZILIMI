@@ -102,6 +102,9 @@ class LawyerDto {
   iban?: string;
 }
 
+/** Virgülle ayrılmış kimlik listesi; boşsa verilmemiş sayılır. Çağrıldığı yerler: dava ve suç duyurusu dilekçesi uçları. */
+const idList = (value?: string): string[] => String(value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+
 class DebtorDto {
   @IsString()
   type: string;
@@ -687,8 +690,9 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
+    @Query('instrumentId') instrumentId?: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
+    return this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId, 'TEXT', instrumentId);
   }
 
   /**
@@ -704,14 +708,15 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-  ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
+    @Query('instrumentId') instrumentId?: string,
+  ): Promise<{ html: string; warnings?: string[] }> {
+    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId, 'TEXT', instrumentId);
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
       </div>
     `;
-    return { html };
+    return { html, ...(doc.warnings ? { warnings: doc.warnings } : {}) };
   }
 
   /**
@@ -727,9 +732,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('instrumentId') instrumentId?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId);
+    const wordBuffer = await this.templateEngineService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId, instrumentId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.docx"`);
@@ -749,9 +755,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('instrumentId') instrumentId?: string,
   ): Promise<void> {
-    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
+    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId, 'TEXT', instrumentId);
     
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.txt"`);
@@ -774,8 +781,9 @@ export class TemplateEngineController {
   async generateItirazinIptaliFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ title: string; content: string }> {
-    return this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId);
+    return this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
   }
 
   /**
@@ -790,8 +798,9 @@ export class TemplateEngineController {
   async previewItirazinIptali(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -812,9 +821,10 @@ export class TemplateEngineController {
   async downloadItirazinIptaliWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateItirazinIptaliWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateItirazinIptaliWord(caseId, tenantId, idList(caseDebtorIds));
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="itirazin-iptali-${caseId}.docx"`);
@@ -837,8 +847,9 @@ export class TemplateEngineController {
   async generateTasarrufunIptaliFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ title: string; content: string }> {
-    return this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId);
+    return this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
   }
 
   /**
@@ -853,8 +864,9 @@ export class TemplateEngineController {
   async previewTasarrufunIptali(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -875,9 +887,10 @@ export class TemplateEngineController {
   async downloadTasarrufunIptaliWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateTasarrufunIptaliWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateTasarrufunIptaliWord(caseId, tenantId, idList(caseDebtorIds));
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="tasarrufun-iptali-${caseId}.docx"`);
@@ -900,8 +913,9 @@ export class TemplateEngineController {
   async generateDolandiricilikFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ title: string; content: string }> {
-    return this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId);
+    return this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId, idList(caseDebtorIds));
   }
 
   /**
@@ -916,8 +930,9 @@ export class TemplateEngineController {
   async previewDolandiricilik(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId, idList(caseDebtorIds));
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -938,9 +953,10 @@ export class TemplateEngineController {
   async downloadDolandiricilikWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateDolandiricilikSucDuyurusuWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateDolandiricilikSucDuyurusuWord(caseId, tenantId, idList(caseDebtorIds));
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="dolandiricilik-suc-duyurusu-${caseId}.docx"`);

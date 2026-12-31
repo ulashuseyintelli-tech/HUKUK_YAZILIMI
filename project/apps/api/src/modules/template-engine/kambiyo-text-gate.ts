@@ -1,27 +1,53 @@
 import { BadRequestException } from '@nestjs/common';
+import { checkDrawerIndex, type CheckDrawerRow } from './document-party';
 import { CLIENT_PENALTY_TYPES } from './template-case-classification';
 
 /**
- * Çek takip talebinin METİN biçimi şablondaki sabit çek tazminatı sözünü basar; dosyada tazminat kalemi yoksa metin üretilmez. SAF.
- * Faiz sabit değildir: türü ve başlangıcı kayıttan yazılır (template-interest-info.ts).
+ * Çek tazminatı belgede yalnız alacak kalemi olarak istenir; istenmemişse hiç anılmaz. Tazminattan yalnız çeki düzenleyen ile onun
+ * avalisti sorumludur (TTK m. 783/3, m. 810). SAF.
  */
 
 export const CHECK_PENALTY_MISSING_CODE = 'CEK_TAZMINATI_KALEMI_YOK';
-export const CHECK_PENALTY_MISSING_MESSAGE =
-  'Dosyada çek tazminatı kalemi yok; metin biçimi ise tutarını yazmadan çek tazminatı istiyor. Belge üretilmedi. Tazminat istenecekse alacak kalemi olarak ekleyin; istenmeyecekse takip talebini PDF ya da Word olarak alın (o biçimler yalnız kayıtlı kalemleri ister).';
-/** Tazminat genel "Tazminat" türüyle kayıtlıysa yeni kalem açmak onu ikinci kez istetir. */
-const OTHER_PENALTY_NOTE = ' Dosyada "Tazminat" türünde bir kalem var; bu çek tazminatıysa ikinci bir kalem eklemeyin, takip talebini PDF ya da Word olarak alın.';
 
-/** Tazminat kalemi tutarıyla toplamın içindedir: sabit cümle onu ikinci kez istemez. Taslak kalemi eski tür adıyla gelebilir. */
 export const hasCheckPenaltyItem = (items: ReadonlyArray<{ readonly type: string }>): boolean => items.some((item) => CLIENT_PENALTY_TYPES.has(String(item.type).toUpperCase()));
-export const withoutFixedCheckPenalty = (text: string): string => text.replace(/vek\.ücr\., %10 çek tazminatı/g, 'vek.ücr.');
 
+/**
+ * Dosyasız taslakta kullanıcının istediği tazminat hesaplanamadıysa metin durur: isteğin düştüğü gizlenmez (PDF ve Word aynı nedeni
+ * belgenin üstüne yazar). Tazminat istenmemişse engel yoktur.
+ */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - TemplateEngineService.getCaseData() (dosyadan üretilen çek takip talebinin metin biçimi), resolveDraftInterest() (dosyasız taslağın metni)
+///  - TemplateEngineService.resolveDraftInterest() (dosyasız çek taslağının metni)
 /// </remarks>
-export function assertCheckPenaltyRecorded(items: ReadonlyArray<{ readonly type: string }>, /** Taslakta tazminatın neden yazılmadığı. */ draftNotice?: string): void {
-  if (hasCheckPenaltyItem(items)) return;
-  const note = items.some((item) => item.type === 'PENALTY') ? OTHER_PENALTY_NOTE : draftNotice ? ` ${draftNotice}` : '';
-  throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: CHECK_PENALTY_MISSING_MESSAGE + note });
+export function assertDraftPenaltyWritten(items: ReadonlyArray<{ readonly type: string }>, draftNotice?: string): void {
+  if (!draftNotice || hasCheckPenaltyItem(items)) return;
+  throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: `İstenen çek tazminatı taslağa yazılamadığı için metin üretilmedi. ${draftNotice}` });
 }
+
+interface PenaltyDebtorRow extends CheckDrawerRow { readonly debtorId: string; readonly role: string; readonly avalForDebtorId?: string | null }
+interface PenaltyCheck { readonly drawerName?: string | null; readonly drawerIdentity?: string | null; readonly isBounced?: boolean | null }
+
+/**
+ * Tazminat istenen dosyada ondan sorumlu olmayan bir borçlu da takip ediliyor mu? Sorumlu olan yalnız çeki düzenleyen ile onun lehine aval
+ * verendir; ciranta, kefil, müşterek borçlu, lehdar ve düzenleyen olduğu belirlenemeyen borçlu değildir. Düzenleyen önce çekteki kayıttan,
+ * o belirlemiyorsa "keşideci" rolünden okunur; birden çok çekte borçlu hepsinden sorumlu olmalıdır. Tek borçlu asıl borçlu ya da
+ * keşideci olarak kayıtlıysa ayrım yapılacak kimse yoktur.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest(), DocumentTemplateService.generateDocument().</remarks>
+export function needsPenaltyNote(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly PenaltyDebtorRow[], checks: readonly PenaltyCheck[] = []): boolean {
+  if (!hasCheckPenaltyItem(items)) return false;
+  if (debtors.length === 1 && ['KESIDECI', 'ASIL_BORCLU'].includes(debtors[0].role)) return false;
+  const byRole = debtors.filter(({ role }) => role === 'KESIDECI');
+  const bounced = checks.filter(({ isBounced }) => isBounced);
+  const penalised: readonly PenaltyCheck[] = bounced.length > 0 ? bounced : checks.length > 0 ? checks : [{}];
+  return penalised.some((check) => {
+    const index = checkDrawerIndex(debtors, check);
+    const drawers = new Set((index === null ? byRole : [debtors[index]]).map(({ debtorId }) => debtorId));
+    return debtors.some(({ debtorId, role, avalForDebtorId }) => !drawers.has(debtorId) && !(role === 'AVAL' && avalForDebtorId && drawers.has(avalForDebtorId)));
+  });
+}
+
+/** Çek tazminatının sorumlusunu yazamayan UYAP biçimi. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() ve resolveDraftInterest().</remarks>
+export const penaltyUyapFormatError = (): BadRequestException =>
+  new BadRequestException({ code: 'CEK_TAZMINATI_UYAP_BICIMI_YOK', message: 'Çek tazminatı yalnız keşideci ile onun avalistinden istenebilir; bu biçim borçlular arasındaki ayrımı yazamıyor, belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });

@@ -45,8 +45,8 @@ describe('metin şablonlarında kalıntı', () => {
   it('avukatsız dosyada vekil satırı basılmaz; avukatlı dosyada basılır', () => {
     for (const kind of ['ILAMSIZ', 'KAMBIYO_CEK'] as ProceedingKind[]) {
       const proceedingKind = { proceedingKind: kind };
-      expect(service.generateOdemeEmri(veri({ ...proceedingKind, lawyers: [] })).content).not.toMatch(/VEKILI|Av\./);
-      expect(service.generateOdemeEmri(veri(proceedingKind)).content).toContain('VEKILI          : Av. Sentetik Vekil');
+      expect(service.generateOdemeEmri(veri({ ...proceedingKind, lawyers: [] })).content).not.toMatch(/VEKİLİ|Av\./);
+      expect(service.generateOdemeEmri(veri(proceedingKind)).content).toContain('VEKİLİ          : Av. Sentetik Vekil');
     }
     expect(service.generateTakipTalebi(veri({ proceedingKind: 'ILAMSIZ', lawyers: [] })).content).not.toMatch(/Telefon|Banka Hesabı|Av\./);
   });

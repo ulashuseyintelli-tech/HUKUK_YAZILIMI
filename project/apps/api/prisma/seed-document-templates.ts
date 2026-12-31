@@ -163,7 +163,10 @@ TARİH: {{date}}
 ÖDEME EMRİ
 
 ALACAKLI: {{creditor.name}}
+{{creditor.identityNo ? 'TC/VKN: ' + creditor.identityNo : ''}}
+Adres: {{creditor.address}}
 BORÇLU: {{debtor.name}}
+{{debtor.identityNo ? 'TC/VKN: ' + debtor.identityNo : ''}}
 Adres: {{debtor.address}}
 
 ALACAK BİLGİLERİ:
@@ -182,7 +185,8 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'creditor.identityNo', 'creditor.address',
+      'debtor.name', 'debtor.identityNo', 'debtor.address',
       'principal', 'interest', 'expenses', 'total'
     ]),
   },
@@ -204,7 +208,10 @@ TARİH: {{date}}
 ÖDEME EMRİ (NAFAKA ALACAĞI)
 
 ALACAKLI: {{creditor.name}}
+{{creditor.identityNo ? 'TC/VKN: ' + creditor.identityNo : ''}}
+Adres: {{creditor.address}}
 BORÇLU: {{debtor.name}}
+{{debtor.identityNo ? 'TC/VKN: ' + debtor.identityNo : ''}}
 Adres: {{debtor.address}}
 
 ALACAK BİLGİLERİ:
@@ -225,7 +232,8 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'paymentOrderNotice', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'creditor.name', 'creditor.identityNo', 'creditor.address',
+      'debtor.name', 'debtor.identityNo', 'debtor.address',
       'principal', 'monthlyAmount', 'nafakaPeriod', 'total'
     ]),
   },
@@ -247,7 +255,10 @@ TARİH: {{date}}
 ÖDEME EMRİ (DÖVİZ ALACAĞI)
 
 ALACAKLI: {{creditor.name}}
+{{creditor.identityNo ? 'TC/VKN: ' + creditor.identityNo : ''}}
+Adres: {{creditor.address}}
 BORÇLU: {{debtor.name}}
+{{debtor.identityNo ? 'TC/VKN: ' + debtor.identityNo : ''}}
 Adres: {{debtor.address}}
 
 ALACAK BİLGİLERİ:
@@ -266,7 +277,8 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'creditor.identityNo', 'creditor.address',
+      'debtor.name', 'debtor.identityNo', 'debtor.address',
       'principal', 'currency'
     ]),
   },

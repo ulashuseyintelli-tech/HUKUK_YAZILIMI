@@ -220,8 +220,8 @@ describe('belge PDF — hukuki metin ve hesap DEĞİŞMEZ (belge tanımındaki m
 
     expect(metin).toContain('1. Asıl Alacak: 17.000,00 TL');
     expect(metin).toContain('18.250,50 TL');
-    expect(metin).toContain('Isbu odeme emrinin tebliginden itibaren 7 GUN icinde yukarida yazili borcu ve takip masraflarini');
-    expect(metin).toContain('Teblig Tarihi: ....../....../..........');
+    expect(metin).toContain('İşbu ödeme emrinin tebliğinden itibaren 7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını');
+    expect(metin).toContain('Tebliğ Tarihi: ....../....../..........');
   });
 });
 
@@ -287,7 +287,7 @@ describe('ödeme / icra emri — dinamik uzun satır SAYFA İÇİNDE kalır (geo
     // "DOSYA NO        : …" → ":" 16. sütunda (40 + 16 × 6 pt); imza bloğu 42. sütunda (40 + 42 × 6 = 292 pt)
     expect(x('DOS')).toBeCloseTo(40, 0); // pdfmake kerning'de "DOSY" + "A" böler
     expect(out.placed.filter((w) => w.text.startsWith(':')).every((w) => Math.abs(w.x - 136) < 0.6)).toBe(true);
-    expect(x('Icr')).toBeCloseTo(292, 0); // pdfmake "Icra" kelimesini kerning'de iki parçaya böler
+    expect(x('İmz')).toBeCloseTo(292, 0); // imza bloğu: "İmza - Mühür"; pdfmake kelimeyi kerning'de iki parçaya bölebilir
   });
 });
 
@@ -322,7 +322,7 @@ describe('büyük "Ğ" ve şablon varyantları (nafaka icra emri, kambiyo ödeme
 
     const out = extractPdfText(await service.generatePdfFromCase('case-1', 'icra-emri', 't1'));
 
-    expect(out.text).toContain('NAFAKAALACAGI');
+    expect(out.text).toContain('NAFAKAALACAĞI');
     expect(out.text).toBe(sourceText());
     expect(out.placed.filter((w) => w.text.trim() && (w.x < 39.4 || w.x1 > out.pageWidth - 39.4))).toEqual([]);
   });
@@ -332,7 +332,7 @@ describe('büyük "Ğ" ve şablon varyantları (nafaka icra emri, kambiyo ödeme
 
     const out = extractPdfText(await service.generatePdfFromCase('case-1', 'odeme-emri', 't1'));
 
-    expect(out.text).toContain('KAMBIYOSENETLERINEMAHSUSHACIZYOLU');
+    expect(out.text).toContain('KAMBİYOSENETLERİNEMAHSUSHACİZYOLU');
     expect(out.text).toBe(sourceText());
     expect(out.placed.filter((w) => w.text.trim() && (w.x < 39.4 || w.x1 > out.pageWidth - 39.4))).toEqual([]);
   });

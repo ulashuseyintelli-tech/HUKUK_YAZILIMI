@@ -744,12 +744,12 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
         }
         for (const extra of [{ type: 'CHECK', proceedingType: 'CAMBIO' }, { type: 'BOND' }]) {
-          const cek = extra.type === 'CHECK'; // çek metni tazminat kalemi olmadan çıkmaz (CEK_TAZMINATI_KALEMI_YOK)
+          const cek = extra.type === 'CHECK';
           const caseId = await mkCase('a', '2025-01-01', [note(), ...(cek ? [recorded('CHECK_PENALTY', 3_650)] : [])], { ...extra, principalAmount: 36_500 });
           if (cek) {
             expect((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.code).toBe(SPLIT_PENDING); // tazminata faiz istenmez: ayrı cümle onay bekler
             await db.claimItem.deleteMany({ where: { caseId, itemType: 'CHECK_PENALTY' } });
-            expect((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.code).toBe('CEK_TAZMINATI_KALEMI_YOK');
+            expect(String((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.content)).not.toContain('tazminat'); // istenmeyen tazminat anılmaz
             const word = wordText((await binary(`/template-engine/case/${caseId}/word?type=takip-talebi`)).body as Buffer);
             expect(word).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK');
             expect(stripWhitespace(word)).toContain(stripWhitespace('365,00 TL İşlemiş faiz (22.12.2024 - 01.01.2025)'));
