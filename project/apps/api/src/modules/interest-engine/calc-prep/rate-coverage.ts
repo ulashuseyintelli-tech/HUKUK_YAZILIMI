@@ -13,7 +13,9 @@
  *   yoktur (kalemin tek sabit oranına düşülmez).
  * - Banka yazısı satırı varsa seçilen türün oranı yalnız o satırlardan gelir.
  * - Döviz alacağında sözleşme türü sözleşme satırı, diğer türler banka yazısı satırı ister; yoksa oran yoktur.
- * - 3095 m.2/3: sözleşmede temerrüt oranı yazılı değilken kayıtlı akdi oran seçilen türün oranından yüksekse akdi oran
+ * - TL alacakta başka tür seçiliyken bütün akdi satırların bitişi yazılıysa bunlar vadeye kadarki akdi dönemdir (AKDI-05):
+ *   o günlerde akdi oran, yüksek ya da düşük olmasına bakılmadan uygulanır; dönem bitince seçilen türün oranı işler.
+ * - 3095 m.2/3: sözleşmede temerrüt oranı yazılı değilken bitişi açık akdi oran seçilen türün oranından yüksekse akdi oran
  *   uygulanır ve segmente uyarı yazılır.
  * - 3095 m.4/a: döviz alacağında banka yazısı oranı ile sözleşmenin temerrüt (yazılı değilse akdi) oranından yüksek olanı
  *   uygulanır ve segmente uyarı yazılır.
@@ -67,7 +69,20 @@ export interface RateLinePiece {
 
 type DayRate = Omit<RateLinePiece, 'from' | 'toExclusive'>;
 
+const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 const percentText = (rate: number): string => `%${Number(rateToPercent(rate).toFixed(4)).toString().replace('.', ',')}`;
+
+/**
+ * Vadeye kadarki akdi dönem satırları: TL alacakta sözleşme faizi dışında bir tür seçili, temerrüt oranı yazılı değil ve akdi
+ * satırların hepsinin bitişi yazılı. Bitişi açık satır varsa çizelge dönem değil, temerrüt tabanıdır (3095 m.2/3); boş döner.
+ *
+ * <remarks>Çağrıldığı yerler: buildRateLine() (dayRateOf), rateWarnings(), assertWritableInterest() (takip belgeleri).</remarks>
+ */
+export function closedContractPeriod(bucket: Pick<ClaimBucket, 'currency' | 'rateSchedule' | 'interestType' | 'fixedRate'>): NonNullable<ClaimBucket['rateSchedule']> {
+  if (bucket.currency !== 'TRY' || bucket.fixedRate !== undefined || requiresFixedRate(bucket.interestType)) return [];
+  const rows = (bucket.rateSchedule ?? []).filter((row) => row.kind !== 'DOVIZ_BANKA');
+  return rows.every((row) => row.kind === 'AKDI' && !!row.validTo) ? rows : [];
+}
 
 function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, day: string): DayRate | null {
   const schedule = bucket.rateSchedule ?? [];
@@ -94,6 +109,15 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
       : { annualRate: bucket.fixedRate, rateId: 'FIXED', rateSource: 'Sabit Oran', warnings: [] };
   }
 
+  const period = closedContractPeriod(bucket);
+  const periodRow = rateRowOn(day, period);
+  if (periodRow) {
+    return {
+      ...fromSchedule(periodRow, 'AKDI'),
+      warnings: [`Sözleşmedeki akdi faiz (${percentText(periodRow.annualRate)}) ${trDate(periodRow.validTo as string)} gününe kadar uygulandı; sonraki günlerde seçilen faiz türünün oranı işler.`],
+    };
+  }
+
   const bankRows = schedule.filter((row) => row.kind === 'DOVIZ_BANKA');
   let base: DayRate | null;
   if (bankRows.length > 0) {
@@ -113,7 +137,7 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
   const defaultAgreed = agreed('TEMERRUT').length > 0;
   // TL'de yazılı temerrüt oranı seçilen türün yerine kendiliğinden geçmez; rate-warnings uyarır
   if (defaultAgreed && !foreign) return base;
-  const contractRow = rateRowOn(day, agreed(defaultAgreed ? 'TEMERRUT' : 'AKDI'));
+  const contractRow = period.length > 0 ? null : rateRowOn(day, agreed(defaultAgreed ? 'TEMERRUT' : 'AKDI'));
   if (!contractRow || contractRow.annualRate <= base.annualRate) return base;
   if (foreign) {
     return {

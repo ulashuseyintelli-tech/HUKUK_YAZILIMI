@@ -31,8 +31,8 @@ describe('yazılı akdi oran sessizce atlanmaz (AKDI-05, AKDI-06)', () => {
   const akdi = (percent: number, validFrom: string, validTo: string | null, kind = 'AKDI') => ({ ...row(kind, percent), validFrom, validTo });
   const run = (rows: unknown[], extra: Record<string, unknown> = {}) => balance({ items: [principal('p1', 1000, '2025-01-01', { interestRateSchedule: rows, ...extra })] }, AS_OF);
 
-  it('kanuni tür seçiliyse vadeye kadar yazılmış daha düşük akdi oranın uygulanmadığı söylenir; tutar değişmez', async () => {
-    const raw = await run([akdi(15, '2025-01-01', '2025-01-05')]);
+  it('açık uçlu akdi oran kanuni orandan düşükse uygulanmadığı söylenir', async () => {
+    const raw = await run([akdi(15, '2025-01-01', null)]);
     expect(interest(raw)).toBe(10);
     const text = textOf(raw, 'CONTRACT_RATE_NOT_APPLIED');
     expect(text).toContain('%15');
@@ -48,11 +48,12 @@ describe('yazılı akdi oran sessizce atlanmaz (AKDI-05, AKDI-06)', () => {
     expect(codes(await run(rows))).not.toContain('CONTRACT_RATE_NOT_APPLIED');
   });
 
-  it('bitişi yazılı akdi dönem temerrüt dönemiyle çakışıyorsa söylenir; temerrüt oranı uygulanmayı sürdürür', async () => {
+  it('AKDI-06: bitişi yazılı akdi dönem temerrüt dönemiyle çakışıyorsa hesap durur; hangi günlerin çakıştığı yazılır', async () => {
     const contractual = { interestTypeCode: 'CONTRACTUAL', interestRate: 36.5 };
     const raw = await run([akdi(36.5, '2025-01-01', '2025-01-08'), akdi(73, '2025-01-06', null, 'TEMERRUT')], contractual);
-    expect(interest(raw)).toBe(15);
-    expect(textOf(raw, 'CONTRACT_RATE_PERIODS_OVERLAP')).toContain('06.01.2025–08.01.2025');
+    expect(raw.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED', unsimulatedPrincipal: 1000 });
+    expect(raw.unsimulatedPrincipals).toEqual([expect.objectContaining({ claimItemId: 'p1', reasonCode: 'CONTRACT_RATE_PERIODS_OVERLAP' })]);
+    expect(raw.diagnostics.perCurrency.find((d) => d.code === 'CONTRACT_RATE_PERIODS_OVERLAP')?.message).toContain('06.01.2025–08.01.2025');
     expect(codes(await run([akdi(36.5, '2025-01-01', '2025-01-05'), akdi(73, '2025-01-06', null, 'TEMERRUT')], contractual))).not.toContain('CONTRACT_RATE_PERIODS_OVERLAP');
     expect(codes(await run([akdi(36.5, '2025-01-01', null), akdi(73, '2025-01-06', null, 'TEMERRUT')], contractual))).not.toContain('CONTRACT_RATE_PERIODS_OVERLAP');
   });
@@ -65,7 +66,7 @@ describe('H-07 ve H-11: sözleşme oranı uyarıları', () => {
     for (const rows of [[row('AKDI', 10)], null]) {
       expect(textOf(await balance({ items: [contract(rows)], rates }, AS_OF), 'CONTRACT_RATE_BELOW_LEGAL')).toContain('06.01.2025');
     }
-    expect(codes(await balance({ items: [contract([row('AKDI', 10), row('TEMERRUT', 10)])], rates }, AS_OF))).not.toContain('CONTRACT_RATE_BELOW_LEGAL');
+    expect(codes(await balance({ items: [contract([{ ...row('AKDI', 10), validTo: null }, row('TEMERRUT', 10)])], rates }, AS_OF))).not.toContain('CONTRACT_RATE_BELOW_LEGAL');
   });
 
   it('niteliği yazılmamış tek oranda iki sınır da söylenir', async () => {

@@ -361,7 +361,10 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     it('ne kaydı ne dayanağı olan takip öncesi başlangıçta gün tahmin edilmez, belge durur', async () => {
       const caseId = await mkCase('a', FILED, [legal({ start: '2026-07-01', unfounded: true })]);
       expect(codeOf(await takip(caseId))).toEqual({ status: 400, code: 'FAIZ_BASLANGICI_DAYANAKSIZ' });
-      expect(codeOf(await letter(caseId, 'seizure-notice'))).toEqual({ status: 400, code: 'FAIZ_BASLANGICI_DAYANAKSIZ' });
+      // Hesap motoru da aynı nedenle durur; bakiye yazan yazı motorun nedenini taşır
+      const yazi = await letter(caseId, 'seizure-notice');
+      expect(codeOf(yazi)).toEqual({ status: 400, code: REJECTION_CODE });
+      expect(JSON.stringify(yazi.body)).toContain('faiz başlangıcının dayanağı seçilmemiş');
       expect(await records(caseId)).toHaveLength(0);
     });
 
@@ -412,6 +415,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     it.each<[string, () => ItemInput[], string]>([
       ['faizin bitiş günü yazılı', () => [legal({ end: '2026-11-01' })], 'FAIZ_BITIS_GUNU_YAZILAMIYOR'],
       ['sözleşme oranı takipten sonra değişiyor', () => [{ code: 'CONTRACTUAL', schedule: CONTRACT(73) }], 'DONEMLI_ORAN_YAZILAMIYOR'],
+      ['akdi faiz takipten sonra bitip yasal faize dönüyor', () => [legal({ schedule: CONTRACT(36.5).slice(0, 1) })], 'DONEMLI_ORAN_YAZILAMIYOR'],
       ['takip sonrası faiz ayrı kalem', () => [legal(), recorded('POST_INTEREST', 300)], 'TAKIP_SONRASI_FAIZ_KAYDI'],
       ['işlemiş faiz tutarı yalnız asıl alacak satırında', () => [legal({ metadata: { dueInterest: { interestAmount: 412.37 } } })], 'ISLEMIS_FAIZ_KALEMI_EKSIK'],
       ['yan alacağa da faiz isteniyor', () => [legal(), { itemType: 'ATTORNEY_FEE', amount: 900, type: 'YASAL', code: 'LEGAL_3095' }], 'KARMA_FAIZ_METNI_ONAY_BEKLIYOR'],

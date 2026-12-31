@@ -582,7 +582,7 @@ describeWithDisposableDb('RCV-CLAIM-FORM-P02-S08-I02A — disposable PostgreSQL 
           fileNumber: `I02A-TK10-${suffix}`,
           type: 'GENERAL_EXECUTION',
           interestType: 'YASAL',
-          interestStartDate: new Date('2026-01-01T00:00:00.000Z'),
+          interestStartDate: new Date('2026-01-01T00:00:00.000Z'), caseDate: new Date('2026-01-01T00:00:00.000Z'),
         },
       });
       const freeItem = await createClaimItem(tenantA, legalCase.id);

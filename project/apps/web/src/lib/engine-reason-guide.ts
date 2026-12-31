@@ -49,6 +49,7 @@ const YENILE: ReasonGuide = { metin: "Sayfayı yenileyip yeniden hesaplayın; s�
 /** Sunucunun durma nedeni kodu → yön. Yönü olmayan bilinen kod null'dur. */
 const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   FOREIGN_RATE_SOURCE_MISSING: ORAN_CIZELGESI,
+  CONTRACT_RATE_PERIODS_OVERLAP: ORAN_CIZELGESI,
   RATE_COVERAGE_MISSING: EKSIK_ORAN,
   PAYMENT_CONVERSION_REQUIRED: ODEME_KURU,
   FEE_DAY_MISSING: KALEM_GUNU,
@@ -82,6 +83,7 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   CURRENCY_MISSING: ODEMELER,
   CURRENCY_UNSUPPORTED: ODEMELER,
   MISSING_START_DATE: FAIZ_GUNLERI,
+  PRE_FILING_START_UNCONFIRMED: FAIZ_GUNLERI,
   INTEREST_END_BEFORE_START: FAIZ_GUNLERI,
   CHECK_START_BEFORE_PRESENTMENT: FAIZ_GUNLERI,
   NOTE_START_BEFORE_MATURITY: FAIZ_GUNLERI,
@@ -111,7 +113,7 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
 
 /** Kodsuz uyarılar için cümle eşleşmesi. Sıra önemlidir: ilk eşleşen satır geçerlidir. */
 const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
-  [/döviz alacağının faiz oranı ve yazılı kaynağı/, ORAN_CIZELGESI],
+  [/döviz alacağının faiz oranı ve yazılı kaynağı|temerrüt faizinin dönemleri çakışıyor/, ORAN_CIZELGESI],
   [/bir bölümü için oran kayıtlı değil/, EKSIK_ORAN],
   [/ödeme günü kuru/, ODEME_KURU],
   [/(yan alacağın|kalemin) günü yazılmamış/, KALEM_GUNU],

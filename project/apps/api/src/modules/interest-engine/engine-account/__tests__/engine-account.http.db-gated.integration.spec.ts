@@ -80,14 +80,14 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
     await prisma.$disconnect();
   });
 
-  async function openCase(startDate: string | null) {
+  async function openCase(startDate: string | null, provenance: string | null = 'CONTRACTUAL_DUE_DATE') {
     const legalCase = await prisma.case.create({
       data: { tenantId, fileNumber: `EA-${randomUUID().slice(0, 8)}`, type: 'GENERAL_EXECUTION', caseDate: day('2026-02-01'), principalAmount: 1000, clientId },
     });
     await prisma.claimItem.create({
       data: {
         tenantId, caseId: legalCase.id, itemType: 'PRINCIPAL', description: 'Sentetik fatura', amount: 1000, originalAmount: 1000, demandedAmount: 1000, currency: 'TRY',
-        interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: startDate ? day(startDate) : null,
+        interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: startDate ? day(startDate) : null, interestStartDateProvenance: provenance,
       } as never,
     });
     return legalCase.id;
@@ -109,11 +109,19 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
     ]);
     expect(first.paraBirimleri[0].donemler[0].oranSatirlari).toEqual([expect.objectContaining({ kaynak: 'Sentetik karar 1', baglanti: SENTETIK_DOGRULAMA.sourceUrl, dogrulamaGunu: '2026-01-01' })]);
     // Oran değişikliği boşluk değildir: önceki oranın son günü ile yeni oranın ilk günü ardışık
-    // (tek uyarı takip öncesi başlangıcın dayanağı içindir)
-    expect(first.paraBirimleri[0].uyarilar).toEqual([expect.stringContaining('bu başlangıcın dayanağı kayıtlı değil')]);
+    expect(first.paraBirimleri[0].uyarilar).toEqual([]);
     const second = await summary(caseId, '2026-03-12');
     expect(second.hesapGunu).toBe('2026-03-12');
     expect(second.paraBirimleri[0].toplamFaiz).toBe(109);
+  });
+
+  it('faiz takipten önce başlıyor ve başlangıcın dayanağı seçilmemişse tutar yazılmaz; dayanak seçilince hesaplanır', async () => {
+    const caseId = await openCase('2026-01-01', null);
+    const stopped = (await summary(caseId, '2026-03-02')).paraBirimleri[0];
+    expect(stopped.nedenler.map((neden: any) => neden.kod)).toContain('PRE_FILING_START_UNCONFIRMED');
+    expect(stopped.toplamFaiz ?? null).toBeNull();
+    await prisma.claimItem.updateMany({ where: { caseId }, data: { interestStartDateProvenance: 'DEFAULT_NOTICE_DATE' } });
+    expect((await summary(caseId, '2026-03-02')).paraBirimleri[0].toplamFaiz).toBe(89);
   });
 
   it('takvimde olmayan hesap günü 400 alır, ileri kaydırılmaz', async () => {

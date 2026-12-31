@@ -54,9 +54,10 @@ import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
 import { checkInstrumentClaims } from './negotiable-instrument-rules';
 import { judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
+import { checkPrincipalRecords } from './principal-record-check';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
-import { comparisonNeeds, rateWarnings } from '../calc-prep/rate-warnings';
+import { comparisonNeeds, contractPeriodOverlap, overlapMessage, rateWarnings } from '../calc-prep/rate-warnings';
 import { toEntityRate } from '../rates/to-entity-rate';
 import { RateEntry, RateSourceType } from '../rates/rate-entry.entity';
 import {
@@ -713,7 +714,9 @@ export class CaseBalanceService {
     const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRows.map((row) => ({
       id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate),
     })));
-    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings];
+    // Oran çizelgesi kendi içinde çelişen alacak
+    const recordCheck = checkPrincipalRecords(asm.buckets, asOfDate);
+    const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings, ...recordCheck.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
     const finalizationDays = itemInputs.some(needsFinality)
@@ -722,7 +725,7 @@ export class CaseBalanceService {
     warnings.push(...judgmentItemWarnings(itemInputs, finalizationDays));
     const principalCarry: PrincipalCarryItem[] = [...asm.principalCarry];
     const finalPrincipals = asm.buckets.filter((bucket) => {
-      const stop = fx.stops.get(bucket.id) ?? instruments.stops.get(bucket.id);
+      const stop = fx.stops.get(bucket.id) ?? instruments.stops.get(bucket.id) ?? recordCheck.stops.get(bucket.id);
       if (stop) {
         principalCarry.push(fxStopCarry(bucket, stop));
         return false;
@@ -739,8 +742,11 @@ export class CaseBalanceService {
       return false;
     });
 
+    // Senet takibinde vadeden başlayan faizin dayanağı vadedir (takip belgesinin kuralıyla aynı: assertEarlyStartConfirmed)
+    const noteCase = caseRow.type === 'BOND' || ['SENET', 'KAMBIYO_SENET'].includes(caseRow.subCategory ?? '');
+    const instrumentStarts = new Set([...instruments.confirmedStarts, ...(noteCase ? finalPrincipals.filter((bucket) => bucket.startDate === inputById.get(bucket.id)?.dueDate).map((bucket) => bucket.id) : [])]);
     // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
-    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate });
+    const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate, instrumentStarts });
     principalCarry.push(...split.carry);
     warnings.push(...split.warnings);
     // Takip ya da vade kuru: kayıtlı faiz ayrıldıktan sonra asıl alacak ve kayıtlı döviz faizi Türk Lirasına çevrilir
@@ -781,6 +787,11 @@ export class CaseBalanceService {
       stoppedFees.push(...fees.undated);
       warnings.push(...fees.warnings);
       for (const bucket of fees.buckets) {
+        const overlap = contractPeriodOverlap(bucket, asOfDate);
+        if (overlap) {
+          stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'CONTRACT_RATE_PERIODS_OVERLAP' });
+          warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code: 'CONTRACT_RATE_PERIODS_OVERLAP', message: overlapMessage(overlap) });
+        }
         const reason = unsupportedReasonOf(bucket);
         if (!reason) continue;
         stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE' });

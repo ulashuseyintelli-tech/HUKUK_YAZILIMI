@@ -31,6 +31,8 @@ export type InstrumentStartStop = 'CHECK_PRESENTMENT_MISSING' | 'CHECK_START_BEF
 export interface InstrumentFindings {
   /** Faizi durduran asıl alacaklar. */
   stops: ReadonlyMap<string, InstrumentStartStop>;
+  /** Faizi çekin ibraz gününden ya da senedin vadesinden başlayan asıl alacaklar: başlangıcın dayanağı bu kayıttır. */
+  confirmedStarts: ReadonlySet<string>;
   /** Sınırı aşan komisyon ve çek tazminatı kalemleri. */
   overLimit: PrincipalCarryItem[];
   warnings: ComponentWarning[];
@@ -58,6 +60,7 @@ export const isUnclearCommission = (item: NamedItem): boolean => {
 
 export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets: readonly ClaimBucket[], instruments: readonly InstrumentRecord[]): InstrumentFindings {
   const stops = new Map<string, InstrumentStartStop>();
+  const confirmedStarts = new Set<string>();
   const overLimit: PrincipalCarryItem[] = [];
   const warnings: ComponentWarning[] = [];
   const instrumentById = new Map(instruments.map((row) => [row.id, row] as [string, InstrumentRecord]));
@@ -70,6 +73,7 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
     const isCheck = instrument.instrumentType === 'CEK';
     const earliest = isCheck ? instrument.presentmentDate : instrument.maturityDate;
     const start = trDate(bucket.startDate);
+    if (earliest && bucket.startDate === earliest) confirmedStarts.add(bucket.id);
     const stop = (code: InstrumentStartStop, message: string): void => {
       stops.set(bucket.id, code);
       warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code, message });
@@ -133,5 +137,5 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
       }
     }
   }
-  return { stops, overLimit, warnings };
+  return { stops, confirmedStarts, overLimit, warnings };
 }

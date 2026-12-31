@@ -164,11 +164,17 @@ it('MT-3: kayıtlı faiz mahsup sırasını değiştirmez; eski alacak önce kap
 });
 
 describe('K-23: takip öncesi başlangıcın dayanağı', () => {
-  it('dayanaksız başlangıç hesabı durdurmaz, avukat incelemesi uyarısı verir', async () => {
+  it('TAKIP_ONCESI-09: dayanaksız başlangıçtan faiz üretilmez; hesap durur ve dayanağın seçilmesi istenir', async () => {
     const raw = await balance({ caseRow, items: [p({ interestStartDateProvenance: null })] }, '2025-02-11');
-    expect(row(raw).result!.totalInterest).toBe(400);
-    expect(codes(raw)).toContain('PRE_FILING_START_UNCONFIRMED');
-    expect(row(raw).result!.policyWarnings.map((w) => w.code)).toContain('PRE_FILING_START_UNCONFIRMED');
+    expect(row(raw)).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED', unsimulatedPrincipal: 10000 });
+    expect(raw.unsimulatedPrincipals).toEqual([expect.objectContaining({ claimItemId: 'p1', reasonCode: 'PRE_FILING_START_UNCONFIRMED' })]);
+    expect(raw.diagnostics.perCurrency.find((d) => d.code === 'PRE_FILING_START_UNCONFIRMED')?.message).toMatch(/dayanağı kayıtlı değil.*seçin/);
+  });
+  it('faizi çek / senet kaydındaki günden başlayan alacakta dayanak o kayıttır, hesap sürer', async () => {
+    const items = [p({ interestStartDateProvenance: null, instrumentId: 's1', dueDate: day('2025-01-02') })];
+    const run = (maturity: string) => balance({ caseRow, items, tables: { caseInstrument: [{ id: 's1', instrumentType: 'SENET', maturityDate: day(maturity), presentmentDate: null }] } }, '2025-02-11');
+    expect(row(await run('2025-01-02')).result!.totalInterest).toBe(400);
+    expect(row(await run('2024-12-01')).result).toBeNull();
   });
   it('dayanağı yazılı ya da takip gününden başlayan alacakta uyarı yok', async () => {
     expect(codes(await balance({ caseRow, items: [p()] }, '2025-02-11'))).toEqual([]);
@@ -177,8 +183,9 @@ describe('K-23: takip öncesi başlangıcın dayanağı', () => {
 });
 
 it('hesabı durdurmayan uyarı, durma nedenleri arasında gösterilmez', async () => {
-  const raw = await balance({ caseRow, items: [p({ interestStartDateProvenance: null })], rates: [rate('l', '2024-01-01', '2025-01-31', 36.5)] }, '2025-02-11');
-  expect(codes(raw)).toContain('PRE_FILING_START_UNCONFIRMED');
+  const gap = recorded('i1', 250, { interestStartDate: day('2025-01-02'), interestEndDate: day('2025-01-20') });
+  const raw = await balance({ caseRow, items: [p(), gap], rates: [rate('l', '2024-01-01', '2025-01-31', 36.5)] }, '2025-02-11');
+  expect(codes(raw)).toContain('RECORDED_INTEREST_GAP');
   const blocker = buildCaseBalanceSnapshotReadiness(raw).blockers.find((item) => item.code === 'INTEREST_BASE')!;
   expect(blocker.sourceCodes).toEqual(['INTEREST_UNRESOLVED', 'RATE_COVERAGE_MISSING']);
 });

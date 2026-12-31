@@ -10,6 +10,7 @@ import { addDays } from '../interest-engine/segments/day-count-calculator';
 import type { CaseBalanceResult, CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { toClaimItemInput, toISO } from '../interest-engine/orchestration/claim-item-input';
 import { INTEREST_RATE_UNAVAILABLE_CODE } from '../interest-engine/rates/interest-rate-unavailable';
+import { closedContractPeriod } from '../interest-engine/calc-prep/rate-coverage';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { reportInterestOf } from '../report/report-interest';
 import { buildEngineAccount, PAYMENT_REASON_CODES } from '../interest-engine/engine-account/engine-account';
@@ -220,7 +221,13 @@ function assertWritableInterest(items: any[], filingDate: string): void {
       throw stopError('FAIZ_BITIS_GUNU_YAZILAMIYOR',
         `"${name}" kaleminin faizi ${trDate(end)} gününde bitiyor; talep cümlesi yalnız başlangıç gününü yazdığından faiz süresiz istenmiş olurdu. Bitiş gününü yazan cümle avukat onayı bekliyor.`);
     }
-    const rates = ((item.interestRateSchedule ? toClaimItemInput(item, new Set()).rateSchedule : null) ?? []).filter((row) => row.kind !== 'DOVIZ_BANKA' && (!row.validTo || row.validTo >= filingDate));
+    const input = item.interestRateSchedule ? toClaimItemInput(item, new Set()) : null;
+    const period = input && closedContractPeriod({ currency: item.currency ?? 'TRY', interestType: input.interestTypeCode as InterestTypeCode, rateSchedule: input.rateSchedule }).find((row) => (row.validTo as string) >= filingDate);
+    if (period) {
+      throw stopError('DONEMLI_ORAN_YAZILAMIYOR',
+        `"${name}" kaleminde akdi faiz ${trDate(period.validTo as string)} gününde bitiyor, sonra başka bir faiz türü işliyor; talep cümlesi tek oran yazıyor. Dönemli oranı yazan cümle avukat onayı bekliyor.`);
+    }
+    const rates = (input?.rateSchedule ?? []).filter((row) => row.kind !== 'DOVIZ_BANKA' && (!row.validTo || row.validTo >= filingDate));
     if (new Set(rates.map((row) => row.annualRate)).size > 1) {
       throw stopError('DONEMLI_ORAN_YAZILAMIYOR',
         `"${name}" kaleminin sözleşme oranı takipten sonra değişiyor; talep cümlesi tek oran yazıyor. Dönemli oranı yazan cümle avukat onayı bekliyor.`);

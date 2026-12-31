@@ -624,7 +624,7 @@ describeIf('W0.3 Diagnostic Dual Mode — DB-gated', () => {
     expect(noRate.unsimulatedPrincipals).toEqual([
       expect.objectContaining({ amount: 10_000, kind: 'UNRESOLVED', reasonCode: 'RATE_COVERAGE_MISSING', accruedInterest: null }),
     ]);
-    expect(noRate.diagnostics.perCurrency.map((d) => d.code)).toEqual(['RATE_COVERAGE_MISSING', 'PRE_FILING_START_UNCONFIRMED']);
+    expect(noRate.diagnostics.perCurrency.map((d) => d.code)).toEqual(['RATE_COVERAGE_MISSING']);
     const noRateDisplay = toCaseBalanceDisplay({ tenantId: refs.tenantId, caseId: refs.caseId, balance: noRate });
     expect(noRateDisplay.status).toBe('UNAVAILABLE');
     expect(noRateDisplay.currencies[0]).toMatchObject({ interest: null, claimRemaining: null });

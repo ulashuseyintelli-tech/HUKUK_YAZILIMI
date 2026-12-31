@@ -34,17 +34,14 @@ export const UYUSMAYAN: Record<string, BilinenFark> = {
   'COKLU_ANAPARA-06': yuv('TRY 42367.13+0.00+2447.46=44814.59'),
   'GECMIS_TAKIP-02': yuv('TRY 18000.00+0.00+15295.18=33295.18', 'Yuvarlama: motor her oran dönemini ayrı yuvarlar; ödemeli dosyada referansın dönem toplamı alanı yoktur.'),
 
-  'AKDI-06': { motor: 'TRY 100000.00+0.00+26219.18=126219.18', neden: 'Akdi ve temerrüt dönemleri çakışınca motor durmuyor, temerrüt satırını üstün tutuyor ve çakışan günleri uyarıyla söylüyor; aynı gün iki kez sayılmıyor.', uyari: 'CONTRACT_RATE_PERIODS_OVERLAP' },
   'ILAM_FERI-05': { motor: 'DUR NO_PRINCIPAL_BASIS', neden: 'Yalnız fer’i alacağı olan dosyada nihai bakiye üretilmiyor (owner kararı, 13.11.2026); kalemin faizi (911,34 TL) ayrıca ve referansla aynı veriliyor.' },
   'ILAM_FERI-07': { motor: 'DUR NO_PRINCIPAL_BASIS', neden: 'Aynı owner kararı; kalem faizleri toplamı 2.841,77 TL (referans 2.841,76; fark takip günü yuvarlaması).' },
   'ODEME-13': { motor: 'TRY 36500.00+0.00+3624.00=40124.00', neden: 'Sıfır tutarlı ödeme kaydında motor durmuyor, kaydı tanıyla yok sayıyor; tahsilat ekranı 0,01 TL altını zaten kabul etmiyor. Bakiye doğru.' },
-  'TAKIP_ONCESI-09': { motor: 'TRY 100000.00+0.00+9928.77=109928.77', neden: 'Takipten önceki başlangıcın dayanağı yazılmamış; motor durmuyor, PRE_FILING_START_UNCONFIRMED uyarısıyla hesaplıyor (ürün kararı).', uyari: 'PRE_FILING_START_UNCONFIRMED' },
   'GECMIS_TAKIP-05': { motor: 'TRY 1000.00+0.00+78.90=1078.90', neden: 'Hesap günü takipten önce; motor o güne kadarki faizi hesaplıyor (1.000 × %24 × 120 / 365 = 78,90), referans girdiyi geçersiz sayıyor.' },
 };
 
 /** Senaryonun belirleyici bilgisi için ürün kaydında alan yok; motorun o bilgi olmadan verdiği sonuç sabit tutulur. */
 export const BAGLANAMAYAN: Record<string, BilinenFark> = {
-  'AKDI-05': { motor: 'TRY 100000.00+0.00+19139.72=119139.72', neden: 'Vadeye kadar akdi, sonra kanuni temerrüt faizi tek kalemde yazılamıyor. Tür yasal, akdi oran çizelgede yazılınca vadeden önceki günlere de yasal oran uygulanıyor ve uyarı veriliyor.', uyari: 'CONTRACT_RATE_NOT_APPLIED' },
   'AKDI-08': { motor: 'TRY 100000.00+0.00+22438.35=122438.35', neden: 'Bileşik faiz istemi için alan yok; motor yalnız basit faiz hesaplar.' },
   'FAIZE_FAIZ-04': { motor: 'DUR INTEREST_UNRESOLVED,RECORDED_INTEREST_BEARS_INTEREST', neden: 'TBK 121 onayı ve dayanağı için alan yok; işlemiş akdi faize onaylı faiz (404,38 TL) hesaplanamıyor, hesap nedeniyle duruyor.' },
   'TTK_1530-04': { motor: 'TRY 48000.00+0.00+8823.45=56823.45', neden: 'TTK 1530 ödeme süresi / fatura alınma günü alanı yok; başlangıcın erken olduğu görülemiyor (nitelik uyarısı var).', uyari: 'TTK_1530_NATURE_UNCONFIRMED' },
@@ -54,4 +51,4 @@ export const BAGLANAMAYAN: Record<string, BilinenFark> = {
   'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
-export const SAYILAR = { KURUSU_KURUSUNA: 104, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 47, UYUSMAYAN: 22, BAGLANAMAYAN: 8 } as const;
+export const SAYILAR = { KURUSU_KURUSUNA: 105, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 49, UYUSMAYAN: 20, BAGLANAMAYAN: 7 } as const;

@@ -204,7 +204,11 @@ export type PrincipalStopCode =
   | 'CHECK_START_BEFORE_PRESENTMENT'
   | 'NOTE_START_BEFORE_MATURITY'
   | 'INSTRUMENT_COMMISSION_LIMIT'
-  | 'CHECK_PENALTY_LIMIT';
+  | 'CHECK_PENALTY_LIMIT'
+  /** Akdi ve temerrüt oran satırları aynı günlere yazılmış (orchestration/principal-record-check.ts). */
+  | 'CONTRACT_RATE_PERIODS_OVERLAP'
+  /** Faiz takipten önce başlıyor; ne dayanağı ne kayıtlı işlemiş faiz var (orchestration/recorded-interest.ts). */
+  | 'PRE_FILING_START_UNCONFIRMED';
 
 export interface ClaimBucketAssemblyResult {
   buckets: ClaimBucket[];

@@ -84,7 +84,7 @@ const yargilama = (p: Record<string, unknown> = {}) => ({
 });
 const principal = (p: Record<string, unknown> = {}) => ({
   id: 'ci-p', itemType: 'PRINCIPAL', demandedAmount: 10000, amount: 10000, currency: 'TRY',
-  interestType: 'YASAL', interestRate: null, interestStartDate: new Date('2025-01-01'), status: 'ACTIVE', metadata: null, ...p,
+  interestType: 'YASAL', interestRate: null, interestStartDate: new Date('2025-01-01'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', status: 'ACTIVE', metadata: null, ...p,
 });
 const collection = (p: Record<string, unknown> = {}) => ({
   id: 'col-1', status: 'CONFIRMED', cancelledAt: null, amount: 500, currency: 'TRY',
