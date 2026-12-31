@@ -72,7 +72,7 @@ import { caseAllocationVerified } from '../interest-engine/orchestration/collect
 import { assertNotSecurityDeposit, assertUpdateNotSecurityDeposit } from '../case-security-deposit/security-deposit-text';
 import { debtSideAmount, DEBT_SIDE_LEDGER } from '../../common/collection-confirmed.util';
 import { closeFinanceBlock } from '../case-status/case-close-finance-block';
-import { COLLECTION_CANCEL_CASE_CLOSED, isCaseClosedUnderLock, isClosedForCollection } from './collection-case-status';
+import { CASE_CLOSURE_FIELDS, COLLECTION_CANCEL_CASE_CLOSED, isCaseClosedUnderLock, isClosedForCancel, isClosedForCollection } from './collection-case-status';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyCalendarDate, turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
@@ -2124,8 +2124,8 @@ export class CollectionService {
       if (collection.status !== CollectionStatus.CONFIRMED) {
         throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
       }
-      const file = await tx.case.findFirst({ where: { id: collection.caseId, tenantId }, select: { caseStatus: true } });
-      if (isClosedForCollection(file?.caseStatus)) throw new ConflictException(COLLECTION_CANCEL_CASE_CLOSED);
+      const file = await tx.case.findFirst({ where: { id: collection.caseId, tenantId }, select: CASE_CLOSURE_FIELDS });
+      if (isClosedForCancel(file)) throw new ConflictException(COLLECTION_CANCEL_CASE_CLOSED);
       return officeApproval.createPendingRequestInTransaction({
         tenantId,
         actionCode: COLLECTION_VOID_ACTION_CODE,
