@@ -299,7 +299,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       await collect(caseId, 777.43, '2026-08-01');
       for (const res of [await takip(caseId), await order(caseId), await get(`/documents/case/${caseId}/payment-order`)]) {
         expect(codeOf(res)).toEqual({ status: 400, code: REJECTION_CODE });
-        expect(jsonOf(res).message).toBe('Belge üretilmedi: Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.');
+        expect(jsonOf(res).message).toBe('Belge üretilmedi: Dosyanın tutar hesabı tamamlanamadı. Ayrıntı için dosyanın hesap özetine bakın.');
       }
       expect(String((await get(`/documents/case/${caseId}/preview-data`)).body.amounts.interestUnavailableReason)).not.toMatch(/ödeme|tahsilat/i);
       const { motorHesabi } = (await get(`/cases/${caseId}/calculation-summary?asOfDate=${TODAY}`)).body;
@@ -320,7 +320,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         uyap: (await as(userId, `/uyap-export/validate/${caseId}`)).body.errors[0], // sonraki satırlar kalem kaydının eksiğidir, ödemeyi anlatmaz
         fark: (await as(userId, `/template-engine/cases/${caseId}/uyap-farki`)).body,
       });
-      const generic = 'Belge üretilmedi: Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
+      const generic = 'Belge üretilmedi: Dosyanın tutar hesabı tamamlanamadı. Ayrıntı için dosyanın hesap özetine bakın.';
       const hidden = await reasons(outsider, undated);
       expect(hidden).toMatchObject({ 'takip-talebi': generic, 'odeme-emri': generic, belge: generic });
       expect(hidden).toEqual(await reasons(outsider, paid));

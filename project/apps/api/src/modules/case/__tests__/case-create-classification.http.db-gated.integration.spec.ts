@@ -255,7 +255,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: null } });
     // Nedeni yalnız müvekkilin mali bilgisini görebilen kişi okur (GG-2)
     const izinsiz = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
-    expect([izinsiz.status, izinsiz.body.code, izinsiz.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', 'Belge üretilmedi: Faiz hesaplanamadı. Ayrıntı için dosyanın hesap özetine bakın.']);
+    expect([izinsiz.status, izinsiz.body.code, izinsiz.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', 'Belge üretilmedi: Dosyanın tutar hesabı tamamlanamadı. Ayrıntı için dosyanın hesap özetine bakın.']);
     await grantClientFinance(prisma, f.tenantId, f.userId, row.clientId!);
     const eksik = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect([eksik.status, eksik.body.code, eksik.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', expect.stringContaining('çekin ibraz günü kayıtlı değil')]);
