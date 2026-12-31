@@ -304,6 +304,7 @@ export class DocumentController {
       identityNo?: string;
       address?: string;
       firstIhbarnameDate: string;
+      thirdPartyId?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
     @Res() res: Response
@@ -333,6 +334,7 @@ export class DocumentController {
       address?: string;
       firstIhbarnameDate: string;
       secondIhbarnameDate: string;
+      thirdPartyId?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,

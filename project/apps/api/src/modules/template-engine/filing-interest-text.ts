@@ -178,5 +178,7 @@ export function filedInterestText(
         },
       }
     : input.split;
-  return { ...planInterestText({ info: filed.interestInfo, lines, filingDate, split, withoutInterest: interestFree, accrued, fxAccrued }, texts), split };
+  const plan = planInterestText({ info: filed.interestInfo, lines, filingDate, split, withoutInterest: interestFree, accrued, fxAccrued }, texts);
+  // İşlemiş faiz satırının sözü de onaylı metindir; dövizde satır DOVIZ_TL_IKI_DONEM metninin parçasıdır
+  return { ...plan, required: [...(added.length > 0 && !fx ? (['ISLEMIS_FAIZ'] as const) : []), ...plan.required], split };
 }

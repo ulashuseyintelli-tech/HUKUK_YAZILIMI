@@ -5,12 +5,13 @@
  * söyler; onaysız metinle belge çıkıp çıkmayacağına çağıran karar verir.
  */
 import { BadRequestException } from '@nestjs/common';
-import { documentText, DOCUMENT_TEXTS, fillText, type DocumentTextKey } from './document-text-registry';
+import { documentText, DOCUMENT_TEXTS, fillText, isOfficialTextKey, type DocumentTextKey } from './document-text-registry';
 import { describeInterest, interestTypeLabel, printAmount, printPercent, type TemplateInterestInfo } from './template-interest-info';
 import type { InterestTypeCode } from '../interest-engine/types/domain.types';
 import type { SplitInterestDemand } from './split-interest-sentence';
 
 export const TEXT_PENDING_CODE = 'FAIZ_METNI_ONAY_BEKLIYOR';
+export const OFFICIAL_TEXT_PENDING_CODE = 'RESMI_METIN_ONAY_BEKLIYOR';
 
 /** Bir günden itibaren geçerli yıllık yüzde. */
 export interface RatePeriod {
@@ -155,10 +156,11 @@ function fxStatement(items: readonly AccruedPeriods[]): string {
 /** Onay bekleyen metin yüzünden duran belgenin yanıtına eklenir; ekran taslak düğmesini bununla açar. */
 export const pendingTexts = (keys: readonly DocumentTextKey[]) => ({ onayBekleyenMetinler: keys.map((anahtar) => ({ anahtar, baslik: documentText(anahtar).title })) });
 
+/// <remarks>Çağrıldığı yerler: TemplateEngineService (dosya belgeleri, UYAP biçimleri, taslak XML / UDF), assertTextsApproved().</remarks>
 export function textPendingError(keys: readonly DocumentTextKey[]): BadRequestException {
   const names = keys.map((key) => `"${documentText(key).title}"`).join(', ');
   return new BadRequestException({
-    code: TEXT_PENDING_CODE,
+    code: keys.some(isOfficialTextKey) ? OFFICIAL_TEXT_PENDING_CODE : TEXT_PENDING_CODE,
     message: `Belge üretilmedi: bu dosyada kullanılacak belge metni henüz onaylanmadı (${names}). Metni büronun mali yetki sahibi Belge Metinleri ekranından onaylayınca belge alınabilir.`,
     ...pendingTexts(keys),
   });

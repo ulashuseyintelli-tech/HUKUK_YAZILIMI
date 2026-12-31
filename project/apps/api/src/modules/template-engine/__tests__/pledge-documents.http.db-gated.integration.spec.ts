@@ -11,6 +11,7 @@ import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { CaseCollateralModule } from '../../case-collateral/case-collateral.module';
@@ -80,6 +81,7 @@ describeDb('Rehin ve ipotek belgeleri kayıtlı rehin bilgisine göre çıkar (g
     for (const k of ['a', 'b'] as const) {
       await db.tenant.create({ data: { id: t[k], name: `Rehin ${k}`, slug: t[k] } as never });
       admin[k] = (await db.user.create({ data: { tenantId: t[k], email: `rehin-${k}-${suffix}@example.test`, name: 'Sentetik', surname: 'Yetkili', role: 'ADMIN' } as never })).id;
+      await metinOnayla(db, t[k], admin[k]); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
       const client = await db.client.create({ data: { tenantId: t[k], type: 'COMPANY', displayName: `Sentetik Alacaklı ${k}`, companyName: `Sentetik Alacaklı ${k}` } as never });
       const debtor = await db.debtor.create({ data: { tenantId: t[k], type: 'COMPANY', name: `Sentetik Borçlu ${k}` } as never });
       const lawyer = await db.lawyer.create({ data: { tenantId: t[k], name: 'Sentetik', surname: 'Vekil', barNumber: '1' } as never });

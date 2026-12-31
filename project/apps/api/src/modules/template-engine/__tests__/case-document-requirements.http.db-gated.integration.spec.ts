@@ -13,6 +13,7 @@ import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -107,6 +108,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `belge-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
+    await metinOnayla(prisma, tenantId, adminId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     clientId = (
       await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
     ).id;
@@ -475,7 +477,7 @@ describeWithDisposableDb('Belge için zorunlu bilgi denetimi (HTTP + disposable 
     const categories = ['TAKIP_TALEBI', 'ODEME_EMRI', 'DIGER'] as const;
     for (const [index, code] of templateCodes.entries()) {
       await prisma.documentTemplate.create({
-        data: { code, name: code, title: code, category: categories[index], templateContent: 'Dosya: {{case.fileNumber}}' } as never,
+        data: { code, name: code, title: code, category: categories[index], templateContent: `Dosya: {{case.fileNumber}}${index === 1 ? ' {{paymentOrderNotice}}' : ''}` } as never,
       });
     }
   });

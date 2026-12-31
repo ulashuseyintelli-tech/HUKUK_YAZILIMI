@@ -116,11 +116,12 @@ describe('S44: metin sürümü', () => {
     expect(anahtarlar.map((key) => [key, officialTextDigest(key)])).toEqual(anahtarlar.map((key) => [key, OFFICIAL_TEXT_VERSIONS[key].digest]));
   });
 
-  it('hiçbir metin onaylı görünmez; ekrana sürümü ve onay beklediğini söyler', () => {
+  it('depoda hiçbir metin onaylı değildir; ekran büronun onayına göre konuşur', () => {
     expect(anahtarlar).toHaveLength(13);
     for (const key of anahtarlar) {
       expect(OFFICIAL_TEXT_VERSIONS[key].approval).toBe('ONAY_BEKLIYOR');
-      expect(officialTextNotice(key)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(new RegExp(`sürüm ${OFFICIAL_TEXT_VERSIONS[key].version.replace('.', '\\.')}\\).*avukat onayını bekliyor`)) });
+      expect(officialTextNotice(key, false)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(new RegExp(`sürüm ${OFFICIAL_TEXT_VERSIONS[key].version.replace('.', '\\.')}\\).*onay bekliyor`)) });
+      expect(officialTextNotice(key, true)).toMatchObject({ approval: 'ONAYLI', message: expect.not.stringContaining('bekliyor') });
     }
   });
 });
@@ -157,11 +158,13 @@ describe('S46: süre merkezden gelir', () => {
     }
   });
 
-  it('89/3 muhatabına on beş gün tanınır: sekizinci günde süre dolmuş sayılmaz, on altıncı günde dolar', () => {
+  it('89/3 muhatabına on beş gün tanınır: tebliğin sekizinci gününde süre dolmuş sayılmaz', () => {
     const servis = new ThirdPartyService({} as never, {} as never, {} as never, {} as never, {} as never);
     const once = (gun: number) => new Date(Date.now() - gun * 86_400_000);
-    expect(servis.getIhbarnameStatus({ ihbarname89_3_date: once(8) })).toMatchObject({ nextAction: 'WAIT_RESPONSE' });
-    expect(servis.getIhbarnameStatus({ ihbarname89_3_date: once(16) })).toMatchObject({ nextAction: 'COMPLETED' });
-    expect(servis.getIhbarnameStatus({ ihbarname89_2_date: once(8) })).toMatchObject({ nextAction: 'SEND_89_3' });
+    const uc = (gun: number) => servis.getIhbarnameStatus({ ihbarname89_3_date: once(60), ihbarname89_3_served_on: once(gun) });
+    expect(uc(8)).toMatchObject({ nextAction: 'WAIT_RESPONSE' });
+    expect(uc(25)).toMatchObject({ nextAction: 'COMPLETED' }); // son gün tatile rastlasa da dolmuştur; kesin gün garnishment-notice-period testinde
+    // Gönderim günü tek başına süreyi başlatmaz (İİK m. 89)
+    expect(servis.getIhbarnameStatus({ ihbarname89_3_date: once(60) })).toMatchObject({ nextAction: 'ENTER_SERVICE_DAY' });
   });
 });

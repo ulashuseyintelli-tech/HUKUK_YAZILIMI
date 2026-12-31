@@ -22,8 +22,10 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
-import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { DEGISKEN_METINLER, SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import type { DocumentTextKey } from '../document-text-registry';
+import { paymentOrderNoticeText } from '../payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -136,7 +138,8 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     }
     await db.caseClient.create({ data: { caseId: created.id, clientId: parties[k].clientId } as never });
     await db.caseLawyer.create({ data: { caseId: created.id, lawyerId: parties[k].lawyerId } as never });
-    await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    const { id: caseDebtorId } = await db.caseDebtor.create({ data: { caseId: created.id, debtorId: parties[k].debtorId, role: 'ASIL_BORCLU' } as never });
+    await tebligliUcuncuKisi(db, t[k], created.id, caseDebtorId);
     for (const item of items) {
       const amount = item.amount ?? 36_500;
       await db.claimItem.create({
@@ -198,10 +201,12 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       await metinOnayla(db, t.a, admin.a, bekleyen);
     }
     const claim = await get(`/template-engine/takip-talebi/case/${caseId}`);
-    await metinOnayiniGeriAl(db, t.a, admin.a);
+    const uyapKodlari = () => Promise.all([`/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code ?? res.body.error]; }));
+    const codes = await uyapKodlari();
+    await metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER);
+    if (bekleyen) expect((await uyapKodlari())[0]).toEqual([400, uyap.xml === KAPI ? 'FAIZ_METNI_ONAY_BEKLIYOR' : uyap.xml]); // onaysız metin UYAP dosyasını da durdurur (S43)
     expect({ status: claim.status, code: claim.body.code }).toEqual({ status: 200, code: undefined });
     for (const part of [clause].flat()) expect(claim.body.content).toContain(part);
-    const codes = await Promise.all([`/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code ?? res.body.error]; }));
     expect(codes).toEqual([[400, uyap.xml], [400, uyap.aktarim]]);
   };
 
@@ -292,6 +297,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
       if (k !== 'c') office[k] = (await db.office.create({ data: { tenantId, name: `FORAN ofis ${k}` } })).id;
       admin[k] = (await db.user.create({ data: { tenantId, email: `foran-${k}-${suffix}@example.test`, name: 'FORAN', surname: k, role: 'ADMIN' } })).id;
+      await metinOnayla(db, tenantId, admin[k], ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
       parties[k] = {
         debtorId: (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu A.Ş.' } as never })).id,
         clientId: (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik Alacaklı', firstName: 'Sentetik', lastName: 'Alacaklı' } as never })).id,
@@ -496,7 +502,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect([bekleyen.status, bekleyen.body.code]).toEqual([400, 'FAIZ_METNI_ONAY_BEKLIYOR']);
       await metinOnayla(db, t.a, admin.a, 'FAIZ_KALEM_KALEM');
       const res = await get(`/template-engine/takip-talebi/case/${caseId}`);
-      await metinOnayiniGeriAl(db, t.a, admin.a);
+      await metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER);
       expect(res.status).toBe(200); // her tutar kendi oranıyla (GO-06H, 2; soru 19-A)
       for (const part of ['1) 10.000,00 TL (', 'YILLIK %31,00 (YASAL) değişen oranlarda faiz; 2) 5.000,00 TL (', 'YILLIK %36,50 (SÖZLEŞME) sabit oranda faiz.']) expect(res.body.content).toContain(part);
     });
@@ -575,7 +581,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-2', 'ihbarname-89-3', 'alacak-haczi-talebi'];
     const letter = (caseId: string, name: string, k: T = 'a', extra: object = {}) => post(`/documents/case/${caseId}/${name}`, {
       targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'] }, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
-      externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, ...extra,
+      externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, thirdPartyId: ucuncuKisiNo(caseId), ...extra,
     }, k);
 
     /** Tutar basan belgeler; 89/2 tutar basmaz, tutar yüzünden durmaz. */
@@ -1063,7 +1069,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           await mkDue(caseId, 700, 'NAFAKA'); // kanonik kalemi olmayan tür yine Due'dan yazılır
           // Bağlı kalemi olmayan nafaka satırı belgeye giremediğinden takip talebi, eşlenemeyen satırlar yüzünden UYAP çıktısı durur
           const codes = await Promise.all([`/template-engine/takip-talebi/case/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code]; }));
-          expect(codes).toEqual([[400, 'ALACAK_SATIRI_BELGEYE_GIRMIYOR'], [400, 'ALACAK_SATIRI_BELGEYE_GIRMIYOR'], [400, undefined]]); // dışa aktarım nedenleri kodsuz listeler
+          expect(codes).toEqual([[400, 'ALACAK_SATIRI_BELGEYE_GIRMIYOR'], [400, 'FAIZ_METNI_ONAY_BEKLIYOR'], [400, undefined]]); // dışa aktarım nedenleri kodsuz listeler
         });
 
         it.each<[string, string, string, string, Record<string, unknown>]>([
@@ -1260,7 +1266,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         codes[key] = `FORAN_${key}_${suffix}`;
         await db.documentTemplate.create({ data: { code: codes[key], name: key, title: key, category, templateContent, currency: 'TRY' } as never });
       };
-      await mk('order', 'ODEME_EMRI', 'Asıl {{principal}} TL Faiz {{interest}} TL Masraf {{expenses}} TL TOPLAM {{total}} TL');
+      await mk('order', 'ODEME_EMRI', 'Asıl {{principal}} TL Faiz {{interest}} TL Masraf {{expenses}} TL TOPLAM {{total}} TL {{paymentOrderNotice}}');
       await mk('claim', 'TAKIP_TALEBI', "Faiz Türü: Değişen oranlarda yasal faiz. {{principal}} TL'nin {{interestStartDate}} tarihinden itibaren işleyecek değişen oranlarda yasal faizi ile tahsili");
       await mk('bank', 'HACIZ_MUZEKKERESI', 'ALACAK MİKTARI: {{total}} TL');
       await mk('plain', 'DIGER', 'Borçlu {{debtor.name}}');
@@ -1280,7 +1286,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       // Kayıtlı ödeme emri şablonu istenen faizi yazamaz (55-A, İİK m.60/2-1); faiz istenmeyen dosyada takip talebinin tutarını taşır
       expect((await generate(caseId, 'order')).body).toMatchObject({ code: STORED_TEMPLATE });
       const faizsiz = await mkCase('a', '2025-01-01', [{ noInterest: true }, { itemType: 'INTEREST', amount: 400, noInterest: true }], { principalAmount: 36_500 });
-      expect((await generate(faizsiz, 'order')).body.content).toBe('Asıl 36.500,00 TL Faiz 400,00 TL Masraf 0,00 TL TOPLAM 36.900,00 TL');
+      expect((await generate(faizsiz, 'order')).body.content).toBe(`Asıl 36.500,00 TL Faiz 400,00 TL Masraf 0,00 TL TOPLAM 36.900,00 TL ${paymentOrderNoticeText('ILAMSIZ')}`);
       const today = 36_900 + 36.5 * ((Date.parse(turkeyToday()) - Date.parse('2025-01-01')) / 86_400_000);
       expect((await generate(caseId, 'bank')).body.content).toBe(`ALACAK MİKTARI: ${today.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
     });

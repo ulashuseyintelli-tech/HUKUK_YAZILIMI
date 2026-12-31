@@ -18,8 +18,8 @@ import type { TemplateInterestInfo } from './template-interest-info';
 export const ACCRUED_INTEREST_REQUIRED_CODE = 'ISLEMIS_FAIZ_KALEMI_GEREKLI';
 export const INTEREST_ON_INTEREST_CODE = 'FAIZE_FAIZ_ISTENIYOR';
 
-/** Kaydedilmemiş taslakta hesap motoru çalışmaz: tutar yazılmadığı açıkça söylenir. */
-export const DRAFT_ACCRUED_INTEREST_NOTICE = 'Taslakta vadeden takip gününe kadar işlemiş faizin tutarı yoktur; dosya kaydedilince belgeye ayrı alacak kalemi olarak yazılır.';
+/** Kaydedilmemiş taslakta hesap motoru çalışmaz: tutar yazılmadığı açıkça söylenir. Metin onaya bağlıdır (TASLAK_ISLEMIS_FAIZ). */
+export const DRAFT_ACCRUED_INTEREST_NOTICE = DOCUMENT_TEXTS.TASLAK_ISLEMIS_FAIZ.parts.note;
 
 /** Bir asıl alacağın motorda takip gününe kadar işlemiş faizi. */
 export interface AccruedBeforeFiling {
@@ -95,7 +95,7 @@ export function withAccruedInterest({ claims, interestInfo: info }: FiledClaim, 
   const added = early.map(({ claimItemId, date }) => {
     const row = accrued?.get(claimItemId);
     if (!row || row.from !== date || row.currency !== totals.currency || !(row.amount > 0)) throw accruedInterestRequired();
-    return { type: 'INTEREST', description: `İşlemiş faiz (${trDate(date)} - ${trDate(row.to ?? filingDate)})`, amount: row.amount, currency: row.currency };
+    return { type: 'INTEREST', description: fillText(DOCUMENT_TEXTS.ISLEMIS_FAIZ.parts.row, { baslangic: trDate(date), bitis: trDate(row.to ?? filingDate) }), amount: row.amount, currency: row.currency };
   });
   const claimItems = [...claims.claimItems, ...added];
   const { startsFrom: _from, startDates: _dates, itemStarts: _starts, ...rest } = info;

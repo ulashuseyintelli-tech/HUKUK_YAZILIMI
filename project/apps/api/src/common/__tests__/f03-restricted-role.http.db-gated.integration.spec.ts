@@ -24,6 +24,7 @@ import * as ExcelJS from 'exceljs';
 import * as request from 'supertest';
 import { proveTestIdentities } from '../../modules/office-approval/__tests__/synthetic-tckn.fixture';
 import { allowCaseTaskCreate } from '../../../test/case-task-permission';
+import { metinOnayla } from '../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../test/finance-access';
 import { INTEREST_FREE } from '../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
@@ -77,6 +78,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
     await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
     await f03.create();
+    await db.$executeRawUnsafe(`GRANT SELECT ON public."DocumentTextApproval" TO "${f03.role}"`); // sürümün istediği okuma hakkı (YAYIN-NOTLARI); yazma hakkı yok
     Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
     restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
     restricted.$on('query', (event) => { statements.push(event.query); });
@@ -120,6 +122,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
     lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');
     await allowCaseTaskCreate(db, tenantId, admin.userId);
+    await metinOnayla(db, tenantId, admin.userId); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     await grantClientFinance(db, tenantId, admin.userId, clientId); // bu dosyada ölçülen, kısıtlı profil ve rol reddidir (soru 17-B, 61-A)
     await proveTestIdentities(db, tenantId, [admin.userId, lawyer.userId]); // kontrol kararı iki kanıtlı kişi ister (R06 / S34)
   });

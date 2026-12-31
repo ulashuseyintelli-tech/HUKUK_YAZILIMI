@@ -1,4 +1,6 @@
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
+import type { DocumentTextKey } from '../template-engine/document-text-registry';
+import { textPendingError } from '../template-engine/interest-text-plan';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { PLEDGE_MISSING_CODE } from '../case-collateral/pledge-record';
 import { PAYMENT_ORDER_PATH_UNCLEAR_CODE, paymentOrderNoticeText, resolvePaymentOrderPath } from '../template-engine/payment-order-notice';
@@ -245,16 +247,19 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   }
 
   // Şablon bazlı doküman oluşturma
+  /** `approved`: büronun geçerli metin onayları; verilmezse yasal ihtar basan belge durur. */
+  /// <remarks>Çağrıldığı yerler: AiController.generateFromTemplate() → POST /ai/document/template/:templateCode.</remarks>
   async generateFromTemplate(
     templateCode: string,
-    variables: Record<string, string>
+    variables: Record<string, string>,
+    approved: ReadonlySet<DocumentTextKey> = new Set(),
   ): Promise<GeneratedDocument> {
     const template = this.getTemplate(templateCode);
     let content = template.content;
     variables = variables ?? {};
     // Soru 56-A: kaynağı doğrulanamayan faiz tutarı belgeye yazılmaz; tutar sıfır değilse belge durur
     if (!interestAmountsVerified() && content.includes('{{faiz}}') && /[1-9]/.test(variables.faiz ?? '')) throw interestRateUnverifiedError();
-    if (content.includes(NOTICE_MARK)) content = content.replace(NOTICE_MARK, () => this.paymentOrderNotice(variables.takipYolu));
+    if (content.includes(NOTICE_MARK)) content = content.replace(NOTICE_MARK, () => this.paymentOrderNotice(variables.takipYolu, approved));
 
     // Doldurulmayan alan belgeye "{{borclu}}" ya da boş satır olarak basılmaz
     const missing = [...new Set([...content.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]))].filter((key) => !String(variables[key] ?? '').trim());
@@ -280,7 +285,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   }
 
   /** Ödeme emrinin süreleri takip yoluna göre değişir: `takipYolu` yazılmamışsa ya da bu taslağa uymuyorsa belge durur. */
-  private paymentOrderNotice(takipYolu?: string): string {
+  private paymentOrderNotice(takipYolu: string | undefined, approved: ReadonlySet<DocumentTextKey>): string {
     const source = { takipTuruCode: takipYolu };
     const { kind, explicit } = resolveProceedingSelection(source);
     if (!explicit || (kind !== 'ILAMSIZ' && !isKambiyoKind(kind))) {
@@ -290,6 +295,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     if (path === 'IPOTEK' || path === 'TASINIR_REHNI') {
       throw new BadRequestException({ code: PLEDGE_MISSING_CODE, message: 'Rehin ve ipotek takibinde ödeme emri; rehnedileni, malikini ve ipotekte akit tablosunun niteliğini gerektirir. Bu taslakta bu bilgiler yer almadığı için belge üretilmedi; ödeme emrini dosya sayfasından alın.' });
     }
+    if (!approved.has(`ODEME_EMRI_${path}`)) throw textPendingError([`ODEME_EMRI_${path}`]);
     return paymentOrderNoticeText(path);
   }
 

@@ -110,13 +110,14 @@ export async function readCaseDocumentAmounts(
       const accrues = raw.accrual === 'ACCRUES';
       const texts = accrues ? await readApprovedTexts(deps.prisma, tenantId) : undefined;
       if (accrues) assertNoFxInterestBeforeFiling(raw, texts);
+      const splits = Boolean(texts?.has('FAIZ_KARMA') || texts?.has('FAIZ_KALEM_KALEM')); // karma istem yalnız bu metinlerle yazılır
       // Soru 13-A: takip gününe kadar işlemiş faiz takip talebindeki gibi ayrı tutardır; okunamıyorsa tutar yazılmaz
       const written = async () => {
         const rows = filedRowsOf(caseRecord);
         const split = splitInterestDemand(rows.map(({ demand }, index) => ({ ...demand, amount: claims.claimItems[index].amount })));
         const principals = await filingInterestLines(deps.prisma, tenantId, caseRecord, claims, kind, raw);
-        const lines = split && texts!.size > 0 ? await interestLinesOf(deps.rates!, tenantId, caseRecord, rows, principals, engine, claims.filingDate) : principals;
-        return withFiledInterest({ claims, interestInfo: raw }, lines, engine, split && texts!.size > 0 ? split : null);
+        const lines = split && splits ? await interestLinesOf(deps.rates!, tenantId, caseRecord, rows, principals, engine, claims.filingDate) : principals;
+        return withFiledInterest({ claims, interestInfo: raw }, lines, engine, splits ? split : null);
       };
       const { claims: filed, interestInfo } = accrues && !engine?.stop ? await written() : { claims, interestInfo: raw };
       const amounts: CaseDocumentAmounts = { ...known(filed.totals.interest, interestInfo), claims: filed };

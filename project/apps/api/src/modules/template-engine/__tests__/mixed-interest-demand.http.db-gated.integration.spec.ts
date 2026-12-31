@@ -25,7 +25,7 @@ import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
-import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /** Doğrulanmış oran VAR kabul edilir; böylece yalnız karma dosya kuralı ölçülür. */
@@ -101,6 +101,7 @@ describeWithDisposableDb('Karma dosyada faizli ve faizsiz kalem (HTTP + disposab
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `karma-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
+    await metinOnayla(prisma, tenantId, adminId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     clientId = (
       await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
     ).id;

@@ -11,6 +11,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -59,6 +60,7 @@ describeDb('belge ile kayıtlı alacak tutarlılığı (HTTP + DB)', () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI TUTAR', slug: tenantId } });
     userId = (await prisma.user.create({ data: { tenantId, email: `tutar-${suffix}@example.test`, name: 'Sentetik', surname: 'Avukat', role: 'ADMIN' } })).id;
+    await metinOnayla(prisma, tenantId, userId); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     const office = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
     await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId, isActive: true, name: 'Sentetik', surname: 'Avukat', tckn: syntheticTckn(1) } });
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;

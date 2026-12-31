@@ -9,19 +9,25 @@ import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as request from 'supertest';
-import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { appointFinanceManager, grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
+import { AiModule } from '../../ai/ai.module';
 import { DocumentModule } from '../../document/document.module';
 import { PREVIEW_MARK } from '../approval-preview';
-import { DOCUMENT_TEXT_KEYS } from '../document-text-registry';
+import { DOCUMENT_TEXT_KEYS, isOfficialTextKey, type DocumentTextKey } from '../document-text-registry';
+import { officialText } from '../official-notice-texts';
 import { TemplateEngineModule } from '../template-engine.module';
+import { f03DraftDocument } from '../../../common/__tests__/f03-preview-calls';
 import { extractPdfText, stripWhitespace } from './pdf-text-extract';
 
 /**
@@ -53,7 +59,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, UyapExportModule]);
+    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, UyapExportModule, AiModule]);
     for (const id of [tenantId, other]) await db.tenant.create({ data: { id, name: id, slug: id } });
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
     const mkUser = async (name: string, tenant: string) => (await db.user.create({ data: { tenantId: tenant, email: `${name}-${suffix}@example.test`, name: 'Sentetik', surname: name, role: 'ADMIN' } })).id;
@@ -92,7 +98,8 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     }
     if (senet) await db.caseInstrument.create({ data: { tenantId, caseId: created.id, instrumentType: senet, serialNo: 'SNT-1', issueDate: day('2026-07-05'), maturityDate: day('2026-08-05'), amount: items[0].amount, currency: 'TRY' } as never });
     await db.caseClient.create({ data: { caseId: created.id, clientId } as never });
-    await db.caseDebtor.create({ data: { caseId: created.id, debtorId, role: 'ASIL_BORCLU' } as never });
+    const { id: caseDebtorId } = await db.caseDebtor.create({ data: { caseId: created.id, debtorId, role: 'ASIL_BORCLU' } as never });
+    await tebligliUcuncuKisi(db, tenantId, created.id, caseDebtorId);
     for (const { amount, ad, code = 'LEGAL_3095', rate, start = FILED, end, schedule, itemType = 'PRINCIPAL', faizsiz } of items) {
       await db.claimItem.create({
         data: {
@@ -125,7 +132,10 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
       const { body } = await get('/document-texts');
       expect(body.kararVerebilir).toBe(true);
       expect(body.metinler.map((row: any) => [row.anahtar, row.durum])).toEqual(DOCUMENT_TEXT_KEYS.map((key) => [key, 'ONAY_BEKLIYOR']));
-      for (const row of body.metinler) expect(row.ornek).toMatch(/777,43|49,32|61,17/);
+      for (const row of body.metinler) {
+        if (isOfficialTextKey(row.anahtar)) expect(row.ornek).toBe(officialText(row.anahtar)); // ihtarın tamamı
+        else expect(row.ornek).toMatch(row.anahtar === 'ISLEMIS_FAIZ' ? /İşlemiş faiz \(10\.01\.2026 - 10\.03\.2026\)/ : row.anahtar === 'TASLAK_ISLEMIS_FAIZ' ? /işlemiş faizin tutarı yoktur/ : /777,43|49,32|61,17/);
+      }
       expect((await get('/document-texts', 'yonetici')).body.kararVerebilir).toBe(false);
     });
 
@@ -171,6 +181,140 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
       await expect(db.documentTextApproval.create({ data: { ...row, decision: 'BELKI' } })).rejects.toThrow();
     });
   });
+
+  /** S44 (K-METIN 1 ve 2): resmî ihtar ve işlemiş faiz satırı onaysızken hiçbir yoldan çıkmaz; onay ekrandaki uçtan verilir. */
+  describe('resmî ihtar ve işlemiş faiz metni', () => {
+    const RESMI = 'RESMI_METIN_ONAY_BEKLIYOR';
+    const sonuc = async (yollar: Record<string, () => request.Test>) => {
+      const out: Record<string, unknown> = {};
+      for (const [ad, cagir] of Object.entries(yollar)) {
+        const res = await cagir().responseType('blob');
+        const { code, bekleyen } = waitingFor(bodyOf(res));
+        out[ad] = res.status < 300 ? 'ÇIKTI' : code === RESMI || code === BEKLIYOR ? bekleyen : code;
+      }
+      return out;
+    };
+    const hepsi = (yollar: object, deger: unknown) => Object.fromEntries(Object.keys(yollar).map((ad) => [ad, deger]));
+    const onayla = async (key: DocumentTextKey) => {
+      const row = (await get('/document-texts')).body.metinler.find((m: { anahtar: string }) => m.anahtar === key);
+      expect((await post(`/document-texts/${key}/karar`, { surum: row.surum, ozet: row.ozet, karar: 'ONAY' })).status).toBe(201);
+    };
+    const belge = (id: string, type: string, biçimler = ['docx', 'pdf']) => ({
+      metin: () => get(`/template-engine/${type}/case/${id}`), PDF: () => get(`/template-engine/case/${id}/pdf?type=${type}`), Word: () => get(`/template-engine/case/${id}/word?type=${type}`),
+      ...Object.fromEntries(biçimler.map((b) => [`merkez ${b}`, () => post(`/template-engine/cases/${id}/documents/${b}?type=${type}`, {})])),
+    });
+    const uyap = (id: string, type: string) => ({
+      UDF: () => get(`/template-engine/case/${id}/udf?type=${type}`), 'UDF indir': () => get(`/template-engine/case/${id}/udf/download?type=${type}`),
+      XML: () => get(`/template-engine/case/${id}/xml?type=${type}`), 'merkez XML': () => post(`/template-engine/cases/${id}/documents/xml?type=${type}`, {}),
+    });
+    const FAIZSIZ: Item[] = [{ amount: 777.43, ad: 'Cari hesap alacağı', faizsiz: true }];
+    const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-09-01', secondIhbarnameDate: '2026-09-21' };
+    const kayitliDosya = () => db.documentArtifact.count({ where: { tenantId } });
+
+    it('ödeme emri ve 89 ihbarnameleri: bütün yollar durur, taslağı ibareyle görülür, her metin yalnız kendi belgesini açar', async () => {
+      const id = await mkCase(FAIZSIZ);
+      const code = `METIN_EMIR_${suffix}`;
+      const el = `METIN_ELLE_${suffix}`;
+      const sablon = (kod: string, templateContent: string) => db.documentTemplate.create({ data: { code: kod, name: kod, title: kod, category: 'ODEME_EMRI', templateContent, isActive: true } as never });
+      await sablon(code, 'ÖDEME EMRİ {{debtor.name}} {{paymentOrderNotice}}');
+      await sablon(el, 'ÖDEME EMRİ {{debtor.name}} borcu ödemezseniz takip sürer.');
+      const emir = {
+        ...belge(id, 'odeme-emri'), eski: () => get(`/documents/case/${id}/payment-order`), 'kayıtlı şablon': () => get(`/documents/case/${id}/generate/${code}`),
+        'hazır metin': () => post('/ai/document/template/ODEME_EMRI', { variables: { dosyaNo: '1', alacakli: 'A', borclu: 'B', anaPara: '777,43', faiz: '0', toplam: '777,43', date: '01.12.2026', takipYolu: 'ILAMSIZ_GENEL' } }),
+      };
+      const ihbar = Object.fromEntries([1, 2, 3].map((n) => [n, { ihbarname: () => post(`/documents/case/${id}/ihbarname-89-${n}`, { ...UCUNCU, thirdPartyId: ucuncuKisiNo(id) }) }]));
+      const once = await kayitliDosya();
+      expect(await sonuc(emir)).toEqual(hepsi(emir, ['ODEME_EMRI_ILAMSIZ']));
+      for (const n of [1, 2, 3]) expect(await sonuc(ihbar[n])).toEqual({ ihbarname: [`IHBARNAME_89_${n}`] });
+      expect(Object.values(await sonuc(uyap(id, 'odeme-emri'))).filter((s) => s === 'ÇIKTI')).toEqual([]);
+      expect(await kayitliDosya()).toBe(once);
+
+      const sade = (text: string) => text.replace(/ı/g, 'i').replace(/İ/g, 'I').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      for (const format of ['pdf', 'docx'] as const) {
+        const file = (await taslak(id, format, 'odeme-emri')).body as Buffer;
+        expect(sade(readable(file))).toContain(sade(stripWhitespace(officialText('ODEME_EMRI_ILAMSIZ').split('\n')[0]))); // PDF yazı tipi Türkçe harfleri sadeleştirir
+        if (format === 'pdf') expect(readable(file)).toContain(stripWhitespace(PREVIEW_MARK));
+        else expect(new AdmZip(file).getEntries().filter(({ entryName }) => /^word\/header/.test(entryName)).some((entry) => entry.getData().toString('utf8').includes(PREVIEW_MARK))).toBe(true);
+      }
+
+      await onayla('IHBARNAME_89_2');
+      expect(await sonuc(emir)).toEqual(hepsi(emir, ['ODEME_EMRI_ILAMSIZ']));
+      expect([await sonuc(ihbar[1]), await sonuc(ihbar[2]), await sonuc(ihbar[3])]).toEqual([{ ihbarname: ['IHBARNAME_89_1'] }, { ihbarname: 'ÇIKTI' }, { ihbarname: ['IHBARNAME_89_3'] }]);
+      await onayla('ODEME_EMRI_ILAMSIZ');
+      expect(await sonuc(emir)).toEqual(hepsi(emir, 'ÇIKTI'));
+      // Şablona elle yazılmış ihtarın sürümü ve onayı yoktur
+      expect(await sonuc({ elle: () => get(`/documents/case/${id}/generate/${el}`) })).toEqual({ elle: 'SABLON_IHTARI_ONAYSIZ' });
+      await db.documentTemplate.deleteMany({ where: { code: { in: [code, el] } } });
+    });
+
+    it('icra emri: bütün yollar durur, onaylanınca çıkar; onay geri alınınca yeniden durur', async () => {
+      const id = await mkCase(FAIZSIZ, { proceedingType: 'JUDGMENT_ENFORCEMENT' });
+      const yollar = belge(id, 'icra-emri');
+      expect(await sonuc(yollar)).toEqual(hepsi(yollar, ['ICRA_EMRI_PARA']));
+      expect(Object.values(await sonuc(uyap(id, 'icra-emri'))).filter((s) => s === 'ÇIKTI')).toEqual([]);
+      await onayla('ICRA_EMRI_PARA');
+      expect(await sonuc(yollar)).toEqual(hepsi(yollar, 'ÇIKTI'));
+      const row = (await get('/document-texts')).body.metinler.find((m: { anahtar: string }) => m.anahtar === 'ICRA_EMRI_PARA');
+      expect((await post('/document-texts/ICRA_EMRI_PARA/karar', { surum: row.surum, ozet: row.ozet, karar: 'GERI_ALMA' })).status).toBe(201);
+      expect(await sonuc(yollar)).toEqual(hepsi(yollar, ['ICRA_EMRI_PARA']));
+    });
+
+    it('işlemiş faiz satırı: takip talebi ve UYAP dosyası birlikte durur; satır onaydan sonra yazılır', async () => {
+      const id = await mkCase([{ amount: 777.43, ad: 'Cari hesap alacağı', start: '2026-08-05' }]);
+      const yollar = belge(id, 'takip-talebi');
+      const dosya = { ...uyap(id, 'takip-talebi'), 'dışa aktarım': () => get(`/uyap-export/download/${id}`) };
+      expect(await sonuc(yollar)).toEqual(hepsi(yollar, ['ISLEMIS_FAIZ']));
+      expect(await sonuc(uyap(id, 'takip-talebi'))).toEqual(hepsi(uyap(id, 'takip-talebi'), ['ISLEMIS_FAIZ']));
+      expect(Object.values(await sonuc(dosya))).not.toContain('ÇIKTI');
+      expect((await get(`/uyap-export/validate/${id}`)).body).toMatchObject({ isValid: false, errors: expect.arrayContaining([expect.stringContaining('onaylanmadı')]) });
+      const toplu = await post('/uyap-export/batch', { caseIds: [id] });
+      expect(JSON.stringify(toplu.body)).toContain('onaylanmadı');
+      expect(readable((await taslak(id, 'pdf')).body as Buffer)).toContain(stripWhitespace('İşlemiş faiz (05.08.2026 - 15.08.2026)'));
+      await onayla('ISLEMIS_FAIZ');
+      expect(await sonuc(yollar)).toEqual(hepsi(yollar, 'ÇIKTI'));
+      expect(stripWhitespace((await takip(id)).body.content)).toContain(stripWhitespace('İşlemiş faiz (05.08.2026 - 15.08.2026)'));
+      expect(Object.values(await sonuc(uyap(id, 'takip-talebi'))).filter((s) => JSON.stringify(s)?.includes('ISLEMIS_FAIZ'))).toEqual([]);
+    });
+
+    it('dosyasız taslak: onaysız metin yalnız ibareyle görülür, XML ve UDF çıkmaz; onaylanınca ibare kalkar', async () => {
+      const emir = async () => (await post('/template-engine/odeme-emri', f03DraftDocument)).body.content as string;
+      expect(await emir()).toContain(PREVIEW_MARK);
+      await onayla('ODEME_EMRI_ILAMSIZ');
+      expect(await emir()).not.toContain(PREVIEW_MARK);
+      const vadeli = { ...f03DraftDocument, caseType: 'KAMBIYO_SENET', subCategory: 'SENET', filingDate: FILED, claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 777.43, currency: 'TRY', dueDate: '2026-08-05' }], totals: { principal: 777.43, interest: 0, fees: 0, total: 777.43, currency: 'TRY' }, interestInfo: { type: 'YASAL', description: '', variableRate: true, demanded: true } };
+      const talep = await post('/template-engine/takip-talebi', vadeli);
+      expect([talep.status, talep.body.content?.includes(PREVIEW_MARK)]).toEqual([201, true]);
+      const word = await post('/template-engine/takip-talebi/word', vadeli).responseType('blob');
+      expect(new AdmZip(word.body as Buffer).getEntries().filter(({ entryName }) => /^word\/header/.test(entryName)).some((entry) => entry.getData().toString('utf8').includes(PREVIEW_MARK))).toBe(true);
+      const biçim = { XML: () => post('/template-engine/takip-talebi/xml', vadeli), UDF: () => post('/template-engine/takip-talebi/udf', vadeli) };
+      expect(await sonuc(biçim)).toEqual(hepsi(biçim, ['TASLAK_ISLEMIS_FAIZ']));
+    });
+
+    it('kayıtlı eski dosya: onaydan önce basılmışsa ya da metin sonradan geri alınmışsa indirilmez', async () => {
+      const id = await mkCase(FAIZSIZ);
+      const filePath = join(tmpdir(), `metin-${suffix}.txt`);
+      writeFileSync(filePath, 'eski ihtar');
+      const eski = await db.documentArtifact.create({ data: { tenantId, caseId: id, documentType: 'ODEME_EMRI', format: 'TXT', templateVersion: 'v1', dataHash: `eski-${suffix}`, status: 'READY', filePath, fileName: 'eski.txt', fileSize: 10 } as never });
+      const indir = (artifactId: string) => ({ indir: () => get(`/template-engine/documents/${artifactId}/download`) });
+      expect(await sonuc(indir(eski.id))).toEqual({ indir: 'ESKI_BELGE_METNI_ONAYSIZ' });
+      await onayla('ODEME_EMRI_ILAMSIZ');
+      expect(await sonuc(indir(eski.id))).toEqual({ indir: 'ESKI_BELGE_METNI_ONAYSIZ' });
+      const yeni = await db.documentArtifact.create({ data: { tenantId, caseId: id, documentType: 'ODEME_EMRI', format: 'TXT', templateVersion: 'v1', dataHash: `yeni-${suffix}`, status: 'READY', filePath, fileName: 'yeni.txt', fileSize: 10 } as never });
+      expect(await sonuc(indir(yeni.id))).toEqual({ indir: 'ÇIKTI' });
+      await metinOnayiniGeriAl(db, tenantId, user.sahip, 'ODEME_EMRI_ILAMSIZ');
+      expect(await sonuc(indir(yeni.id))).toEqual({ indir: 'ESKI_BELGE_METNI_ONAYSIZ' });
+      unlinkSync(filePath);
+    });
+
+    it('öteki büronun onayı geçmez', async () => {
+      const id = await mkCase(FAIZSIZ);
+      await metinOnayla(db, other, user.baska);
+      expect(await sonuc(belge(id, 'odeme-emri'))).toEqual(hepsi(belge(id, 'odeme-emri'), ['ODEME_EMRI_ILAMSIZ']));
+    });
+  });
+
+  /** Aşağıda sınanan, dosyaya göre değişen faiz cümleleridir; ihtar ve işlemiş faiz satırı onaylı büro. */
+  const sabitOnayli = () => metinOnayla(db, tenantId, user.sahip, ...SABIT_METINLER);
 
   /** USD örneği: 1.000 USD, 92 gün, %3,65 = 9,20 USD işlemiş döviz faizi; toplam 1.009,20 x 41,25 = 41.629,50 TL. */
   const USD = [{ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom: '2026-01-01', validTo: '2026-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı 1' }];
@@ -246,6 +390,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
   ];
 
   it.each(senaryolar.map((s) => [s.ad, s] as const))('%s: onaysız durur, filigranlı taslağı görülür, onaylanınca bütün metin biçimlerinde çıkar', async (ad, { items, senet, extra, code = BEKLIYOR, bekleyen, yazar }) => {
+    await sabitOnayli();
     const id = await mkCase(items, extra, senet);
     const emir = extra?.proceedingType === 'JUDGMENT_ENFORCEMENT' ? 'icra-emri' : 'odeme-emri';
     for (const path of [`/template-engine/takip-talebi/case/${id}`, `/template-engine/case/${id}/pdf`, `/template-engine/case/${id}/word`, `/template-engine/${emir}/case/${id}`]) {
@@ -286,6 +431,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
   });
 
   it('S19: takipten önce oran değişmişse dönem açıklaması yalnız onaylıysa yazılır; onaysızken belge onsuz çıkar', async () => {
+    await sabitOnayli();
     const id = await mkCase([{ amount: 777.43, ad: 'A faturası', start: '2026-07-01' }]);
     const aciklama = stripWhitespace('Takip gününe kadar işlemiş faiz şu yıllık oranlarla hesaplanmıştır: 777,43 TL (A faturası) için 01.07.2026 gününden itibaren %24,00, 31.07.2026 gününden itibaren %31,00.');
     const once = await takip(id);
@@ -296,6 +442,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
   });
 
   it('S6: takip kuruyla çevrilen ve faizi takip gününde başlayan döviz alacağı Türk Lirası faiziyle çıkar; UYAP dosyası kapalı kalır', async () => {
+    await sabitOnayli();
     const id = await mkCase([{ amount: 1_000, ad: 'İhracat faturası', schedule: USD }], { ...CEVRILEN, fxTlEquivalent: 41_250 });
     for (const path of [`/template-engine/takip-talebi/case/${id}`, `/template-engine/case/${id}/pdf`, `/template-engine/case/${id}/word`, `/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`]) {
       const res = await get(path).responseType('blob');
@@ -329,6 +476,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
   });
 
   it('ön izleme yalnız PDF ve Word verir; onay bekleyen metin yoksa ve başka büronun dosyasında vermez', async () => {
+    await sabitOnayli();
     const duz = await mkCase([{ amount: 777.43, ad: 'A faturası' }]);
     expect(waitingFor(bodyOf(await taslak(duz, 'pdf'))).code).toBe('ONAY_BEKLEYEN_METIN_YOK');
     for (const format of ['xml', 'udf']) expect((await get(`/template-engine/case/${duz}/onay-taslagi?format=${format}`)).status).toBe(400);

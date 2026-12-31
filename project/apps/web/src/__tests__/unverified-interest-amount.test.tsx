@@ -140,6 +140,14 @@ describe('diskte kayıtlı eski belgeler', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
   });
 
+  it('metni onaysız eski belge inmez, nedeni yazar', async () => {
+    const message = 'Bu belge, içindeki metnin bugünkü onayından önce üretilmiş.';
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('/download') ? Response.json({ code: 'ESKI_BELGE_METNI_ONAYSIZ', message }, { status: 409 }) : Response.json([row]))));
+    render(<SavedCaseDocuments caseId="d" />);
+    fireEvent.click(await screen.findByRole('button'));
+    expect((await screen.findByRole('status')).textContent).toBe(message);
+  });
+
   it('kayıtlı belge yoksa bölüm görünmez', async () => {
     stub([]);
     const { container } = render(<SavedCaseDocuments caseId="d" />);
