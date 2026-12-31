@@ -1,6 +1,7 @@
 import type { Prisma, Task } from "@prisma/client";
 import { limited } from "../../common/f03-boundary";
 import { turkeyCalendarDate } from "../../common/turkey-calendar";
+import { isTaskOfThirdParty } from "./reminder-source";
 
 /**
  * Tebliğ günü düzelince bağlı görevlere yazılan uyarı (owner talimatı 31.12.2026, S35-A; tek tanım yeri). Görevin vadesi TAŞINMAZ. Bağlı görev:
@@ -22,8 +23,8 @@ export interface ServiceDateChange {
   /** Yeni gün; belirlenemiyorsa null. */
   to: string | null;
   actorUserId: string;
-  /** 89 ihbarnamesinde üçüncü kişinin adı: yalnız adını taşıyan ya da başkasının adını taşımayan 89 görevleri bağlı sayılır. */
-  thirdPartyName?: string;
+  /** 89 ihbarnamesinde üçüncü kişi: yalnız onun görevleri ve kimsenin adını taşımayan 89 görevleri bağlı sayılır. */
+  thirdParty?: { id: string; name: string };
 }
 
 /** 89 ihbarnamesinin uyarı kaynağı (`tebligatId` alanına yazılır): üçüncü kişi + aşama. */
@@ -36,18 +37,19 @@ const sourceName = (source: string): string => (source.startsWith("THIRD_PARTY:"
  * <remarks>Çağrıldığı yerler: TebligatService.recordPttResult, TebligatService.correctServiceDate, refreshServiceTerm, ThirdPartyService.recordIhbarname.</remarks>
  */
 export async function warnTasksOfServiceDate(tx: Prisma.TransactionClient, change: ServiceDateChange): Promise<number> {
-  const { tenantId, caseId, caseDebtorId, tebligatId, from, to, actorUserId, thirdPartyName } = change;
+  const { tenantId, caseId, caseDebtorId, tebligatId, from, to, actorUserId, thirdParty } = change;
   if (limited || from === to) return 0;
   const standing = await tx.taskServiceDateWarning.findMany({ where: { tenantId, tebligatId, resolvedAt: null } });
   if (!from && !standing.length) return 0;
   const firstDays = new Map(standing.map((row) => [row.taskId, row]));
-  const debtor = caseDebtorId ? await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true } }) : null;
+  const debtor = caseDebtorId ? await tx.caseDebtor.findFirst({ where: { id: caseDebtorId, case: { tenantId } }, select: { debtorId: true, debtor: { select: { name: true } } } }) : null;
   const earliest = from && to && to < from ? to : from;
-  const ofThirdParty = (title: string) => !thirdPartyName || title.includes(thirdPartyName) || (title.includes("89/") && !title.includes("İhbarname Gönder - "));
+  const party = thirdParty && { ...thirdParty, debtorName: debtor?.debtor.name ?? null };
+  const otherNames = party ? (await tx.thirdParty.findMany({ where: { tenantId, caseDebtor: { caseId }, id: { not: party.id } }, select: { name: true } })).map(({ name }) => name) : [];
   const tasks = (await tx.task.findMany({
     where: { tenantId, caseId, status: { in: [...OPEN] }, dueDate: { not: null }, ...(debtor && { OR: [{ debtorId: null }, { debtorId: debtor.debtorId }] }) },
-    select: { id: true, title: true, dueDate: true, dedupeKey: true },
-  })).filter((task) => !task.dedupeKey?.startsWith("TK21_2_REVIEW:") && (firstDays.has(task.id) || (!!earliest && turkeyCalendarDate(task.dueDate!) >= earliest && ofThirdParty(task.title))));
+    select: { id: true, title: true, description: true, dueDate: true, dedupeKey: true },
+  })).filter((task) => !task.dedupeKey?.startsWith("TK21_2_REVIEW:") && (firstDays.has(task.id) || (!!earliest && turkeyCalendarDate(task.dueDate!) >= earliest && (!party || isTaskOfThirdParty(task, party, otherNames)))));
   for (const row of standing) {
     await tx.taskServiceDateWarning.update({
       where: { id: row.id },

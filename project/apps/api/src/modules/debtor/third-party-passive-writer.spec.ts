@@ -73,7 +73,9 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
     ["delete", (s: ThirdPartyService) => s.delete(TENANT, "tp1"), "thirdParty", "delete"],
     ["recordIhbarname", (s: ThirdPartyService) => s.recordIhbarname(TENANT, "tp1", { ihbarnameType: "89_1", date: "2026-01-01" } as any), "thirdParty", "update"],
     ["sendNextIhbarname", (s: ThirdPartyService) => s.sendNextIhbarname(TENANT, "tp1"), "thirdParty", "update"],
-  ])("%s (ThirdParty)", (_name, call, model, mutateFn) => {
+  ])("%s (ThirdParty)", (name, call, model, mutateFn) => {
+    // İhbarname kaydı işlem içindedir: denetim aynı işlemden okur (D05-Y2).
+    const guardArgs = (prisma: any) => (name === "recordIhbarname" ? [TENANT, CD, { prisma }] : [TENANT, CD]);
     it("NEGATIF: PASSIVE → reddedilir + mutation çağrılmaz + guard doğru caseDebtorId ile çağrılır", async () => {
       const prisma = makePrisma();
       prisma.thirdParty.findFirst.mockResolvedValue({ ...tp }); // ihbarname tarihleri null → sendNext canProceed
@@ -81,7 +83,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
       const svc = makeService(prisma, guard);
 
       await expect(call(svc)).rejects.toBeInstanceOf(BadRequestException);
-      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(TENANT, CD);
+      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(...guardArgs(prisma));
       expect(prisma[model][mutateFn]).not.toHaveBeenCalled();
     });
 
@@ -92,7 +94,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
       const svc = makeService(prisma, guard);
 
       await call(svc);
-      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(TENANT, CD);
+      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(...guardArgs(prisma));
       expect(prisma[model][mutateFn]).toHaveBeenCalled();
     });
   });

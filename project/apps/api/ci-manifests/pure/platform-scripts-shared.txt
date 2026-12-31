@@ -253,6 +253,7 @@ src/modules/debtor/case-debtor.service.spec.ts
 src/modules/debtor/debtor-identity-format.spec.ts
 src/modules/debtor/ihbarname-summary.tenant-boundary.spec.ts
 src/modules/debtor/garnishment-notice-period.spec.ts
+src/modules/task/__tests__/reminder-source.spec.ts
 # K-EK-23: borcluya SMS / e-posta canli kipte sahte "gonderildi" kaydi uretmez
 src/modules/debtor/__tests__/debtor-communication-no-fake-success.spec.ts
 src/modules/debtor/quick-note-passive-writer.spec.ts

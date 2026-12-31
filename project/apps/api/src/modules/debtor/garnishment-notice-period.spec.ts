@@ -83,6 +83,16 @@ describe('89 ihbarname süresi tebliğ gününden sayılır', () => {
     expect(durum({ ihbarname89_1_date: gun('2026-11-02'), responseDate: gun('2026-11-12') }, '2026-12-31T09:00:00Z').message).toBe('Üçüncü şahıstan cevap alındı. 89/1 tebliğ günü girilmediği için cevabın süresinde olup olmadığı bilinmiyor.');
   });
 
+  it('kayıtlı cevap ihbarnamesizse, ihbarnameden ya da tebliğden önceyse söylenir (D05-Y3)', () => {
+    const not = (kayit: object) => durum(kayit, '2026-12-31T09:00:00Z').message;
+    const bas = 'Üçüncü şahıstan cevap alındı. ';
+    expect(not({ responseDate: gun('2020-01-01') })).toBe(`${bas}Kayıtlı ihbarname yok; kaydı kontrol edin.`);
+    const tebligli = { ihbarname89_1_date: gun('2026-12-01'), ihbarname89_1_served_on: gun('2026-12-07') };
+    expect(not({ ...tebligli, responseDate: gun('2020-01-01') })).toBe(`${bas}Cevap günü 01.01.2020, 89/1 gününden (01.12.2026) önce; kaydı kontrol edin.`);
+    expect(not({ ...tebligli, responseDate: gun('2026-12-03') })).toBe(`${bas}Cevap günü 03.12.2026, 89/1 tebliğ gününden (07.12.2026) önce; kaydı kontrol edin.`);
+    expect(not({ ...tebligli, responseDate: gun('2026-12-07') })).toBe('Üçüncü şahıstan cevap alındı');
+  });
+
   it('takvimi onaylanmamış yıl süreye giriyorsa not eklenir (D05-10)', () => {
     const kayit = { ...BIR, ihbarname89_1_served_on: gun('2027-01-11') };
     jest.useFakeTimers({ now: new Date('2027-01-12T09:00:00Z') });

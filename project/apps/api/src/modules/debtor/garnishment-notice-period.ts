@@ -98,14 +98,16 @@ export function answeredStage(record: NoticeRecord, responseDay: string): Notice
 }
 
 /**
- * Cevap süresinden sonra geldiyse ya da süresi bilinmiyorsa bunu söyler; geç cevabın sonucunu avukat değerlendirir.
+ * Cevap süresinden sonra geldiyse, süresi bilinmiyorsa ya da günü ihbarnameyle bağdaşmıyorsa bunu söyler; geç cevabın sonucunu avukat değerlendirir.
  *
  * <remarks>Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus().</remarks>
  */
 export function lateResponseNote(record: NoticeRecord, response: Date | string): string {
   const day = dayOf(response)!;
   const stage = answeredStage(record, day);
-  if (!stage) return '';
+  if (!stage) return '. Kayıtlı ihbarname yok; kaydı kontrol edin.';
+  const before = ([['gününden', noticeDayOf(record, stage)], ['tebliğ gününden', servedDayOf(record, stage)]] as const).find(([, start]) => start && day < start);
+  if (before) return `. Cevap günü ${showDay(new Date(day))}, ${noticeName(stage)} ${before[0]} (${showDay(new Date(before[1]!))}) önce; kaydı kontrol edin.`;
   const period = noticePeriod(record, stage);
   if (!period) return `. ${noticeName(stage)} tebliğ günü girilmediği için cevabın süresinde olup olmadığı bilinmiyor.`;
   return day > period.lastDay ? `. Cevap günü ${showDay(new Date(day))}, ${noticeName(stage)} süresi ${showDay(new Date(period.lastDay))} günü dolduktan sonra; avukat değerlendirsin.` : '';

@@ -208,7 +208,7 @@ export class ThirdPartyService {
     }
 
     // Gate-2: pasif CaseDebtor üzerinde operasyonel write engellenir (tarihsel read serbest).
-    await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, thirdParty.caseDebtorId);
+    await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(tenantId, thirdParty.caseDebtorId, { prisma: tx }); // işlem açıkken ikinci bağlantı istenmez
 
     const stage = dto.ihbarnameType;
     const name = noticeName(stage);
@@ -254,15 +254,15 @@ export class ThirdPartyService {
     if (previous !== served && actorUserId) {
       const { caseId } = await tx.caseDebtor.findFirstOrThrow({ where: { id: thirdParty.caseDebtorId, case: { tenantId } }, select: { caseId: true } });
       warned = await warnTasksOfServiceDate(tx, {
-        tenantId, caseId, caseDebtorId: thirdParty.caseDebtorId, tebligatId: noticeWarningSource(thirdPartyId, stage), from: previous, to: served, actorUserId, thirdPartyName: thirdParty.name,
+        tenantId, caseId, caseDebtorId: thirdParty.caseDebtorId, tebligatId: noticeWarningSource(thirdPartyId, stage), from: previous, to: served, actorUserId, thirdParty: { id: thirdPartyId, name: thirdParty.name },
       });
     }
     return { ...updated, taskWarningNote: taskWarningNote(warned).trim() || null };
   }
 
   /**
-   * Üçüncü kişinin cevabını, cevap günü yürüyen ihbarnameye yazar. Gün ileri tarihli olamaz; süresinden sonra gelen cevap kaydedilir ve
-   * durumda söylenir.
+   * Üçüncü kişinin cevabını, cevap günü yürüyen ihbarnameye yazar. Gün ileri tarihli ya da ilk ihbarnameden önce olamaz; hiç
+   * ihbarname kaydı yoksa cevap yazılmaz (zincir uyarısız kapanırdı). Süresinden sonra gelen cevap kaydedilir ve durumda söylenir.
    *
    * <remarks>Çağrıldığı yerler: ThirdPartyController.recordResponse() → POST /third-parties/:id/response.</remarks>
    */
@@ -289,7 +289,10 @@ export class ThirdPartyService {
     };
 
     const answered = answeredStage(thirdParty, responseDay);
-    if (answered) updateData[`ihbarname${answered}_status`] = "CEVAP_ALINDI";
+    if (!answered) throw new BadRequestException({ code: "IHBARNAME_TARIHI_EKSIK", message: "Bu üçüncü kişiye gönderilmiş ihbarname kayıtlı değil. Önce ihbarnamenin gününü yazın." });
+    const noticeDay = noticeDayOf(thirdParty, answered)!;
+    if (responseDay < noticeDay) throw new BadRequestException({ code: "CEVAP_GUNU_GECERSIZ", message: `Cevap günü (${showDay(new Date(responseDay))}), ${noticeName(answered)} gününden (${showDay(new Date(noticeDay))}) önce olamaz.` });
+    updateData[`ihbarname${answered}_status`] = "CEVAP_ALINDI";
 
     return this.prisma.thirdParty.update({
       where: { id: thirdPartyId },

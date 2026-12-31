@@ -12,6 +12,7 @@ import * as request from 'supertest';
 import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { appointFinanceManager, grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { withSingleConnectionApp } from '../../../../test/single-connection-app';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { CaseModule } from '../../case/case.module';
@@ -84,6 +85,14 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     const name = `Sentetik Banka ${seq}`;
     return { caseId, name, id: (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd.id, type: 'BANKA', name, address: 'Sentetik adres', ...data } as never })).id };
   }
+  /** Aynı dosyaya ikinci borçlu ve (verilirse) onun üçüncü kişisi. */
+  async function ikinciBorclu(caseId: string, uc?: Record<string, unknown>) {
+    const d = await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik İkinci Borçlu ${seq}` } as never });
+    const cd = await db.caseDebtor.create({ data: { caseId, debtorId: d.id, role: 'ASIL_BORCLU' } as never });
+    return { cdId: cd.id, ad: d.name, ucId: uc && (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd.id, type: 'BANKA', address: 'Sentetik adres', ...uc } as never })).id };
+  }
+  const zamanlayici = () => new SchedulerService(db as never, { record: () => undefined } as never, undefined!, undefined!, new CaseDebtorLifecycleGuardService(db as never), undefined!);
+  const uyariSayisi = (taskId: string) => db.taskServiceDateWarning.count({ where: { taskId } });
   const kaydet = async (id: string, body: object) => {
     const res = await post(`/third-parties/${id}/ihbarname`, body);
     return res.status === 201 ? 'KAYDEDİLDİ' : res.body.code;
@@ -215,7 +224,7 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     const tebligsiz = await mkThird(eski);
     const yeni = await mkThird({ ...eski, ihbarname89_1_served_on: new Date(once(2)) });
     const dolmus = await mkThird({ ...eski, ihbarname89_1_served_on: new Date(once(90)) });
-    const scheduler = new SchedulerService(db as never, { record: () => undefined } as never, undefined!, undefined!, new CaseDebtorLifecycleGuardService(db as never), undefined!);
+    const scheduler = zamanlayici();
     await scheduler.checkIhbarnameDeadlines();
     const gorev = async ({ caseId }: { caseId: string }) => (await db.task.findMany({ where: { caseId } })).map((task) => task.title);
     expect([await gorev(tebligsiz), await gorev(yeni), await gorev(dolmus)]).toEqual([[], [], [`89/2 İhbarname Gönder - ${dolmus.name}`]]);
@@ -228,5 +237,77 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     const { body } = await get('/third-parties/overdue');
     const liste = (body as { id: string }[]).map((row) => row.id);
     expect([tebligsiz.id, yeni.id, dolmus.id].map((id) => liste.includes(id))).toEqual([false, false, true]);
+  });
+
+  it('aynı adlı üçüncü kişi iki borçluda varsa her biri için ayrı görev açılır; eski sürümün görevi sahibine sayılır (D05-Y1)', async () => {
+    const gunler = { ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(90)) };
+    const bir = await mkThird(gunler);
+    const iki = await ikinciBorclu(bir.caseId, { ...gunler, name: bir.name });
+    const { fileNumber } = await db.case.findUniqueOrThrow({ where: { id: bir.caseId } });
+    // Eski sürümün açtığı, kaynağı yazılmamış görev İKİNCİ borçlunundur
+    const title = `89/2 İhbarname Gönder - ${bir.name}`;
+    const eski = await db.task.create({ data: { tenantId, caseId: bir.caseId, title, description: `${fileNumber} dosyasında ${iki.ad} için ${bir.name}'a 89/2 haciz ihbarnamesi gönderilmeli. Önceki ihbarname süresi doldu.`, status: 'IN_PROGRESS', dueDate: new Date(once(1)) } as never });
+    const gorevler = () => db.task.findMany({ where: { caseId: bir.caseId }, orderBy: { createdAt: 'asc' } });
+    for (let kosu = 0; kosu < 2; kosu++) {
+      await zamanlayici().checkIhbarnameDeadlines();
+      const rows = await gorevler();
+      expect(rows.map((row) => row.title)).toEqual([title, title]);
+      expect(rows[0].id).toBe(eski.id);
+      expect(rows[1].description).toContain('Sentetik Borçlu Ltd. için');
+    }
+    // Yalnız ikinci borçlunun üçüncü kişisinde gün düzelir: birincinin görevine uyarı yazılmaz
+    expect(await kaydet(iki.ucId!, { ihbarnameType: '89_1', servedOn: once(3) })).toBe('KAYDEDİLDİ');
+    const [ilk, sonra] = await gorevler();
+    expect([await uyariSayisi(ilk.id), await uyariSayisi(sonra.id)]).toEqual([1, 0]);
+    // Görev kapanınca iş sürüyorsa yenisi açılır
+    await db.task.update({ where: { id: sonra.id }, data: { status: 'COMPLETED' } });
+    await zamanlayici().checkIhbarnameDeadlines();
+    expect(await gorevler()).toHaveLength(3);
+  });
+
+  it('dış dosya takibinde aynı numara iki borçluda varsa iki görev açılır ve açıklama borçluyu yazar (D05-Y1)', async () => {
+    const { caseId } = await mkThird();
+    const ilk = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const iki = await ikinciBorclu(caseId);
+    for (const caseDebtorId of [ilk.id, iki.cdId]) {
+      await db.externalCase.create({ data: { tenantId, caseDebtorId, externalCaseNo: '2026/777', externalOffice: 'Sentetik İcra', counterpartyName: 'Sentetik Karşı Taraf', claimAmount: 777.43, attachmentStatus: 'HACIZ_KONDU', attachedAt: new Date(once(60)) } as never });
+    }
+    for (let kosu = 0; kosu < 2; kosu++) {
+      await zamanlayici().checkExternalCaseFollowups();
+      const metin = (await db.task.findMany({ where: { caseId } })).map((row) => row.description);
+      expect(metin).toHaveLength(2);
+      for (const ad of ['Sentetik Borçlu Ltd.', iki.ad]) expect(metin.filter((satir) => satir!.includes(ad))).toHaveLength(1);
+    }
+  });
+
+  it('tebliğ günü kaydı tek bağlantıyla da tamamlanır: işlem içindeki denetim ikinci bağlantı istemez (D05-Y2)', async () => {
+    const { id } = await mkThird({ ihbarname89_1_date: new Date(once(100)) });
+    await withSingleConnectionApp(() => buildScopeApp(() => db, [CaseModule, DebtorModule]), async (dar) => {
+      const res = await request(dar.getHttpServer()).post(`/third-parties/${id}/ihbarname`).set('x-test-user-id', user.sahip).send({ ihbarnameType: '89_1', servedOn: once(90) });
+      expect(res.status).toBe(201);
+    });
+  });
+
+  it('ihbarnamesi olmayan ya da ihbarnameden önceki güne yazılan cevap reddedilir (D05-Y3)', async () => {
+    const cevap = async (id: string, gun: number) => { const res = await post(`/third-parties/${id}/response`, { responseDate: once(gun), responseContent: 'Sentetik cevap' }); return [res.status, res.body.code ?? null]; };
+    const bos = await mkThird();
+    expect(await cevap(bos.id, 5)).toEqual([400, 'IHBARNAME_TARIHI_EKSIK']);
+    const { id } = await mkThird({ ihbarname89_1_date: new Date(once(30)), ihbarname89_1_served_on: new Date(once(25)) });
+    expect(await cevap(id, 31)).toEqual([400, 'CEVAP_GUNU_GECERSIZ']);
+    for (const kayit of [bos.id, id]) expect((await kisi(kayit)).responseDate).toBeNull();
+    expect(await cevap(id, 30)).toEqual([201, null]);
+  });
+
+  it('adı başka adın içinde geçen üçüncü kişide yalnız kendi görevi uyarılır (D05-Y4)', async () => {
+    const { caseId, id, name } = await mkThird({ ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(90)) });
+    const { caseDebtorId } = await kisi(id);
+    await db.thirdParty.create({ data: { tenantId, caseDebtorId, type: 'BANKA', name: `${name} Katılım`, address: 'Sentetik adres' } as never });
+    const gorev = (title: string) => db.task.create({ data: { tenantId, caseId, title, status: 'PENDING', dueDate: new Date(once(1)) } as never });
+    const kendi = [await gorev(`89/2 İhbarname Gönder - ${name}`), await gorev(`${name} ile görüş`), await gorev(`${name} ve ${name} Katılım listesi`)];
+    const oteki = [await gorev(`89/2 İhbarname Gönder - ${name} Katılım`), await gorev(`${name} Katılım ile görüş`), await gorev(`89/2 süresi: ${name} Katılım`)];
+    const res = await post(`/third-parties/${id}/ihbarname`, { ihbarnameType: '89_1', servedOn: once(3) });
+    expect([res.status, res.body.taskWarningNote]).toEqual([201, expect.stringContaining('3 açık görevin')]);
+    for (const row of kendi) expect([row.title, await uyariSayisi(row.id)]).toEqual([row.title, 1]);
+    for (const row of oteki) expect([row.title, await uyariSayisi(row.id)]).toEqual([row.title, 0]);
   });
 });
