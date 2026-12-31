@@ -19,6 +19,7 @@ import {
   type ProceedingKind,
   type ProceedingSelection,
   type ServerDraftPenalty,
+  templateTotalsBucket,
 } from './template-case-classification';
 import {
   buildTemplateTotalsCurrencyStatus,
@@ -63,7 +64,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
 import type { PrintedClaimAmounts } from './payment-order-parity';
-import { assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
+import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE, withAccruedInterest } from './accrued-interest';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
@@ -777,6 +779,7 @@ export class TemplateEngineService {
     }
     if (printsInterest) {
       // Soru 10-B: UYAP kodu eksikse yalnız UYAP'a yüklenen biçim durur; metin, Word ve PDF öteki bütün kapılardan geçer
+      if (interestDemanded) assertNoInterestOnInterest(caseRecord);
       if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo);
       if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
       // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
@@ -791,8 +794,19 @@ export class TemplateEngineService {
     }
     // Fark kapısından SONRA: UYAP ile fark önce kaydedilir. Ödeme / icra emri ve dilekçe dahil hiçbir belge eksik alacakla çıkmaz.
     if (documentType || purpose === 'PETITION') assertClaimFullyWritten(unwrittenClaim);
-    const outputGates = (prints: boolean) =>
-      assertFilingOutput({ caseRecord, claims, kind: selection.kind, interestInfo, demanded: interestDemanded, printsInterest: prints, engine });
+    // Soru 13-A: takip öncesi faiz ayrı satır olur, cümle takip gününden başlar. UYAP karşılaştırması ('CASE') kayıttaki ham günü okur.
+    let filed = { claims, interestInfo };
+    const outputGates = (prints: boolean) => {
+      if (interestDemanded) {
+        assertNoInterestOnInterest(caseRecord);
+        assertNoFxInterestBeforeFiling(interestInfo);
+        if (prints) assertEarlyStartConfirmed(caseRecord, filingDate, selection.kind);
+      }
+      const written = interestDemanded && !engine?.stop ? withAccruedInterest({ claims, interestInfo }, engine?.accrued) : { claims, interestInfo };
+      const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine });
+      if (document) filed = written;
+      return fx;
+    };
     let fxClaim = document ? outputGates(printsInterest) : null;
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {
@@ -908,9 +922,9 @@ export class TemplateEngineService {
           district: debtorDistrict,
         };
       }),
-      claimItems, 
-      totals,
-      interestInfo,
+      claimItems: filed.claims.claimItems,
+      totals: filed.claims.totals,
+      interestInfo: filed.interestInfo,
       ...(itemDemands ? { itemDemands } : {}),
       ...(fxClaim ? { fxClaim } : {}),
       ...(calculationRecordId ? { calculationRecordId } : {}),
@@ -1252,10 +1266,11 @@ export class TemplateEngineService {
     return { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) };
   }
 
-  /** Toplamın altına yazılan döviz satırları; TL dosyada ve dilekçede boştur. */
+  /** Toplamın altına yazılan döviz satırları ve taslak notları; TL dosyanın belgesinde ve dilekçede boştur. */
   private fxLines(data: TemplateData): string[] {
     if (data.fxClaim) return fxClaimLines(data.fxClaim, data.totals.currency);
-    return data.isDraft && isForeignCurrency(data.totals.currency) ? [DRAFT_FX_NOTICE] : [];
+    if (!data.isDraft) return [];
+    return [...(isForeignCurrency(data.totals.currency) ? [DRAFT_FX_NOTICE] : []), ...(data.interestInfo?.startsFrom === 'VADE' ? [DRAFT_ACCRUED_INTEREST_NOTICE] : [])];
   }
 
   private renderTemplate(template: any, data: TemplateData): string {
@@ -1392,7 +1407,9 @@ export class TemplateEngineService {
   private processLoops(content: string, data: TemplateData): string {
     const claimItemsRegex = /\{\{#each claimItems\}\}([\s\S]*?)\{\{\/each\}\}/g;
     content = content.replace(claimItemsRegex, (_match, template) => {
-      return data.claimItems.map((item, index) => {
+      // Senet satırı yalnız senet alacağını (asıl alacak) yazar: işlemiş faiz ya da masraf "senet alacağı" diye basılmaz
+      const principals = template.includes('BONO/SENET ALACAĞI') ? data.claimItems.filter((item) => templateTotalsBucket(item.type) === 'principal') : [];
+      return (principals.length > 0 ? principals : data.claimItems).map((item, index) => {
         let itemContent = template;
         itemContent = itemContent.replace(/\{\{@index\}\}/g, (index + 1).toString());
         itemContent = itemContent.replace(/\{\{description\}\}/g, item.description);

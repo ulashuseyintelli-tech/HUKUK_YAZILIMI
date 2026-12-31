@@ -335,24 +335,27 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
   });
 
   describe('takip talebi faizi motorla aynı başlangıçtan ister (T-05, K-23)', () => {
-    it('dayanağı seçilmiş takip öncesi başlangıç kendi günüyle yazılır; haciz yazısı aynı günden hesaplar', async () => {
+    it('dayanağı seçilmiş takip öncesi faiz tutarıyla yazılır, işleyecek faiz takip gününden istenir (soru 13-A); haciz yazısı aynı günden hesaplar', async () => {
       const caseId = await mkCase('a', FILED, [legal({ start: '2026-08-01' })]);
       const out = await outputs(caseId);
-      for (const text of [out.text, out.word, out.pdf]) expect(stripWhitespace(text)).toContain(stripWhitespace('ve 01.08.2026 tarihinden itibaren asıl alacağa işleyecek'));
-      expect(out.udf.startDates).toEqual([{ amount: 36_500, currency: 'TRY', date: '2026-08-01' }]);
+      // 36.500 × %31 × 14 / 365 = 434
+      for (const text of [out.text, out.word, out.pdf]) for (const part of ['434,00 TL İşlemiş faiz (01.08.2026 - 15.08.2026)', '36.934,00 TL tutarındaki', 've takip tarihinden itibaren asıl alacağa işleyecek']) expect(stripWhitespace(text)).toContain(stripWhitespace(part));
+      expect(out.udf).not.toHaveProperty('startDates');
       const { totals } = await engine(caseId);
       expect(documentText(await letter(caseId, 'seizure-notice'))).toContain(tl(totals!.remainingDebt!));
     });
 
-    it('takip öncesinde oran değişmişse tek oranlı cümle yazılmaz: belge dönemleri söyleyerek durur; işlemiş faiz kayıtlıysa ya da oran değişmemişse çıkar', async () => {
+    it('takip öncesinde oran değişmişse işlemiş faiz dönem dönem hesaplanan tutarla yazılır; tek oranlı cümle o döneme uygulanmaz (soru 13-A)', async () => {
       const changed = await mkCase('a', FILED, [legal({ start: '2026-07-01' })]);
-      const res = await takip(changed);
-      expect(codeOf(res)).toEqual({ status: 400, code: 'TAKIP_ONCESI_ORAN_DEGISIYOR' });
-      expect(jsonOf(res).message).toContain('01.07.2026 gününden yıllık %24; 31.07.2026 gününden yıllık %31');
-      expect(await records(changed)).toHaveLength(0);
-      expect((await get(`/uyap-export/validate/${changed}`)).body.errors[0]).toContain('takipten önce değişiyor');
+      const yazili = async (id: string, tutar: string) => {
+        const metin = String((await takip(id)).body.content);
+        for (const part of [`${tutar} TL İşlemiş faiz (01.07.2026 - 15.08.2026)`, 've takip tarihinden itibaren asıl alacağa işleyecek']) expect(metin).toContain(part);
+      };
+      await yazili(changed, '1.185,00'); // 30 gün × 24 TL + 15 gün × 31 TL
+      expect((await engine(changed)).totals).toBeDefined();
+      expect((await get(`/uyap-export/validate/${changed}`)).body.errors).toEqual([KAPI_ILETISI]);
       const schedule = [['2026-01-01', '2026-07-31', 20], ['2026-08-01', null, 30]].map(([validFrom, validTo, annualRatePercent]) => ({ kind: 'AKDI', currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik sözleşme m.5' }));
-      expect(codeOf(await takip(await mkCase('a', FILED, [{ code: 'CONTRACTUAL', schedule, start: '2026-07-01' }])))).toEqual({ status: 400, code: 'TAKIP_ONCESI_ORAN_DEGISIYOR' });
+      await yazili(await mkCase('a', FILED, [{ code: 'CONTRACTUAL', schedule, start: '2026-07-01' }]), '1.040,00'); // 31 gün × 20 TL + 14 gün × 30 TL
       for (const items of [[legal({ start: '2026-08-01' })], [legal({ start: '2026-07-01' }), recorded('INTEREST', 500)]]) {
         expect((await takip(await mkCase('a', FILED, items))).body.message).toBeUndefined();
       }
@@ -534,7 +537,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         for (const id of [tek, iki]) expect([codeOf(await takip(id)), codeOf(await order(id))]).toEqual(Array(2).fill({ status: 400, code: 'DOVIZ_TAKIP_ONCESI_FAIZ' }));
       });
 
-      it('takip gününden başlayan faiz, ayrı kayıtlı işlemiş faiz, faizsiz alacak, dövizde kalan talep ve vade kuru bu nedenle durmaz', async () => {
+      it('takip gününden başlayan faiz, ayrı kayıtlı işlemiş faiz, faizsiz alacak, dövizde kalan talep ve vade kuru bu nedenle durmaz; takip öncesi faiz tutarla istenir (soru 13-A)', async () => {
         const kapali = async (items: ItemInput[], extra: Record<string, unknown>) => {
           const id = await mkCase('a', FILED, items, extra);
           return [codeOf(await takip(id)), codeOf(await order(id)), codeOf(await get(`/documents/case/${id}/payment-order`))];
@@ -543,8 +546,11 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         expect(await kapali([early({ start: FILED })], form)).toEqual(cikar);
         expect(await kapali([early(), recorded('INTEREST', 22.43)], { ...form, fxTlEquivalent: 42_175.24 })).toEqual(cikar);
         expect(await kapali([recorded('PRINCIPAL', 1_000)], form)).toEqual(cikar);
-        expect(await kapali([{ ...item(), start: '2026-08-05' }], FX)).toEqual(cikar);
-        expect(await kapali([early({ start: '2026-08-05', due: '2026-08-05' })], { ...FX, fxClaimForm: 'VADE_KURU', exchangeDate: day('2026-08-05') })).toEqual(cikar);
+        // İşlemiş faiz (2,47 USD) toplama girer: kayıtlı Türk Lirası karşılığı da onu içermelidir
+        expect(await kapali([{ ...item(), start: '2026-08-05' }], FX)).toEqual(Array(3).fill({ status: 400, code: 'DOVIZ_TALEP_BILGISI_CELISKILI' }));
+        expect(await kapali([{ ...item(), start: '2026-08-05' }], { ...FX, fxTlEquivalent: 41_351.89 })).toEqual(cikar);
+        // Vade kuruyla çevrilen alacağın faizi Türk Lirasıdır; dövizli toplama satır olarak eklenemez, kalem istenir
+        expect(await kapali([early({ start: '2026-08-05', due: '2026-08-05' })], { ...FX, fxClaimForm: 'VADE_KURU', exchangeDate: day('2026-08-05') })).toEqual(Array(3).fill({ status: 400, code: 'ISLEMIS_FAIZ_KALEMI_GEREKLI' }));
       });
     });
 
@@ -621,35 +627,35 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     expect(out.xml).toContain('<InstrumentNo>SNT-77743</InstrumentNo>');
   });
 
-  /** İşlemiş faiz tutarı ayrı kalemse takip gününden, değilse kalemin kendi başlangıcından faiz istenir. */
+  /** İşlemiş faiz kayıtlı kalemden, yoksa hesap motorundan ayrı satır yazılır; işleyecek faiz takip gününden istenir (soru 13-A). */
   it.each<[string, number, number | null, string]>([
     ['faiz takipten önce başlıyor', 36_501.37, null, '2026-08-01'],
     ['işlemiş faiz ayrı kalem', 36_501.37, 777.43, FILED],
   ])('belge, ekran ve UYAP denetimi aynı tutarı, aynı başlangıcı ve aynı oranı verir: %s', async (_ad, principal, interest, start) => {
     const caseId = await mkCase('a', FILED, [legal({ amount: principal, start: '2026-08-01' }), ...(interest === null ? [] : [recorded('INTEREST', interest)])]);
-    const total = Math.round((principal + (interest ?? 0)) * 100) / 100;
-    const items = interest === null ? [principal] : [principal, interest];
+    const accrued = interest ?? 434.02; // 36.501,37 × %31 × 14 / 365
+    const total = Math.round((principal + accrued) * 100) / 100;
+    const items = [principal, accrued];
 
     const screen = (await get(`/cases/${caseId}/calculation-summary?date=2026-08-16`)).body.motorHesabi.paraBirimleri[0];
     const running = screen.donemler.filter((row: any) => row.bolum === 'ASIL_ALACAK');
     expect(screen).toMatchObject({ durum: 'HESAPLANDI', asilAlacak: principal });
-    if (interest !== null) expect(screen.takipOncesiFaiz).toBe(interest); // kayıtlı tutar; aynı dönem ikinci kez hesaplanmaz
+    expect(screen.takipOncesiFaiz).toBe(accrued); // ekran ile belge aynı tutar; aynı dönem ikinci kez hesaplanmaz
     expect(running[0]).toMatchObject({ baslangic: start, oranYuzde: 31, matrah: principal, oranSatiriId: rateIds.legal31 });
     expect(new Set(running.map((row: any) => row.oranYuzde))).toEqual(new Set([31]));
 
     const out = await outputs(caseId);
-    const dd = start.split('-').reverse().join('.');
     for (const text of [out.text, out.word, out.pdf]) {
       const flat = stripWhitespace(text);
-      for (const part of [...items.map((amount) => `${tl(amount)} TL`), `${tl(total)} TL tutarındaki alacağın`, 'YILLIK %31,00 (YASAL)', start === FILED ? 've takip tarihinden itibaren asıl alacağa' : `ve ${dd} tarihinden itibaren asıl alacağa`]) expect(flat).toContain(stripWhitespace(part));
+      for (const part of [...items.map((amount) => `${tl(amount)} TL`), `${tl(total)} TL tutarındaki alacağın`, 'YILLIK %31,00 (YASAL)', 've takip tarihinden itibaren asıl alacağa']) expect(flat).toContain(stripWhitespace(part));
     }
     expect(out.xml).toContain(`<Total>${total}</Total>`);
     expect(out.xml).toContain(`<RateId>${rateIds.legal31}</RateId>`);
-    expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts).toMatchObject({ principal, interest: interest ?? 0, total });
+    expect((await get(`/documents/case/${caseId}/preview-data`)).body.amounts).toMatchObject({ principal, interest: accrued, total });
     for (const emir of [String((await order(caseId)).body.content), documentText(await binary(`/documents/case/${caseId}/payment-order`))]) expect(emir).toContain(tl(total));
 
     const uyap = await eTakipXml(app, caseId, t.a, admin.a);
-    expect([...uyap.matchAll(/alacakKalemTutar="([\d.]+)"/g)].map(([, amount]) => Number(amount))).toEqual(items);
+    expect([...uyap.matchAll(/alacakKalemTutar="([\d.]+)"/g)].map(([, amount]) => Number(amount))).toEqual(interest === null ? [principal] : items); // UYAP dosyası (kapalı) kaydı yazar: türetilen satır yok, faiz kendi gününden
     expect(faizBaslangiclari(uyap)).toEqual([start]); // yalnız asıl alacak; işlemiş faize ayrıca faiz yazılmaz
     expect((await get(`/uyap-export/validate/${caseId}`)).body.errors).toEqual([KAPI_ILETISI]); // öteki denetimlerde neden yok
     // Karşılaştırma burada GERÇEK kodla koşar: tür, başlangıç ve kalem aynıdır; kaleme yazılmayan kanuni faiz oranını iki taraf da

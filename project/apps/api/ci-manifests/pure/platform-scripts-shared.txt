@@ -370,6 +370,7 @@ src/modules/template-engine/__tests__/template-engine-passive-policy.spec.ts
 # rol/unvan, DocumentArtifact + denetim, istemci önizlemesi TASLAK; controller PII-log statik guard'ı.
 src/modules/template-engine/__tests__/payment-order-notice.spec.ts
 src/modules/template-engine/__tests__/payment-order-parity.spec.ts
+src/modules/template-engine/__tests__/accrued-interest.spec.ts
 src/modules/template-engine/__tests__/template-leftover-marks.spec.ts
 src/modules/template-engine/__tests__/template-engine-proceeding-selection.spec.ts
 src/modules/template-engine/__tests__/template-engine-controller-no-pii-log.static.spec.ts

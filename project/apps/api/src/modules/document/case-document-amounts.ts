@@ -25,7 +25,8 @@ import {
   readFilingSelection,
   type FilingClaims,
 } from '../template-engine/filing-claims';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertWrittenRatesMatchTable, readFilingEngine } from '../template-engine/filing-output-gates';
+import { withAccruedInterest } from '../template-engine/accrued-interest';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from '../template-engine/filing-output-gates';
 import { isConvertingForm, isForeignCurrency, type FxClaimOutput } from '../template-engine/fx-claim-output';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
@@ -99,11 +100,17 @@ export async function readCaseDocumentAmounts(
       // ücreti) faiz öteki kalemlere istenir; aynı denetim geçerlidir.
       if (!deps.rates) throw new InterestRateUnavailableError('SOURCE_UNREADABLE');
       const engine = await readFilingEngine(deps.caseBalance, tenantId, caseRecord, claims, { prisma: deps.prisma, actorUserId });
-      const interestInfo = await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims, undefined, engine);
-      const amounts = known(recordedInterest, interestInfo);
+      const { kind } = (await readFilingSelection(deps.prisma, caseRecord)).selection;
+      const raw = await filingInterestOf(deps.prisma, deps.rates, tenantId, caseRecord, claims, kind, engine);
+      const accrues = raw.accrual === 'ACCRUES';
+      if (accrues) assertNoFxInterestBeforeFiling(raw);
+      // Soru 13-A: takip gününe kadar işlemiş faiz takip talebindeki gibi ayrı tutardır; okunamıyorsa tutar yazılmaz
+      const { claims: filed, interestInfo } = accrues && !engine?.stop ? withAccruedInterest({ claims, interestInfo: raw }, engine?.accrued) : { claims, interestInfo: raw };
+      const amounts: CaseDocumentAmounts = { ...known(filed.totals.interest, interestInfo), claims: filed };
       try {
-        const fx = assertFilingOutput({ caseRecord, claims, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine });
-        if (interestInfo.accrual === 'ACCRUES') assertWrittenRatesMatchTable(caseRecord, currency, interestInfo, engine);
+        if (accrues) assertEarlyStartConfirmed(caseRecord, claims.filingDate, kind);
+        const fx = assertFilingOutput({ caseRecord, claims: filed, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine });
+        if (accrues) assertWrittenRatesMatchTable(caseRecord, currency, interestInfo, engine);
         return { ...amounts, ...(fx ? { fx } : {}), ...(claims.filingDate ? { calculation: { hesapGunu: addDays(claims.filingDate, 1) } } : {}) };
       } catch (error) {
         // Takip günündeki tutarlar bilinir; önizleme onları ve nedeni gösterir, belge durur

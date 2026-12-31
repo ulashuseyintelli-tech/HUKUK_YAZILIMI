@@ -63,6 +63,8 @@ export interface TemplateInterestInfo {
   rateStop?: string;
   /** Takip kuruyla çevrilen alacakta faizin takipten önceki başlangıcı: o süre döviz faizidir, belge durur (`assertNoFxInterestBeforeFiling`). */
   fxInterestBeforeFiling?: string;
+  /** Yalnız bir kalemin faizi takipten önce başlıyorsa: faizi istenen kalemlerin günleri. İşlemiş faiz satırı bundan kurulur (`withAccruedInterest`); belgeye basılmaz. */
+  itemStarts?: Array<{ claimItemId: string; amount: number; currency: string; date: string }>;
   /** Yalnız kalemlerin türü, oranı ya da başlangıcı farklıyken: UYAP karşılaştırması bunu kalem kalem okur; belgeye basılmaz. */
   itemDemands?: ItemInterestDemand[];
 }
@@ -197,14 +199,17 @@ export function claimedInterestStart(
   filingDate: string,
   beforeFiling: boolean,
   ownStart = false,
-): Pick<TemplateInterestInfo, 'startsFrom' | 'startDates'> {
+): Pick<TemplateInterestInfo, 'startsFrom' | 'startDates' | 'itemStarts'> {
   const accruing = items
     .filter((item) => item.kind !== 'NO_INTEREST')
     .map((item) => (beforeFiling ? item : { ...item, dueDate: undefined, startDate: item.startDate && (ownStart || item.startDate > filingDate) ? item.startDate : filingDate }));
   if (accruing.length === 0) return {};
-  if (accruing.every((item) => !item.startDate || item.startDate === item.dueDate)) return { startsFrom: 'VADE' };
+  const itemStarts = accruing.map((item) => ({ claimItemId: item.claimItemId, amount: item.amount, currency: item.currency, date: ownInterestStart(item, filingDate) }));
+  const early = itemStarts.some(({ date }) => date < filingDate) ? { itemStarts } : {};
+  if (accruing.every((item) => !item.startDate || item.startDate === item.dueDate)) return { startsFrom: 'VADE', ...early };
   if (accruing.every((item) => item.startDate === filingDate)) return {};
   return {
+    ...early,
     startsFrom: 'DATES',
     startDates: accruing.map((item) => ({ amount: item.amount, currency: item.currency, date: ownInterestStart(item, filingDate) })),
   };

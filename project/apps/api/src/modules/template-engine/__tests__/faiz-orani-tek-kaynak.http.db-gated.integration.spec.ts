@@ -186,10 +186,10 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   const YAZILAMAYAN_KALEM = 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED';
 
   /** Kalemlerin türü, oranı ya da başlangıcı farklı: takip talebi her tutarı kendi günü ve oranıyla yazar; UYAP uçları kendi nedeniyle kapalıdır (dışa aktarım nedenleri kodsuz listeler; GO-06H, 2). */
-  const expectPerItem = async (caseId: string, clause: string, uyap: { xml: string; aktarim: string | undefined } = { xml: KAPI, aktarim: KAPI }) => {
+  const expectPerItem = async (caseId: string, clause: string | string[], uyap: { xml: string; aktarim: string | undefined } = { xml: KAPI, aktarim: KAPI }) => {
     const claim = await get(`/template-engine/takip-talebi/case/${caseId}`);
     expect({ status: claim.status, code: claim.body.code }).toEqual({ status: 200, code: undefined });
-    expect(claim.body.content).toContain(clause);
+    for (const part of [clause].flat()) expect(claim.body.content).toContain(part);
     const codes = await Promise.all([`/uyap/xml/case/${caseId}`, `/uyap-export/download/${caseId}`].map(async (path) => { const res = await get(path); return [res.status, res.body.code ?? res.body.error]; }));
     expect(codes).toEqual([[400, uyap.xml], [400, uyap.aktarim]]);
   };
@@ -461,18 +461,21 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       expect(doc.pdf).toContain(stripWhitespace(phrase));
     });
 
-    it.each<[string, Record<string, unknown>, string, RegExp]>([
-      ['faiz başlangıcı vadeden farklı: kayıtlı gün', { interestStartDate: day('2026-02-10') }, '10.02.2026 tarihinden', /<StartsFrom>DATES<\/StartsFrom>\s*<StartDate>2026-02-10</],
-      ['faiz başlangıcı vadeyle aynı: vade', { interestStartDate: day('2026-01-15') }, 'vade tarihinden', /<StartsFrom>VADE</],
-      ['faiz başlangıcı yazılmamış: vade', {}, 'vade tarihinden', /<StartsFrom>VADE</],
-    ])('kambiyo senet dosyasında talep cümlesi Due satırının faiz başlangıcını yazar — %s', async (_name, due, start, xml) => {
+    // Soru 13-A: işlemiş faiz ayrı kalemdir. Kalem kaydı olmayan dosyada tutarı motor hesaplamaz: kalem girilene kadar belge durur (B)
+    it.each<[string, Record<string, unknown>]>([
+      ['faiz başlangıcı vadeden farklı', { interestStartDate: day('2026-02-10') }],
+      ['faiz başlangıcı vadeyle aynı', { interestStartDate: day('2026-01-15') }],
+      ['faiz başlangıcı yazılmamış', {}],
+    ])('kambiyo senet dosyasında takip öncesi faizin tutarı yazılı değilse belge durur, işlemiş faiz girilince takip gününden ister — %s', async (_name, due) => {
       const caseId = await mkDueCase('2026-07-01', [{ interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, dueDate: day('2026-01-15'), ...due }], { type: 'BOND', proceedingType: 'CAMBIO' });
+      const yollar = [`/template-engine/takip-talebi/case/${caseId}`, ...['word', 'pdf', 'xml', 'udf'].map((format) => `/template-engine/case/${caseId}/${format}?type=takip-talebi`), `/template-engine/odeme-emri/case/${caseId}`, `/documents/case/${caseId}/payment-order`];
+      for (const yol of yollar) expect({ yol, code: jsonOf(await binary(yol)).code }).toEqual({ yol, code: 'ISLEMIS_FAIZ_KALEMI_GEREKLI' });
+      await db.due.create({ data: { caseId, type: 'INTEREST', amount: 777.43, currency: 'TRY', description: 'İşlemiş faiz', dueDate: day('2026-07-01') } as never });
       const doc = await outputs(caseId);
-      const phrase = ` ve ${start} itibaren asıl alacağa işleyecek (YILLIK`;
-      expect(doc.text).toContain(phrase);
-      expect(doc.word).toContain(phrase);
+      const phrase = ' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK';
+      for (const body of [doc.text, doc.word]) for (const part of [phrase, '777,43 TL']) expect(body).toContain(part);
       expect(doc.pdf).toContain(stripWhitespace(phrase));
-      expect(doc.xml).toMatch(xml);
+      expect(doc.xml).not.toContain('<StartsFrom>');
     });
 
     it('kalem türü yazılı değilse dosya düzeyi faiz türü kullanılır; türleri farklı kalemler karşılaştırılamaz, belge durur', async () => {
@@ -642,23 +645,29 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       const expectLetters = async (caseId: string, total: number) => {
         for (const name of PRINTING) expect({ name, found: documentText(await letter(caseId, name)).includes(tl(total)) }).toEqual({ name, found: true });
       };
-      const expectClause = async (caseId: string, start: string) => {
+      /** Soru 13-A: vadeden takibe kadarki faiz ayrı tutardır (`accrued`), işleyecek faiz takip gününden istenir. */
+      const expectClause = async (caseId: string, accrued?: string) => {
         const doc = await outputs(caseId);
-        for (const body of [doc.text, doc.word]) expect(body).toContain(` ve ${start} itibaren asıl alacağa işleyecek (YILLIK`);
-        expect(doc.pdf).toContain(stripWhitespace(`ve ${start} itibaren asıl alacağa`));
+        for (const body of [doc.text, doc.word, doc.pdf]) {
+          expect(stripWhitespace(body)).toContain(stripWhitespace('ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK'));
+          if (accrued) expect(stripWhitespace(body)).toContain(stripWhitespace(accrued));
+          else expect(body).not.toMatch(/İşlemiş faiz \(/i);
+        }
+        expect(doc.text).not.toMatch(/TL BONO\/SENET ALACAĞI\s*$/m); // işlemiş faiz "senet alacağı" diye yazılmaz
         return doc;
       };
 
-      it('vadeden istenen faiz: metin, Word ve PDF "vade tarihinden" der; müzekkere, satış talebi ve ihbarnameler vadeden belge gününe kadar yazar', async () => {
+      it('vadeden istenen faiz: metin, Word ve PDF takibe kadarki tutarı ayrı satır yazar; müzekkere, satış talebi ve ihbarnameler vadeden belge gününe kadar yazar', async () => {
         const caseId = await mkCase('a', '2025-01-01', [note()], SENET);
-        const doc = await expectClause(caseId, 'vade tarihinden');
-        expect(doc.udf).toMatchObject({ startsFrom: 'VADE' });
-        expect(doc.xml).toContain('<StartsFrom>VADE</StartsFrom>');
+        const doc = await expectClause(caseId, '365,00 TL İşlemiş faiz (22.12.2024 - 01.01.2025)');
+        expect(doc.udf.startsFrom).toBeUndefined();
+        expect(doc.xml).not.toContain('<StartsFrom>');
+        expect(doc.xml).toContain('<Total>36865</Total>');
         await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
         const engine = (await get(`/interest-engine/case/${caseId}/balance?asOfDate=${turkeyToday()}`)).body.currencyResults[0].result;
         expect(engine).toMatchObject({ preEnforcementInterest: 365, totalInterest: 36.5 * daysFrom('2024-12-22') });
         // Ödeme emri takip talebindeki tutarı taşır (İİK 60/1)
-        expect(documentText(await binary(`/documents/case/${caseId}/payment-order`))).toContain(tl(36_500));
+        expect(documentText(await binary(`/documents/case/${caseId}/payment-order`))).toContain(tl(36_865));
       });
 
       it('değişken oranda vadeden takibe kadarki dönem kendi oranıyla yazılır', async () => {
@@ -666,7 +675,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         const late = await mkRate('TTK_1530', 0.31, '2026-07-31', '2099-12-31');
         try {
           const caseId = await mkCase('a', '2026-07-01', [{ code: 'TTK_1530', start: '2026-01-15', due: '2026-01-15' }], SENET);
-          await expectClause(caseId, 'vade tarihinden');
+          await expectClause(caseId, '4.008,00 TL İşlemiş faiz (15.01.2026 - 01.07.2026)'); // 167 gün × 24 TL
           await expectLetters(caseId, 36_500 + 24 * 197 + 31 * daysFrom('2026-07-31')); // 15.01 – 30.07.2026: 197 gün
         } finally {
           await db.rateSchedule.deleteMany({ where: { id: { in: [early, late] } } });
@@ -693,15 +702,15 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
       });
 
-      it('faiz başlangıcı vadeden farklıysa cümle kayıtlı günü yazar; birden çok senette her tutar kendi günüyle', async () => {
+      it('faiz başlangıcı vadeden farklıysa işlemiş faiz kayıtlı günden hesaplanır; birden çok senette her senedin faizi ayrı satırdır', async () => {
         const single = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' })], SENET);
-        await expectClause(single, '27.12.2024 tarihinden');
+        await expectClause(single, '182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)');
         await expectLetters(single, 36_500 + 36.5 * daysFrom('2024-12-27'));
         const two = await mkCase('a', '2025-01-01', [note({ start: '2024-12-27' }), note({ amount: 3_650 })], SENET);
-        await expectPerItem(two, '36.500,00 TL için 27.12.2024, 3.650,00 TL için 22.12.2024 tarihinden itibaren', { xml: YAZILAMAYAN_KALEM, aktarim: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE' });
+        await expectPerItem(two, ['182,50 TL İşlemiş faiz (27.12.2024 - 01.01.2025)', '36,50 TL İşlemiş faiz (22.12.2024 - 01.01.2025)', ' ve takip tarihinden itibaren'], { xml: YAZILAMAYAN_KALEM, aktarim: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE' });
         await expectLetters(two, 40_150 + 36.5 * daysFrom('2024-12-27') + 3.65 * daysFrom('2024-12-22'));
         const filing = await mkCase('a', '2025-01-01', [note({ start: '2025-01-01' })], SENET);
-        await expectClause(filing, 'takip tarihinden');
+        await expectClause(filing);
         await expectLetters(filing, 36_500 + 36.5 * daysFrom('2025-01-01'));
       });
 
@@ -710,7 +719,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         const byInstrument = await mkCase('a', '2025-01-01', [note()], { proceedingType: 'CAMBIO', principalAmount: 36_500 });
         await db.caseInstrument.create({ data: { tenantId: t.a, caseId: byInstrument, instrumentType: 'SENET', serialNo: 'S1', amount: 36_500, issueDate: day('2024-11-22'), maturityDate: day('2024-12-22') } as never });
         for (const caseId of [byLabel, byInstrument]) {
-          await expectClause(caseId, 'vade tarihinden');
+          await expectClause(caseId, '365,00 TL İşlemiş faiz (22.12.2024 - 01.01.2025)');
           await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
         }
         for (const extra of [{ type: 'CHECK', proceedingType: 'CAMBIO' }, { type: 'BOND' }]) {
@@ -721,9 +730,10 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
             await db.claimItem.deleteMany({ where: { caseId, itemType: 'CHECK_PENALTY' } });
             expect((await get(`/template-engine/takip-talebi/case/${caseId}`)).body.code).toBe('CEK_TAZMINATI_KALEMI_YOK');
             const word = wordText((await binary(`/template-engine/case/${caseId}/word?type=takip-talebi`)).body as Buffer);
-            expect(word).toContain(' ve 22.12.2024 tarihinden itibaren asıl alacağa işleyecek (YILLIK');
+            expect(word).toContain(' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK');
+            expect(stripWhitespace(word)).toContain(stripWhitespace('365,00 TL İşlemiş faiz (22.12.2024 - 01.01.2025)'));
           } else {
-            await expectClause(caseId, '22.12.2024 tarihinden'); // "vade" sözü yalnız senette; gün hesap motorununkidir (§3B)
+            await expectClause(caseId, '365,00 TL İşlemiş faiz (22.12.2024 - 01.01.2025)'); // gün hesap motorununkidir (§3B)
           }
           await expectLetters(caseId, 36_500 + 36.5 * daysFrom('2024-12-22'));
         }
@@ -919,12 +929,13 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       });
 
       it.each<[string, ItemInput[], string, string]>([
-        ['kayıtlı faiz yok: kaydın kendi günü', [], '2026-02-10', '10.02.2026'],
-        ['kayıtlı işlemiş faiz', [recorded('INTEREST', 240)], '2026-07-01', 'takip'],
-        ['feragat edilmiş işlemiş faiz', [recorded('INTEREST', 240, { status: 'WAIVED' })], '2026-07-01', 'takip'],
-      ])('kambiyo senet dosyasında e-Takip XML başlangıcı takip talebinin cümlesiyle aynıdır — %s', async (_name, interest, start, printed) => {
+        ['kayıtlı faiz yok: XML kaydın kendi gününü, takip talebi işlemiş faizi ayrı satır yazar', [], '2026-02-10', '3.384,00 TL İşlemiş faiz (10.02.2026 - 01.07.2026)'],
+        ['kayıtlı işlemiş faiz', [recorded('INTEREST', 240)], '2026-07-01', '240,00 TL'],
+        ['feragat edilmiş işlemiş faiz', [recorded('INTEREST', 240, { status: 'WAIVED' })], '2026-07-01', '36.500,00 TL tutarındaki'],
+      ])('kambiyo senet dosyasında e-Takip XML başlangıcı ile takip talebi aynı dönemi iki kez istemez — %s', async (_name, interest, start, printed) => {
         const caseId = await mkCase('a', '2026-07-01', [legal({ start: '2026-02-10', due: '2026-01-15' }), ...interest], { type: 'BOND', proceedingType: 'CAMBIO' });
-        expect((await outputs(caseId)).text).toContain(` ve ${printed} tarihinden itibaren asıl alacağa işleyecek (YILLIK`);
+        const { text } = await outputs(caseId);
+        for (const part of [printed, ' ve takip tarihinden itibaren asıl alacağa işleyecek (YILLIK']) expect(text).toContain(part);
         expect(await eTakipStarts(caseId, SENET_ENGELI.code)).toEqual([start]);
       });
 
