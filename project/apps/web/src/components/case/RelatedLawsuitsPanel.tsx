@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AddressWarningList } from "./AddressWarningList";
+import { DocumentSubjectChoice } from './DocumentSubjectChoice';
 
 // ============================================
 // TİPLER
@@ -150,7 +151,9 @@ export function RelatedLawsuitsPanel({
   });
   const [saving, setSaving] = useState(false);
   const [generatingDoc, setGeneratingDoc] = useState(false);
-  const [generatedDoc, setGeneratedDoc] = useState<{ title: string; content: string; addressWarnings?: string[] } | null>(null);
+  const [generatedDoc, setGeneratedDoc] = useState<{ title: string; content: string; addressWarnings?: string[]; warnings?: string[]; instrumentId?: string } | null>(null);
+  /** Birden çok karşılıksız çek varken dilekçenin hangisi için hazırlanacağı sorulur. */
+  const [checkChoices, setCheckChoices] = useState<Array<{ id: string; serialNo?: string; bankName?: string; amount?: string; currency?: string }>>([]);
   
   // Düzenleme modu - açılmış dava bilgilerini güncelleme
   const [editingLawsuit, setEditingLawsuit] = useState<OpenedLawsuit | null>(null);
@@ -195,19 +198,21 @@ export function RelatedLawsuitsPanel({
         notes: '',
       });
       setGeneratedDoc(null);
+      setCheckChoices([]);
       setEditingLawsuit(null);
     }
   };
 
   // Dilekçe oluştur
-  const handleGenerateDocument = async () => {
+  const handleGenerateDocument = async (instrumentId?: string) => {
     if (!selectedLawsuit) return;
     
     setGeneratingDoc(true);
+    setCheckChoices([]);
     try {
       if (selectedLawsuit.lawsuit.code === 'KARSILIKSIZ_CEK') {
-        const response = await api.get(`/related-lawsuits/generate/karsiliksiz-cek/${caseId}`);
-        setGeneratedDoc({ ...response.data.document, addressWarnings: response.data.addressWarnings });
+        const response = await api.get(`/related-lawsuits/generate/karsiliksiz-cek/${caseId}${instrumentId ? `?instrumentId=${encodeURIComponent(instrumentId)}` : ''}`);
+        setGeneratedDoc({ ...response.data.document, addressWarnings: response.data.addressWarnings, instrumentId });
       } else {
         // Diğer davalar için genel şablon
         setGeneratedDoc({
@@ -216,6 +221,11 @@ export function RelatedLawsuitsPanel({
         });
       }
     } catch (err: any) {
+      if (err.body?.code === 'CEK_SECILMEDI' && err.body.cekler?.length) {
+        setGeneratedDoc(null);
+        setCheckChoices(err.body.cekler);
+        return;
+      }
       console.error('Dilekçe oluşturulamadı:', err);
       alert('Dilekçe oluşturulurken hata oluştu: ' + (err.message || 'Bilinmeyen hata'));
     } finally {
@@ -268,7 +278,7 @@ export function RelatedLawsuitsPanel({
     
     try {
       const response = await api.get(
-        `/related-lawsuits/generate/karsiliksiz-cek/${caseId}/word`,
+        `/related-lawsuits/generate/karsiliksiz-cek/${caseId}/word${generatedDoc?.instrumentId ? `?instrumentId=${encodeURIComponent(generatedDoc.instrumentId)}` : ''}`,
         { responseType: 'blob' }
       );
       
@@ -612,7 +622,7 @@ export function RelatedLawsuitsPanel({
               {/* Aksiyon Butonları */}
               <div className="flex gap-2">
                 <button
-                  onClick={handleGenerateDocument}
+                  onClick={() => handleGenerateDocument()}
                   disabled={generatingDoc}
                   className="flex-1 flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium bg-purple-600 text-white rounded hover:bg-purple-700 disabled:opacity-50"
                 >
@@ -626,6 +636,13 @@ export function RelatedLawsuitsPanel({
               </div>
 
               {/* Oluşturulan Dilekçe */}
+              <DocumentSubjectChoice
+                question="Dosyada birden çok karşılıksız çek var; her çek için ayrı dilekçe gerekir. Dilekçe hangi çek için hazırlansın?"
+                options={checkChoices.map(({ id, serialNo, bankName, amount, currency }) => ({ id, label: [`Çek ${serialNo || '(seri no kayıtlı değil)'}`, bankName, amount && `${amount} ${currency ?? ''}`.trim()].filter(Boolean).join(' - ') }))}
+                disabled={generatingDoc}
+                onChoose={handleGenerateDocument}
+              />
+
               {generatedDoc && (
                 <div className="border rounded-lg overflow-hidden">
                   <div className="bg-gray-100 px-3 py-2 flex items-center justify-between">
@@ -640,7 +657,7 @@ export function RelatedLawsuitsPanel({
                       </button>
                     </div>
                   </div>
-                  <AddressWarningList warnings={generatedDoc.addressWarnings} />
+                  <AddressWarningList warnings={[...(generatedDoc.warnings ?? []), ...(generatedDoc.addressWarnings ?? [])]} />
                   <div className="p-3 bg-white max-h-60 overflow-y-auto">
                     <pre className="text-[10px] whitespace-pre-wrap font-mono text-gray-700">
                       {generatedDoc.content}
