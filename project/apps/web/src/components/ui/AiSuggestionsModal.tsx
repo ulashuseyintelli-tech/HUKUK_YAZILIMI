@@ -11,9 +11,11 @@ interface AiSuggestion {
   estimatedImpact: string;
 }
 
+/** Borç hesaplanamadıysa olasılık ve süre boştur; nedeni `unavailableReason` (S30). */
 interface AiPrediction {
-  collectionProbability: number;
-  estimatedDays: number;
+  collectionProbability: number | null;
+  estimatedDays: number | null;
+  unavailableReason?: string;
   riskFactors: string[];
   recommendations: string[];
 }
@@ -180,6 +182,9 @@ export function AiSuggestionsModal({
               {/* Tahsilat Olasılığı */}
               <div className="bg-gradient-to-r from-green-50 to-emerald-50 rounded-xl p-6 border border-green-200">
                 <h4 className="font-semibold text-gray-900 mb-4">Tahsilat Olasılığı</h4>
+                {prediction.collectionProbability === null ? (
+                  <p className="text-sm text-gray-700">{prediction.unavailableReason ?? 'Tahsilat olasılığı hesaplanamadı.'}</p>
+                ) : (<>
                 <div className="flex items-end gap-4">
                   <span className={`text-5xl font-bold ${
                     prediction.collectionProbability >= 70 ? 'text-green-600' :
@@ -200,8 +205,9 @@ export function AiSuggestionsModal({
                   </div>
                 </div>
                 <p className="text-sm text-gray-600 mt-3">
-                  Tahmini süre: <span className="font-semibold">{prediction.estimatedDays} gün</span>
+                  Tahmini süre: <span className="font-semibold">{prediction.estimatedDays === null ? 'hesaplanamadı' : `${prediction.estimatedDays} gün`}</span>
                 </p>
+                </>)}
               </div>
 
               {/* Risk Faktörleri */}

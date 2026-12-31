@@ -7,6 +7,7 @@ import { sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '
 import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { readComputedCaseDebt } from '../policy-engine/case-debt-metrics';
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from '../report/report-interest';
 
 export interface AiSuggestion {
@@ -17,9 +18,11 @@ export interface AiSuggestion {
   estimatedImpact: string;
 }
 
+/** Borç hesaplanamadıysa (S30-A) olasılık ve süre null döner, `unavailableReason` nedenini taşır. */
 export interface AiPrediction {
-  collectionProbability: number;
-  estimatedDays: number;
+  collectionProbability: number | null;
+  estimatedDays: number | null;
+  unavailableReason?: string;
   riskFactors: string[];
   recommendations: string[];
 }
@@ -77,6 +80,12 @@ export class AiService {
     const caseData = await this.getCaseWithDetails(tenantId, caseId);
     if (!caseData) {
       throw new Error('Case not found');
+    }
+
+    // S30-A: hesaplanamayan borç için olasılık üretilmez; model de çağrılmaz.
+    const debt = await readComputedCaseDebt(this.prisma, this.caseBalance, { tenantId, caseId });
+    if (debt.unavailableReason) {
+      return { collectionProbability: null, estimatedDays: null, riskFactors: [], recommendations: [], unavailableReason: `Tahsilat olasılığı hesaplanamadı. ${debt.unavailableReason}` };
     }
 
     if (this.openai) {
@@ -183,8 +192,9 @@ export class AiService {
       });
 
       return {
-        collectionProbability: parsed.collectionProbability || 50,
-        estimatedDays: parsed.estimatedDays || 90,
+        collectionProbability: typeof parsed.collectionProbability === 'number' ? parsed.collectionProbability : null,
+        estimatedDays: typeof parsed.estimatedDays === 'number' ? parsed.estimatedDays : null,
+        ...(typeof parsed.collectionProbability === 'number' ? {} : { unavailableReason: 'Tahsilat olasılığı hesaplanamadı. Yapay zekâ hizmeti olasılık bildirmedi.' }),
         riskFactors: parsed.riskFactors || [],
         recommendations: parsed.recommendations || [],
       };
@@ -228,7 +238,7 @@ ${[
   `- Kalan Borç: ${moneyOr(splitReason ? null : totals?.remainingDebt, currency, debtUnavailableReason(interest) ?? splitReason)}`,
   ...others.map((row) => `- Kalan Borç (${row.currency}): ${moneyOr(splitReason ? null : row.remainingDebt, row.currency, row.reason ?? splitReason)}`),
 ].join('\n')}
-- Risk Skoru: ${caseData.riskScore || 'Hesaplanmadı'}
+- Risk Skoru: ${caseData.riskScore ?? 'Hesaplanamadı'}
 - Otomatik Mod: ${caseData.isAutoMode ? 'Açık' : 'Kapalı'}
 
 BORÇLU BİLGİLERİ:
@@ -267,7 +277,7 @@ ${[
 ].join('\n')}
 - Tahsil Edilen: ${money(totalCollected, currency)}
 - Tahsilat Oranı: ${principal > 0 ? ((totalCollected / principal) * 100).toFixed(1) : 0}% (ana paraya göre)
-- Risk Skoru: ${caseData.riskScore || 50}
+- Risk Skoru: ${caseData.riskScore ?? 'Hesaplanamadı'}
 
 BORÇLU PROFİLİ:
 - Tip: ${caseData.debtors?.[0]?.debtor?.type || 'Bilinmiyor'}
@@ -352,7 +362,7 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
     const totalDebt = Number(caseData.principalAmount || 0);
     const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
     const hasAssets = caseData.debtors?.some((d: any) => d.debtor.assets?.length > 0);
-    const riskScore = caseData.riskScore || 50;
+    const riskScore: number | null = caseData.riskScore ?? null;
 
     let collectionProbability = 50;
     let estimatedDays = 90;
@@ -369,10 +379,10 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
     }
 
     // Risk skoru etkisi
-    if (riskScore < 30) {
+    if (riskScore !== null && riskScore < 30) {
       collectionProbability += 15;
       estimatedDays -= 15;
-    } else if (riskScore > 70) {
+    } else if (riskScore !== null && riskScore > 70) {
       collectionProbability -= 20;
       estimatedDays += 30;
       riskFactors.push('Yüksek risk skoru');

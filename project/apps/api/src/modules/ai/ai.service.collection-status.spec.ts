@@ -1,5 +1,8 @@
 import { AiService } from './ai.service';
 
+/** Borç hesaplanmış sayılır; hesaplanamayan borcun sonucu risk-score-uncomputed-debt testindedir. */
+jest.mock('../policy-engine/case-debt-metrics', () => ({ readComputedCaseDebt: jest.fn().mockResolvedValue({ metrics: { totalDebtAmount: 100000, collectedAmount: 0, remainingDebt: 100000, collectionRate: 0 } }) }));
+
 /**
  * COLLECTION-STATUS-FILTER-HOTFIX — AiService.
  *

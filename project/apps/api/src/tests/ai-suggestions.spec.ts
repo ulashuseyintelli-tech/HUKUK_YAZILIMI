@@ -8,6 +8,9 @@ import { ConfigService } from '@nestjs/config';
 import { AiService } from '../modules/ai/ai.service';
 import { PrismaService } from '../prisma/prisma.service';
 
+/** Borç hesaplanmış sayılır; hesaplanamayan borcun sonucu risk-score-uncomputed-debt testindedir. */
+jest.mock('../modules/policy-engine/case-debt-metrics', () => ({ readComputedCaseDebt: jest.fn().mockResolvedValue({ metrics: { totalDebtAmount: 100000, collectedAmount: 0, remainingDebt: 100000, collectionRate: 0 } }) }));
+
 describe('AiService - Suggestion Tests', () => {
   let service: AiService;
   let _prisma: PrismaService;

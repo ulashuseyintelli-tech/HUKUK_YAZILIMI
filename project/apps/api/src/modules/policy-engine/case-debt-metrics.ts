@@ -37,6 +37,33 @@ export async function readCaseDebtMetrics(
 ): Promise<CaseDebtReading> {
   try {
     if (await caseRecoveryHidden(db, tenantId, actorUserId, caseId)) return unavailable(CLIENT_FINANCE_HIDDEN_NOTICE);
+  } catch (error) {
+    return unavailable(readFailure(caseId, error));
+  }
+  const reading = await readComputedCaseDebt(db, balances, { tenantId, caseId });
+  return reading.unavailableReason ? unavailable(reading.unavailableReason) : reading;
+}
+
+/** Okuma hatası neden metnine çevrilir; ayrıntı yalnız günlüktedir. */
+const readFailure = (caseId: string, error: unknown): string => {
+  if (roleRefusal(error)) return 'Kalan borç hesabı bu kullanım kipinde kapalı.';
+  logger.error(`Borç ölçüsü okunamadı (dosya ${caseId})`, error instanceof Error ? error.stack : String(error));
+  return 'Kalan borç şu anda hesaplanamadı.';
+};
+
+/**
+ * Dosyanın hesaplanmış borcu ya da neden hesaplanamadığı. İzin sorusu SORULMAZ: çağıran, mali izni ayrıca denetler ya da sonucu kişiye göstermez.
+ * Hesaplanamayan borç yerine asıl alacak ya da sıfır dönmez (S30-A).
+ *
+ * <remarks>Çağrıldığı yerler: readCaseDebtMetrics(); RiskService.analyzeCase(); AutomationService.updateRiskScores(); AiService.getPrediction()</remarks>
+ */
+export async function readComputedCaseDebt(
+  db: Prisma.TransactionClient,
+  balances: CaseBalanceService | undefined,
+  { tenantId, caseId }: { tenantId: string; caseId: string },
+): Promise<CaseDebtReading> {
+  const unavailable = (reason: string): CaseDebtReading => ({ metrics: {}, unavailableReason: reason });
+  try {
     const record = await db.case.findFirst({ where: { id: caseId, tenantId }, select: { currency: true } });
     const { interest, others } = await readCaseDebt(balances, tenantId, caseId, record?.currency || 'TRY', turkeyToday());
     const reason = debtUnavailableReason(interest);
@@ -63,8 +90,6 @@ export async function readCaseDebtMetrics(
     };
   } catch (error) {
     // Borç okunamadı diye öteki öneriler düşmez; neden yazılır
-    if (roleRefusal(error)) return unavailable('Kalan borç hesabı bu kullanım kipinde kapalı.');
-    logger.error(`Borç ölçüsü okunamadı (dosya ${caseId})`, error instanceof Error ? error.stack : String(error));
-    return unavailable('Kalan borç şu anda hesaplanamadı.');
+    return unavailable(readFailure(caseId, error));
   }
 }

@@ -876,6 +876,7 @@ src/modules/policy-engine/fact-store/__tests__/fact-store-archived.spec.ts
 src/modules/policy-engine/fact-store/fact-store.service.collection-status.spec.ts
 src/modules/policy-engine/state-machine/__tests__/state-machine.approve-expense.spec.ts
 src/modules/policy-engine/state-machine/__tests__/stage-name-mapping.spec.ts
+src/modules/risk/risk-score-uncomputed-debt.spec.ts
 src/modules/risk/risk.service.collection-status.spec.ts
 src/modules/summary-engine/__tests__/allocation-evidence-qualification.spec.ts
 src/modules/summary-engine/__tests__/allocation-representative-replay-adapter.spec.ts

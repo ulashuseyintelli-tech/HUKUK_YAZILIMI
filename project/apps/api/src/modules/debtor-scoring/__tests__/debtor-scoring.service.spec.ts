@@ -23,10 +23,10 @@ describe("DebtorScoringService (PR-2C orchestration)", () => {
       warnings: [],
     };
   }
-  function financialFallback() {
+  function financialMissing() {
     return {
-      financial: { source: "CONFIRMED_FILTER_FALLBACK", outstandingTotal: 50000, confirmedPaidTotal: 10000 },
-      warnings: ["FinancialInputAdapter: kanonik balance authority güvenli değil — NON_AUTHORITATIVE fallback"],
+      financial: { source: "NOT_AVAILABLE", outstandingTotal: null, confirmedPaidTotal: null },
+      warnings: ["FinancialInputAdapter: dosyanın borcu hesaplanamadı"],
     };
   }
   function signalBase() {
@@ -79,18 +79,19 @@ describe("DebtorScoringService (PR-2C orchestration)", () => {
     expect(result.inputProvenance.financial).toBe("BALANCE_AUTHORITY");
   });
 
-  it("3b) unsafe fallback yolu: financial.source CONFIRMED_FILTER_FALLBACK olarak provenance'a yansır", async () => {
-    const financial = makeFinancialAdapter(financialFallback());
+  it("3b) borç hesaplanamadı: provenance NOT_AVAILABLE, skor boş (S30-A)", async () => {
+    const financial = makeFinancialAdapter(financialMissing());
     const signal = makeSignalAdapter(signalBase());
     const svc = new DebtorScoringService(financial, signal);
 
     const result = await svc.calculateCaseScore("tenant-A", "case-1", "2026-07-10T00:00:00.000Z");
 
-    expect(result.inputProvenance.financial).toBe("CONFIRMED_FILTER_FALLBACK");
+    expect(result.inputProvenance.financial).toBe("NOT_AVAILABLE");
+    expect(result.score).toBeNull();
   });
 
   it("4) adaptör gap/warning birleşimi: financial + signal uyarıları kaybolmadan sonuca taşınır", async () => {
-    const financial = makeFinancialAdapter(financialFallback());
+    const financial = makeFinancialAdapter(financialMissing());
     const signal = makeSignalAdapter({
       ...signalBase(),
       warnings: ["CaseSignalInputAdapter: aktif CaseDebtor bulunamadı"],
@@ -101,7 +102,7 @@ describe("DebtorScoringService (PR-2C orchestration)", () => {
 
     expect(result.warnings).toEqual(
       expect.arrayContaining([
-        expect.stringContaining("NON_AUTHORITATIVE"),
+        expect.stringContaining("borcu hesaplanamadı"),
         "CaseSignalInputAdapter: aktif CaseDebtor bulunamadı",
         expect.stringContaining("LEGAL_DEADLINE"), // motorun kendi sabit uyarısı da korunur
       ]),

@@ -26,6 +26,7 @@ function setup(dossier: Dossier, collections: Row[] = [], engine = true) {
     decisionLog: { create: jest.fn() },
     collection: { findMany: async () => collections },
     collectionAllocationHold: { findMany: async () => [] },
+    officeApprovalRequest: { findFirst: async () => null, findMany: async () => [], count: async () => 0 },
   };
   const balance = engine ? balanceService(dossier) : undefined;
   const create = jest.fn().mockResolvedValue({ choices: [{ message: { content: '{"suggestions":[]}' } }] });
@@ -38,7 +39,7 @@ function setup(dossier: Dossier, collections: Row[] = [], engine = true) {
     expect(create).toHaveBeenCalledTimes(1); // istem kurulamazsa servis kural bazlı yanıta düşer
     return create.mock.calls[0][0].messages[1].content as string;
   };
-  return { prompt, cover: () => cover.calculateCover('t1', 'c1') };
+  return { prompt, create, predict: () => service.getPrediction('t1', 'c1'), cover: () => cover.calculateCover('t1', 'c1') };
 }
 
 beforeAll(() => {
@@ -87,7 +88,9 @@ it.each<[string, Dossier, boolean]>([
   const suggestion = await setup(dossier, collections, engine).prompt('getSuggestions');
   expect(suggestion).toContain(`- Kalan Borç: hesaplanamadı. ${reason}`);
   expect(suggestion).not.toContain('8766');
-  expect(await setup(dossier, collections, engine).prompt('getPrediction')).toContain(`- Toplam Borç: hesaplanamadı. ${reason}`);
+  const tahmin = setup(dossier, collections, engine);
+  expect(await tahmin.predict()).toMatchObject({ collectionProbability: null, estimatedDays: null, unavailableReason: `Tahsilat olasılığı hesaplanamadı. ${reason}` }); // S30-A
+  expect(tahmin.create).not.toHaveBeenCalled();
 });
 
 it('başka para birimindeki borç ayrı satırdadır; o para birimindeki ve ileri günlü tahsilat TL toplamına girmez', async () => {

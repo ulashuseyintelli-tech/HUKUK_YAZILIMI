@@ -245,7 +245,7 @@ export class ReportService {
         asama: { select: { name: true } },
         durumEtiketi: { select: { name: true, color: true } },
       },
-      orderBy: byScore ? { riskScore: 'desc' } : [{ fileNumber: 'asc' }, { id: 'asc' }],
+      orderBy: byScore ? { riskScore: { sort: 'desc', nulls: 'last' } } : [{ fileNumber: 'asc' }, { id: 'asc' }],
       take: 100,
     });
 
