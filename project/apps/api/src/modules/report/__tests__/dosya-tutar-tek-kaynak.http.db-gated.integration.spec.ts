@@ -10,8 +10,6 @@ import { type INestApplication } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import * as request from 'supertest';
 import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
@@ -476,27 +474,36 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect((await gonder(`/documents/case/${caseId}/ihbarname-89-1`, { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres' })).status).toBe(400);
   });
 
-  // Soru 50-A'nın hesap kuralı (unledgered-collections.ts) TAH hattındadır; iki dal birleşince bu test kendiliğinden çalışır
-  const eskiTahsilatKurali = existsSync(join(__dirname, '../../interest-engine/orchestration/unledgered-collections.ts'));
-  (eskiTahsilatKurali ? it.each : it.skip.each)([['takip gününde', TAKIP, 122], ['takipten sonra', '2026-10-05', 123]])('mahsup kaydı olmayan 7.000 TL eski ödeme (%s) varken hiçbir borç belgesi çıkmaz, ön izleme tutar yazmaz', async (_ad, odemeGunu, sira) => {
+  // Soru 50-A: TAH hattının hesap kuralıyla (unledgered-collections.ts) koşulsuz çalışır; dosya yoksa test atlanmaz, düşer
+  it.each([['takip gününde', TAKIP, 122], ['takipten sonra', '2026-10-05', 123]])('mahsup kaydı olmayan 7.000 TL eski ödeme (%s) varken hiçbir borç belgesi çıkmaz, ön izleme tutar yazmaz', async (_ad, odemeGunu, sira) => {
     const { caseId } = await dosyaKur({ ad: 'eski ödemeli', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 777.43, gun: TAKIP, mahsup: true }, hesaplanir: true }, sira);
+    const sablon = `ESKI-ODEME-${sira}-${ek}`;
+    await db.documentTemplate.create({ data: { code: sablon, name: sablon, title: sablon, category: 'HACIZ_MUZEKKERESI', templateContent: 'Borç: {{total}} TL', isActive: true } as never });
+    const kayitlar = () => Promise.all([db.documentArtifact.count({ where: { tenantId, caseId } }), db.interestCalculationRecord.count({ where: { tenantId, caseId } })]);
     const belgeler = async () => {
       const sonuc: Array<[string, string]> = [];
       const ekle = async (ad: string, istek: request.Test) => {
         const r = await istek.responseType('blob');
         sonuc.push([ad, r.status < 300 ? 'üretildi' : JSON.parse(belgeMetni(r.body)).message]);
       };
-      for (const yol of ['takip-talebi/case/:id', 'case/:id/word', 'case/:id/pdf', 'case/:id/xml']) await ekle(yol, al(`/template-engine/${yol.replace(':id', caseId)}`));
+      for (const yol of ['takip-talebi/case/:id', 'case/:id/word', 'case/:id/pdf', 'case/:id/xml', 'case/:id/udf', 'case/:id/udf/download', 'odeme-emri/case/:id', 'case/:id/word?type=odeme-emri', 'case/:id/pdf?type=odeme-emri']) {
+        await ekle(yol, al(`/template-engine/${yol.replace(':id', caseId)}`));
+      }
+      for (const bicim of ['docx', 'pdf', 'xml']) for (const tur of bicim === 'xml' ? ['takip-talebi'] : ['takip-talebi', 'odeme-emri']) await ekle(`merkez ${tur} ${bicim}`, gonder(`/template-engine/cases/${caseId}/documents/${bicim}?type=${tur}`, {}));
+      await ekle('kayıtlı şablon', al(`/documents/case/${caseId}/generate/${sablon}`));
       await ekle('ödeme emri', al(`/documents/case/${caseId}/payment-order`));
       for (const [ad, yol, istek] of GUN_BELGELERI) await ekle(ad, gonder(`/documents/case/${caseId}/${yol}`, { ...istek, thirdPartyId: ucuncuKisiNo(caseId) }));
       return sonuc;
     };
     // Ölçü duyarlıdır: eski ödeme yokken hepsi üretilir
     expect((await belgeler()).filter(([, sonuc]) => sonuc !== 'üretildi')).toEqual([]);
+    const once = await kayitlar();
     await eskiOdeme(caseId, 7_000, 'TRY', odemeGunu);
     expect((await belgeler()).filter(([, sonuc]) => !/mahsup kaydı olmayan eski tahsilat/.test(sonuc))).toEqual([]);
     const veri = (await govde(`/documents/case/${caseId}/preview-data`)).amounts;
     expect([veri.total, veri.interestUnavailableReason]).toEqual([null, expect.stringMatching(/mahsup kaydı olmayan eski tahsilat/)]);
+    expect(await kayitlar()).toEqual(once); // duran belge ne kayıtlı çıktı ne hesap kaydı bırakır
+    await db.documentTemplate.delete({ where: { code: sablon } });
   });
 
   it('ekstredeki faiz satırı: dövizli masraf kalemi ödemeyi sahiplenmez; dönem sonrası ve bekletilen ödeme satırı silmez', async () => {
