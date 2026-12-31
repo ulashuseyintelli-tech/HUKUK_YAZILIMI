@@ -25,7 +25,9 @@ import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
 import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, type StatementSplitScope } from './client-statement-collection-split';
-import { caseAllocationVerified, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import { caseAllocationVerified, countedCollections, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
+import { isConvertedToTry } from '../interest-engine/orchestration/fx-claim-conversion';
 import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
@@ -1372,16 +1374,19 @@ export class ClientStatementService {
   }
 
   /**
-   * Verilen para birimindeki borca sayılabilecek onaylı ödeme var mı? Aynı para biriminden ödeme ile dosyada kendi para biriminden alacak
-   * kalemi bulunmayan ödeme sayılır; başka para birimindeki kalemin kendi ödemesi bu borcu etkilemez.
+   * Verilen para birimindeki borca, `until` gününe kadar sayılabilecek onaylı ödeme var mı? Aynı para biriminden ödeme ile dosyada kendi
+   * para biriminden asıl alacağı bulunmayan ödeme sayılır; kendi asıl alacağı duran ödeme bu borcu etkilemez. Türk Lirasına çevrilen alacak,
+   * dövizle gelen ödemenin kendi alacağı değildir.
    *
    * <remarks>Çağrıldığı yerler: loadAccruedInterest().</remarks>
    */
-  private async hasPaymentTowards(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, currency: string): Promise<boolean> {
-    const payments = await db.collection.findMany({ where: { ...scope, status: 'CONFIRMED' }, select: { currency: true } });
+  private async hasPaymentTowards(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, currency: string, until: string): Promise<boolean> {
+    const payments = await countedCollections(db, scope, until);
     if (payments.length === 0) return false;
     if (payments.some((row) => !row.currency || row.currency === currency)) return true;
-    const claims = await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { currency: true } });
+    const form = (await db.case.findFirst({ where: { id: scope.caseId, tenantId: scope.tenantId }, select: { fxClaimForm: true } }))?.fxClaimForm;
+    const claims = (await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { currency: true, itemType: true } }))
+      .filter((item) => classifyClaimItemType(item.itemType).category === 'PRINCIPAL' && !isConvertedToTry(form, item.currency));
     return payments.some((row) => !claims.some((item) => item.currency === row.currency));
   }
 
@@ -1404,7 +1409,7 @@ export class ClientStatementService {
       if (!amount) continue;
       const db = reader ?? this.prisma;
       const scope = { tenantId, caseId };
-      if (!(await this.hasPaymentTowards(db, scope, currency)) || (await caseAllocationVerified(db, this.caseBalance, scope))) result.push({ caseId, amount });
+      if (!(await this.hasPaymentTowards(db, scope, currency, asOfDate)) || (await caseAllocationVerified(db, this.caseBalance, scope, asOfDate))) result.push({ caseId, amount });
       else this.logger.warn(`Ekstreye ödenmemiş faiz yazılmadı: tahsilat ayrımı doğrulanamadı (dosya ${caseId})`);
     }
     return result;

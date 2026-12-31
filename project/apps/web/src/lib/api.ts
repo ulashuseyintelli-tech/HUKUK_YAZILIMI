@@ -4672,9 +4672,10 @@ export interface RiskSummary {
 export interface GroupReport {
   group: { id: string; name: string; color?: string };
   totalCases: number;
-  totalAmount: number;
-  totalCollection: number;
-  collectionRate: number;
+  /** Grupta farklı para birimleri varsa ya da mali izin yoksa boştur. */
+  totalAmount: number | null;
+  totalCollection: number | null;
+  collectionRate: number | null;
   byAsama: Array<{ asama: string; count: number }>;
 }
 

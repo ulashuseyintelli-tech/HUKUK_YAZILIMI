@@ -363,8 +363,8 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
   });
 
   /** Müvekkil ekstresinde bu dosya için yazılacak ödenmemiş faiz satırı sayısı. */
-  const ekstreFaizi = async (caseId: string, currency: string): Promise<number> =>
-    (await (new ClientStatementService(db as never, {} as never, app.get(CaseBalanceService, { strict: false })) as any).loadAccruedInterest(tenantId, [caseId], gun(bugun), undefined, currency)).length;
+  const ekstreFaizi = async (caseId: string, currency: string, donemSonu = bugun): Promise<number> =>
+    (await (new ClientStatementService(db as never, {} as never, app.get(CaseBalanceService, { strict: false })) as any).loadAccruedInterest(tenantId, [caseId], gun(donemSonu), undefined, currency)).length;
 
   it('tek defterli ödemesi iptal edilmiş dosyada da deftere girmemiş Türk Lirası ödeme varken kalan borç ve 89/1 çıkmaz', async () => {
     const { caseId, paraBirimi } = await dosyaKur({ ad: 'iptalli karışık', paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 4_321, paraBirimi: 'USD', ek: usd }], odeme: { tutar: 321, gun: TAKIP, mahsup: true }, hesaplanir: true }, 104);
@@ -384,6 +384,40 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect([bildirim.status, bildirim.body.message]).toEqual([400, expect.stringMatching(/ayrımı doğrulanamadı/)]);
   });
 
+  const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
+  const eskiOdeme = (caseId: string, amount: number, currency: string, odemeGunu: string) =>
+    db.collection.create({ data: { tenantId, caseId, amount, currency, date: gun(odemeGunu), status: 'CONFIRMED', type: 'BANK_TRANSFER', channel: 'BANKA', idempotencyKey: `eski-${randomUUID()}` } as never });
+
+  it.each([[TAKIP, 107], ['2026-10-01', 108]])('Türk Lirasına çevrilen alacakta deftere girmemiş döviz ödemesi (%s) varken hiçbir uç tam borcu yazmaz', async (odemeGunu, sira) => {
+    const { caseId } = await dosyaKur({ ad: 'çevrilen, deftersiz ödemeli', paraBirimi: 'USD', dosya: tlyeCevrilen, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: yasal }], odeme: { tutar: 100, gun: TAKIP, mahsup: true }, hesaplanir: false }, sira);
+    const odeme = await db.ledgerEntry.findFirstOrThrow({ where: { tenantId, caseId, entryType: 'PAYMENT' } });
+    await db.ledgerEntry.create({ data: { tenantId, caseId, entryType: 'REVERSAL', reversesLedgerEntryId: odeme.id, amount: odeme.amount.negated(), currency: odeme.currency, entryDate: odeme.entryDate } });
+    await db.collection.updateMany({ where: { tenantId, caseId }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    const borc = async () => (await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`)).otherCurrencies.map((x: any) => [x.currency, x.remainingDebt !== null]);
+    expect([await borc(), await ekstreFaizi(caseId, 'TRY')]).toEqual([[['TRY', true]], 1]);
+    await eskiOdeme(caseId, 200, 'USD', odemeGunu);
+    expect([await borc(), await ekstreFaizi(caseId, 'TRY')]).toEqual([[['TRY', false]], 0]);
+    expect((await gonder(`/documents/case/${caseId}/ihbarname-89-1`, { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres' })).status).toBe(400);
+  });
+
+  it('ekstredeki faiz satırı: dövizli masraf kalemi ödemeyi sahiplenmez; dönem sonrası ve bekletilen ödeme satırı silmez', async () => {
+    const TL: Kalem[] = [{ tutar: 36_500, ek: yasal }];
+    const masrafli = (await dosyaKur({ ad: 'döviz masraflı', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [...TL, { ...masraf, tutar: 10, paraBirimi: 'USD' }], hesaplanir: true }, 109)).caseId;
+    expect(await ekstreFaizi(masrafli, 'TRY')).toBe(1);
+    await eskiOdeme(masrafli, 500, 'USD', '2026-10-01');
+    expect(await ekstreFaizi(masrafli, 'TRY')).toBe(0);
+
+    const donemli = (await dosyaKur({ ad: 'dönem sonrası', kalemler: TL, hesaplanir: true }, 110)).caseId;
+    await eskiOdeme(donemli, 5_000, 'TRY', '2026-12-01');
+    expect([await ekstreFaizi(donemli, 'TRY', '2026-10-31'), await ekstreFaizi(donemli, 'TRY', '2026-12-01')]).toEqual([1, 0]);
+
+    // Ödeme alındıktan sonra eklenen döviz alacağı: dövizle ödeme kendi alacağına aittir, bekletilen TL ödeme borçtan düşülmez
+    const bekleyen = (await dosyaKur({ ad: 'bekletilen', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: TL, odeme: { tutar: 5_000, gun: '2026-10-01', mahsup: false }, hesaplanir: true }, 111)).caseId;
+    await db.claimItem.create({ data: { tenantId, caseId: bekleyen, itemType: 'PRINCIPAL', status: 'ACTIVE', originalAmount: 1_111, demandedAmount: 1_111, amount: 1_111, currency: 'USD', description: 'Döviz alacağı', liableDebtorIds: [], interestAccrualStatus: 'ACCRUES', ...usd } as never });
+    await eskiOdeme(bekleyen, 100, 'USD', '2026-10-01');
+    expect([await ekstreFaizi(bekleyen, 'TRY'), await ekstreFaizi(bekleyen, 'USD')]).toEqual([1, 0]);
+  });
+
   it('grup raporu iptal edilmiş tahsilatı saymaz; farklı para birimlerini tek sayıda toplamaz', async () => {
     const { caseId } = await dosyaKur({ ad: 'gruplu', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 5_000, gun: TAKIP, mahsup: true }, hesaplanir: true }, 105);
     const groupId = (await db.groupDefinition.create({ data: { tenantId, name: `Sentetik ${ek}` } as never })).id;
@@ -397,7 +431,6 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect(await ozet()).toEqual([null, null, null]);
   });
 
-  const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
   it("Türk Lirasına çevrilen döviz alacağında raporlar 'asıl alacak kayıtlı değil' demez; çevrildiğini ve tutarın yerini yazar", async () => {
     const { caseId } = await dosyaKur({ ad: 'çevrilen', paraBirimi: 'USD', dosya: tlyeCevrilen, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: yasal }], hesaplanir: false }, 91);
     const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);

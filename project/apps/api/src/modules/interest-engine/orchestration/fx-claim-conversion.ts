@@ -152,6 +152,18 @@ export function decideFxClaims(input: {
   return { plan, stops, warnings };
 }
 
+/**
+ * Bu para birimindeki alacak, dosyanın talep biçimine göre Türk Lirası borca mı çevrilir?
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - hasUnledgeredForeignPayment() → deftere girmemiş ödemenin başka para biriminden sayılıp sayılmadığı
+ * - ClientStatementService.hasPaymentTowards() → ödemenin hangi borcu etkilediği
+ * </remarks>
+ */
+export const isConvertedToTry = (form: string | null | undefined, currency: string): boolean =>
+  currency !== 'TRY' && (form === 'TAKIP_TARIHI_KURU' || form === 'VADE_KURU');
+
 /** Döviz tutarın Türk Lirası karşılığı; ondalık aritmetik, kuruşa yarım yukarı. */
 export const toTry = (amount: number, rate: number): number =>
   new Prisma.Decimal(amount).times(rate).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
