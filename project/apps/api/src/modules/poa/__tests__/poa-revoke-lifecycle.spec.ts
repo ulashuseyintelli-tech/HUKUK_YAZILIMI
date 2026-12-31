@@ -143,14 +143,16 @@ describe("P1A PoaService.delete() — revoke lifecycle", () => {
     });
   });
 
-  // R06 / S31: ikinci iptal başarı döner ama iz çoğaltmaz (eski beklenti: her tekrar yeni denetim satırı).
-  it("zaten iptal edilmiş kayıt tekrar iptal edilirse başarı döner; ikinci denetim satırı yazılmaz", async () => {
+  // R06 / S31: ikinci iptal başarı döner, iptal izini çoğaltmaz. S18 (satır 86): ikinci deneme yine de ayrı adla ize yazılır.
+  it("zaten iptal edilmiş kayıt tekrar iptal edilirse başarı döner; iptal izi çoğalmaz, ikinci deneme ayrı izle yazılır", async () => {
     const revoked = { ...EXISTING, status: PoaStatus.REVOKED, isActive: false };
     const { svc, prisma, audit } = build({ existing: revoked });
     prisma.clientPowerOfAttorney.updateMany.mockResolvedValueOnce({ count: 0 });
     expect(await svc.delete(POA_ID, TENANT, { userId: "u1" })).toEqual({ success: true });
     expect(prisma.clientPowerOfAttorney.updateMany.mock.calls[0][0].where.OR).toEqual([{ status: { not: PoaStatus.REVOKED } }, { isActive: true }]);
-    expect(audit.logInTransaction).not.toHaveBeenCalled();
+    expect(audit.logInTransaction).toHaveBeenCalledTimes(1);
+    const [, input] = audit.logInTransaction.mock.calls[0];
+    expect(input).toEqual({ tenantId: TENANT, action: "POA_REVOKE_REPEATED", entityType: "POA", entityId: POA_ID, userId: "u1" });
   });
 
   it.each([

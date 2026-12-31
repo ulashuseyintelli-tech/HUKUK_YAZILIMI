@@ -753,7 +753,8 @@ export class PoaService {
   ///
   /// Task P1A: bu artık fiziksel silme DEĞİL, status=REVOKED + isActive=false iptalidir.
   /// R06 / S31 (talimat tercihi): süresi dolmuş vekâlet, iptal yetkisi olan kişinin açık teyidi (`confirmExpired`) olmadan
-  /// iptal edilmez (409); zaten iptal edilmiş kayıtta yazma ve ikinci denetim satırı yoktur, sonuç yine başarıdır.
+  /// iptal edilmez (409); zaten iptal edilmiş kayıt değişmez ve iptal izi çoğalmaz; sonuç yine
+  /// başarıdır, ikinci deneme `POA_REVOKE_REPEATED` adıyla ize yazılır (R06i S18, satır 86).
   /// </remarks>
   async delete(id: string, tenantId: string, actor?: AuditActor, options: { confirmExpired?: boolean } = {}) {
     const existing = await this.findOne(id, tenantId); // Yetki kontrolü + old snapshot
@@ -781,6 +782,7 @@ export class PoaService {
       });
       if (count === 0) {
         await this.findOne(id, tenantId, tx); // kayıt yoksa 404; varsa zaten iptal edilmiştir
+        await this.audit.logInTransaction(tx, { tenantId, action: "POA_REVOKE_REPEATED", entityType: "POA", entityId: id, userId: actor?.userId });
         return { success: true };
       }
 
