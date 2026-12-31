@@ -251,6 +251,31 @@ export interface UnownedExpenses {
   rows: { id: string; amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string; createdAt: string }[];
 }
 
+/** Dosyanın elle yazılmış muhasebe fişleri (S16-A). */
+export interface ManualJournalEntry {
+  id: string;
+  currency: string;
+  postedAt: string;
+  reason: string | null;
+  documentTitle: string | null;
+  /** false: belge ve ikinci kişi onayı aranmadan yazılmış eski kayıt. */
+  secondPersonApproved: boolean;
+  reversed: boolean;
+  reversalPending: boolean;
+  lines: { accountCode: string; direction: string; amount: string; label: string | null }[];
+}
+export interface ManualJournalEntries {
+  canRequest: boolean;
+  pendingEntries: number;
+  documents?: AdvanceEvidence[];
+  parties?: { caseClientId: string; clientId: string; name: string }[];
+  rows: ManualJournalEntry[];
+}
+export interface ManualJournalRequest {
+  idempotencyKey: string; sourceName: string; reason: string; caseId: string; evidenceRef: string; amount: string; currency: string;
+  lines: { accountCode: string; direction: 'DEBIT' | 'CREDIT'; amount: string; caseId?: string; clientId?: string; caseClientId?: string }[];
+}
+
 export interface AdvanceEvidence {
   id: string;
   title: string;
@@ -2992,6 +3017,24 @@ class ApiClient {
   /** Kayıt talebi; ikinci kişi onaylayınca yazılır. */
   async requestUnownedExpense(caseId: string, input: { amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string }) {
     return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
+  async getManualJournalEntries(caseId: string): Promise<ManualJournalEntries> {
+    return this.request<ManualJournalEntries>(`/accounting-journal/cases/${encodeURIComponent(caseId)}/manual-adjustments`);
+  }
+
+  /** Fiş talebi; ikinci kişi onaylayınca yazılır. */
+  async requestManualJournalEntry(input: ManualJournalRequest) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>('/accounting-journal/entries/manual-adjustments', {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
+  /** Elle yazılmış fişin ters kayıt talebi; ikinci kişi onaylayınca yazılır. */
+  async requestJournalReversal(entryId: string, input: { reason: string; caseId: string; evidenceRef: string }) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/accounting-journal/entries/${encodeURIComponent(entryId)}/reverse`, {
       method: 'POST', body: JSON.stringify(input),
     });
   }

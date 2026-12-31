@@ -22,6 +22,7 @@ describe('muhasebe sayfası ve kayan düğme', () => {
     ['components/client-accounting/BalanceDifferenceNotice.tsx', 1, 1],
     ['components/client-accounting/OffsetSplitForm.tsx', 1, 1],
     ['components/client-accounting/UnownedExpenseSection.tsx', 1, 1],
+    ['components/client-accounting/ManualJournalSection.tsx', 2, 2], // yeni fiş + ters kayıt (S16-A)
   ])('%s: form düğmeleri sola yaslıdır, dar ekranda alt alta durur', (path, forms, rows) => {
     const code = source(path);
     expect(code.match(/<form /g) ?? []).toHaveLength(forms);

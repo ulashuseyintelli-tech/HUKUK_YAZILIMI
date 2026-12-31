@@ -34,6 +34,16 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     'Kaydı yalnız büronun bütün müvekkillerinin mali bilgilerini görebilen kişiler görür. Kayıt değiştirilemez ve silinemez.',
     'Talepten sonra dosyaya müvekkil eklendiyse ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
   ],
+  MANUAL_JOURNAL_ENTRY: [
+    'Muhasebe fişi yazılır ve mizana girer; onaya kadar hiçbir hesap değişmez.',
+    'Müvekkilin avans hareketi, tahsilatı ya da ödemesi değişmez. Fiş silinemez; yalnız ikinci kişinin onayıyla ters çevrilir.',
+    'Talepten sonra evrak ya da talep edenin yetkisi değiştiyse onay reddedilir ve fiş yazılmaz.',
+  ],
+  JOURNAL_ENTRY_REVERSAL: [
+    'Elle yazılmış fişin tamamı ters kayıtla kapatılır; eski fiş olduğu gibi kalır.',
+    'Bir fiş yalnız bir kez ters çevrilir; ters kayıt yeniden ters çevrilemez.',
+    'Fiş bu arada ters çevrildiyse ya da evrak değiştiyse onay reddedilir ve kayıt yazılmaz.',
+  ],
   COLLECTION_DISPOSITION_POST: [
     "Tahsilat dağıtımı onaylanır.",
     "Onay sonrası dağıtım post edilmeye hazır hale gelir.",

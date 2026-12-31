@@ -1,6 +1,7 @@
 import type { ApprovalSummaryProjector } from './types';
 import { formatAmountWithCurrency } from './format';
 import { isNonEmptyString, isRecord } from './guards';
+import { ACCOUNTING_ACCOUNT_LABELS } from '@/lib/accounting-account-labels';
 
 /** Dosyanın bütün masraflarını göremeyen kişiye sunucu tutar yerine nedeni yazar; ekran ham veriye düşmez. */
 const hiddenEffect = (intent: unknown): ReturnType<ApprovalSummaryProjector> | null =>
@@ -142,3 +143,29 @@ export const projectUnownedExpense: ApprovalSummaryProjector = (intent) => {
     { label: 'Neden sahibi bekliyor', value: intent.reason },
   ] };
 };
+
+/** S16-A — elle yevmiye fişi ve ters kaydı. Tanınmayan hesap ya da eksik satır özetlenmez; onaycı satırların hepsini görür. */
+const journalSummary = (version: string, operation: string): ApprovalSummaryProjector => (intent) => {
+  const hidden = hiddenEffect(intent);
+  if (hidden) return hidden;
+  if (!isRecord(intent) || intent.version !== version || !isRecord(intent.display) || !isNonEmptyString(intent.amount) || !isNonEmptyString(intent.currency)
+    || !isNonEmptyString(intent.reason) || !isNonEmptyString(intent.display.documentTitle) || !Array.isArray(intent.lines) || intent.lines.length < 2
+    || !intent.lines.every((line) => isRecord(line) && isNonEmptyString(line.amount) && (line.direction === 'DEBIT' || line.direction === 'CREDIT')
+      && Object.prototype.hasOwnProperty.call(ACCOUNTING_ACCOUNT_LABELS, String(line.accountCode)))) return { kind: 'unsafe', fields: [] };
+  const { currency, display } = intent;
+  return { kind: 'summary', fields: [
+    { label: 'İşlem', value: operation },
+    { label: 'Tutar', value: formatAmountWithCurrency(intent.amount, currency), tone: 'warning' },
+    ...(intent.lines as Record<string, unknown>[]).map((line, index) => {
+      const owner = display[`line${index + 1}`];
+      return {
+        label: `${index + 1}. satır (${line.direction === 'DEBIT' ? 'borç' : 'alacak'})`,
+        value: `${ACCOUNTING_ACCOUNT_LABELS[String(line.accountCode)]} · ${formatAmountWithCurrency(String(line.amount), currency)} · ${isNonEmptyString(owner) ? owner : 'dosya ya da müvekkil yazılmamış'}`,
+      };
+    }),
+    { label: 'Dayanak evrak', value: display.documentTitle as string },
+    { label: 'Gerekçe', value: intent.reason },
+  ] };
+};
+export const projectManualJournal = journalSummary('MANUAL_JOURNAL_ENTRY_V1', 'Yeni muhasebe fişi');
+export const projectJournalReversal = journalSummary('JOURNAL_ENTRY_REVERSAL_V1', 'Elle yazılmış fişin tam ters kaydı');
