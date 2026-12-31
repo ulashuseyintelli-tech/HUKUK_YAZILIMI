@@ -224,6 +224,62 @@ if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI iç
     });
   });
 
+  describe('U-MALI-3: takipte istenen ihtiyati haciz masrafı', () => {
+    const http = (method: 'put' | 'delete', path: string, body: object = {}) => request((w as any).server)[method](`/api${path}`).set('Authorization', `Bearer ${w.admin.token}`).send(body);
+    const cost = async () => {
+      const f = await w.file();
+      const order = (await w.post(w.admin, '/precautionary-orders', { caseId: f.caseId, courtName: 'Sentetik Mahkeme', decisionDate: '2026-09-01', securedAmount: 90000 })).body.id as string;
+      const id = (await w.post(w.admin, `/precautionary-orders/${order}/costs`, { costType: 'HARC', amount: 777.43 })).body.id as string;
+      const row = () => db.precautionaryCost.findUniqueOrThrow({ where: { id } });
+      const claimId = (await row()).claimItemId as string;
+      const claim = async () => { const item = await db.claimItem.findUniqueOrThrow({ where: { id: claimId } }); return [item.status, Number(item.demandedAmount ?? item.amount)]; };
+      const edit = (body: object) => http('put', `/precautionary-orders/costs/${id}`, body);
+      const approved = async (res: any) => { expect([200, 202]).toContain(res.status); expect((await w.approve(res.body.approvalRequestId ?? res.body.data?.approvalRequestId)).status).toBe(201); };
+      const debt = async () => { const body = (await w.get(w.admin, `/cases/${f.caseId}/calculation-summary?date=2026-12-31`)).body; return (body.data ?? body).motorHesabi.paraBirimleri.find((entry: any) => entry.paraBirimi === 'TRY').kalanBorc; };
+      return { f, order, id, claimId, row, claim, edit, approved, debt };
+    };
+
+    it('tutarı, talep işareti ve silinmesi alacak kaleminden ayrı değişmez; alacak kalemi iptal edilince ikisi de tamamlanır ve borç düşer', async () => {
+      const c = await cost();
+      expect(await c.debt()).toBe(90777.43);
+      for (const body of [{ amount: 100.43 }, { isClaimedInEnforcement: false }, { costType: 'POSTA' }, { currency: 'USD' }]) {
+        const res = await c.edit(body);
+        expect([body, ...sum(res)]).toEqual([body, 409, 'PRECAUTIONARY_COST_CLAIM_MISMATCH']);
+        expect(res.body.message).toMatch(/alacak kalemini/);
+      }
+      expect(sum(await http('delete', `/precautionary-orders/costs/${c.id}`))).toEqual([409, 'PRECAUTIONARY_COST_CLAIM_ACTIVE']);
+      expect([Number((await c.row()).amount), (await c.row()).isClaimedInEnforcement, await c.claim()]).toEqual([777.43, true, ['ACTIVE', 777.43]]);
+      expect((await c.edit({ description: 'Sentetik açıklama', amount: 777.43 })).status).toBe(200);
+
+      await c.approved(await http('delete', `/claim-items/${c.claimId}`));
+      expect(await c.claim()).toEqual(['CANCELLED', 777.43]);
+      expect(await c.debt()).toBe(90000);
+      expect(sum(await c.edit({ amount: 100.43 }))).toEqual([409, 'PRECAUTIONARY_COST_CLAIM_MISMATCH']);
+      expect((await c.edit({ amount: 100.43, isClaimedInEnforcement: false })).status).toBe(200);
+      expect((await c.edit({ isClaimedInEnforcement: true })).status).toBe(409);
+      expect((await http('delete', `/precautionary-orders/costs/${c.id}`)).body).toEqual({ success: true });
+      expect((await http('delete', `/precautionary-orders/${c.order}`)).body).toEqual({ success: true });
+      expect(await c.claim()).toEqual(['CANCELLED', 777.43]);
+    });
+
+    it('alacak kaleminin onaylı düzeltmesinden sonra masraf aynı tutara getirilir', async () => {
+      const c = await cost();
+      await c.approved(await http('put', `/claim-items/${c.claimId}`, { amount: 100.43 }));
+      expect(await c.claim()).toEqual(['ACTIVE', 100.43]);
+      expect((await c.edit({ amount: 200.43 })).status).toBe(409);
+      expect((await c.edit({ amount: 100.43 })).status).toBe(200);
+      expect(await c.debt()).toBe(90100.43);
+    });
+
+    it('tahsilat varken ret, var olmayan bir yol önermez', async () => {
+      const c = await cost();
+      expect((await pay(c.f, 10.43)).status).toBe(201);
+      const res = await http('delete', `/precautionary-orders/costs/${c.id}`);
+      expect(res.status).toBe(409);
+      expect(res.body.message).toMatch(/alacak kalemini/);
+    });
+  });
+
   describe('kapalı dosya', () => {
     const closed = async () => {
       const f = await w.file();
@@ -271,6 +327,31 @@ if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI iç
       await reopen(f);
       expect((await w.approve(ask)).status).toBe(201);
       expect((await db.collection.findUniqueOrThrow({ where: { id } })).status).toBe('CANCELLED');
+    });
+
+    it('U-MALI-5: eski durum alanı kapalı kalan dosyada ileti nedenini söyler; statü yeniden açılınca alan da açılır ve iptal tamamlanır', async () => {
+      const { f, id } = await closed();
+      const cancel = () => w.post(w.admin, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal' });
+      expect((await w.approve((await change(f, 'HITAM')).body.approval.requestId)).status).toBe(201);
+      expect((await write('put', f, { status: 'CLOSED' })).status).toBe(200);
+      const file = () => db.case.findUniqueOrThrow({ where: { id: f.caseId }, select: { caseStatus: true, status: true } });
+      expect(await file()).toEqual({ caseStatus: 'HITAM', status: 'CLOSED' });
+      // Bu düzeltmeden önce yeniden açılmış dosya: statü açık, eski alan kapalı
+      await db.case.update({ where: { id: f.caseId }, data: { caseStatus: 'DERDEST' } });
+      const refused = await cancel();
+      expect(sum(refused)).toEqual([409, 'COLLECTION_CANCEL_CASE_CLOSED']);
+      expect(refused.body.message).toMatch(/statüsü açık görünüyor ama eski durum alanı kapalı/);
+      await db.case.update({ where: { id: f.caseId }, data: { caseStatus: 'HITAM' } });
+      expect((await cancel()).body.message).not.toMatch(/eski durum alanı/);
+      expect((await change(f, 'DERDEST')).status).toBe(201);
+      expect(await file()).toEqual({ caseStatus: 'DERDEST', status: 'ACTIVE' });
+      expect((await db.decisionLog.findFirstOrThrow({ where: { caseId: f.caseId, decisionType: 'STATUS_CHANGE' }, orderBy: { executedAt: 'desc' } })).decision).toContain('CLOSED -> ACTIVE');
+      expect((await w.approve(await w.requestCancel(id))).status).toBe(201);
+      expect((await db.collection.findUniqueOrThrow({ where: { id } })).status).toBe('CANCELLED');
+      // Askıdaki dosya ve kapanış yönündeki değişiklik eski alana dokunmaz
+      await db.case.update({ where: { id: f.caseId }, data: { status: 'SUSPENDED' } });
+      expect((await change(f, 'ISLEMDE')).status).toBe(201);
+      expect((await file()).status).toBe('SUSPENDED');
     });
 
     it('avans bakiyesi hareketlerden yüksekse ileti, uygulanamayan fark kaydına yönlendirmez', async () => {

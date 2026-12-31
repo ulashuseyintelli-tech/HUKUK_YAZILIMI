@@ -4,7 +4,7 @@ import { lockCaseOrderForChange } from '@/common/case-task-order';
 import { LegalCaseStatus, type Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { assertCloseInterestSettled, assertCloseRequestClear } from './case-close-interest-gate';
+import { assertCloseInterestSettled, assertCloseRequestClear, LEGACY_CLOSED } from './case-close-interest-gate';
 import { caseRecoveryHidden, RECOVERY_HIDDEN } from '../work-scope-permission/case-recovery-scope';
 import {
   assertApprovalNotOlderThanFinancialClose,
@@ -101,7 +101,7 @@ export async function applyCaseStatusChange(
   reason?: string,
   approvalBinding?: CaseStatusApprovalBinding,
   /** K-EK-04: işlem içinde dosyayı kilitleyip denetler, güncel satırı döner. Mali kapanışın onayı yalnız mali engeli denetler (soru 49-A). */
-  lockAndCheck?: (tx: Prisma.TransactionClient) => Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }>,
+  lockAndCheck?: (tx: Prisma.TransactionClient) => Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean; status?: string }>,
 ): Promise<any> {
   if (!newStatus || !KNOWN_STATUSES.has(newStatus)) {
     throw new BadRequestException(`Geçersiz statü değeri: ${String(newStatus)}`);
@@ -118,16 +118,20 @@ export async function applyCaseStatusChange(
 
   const applyInTransaction = async (tx: any) => {
     if (!lockAndCheck) await lockCaseOrderForChange(tx, [caseId]);
-    const current = lockAndCheck ? await lockAndCheck(tx) : caseData;
+    const current: { caseStatus: LegalCaseStatus; isAutomationEnabled: boolean; status?: string } = lockAndCheck ? await lockAndCheck(tx) : caseData;
     const oldStatus = current.caseStatus;
     const automationMode = STATUS_AUTOMATION_CONFIG[newStatus];
     const nextAutomationEnabled = automationMode === 'OFF' ? false : current.isAutomationEnabled;
     const automationChanged = current.isAutomationEnabled !== nextAutomationEnabled;
 
+    // U-MALI-5: yeniden açılan dosyada eski durum alanı kapalı kalmaz; kalırsa dosya açık görünür ama kapalı sayılmaya devam eder.
+    const reopensLegacy = STATUS_GROUPS.ACTIVE.includes(newStatus) && LEGACY_CLOSED.has(String(current.status));
+
     const updatedCase = await tx.case.update({
       where: { id: caseId },
       data: {
         caseStatus: newStatus,
+        ...(reopensLegacy ? { status: 'ACTIVE' } : {}),
         isAutomationEnabled: nextAutomationEnabled,
         nextActionAt: nextAutomationEnabled ? undefined : null,
       },
@@ -157,7 +161,7 @@ export async function applyCaseStatusChange(
       data: {
         caseId,
         decisionType: 'STATUS_CHANGE',
-        decision: `Statü değiştirildi: ${oldStatus} -> ${newStatus}`,
+        decision: `Statü değiştirildi: ${oldStatus} -> ${newStatus}${reopensLegacy ? ` (eski durum alanı: ${current.status} -> ACTIVE)` : ''}`,
         reasoning: reason,
         isAutomatic: false,
         executedAt: new Date(),
