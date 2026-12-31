@@ -12,6 +12,8 @@ import { A_WORD, ClientFinanceWorld, FINANCE_KEY, Person } from './client-financ
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Müvekkil mali izin testi CI ortamında tek kullanımlık TEST_DATABASE_URL ister.');
 const dbDescribe = url ? describe : describe.skip;
+// Bilerek 503 dönen uçlar: sınama ucu, büro ayrımı olmadığı için kapalı üç kayıt geçmişi ve hız sınırı deposu yokken kapanan herkese açık form.
+const CLOSED_503 = ['/api/__test__/force-503', '/api/esign/history', '/api/esign/stats', '/api/public/intake/:token', '/api/uyap/history'];
 const lines = (found: Map<string, Set<string>>) => [...found].map(([route, what]) => `${route} → ${[...what].join(', ')}`);
 
 dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTTP + PostgreSQL)', () => {
@@ -19,7 +21,7 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
   const db = new PrismaClient({ datasources: { db: { url } } });
   const w = new ClientFinanceWorld(db, url!, false);
 
-  beforeAll(() => w.start());
+  beforeAll(async () => { await w.start(); await w.seedLateFinanceRecords(); });
   afterAll(async () => { await w.stop(); await db.$disconnect(); });
   beforeEach(() => w.revokeAll());
 
@@ -34,6 +36,8 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
     const { leaks, binary, failed, requests } = await w.sweep(w.admin, /Masraf takibi/);
     console.info(`İzinsiz yönetici: ${requests} istek; ikili yanıt: ${[...binary].join(', ')}; 5xx: ${JSON.stringify([...failed], null, 1)}`);
     expect(lines(leaks)).toEqual([]);
+    // 599 bu düzeneğin zaman aşımı işaretidir, sunucunun yanıtı değildir.
+    expect([...failed].filter(([route, answer]) => !answer.startsWith('599') && !(CLOSED_503.includes(route) && answer.startsWith('503')))).toEqual([]);
     // Boş liste "kayıt yok" gibi okunurdu: kayıt olsun olmasın aynı ret döner.
     for (const path of [`/expense-requests/by-case/${w.kb}`, `/expense-requests/client/${w.b}/requests`]) {
       const refused = await w.get(w.admin, path);

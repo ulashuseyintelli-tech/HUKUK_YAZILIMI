@@ -281,6 +281,53 @@ export class ClientFinanceWorld {
     this.ids.set('user', this.partner.userId).set('lawyer', this.partner.lawyerId);
   }
 
+  /**
+   * 31.12.2026 kararlarıyla gelen mali kayıtlar (teminat, büronun üstlendiği eksik, sahipsiz gider ve aktarımı, dövizli ödeme karşılığı, elle fiş)
+   * iki müvekkilin kendi dosyasında. Bakiye ve hesap sonuçlarını sayan testler etkilenmesin diye yalnız isteyen test kurar.
+   */
+  async seedLateFinanceRecords() {
+    const { db, tenantId } = this;
+    const [actor, other] = [this.admin.userId, this.second.userId];
+    for (const [caseId, clientId, tag, secret] of [[this.ka, this.a, 'KA', false], [this.kb, this.b, 'KB', true]] as const) {
+      const cents = secret ? 0.37 : 0;
+      const word = secret ? B_WORD : A_WORD;
+      const caseClientId = this.ids.get(`caseClient:${tag}`)!;
+      const keep = (name: string, id: string) => { this.ids.set(`${name}:${tag}`, id); if (secret) this.secretIds.set(`${name}:${tag}`, id); return id; };
+      const paper = { reason: `${word} gerekçe`, documentRef: `${word}-evrak`, createdById: actor, approvedById: other };
+      keep('securityDeposit', (await db.caseSecurityDeposit.create({
+        data: { tenantId, caseId, basis: 'STAY_OF_EXECUTION', form: 'CASH', amount: D(4100 + cents), currency: 'TRY', depositedAt: new Date('2026-11-02'), depositorName: `${word} yatıran`, heldBy: `${word} daire`, notes: `${word} not`, createdById: actor } as never,
+      })).id);
+      keep('officeLoss', (await db.officeLoss.create({
+        data: { tenantId, caseId, amount: D(1300 + cents), currency: 'TRY', differenceBefore: D(-1300 - cents), approvalRequestId: `zarar-${tag}-${this.suffix}`, ...paper },
+      })).id);
+      const expense = keep('unownedExpense', (await db.unownedExpense.create({
+        data: { tenantId, caseId, amount: D(1700 + cents), currency: 'TRY', expenseDate: new Date('2026-11-03'), description: `${word} gider`, approvalRequestId: `gider-${tag}-${this.suffix}`, ...paper },
+      })).id);
+      keep('unownedExpenseTransfer', (await db.unownedExpenseTransfer.create({ data: { tenantId, unownedExpenseId: expense, target: 'OFFICE', approvalRequestId: `aktarim-${tag}-${this.suffix}`, ...paper } })).id);
+      const replaced = await db.collection.findFirstOrThrow({ where: { tenantId, caseId } });
+      const collection = keep('fxCollection', (await db.collection.create({
+        data: {
+          tenantId, caseId, idempotencyKey: `fx-${tag}-${this.suffix}`, amount: D(1900 + cents), currency: 'USD', type: 'TAHSILAT', channel: 'BANKA', sourceType: 'MANUAL', status: 'CONFIRMED',
+          confirmedAt: new Date(), date: new Date('2026-11-04'), createdById: actor, replacesCollectionId: replaced.id, reentryReason: `${word} yeniden giriş`,
+        } as never,
+      })).id);
+      const entry = await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: collection, entryType: 'PAYMENT', status: 'CONFIRMED', amount: D(1900 + cents), currency: 'USD', entryDate: new Date('2026-11-04') } });
+      keep('fxConversion', (await db.collectionFxConversion.create({
+        data: {
+          tenantId, caseId, collectionId: collection, ledgerEntryId: entry.id, paymentDate: new Date('2026-11-04'), paymentAmount: D(1900 + cents), paymentCurrency: 'USD', debtCurrency: 'TRY', debtAmount: D(3800 + 2 * cents),
+          rateType: 'DOVIZ_SATIS', rate: D(2), rateDate: new Date('2026-11-04'), rateSource: `${word} kur kaynağı`, rateBasis: `${word} dayanak`, allocatedAmount: D(3800 + 2 * cents), remainderAmount: D(0), createdById: actor,
+        },
+      })).id);
+      keep('manualJournal', (await db.accountingJournalEntry.create({
+        data: {
+          tenantId, caseId, entryType: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT', sourceType: 'ACCOUNTING_JOURNAL_ENTRY', sourceId: `elle-${tag}-${this.suffix}`, sourceAction: 'manual-adjustment', idempotencyKey: `elle-${tag}-${this.suffix}`,
+          postedById: actor, metadata: { reason: `${word} elle fiş`, evidenceCaseId: caseId },
+          lines: { create: (['DEBIT', 'CREDIT'] as const).map((direction, i) => ({ tenantId, lineNo: i + 1, accountCode: i ? 'CASH_CLEARING' : 'CLIENT_PAYABLE', direction, amount: D(1600 + cents), caseId, clientId, caseClientId })) },
+        } as never,
+      })).id);
+    }
+  }
+
   /** Ekibi olmayan, masraf talebi hiç açılmamış, yalnız elle avans girilmiş A dosyası ve o avansın düzeltme talebi. */
   async advanceOnlyCase() {
     const { db, tenantId } = this;
