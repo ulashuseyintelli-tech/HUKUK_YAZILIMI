@@ -40,6 +40,7 @@ const REASON_LABEL: Record<string, string> = {
   STAGE_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
   OPENING_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
   EXPENSE_CLOSED_CASE_REASON_REQUIRED: "Gerekçe gerekli",
+  TARIFF_ITEM_MISSING: "Tarife kayıtlı değil",
   AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE: "Beklenmeyen hata",
 };
 

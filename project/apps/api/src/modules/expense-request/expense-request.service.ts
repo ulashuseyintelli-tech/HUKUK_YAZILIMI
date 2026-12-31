@@ -19,7 +19,7 @@ import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere,
 import { assertClientFinanceVisible, isClientFinanceHidden, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
-import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES } from './expense-calculator.service';
+import { ExpenseCalculatorService, CaseData, EXPENSE_SET_TEMPLATES, TARIFF_ITEM_MISSING } from './expense-calculator.service';
 import { ExpenseNotificationService } from './expense-notification.service';
 import { ExpensePaymentReversalContractService, ExpensePaymentReversalRequestKind } from './expense-payment-reversal-contract.service';
 import { lockExpenseRequest } from './expense-request-lock';
@@ -1249,6 +1249,54 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Set bugün oluşturulmak istense tarife eksiği yüzünden durur muydu? Tutarı değil yalnız nedeni döner (S42: tarifesi olmayan
+   * yılda masraf hesaplanmaz); başka hata yutulmaz.
+   *
+   * <remarks>Çağrıldığı yerler: ExpenseRequestService.openingSetBasis() ve getAutomaticExpenseSetStatus()</remarks>
+   */
+  private missingTariffMessage(calculate: () => unknown): string | null {
+    try {
+      calculate();
+      return null;
+    } catch (error) {
+      const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; message?: string }) : null;
+      if (body?.code !== TARIFF_ITEM_MISSING) throw error;
+      return String(body.message);
+    }
+  }
+
+  /**
+   * Durum okumalarının açılış seti kararı: matrah kuralına ek olarak takip yılının tarifesi de aranır. Yoksa ekran "hesaplanabilir"
+   * deyip set oluşturulmak istenince reddederdi.
+   *
+   * <remarks>
+   * Çağrıldığı yerler: ExpenseRequestService.getOpeningExpenseAutomationStatus() ve getAutomaticExpenseSetStatus()
+   * → GET /expense-requests/case/:caseId/opening-status, .../automatic-sets
+   * </remarks>
+   */
+  private async openingSetBasis(caseId: string, tenantId: string): Promise<OpeningExpenseBasisDecision> {
+    const basis = await this.evaluateOpeningExpenseBasisForCase(caseId, tenantId);
+    if (!basis.calculable) return basis;
+    const row = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { type: true, proceedingType: true, caseDate: true } });
+    if (!row) throw new NotFoundException('Takip bulunamadı');
+    const message = this.missingTariffMessage(() => this.expenseCalculator.calculateOpeningExpenses({
+      principalAmount: 0,
+      caseType: feeCaseTypeOfCase(row),
+      takipTarihi: row.caseDate ? turkeyCalendarDate(row.caseDate) : undefined,
+    }));
+    return message === null ? basis : {
+      calculable: false,
+      reasonCode: TARIFF_ITEM_MISSING,
+      message,
+      requiredInfo: ['Takip gününün harç ve masraf tarifesi'],
+      notCalculableItems: [],
+      caseCurrency: 'TRY',
+      basisCurrencies: ['TRY'],
+      tariffCurrency: 'TRY',
+    };
+  }
+
+  /**
    * Otomatik açılış masraf setinin durumu: talep var mı, yoksa otomatik hesap yapılabiliyor mu? SALT OKUMA.
    * Dövizli / karma dosyada otomatik talep oluşturulmaz; neden ve tamamlanması gereken bilgi buradan okunur.
    * Açılış talebi oluşmuş ama istenen masraf e-postası gönderilememişse (talep hâlâ PENDING) neden `openingRequestEmail`
@@ -1270,7 +1318,7 @@ export class ExpenseRequestService {
     }
 
     const [automaticCalculation, openingRequest, activeExpenseRequestCount, unsentOpeningRequest] = await Promise.all([
-      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
+      this.openingSetBasis(caseId, tenantId),
       this.prisma.expenseRequest.findFirst({
         where: { caseId, tenantId, stageCode: 'OPENING', status: { not: 'CANCELLED' } },
         select: { id: true },
@@ -1321,7 +1369,7 @@ export class ExpenseRequestService {
    * - Aşama seti: aşama geçişi satırı (`CaseLifecycle`, `metadata.automationExpenseSet`) bir set bekliyor ve o setin istek
    *   anahtarıyla kayıtlı talep yoksa eksiktir. İşaretsiz (eski) geçişler sayılmaz; iptal edilmiş talep "eksik" değildir.
    * - Açılış seti: dosyada hiç (iptal edilmemiş) masraf talebi yokken ve neden belirlenebiliyorsa (hedef / matrah) bildirilir.
-   * Neden sırası: alacaklı yok → dövizli matrah (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → dosya kapalı → beklenmeyen hata.
+   * Neden sırası: alacaklı yok → dövizli matrah ya da eksik tarife (hedef seçilse de oluşturulamaz) → hedef seçimi gerekli → dosya kapalı → beklenmeyen hata.
    * Kapalı / arşivdeki dosyada (`closedCase`) set yalnız kullanıcının gerekçesiyle oluşturulur (FINAL R03 K-EK-07).
    *
    * <remarks>
@@ -1332,7 +1380,7 @@ export class ExpenseRequestService {
   async getAutomaticExpenseSetStatus(caseId: string, tenantId: string): Promise<AutomaticExpenseSetStatus> {
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { currency: true, caseStatus: true, isArchived: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
+      select: { currency: true, type: true, proceedingType: true, caseStatus: true, isArchived: true, claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } } },
     });
     if (!caseItem) {
       throw new NotFoundException('Takip bulunamadı');
@@ -1351,7 +1399,7 @@ export class ExpenseRequestService {
       // İptal edilmiş açılış talebi de "açılış seti oluşturuldu" sayılır (iptal kullanıcı kararıdır; eksik set değildir)
       this.prisma.expenseRequest.findFirst({ where: { caseId, tenantId, stageCode: 'OPENING' }, select: { id: true } }),
       this.prisma.expenseRequest.count({ where: { caseId, tenantId, status: { not: 'CANCELLED' } } }),
-      this.evaluateOpeningExpenseBasisForCase(caseId, tenantId),
+      this.openingSetBasis(caseId, tenantId),
     ]);
 
     const expected = lifecycles
@@ -1391,8 +1439,10 @@ export class ExpenseRequestService {
         caseCurrency: caseItem.currency,
         basisRecordCurrencies: caseItem.claimItems.map((item) => item.currency),
       });
+      const tariffMessage = this.missingTariffMessage(() => this.expenseCalculator.calculateStageExpenses(template.code, { principalAmount: 0, caseType: feeCaseTypeOfCase(caseItem) }));
       const gap = missingTarget
         ?? (basis.calculable ? null : { reasonCode: basis.reasonCode, message: basis.message, creatable: false })
+        ?? (tariffMessage === null ? null : { reasonCode: TARIFF_ITEM_MISSING, message: tariffMessage, creatable: false })
         ?? selectTarget
         ?? closedCase
         ?? {

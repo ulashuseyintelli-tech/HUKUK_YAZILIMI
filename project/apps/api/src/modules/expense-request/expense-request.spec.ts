@@ -1208,6 +1208,20 @@ describe('ExpenseRequestService - Property Tests', () => {
         automaticCalculation: { calculable: true },
       });
     });
+
+    it('takip yılının tarifesi yoksa "hesaplanabilir" denmez: neden ve gereken bilgi döner, kayıt yazılmaz (S42)', async () => {
+      mockPrismaService.case.findFirst.mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY' }], claimItems: [], caseDate: new Date('2019-03-04T00:00:00.000Z') });
+      mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+      mockPrismaService.expenseRequest.count.mockResolvedValue(0);
+      mockPrismaService.expenseRequest.create.mockClear();
+      mockTariffService.getTariff.mockReturnValueOnce(null);
+
+      const status = await service.getOpeningExpenseAutomationStatus('case-1', 'tenant-1');
+
+      expect(status.automaticCalculation).toMatchObject({ calculable: false, reasonCode: 'TARIFF_ITEM_MISSING', requiredInfo: ['Takip gününün harç ve masraf tarifesi'] });
+      expect(status.automaticCalculation).toHaveProperty('message', expect.stringContaining('2019 yılı'));
+      expect(mockPrismaService.expenseRequest.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('Property 3: Payment Status Correctness', () => {
