@@ -7278,6 +7278,15 @@ model CaseCollateral {
   pledgorIdentity String? // Rehin veren TCKN/VKN
   isPledgorDebtor Boolean @default(true) // Rehin veren borçlu mu
 
+  // S45: belgede kullanılan rehin bilgileri; boş = belirtilmedi, belge çıkmaz (değerler: case-collateral/pledge-record.ts)
+  mortgageDeedNature       String? // İpotek akit tablosunun niteliği: İİK m. 149, 150/ı ya da 149/b
+  accountStatementServedAt DateTime? @db.Date // m. 150/ı: hesap özeti / ihtarın noterden tebliğ günü
+  ownerStatus              String? // Rehnedilenin maliki: borçlu ya da üçüncü kişi
+  ownerName                String? // Üçüncü kişi malikin adı
+  ownerAddress             String?
+  subsequentCreditor       String? // Sonra gelen rehin hakkı sahibi (m. 145)
+  subsequentAddress        String?
+
   // Tescil Bilgileri
   registrationDate   DateTime? // Tescil tarihi
   registrationNo     String? // Tescil numarası

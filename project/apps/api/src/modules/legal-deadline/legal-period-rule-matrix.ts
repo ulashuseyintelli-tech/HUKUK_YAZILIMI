@@ -7,9 +7,12 @@ import { ProceedingType, RentalType, BankruptcyType, JudgmentExecutionType, Next
  * kod içinde +7/+10/+15/+30 gibi sabit sayı YAZMAZ — hepsi bu tablodan okunur.
  *
  * Kapsam dışı bırakılan ProceedingType'lar (owner'ın açık sınırı — "doğrulanmamış süre
- * kuralı ekleme; UNRESOLVED bırak"): PLEDGE, MORTGAGE, bağımsız EVICTION, PUBLIC_RECEIVABLE.
+ * kuralı ekleme; UNRESOLVED bırak"): alt türü yazılmamış PLEDGE ve MORTGAGE, bağımsız EVICTION, PUBLIC_RECEIVABLE.
  * Bu tabloda bilinçli olarak YOKTURLAR; resolveLegalPeriodRule bunlar için UNRESOLVED (null)
  * döner — tahmin edilmiş bir sayı ASLA üretilmez.
+ *
+ * Rehin ve ipotek (S45-A, owner 31.12.2026): süre, gönderilen emre göre değişir (İİK m. 146, 149, 149/b, 150/h; mevzuat.gov.tr
+ * MevzuatNo=2004 ve Yönetmelik Örnek 6, 8, 9, 44; 31.12.2026'da okundu). Hangi emir olduğu bilinmeyen dosyada kural yine yoktur.
  *
  * MTS bu tabloda YOKTUR — MTS bir ProceedingType değildir (bkz. PreEnforcementProcessType).
  *
@@ -17,6 +20,14 @@ import { ProceedingType, RentalType, BankruptcyType, JudgmentExecutionType, Next
  * süre kuralı enstrüman türüne göre farklılaşmaz; kanonik enstrüman kaynağı ayrı, mevcut
  * `CaseInstrument[]` modelidir, bu PR'ın kapsamı dışındadır.
  */
+
+/** Rehin / ipotek takibinin süre alt türü: borçluya gönderilen emir. */
+export const PLEDGE_PERIOD_TYPES = Object.freeze({
+  /** m. 146, Örnek 8 */ MOVABLE_PAYMENT_ORDER: 'MOVABLE_PAYMENT_ORDER',
+  /** m. 149/b, Örnek 9 */ MORTGAGE_PAYMENT_ORDER: 'MORTGAGE_PAYMENT_ORDER',
+  /** m. 149 ve 150/ı, Örnek 6 */ MORTGAGE_EXECUTION_ORDER: 'MORTGAGE_EXECUTION_ORDER',
+  /** m. 150/h, Örnek 44 */ MOVABLE_EXECUTION_ORDER: 'MOVABLE_EXECUTION_ORDER',
+});
 
 export interface LegalPeriodRule {
   readonly proceedingType: ProceedingType;
@@ -218,7 +229,66 @@ const RULE_MATRIX: ReadonlyMap<string, LegalPeriodRule> = new Map<string, LegalP
       nextActionType: NextActionType.SALE_REQUEST_ELIGIBLE,
     }),
   ],
+  [
+    `${ProceedingType.PLEDGE}:${PLEDGE_PERIOD_TYPES.MOVABLE_PAYMENT_ORDER}`,
+    rule({
+      proceedingType: ProceedingType.PLEDGE,
+      subTypeCode: PLEDGE_PERIOD_TYPES.MOVABLE_PAYMENT_ORDER,
+      objectionDays: 7,
+      paymentDays: 15,
+      vacateDays: null,
+      performanceDays: null,
+      complaintDays: null,
+      nextActionType: NextActionType.SALE_REQUEST_ELIGIBLE,
+    }),
+  ],
+  [
+    `${ProceedingType.PLEDGE}:${PLEDGE_PERIOD_TYPES.MOVABLE_EXECUTION_ORDER}`,
+    rule({
+      proceedingType: ProceedingType.PLEDGE,
+      subTypeCode: PLEDGE_PERIOD_TYPES.MOVABLE_EXECUTION_ORDER,
+      objectionDays: null,
+      paymentDays: null,
+      vacateDays: null,
+      performanceDays: 7,
+      complaintDays: null,
+      nextActionType: NextActionType.SALE_REQUEST_ELIGIBLE,
+    }),
+  ],
+  [
+    `${ProceedingType.MORTGAGE}:${PLEDGE_PERIOD_TYPES.MORTGAGE_PAYMENT_ORDER}`,
+    rule({
+      proceedingType: ProceedingType.MORTGAGE,
+      subTypeCode: PLEDGE_PERIOD_TYPES.MORTGAGE_PAYMENT_ORDER,
+      objectionDays: 7,
+      paymentDays: 30,
+      vacateDays: null,
+      performanceDays: null,
+      complaintDays: null,
+      nextActionType: NextActionType.SALE_REQUEST_ELIGIBLE,
+    }),
+  ],
+  [
+    `${ProceedingType.MORTGAGE}:${PLEDGE_PERIOD_TYPES.MORTGAGE_EXECUTION_ORDER}`,
+    rule({
+      proceedingType: ProceedingType.MORTGAGE,
+      subTypeCode: PLEDGE_PERIOD_TYPES.MORTGAGE_EXECUTION_ORDER,
+      objectionDays: null,
+      paymentDays: null,
+      vacateDays: null,
+      performanceDays: 30,
+      complaintDays: null,
+      nextActionType: NextActionType.SALE_REQUEST_ELIGIBLE,
+    }),
+  ],
 ]);
+
+/** İtirazı reddedilen borçlunun mal beyanı süresi (İİK m. 75; m. 168/6 ihtarı). Takip türüne bağlı değildir. */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - paymentOrderNotice() (kambiyo ödeme emri)
+/// </remarks>
+export const REJECTED_OBJECTION_DECLARATION_DAYS = 3;
 
 /**
  * Üçüncü kişiye gönderilen haciz ihbarnamelerinin süreleri (İİK m. 89/2-3; mevzuat.gov.tr, 31.12.2026'da okundu). Takip türüne bağlı
@@ -232,7 +302,7 @@ export const GARNISHMENT_NOTICE_PERIODS = Object.freeze({ first: 7, second: 7, t
 
 /**
  * Kanonik kuralı ProceedingType (+ varsa subTypeCode) üzerinden çözer. Eşleşme yoksa
- * (PLEDGE/MORTGAGE/bağımsız EVICTION/PUBLIC_RECEIVABLE dahil) null döner — tahmin ETMEZ.
+ * (alt türsüz PLEDGE/MORTGAGE, bağımsız EVICTION ve PUBLIC_RECEIVABLE dahil) null döner — tahmin ETMEZ.
  */
 export function resolveLegalPeriodRule(
   proceedingType: ProceedingType,

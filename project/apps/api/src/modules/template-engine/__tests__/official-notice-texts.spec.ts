@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ThirdPartyService } from '../../debtor/third-party.service';
 import { TemplateService } from '../../document/template.service';
-import { OFFICIAL_TEXT_VERSIONS, officialTextDigest, officialTextNotice, type OfficialTextKey } from '../official-notice-texts';
+import { OFFICIAL_TEXT_VERSIONS, officialText, officialTextDigest, officialTextNotice, type OfficialTextKey } from '../official-notice-texts';
 import { resolveLegalPeriodRule } from '../../legal-deadline/legal-period-rule-matrix';
-import { assertExecutionOrderPeriodKnown, assertStoredPeriodsMatch, paymentOrderNoticeText, resolvePaymentOrderPath, type PaymentOrderPath, type PaymentOrderSource } from '../payment-order-notice';
+import { assertStoredPeriodsMatch, paymentOrderNoticeText, resolveExecutionOrderPath, resolvePaymentOrderPath, type PaymentOrderPath, type PaymentOrderSource } from '../payment-order-notice';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { sentetikOran } from './sentetik-oran';
 
@@ -82,6 +82,33 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
   });
 });
 
+describe('S45: rehin, ipotek, iflas ve kambiyo ihtarları resmî örnekteki unsurları taşır', () => {
+  it('kambiyo (Örnek 10, m. 168/4 ve 168/6): imza inkârının sonucu ve iki ayrı mal beyanı süresi', () => {
+    const metin = paymentOrderNoticeText('KAMBIYO');
+    expect(metin).toMatch(/5 GÜN içinde ayrıca ve açıkça bir dilekçe ile icra mahkemesine bildirmeniz, aksi halde senetteki imzanın bu takipte sizden sadır sayılacağı/);
+    expect(metin).toMatch(/haksız yere inkâr ederseniz .*yüzde onu oranında para cezasına/);
+    expect(metin).toMatch(/itiraz etmediğiniz ve borcu ödemediğiniz takdirde 10 GÜN içinde İİK m\. 74, itiraz edip de itirazınız reddedildiği takdirde 3 GÜN içinde İİK m\. 75 gereğince mal beyanında bulunmanız.*hapisle tazyik.*ayrıca hapisle cezalandırılacağınız/);
+  });
+
+  it('taşınır rehni (Örnek 8, m. 146-147) ve ipotek (Örnek 9, m. 149/b-150)', () => {
+    const [rehin, ipotek] = [paymentOrderNoticeText('TASINIR_REHNI'), paymentOrderNoticeText('IPOTEK')];
+    for (const metin of [rehin, ipotek]) expect(metin).toMatch(/cihet ve miktarını açıkça göstermediğiniz takdirde itiraz etmemiş sayılacağınız.*imzayı inkâr ediyorsanız bunu ayrıca ve açıkça bildirmeniz/);
+    expect(rehin).toMatch(/rehin hakkına açıkça itiraz etmediğiniz takdirde .*tartışma konusu olamayacağı.*haciz yolu ile devamını .*mal beyanında bulunmanızı isteyebileceği/);
+    expect(ipotek).toMatch(/rehin hakkının itiraz konusu yapılamayacağı/);
+  });
+
+  it('kambiyo iflas (Örnek 12): itiraz edilirse alacaklının ne isteyebileceği de yazar', () => {
+    expect(paymentOrderNoticeText('IFLAS_KAMBIYO')).toMatch(/itiraz ve şikâyetinizin kaldırılmasını ve iflasınıza karar verilmesini isteyebileceği/);
+  });
+
+  it('icra emri: ipotekte 30 gün ve taşınmazın satışı (Örnek 6), taşınır rehninde 7 gün ve rehnedilmiş malın satışı (Örnek 44); hapis tehdidi yoktur', () => {
+    const [ipotek, rehin] = [officialText('ICRA_EMRI_IPOTEK'), officialText('ICRA_EMRI_TASINIR_REHNI')];
+    expect(ipotek).toMatch(/30 GÜN içinde.*icra mahkemesinden icranın geri bırakılmasına dair bir karar getirilmezse alacaklının taşınmazın satışını isteyebileceği/);
+    expect(rehin).toMatch(/7 GÜN içinde.*geri bırakılmasına dair bir karar getirilmezse alacaklının rehnedilmiş malın satışını isteyebileceği/);
+    for (const metin of [ipotek, rehin]) expect(metin).not.toMatch(/hapis|mal beyan|itiraz/i);
+  });
+});
+
 describe('S44: metin sürümü', () => {
   const anahtarlar = Object.keys(OFFICIAL_TEXT_VERSIONS) as OfficialTextKey[];
 
@@ -90,10 +117,10 @@ describe('S44: metin sürümü', () => {
   });
 
   it('hiçbir metin onaylı görünmez; ekrana sürümü ve onay beklediğini söyler', () => {
-    expect(anahtarlar).toHaveLength(11);
+    expect(anahtarlar).toHaveLength(13);
     for (const key of anahtarlar) {
       expect(OFFICIAL_TEXT_VERSIONS[key].approval).toBe('ONAY_BEKLIYOR');
-      expect(officialTextNotice(key)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(/sürüm 2026-12-31\.1.*avukat onayını bekliyor/) });
+      expect(officialTextNotice(key)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(new RegExp(`sürüm ${OFFICIAL_TEXT_VERSIONS[key].version.replace('.', '\\.')}\\).*avukat onayını bekliyor`)) });
     }
   });
 });
@@ -103,7 +130,7 @@ describe('S47: 6183 kapalıdır', () => {
     const kaynaklar: PaymentOrderSource[] = [{ proceedingType: 'PUBLIC_RECEIVABLE' }, { type: 'PUBLIC_RECEIVABLE' }, { subType: 'public_receivable' }, { takipTuruCode: 'PUBLIC_RECEIVABLE', executionPath: 'IPOTEK' }];
     for (const kaynak of kaynaklar) {
       for (const kind of ['ILAMSIZ', 'KAMBIYO_CEK'] as const) expect(() => resolvePaymentOrderPath(kaynak, { kind })).toThrow(/6183 .*ödeme emri üretimi kapalıdır/);
-      expect(() => assertExecutionOrderPeriodKnown(kaynak)).toThrow(/6183 .*icra emri düzenlenmez/);
+      expect(() => resolveExecutionOrderPath(kaynak, { kind: 'ILAMLI' })).toThrow(/6183 .*icra emri düzenlenmez/);
     }
     expect(resolveLegalPeriodRule('PUBLIC_RECEIVABLE', null)?.performanceDays ?? null).toBeNull();
     expect(resolveLegalPeriodRule('PUBLIC_RECEIVABLE', null)?.objectionDays ?? null).toBeNull();

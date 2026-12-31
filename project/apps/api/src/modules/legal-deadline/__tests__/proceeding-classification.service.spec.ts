@@ -12,8 +12,9 @@ import { NotFoundException } from "@nestjs/common";
 import { ProceedingType, RentalType, BankruptcyType, JudgmentExecutionType } from "@prisma/client";
 import { ProceedingClassificationService } from "../proceeding-classification.service";
 
-function buildPrisma(caseRecord: unknown) {
+function buildPrisma(caseRecord: unknown, collaterals: unknown[] = []) {
   return {
+    caseCollateral: { findMany: jest.fn().mockResolvedValue(collaterals) },
     case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
   } as any;
 }
@@ -64,7 +65,23 @@ describe("ProceedingClassificationService — UNRESOLVED (gizli fallback yok)", 
 });
 
 describe("ProceedingClassificationService — subType seçimi", () => {
-  it("GENERAL_EXECUTION/CAMBIO/EVICTION/PLEDGE/MORTGAGE/PUBLIC_RECEIVABLE: subTypeCode her zaman null", async () => {
+  // S45: rehin ve ipotekte süre, rehin kaydının gösterdiği emre göredir (İİK m. 146, 149, 149/b, 150/ı)
+  it.each<[ProceedingType, unknown[], string | null]>([
+    [ProceedingType.PLEDGE, [{ collateralType: "TASIT_REHNI" }], "MOVABLE_PAYMENT_ORDER"],
+    [ProceedingType.PLEDGE, [{ collateralType: "TASIT_REHNI" }, { collateralType: "IPOTEK" }], null],
+    [ProceedingType.PLEDGE, [{ collateralType: "DIGER" }], null],
+    [ProceedingType.MORTGAGE, [{ collateralType: "IPOTEK", mortgageDeedNature: "DIGER" }], "MORTGAGE_PAYMENT_ORDER"],
+    [ProceedingType.MORTGAGE, [{ collateralType: "IPOTEK", mortgageDeedNature: "KAYITSIZ_SARTSIZ_IKRAR" }], "MORTGAGE_EXECUTION_ORDER"],
+    [ProceedingType.MORTGAGE, [{ collateralType: "IPOTEK", mortgageDeedNature: "KREDI_HESAP_OZETI" }], "MORTGAGE_EXECUTION_ORDER"],
+    [ProceedingType.MORTGAGE, [{ collateralType: "IPOTEK" }], null],
+    [ProceedingType.MORTGAGE, [{ collateralType: "IPOTEK", mortgageDeedNature: "DIGER" }, { collateralType: "IPOTEK" }], null],
+  ])("%s + %j: %s", async (proceedingType, rows, subTypeCode) => {
+    const prisma = buildPrisma({ proceedingType, rentalType: null, bankruptcyType: null, judgmentExecutionType: null }, rows);
+    expect(await new ProceedingClassificationService(prisma).resolveProceedingClassification("tenant-a", "case-1")).toEqual({ proceedingType, subTypeCode });
+    expect(prisma.caseCollateral.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: "tenant-a", caseId: "case-1" } }));
+  });
+
+  it("GENERAL_EXECUTION/CAMBIO/EVICTION/PUBLIC_RECEIVABLE ve rehin kaydı olmayan PLEDGE/MORTGAGE: subTypeCode null", async () => {
     for (const proceedingType of [
       ProceedingType.GENERAL_EXECUTION,
       ProceedingType.CAMBIO,

@@ -25,8 +25,8 @@ describe('AiDocumentService.generateFromTemplate — ödeme emri süreleri', () 
   beforeEach(() => { jest.spyOn(service as any, 'generatePDF').mockResolvedValue(Buffer.from('%PDF-')); });
 
   it.each<[string, PaymentOrderPath, number[]]>([
-    ['ILAMSIZ_GENEL', 'ILAMSIZ', [7]], ['KAMBIYO_CEK', 'KAMBIYO', [10, 5]], ['REHIN_TASINIR', 'TASINIR_REHNI', [15, 7]],
-    ['REHIN_TASINMAZ', 'IPOTEK', [30, 7]], ['IFLAS_ADI', 'IFLAS_ADI', [7]], ['IFLAS_KAMBIYO', 'IFLAS_KAMBIYO', [5]],
+    ['ILAMSIZ_GENEL', 'ILAMSIZ', [7]], ['KAMBIYO_CEK', 'KAMBIYO', [10, 5, 3]],
+    ['IFLAS_ADI', 'IFLAS_ADI', [7]], ['IFLAS_KAMBIYO', 'IFLAS_KAMBIYO', [5]],
   ])('%s', async (takipYolu, path, beklenen) => {
     const { content } = await service.generateFromTemplate('ODEME_EMRI', { ...variables, takipYolu });
     expect(content).toContain(paymentOrderNoticeText(path));
@@ -35,6 +35,15 @@ describe('AiDocumentService.generateFromTemplate — ödeme emri süreleri', () 
 
   it.each([[undefined], ['BILINMEYEN'], ['ILAMSIZ_KIRA'], ['ILAMLI'], ['REHIN']])('takip yolu %s: süre tahmin edilmez, belge durur', async (takipYolu) => {
     await expect(service.generateFromTemplate('ODEME_EMRI', { ...variables, ...(takipYolu ? { takipYolu } : {}) })).rejects.toMatchObject({ response: { code: 'ODEME_EMRI_SURESI_BELIRSIZ' } });
+  });
+});
+
+/** S45: rehnedileni ve malikini taşımayan taslaktan rehin / ipotek ödeme emri çıkmaz. */
+describe('AiDocumentService.generateFromTemplate — rehin ve ipotek', () => {
+  it.each(['REHIN_TASINIR', 'REHIN_TASINMAZ'])('%s: rehin bilgisi olmadığı için belge durur', async (takipYolu) => {
+    const service = new AiDocumentService({ get: () => undefined } as never);
+    const variables = { dosyaNo: '1', alacakli: 'A', borclu: 'B', anaPara: '777,43', faiz: '0', toplam: '777,43', date: '01.12.2026', takipYolu };
+    await expect(service.generateFromTemplate('ODEME_EMRI', variables)).rejects.toMatchObject({ response: { code: 'REHIN_BILGISI_EKSIK' } });
   });
 });
 

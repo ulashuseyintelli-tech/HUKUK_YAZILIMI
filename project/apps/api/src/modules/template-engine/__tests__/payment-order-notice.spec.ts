@@ -9,7 +9,7 @@ import { sentetikOran } from './sentetik-oran';
 
 const YOLLAR: Array<[PaymentOrderPath, number[], PaymentOrderSource]> = [
   ['ILAMSIZ', [7], { takipTuruCode: 'ILAMSIZ_GENEL', executionPath: 'HACIZ' }],
-  ['KAMBIYO', [10, 5], { takipTuruCode: 'KAMBIYO_CEK', executionPath: 'HACIZ' }],
+  ['KAMBIYO', [10, 5, 3], { takipTuruCode: 'KAMBIYO_CEK', executionPath: 'HACIZ' }],
   ['TASINIR_REHNI', [15, 7], { takipTuruCode: 'REHIN_TASINIR', executionPath: 'REHIN' }],
   ['IPOTEK', [30, 7], { takipTuruCode: 'REHIN_TASINMAZ', executionPath: 'REHIN' }],
   ['IFLAS_ADI', [7], { takipTuruCode: 'IFLAS_ADI', executionPath: 'IFLAS' }],
@@ -40,9 +40,18 @@ describe('ödeme emri süreleri', () => {
     expect(gunler(pdf)).toEqual(beklenen);
   });
 
+  it.each<[PaymentOrderPath, number]>([['ILAMSIZ', 7], ['TASINIR_REHNI', 8], ['IPOTEK', 9], ['KAMBIYO', 10], ['IFLAS_ADI', 11], ['IFLAS_KAMBIYO', 12]])('%s: resmî örnek numarası %i', (path, numara) => {
+    const source = YOLLAR.find(([yol]) => yol === path)![2];
+    const { title, content } = motor.generateOdemeEmri(veri({ caseType: source.takipTuruCode!, executionPath: source.executionPath! }));
+    expect(title).toMatch(new RegExp(`ORNEK ${numara}\\b`));
+    expect(content.match(/\(ORNEK NO: \d+\)/g)).toEqual([`(ORNEK NO: ${numara})`]);
+  });
+
   it('haciz dışı yollar mal beyanı ve hapis yazmaz; yolun kendi sonucunu yazar', () => {
     const metin = (path: PaymentOrderPath) => paymentOrderNoticeText(path);
-    for (const path of ['TASINIR_REHNI', 'IPOTEK', 'IFLAS_ADI', 'IFLAS_KAMBIYO'] as const) expect(metin(path)).not.toMatch(/mal beyan|hapis|cebri icra/i);
+    for (const path of ['TASINIR_REHNI', 'IPOTEK', 'IFLAS_ADI', 'IFLAS_KAMBIYO'] as const) expect(metin(path)).not.toMatch(/hapis|cebri icra/i);
+    for (const path of ['IPOTEK', 'IFLAS_ADI', 'IFLAS_KAMBIYO'] as const) expect(metin(path)).not.toMatch(/mal beyan/i);
+    expect(metin('TASINIR_REHNI').match(/mal beyan/g)).toHaveLength(1); // yalnız haciz yoluna dönülürse (m. 147/2, Örnek 8)
     expect(metin('TASINIR_REHNI')).toContain('rehnin satılacağı');
     expect(metin('IPOTEK')).toContain('rehin hakkının itiraz konusu yapılamayacağı');
     expect(metin('IFLAS_ADI')).toContain('konkordato teklif edebileceğiniz');
@@ -71,15 +80,14 @@ describe('ödeme emri süreleri', () => {
     ['ilamlı ipotek formu', { takipTuruCode: 'REHIN_TASINMAZ', formType: { code: 'FORM_6', procedureType: 'IPOTEK', hasJudgment: true } }, 'ILAMLI_TAKIPTE_ICRA_EMRI'],
   ])('%s: ödeme emri durur', (_ad, source, code) => expect(nedeni(() => coz(source))).toBe(code));
 
-  it('ortak belge kapısı ve dosyasız taslak aynı nedenle durur; icra emri rehin / ipotek / iflas yolunda çıkmaz', () => {
+  it('ortak belge kapısı ve dosyasız taslak aynı nedenle durur; ilamlı takip türü iflas yolunda icra emri vermez', () => {
     const kapi = (source: PaymentOrderSource, documentType: 'odeme-emri' | 'icra-emri' | 'takip-talebi') => () =>
       assertCaseDocumentRequirements({ source, documentType, selection: resolveProceedingSelection(source), court: { missing: [], conflicting: [], courtInfo: { name: 'M', caseNumber: '1', decisionNumber: '2', decisionDate: '2026-01-01' } } });
     expect(nedeni(kapi({ executionPath: 'IFLAS' }, 'odeme-emri'))).toBe('ODEME_EMRI_SURESI_BELIRSIZ');
     expect(nedeni(kapi({ executionPath: 'IFLAS' }, 'takip-talebi'))).toBeUndefined();
     expect(nedeni(() => assertClientDraftRequirements({ caseType: 'GENEL_ICRA', executionPath: 'REHIN' }, 'odeme-emri'))).toBe('ODEME_EMRI_SURESI_BELIRSIZ');
-    for (const source of [{ proceedingType: 'JUDGMENT_ENFORCEMENT', judgmentExecutionType: 'MORTGAGE_JUDGMENT' }, { takipTuruCode: 'ILAMLI', executionPath: 'IFLAS' }]) {
-      expect(nedeni(kapi(source, 'icra-emri'))).toBe('ICRA_EMRI_SURESI_BELIRSIZ');
-    }
+    expect(nedeni(kapi({ proceedingType: 'JUDGMENT_ENFORCEMENT', judgmentExecutionType: 'MORTGAGE_JUDGMENT' }, 'icra-emri'))).toBe('REHIN_BILGISI_EKSIK');
+    expect(nedeni(kapi({ takipTuruCode: 'ILAMLI', executionPath: 'IFLAS' }, 'icra-emri'))).toBe('ICRA_EMRI_SURESI_BELIRSIZ');
     expect(nedeni(kapi({ proceedingType: 'JUDGMENT_ENFORCEMENT', judgmentExecutionType: 'MONEY_OR_SECURITY' }, 'icra-emri'))).toBeUndefined();
   });
 

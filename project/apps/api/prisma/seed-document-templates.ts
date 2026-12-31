@@ -171,7 +171,7 @@ Asıl Alacak: {{principal}} TL
 İşlemiş Faiz: {{interest}} TL
 Masraflar: {{expenses}} TL
 TOPLAM: {{total}} TL
-
+{{pledgeInfo}}
 {{paymentOrderNotice}}
 
 İCRA DAİRESİ HESAP BİLGİLERİ:
@@ -182,7 +182,7 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'paymentOrderNotice', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'debtor.name', 'debtor.address',
       'principal', 'interest', 'expenses', 'total'
     ]),
   },
@@ -253,7 +253,7 @@ Adres: {{debtor.address}}
 ALACAK BİLGİLERİ:
 Asıl Alacak: {{principal}} {{currency}}
 Kur Hesaplama: Fiili ödeme tarihindeki TCMB efektif satış kuru
-
+{{pledgeInfo}}
 {{paymentOrderNotice}}
 
 UYARI: Döviz alacağı olması nedeniyle, ödeme tarihindeki T.C. Merkez Bankası efektif satış kuru üzerinden Türk Lirası karşılığı tahsil edilecektir.
@@ -266,7 +266,7 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'paymentOrderNotice', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'debtor.name', 'debtor.address',
       'principal', 'currency'
     ]),
   },

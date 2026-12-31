@@ -13,8 +13,8 @@ interface CollateralFormProps {
 const COLLATERAL_TYPES: { value: CollateralType; label: string; icon: React.ReactNode }[] = [
   { value: "IPOTEK", label: "Ipotek (Tasinmaz)", icon: <Building2 className="h-4 w-4" /> },
   { value: "TASIT_REHNI", label: "Tasit Rehni", icon: <Car className="h-4 w-4" /> },
-  { value: "TICARI_ISLETME_REHNI", label: "Ticari Isletme Rehni", icon: <Building2 className="h-4 w-4" /> },
-  { value: "MENKUL_REHNI", label: "Menkul Rehni", icon: <Building2 className="h-4 w-4" /> },
+  { value: "TICARI_REHIN", label: "Ticari Isletme Rehni", icon: <Building2 className="h-4 w-4" /> },
+  { value: "MENKUL_REHIN", label: "Menkul Rehni", icon: <Building2 className="h-4 w-4" /> },
   { value: "DIGER", label: "Diger", icon: <Building2 className="h-4 w-4" /> },
 ];
 

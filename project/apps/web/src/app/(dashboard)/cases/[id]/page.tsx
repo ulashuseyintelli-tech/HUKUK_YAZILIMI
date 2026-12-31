@@ -96,6 +96,7 @@ import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
 import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
 import { CaseBasisDocumentCard } from "@/components/case/CaseBasisDocumentCard";
+import { CasePledgeCard } from "@/components/case/CasePledgeCard";
 import { CASE_SECTIONS } from "@/lib/engine-reason-guide";
 import { CaseOutputDisputeCard } from "@/components/case/CaseOutputDisputeCard";
 import { ResponsiblePersonPicker } from "@/components/case/responsible-person-picker";
@@ -3454,6 +3455,7 @@ export default function CaseDetailPage() {
             {/* CASEDETAILTABS-MIGRATION-C3a: #116 Haciz Öncesi Risk — salt-okuma collapsible + lazy (UYAP gönderimi YOK) */}
             <CaseLimitationWarnings caseId={caseData.id} />
             <div id={CASE_SECTIONS.BELGE}><CaseBasisDocumentCard caseId={caseData.id} /></div>
+            <CasePledgeCard caseId={caseData.id} />
             <CaseOutputDisputeCard caseId={caseData.id} />
             <PreHacizRiskCard caseId={caseData.id} />
 

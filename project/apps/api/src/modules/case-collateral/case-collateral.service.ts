@@ -2,8 +2,9 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { removeCaseRecord } from '../case/case-permanent-delete';
 import { CollateralType } from '@prisma/client';
+import { pledgeWriteData, type PledgeFields } from './pledge-record';
 
-export interface CreateCollateralDto {
+export interface CreateCollateralDto extends PledgeFields {
   caseId: string;
   collateralType: CollateralType;
   description: string;
@@ -76,6 +77,7 @@ export class CaseCollateralService {
         registrationNo: dto.registrationNo,
         registrationOffice: dto.registrationOffice,
         notes: dto.notes,
+        ...pledgeWriteData(dto, dto.collateralType),
       },
     });
   }
@@ -98,7 +100,7 @@ export class CaseCollateralService {
   }
 
   async update(tenantId: string, id: string, dto: UpdateCollateralDto) {
-    await this.findOne(tenantId, id);
+    const current = await this.findOne(tenantId, id);
 
     return this.prisma.caseCollateral.update({
       where: { id },
@@ -125,6 +127,7 @@ export class CaseCollateralService {
         ...(dto.registrationNo !== undefined && { registrationNo: dto.registrationNo }),
         ...(dto.registrationOffice !== undefined && { registrationOffice: dto.registrationOffice }),
         ...(dto.notes !== undefined && { notes: dto.notes }),
+        ...pledgeWriteData(dto, dto.collateralType || current.collateralType, current),
       },
     });
   }

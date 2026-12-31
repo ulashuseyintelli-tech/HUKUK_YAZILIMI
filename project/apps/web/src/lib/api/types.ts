@@ -93,7 +93,7 @@ export interface CaseJudgment {
 // Case Collateral (Rehin/Ipotek) Types
 // ============================================
 
-export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_ISLETME_REHNI' | 'MENKUL_REHNI' | 'DIGER';
+export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_REHIN' | 'ALACAK_REHNI' | 'MENKUL_REHIN' | 'DIGER';
 
 export interface CaseCollateral {
   id: string;

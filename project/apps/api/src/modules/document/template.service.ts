@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
-import { isSpecialPaymentOrderPath, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
+import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
 import { garnishmentNotice, garnishmentStatute, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentData {
@@ -54,7 +54,7 @@ export interface DocumentData {
 @Injectable()
 export class TemplateService {
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = ''): TDocumentDefinitions {
+  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = '', pledgeLines: readonly string[] = []): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
@@ -66,7 +66,7 @@ export class TemplateService {
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "ÖDEME EMRİ", style: "title", alignment: "center" },
-        ...(isSpecialPaymentOrderPath(path) ? [{ text: SPECIAL_PATH_TITLES[path], alignment: "center" as const }] : []),
+        ...(isSpecialPaymentOrderPath(path) ? [{ text: `${SPECIAL_PATH_TITLES[path]} (Örnek No: ${PAYMENT_ORDER_FORM_NUMBERS[path]})`, alignment: "center" as const }] : []),
         { text: "\n\n" },
 
         // Alacaklı bilgileri
@@ -118,6 +118,7 @@ export class TemplateService {
         },
         ...(data.amounts.fxLines ?? []).map((text) => ({ text })),
         ...(demand ? [{ text: "\n" }, { text: demand }] : []),
+        ...(pledgeLines.length > 0 ? [{ text: "REHİN BİLGİSİ:", style: "label" }, ...pledgeLines.map((text) => ({ text }))] : []),
         { text: "\n\n" },
 
         // Uyarı metni

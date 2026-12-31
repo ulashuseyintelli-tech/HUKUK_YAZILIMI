@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { GARNISHMENT_NOTICE_PERIODS, resolveLegalPeriodRule } from '../legal-deadline/legal-period-rule-matrix';
+import { GARNISHMENT_NOTICE_PERIODS, PLEDGE_PERIOD_TYPES, resolveLegalPeriodRule } from '../legal-deadline/legal-period-rule-matrix';
 import { DECLARATION_OF_ASSETS, paymentOrderNoticeText, type NoticePart, type PaymentOrderPath } from './payment-order-notice';
 
 /**
@@ -7,8 +7,8 @@ import { DECLARATION_OF_ASSETS, paymentOrderNoticeText, type NoticePart, type Pa
  * sürüm kaydı. SAF: veritabanına erişmez. Süreler ortak tablodan gelir.
  *
  * Kaynak (mevzuat.gov.tr, 31.12.2026'da okundu):
- *  - 2004 sayılı İcra ve İflas Kanunu (MevzuatNo=2004) m. 32, 60, 74, 76, 89, 338, 344.
- *  - İcra ve İflas Kanunu Yönetmeliği (MevzuatNo=8043) m. 42-44 ve eki Örnek 4-5, 7, 20, 21, 21/a (değişik: RG 16.04.2013, 28620).
+ *  - 2004 sayılı İcra ve İflas Kanunu (MevzuatNo=2004) m. 32, 60, 74, 76, 89, 149, 150/h, 150/ı, 338, 344.
+ *  - İcra ve İflas Kanunu Yönetmeliği (MevzuatNo=8043) m. 42-44 ve eki Örnek 4-5, 6, 7, 20, 21, 21/a, 44 (değişik: RG 16.04.2013, 28620).
  */
 const t = (text: string): NoticePart => ({ text });
 const b = (text: string): NoticePart => ({ text, bold: true });
@@ -21,8 +21,16 @@ function days(count: number): string {
   return `${count} (${DAY_WORDS[count]}) gün`;
 }
 
-const EXECUTION_ORDER_DAYS = resolveLegalPeriodRule('JUDGMENT_ENFORCEMENT', 'MONEY_OR_SECURITY')?.performanceDays;
-if (!EXECUTION_ORDER_DAYS) throw new Error('Para alacağı icra emrinin süresi tabloda yok.');
+const executionDays = (...key: Parameters<typeof resolveLegalPeriodRule>): number => {
+  const found = resolveLegalPeriodRule(...key)?.performanceDays;
+  if (!found) throw new Error(`İcra emrinin süresi tabloda yok: ${key.join(':')}`);
+  return found;
+};
+const EXECUTION_ORDER_DAYS = executionDays('JUDGMENT_ENFORCEMENT', 'MONEY_OR_SECURITY');
+const PLEDGE_EXECUTION_DAYS = Object.freeze({
+  IPOTEK: executionDays('MORTGAGE', PLEDGE_PERIOD_TYPES.MORTGAGE_EXECUTION_ORDER),
+  TASINIR_REHNI: executionDays('PLEDGE', PLEDGE_PERIOD_TYPES.MOVABLE_EXECUTION_ORDER),
+});
 
 /** Para alacağı ilamının icra emri ihtarı (m. 32, Örnek 4-5); nafakada m. 344 şikâyet koşuluyla eklenir. */
 /// <remarks>
@@ -34,6 +42,17 @@ export function executionOrderNoticeText(kind: 'PARA' | 'NAFAKA'): string {
     ? '; nafakaya ilişkin kararın gereğini yerine getirmezseniz alacaklının şikâyeti üzerine İİK m. 344 gereğince üç aya kadar tazyik hapsine karar verileceği, hapsin uygulanmasına başlandıktan sonra kararın gereği yerine getirilirse tahliye edileceğiniz'
     : '';
   return `Yukarıda yazılı ${kind === 'NAFAKA' ? 'nafaka' : 'ilam'} alacağını ve takip giderlerini işbu icra emrinin tebliğinden itibaren ${EXECUTION_ORDER_DAYS} GÜN içinde icra dairesinin banka hesabına ödemeniz; bu süre içinde ödemez ve icra mahkemesinden veya istinaf, temyiz ya da yargılamanın iadesi yoluyla ait olduğu mahkemeden icranın geri bırakılmasına dair bir karar getirmediğiniz takdirde cebri icra yapılacağı; yine bu süre içinde İİK m. 74 gereğince ${DECLARATION_OF_ASSETS}${alimony} ihtar olunur.`;
+}
+
+/** Rehnin paraya çevrilmesi yoluyla takipte icra emri ihtarı: ipotek m. 149 (Örnek 6), ilamlı taşınır rehni m. 150/h (Örnek 44). */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getPledgeExecutionOrderTemplate(); officialText()
+/// </remarks>
+export function pledgeExecutionOrderNoticeText(path: 'IPOTEK' | 'TASINIR_REHNI'): string {
+  const isMortgage = path === 'IPOTEK';
+  const court = isMortgage ? 'icra mahkemesinden' : 'icra mahkemesinden veya istinaf, temyiz ya da yargılamanın iadesi yoluyla ait olduğu mahkemeden';
+  return `Yukarıda yazılı borcu ve takip giderlerini işbu icra emrinin tebliğinden itibaren ${PLEDGE_EXECUTION_DAYS[path]} GÜN içinde icra dairesinin banka hesabına ödemeniz; bu süre içinde borç ödenmez ve ${court} icranın geri bırakılmasına dair bir karar getirilmezse alacaklının ${isMortgage ? 'taşınmazın' : 'rehnedilmiş malın'} satışını isteyebileceği ihtar olunur.`;
 }
 
 const OBJECTION_GROUNDS =
@@ -89,7 +108,7 @@ export const garnishmentStatute = (stage: GarnishmentNoticeStage): { readonly ti
     ? { title: 'İcra ve İflas Kanunu m. 89, 3-5. fıkralar', paragraphs: ARTICLE_89_PARAGRAPHS.slice(1) }
     : { title: 'İcra ve İflas Kanunu m. 89, 2-5. fıkralar', paragraphs: ARTICLE_89_PARAGRAPHS };
 
-export type OfficialTextKey = `ODEME_EMRI_${PaymentOrderPath}` | 'ICRA_EMRI_PARA' | 'ICRA_EMRI_NAFAKA' | `IHBARNAME_${GarnishmentNoticeStage}`;
+export type OfficialTextKey = `ODEME_EMRI_${PaymentOrderPath}` | 'ICRA_EMRI_PARA' | 'ICRA_EMRI_NAFAKA' | 'ICRA_EMRI_IPOTEK' | 'ICRA_EMRI_TASINIR_REHNI' | `IHBARNAME_${GarnishmentNoticeStage}`;
 
 export interface OfficialTextVersion {
   /** Metin değişince artar; `digest` uymuyorsa test düşer. */
@@ -105,13 +124,15 @@ const pending = (version: string, digest: string, basis: string): OfficialTextVe
 /** Resmî ihtar metinlerinin sürüm kaydı. Hiçbiri henüz owner onayı almadı (S44-A: "Nihai metinler onayıma sunulsun"). */
 export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTextVersion>> = Object.freeze({
   ODEME_EMRI_ILAMSIZ: pending('2026-12-31.1', 'b3e97aa706d95b4a', 'İİK m. 60, 62, 74, 76; Yönetmelik Örnek 7'),
-  ODEME_EMRI_KAMBIYO: pending('2026-12-31.1', '92184b3daf7d2f4b', 'İİK m. 168'),
-  ODEME_EMRI_TASINIR_REHNI: pending('2026-12-31.1', '9a58cecf35033750', 'İİK m. 146, 147'),
-  ODEME_EMRI_IPOTEK: pending('2026-12-31.1', 'c67dcafb674f5c85', 'İİK m. 149/b, 150'),
-  ODEME_EMRI_IFLAS_ADI: pending('2026-12-31.1', 'b6c52ea747f5cce3', 'İİK m. 155'),
-  ODEME_EMRI_IFLAS_KAMBIYO: pending('2026-12-31.1', '8fef53da23dd8deb', 'İİK m. 171'),
+  ODEME_EMRI_KAMBIYO: pending('2026-12-31.2', '2478d03c5a290007', 'İİK m. 74, 75, 76, 168; Yönetmelik Örnek 10'),
+  ODEME_EMRI_TASINIR_REHNI: pending('2026-12-31.2', '68e2eb7ab6191508', 'İİK m. 146, 147; Yönetmelik Örnek 8'),
+  ODEME_EMRI_IPOTEK: pending('2026-12-31.2', '7023fd23e0de673e', 'İİK m. 149/b, 150; Yönetmelik Örnek 9'),
+  ODEME_EMRI_IFLAS_ADI: pending('2026-12-31.1', 'b6c52ea747f5cce3', 'İİK m. 155; Yönetmelik Örnek 11'),
+  ODEME_EMRI_IFLAS_KAMBIYO: pending('2026-12-31.2', 'b4fff1fff053dee3', 'İİK m. 171; Yönetmelik Örnek 12'),
   ICRA_EMRI_PARA: pending('2026-12-31.1', '5d9248565864b36e', 'İİK m. 32, 74, 76; Yönetmelik Örnek 4-5'),
   ICRA_EMRI_NAFAKA: pending('2026-12-31.1', '312fc924e5315a1b', 'İİK m. 32, 74, 76, 344; Yönetmelik Örnek 4-5'),
+  ICRA_EMRI_IPOTEK: pending('2026-12-31.2', 'bece81bae27779d4', 'İİK m. 149, 150/ı; Yönetmelik Örnek 6'),
+  ICRA_EMRI_TASINIR_REHNI: pending('2026-12-31.2', '0e808a2c301d41d8', 'İİK m. 150/h; Yönetmelik Örnek 44'),
   IHBARNAME_89_1: pending('2026-12-31.1', '00236acedac55b5f', 'İİK m. 89/1-5; Yönetmelik m. 42, Örnek 20'),
   IHBARNAME_89_2: pending('2026-12-31.1', '60147d9b275007da', 'İİK m. 89/3; Yönetmelik m. 43, Örnek 21'),
   IHBARNAME_89_3: pending('2026-12-31.1', '638c1a2f11fb6e35', 'İİK m. 89/3; Yönetmelik m. 44, Örnek 21/a'),
@@ -125,6 +146,8 @@ export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTe
 export function officialText(key: OfficialTextKey): string {
   if (key === 'ICRA_EMRI_PARA') return executionOrderNoticeText('PARA');
   if (key === 'ICRA_EMRI_NAFAKA') return executionOrderNoticeText('NAFAKA');
+  if (key === 'ICRA_EMRI_IPOTEK') return pledgeExecutionOrderNoticeText('IPOTEK');
+  if (key === 'ICRA_EMRI_TASINIR_REHNI') return pledgeExecutionOrderNoticeText('TASINIR_REHNI');
   if (key.startsWith('IHBARNAME_')) {
     const stage = key.slice('IHBARNAME_'.length) as GarnishmentNoticeStage;
     return [plain(garnishmentNotice(stage)), garnishmentStatute(stage).title, ...garnishmentStatute(stage).paragraphs].join('\n');

@@ -1,3 +1,5 @@
+import { mortgageDeedNature, pledgePathOfRows, readPledgeRows } from "../case-collateral/pledge-record";
+import { PLEDGE_PERIOD_TYPES } from "./legal-period-rule-matrix";
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { ProceedingType } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -62,8 +64,25 @@ export class ProceedingClassificationService {
 
     return {
       proceedingType: caseRecord.proceedingType,
-      subTypeCode: this.resolveSubTypeCode(caseRecord as ClassificationSourceFields),
+      subTypeCode: (await this.pledgePeriodType(tenantId, caseId, caseRecord.proceedingType)) ?? this.resolveSubTypeCode(caseRecord as ClassificationSourceFields),
     };
+  }
+
+  /**
+   * Rehin / ipotek takibinde süre, borçluya gönderilen emre göre değişir (İİK m. 146, 149, 149/b; S45). Emir, rehin kayıtlarından
+   * bellidir; ipoteğin niteliği ya da rehnin türü yazılmamışsa null döner ve süre çözülmemiş kalır.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - resolveProceedingClassification()
+  /// </remarks>
+  private async pledgePeriodType(tenantId: string, caseId: string, proceedingType: ProceedingType): Promise<string | null> {
+    if (proceedingType !== ProceedingType.PLEDGE && proceedingType !== ProceedingType.MORTGAGE) return null;
+    const rows = await readPledgeRows(this.prisma, tenantId, caseId);
+    if (proceedingType === ProceedingType.PLEDGE) return pledgePathOfRows(rows) === 'TASINIR_REHNI' ? PLEDGE_PERIOD_TYPES.MOVABLE_PAYMENT_ORDER : null;
+    const nature = mortgageDeedNature(rows);
+    if (!nature) return null;
+    return nature === 'DIGER' ? PLEDGE_PERIOD_TYPES.MORTGAGE_PAYMENT_ORDER : PLEDGE_PERIOD_TYPES.MORTGAGE_EXECUTION_ORDER;
   }
 
   /**
