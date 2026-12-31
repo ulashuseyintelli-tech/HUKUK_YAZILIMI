@@ -118,6 +118,30 @@ if (process.env.CI && !url) throw new Error('S22 requires disposable TEST_DATABA
       expect(await shares(id)).toEqual({ [interest]: 3000, [second]: 20_000, [first]: 2777.43 });
     });
 
+    it('makbuza dayanan seçimde makbuz numarası sonradan silinemez, düzeltilebilir; seçimsiz tahsilatta silinebilir', async () => {
+      const { second } = await threeDebts();
+      const id = await collected({ receiptNo: 'SNT-7', debtDesignation: { claimItemId: second, basis: 'RECEIPT', noImmediateObjection: true } });
+      const routes = [
+        (row: string, body: object) => request(app.getHttpServer()).patch(`/cases/${w.c.c1}/collections/${row}`).set('x-test-user-id', w.u.resp).send(body),
+        (row: string, body: object) => request(app.getHttpServer()).put(`/collections/${row}`).set('x-test-user-id', w.u.resp).send(body),
+      ];
+      const receipt = async (row: string) => (await db.collection.findUniqueOrThrow({ where: { id: row } })).receiptNo;
+      for (const [index, send] of routes.entries()) {
+        for (const receiptNo of ['', '   ', null]) {
+          const res = await send(id, { receiptNo, notes: 'Sentetik not' });
+          expect([res.status, res.body.code]).toEqual([400, 'DEBT_DESIGNATION_INVALID']);
+        }
+        const before = await receipt(id);
+        expect((await send(id, { notes: `Sentetik not ${index}` })).status).toBe(200);
+        expect(await receipt(id)).toBe(before);
+        expect((await send(id, { receiptNo: `SNT-8${index}` })).status).toBe(200);
+        expect(await receipt(id)).toBe(`SNT-8${index}`);
+      }
+      const plain = await collected({ amount: 77.43, date: '2026-10-02', receiptNo: 'SNT-9' });
+      expect((await routes[0](plain, { receiptNo: '' })).status).toBe(200);
+      expect(await receipt(plain)).toBe('');
+    });
+
     it('geçersiz seçim yok sayılmaz: istek durur, hiçbir kayıt oluşmaz', async () => {
       const { first, interest } = await threeDebts();
       const foreignCase = await db.case.create({ data: { tenantId: w.tA, fileNumber: `S22-${randomUUID().slice(0, 8)}`, type: 'GENERAL_EXECUTION', currency: 'TRY' } as never });

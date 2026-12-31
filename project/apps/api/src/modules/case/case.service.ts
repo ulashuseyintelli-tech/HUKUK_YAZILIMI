@@ -193,7 +193,7 @@ import {
   createCollectionMutationTrace,
   logCollectionMutationInTransaction,
 } from "../collection/collection-audit";
-import type { DebtDesignation } from "../collection/debt-designation";
+import { assertReceiptOfDesignationKept, type DebtDesignation } from "../collection/debt-designation";
 import { assertUpdateNotSecurityDeposit } from "../case-security-deposit/security-deposit-text";
 // RFA-016: case.create içindeki inline taraf oluşturma artık bu guard'lı servislere devredilir
 // (tx.client/lawyer/debtor.create duplicate guard'ı atlıyordu → Şükrü-deseninin dış-kapı hali).
@@ -6319,6 +6319,7 @@ export class CaseService {
           : COLLECTION_METADATA_UPDATE_FIELDS,
         ["date", "valueDate"],
       );
+      assertReceiptOfDesignationKept(collection, updateData);
       const changedFields = changedCollectionFields(collection as unknown as Record<string, unknown>, updateData);
       if (changedFields.length === 0) return collection;
       assertUpdateNotSecurityDeposit(changedFields, updateData, confirmedNotSecurityDeposit);
