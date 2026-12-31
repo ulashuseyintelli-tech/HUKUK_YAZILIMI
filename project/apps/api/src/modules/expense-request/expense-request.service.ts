@@ -11,6 +11,7 @@ import { advanceImpact, advanceImpactNote, advanceInsufficient, lockCaseAdvance,
 import { listAdvanceEvidence, requireAdvanceEvidence } from '@/modules/case-balance/advance-evidence';
 import { loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
+import { withdrawPaymentMessage } from '@/modules/client-notification/held-client-message-withdrawal';
 import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
@@ -2446,6 +2447,7 @@ export class ExpenseRequestService {
     }, req.requesterUserId);
     const completed = await this.publicReversalSource(tx, target.parent, target.payment);
     if (!completed.reversal) throw new ConflictException({ code: 'EXPENSE_PAYMENT_REVERSAL_SOURCE_INCONSISTENT' });
+    await withdrawPaymentMessage(tx, req.tenantId, target.payment.id);
   }
 
   /** Düzeltmenin kilitleri ve denetimleri; talep ve onay AYNI yoldan geçer. `reversal` doluysa düzeltme zaten yazılmıştır. */

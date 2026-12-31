@@ -355,7 +355,12 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       const paymentId = await t.payA(1000);
       await accepted(path, t.a, 600);
       const rows = await history();
+      const message = await t.db.clientNotification.findFirstOrThrow({ where: { tenantId: t.w.tenantId, type: 'PAYMENT_INFO', dedupeKey: { contains: paymentId } } });
       await t.correctPayment(paymentId);
+      // Geri alınan ödemenin gönderilmemiş "ödemeniz alınmıştır" iletisi geri çekilir (Z-1): yalnız o satır, yalnız durumu (ve güncelleme anı) değişir.
+      const withdrawn = await t.db.clientNotification.findUniqueOrThrow({ where: { id: message.id } });
+      expect([message.status, withdrawn]).toEqual(['QUEUED', { ...message, status: 'CANCELLED', updatedAt: withdrawn.updatedAt }]);
+      rows.ClientNotification[message.id] = (await history()).ClientNotification[message.id];
       await expectHistoryKept(rows);
       expect(await reconcile()).toEqual({ [t.a]: '-600.00', [t.b]: '5000.00' });
       await refused(path, t.a, 1);

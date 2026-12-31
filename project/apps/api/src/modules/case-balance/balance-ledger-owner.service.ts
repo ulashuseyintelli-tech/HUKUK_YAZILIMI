@@ -6,6 +6,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { assertCaseBalanceExpensesVisible } from '../client-settlement/expense-visibility';
+import { withdrawExpenseMessage } from '../client-notification/held-client-message-withdrawal';
 import { sharedCaseAdvanceRefusal } from '../client-settlement/shared-case-advance';
 import { ledgerAssignRefusal, lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
@@ -235,6 +236,7 @@ export class BalanceLedgerOwnerService implements OnModuleInit {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw changed();
       throw error;
     });
+    await withdrawExpenseMessage(tx, tenantId, ledgerId, clientId);
     await this.audit.logInTransaction(tx, {
       tenantId,
       userId,
