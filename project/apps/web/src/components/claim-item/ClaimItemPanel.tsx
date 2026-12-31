@@ -441,7 +441,7 @@ export function ClaimItemPanel({
 
       {/* Özet Kartları — tek toplam gösterilemiyorsa tutar yerine "gösterilemez" */}
       {summary && toplamKisitli && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
           {TOPLAM_KARTLARI.map((kart) => (
             <div key={kart.baslik} className={`${kart.kutu} rounded-xl border p-4`}>
               <p className={`text-sm ${kart.etiket}`}>{kart.baslik}</p>
@@ -455,7 +455,7 @@ export function ClaimItemPanel({
 
       {/* Özet Kartları */}
       {summary && !toplamKisitli && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-4">
           <div className="bg-blue-50 rounded-xl border border-blue-200 p-4">
             <p className="text-sm text-blue-700">Asıl Alacak</p>
             <p className="text-xl font-bold text-blue-600">

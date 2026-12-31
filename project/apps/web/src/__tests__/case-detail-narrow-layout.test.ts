@@ -40,6 +40,14 @@ describe("dosya sayfası dar ekran düzeni", () => {
     expect(panel).toContain('className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2"');
   });
 
+  it("alacak özeti kartları sığdığı kadar yan yana dizilir: dar sütunda tutar kesilmez; 89 adımları alta geçer (D09-2)", () => {
+    const panel = readFileSync("src/components/claim-item/ClaimItemPanel.tsx", "utf8");
+    expect(panel).not.toContain("md:grid-cols-4");
+    expect(panel.match(/grid-cols-\[repeat\(auto-fit,minmax\(min\(100%,12rem\),1fr\)\)\]/g)).toHaveLength(2);
+    const steps = readFileSync("src/components/debtor/ThirdPartyPanel.tsx", "utf8");
+    expect(steps).toMatch(/89 İhbarname Timeline[^\n]*\n\s*<div className="[^"]*flex-wrap/);
+  });
+
   it("Dosya Tarafları dar ekranda tek sütuna iner", () => {
     const at = source.indexOf("DOSYA TARAFLARI - Yatay 3 Sütun");
     expect(classAfter('<div className="grid', at)).toEqual(expect.arrayContaining(["grid-cols-1", "md:grid-cols-3"]));

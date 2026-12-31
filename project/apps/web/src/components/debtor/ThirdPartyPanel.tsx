@@ -584,7 +584,7 @@ interface OcrExternalCaseResult {
                 </div>
 
                 {/* 89 İhbarname Timeline */}
-                <div className="flex items-center gap-1 sm:gap-2 mb-3">
+                <div className="flex flex-wrap items-center gap-1 sm:gap-2 mb-3">
                   {/* 89/1 */}
                   <div className={`flex-1 p-2 rounded-lg text-center text-xs ${
                     tp.ihbarname89_1_date ? "bg-blue-100 text-blue-700" : "bg-gray-50 text-gray-400"
