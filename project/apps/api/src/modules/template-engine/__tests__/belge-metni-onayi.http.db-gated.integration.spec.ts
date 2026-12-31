@@ -312,6 +312,42 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     expect(await db.auditLog.count({ where: { tenantId, entityId: id, action: 'TAKIP_UYAP_FARKI_TESPIT' } })).toBe(0);
   });
 
+  describe('faizi banka yazısındaki oranla istenen döviz alacağı (S6-B, S10-B)', () => {
+    const MEVDUAT = { ad: 'İhracat faturası', code: 'MEVDUAT_USD_KAMU', schedule: USD };
+    const yollar = (id: string) => [`/template-engine/takip-talebi/case/${id}`, `/template-engine/case/${id}/pdf`, `/template-engine/case/${id}/word`, `/template-engine/odeme-emri/case/${id}`, `/documents/case/${id}/payment-order`];
+    const sonuclar = async (id: string) => Promise.all(yollar(id).map(async (path) => {
+      const res = await get(path).responseType('blob');
+      return [res.status, bodyOf(res).code, bodyOf(res).message];
+    }));
+    const tespit = (id: string) => db.auditLog.count({ where: { tenantId, entityId: id, action: 'TAKIP_UYAP_FARKI_TESPIT' } });
+    const uyapKodu = async (id: string, format: string) => bodyOf(await get(`/template-engine/case/${id}/${format}?type=takip-talebi`).responseType('blob')).code;
+    const DOVIZDE = { ...CEVRILEN, fxClaimForm: 'FIILI_ODEME_KURU', fxTlEquivalent: 41_250, metadata: {} };
+
+    it('dövizde kalan alacakta belge kayıtlı orandan çıkar; yalnız UYAP dosyası kod nedeniyle kapalıdır', async () => {
+      const id = await mkCase([{ amount: 1_000, ...MEVDUAT }], DOVIZDE);
+      expect(await sonuclar(id)).toEqual(yollar(id).map(() => [200, undefined, undefined]));
+      expect(stripWhitespace((await takip(id)).body.content)).toContain(stripWhitespace('YILLIK %3,65'));
+      expect([await uyapKodu(id, 'xml'), await uyapKodu(id, 'udf'), await tespit(id)]).toEqual(['FAIZ_KODU_DOGRULANMADI', 'FAIZ_KODU_DOGRULANMADI', 0]);
+    });
+
+    it.each<[string, Partial<Item>, number, string]>([
+      ['faiz takip gününde başlıyor', {}, 41_250, 'takip tarihinden itibaren asıl alacağın Türk Lirası karşılığına işleyecek (YILLIK %31,00 (YASAL) değişen oranlarda) faizi'],
+      ['faiz takipten önce başlıyor', { start: '2026-05-15' }, 41_629.5, '9,20'],
+    ])('takip kuruyla çevrilen alacakta karşılaştırma Türk Lirası üzerinden kurulur: %s', async (_ad, ek, fxTlEquivalent, yazar) => {
+      await metinOnayla(db, tenantId, user.sahip);
+      const id = await mkCase([{ amount: 1_000, ...MEVDUAT, ...ek }], { ...CEVRILEN, fxTlEquivalent });
+      expect(await sonuclar(id)).toEqual(yollar(id).map(() => [200, undefined, undefined]));
+      expect(stripWhitespace((await takip(id)).body.content)).toContain(stripWhitespace(yazar));
+      expect(await uyapKodu(id, 'xml')).toMatch(/^(FAIZ_KODU_DOGRULANMADI|DOVIZ_TL_FAIZI_UYAP|DOVIZ_TAKIP_ONCESI_FAIZ)$/);
+      expect(await tespit(id)).toBe(0);
+    });
+
+    it('kaleme banka yazısındakinden başka bir oran da yazılmışsa hangisinin istendiği belirsizdir: iki belge de durur', async () => {
+      const id = await mkCase([{ amount: 1_000, ...MEVDUAT, rate: 5 }], DOVIZDE);
+      for (const [status, code] of await sonuclar(id)) expect([status, code]).toEqual([400, 'TAKIP_UYAP_FARKI']);
+    });
+  });
+
   it.each([['takip kuruyla çevrilen', 'TAKIP_TARIHI_KURU'], ['dövizde kalan', 'FIILI_ODEME_KURU']])('S20: dayanağı olmayan döviz faizi, metinler onaylı olsa da ne kesin belgeye ne taslağa girer: %s', async (_ad, fxClaimForm) => {
     await metinOnayla(db, tenantId, user.sahip);
     const id = await mkCase([{ amount: 1_000, ad: 'İhracat faturası', start: '2026-05-15' }], { ...CEVRILEN, fxClaimForm, fxTlEquivalent: 41_250 });
