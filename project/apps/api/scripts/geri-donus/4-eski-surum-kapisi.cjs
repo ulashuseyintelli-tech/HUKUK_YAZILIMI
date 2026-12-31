@@ -1,15 +1,22 @@
 /**
  * Eski sürüm kapısı (S17-A). Eski derleme belge metni, oran ve UYAP onaylarını bilmez; verisini istekten alan belge ve faiz uçları veritabanına
- * hiç sormadığı için mali kilit (1-mali-kilit.sql) onları durduramaz. Bu dosya eski derlemenin ÖNÜNE yüklenir; eski derleme değişmez.
+ * hiç sormadığı için mali kilit (1-mali-kilit.sql) onları durduramaz. Bu dosya eski derlemenin ÖNÜNE yüklenir.
  *
- *   Açma    : node -r <bu dosya> dist/main.js       (PM2 / servis: node_args)
- *   Denetim : node <bu dosya> --denetle http://127.0.0.1:<port>     çıkış kodu 0 değilse eski sürüm hemen KAPATILIR
+ *   Kurma    : node <bu dosya> --kur <eski sürüm>/apps/api/dist/apps/api/src/main.js      (eski sürüm açılmadan ÖNCE)
+ *   Denetim  : node <bu dosya> --denetle http://127.0.0.1:<port>     çıkış kodu 0 değilse eski sürüm hemen KAPATILIR
+ *   Kaldırma : node <bu dosya> --kaldir <aynı main.js>
+ *
+ * --kur, eski main.js'i yanında main.kapisiz.js adıyla (içeriği değişmeden) saklar; yerine önce kapıyı, sonra onu yükleyen iki satırlık
+ * main.js yazar. Böylece başlatıcı, zamanlanmış görevin toparlaması ya da elle açma aynı kapıdan geçer. Başlatıcıya -r verilemez:
+ * start-api.ps1 ek bağımsız değişkeni giriş dosyasından SONRA yazar, Node onu yok sayar. Yarıda kalan kurulumda main.js yoktur, sürüm açılmaz.
  *
  * Yalnız listedeki okuma yolları ve oturum açma geçer; listede olmayan her şey, bütün yazmalar dahil, 503 alır. Zamanlanmış işler de kapanır.
  */
 'use strict';
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const path = require('node:path');
 
 const KOD = 'ESKI_SURUM_KAPALI';
 const OKUMA = new Set(['auth', 'users', 'tasks', 'calendar', 'clients', 'debtors', 'staff', 'lawyers', 'office', 'execution-offices', 'lookups']);
@@ -34,7 +41,7 @@ function izinli(method, url) {
 
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - eski derleme `node -r` ile açılırken (dosyanın sonu)
+/// - eski derleme bu dosyayı yüklerken: --kur'un yazdığı main.js ya da `node -r` (dosyanın sonu)
 /// - eski-surum-kapisi.spec.ts
 /// </remarks>
 function kur() {
@@ -77,14 +84,57 @@ async function denetle(taban) {
   return acik;
 }
 
+const SAKLANAN = 'main.kapisiz.js';
+const KAPI_ADI = 'eski-surum-kapisi.cjs';
+const GIRIS_KAYNAGI = `'use strict';\n// Geri dönüş kapısı (4-eski-surum-kapisi.cjs --kur). Asıl giriş: ${SAKLANAN}. Kaldırma: --kaldir.\nrequire('./${KAPI_ADI}');\nrequire('./${SAKLANAN}');\n`;
+
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - bu dosya `--kur` / `--kaldir` ile çalıştırılınca
+/// </remarks>
+function yerler(giris) {
+  const main = path.resolve(giris);
+  const dizin = path.dirname(main);
+  if (!/[\\/]dist[\\/]apps[\\/]api[\\/]src[\\/]main\.js$/.test(main) || !fs.existsSync(dizin)) throw new Error(`Giriş dosyası <eski sürüm>/apps/api/dist/apps/api/src/main.js olmalı: ${main}`);
+  if (fs.existsSync(path.resolve(dizin, '../../../../scripts/geri-donus'))) throw new Error('Bu yol yeni sürümün; kapı yalnız eski sürüme kurulur.');
+  const saklanan = path.join(dizin, SAKLANAN);
+  const mevcut = fs.existsSync(main) ? fs.readFileSync(main, 'utf8') : null;
+  return { main, saklanan, kapi: path.join(dizin, KAPI_ADI), mevcut, sakli: fs.existsSync(saklanan) };
+}
+
+function yerlestir(giris) {
+  const { main, saklanan, kapi, mevcut, sakli } = yerler(giris);
+  if (mevcut === null && !sakli) throw new Error(`Giriş dosyası yok: ${main}`);
+  if (mevcut === GIRIS_KAYNAGI && !sakli) throw new Error(`Kapı kurulu ama ${SAKLANAN} yok; eski sürümü yeniden kopyalayın.`);
+  if (mevcut !== null && mevcut !== GIRIS_KAYNAGI && sakli) throw new Error(`Hem main.js hem ${SAKLANAN} var; hangisinin asıl giriş olduğu belirsiz. Hiçbir şey yazılmadı.`);
+  fs.copyFileSync(__filename, kapi);
+  if (mevcut === GIRIS_KAYNAGI) return 'Kapı zaten kurulu.';
+  if (mevcut !== null) fs.renameSync(main, saklanan);
+  fs.writeFileSync(main, GIRIS_KAYNAGI, { flag: 'wx' });
+  return 'KAPI KURULDU.';
+}
+
+function kaldir(giris) {
+  const { main, saklanan, kapi, mevcut, sakli } = yerler(giris);
+  if (!sakli || (mevcut !== null && mevcut !== GIRIS_KAYNAGI)) throw new Error('Kapı kurulu değil ya da main.js başka; hiçbir şey yazılmadı.');
+  fs.renameSync(saklanan, main);
+  fs.rmSync(kapi, { force: true });
+  return 'KAPI KALDIRILDI.';
+}
+
 module.exports = { izinli, kur, denetle, KOD, YOKLAMA };
 
 if (require.main === module) {
-  if (process.argv[2] !== '--denetle' || !process.argv[3]) {
-    console.error('Kullanım: node -r <bu dosya> dist/main.js   ya da   node <bu dosya> --denetle http://127.0.0.1:<port>');
+  const [, , islem, hedef] = process.argv;
+  if (!['--kur', '--kaldir', '--denetle'].includes(islem) || !hedef) {
+    console.error('Kullanım: node <bu dosya> --kur <eski sürüm main.js>  |  --denetle http://127.0.0.1:<port>  |  --kaldir <eski sürüm main.js>');
     process.exit(2);
   }
-  denetle(process.argv[3]).then((acik) => {
+  if (islem !== '--denetle') {
+    try { console.log(islem === '--kur' ? yerlestir(hedef) : kaldir(hedef)); } catch (hata) { console.error('YAPILMADI: ' + hata.message); process.exit(1); }
+    process.exit(0);
+  }
+  denetle(hedef).then((acik) => {
     if (acik.length) console.error('KAPI YOK YA DA EKSİK. Eski sürümü hemen KAPATIN:\n' + acik.join('\n'));
     else console.log('KAPI DENETİMİ GEÇTİ.');
     process.exitCode = acik.length ? 1 : 0;
