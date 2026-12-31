@@ -370,13 +370,22 @@ const convertsToTry = (caseRecord: any, currency: string): boolean =>
 const TL_TYPES: ReadonlySet<InterestTypeCode> = new Set([InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530]);
 
 /**
+ * Türk Lirasına çevrilen alacağın TL faiz türü: kalemin kendi TL türü, yoksa dosyada açıkça seçilmiş TL türü; ikisi de yoksa boş.
+ *
+ * <remarks>Çağrıldığı yerler: toTryResolution() → takip belgeleri; comparableLines() → UYAP satırlarıyla karşılaştırma.</remarks>
+ */
+export function tryInterestCodeOf(code: InterestTypeCode | null | undefined, caseRecord: any): InterestTypeCode | undefined {
+  const mapped = caseInterestTypeChoiceRequired(caseRecord) || !isExplicitCaseInterestType(caseRecord.metadata) ? null : tryMapInterestTypeString(String(caseRecord.interestType ?? ''));
+  return [code, mapped?.ok ? mapped.code : undefined].find((own): own is InterestTypeCode => Boolean(own && TL_TYPES.has(own)));
+}
+
+/**
  * Takip ya da vade günündeki kurla Türk Lirasına çevrilen kalemin faizi; hesap motorunun kuralıyla aynı (`decideFxClaims`): kalemin
  * kendi TL türü, yoksa dosyada açıkça seçilmiş tür. İkisi de yoksa tür tahmin edilmez.
  */
 function toTryResolution(item: PrincipalInterestResolution, caseRecord: any): PrincipalInterestResolution {
   if (item.kind === 'NO_INTEREST' || !isForeignCurrency(item.currency)) return item;
-  const mapped = caseInterestTypeChoiceRequired(caseRecord) || !isExplicitCaseInterestType(caseRecord.metadata) ? null : tryMapInterestTypeString(String(caseRecord.interestType ?? ''));
-  const own = [item.interestTypeCode, mapped?.ok ? mapped.code : undefined].find((code) => code && TL_TYPES.has(code));
+  const own = tryInterestCodeOf(item.interestTypeCode, caseRecord);
   const row = { claimItemId: item.claimItemId, amount: toTry(item.amount, Number(caseRecord.fxRate)), currency: 'TRY', startDate: item.startDate };
   return own ? { ...row, kind: 'VARIABLE', interestTypeCode: own } : { ...row, kind: 'UNRESOLVED', reasonCode: 'MISSING_INTEREST_CONFIG' };
 }

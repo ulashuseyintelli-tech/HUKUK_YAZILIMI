@@ -14,7 +14,7 @@ import {
 } from './takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem } from './template-case-classification';
 import { exportNeedsInstrumentData } from './uyap-instrument-gate';
-import { withScheduleRates } from './uyap-line-rates';
+import { comparableLines } from './uyap-line-rates';
 
 /**
  * Takip talebi ile UYAP dosyası farklıysa ikisi de durur; aynı alacağı yazan ödeme ve icra emri de birlikte durur (soru 12-A); belge ancak fark giderilmiş VE avukat gerekçeli karar yazmışsa açılır.
@@ -79,13 +79,12 @@ export class TakipUyapDisputeService {
   private async compare(caseId: string, tenantId: string, claim: TakipTalebiInterestClaim): Promise<{ farklar: InterestDifference[]; eksik: boolean }> {
     const row = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { id: true, caseDate: true, startDate: true, type: true, subType: true, proceedingType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
+      select: { id: true, caseDate: true, startDate: true, type: true, subType: true, subCategory: true, metadata: true, proceedingType: true, currency: true, principalAmount: true, interestType: true, interestRate: true, claimItems: true, dues: true, caseInstruments: { select: { id: true } } },
     });
     if (!row || (await findCaseOutputBlock(this.prisma, caseId, tenantId))) return { farklar: [], eksik: true };
 
     const found: InterestDifference[] = [];
-    const withRates = (lines: UyapInterestLine[]) => withScheduleRates(this.rates, tenantId, filingDayOf(row.caseDate ?? row.startDate), claim.onTlEquivalent ? lines.map((line) => ({ ...line, currency: 'TRY' })) : lines)
-        .then((rated) => rated.map((line, index) => ({ ...line, currency: lines[index].currency })));
+    const withRates = (lines: UyapInterestLine[]) => comparableLines(this.rates, tenantId, row, filingDayOf(row.caseDate ?? row.startDate), lines, claim.onTlEquivalent === true);
     let eksik = exportNeedsInstrumentData(row);
     if (!eksik) {
       const { lines, durdu } = this.exportLines(row);

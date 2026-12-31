@@ -1,6 +1,6 @@
 import { InterestRateUnavailableError } from '../../interest-engine/rates/interest-rate-unavailable';
 import { compareInterestClaims, type UyapInterestLine } from '../takip-talebi-interest-parity';
-import { withScheduleRates } from '../uyap-line-rates';
+import { comparableLines, withScheduleRates } from '../uyap-line-rates';
 
 /** UYAP satırının oranı kendi türünden okunur; takip talebinin oranı satıra kopyalanmaz (owner talimatı 27.12.2026, 7. madde). */
 const TABLO: Record<string, number> = { LEGAL_3095: 0.24, COMMERCIAL_AVANS_3095_2_2: 0.3975, TTK_1530: 0.4125 };
@@ -44,5 +44,45 @@ describe('withScheduleRates', () => {
 
   it('kaynak okunamıyorsa hata yutulmaz', async () => {
     await expect(withScheduleRates({ requireRateOnDate: async () => { throw new Error('yetki'); } } as never, 'buro', GUN, [SATIR])).rejects.toThrow('yetki');
+  });
+});
+
+/** Fark kapısı: oran kaleme bağlı çizelgedeyse satır oradan okunur; Türk Lirasına çevrilen alacak TL üzerinden karşılaştırılır (soru 6-B, 10-B). */
+describe('comparableLines', () => {
+  const satirlar = (kind: string, annualRatePercent: number, validFrom: string, validTo: string | null) => ({ kind, validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik kaynak 1' });
+  const kiyas = async (kalem: Record<string, unknown>, satir: Partial<UyapInterestLine>, tl = false, dosya: Record<string, unknown> = {}) => {
+    const item = { id: 'K1', itemType: 'PRINCIPAL', status: 'ACTIVE', amount: 1000, demandedAmount: 1000, currency: 'USD', ...kalem };
+    return (await comparableLines(rates, 'buro', { claimItems: [item], ...dosya }, GUN, [{ ...SATIR, ref: 'K1', currency: item.currency as string, ...satir }], tl))[0];
+  };
+  const BANKA = [satirlar('DOVIZ_BANKA', 3.65, '2026-01-01', '2026-12-31')];
+  const MEVDUAT = 'MEVDUAT_USD_KAMU';
+
+  it('döviz mevduatı: banka yazısının takip günündeki oranı okunur', async () => {
+    expect((await kiyas({ interestTypeCode: MEVDUAT, interestRateSchedule: BANKA }, { interestType: MEVDUAT })).interestRate).toBe(3.65);
+  });
+
+  it('sözleşme: vadeden sonra temerrüt satırının oranı okunur; akdi oran yazılıysa ezilmez, fark kalır', async () => {
+    const kalem = { currency: 'TRY', interestTypeCode: 'CONTRACTUAL', interestRateSchedule: [satirlar('AKDI', 30, '2025-01-01', '2025-12-31'), satirlar('TEMERRUT', 45, '2026-01-01', null)] };
+    expect((await kiyas(kalem, { interestType: 'CONTRACTUAL' })).interestRate).toBe(45);
+    expect((await kiyas(kalem, { interestType: 'CONTRACTUAL', interestRate: 30 })).interestRate).toBe(30);
+  });
+
+  it.each<[string, Record<string, unknown>, Partial<UyapInterestLine>]>([
+    ['çizelge takip gününü kapsamıyor', { interestTypeCode: MEVDUAT, interestRateSchedule: [satirlar('DOVIZ_BANKA', 3.65, '2025-01-01', '2025-12-31')] }, { interestType: MEVDUAT }],
+    ['çizelge yok', { interestTypeCode: MEVDUAT }, { interestType: MEVDUAT }],
+    ['satırın türü kalemden farklı', { interestTypeCode: MEVDUAT, interestRateSchedule: BANKA }, { interestType: 'CONTRACTUAL' }],
+    ['satır başka kaleme bağlı', { interestTypeCode: MEVDUAT, interestRateSchedule: BANKA }, { interestType: MEVDUAT, ref: 'K2' }],
+    ['UYAP kodu doğrulanmış tür: dövize TL türü yazılmış', { interestTypeCode: 'LEGAL_3095', interestRateSchedule: BANKA }, { interestType: 'LEGAL_3095' }],
+  ])('%s: oran boş kalır, fark görünür', async (_ad, kalem, satir) => {
+    expect((await kiyas(kalem, satir)).interestRate).toBeNull();
+  });
+
+  it('çevrilen alacak: döviz türü ve oranı yerine dosyada açıkça seçilmiş TL türü ve tablodaki oranı; para birimi ve gün kaydınkidir', async () => {
+    const acik = { interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } };
+    const kalem = { interestTypeCode: MEVDUAT, interestRateSchedule: BANKA };
+    expect(await kiyas(kalem, { interestType: MEVDUAT, interestRate: 3.65 }, true, acik)).toMatchObject({ interestType: 'YASAL', interestRate: 24, currency: 'USD', interestStartDate: GUN });
+    // Kalemin kendi TL türü dosyanınkinden önce gelir; açık seçim yoksa tür tahmin edilmez
+    expect(await kiyas({ interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' }, { interestType: 'AVANS' }, true, acik)).toMatchObject({ interestType: 'AVANS', interestRate: 39.75 });
+    expect(await kiyas(kalem, { interestType: MEVDUAT }, true, { interestType: 'YASAL' })).toMatchObject({ interestType: MEVDUAT, interestRate: null });
   });
 });
