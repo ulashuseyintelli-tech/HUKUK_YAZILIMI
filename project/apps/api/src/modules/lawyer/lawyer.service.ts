@@ -661,6 +661,13 @@ export class LawyerService {
             await revokeApprovalDelegationsInTx(tx, tenantId, revokeFor, actor.userId);
           }
           if (tcknChanged) await recordApprovalIdentityReplacedInTx(this.audit, tx, tenantId, actor?.userId, existing.userId, existing.tckn, mergedTckn);
+          // Kart kimliğinin her gerçek değişikliği iz bırakır; eski ve yeni değer ize yazılmaz. İz yazılamazsa kart da değişmez.
+          if (tcknChanged && (mergedTckn || null) !== (existing.tckn || null)) {
+            await this.audit.logInTransaction(tx, {
+              tenantId, action: "LAWYER_IDENTITY_CHANGED", entityType: "LAWYER", entityId: id, userId: actor?.userId, actorType: "USER",
+              metadata: { changedFields: ["tckn"] },
+            });
+          }
           // K1-4b: delegation kaydi MEVCUT eylem ve MEVCUT metadata bicimiyle, TEK kez yazilir (ham PII yok, from/to bool).
           if (delegationChange) {
             await this.audit.logInTransaction(tx, {

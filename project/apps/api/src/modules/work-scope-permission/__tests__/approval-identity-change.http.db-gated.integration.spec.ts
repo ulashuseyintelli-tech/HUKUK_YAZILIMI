@@ -130,4 +130,16 @@ dbDescribe('kart kimliği değişikliği ve mali onay (gerçek AppModule + HTTP 
     expect((await decide(w.second, waiting.id)).status).toBeLessThan(300);
     expect(await written(waiting.key)).toBe(1);
   });
+
+  it('avukat kartındaki TCKN değişikliği kim, ne zaman ve hangi kart bilgisiyle iz bırakır; kimlik değeri ize yazılmaz', async () => {
+    const loose = await db.lawyer.create({ data: { tenantId: w.tenantId, officeId, name: 'Sentetik', surname: 'ikizhesapsiz', lawyerRank: 'LAWYER' } as never });
+    const trail = () => db.auditLog.findMany({ where: { tenantId: w.tenantId, entityType: 'LAWYER', entityId: loose.id } });
+    expect((await put(w.admin, `/lawyers/${loose.id}`, { phone: '02120000005' })).status).toBe(200);
+    expect(await trail()).toEqual([]);
+    expect((await put(w.admin, `/lawyers/${loose.id}`, { tckn: OTHER_TCKN })).status).toBe(200);
+    expect((await put(w.admin, `/lawyers/${loose.id}`, { tckn: OTHER_TCKN, phone: '02120000006' })).status).toBe(200);
+    const rows = await trail();
+    expect(rows.map((row) => [row.action, row.userId, row.metadata])).toEqual([['LAWYER_IDENTITY_CHANGED', w.admin.userId, { changedFields: ['tckn'] }]]);
+    expect(JSON.stringify(rows)).not.toContain(OTHER_TCKN);
+  });
 });
