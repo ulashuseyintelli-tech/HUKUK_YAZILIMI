@@ -33,7 +33,8 @@ import {
   type CourtInfo,
   draftPaymentOrderSource,
 } from './case-document-requirements';
-import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, PAYMENT_ORDER_PERIODS, paymentOrderNoticeText, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
+import { executionOrderNoticeText } from './official-notice-texts';
+import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, paymentOrderNoticeText, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
 import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
@@ -513,7 +514,7 @@ export class TemplateEngineService {
     const isNafaka = selection.kind === 'NAFAKA';
     const templateCode = isNafaka ? 'ORNEK_5_NAFAKA' : 'ORNEK_4_ILAMLI';
     const template = this.templates.get(templateCode);
-    return { title: isNafaka ? 'ICRA EMRI (ORNEK 5)' : 'ICRA EMRI (ORNEK 4)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
+    return { title: isNafaka ? 'NAFAKA ICRA EMRI (ORNEK 4-5)' : 'ICRA EMRI (ORNEK 4-5)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
   }
 
   generateHacizTutanagi(data: TemplateData): GeneratedDocument {
@@ -2065,7 +2066,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren ${PAYMENT_ORDER_PERIODS.ILAMSIZ.payment} gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.
+${asciiTurkish(paymentOrderNoticeText('ILAMSIZ'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2079,7 +2080,7 @@ Teblig Tarihi: ....../....../..........
     const base = this.getOdemeEmriIlamsizTemplate().content as string;
     const content = base
       .replace(/^ *\(ORNEK NO: 7\)$/m, () => `                    ${asciiUpper(SPECIAL_PATH_TITLES[path])}`)
-      .replace(/^Yukarda yazili borcun .*$/m, () => asciiTurkish(paymentOrderNoticeText(path)));
+      .replace(asciiTurkish(paymentOrderNoticeText('ILAMSIZ')), () => asciiTurkish(paymentOrderNoticeText(path)));
     return { code: `ODEME_EMRI_${path}`, name: `Odeme Emri - ${asciiTurkish(SPECIAL_PATH_TITLES[path])}`, content };
   }
 
@@ -2116,7 +2117,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren ${PAYMENT_ORDER_PERIODS.KAMBIYO.payment} GUN icinde odenmesi; takibin dayanagi olan senet kambiyo senedi niteliginde degilse ${PAYMENT_ORDER_PERIODS.KAMBIYO.objection} GUN icinde icra mahkemesine sikayet etmeniz; senetteki imza size ait degilse bunu ${PAYMENT_ORDER_PERIODS.KAMBIYO.objection} GUN icinde acikca bir dilekce ile icra mahkemesine bildirmeniz; borclu olmadiginiza, borcun odendigine, sure verildigine, zamanasimina ya da yetkiye iliskin itirazinizi sebepleriyle birlikte ${PAYMENT_ORDER_PERIODS.KAMBIYO.objection} GUN icinde bir dilekce ile icra mahkemesine bildirmeniz; itiraz etmez ve borcu odemezseniz ${PAYMENT_ORDER_PERIODS.KAMBIYO.payment} GUN icinde mal beyaninda bulunmaniz gerektigi, icra mahkemesinden itirazinizin kabulune dair karar getirmediginiz takdirde cebri icraya devam edilecegi ihtar olunur.
+${asciiTurkish(paymentOrderNoticeText('KAMBIYO'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2165,7 +2166,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili ilam alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde cebri icraya devam edilecegi ve mal beyaninda bulunmaniz gerektigi ihtar olunur.
+${asciiTurkish(executionOrderNoticeText('PARA'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2177,7 +2178,7 @@ Teblig Tarihi: ....../....../..........
   private getIcraEmriNafakaTemplate(): any {
     return { code: 'ORNEK_5_NAFAKA', name: 'Nafaka Icra Emri', content: `
                               ICRA EMRI
-                              (ORNEK NO: 5)
+                              (ORNEK NO: 4-5)
                          NAFAKA ALACAGI
 
 {{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
@@ -2211,7 +2212,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili nafaka alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde IIK m.344 geregince 3 aya kadar tazyik hapsi ile cezalandirilacaginiz ve cebri icraya devam edilecegi ihtar olunur.
+${asciiTurkish(executionOrderNoticeText('NAFAKA'))}
 
 Teblig Tarihi: ....../....../..........
 

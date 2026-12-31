@@ -243,7 +243,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const adi = await metin(ilamsiz, 'emir');
     expect(adi).toContain('tebliğinden itibaren 7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz'); // m. 60/2-2
     expect(adi).toContain('aynı süre içinde icra dairesine bildirmeniz'); // m. 62
-    expect(adi).not.toMatch(/10 GÜN|5 GÜN|icra mahkemesi/);
+    expect(adi).not.toMatch(/10 GÜN|5 GÜN|icra mahkemesine/);
+    expect(adi).toMatch(/alacaklının talebi üzerine.*üç ayı geçmemek üzere hapisle tazyik olunacağınız \(İİK m\. 76\)/); // m. 60/2-4, S44
 
     const kambiyo = await metin(await seedCase({ proceedingType: 'CAMBIO' }, [FAIZSIZ], { instrument: 'BONO' }), 'emir');
     expect(kambiyo).toContain('10 GÜN içinde yukarıda yazılı borcu'); // m. 168/2

@@ -220,7 +220,7 @@ describe('belge PDF — hukuki metin ve hesap DEĞİŞMEZ (belge tanımındaki m
 
     expect(metin).toContain('1. Asıl Alacak: 17.000,00 TL');
     expect(metin).toContain('18.250,50 TL');
-    expect(metin).toContain('Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren');
+    expect(metin).toContain('Isbu odeme emrinin tebliginden itibaren 7 GUN icinde yukarida yazili borcu ve takip masraflarini');
     expect(metin).toContain('Teblig Tarihi: ....../....../..........');
   });
 });

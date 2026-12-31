@@ -603,9 +603,10 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       return String(res.body.content);
     };
     const adi = await metin({});
-    expect(adi).toContain('tebliginden itibaren 7 gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine');
+    expect(adi).toContain('tebliginden itibaren 7 GUN icinde yukarida yazili borcu ve takip masraflarini icra dairesinin banka hesabina odemeniz');
+    expect(adi).toContain('takip hakkina itiraziniz varsa bunu ayni sure icinde icra dairesine bildirmeniz');
     const kambiyo = await metin({ proceedingType: 'CAMBIO' });
-    expect(kambiyo).toContain('10 GUN icinde odenmesi'); // m. 168/2
+    expect(kambiyo).toContain('10 GUN icinde yukarida yazili borcu ve takip masraflarini icra dairesinin banka hesabina odemeniz'); // m. 168/2
     expect(kambiyo.match(/5 GUN icinde/g)).toHaveLength(3); // m. 168/3, 4, 5
     expect(kambiyo).not.toContain('ayni sure');
   });

@@ -52,6 +52,13 @@ export interface NoticePart {
 
 const PAY = ' içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz';
 
+/**
+ * Mal beyanı ihtarı: tazyik m. 76'daki koşullarla, cezalandırma ihtarı m. 32 ve m. 60/4'ün emrettiği sözlerle. Beyanda bulunmama suçunu
+ * düzenleyen m. 337/1 Anayasa Mahkemesi'nce iptal edildiğinden (28.02.2008, E. 2006/71, K. 2008/69) ceza maddesine atıf yapılmaz.
+ */
+export const DECLARATION_OF_ASSETS =
+  'mal beyanında bulunmanız, bulunmazsanız alacaklının talebi üzerine, bir defaya mahsus ve üç ayı geçmemek üzere hapisle tazyik olunacağınız (İİK m. 76), mal beyanında bulunmaz ya da gerçeğe aykırı beyanda bulunursanız ayrıca hapisle cezalandırılacağınız';
+
 /** İhtar paragrafı, parça parça (`bold`: koyu basılan süre). */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -65,8 +72,9 @@ export function paymentOrderNotice(path: PaymentOrderPath): readonly NoticePart[
   switch (path) {
     case 'ILAMSIZ':
       return [
-        ...start, t(`${PAY}, senetteki imzaya, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu `), { text: 'aynı süre içinde', bold: true },
-        t(' icra dairesine bildirmeniz, itiraz etmezseniz yine bu süre içinde mal beyanında bulunmanız gerektiği, borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.'),
+        ...start, t(`${PAY}; borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu `), { text: 'aynı süre içinde', bold: true },
+        t(' icra dairesine bildirmeniz; takibin dayandığı senetteki imza size ait değilse bunu yine bu süre içinde ayrıca ve açıkça bildirmeniz, aksi halde senedin icra takibinde sizden sadır sayılacağı; imzayı reddederseniz icra mahkemesi önündeki duruşmada hazır bulunmanız, bulunmazsanız itirazınızın geçici olarak kaldırılacağı; '),
+        t(`senede veya borca itiraz etmezseniz aynı süre içinde İİK m. 74 gereğince ${DECLARATION_OF_ASSETS}; itirazla birlikte yurt içinde bir adres bildirmek zorunda olduğunuz; borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.`),
       ];
     case 'KAMBIYO':
       return [

@@ -221,6 +221,16 @@ const RULE_MATRIX: ReadonlyMap<string, LegalPeriodRule> = new Map<string, LegalP
 ]);
 
 /**
+ * Üçüncü kişiye gönderilen haciz ihbarnamelerinin süreleri (İİK m. 89/2-3; mevzuat.gov.tr, 31.12.2026'da okundu). Takip türüne bağlı
+ * değildir; bu yüzden yukarıdaki tabloda satırı yoktur. `third`: ödeme, teslim ya da menfi tespit davası; `actionProof`: dava belgesinin teslimi.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - garnishmentNotice() (89/1, 89/2, 89/3 metni), ThirdPartyService (89 zincirinin bekleme süresi)
+/// </remarks>
+export const GARNISHMENT_NOTICE_PERIODS = Object.freeze({ first: 7, second: 7, third: 15, actionProof: 20 });
+
+/**
  * Kanonik kuralı ProceedingType (+ varsa subTypeCode) üzerinden çözer. Eşleşme yoksa
  * (PLEDGE/MORTGAGE/bağımsız EVICTION/PUBLIC_RECEIVABLE dahil) null döner — tahmin ETMEZ.
  */

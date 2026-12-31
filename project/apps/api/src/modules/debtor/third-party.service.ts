@@ -31,6 +31,8 @@ import {
 } from "./external-case-status-transition.service";
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT, externalCaseReceiptsWhere } from "./external-case-receipts";
+import { GARNISHMENT_NOTICE_PERIODS } from "../legal-deadline/legal-period-rule-matrix"; // 89 süreleri tek tablodan
+import { officialTextNotice } from "../template-engine/official-notice-texts";
 
 export interface ExternalCaseReceiptInput {
   amount: number;
@@ -75,9 +77,6 @@ export class ThirdPartyService {
     // için — tek yetki kaynağı, paralel bir yetki motoru DEĞİL.
     private externalCaseStatusAuthority: ExternalCaseStatusAuthorityService,
   ) {}
-
-  // 89 İhbarname için 7 günlük cevap süresi
-  private readonly RESPONSE_DEADLINE_DAYS = 7;
 
   async getThirdPartiesForCaseDebtor(tenantId: string, caseDebtorId: string) {
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
@@ -241,8 +240,12 @@ export class ThirdPartyService {
   // ==================== OVERDUE ALERTS ====================
 
   async getOverdueIhbarnames(tenantId: string, caseFilter?: Prisma.CaseWhereInput) {
-    const deadlineDate = new Date();
-    deadlineDate.setDate(deadlineDate.getDate() - this.RESPONSE_DEADLINE_DAYS);
+    const sentBefore = (days: number) => {
+      const day = new Date();
+      day.setDate(day.getDate() - days);
+      return day;
+    };
+    const { first, second, third } = GARNISHMENT_NOTICE_PERIODS;
 
     const overdueThirdParties = await this.prisma.thirdParty.findMany({
       where: {
@@ -251,15 +254,15 @@ export class ThirdPartyService {
         responseDate: null,
         OR: [
           {
-            ihbarname89_1_date: { lte: deadlineDate },
+            ihbarname89_1_date: { lte: sentBefore(first) },
             ihbarname89_1_status: { in: ["GONDERILDI", "TEBLIG_EDILDI"] },
           },
           {
-            ihbarname89_2_date: { lte: deadlineDate },
+            ihbarname89_2_date: { lte: sentBefore(second) },
             ihbarname89_2_status: { in: ["GONDERILDI", "TEBLIG_EDILDI"] },
           },
           {
-            ihbarname89_3_date: { lte: deadlineDate },
+            ihbarname89_3_date: { lte: sentBefore(third) },
             ihbarname89_3_status: { in: ["GONDERILDI", "TEBLIG_EDILDI"] },
           },
         ],
@@ -282,20 +285,17 @@ export class ThirdPartyService {
 
   private calculateDaysOverdue(thirdParty: any): number {
     const now = new Date();
-    let latestDate: Date | null = null;
-
-    if (thirdParty.ihbarname89_3_date) {
-      latestDate = new Date(thirdParty.ihbarname89_3_date);
-    } else if (thirdParty.ihbarname89_2_date) {
-      latestDate = new Date(thirdParty.ihbarname89_2_date);
-    } else if (thirdParty.ihbarname89_1_date) {
-      latestDate = new Date(thirdParty.ihbarname89_1_date);
-    }
+    const { first, second, third } = GARNISHMENT_NOTICE_PERIODS;
+    const [latestDate, days] = thirdParty.ihbarname89_3_date
+      ? [thirdParty.ihbarname89_3_date, third]
+      : thirdParty.ihbarname89_2_date
+        ? [thirdParty.ihbarname89_2_date, second]
+        : [thirdParty.ihbarname89_1_date, first];
 
     if (!latestDate) return 0;
 
     const deadline = new Date(latestDate);
-    deadline.setDate(deadline.getDate() + this.RESPONSE_DEADLINE_DAYS);
+    deadline.setDate(deadline.getDate() + days);
 
     const diffTime = now.getTime() - deadline.getTime();
     return Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
@@ -331,7 +331,7 @@ export class ThirdPartyService {
     // 89/3 gönderilmişse
     if (thirdParty.ihbarname89_3_date) {
       const deadline = new Date(thirdParty.ihbarname89_3_date);
-      deadline.setDate(deadline.getDate() + this.RESPONSE_DEADLINE_DAYS);
+      deadline.setDate(deadline.getDate() + GARNISHMENT_NOTICE_PERIODS.third);
       const daysRemaining = Math.ceil((deadline.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
       
       return {
@@ -349,7 +349,7 @@ export class ThirdPartyService {
     // 89/2 gönderilmişse
     if (thirdParty.ihbarname89_2_date) {
       const deadline = new Date(thirdParty.ihbarname89_2_date);
-      deadline.setDate(deadline.getDate() + this.RESPONSE_DEADLINE_DAYS);
+      deadline.setDate(deadline.getDate() + GARNISHMENT_NOTICE_PERIODS.second);
       const daysRemaining = Math.ceil((deadline.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
       
       return {
@@ -367,7 +367,7 @@ export class ThirdPartyService {
     // 89/1 gönderilmişse
     if (thirdParty.ihbarname89_1_date) {
       const deadline = new Date(thirdParty.ihbarname89_1_date);
-      deadline.setDate(deadline.getDate() + this.RESPONSE_DEADLINE_DAYS);
+      deadline.setDate(deadline.getDate() + GARNISHMENT_NOTICE_PERIODS.first);
       const daysRemaining = Math.ceil((deadline.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
       
       return {
@@ -399,10 +399,12 @@ export class ThirdPartyService {
   async getThirdPartiesWithStatus(tenantId: string, caseDebtorId: string) {
     const thirdParties = await this.getThirdPartiesForCaseDebtor(tenantId, caseDebtorId);
     
-    return thirdParties.map(tp => ({
-      ...tp,
-      ihbarnameStatus: this.getIhbarnameStatus(tp),
-    }));
+    return thirdParties.map(tp => {
+      const ihbarnameStatus = this.getIhbarnameStatus(tp);
+      const { currentStage: stage } = ihbarnameStatus;
+      // S44: bu aşamanın belgesindeki yasal metnin sürümü ve onay durumu
+      return { ...tp, ihbarnameStatus, noticeText: stage === "NONE" || stage === "COMPLETED" ? null : officialTextNotice(`IHBARNAME_${stage}`) };
+    });
   }
 
   /**

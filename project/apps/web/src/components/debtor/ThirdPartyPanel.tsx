@@ -69,6 +69,8 @@ interface ThirdParty {
   responseDate?: string;
   responseContent?: string;
   ihbarnameStatus?: IhbarnameStatus;
+  /** S44: bu aşamanın belgesindeki yasal metnin sürümü ve onay durumu. */
+  noticeText?: { message: string } | null;
 }
 
 // DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2: 5 kanonik statü (bkz.
@@ -598,6 +600,7 @@ interface OcrExternalCaseResult {
                         {status.currentStage.replace("_", "/")} belgesi oluşturulamıyor: {missingNoticeDates(tp, status.currentStage).join(" ve ")} ihbarnamesinin tarihi girilmemiş.
                       </p>
                     )}
+                    {tp.noticeText && <p role="note" className="text-xs text-amber-700">{tp.noticeText.message}</p>}
                     {status.currentStage !== "NONE" && (
                       <button
                         type="button"

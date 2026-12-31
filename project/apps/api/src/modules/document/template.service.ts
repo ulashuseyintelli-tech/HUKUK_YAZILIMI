@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { isSpecialPaymentOrderPath, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
+import { garnishmentNotice, garnishmentStatute, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentData {
   fileNumber: string;
@@ -330,6 +331,22 @@ export class TemplateService {
     };
   }
 
+  /** İhbarnamenin ihtarı ve muhataba bildirilen kanun fıkraları (tek kaynak: official-notice-texts). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TemplateService.getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template()
+  /// </remarks>
+  private garnishmentNoticeContent(stage: GarnishmentNoticeStage): Content[] {
+    const { title, paragraphs } = garnishmentStatute(stage);
+    return [
+      { text: garnishmentNotice(stage).map((part) => ({ ...part })) },
+      { text: "\n" },
+      { text: title, bold: true, fontSize: 8 },
+      ...paragraphs.map((text): Content => ({ text, fontSize: 8, margin: [0, 2, 0, 0] })),
+      { text: "\n" },
+    ];
+  }
+
   // 89/1 Haciz İhbarnamesi (Birinci Haciz İhbarnamesi)
   getIhbarname89_1Template(
     data: DocumentData,
@@ -393,25 +410,7 @@ export class TemplateService {
         },
         { text: "\n\n" },
 
-        {
-          text: "İşbu ihbarnamenin tebliğinden itibaren 7 (yedi) gün içinde:",
-          style: "label",
-        },
-        {
-          ol: [
-            "Borçlunun nezdinizdeki hak ve alacaklarını icra dairesine bildirmeniz,",
-            "Borçluya ait hak ve alacakları icra dairesine ödemeniz veya icra dairesi adına bloke etmeniz,",
-            "Borçlunun nezdinizdeki hak ve alacağı yoksa bu durumu yazılı olarak bildirmeniz,",
-          ],
-          margin: [20, 5, 0, 10],
-        },
-        { text: "\n" },
-
-        {
-          text: "gerekmektedir. Aksi halde İİK m. 89/4 gereğince borçlunun nezdinizdeki hak ve alacakları oranında sorumlu tutulacağınız ve cezai yaptırımlarla karşılaşabileceğiniz ihtar olunur.",
-          style: "warning",
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_1"),
 
         // Borçlu bilgileri
         { text: "BORÇLU BİLGİLERİ:", style: "label" },
@@ -497,36 +496,14 @@ export class TemplateService {
 
         {
           text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından `,
+            `Dairemizin yukarıda numarası yazılı dosyasından tarafınıza `,
             { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
-            ` tarihinde tarafınıza gönderilen Birinci Haciz İhbarnamesine (89/1) yasal süre içinde cevap verilmediği tespit edilmiştir.`,
+            ` tarihli Birinci Haciz İhbarnamesi (89/1) gönderilmiştir.`,
           ],
         },
         { text: "\n\n" },
 
-        {
-          text: "İşbu İkinci Haciz İhbarnamesinin tebliğinden itibaren 7 (yedi) gün içinde:",
-          style: "label",
-        },
-        {
-          ol: [
-            "Borçlunun nezdinizdeki hak ve alacaklarını icra dairesine bildirmeniz,",
-            "Borçluya ait hak ve alacakları icra dairesine ödemeniz,",
-            "Borçlunun nezdinizdeki hak ve alacağı yoksa bu durumu yazılı olarak bildirmeniz,",
-          ],
-          margin: [20, 5, 0, 10],
-        },
-        { text: "\n" },
-
-        {
-          text: [
-            { text: "UYARI: ", bold: true, color: "#8B0000" },
-            "Bu ihbarnameye de süresinde cevap verilmemesi halinde, İİK m. 89/3 gereğince Üçüncü Haciz İhbarnamesi gönderilecek ve borçlunun nezdinizdeki hak ve alacakları oranında ",
-            { text: "kesin olarak sorumlu tutulacaksınız.", bold: true },
-          ],
-          style: "warning",
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_2"),
 
         // Borçlu bilgileri
         { text: "BORÇLU BİLGİLERİ:", style: "label" },
@@ -597,32 +574,16 @@ export class TemplateService {
 
         {
           text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından `,
+            `Dairemizin yukarıda numarası yazılı dosyasından tarafınıza `,
             { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
             ` tarihli Birinci ve `,
             { text: thirdPartyDetails.secondIhbarnameDate, bold: true },
-            ` tarihli İkinci Haciz İhbarnamelerine yasal süre içinde cevap verilmediği tespit edilmiştir.`,
+            ` tarihli İkinci Haciz İhbarnameleri gönderilmiştir.`,
           ],
         },
         { text: "\n\n" },
 
-        {
-          text: [
-            { text: "KESİN İHTAR: ", bold: true, color: "#8B0000" },
-            "İşbu Üçüncü Haciz İhbarnamesinin tebliğinden itibaren ",
-            { text: "15 (onbeş) gün", bold: true },
-            " içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da icra takibinin yapıldığı veya yerleşim yerinizin bulunduğu yer mahkemesinde menfi tespit davası açmanız gerekir. Aksi halde zimmetinizde sayılan borcu ödemeye veya yedinizde sayılan malı teslime ",
-            { text: "ZORLANACAKSINIZ", bold: true, color: "#8B0000" },
-            " (İİK m. 89/3).",
-          ],
-        },
-        { text: "\n\n" },
-
-        {
-          text: "Menfi tespit davası açarsanız, dava açtığınıza dair belgeyi bu ihbarnamenin tebliğinden itibaren 20 (yirmi) gün içinde icra dairesine teslim etmeniz gerekir; bu durumda hakkınızdaki cebri icra işlemleri karar kesinleşinceye kadar durur.",
-          style: "warning",
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_3"),
 
         // Borçlu bilgileri
         { text: "BORÇLU BİLGİLERİ:", style: "label" },
