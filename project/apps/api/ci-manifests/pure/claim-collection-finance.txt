@@ -387,6 +387,7 @@ src/modules/case/__tests__/case-calculation-summary.engine-fields.spec.ts
 #   bagimsizdir; siniflandirilmamis taban parasal matrah sayilir (guvenli taraf). Dovizli takipte oranli kalemin kurali
 #   owner karari.
 src/modules/cost-package/__tests__/cost-package-basis.spec.ts
+src/modules/cost-package/__tests__/cost-package-official-tariff.spec.ts
 # Otomatik acilis masraf seti — pesin harc matrahi TL olarak hesaplanabilir mi? Saf karar (hesap ve cevirme YOK): dosya ya da
 #   matrahi olusturan anapara kalemleri TL degilse HESAPLANAMAZ; tutar, kur ya da toplam uretilmez, neden ve gereken bilgi
 #   bildirilir. Dovizli takipte pesin harcin hangi tutar ve kur uzerinden hesaplanacagi owner karari.

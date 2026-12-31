@@ -99,33 +99,33 @@ const PACKAGE_ITEMS = [
 /** B dosyasının anaparası: sızan değerin (calcParams.baseValue) yanıtta aranabilmesi için ayırt edici seçildi. */
 const B_PRINCIPAL = 777_000;
 
-/** 777.000 TL anaparalı, borçlusuz dosyada yukarıdaki paketin bugünkü hesabı (değişmemeli). */
+/** 777.000 TL anaparalı, borçlusuz dosyada yukarıdaki paketin hesabı: resmî kalemler 2026 tarifesinden, pakette kayıtlı 2025 tutarlarından değil (KAYNAK-2027 A1). */
 const B_PACKAGE_COMPUTATION = {
   items: [
-    { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4, isEditable: false, sortOrder: 1 },
-    { itemCode: 'VEKALET_HARCI', label: 'Vekalet Harcı', suggestedAmount: 87.5, finalAmount: 87.5, isEditable: false, sortOrder: 2 },
+    { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 732, finalAmount: 732, isEditable: false, calcParams: { source: 'YIL_TARIFESI' }, sortOrder: 1 },
+    { itemCode: 'VEKALET_HARCI', label: 'Vekalet Harcı', suggestedAmount: 104, finalAmount: 104, isEditable: false, calcParams: { source: 'YIL_TARIFESI' }, sortOrder: 2 },
     {
       itemCode: 'PESIN_HARC',
       label: 'Peşin Harç',
       suggestedAmount: 3885,
       finalAmount: 3885,
       isEditable: true,
-      calcParams: { rate: 0.005, base: 'principalAmount', baseValue: B_PRINCIPAL },
+      calcParams: { source: 'YIL_TARIFESI', base: 'principalAmount', baseValue: B_PRINCIPAL },
       sortOrder: 3,
     },
     { itemCode: 'DOSYA_GIDERI', label: 'Dosya Gideri', suggestedAmount: 2, finalAmount: 2, isEditable: false, sortOrder: 4 },
     {
       itemCode: 'TEBLIGAT_GIDERI',
       label: 'Tebligat Gideri',
-      suggestedAmount: 15,
-      finalAmount: 15,
+      suggestedAmount: 300,
+      finalAmount: 300,
       isEditable: true,
-      calcParams: { unitAmount: 15, multiplier: 'debtorCount', multiplierValue: 1 },
+      calcParams: { source: 'YIL_TARIFESI' },
       sortOrder: 5,
     },
-    { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 138, finalAmount: 138, isEditable: false, sortOrder: 6 },
+    { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 164, finalAmount: 164, isEditable: false, calcParams: { source: 'YIL_TARIFESI' }, sortOrder: 6 },
   ],
-  totalSuggested: 4742.9,
+  totalSuggested: 5187,
   messageTemplateCode: null,
 };
 

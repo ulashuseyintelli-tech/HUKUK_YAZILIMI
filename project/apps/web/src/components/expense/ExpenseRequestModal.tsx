@@ -31,7 +31,8 @@ interface CostPackage {
   items: Array<{
     itemCode: string;
     label: string;
-    defaultAmount: number;
+    /** Resmî kalemde boştur: tutar yılın tarifesinden hesaplanır. */
+    defaultAmount: number | null;
     isEditable: boolean;
   }>;
 }
