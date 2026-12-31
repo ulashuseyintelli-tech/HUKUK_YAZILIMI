@@ -7,6 +7,13 @@ import { diffRateTable } from '../../modules/interest-engine/rates/rate-table-di
 import { RATE_ROW_SELECT, toStoredRateRow } from '../../modules/interest-engine/rates/rate-schedule-reader';
 import { verifiedRateCatalog } from '../../modules/interest-engine/rates/verified-rate-catalog';
 import { InterestTypeCode } from '../../modules/interest-engine/types/domain.types';
+import { assembleClaimBuckets } from '../../modules/interest-engine/assembler/claim-bucket-assembler';
+import { closedContractPeriod } from '../../modules/interest-engine/calc-prep/rate-coverage';
+import { filingDayOf, toClaimItemInput, toISO } from '../../modules/interest-engine/orchestration/claim-item-input';
+import { judgmentFeeTypeUnconfirmed } from '../../modules/interest-engine/orchestration/judgment-item-warnings';
+import { checkPrincipalRecords } from '../../modules/interest-engine/orchestration/principal-record-check';
+import { splitRecordedInterest } from '../../modules/interest-engine/orchestration/recorded-interest';
+import { cardClaimConflict } from '../../modules/template-engine/card-claim-conflict';
 import { countSql, liveImpactCountItems } from '../live-impact-count.core';
 
 /** S4, S14, S51 ve karar 70: sayım sorguları gerçek PostgreSQL'de, sentetik kayıtla. Başka testlerin kaydı sonucu bozmasın diye fark ölçülür. */
@@ -189,12 +196,83 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
     await db.due.create({ data: { caseId, ...due, interestRate: 24 } as never });
   }
 
+  const stopCases: string[] = [];
+  async function seedStoppedInterest() {
+    const filed = { caseDate: new Date('2026-03-02T09:00:00Z') };
+    const start = { interestStartDate: new Date('2026-01-05T00:00:00Z') };
+    const open = async (items: object[], data: object = {}) => {
+      const caseId = await mkCase({ ...filed, principalAmount: 777.43, ...data });
+      stopCases.push(caseId);
+      for (const row of items) await item(caseId, { interestAccrualStatus: 'ACCRUES', ...row });
+      return caseId;
+    };
+    const legal = { interestTypeCode: 'LEGAL_3095', ...start };
+    const rate = (kind: string, validFrom: string, validTo: string | null) => ({ kind, currency: 'TRY', validFrom, validTo, annualRatePercent: 45.37, sourceReference: 'sentetik sözleşme m.7' });
+    const contract = (...rows: object[]) => ({ interestTypeCode: 'CONTRACTUAL', interestStartDateProvenance: 'DOCUMENT_DUE_DATE', ...start, interestRateSchedule: rows });
+    // 1. Takip öncesi başlangıç: yalnız dayanağı yazılmamış olan, işlemiş faiz kaydı bulunmayan alacak durur
+    await open([legal]);
+    await open([{ ...legal, interestStartDateProvenance: 'DOCUMENT_DUE_DATE' }]);
+    await open([{ ...legal, interestStartDate: filed.caseDate }]);
+    await open([legal, { itemType: 'PRE_INTEREST', interestAccrualStatus: 'UNKNOWN', demandedAmount: 45.37 }]);
+    await open([start], { type: 'BOND', interestType: 'TICARI' }); // tür dosya kartından, başlangıç kalemden
+    await open([{}], { interestType: 'YASAL', ...start }); // ikisi de karttan
+    await open([{}, { itemType: 'INTEREST', demandedAmount: 0, ...legal }]); // ikisi de faiz kaydından
+    await open([{ ...legal, status: 'CANCELLED' }]);
+    // 2. TTK 1530: koşul kaydı yok / var
+    const ttk = { interestTypeCode: 'TTK_1530', interestStartDate: new Date('2026-04-06T00:00:00Z') };
+    await open([ttk], { status: 'CLOSED' });
+    await open([{ ...ttk, ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2026-04-05', sourceReference: 'sentetik fatura' } }]);
+    // 3. İlam fer'isi
+    const fee = { itemType: 'YARGILAMA_GIDERI', interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2', interestStartDate: filed.caseDate };
+    const calm = { ...legal, interestStartDate: filed.caseDate };
+    await open([calm, fee, { ...fee, itemType: 'ATTORNEY_FEE', attorneyFeeBasis: 'JUDGMENT_AWARDED' }]);
+    await open([calm, { ...fee, judgmentInterestSource: 'hüküm 3. bent' }, { ...fee, interestTypeCode: 'LEGAL_3095' }, { ...fee, itemType: 'ATTORNEY_FEE', attorneyFeeBasis: 'ENFORCEMENT_TARIFF' }]);
+    // 4. Akdi ve temerrüt dönemi: çakışan (aynı gün), ardışık, akdisi açık uçlu
+    await open([contract(rate('AKDI', '2026-01-01', '2026-02-10'), rate('TEMERRUT', '2026-02-10', null))]);
+    await open([contract(rate('AKDI', '2026-01-01', '2026-02-10'), rate('TEMERRUT', '2026-02-11', null))]);
+    await open([contract(rate('AKDI', '2026-01-01', null), rate('TEMERRUT', '2026-02-11', null))]);
+    // 5. AKDI-05: bitişi yazılı akdi dönem; açık uçlu ya da temerrütlü çizelge bu grupta değildir
+    const agreed = (...rows: object[]) => ({ ...legal, interestStartDateProvenance: 'DOCUMENT_DUE_DATE', interestRateSchedule: rows });
+    await open([agreed(rate('AKDI', '2026-01-01', '2026-02-10'))]);
+    await open([agreed(rate('AKDI', '2026-01-01', null))]);
+    await open([agreed(rate('AKDI', '2026-01-01', '2026-02-10'), rate('TEMERRUT', '2026-02-11', null))]);
+    await open([agreed(rate('AKDI', '2025-01-01', '2025-02-10'))]); // faiz başlamadan bitmiş
+  }
+
+  const cardCases: string[] = [];
+  async function seedCards() {
+    const explicit = { metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } };
+    const open = async (data: object, items: object[], dues: object[] = []) => {
+      const caseId = await mkCase({ principalAmount: 777.43, ...data });
+      cardCases.push(caseId);
+      const ids: string[] = [];
+      for (const due of dues) ids.push((await db.due.create({ data: { caseId, type: 'PRINCIPAL', amount: 777.43, dueDate: new Date('2026-01-05'), ...due } as never })).id);
+      for (const { due, ...row } of items as Array<{ due?: number }>) await item(caseId, { interestStartDate: new Date('2027-01-05'), interestTypeCode: 'LEGAL_3095', ...(due === undefined ? {} : { metadata: { dueSync: { sourceDueId: ids[due] } } }), ...row });
+    };
+    await open({}, [{}]); // eşit
+    await open({ status: 'CLOSED' }, [{ demandedAmount: 700, amount: 700 }]); // farklı
+    await open({}, [{ demandedAmount: 700 }]); // kalemin kendi tutarı farkı açıklar
+    await open({}, [{ demandedAmount: 700, amount: 700 }, { demandedAmount: 77.43, amount: 77.43, status: 'WAIVED' }]); // feragat açıklar
+    await open({}, [{}, { demandedAmount: 45.37, amount: 45.37, due: 0 }], [{ type: 'KIRA', amount: 45.37 }]); // kira karta toplanmaz
+    await open({}, [{}, { demandedAmount: 45.37, amount: 45.37, currency: 'USD' }]); // başka para birimi
+    await open({}, [], [{ amount: 700 }]); // kalemsiz dosyada satır karşılaştırılır
+    await open({}, []); // alacak kaydı yok: başka kapı karar verir
+    await open({ principalAmount: null }, [{}]);
+    await open({ interestType: 'TICARI', ...explicit }, [{}]); // tür farklı
+    await open({ interestType: 'TICARI' }, [{}]); // kart türü açıkça seçilmemiş
+    await open({ interestType: 'TICARI', ...explicit }, [{}, { demandedAmount: 0, amount: 0, interestTypeCode: 'TTK_1530' }, { itemType: 'EXPENSE', interestTypeCode: 'TTK_1530' }]); // yalnız sıfır tutar / masraf uyar: tür yine farklı
+    await open({ interestType: 'SABIT', ...explicit }, [{}, { demandedAmount: 0.01, amount: 0.01, interestTypeCode: 'CONTRACTUAL' }], []); // tutar farklı, tür uyar
+    await open({ interestType: 'TICARI', ...explicit }, [{ interestTypeCode: 'MEVDUAT_TL_BANKALARCA' }]); // kartta karşılığı yok
+    await open({ interestType: 'TICARI', currency: 'USD', ...explicit }, [{ currency: 'USD' }]); // dövizli dosyada karşılaştırılmaz
+    await open({ interestType: 'YASAL', ...explicit }, [], [{ interestType: 'OZEL' }]); // satırda sözleşme oranı
+  }
+
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik Büro' } as never })).id;
     before = await count();
-    for (const seed of [seedRates, seedBalances, seedPayments, seedClients, seedNotices, seedInterest]) await seed();
+    for (const seed of [seedRates, seedBalances, seedPayments, seedClients, seedNotices, seedInterest, seedStoppedInterest, seedCards]) await seed();
     after = await count();
   });
 
@@ -287,5 +365,35 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
 
   it('S51: çelişkili faiz kayıtları; iptal edilen kalem ve yalın "faiz işlemez" kaydı çelişki değildir', () => {
     expect(Object.values(added('CELISKILI_FAIZ'))).toEqual([4, 2, 1, 1, 1, 2, 1]);
+  });
+
+  it('FAIZ notu: beş grubun sayısı ürünün kendi kurallarının bulduğu kalemlerle aynıdır', async () => {
+    const own = { dayanaksiz: 0, kosulsuz: 0, ilam: 0, cakisan: 0, akdi: 0 };
+    for (const caseId of stopCases) {
+      const caseRow = await db.case.findUniqueOrThrow({ where: { id: caseId } });
+      const items = (await db.claimItem.findMany({ where: { caseId } })).map((row) => toClaimItemInput(row, new Set()));
+      const filingDay = filingDayOf(caseRow.caseDate);
+      const { buckets } = assembleClaimBuckets(items, { interestType: caseRow.interestType, interestStartDate: toISO(caseRow.interestStartDate), enforcementProceedingDate: filingDay });
+      const { stops } = checkPrincipalRecords(buckets, '2026-12-31');
+      own.kosulsuz += [...stops.values()].filter((code) => code === 'TTK1530_TERMS_MISSING').length;
+      own.cakisan += [...stops.values()].filter((code) => code === 'CONTRACT_RATE_PERIODS_OVERLAP').length;
+      own.ilam += items.filter(judgmentFeeTypeUnconfirmed).length;
+      own.dayanaksiz += splitRecordedInterest({ items, principals: buckets, payments: [], filingDay, asOfDate: '2026-12-31' }).carry.filter((row) => row.reasonCode === 'PRE_FILING_START_UNCONFIRMED').length;
+      own.akdi += buckets.filter((bucket) => closedContractPeriod(bucket).some((row) => (row.validTo as string) >= bucket.startDate)).length;
+    }
+    expect(own).toEqual({ dayanaksiz: 4, kosulsuz: 1, ilam: 2, cakisan: 1, akdi: 1 });
+    expect(Object.values(added('FAIZ_DURUS'))).toEqual([own.dayanaksiz, 1, own.kosulsuz, own.ilam, own.cakisan, 7, 6, own.akdi, 1]);
+  });
+
+  it('S28: kartı kalemleriyle çelişen dosya sayısı belge kapısının (cardClaimConflict) durdurduğu dosya sayısıdır', async () => {
+    const stopped = [];
+    for (const id of [...cardCases, ...stopCases]) {
+      const row = await db.case.findUniqueOrThrow({ where: { id }, include: { dues: true, claimItems: true } });
+      const text = cardClaimConflict(row, row.dues, row.claimItems);
+      if (text) stopped.push([text.includes('Dosya kartında asıl alacak'), text.includes('Dosya kartında faiz türü')]);
+    }
+    const counts = Object.values(added('KART_KALEM'));
+    expect(counts).toEqual([stopped.filter(([amount]) => amount).length, stopped.filter(([, type]) => type).length, stopped.length, stopped.length - 1]);
+    expect(counts).toEqual([3, 3, 6, 5]);
   });
 });

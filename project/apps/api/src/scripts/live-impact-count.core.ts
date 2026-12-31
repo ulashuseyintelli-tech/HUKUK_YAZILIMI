@@ -273,13 +273,116 @@ const contradictoryInterest: CountItem = {
   ],
 };
 
+const CONTRACT_TYPES = `('CONTRACTUAL', 'COMMERCIAL_FIXED')`;
+/** Oran çizelgesinin satırları; sütun eski şemada yoksa ya da dizi değilse boştur. Günler üründeki gibi YYYY-AA-GG metniyle karşılaştırılır. */
+const RATE_LINES = `jsonb_array_elements(CASE WHEN jsonb_typeof(cizelge) = 'array' THEN cizelge ELSE '[]'::jsonb END)`;
+
+/**
+ * FAIZ-1 yayın notundaki beş grup. Kaynak: claim-bucket-assembler.ts `resolveInterestConfig` (tür ve başlangıç), recorded-interest.ts
+ * `PRE_FILING_START_UNCONFIRMED`, ttk1530-terms.ts `ttk1530Stop`, judgment-item-warnings.ts `judgmentFeeTypeUnconfirmed`, rate-warnings.ts
+ * `contractPeriodOverlap`, rate-coverage.ts `closedContractPeriod`. Üst sınırdır: başka nedenle zaten duran kalem de sayılır.
+ */
+const stoppedInterest: CountItem = {
+  key: 'FAIZ_DURUS', title: 'FAIZ yayın notu: yayından sonra faizi duracak ya da değişecek kalemler (en çok)',
+  source: `WITH ham AS MATERIALIZED (
+    SELECT c.id, c."caseId" AS dosya, c."itemType"::text AS kalem_turu, c.currency AS para, c."instrumentId" IS NOT NULL AS evrakli, coalesce(c."demandedAmount", c.amount) AS tutar,
+      c.status::text NOT IN ('CANCELLED', 'WAIVED') AS istenen, coalesce(c."isVirtual", false) AS sanal, c."interestAccrualStatus"::text AS durum, c."interestTypeCode"::text AS ayrintili,
+      c."interestTypeCode" IS NOT NULL OR c."interestType" IS NOT NULL AS kendi,
+      coalesce(c."interestTypeCode"::text, CASE c."interestType"::text WHEN 'YASAL' THEN 'LEGAL_3095' WHEN 'TICARI' THEN 'COMMERCIAL_AVANS_3095_2_2' WHEN 'SABIT' THEN 'COMMERCIAL_FIXED' END) AS kod,
+      ${day('c."interestStartDate"')}::text AS bas, ${day('c."interestEndDate"')}::text AS son, to_jsonb(c)->>'interestStartDateProvenance' AS dayanak,
+      to_jsonb(c)->>'attorneyFeeBasis' AS ucret, to_jsonb(c)->>'judgmentInterestSource' AS hukum, nullif(to_jsonb(c)->'ttk1530Terms', 'null'::jsonb) AS kosul, to_jsonb(c)->'interestRateSchedule' AS cizelge
+    FROM "ClaimItem" c
+  ), ayar AS MATERIALIZED (
+    SELECT dosya, count(DISTINCT (kod, coalesce(bas, ''))) AS adet, min(kod) AS kod, min(bas) AS bas FROM ham
+    WHERE istenen AND kalem_turu IN ('INTEREST', 'PRE_INTEREST', 'POST_INTEREST') AND durum IS DISTINCT FROM 'NO_INTEREST' AND kod IS NOT NULL GROUP BY dosya
+  ), ana AS MATERIALIZED (SELECT dosya, count(*) AS adet FROM ham WHERE istenen AND kalem_turu = 'PRINCIPAL' GROUP BY dosya),
+  cozum AS MATERIALIZED (
+    SELECT h.id, h.dosya, h.kalem_turu, h.para, h.durum, h.ayrintili, h.dayanak, h.ucret, h.hukum, h.kosul, h.cizelge, h.son, ${day('f."caseDate"')}::text AS takip,
+      h.evrakli OR f.type::text = 'BOND' OR coalesce(f."subCategory"::text, '') IN ('SENET', 'KAMBIYO_SENET') AS senetli,
+      CASE WHEN h.kendi THEN h.kod WHEN h.kalem_turu <> 'PRINCIPAL' THEN NULL WHEN h.bas IS NULL AND a.adet > 0 THEN CASE WHEN a.adet = 1 AND n.adet = 1 THEN a.kod END
+        ELSE CASE f."interestType"::text WHEN 'YASAL' THEN 'LEGAL_3095' WHEN 'TICARI' THEN 'COMMERCIAL_AVANS_3095_2_2' WHEN 'AVANS' THEN 'COMMERCIAL_AVANS_3095_2_2' WHEN 'SABIT' THEN 'COMMERCIAL_FIXED' END END AS kod,
+      coalesce(CASE WHEN h.kendi OR h.bas IS NOT NULL THEN h.bas WHEN a.adet > 0 THEN a.bas ELSE ${day('f."interestStartDate"')}::text END,
+        CASE WHEN h.dayanak = 'ENFORCEMENT_PROCEEDING_DATE' THEN ${day('f."caseDate"')}::text END) AS bas
+    FROM ham h JOIN "Case" f ON f.id = h.dosya LEFT JOIN ayar a ON a.dosya = h.dosya LEFT JOIN ana n ON n.dosya = h.dosya
+    WHERE h.istenen AND h.tutar > 0 AND h.kalem_turu NOT IN ('INTEREST', 'PRE_INTEREST', 'POST_INTEREST') AND (h.durum = 'ACCRUES' OR (h.kalem_turu = 'PRINCIPAL' AND h.durum IS DISTINCT FROM 'NO_INTEREST'))
+  ), donem AS MATERIALIZED (
+    SELECT c.*, least(coalesce(c.son, '9999-12-31'), (now() AT TIME ZONE 'Europe/Istanbul')::date::text) AS bitis FROM cozum c
+  ), grup AS MATERIALIZED (
+    SELECT d.id, d.dosya, d.senetli,
+      d.kalem_turu = 'PRINCIPAL' AND d.kod IS NOT NULL AND d.bas < d.takip AND d.dayanak IS NULL AND NOT EXISTS (
+        SELECT 1 FROM ham k WHERE k.dosya = d.dosya AND k.para = d.para AND k.kalem_turu IN ('INTEREST', 'PRE_INTEREST') AND NOT k.sanal AND k.tutar > 0) AS dayanaksiz,
+      d.kod = 'TTK_1530' AND d.kosul IS NULL AS kosulsuz,
+      (d.kalem_turu = 'YARGILAMA_GIDERI' OR (d.kalem_turu = 'ATTORNEY_FEE' AND d.ucret = 'JUDGMENT_AWARDED')) AND d.durum = 'ACCRUES' AND d.para = 'TRY'
+        AND d.ayrintili <> 'LEGAL_3095' AND coalesce(d.hukum, '') = '' AS ilam,
+      d.kod IN ${CONTRACT_TYPES} AND EXISTS (
+        SELECT 1 FROM ${RATE_LINES} a, ${RATE_LINES} t WHERE a->>'kind' = 'AKDI' AND t->>'kind' = 'TEMERRUT' AND coalesce(a->>'validTo', '') <> ''
+          AND greatest(d.bas, left(a->>'validFrom', 10), left(t->>'validFrom', 10)) <= least(left(a->>'validTo', 10), left(nullif(t->>'validTo', ''), 10))
+          AND greatest(d.bas, left(a->>'validFrom', 10), left(t->>'validFrom', 10)) < d.bitis) AS cakisan,
+      d.para = 'TRY' AND d.kod NOT IN ${CONTRACT_TYPES} AND d.kod NOT LIKE 'MEVDUAT_TL_%' AND NOT EXISTS (
+        SELECT 1 FROM ${RATE_LINES} r WHERE r->>'kind' = 'TEMERRUT' OR (r->>'kind' = 'AKDI' AND coalesce(r->>'validTo', '') = '')) AND EXISTS (
+        SELECT 1 FROM ${RATE_LINES} r WHERE r->>'kind' = 'AKDI' AND left(r->>'validTo', 10) >= d.bas AND left(r->>'validFrom', 10) < d.bitis) AS akdi
+    FROM donem d
+  ), etkin AS (${ACTIVE_CASE})`,
+  measures: [
+    ['takipten önce başlayan, dayanağı seçilmemiş faiz', 'count(*) FROM grup WHERE dayanaksiz'],
+    ['bunlardan çek ya da senede bağlı (başlangıç o kayıtla doğrulanıyorsa durmaz)', 'count(*) FROM grup WHERE dayanaksiz AND senetli'],
+    ['TTK 1530 seçilmiş, koşulları yazılmamış kalem', 'count(*) FROM grup WHERE kosulsuz'],
+    ['ilam vekâlet ücreti ya da yargılama gideri: yasal faizden başka tür, ilamdaki yeri yazılmamış', 'count(*) FROM grup WHERE ilam'],
+    ['bitişi yazılı akdi dönemi temerrüt dönemiyle çakışan kalem', 'count(*) FROM grup WHERE cakisan'],
+    ['bu dört gruptan biri olan dosya: hesap ve belge durur', 'count(DISTINCT dosya) FROM grup WHERE dayanaksiz OR kosulsuz OR ilam OR cakisan'],
+    ['bunlardan etkin dosya', 'count(DISTINCT dosya) FROM grup WHERE (dayanaksiz OR kosulsuz OR ilam OR cakisan) AND dosya IN (SELECT id FROM etkin)'],
+    ['AKDI-05: bitişi yazılı akdi dönemi olan, temerrüt oranı yazılmamış TL kalem: tutar değişebilir', 'count(*) FROM grup WHERE akdi'],
+    ['AKDI-05: böyle kalemi olan etkin dosya', 'count(DISTINCT dosya) FROM grup WHERE akdi AND dosya IN (SELECT id FROM etkin)'],
+  ],
+};
+
+/** Kalemin faiz türünün dosya kartındaki karşılığı; karşılığı yoksa NULL (kartı izler). */
+const cardType = (code: string, name: string) =>
+  `CASE coalesce(nullif(${code}, ''), upper(btrim(${name}))) WHEN 'LEGAL_3095' THEN 'YASAL' WHEN 'YASAL' THEN 'YASAL' WHEN 'COMMERCIAL_AVANS_3095_2_2' THEN 'TICARI' WHEN 'TTK_1530' THEN 'TICARI'
+        WHEN 'TICARI' THEN 'TICARI' WHEN 'AVANS' THEN 'TICARI' WHEN 'COMMERCIAL_FIXED' THEN 'SABIT' WHEN 'CONTRACTUAL' THEN 'SABIT' WHEN 'SABIT' THEN 'SABIT' WHEN 'OZEL' THEN 'SABIT' END`;
+/** Kart tutarının eşit sayılabildiği toplamlar: talep edilen / tutar × hepsi / belgeye giren × hepsi / yalnız asıl alacak satırı / kartın para birimi. */
+const CARD_TOTALS = ['istenen', 'tutar']
+  .flatMap((amount) => ['true', 'yazili'].flatMap((scope) => ['true', 'NOT diger', 'para = kart_para'].map((origin) => `coalesce(sum(${amount}) FILTER (WHERE ${scope} AND ${origin}), 0)`)))
+  .join(', ');
+
+/** BELGE-1 yayın notu (S28-A). Kaynak: card-claim-conflict.ts `cardClaimConflict`. */
+const cardConflict: CountItem = {
+  key: 'KART_KALEM', title: 'S28: dosya kartı ile alacak kalemleri çelişen, belgesi duracak dosyalar',
+  source: `WITH kayit AS MATERIALIZED (
+    SELECT c."caseId" AS dosya, c."itemType"::text AS tur, coalesce(c."demandedAmount", c.amount) AS istenen, c.amount AS tutar, coalesce(nullif(c.currency, ''), 'TRY') AS para,
+      c.status::text NOT IN ('CANCELLED', 'WAIVED') AS yazili, c."interestAccrualStatus"::text = 'NO_INTEREST' AS faizsiz,
+      EXISTS (SELECT 1 FROM "Due" d WHERE d."caseId" = c."caseId" AND d.id = c.metadata #>> '{dueSync,sourceDueId}' AND d.type::text IN ('KIRA', 'NAFAKA', 'AIDAT', 'PRIM')) AS diger,
+      ${cardType('c."interestTypeCode"::text', 'c."interestType"::text')} AS kart_turu
+    FROM "ClaimItem" c WHERE NOT coalesce(c."isVirtual", false)
+    UNION ALL
+    SELECT d."caseId", d.type::text, d.amount, d.amount, coalesce(nullif(d.currency, ''), 'TRY'), true,
+      d."accruesInterest" = false AND coalesce(d."interestType", '') = '' AND d."interestTypeCode" IS NULL AND d."interestRate" IS NULL AND d."interestStartDate" IS NULL,
+      d.type::text <> 'PRINCIPAL', ${cardType('d."interestTypeCode"::text', 'd."interestType"')}
+    FROM "Due" d WHERE NOT EXISTS (SELECT 1 FROM "ClaimItem" c WHERE c."caseId" = d."caseId")
+  ), asil AS MATERIALIZED (
+    SELECT k.*, f."principalAmount" AS kart, coalesce(nullif(f.currency::text, ''), 'TRY') AS kart_para, f."interestType"::text AS kart_faizi, f.metadata->>'interestTypeSource' = 'REQUEST_EXPLICIT' AS acik
+    FROM kayit k JOIN "Case" f ON f.id = k.dosya WHERE k.tur IN ('PRINCIPAL', 'KIRA', 'NAFAKA', 'AIDAT', 'PRIM') AND k.istenen > 0
+  ), sonuc AS MATERIALIZED (
+    SELECT dosya, coalesce(kart > 0 AND bool_or(yazili) AND kart NOT IN (${CARD_TOTALS}), false) AS tutar_farkli,
+      coalesce(acik AND kart_para = 'TRY' AND kart_faizi IN ('YASAL', 'TICARI', 'SABIT') AND bool_or(yazili AND NOT faizsiz)
+        AND NOT bool_or(yazili AND NOT faizsiz AND (kart_turu IS NULL OR kart_turu = kart_faizi)), false) AS faiz_farkli
+    FROM asil GROUP BY dosya, kart, kart_para, kart_faizi, acik
+  ), etkin AS (${ACTIVE_CASE})`,
+  measures: [
+    ['asıl alacağı kalemlerden farklı dosya', 'count(*) FROM sonuc WHERE tutar_farkli'],
+    ['kartta açıkça seçilmiş faiz türü hiçbir kalemde olmayan dosya', 'count(*) FROM sonuc WHERE faiz_farkli'],
+    ['bu iki nedenden biriyle belgesi duracak dosya', 'count(*) FROM sonuc WHERE tutar_farkli OR faiz_farkli'],
+    ['bunlardan etkin dosya', 'count(*) FROM sonuc WHERE (tutar_farkli OR faiz_farkli) AND dosya IN (SELECT id FROM etkin)'],
+  ],
+};
+
 /**
  * @remarks Çağrıldığı yerler: renderPsqlFile(); live-impact-count.db-gated testi.
  */
 export function liveImpactCountItems(
   catalog: readonly VerifiedRateInput[] = RATE_TYPES.flatMap(([type]) => verifiedRateCatalog(type)),
 ): CountItem[] {
-  return [...rateItems(catalog), balanceDifference, incompleteReversal, unledgeredCollection, incompleteAllocation, clientLink, tk21, contradictoryInterest];
+  return [...rateItems(catalog), balanceDifference, incompleteReversal, unledgeredCollection, incompleteAllocation, clientLink, tk21, contradictoryInterest, stoppedInterest, cardConflict];
 }
 
 const quote = (text: string) => `'${text.replace(/'/g, "''")}'`;
@@ -298,7 +401,7 @@ ${countSql(item)};
 \\echo ${item.key}'|BİLİNMİYOR|hata' :SQLSTATE
 \\endif
 `);
-  return `-- CANLI ETKİ SAYIMI (S4, S14, S51; karar 70 dahil). src/scripts/live-impact-count.ts ile üretilir, elle değiştirilmez.
+  return `-- CANLI ETKİ SAYIMI (S4, S14, S28, S51, karar 70 ve FAIZ yayın notundaki beş grup). src/scripts/live-impact-count.ts ile üretilir, elle değiştirilmez.
 -- CANLIDA ÇALIŞTIRMAK AYRI YAZILI İZİN İSTER. Yalnız sayı döner; hiçbir şey yazmaz (salt okunur işlem, sonda ROLLBACK).
 -- Kullanım: psql -X -f <bu dosya>   (bağlantı bilgisi komuta ya da kayda yazılmaz; yalnız okuma yetkili hesap yeğlenir)
 -- Çıktı: kalem|ölçüt|adet. BİLİNMİYOR = okunamadı; 0 sayılmaz. Sonunda "SAYIM BİTTİ" yoksa sonuç eksiktir.
