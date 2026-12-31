@@ -9544,7 +9544,7 @@ model RateProposal {
   decisionReason     String?
   supersededById     String?
 
-  sourceDocument RateSourceDocument? @relation(fields: [sourceDocumentId], references: [id])
+  sourceDocument RateSourceDocument? @relation(fields: [sourceDocumentId], references: [id], onDelete: Restrict)
 
   @@index([tenantId, kind, status, validFrom])
   @@map("rate_proposal")
