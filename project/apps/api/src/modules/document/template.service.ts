@@ -376,20 +376,20 @@ export class TemplateService {
     }
 
     return {
+      pageMargins: [40, 40, 40, 40],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
         { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
+        { text: "\n" },
         { text: "BİRİNCİ HACİZ İHBARNAMESİ (89/1)", style: "title", alignment: "center" },
         { text: "(İİK m. 89/1)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        { text: "\n" },
 
         {
           text: [
@@ -409,47 +409,52 @@ export class TemplateService {
             ` tutarındaki borcundan dolayı, borçlunun tarafınız ${relationText} üzerine haciz konulmuştur.`,
           ],
         },
-        { text: "\n\n" },
+        { text: "\n" },
 
         ...this.garnishmentNoticeContent("89_1"),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n" },
-
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] as Content[] : []),
-        { text: "\n\n" },
-
-        // İmza
-        {
-          columns: [
-            { text: "" },
+          unbreakable: true,
+          stack: [
+            // Borçlu bilgileri
+            { text: "BORÇLU BİLGİLERİ:", style: "label" },
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              table: {
+                widths: ["30%", "70%"],
+                body: [
+                  ["Ad Soyad / Unvan:", data.debtor.name],
+                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                ],
+              },
+              layout: "noBorders",
+            },
+
+            // İcra Dairesi Hesap Bilgileri
+            ...(data.executionOfficeDetails?.iban ? [
+              { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
+              {
+                table: {
+                  widths: ["30%", "70%"],
+                  body: [
+                    ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
+                    ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
+                  ],
+                },
+                layout: "noBorders",
+              },
+            ] as Content[] : []),
+            { text: "\n" },
+
+            // İmza
+            {
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -480,20 +485,20 @@ export class TemplateService {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
+      pageMargins: [40, 40, 40, 40],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
         { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
+        { text: "\n" },
         { text: "İKİNCİ HACİZ İHBARNAMESİ (89/2)", style: "title", alignment: "center" },
         { text: "(İİK m. 89/2)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        { text: "\n" },
 
         {
           text: [
@@ -502,31 +507,37 @@ export class TemplateService {
             ` tarihli Birinci Haciz İhbarnamesi (89/1) gönderilmiştir.`,
           ],
         },
-        { text: "\n\n" },
+        { text: "\n" },
 
         ...this.garnishmentNoticeContent("89_2"),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n\n" },
-
-        // İmza
-        {
-          columns: [
-            { text: "" },
+          unbreakable: true,
+          stack: [
+            // Borçlu bilgileri
+            { text: "BORÇLU BİLGİLERİ:", style: "label" },
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              table: {
+                widths: ["30%", "70%"],
+                body: [
+                  ["Ad Soyad / Unvan:", data.debtor.name],
+                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                ],
+              },
+              layout: "noBorders",
+            },
+            { text: "\n" },
+
+            // İmza
+            {
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -558,20 +569,20 @@ export class TemplateService {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
+      pageMargins: [40, 40, 40, 40],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
         { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
+        { text: "\n" },
         { text: "ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)", style: "title", alignment: "center" },
         { text: "(İİK m. 89/3)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        { text: "\n" },
 
         {
           text: [
@@ -582,32 +593,38 @@ export class TemplateService {
             ` tarihli İkinci Haciz İhbarnameleri gönderilmiştir.`,
           ],
         },
-        { text: "\n\n" },
+        { text: "\n" },
 
         ...this.garnishmentNoticeContent("89_3"),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-              ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n\n" },
-
-        // İmza
-        {
-          columns: [
-            { text: "" },
+          unbreakable: true,
+          stack: [
+            // Borçlu bilgileri
+            { text: "BORÇLU BİLGİLERİ:", style: "label" },
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              table: {
+                widths: ["30%", "70%"],
+                body: [
+                  ["Ad Soyad / Unvan:", data.debtor.name],
+                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                  ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
+                ],
+              },
+              layout: "noBorders",
+            },
+            { text: "\n" },
+
+            // İmza
+            {
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
