@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { requireIsoCalendarDay } from '../../common/calendar-day.validator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NafakaType, type Prisma } from '@prisma/client';
 import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, isBasisKind, readStoredBasis, type StoredBasis } from '../template-engine/ilam-basis-document';
@@ -66,6 +67,9 @@ function authorityName(dto: Pick<CreateJudgmentDto, 'courtName'>, kind: string):
   return name;
 }
 
+/** İlam günü; yazılmamışsa null, bozuksa 400. */
+const dayOf = (value: string | null | undefined, label: string): Date | null => (value ? new Date(requireIsoCalendarDay(value, label)) : null);
+
 @Injectable()
 export class CaseJudgmentService {
   constructor(private prisma: PrismaService) {}
@@ -91,19 +95,19 @@ export class CaseJudgmentService {
         courtType: dto.courtType,
         caseNo: dto.caseNo,
         decisionNo: dto.decisionNo,
-        decisionDate: new Date(dto.decisionDate),
-        finalizationDate: dto.finalizationDate ? new Date(dto.finalizationDate) : null,
+        decisionDate: new Date(requireIsoCalendarDay(dto.decisionDate, 'Karar tarihi')),
+        finalizationDate: dayOf(dto.finalizationDate, 'Kesinleşme tarihi'),
         finalizationNote: dto.finalizationNote,
         judgmentAmount: dto.judgmentAmount,
         currency: dto.currency || 'TRY',
         judgmentSummary: dto.judgmentSummary,
         interestRate: dto.interestRate,
-        interestStartDate: dto.interestStartDate ? new Date(dto.interestStartDate) : null,
+        interestStartDate: dayOf(dto.interestStartDate, 'Faiz başlangıcı'),
         requiresFinalization: dto.requiresFinalization || false,
         isFinalized: dto.isFinalized || false,
         nafakaType: dto.nafakaType,
         monthlyNafaka: dto.monthlyNafaka,
-        nafakaStartDate: dto.nafakaStartDate ? new Date(dto.nafakaStartDate) : null,
+        nafakaStartDate: dayOf(dto.nafakaStartDate, 'Nafaka başlangıcı'),
         notes: dto.notes,
       },
     });
@@ -138,19 +142,19 @@ export class CaseJudgmentService {
         ...(dto.courtType !== undefined && { courtType: dto.courtType }),
         ...(dto.caseNo !== undefined && { caseNo: dto.caseNo }),
         ...(dto.decisionNo !== undefined && { decisionNo: dto.decisionNo }),
-        ...(dto.decisionDate && { decisionDate: new Date(dto.decisionDate) }),
-        ...(dto.finalizationDate !== undefined && { finalizationDate: dto.finalizationDate ? new Date(dto.finalizationDate) : null }),
+        ...(dto.decisionDate && { decisionDate: new Date(requireIsoCalendarDay(dto.decisionDate, 'Karar tarihi')) }),
+        ...(dto.finalizationDate !== undefined && { finalizationDate: dayOf(dto.finalizationDate, 'Kesinleşme tarihi') }),
         ...(dto.finalizationNote !== undefined && { finalizationNote: dto.finalizationNote }),
         ...(dto.judgmentAmount !== undefined && { judgmentAmount: dto.judgmentAmount }),
         ...(dto.currency && { currency: dto.currency }),
         ...(dto.judgmentSummary !== undefined && { judgmentSummary: dto.judgmentSummary }),
         ...(dto.interestRate !== undefined && { interestRate: dto.interestRate }),
-        ...(dto.interestStartDate !== undefined && { interestStartDate: dto.interestStartDate ? new Date(dto.interestStartDate) : null }),
+        ...(dto.interestStartDate !== undefined && { interestStartDate: dayOf(dto.interestStartDate, 'Faiz başlangıcı') }),
         ...(dto.requiresFinalization !== undefined && { requiresFinalization: dto.requiresFinalization }),
         ...(dto.isFinalized !== undefined && { isFinalized: dto.isFinalized }),
         ...(dto.nafakaType !== undefined && { nafakaType: dto.nafakaType }),
         ...(dto.monthlyNafaka !== undefined && { monthlyNafaka: dto.monthlyNafaka }),
-        ...(dto.nafakaStartDate !== undefined && { nafakaStartDate: dto.nafakaStartDate ? new Date(dto.nafakaStartDate) : null }),
+        ...(dto.nafakaStartDate !== undefined && { nafakaStartDate: dayOf(dto.nafakaStartDate, 'Nafaka başlangıcı') }),
         ...(dto.notes !== undefined && { notes: dto.notes }),
       },
     });

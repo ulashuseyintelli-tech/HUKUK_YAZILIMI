@@ -15,12 +15,17 @@ import { Request } from 'express';
 import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
 import { expensePaymentReversalInput } from './expense-payment-reversal-http.dto';
+import { requireIsoCalendarDay } from '../../common/calendar-day.validator';
 import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
 import { AUTOMATION_TRANSITION_KEY_EXCLUSIVE } from './automatic-stage-expense-set';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string };
 }
+
+/** Son ödeme günü yazıldıysa Türkiye günü olur, bozuksa 400. Callers: create, createFromPackage, update. */
+const withDueDay = <T extends { dueDate?: string }>(dto: T): T =>
+  dto?.dueDate ? { ...dto, dueDate: requireIsoCalendarDay(dto.dueDate, 'Son ödeme tarihi') } : dto;
 
 @Controller('expense-requests')
 // Sıra bağlayıcıdır: ExpenseWriteScopeGuard bütün yazma uçlarının hedefini (talep ya da dosya; görünmüyorsa 404) dosya politikası
@@ -144,7 +149,7 @@ export class ExpenseRequestController {
    */
   @Post()
   async create(@Req() req: AuthRequest, @Body() dto: CreateExpenseRequestDto & { idempotencyKey?: unknown }) {
-    return this.service.create(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
+    return this.service.create(req.user.tenantId, req.user.id, withDueDay(dto), { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
   }
 
   /**
@@ -181,12 +186,12 @@ export class ExpenseRequestController {
       idempotencyKey?: unknown;
     },
   ) {
-    return this.service.createFromPackage(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
+    return this.service.createFromPackage(req.user.tenantId, req.user.id, withDueDay(dto), { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
   }
 
   @Put(':id')
   async update(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: UpdateExpenseRequestDto) {
-    return this.service.update(req.user.tenantId, id, dto, req.user.id);
+    return this.service.update(req.user.tenantId, id, withDueDay(dto), req.user.id);
   }
 
   // F06 R03 PR-3: `POST :id/send`, `POST :id/remind` ve `POST :id/finalize` KALDIRILDI. Üçünün de ürün çağıranı yoktu ve
@@ -339,7 +344,7 @@ export class ExpenseRequestController {
     return {
       idempotencyKey: input.idempotencyKey as string,
       amount: input[amountField] as number,
-      paymentDate: new Date(input.paymentDate),
+      paymentDate: new Date(requireIsoCalendarDay(input.paymentDate, 'Ödeme tarihi')),
       method: input.method as string,
       reference: input.reference as string | undefined,
       notes: input.notes as string | undefined,

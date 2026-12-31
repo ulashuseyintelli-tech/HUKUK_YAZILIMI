@@ -14,7 +14,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { caseRecoveryHidden, hideClaimRecovery } from '../work-scope-permission/case-recovery-scope';
-import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { isoCalendarDay } from '../../common/calendar-day.validator';
 import { calendarDayInput } from '../../common/calendar-day-input';
 import { ClaimInterestChoiceService } from './claim-interest-choice.service';
 import { ClaimItemService } from './claim-item.service';
@@ -36,7 +36,7 @@ import { ClientFinanceScoped } from '../work-scope-permission/client-finance-sco
 /** Masraf / fer'inin borca girdiği gün; ödeme mahsubu bu günü kullanır. Yazılmışsa geçerli bir takvim günü olmalı. */
 function itemDayOf(value: string | undefined): string | undefined {
   if (value == null || value === '') return undefined;
-  const day = typeof value === 'string' ? toTurkeyCalendarDay(value) : null;
+  const day = isoCalendarDay(value);
   if (!day) throw new BadRequestException('Kalemin günü geçerli bir gün değil.');
   return day;
 }

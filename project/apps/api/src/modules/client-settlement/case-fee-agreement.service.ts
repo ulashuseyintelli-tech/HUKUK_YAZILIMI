@@ -1,4 +1,5 @@
 import * as f03 from '../../common/f03-read-fields';
+import { isoCalendarDay } from '../../common/calendar-day.validator';
 import {
   Injectable,
   Logger,
@@ -375,8 +376,9 @@ export class CaseFeeAgreementService {
 
     let effectiveFrom: Date;
     if (input.effectiveFrom !== undefined) {
+      // Yazılan an korunur (sözleşme seçimi ana göre yapılır); eksik ya da bozuk gün başka güne çevrilmez.
+      if (!isoCalendarDay(input.effectiveFrom)) throw new BadRequestException('Geçersiz effectiveFrom: başlangıç takvimde olan bir gün olmalı (YYYY-AA-GG).');
       effectiveFrom = new Date(input.effectiveFrom);
-      if (Number.isNaN(effectiveFrom.getTime())) throw new BadRequestException('Geçersiz effectiveFrom');
     } else {
       effectiveFrom = new Date();
     }

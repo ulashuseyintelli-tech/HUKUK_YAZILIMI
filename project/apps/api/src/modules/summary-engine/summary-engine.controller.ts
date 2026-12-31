@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { SummaryEngineService, SummaryResult } from './summary-engine.service';
 import { calendarDayInput } from '../../common/calendar-day-input';
+import { requireIsoCalendarDay } from '../../common/calendar-day.validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -58,7 +59,7 @@ export class SummaryEngineController {
     },
   ) {
     return this.service.recordPayment(tenantId, caseId, body.amount, {
-      entryDate: body.entryDate ? new Date(body.entryDate) : undefined,
+      entryDate: body.entryDate ? new Date(requireIsoCalendarDay(body.entryDate, 'Ödeme tarihi')) : undefined,
       description: body.description,
       referenceNo: body.referenceNo,
       sourceType: body.sourceType,

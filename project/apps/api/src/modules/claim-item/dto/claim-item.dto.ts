@@ -5,7 +5,6 @@ import {
   IsNumber,
   IsEnum,
   IsBoolean,
-  IsDateString,
   IsIn,
   IsArray,
   ValidateNested,
@@ -17,6 +16,7 @@ import { AttorneyFeeBasis } from '../attorney-fee-basis';
 import { CLAIM_RATE_KINDS, type ClaimRateKind } from '../../interest-engine/calc-prep/claim-rate-records';
 import { CONTRACT_RATE_KINDS, INTEREST_CHOICES, type ContractRateKind, type InterestChoiceCode } from '../../interest-engine/calc-prep/interest-choice';
 import { TTK1530_BASES, TTK1530_SUBJECTS } from '../../interest-engine/calc-prep/ttk1530-terms';
+import { IsIsoCalendarDay } from '../../../common/calendar-day.validator';
 import { IsKurusAmount } from '../claim-amount.validator';
 import { IsClaimDescription } from '../claim-description.validator';
 
@@ -134,19 +134,19 @@ export class CreateClaimItemDto {
   interestRate?: number | null;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   interestStartDate?: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   interestEndDate?: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   dueDate?: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   issueDate?: string;
 
   @IsOptional()
@@ -199,11 +199,11 @@ export class ClaimRateRowDto {
   @IsIn(CLAIM_RATE_KINDS)
   kind: ClaimRateKind;
 
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   validFrom: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   validTo?: string | null;
 
   /** Yıllık yüzde: 24 = %24 */
@@ -222,7 +222,7 @@ export class PaymentConversionDto {
   @IsString()
   paymentCurrency: string;
 
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   rateDate: string;
 
   /** Yabancı paranın bir biriminin TL karşılığı. */
@@ -247,7 +247,7 @@ export class Ttk1530TermsDto {
   @IsIn(TTK1530_BASES)
   basis: (typeof TTK1530_BASES)[number];
 
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   basisDate: string;
 
   @IsString()
@@ -255,7 +255,7 @@ export class Ttk1530TermsDto {
 
   /** Yalnız ODEME_SURESI: sürenin sayıldığı fatura, teslim ya da kabul günü (TTK m.1530/5). */
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   termCountedFrom?: string;
 
   @IsOptional()
@@ -313,16 +313,16 @@ export class UpdateClaimItemDto {
   interestRate?: number | null;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   interestStartDate?: string | null;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   interestEndDate?: string | null;
 
   // `null` vadeyi boşaltır (onaydan geçer); aylık nafaka kaleminde reddedilir.
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   dueDate?: string | null;
 
   @IsOptional()
@@ -377,7 +377,7 @@ export class UpdateClaimItemDto {
 
   // Masraf / yan alacağın borca girdiği gün ve dayanağı; ikisi birlikte gönderilir (kural: claim-item-fee-day.ts).
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   issueDate?: string;
 
   @IsOptional()
@@ -436,11 +436,11 @@ export class AutoGenerateClaimItemsDto {
   currency?: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   dueDate?: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   issueDate?: string;
 
   @IsOptional()
@@ -479,11 +479,11 @@ export class CalculateInterestDto {
   @IsEnum(InterestType)
   interestType: InterestType;
 
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   startDate: string;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   endDate?: string;
 
   @IsOptional()
@@ -539,7 +539,7 @@ export class CekFormationPreviewInstrumentDto {
   isBounced?: boolean;
 
   @IsOptional()
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDay()
   bounceDate?: string;
 }
 

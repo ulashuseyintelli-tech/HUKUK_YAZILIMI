@@ -49,6 +49,7 @@ import {
 } from "../collection/receipt-object-scope-authorization.service";
 import type { DebtDesignation } from "../collection/debt-designation";
 import { CollectionChannel } from "../collection/dto/collection.dto";
+import { requireIsoCalendarDay } from "../../common/calendar-day.validator";
 
 @Controller("cases")
 @UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
@@ -807,7 +808,13 @@ export class CaseController {
       throw new BadRequestException(`Geçersiz ödeme kanalı. Geçerli değerler: ${channels.join(", ")}`);
     }
     const receiptAuthorization = this.requireReceiptAuthorization();
-    const { confirmationToken, ...collectionInput } = body;
+    const { confirmationToken, valueDate, ...input } = body;
+    // V-1: gün de doğrulayıcıdan geçmez; `new Date` "2026" ya da "01.02.2026" yazımını başka güne çevirirdi.
+    const collectionInput = {
+      ...input,
+      date: requireIsoCalendarDay(input.date, "Tahsilat tarihi"),
+      ...(valueDate ? { valueDate: requireIsoCalendarDay(valueDate, "Valör tarihi") } : {}),
+    };
     const authorization = await receiptAuthorization.authorize({
       tenantId,
       actorUserId: userId,
@@ -865,7 +872,11 @@ export class CaseController {
       tenantId,
       id,
       collectionId,
-      body,
+      {
+        ...body,
+        ...(body.date !== undefined ? { date: requireIsoCalendarDay(body.date, "Tahsilat tarihi") } : {}),
+        ...(body.valueDate !== undefined ? { valueDate: requireIsoCalendarDay(body.valueDate, "Valör tarihi") } : {}),
+      },
       actorUserId,
       getRequestId(req),
     );
