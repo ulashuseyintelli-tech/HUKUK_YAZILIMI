@@ -40,6 +40,7 @@ const mockPrisma: any = {
   collectionDisposition: { findMany: jest.fn(), groupBy: jest.fn() },
   collectionDispositionLine: { findMany: jest.fn(), aggregate: jest.fn() },
   ledgerAllocation: { findMany: jest.fn() },
+  accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
   clientPayout: { findMany: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn() },
   clientOffset: { findMany: jest.fn(), groupBy: jest.fn() },
   clientStatement: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), count: jest.fn() },

@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { CollectionSource, type Collection, type Prisma } from '@prisma/client';
 import { LIVE_LEDGER_PAYMENT } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { COLLECTION_CANCELLED_DISPOSITION_REASON } from './collection-cancel-executor';
 import type { CreateCollectionDto } from './dto/collection.dto';
 
 export const COLLECTION_REENTRY_CODE = {
@@ -42,13 +43,41 @@ export async function readReenterableCollectionInTx(tx: Prisma.TransactionClient
     where: { id: collectionId, OR: [{ ledgerEntries: { some: LIVE_LEDGER_PAYMENT } }, { allocationHold: { is: { status: { not: 'REVERSED' } } } }] },
   });
   if (open > 0) throw refuse(COLLECTION_REENTRY_CODE.REVERSAL_INCOMPLETE, 'iptalin ters kaydı tamamlanmamış.');
-  // Müvekkile dağıtılmış para geri alınmadan aynı tahsilat ikinci kez dağıtılabilir hâle gelmez
-  const marked = await tx.collectionDisposition.count({ where: { tenantId, caseId, collectionId, status: 'POSTED', manualReversalRequiredAt: { not: null } } });
-  if (marked > 0) {
-    const [open, closed] = await Promise.all((['OPEN', 'CLOSED'] as const).map((status) => tx.clientPayoutManualReversal.count({ where: { tenantId, caseId, collectionId, status } })));
-    if (open > 0 || closed === 0) throw refuse(COLLECTION_REENTRY_CODE.DISTRIBUTION_NOT_REVERSED, 'iptal edilen tahsilat dağıtılmıştı ve dağıtımın geri alınması tamamlanmadı.');
-  }
+  await assertDistributionReversed(tx, { tenantId, caseId, collectionId });
   return collection;
+}
+
+/**
+ * Müvekkile ödenmiş para geri alınmadan aynı tahsilat ikinci kez dağıtılabilir hâle gelmez. Ödenmemiş dağıtımda geri alınacak para
+ * yoktur: iptal fişlerin tersini yazmıştır, kuyruk işlenince yol açılır. Hangi ödemenin bu dağıtımdan çıktığı bilinmiyorsa yol kapalı kalır.
+ *
+ * <remarks>Çağrıldığı yerler: readReenterableCollectionInTx().</remarks>
+ */
+async function assertDistributionReversed(tx: Prisma.TransactionClient, where: { tenantId: string; caseId: string; collectionId: string }): Promise<void> {
+  const marked = await tx.collectionDisposition.findFirst({
+    where: { ...where, status: 'POSTED', manualReversalRequiredAt: { not: null } },
+    select: { postedAt: true, manualReversalReason: true, caseClientId: true, lines: { select: { caseClientId: true } } },
+  });
+  if (!marked) return;
+  const code = COLLECTION_REENTRY_CODE.DISTRIBUTION_NOT_REVERSED;
+  if (marked.manualReversalReason === COLLECTION_CANCELLED_DISPOSITION_REASON) {
+    throw refuse(code, 'iptal edilen tahsilat dağıtılmıştı ve dağıtımın geri alınması sürüyor. Birkaç dakika sonra yeniden deneyin.');
+  }
+  const [open, shares, closed] = await Promise.all([
+    tx.clientPayoutManualReversal.count({ where: { ...where, status: 'OPEN' } }),
+    tx.clientPayoutAllocation.findMany({ where: { ...where, clientPayout: { status: 'RECORDED' } }, select: { id: true } }),
+    tx.clientPayoutManualReversal.findMany({ where: { ...where, status: 'CLOSED' }, select: { clientPayoutAllocationId: true } }),
+  ]);
+  const settled = new Set(closed.map((row) => row.clientPayoutAllocationId));
+  if (open > 0 || shares.some((share) => !settled.has(share.id))) {
+    throw refuse(code, 'iptal edilen tahsilat dağıtılmıştı ve dağıtımın geri alınması tamamlanmadı.');
+  }
+  // Payı kaydedilmemiş (eski) ödeme bu dağıtımdan çıkmış olabilir
+  const links = [marked.caseClientId, ...marked.lines.map((line) => line.caseClientId)].filter((link): link is string => !!link);
+  const untraced = links.length === 0 || closed.length > 0 ? 0 : await tx.clientPayout.count({
+    where: { tenantId: where.tenantId, caseId: where.caseId, caseClientId: { in: links }, status: 'RECORDED', allocations: { none: {} }, ...(marked.postedAt ? { createdAt: { gte: marked.postedAt } } : {}) },
+  });
+  if (untraced > 0) throw refuse(code, 'iptal edilen tahsilat dağıtılmıştı ve müvekkile yapılan bir ödemenin hangi dağıtımdan çıktığı kayıtlı değil.');
 }
 
 /** Yeniden kayıt iptal edilen kaydın bilgisini aynen taşır; değişen yalnız anahtar, bağ ve gerekçedir. SAF. */

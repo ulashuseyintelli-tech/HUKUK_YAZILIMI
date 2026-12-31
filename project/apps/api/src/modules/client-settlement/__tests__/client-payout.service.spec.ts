@@ -69,6 +69,7 @@ function buildPrisma(opts: {
         requesterUserId: 'u-talep', approverUserId: 'u-onay', decidedAt: new Date(), payloadHash: stableJsonHash({ caseId: 'case1', caseClientId: 'cc-A', amount: '400', currency: 'TRY', note: null, idempotencyKey: 'k1' }),
       }),
     },
+    accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
     clientPayout: {
       findUnique: jest.fn().mockResolvedValue(opts.dupInTx ?? null),
       aggregate: jest.fn().mockResolvedValue({ _sum: { amount: opts.paid ?? null } }),

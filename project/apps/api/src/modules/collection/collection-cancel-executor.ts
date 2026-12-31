@@ -10,6 +10,7 @@ import {
   type ValidatedJournalEntryDraft,
   validateJournalDraft,
 } from "../accounting-journal";
+import { COLLECTION_CANCEL_CASE_CLOSED, isCaseClosedUnderLock, isClosedForCancel } from "./collection-case-status";
 import { CancelCollectionDto, CollectionSource, CollectionStatus } from "./dto/collection.dto";
 import { reprojectExternalCaseAfterCancelInTx } from "../debtor/external-case-receipts";
 import { AuditService } from "../audit/audit.service";
@@ -18,6 +19,7 @@ import {
   reversePostedDispositionLineJournals,
   writeReimbursementReversals,
 } from "../client-settlement/disposition-reversal-entries";
+import { lockCancelledDistribution, reverseUnfundedOffsets } from "../client-settlement/cancelled-collection-offsets";
 import {
   COLLECTION_AUDIT_ACTION,
   createCollectionMutationTrace,
@@ -107,6 +109,7 @@ export async function executeCollectionCancelInTransaction(
     /* COL-LOCK-001: canonical allocation lock */
     SELECT pg_advisory_xact_lock(hashtextextended(${collection.caseId}, 0))
   `;
+  if (await isCaseClosedUnderLock(tx, tenantId, collection.caseId, isClosedForCancel)) throw new ConflictException(COLLECTION_CANCEL_CASE_CLOSED);
   const lockedRows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Collection" WHERE "id" = ${collection.id} FOR NO KEY UPDATE`;
   if (lockedRows[0]?.status !== CollectionStatus.CONFIRMED) {
     throw new ConflictException("Tahsilat eşzamanlı değişti; iptal uygulanmadı");
@@ -311,10 +314,12 @@ export async function executeCollectionCancelInTransaction(
     : null;
   if (posted) {
     const target = { id: posted.id, tenantId, caseId: collection.caseId, collectionId: collection.id };
+    const locked = await lockCancelledDistribution(tx, target);
     if (await hasPostedDispositionLineJournals(tx, target)) {
       await reversePostedDispositionLineJournals(tx, deps.journalWriter, target, { userId: actorUserId, ref: trace.correlationId ?? null });
     }
     await writeReimbursementReversals(tx, deps.journalWriter, target, actorUserId);
+    await reverseUnfundedOffsets(tx, { journalWriter: deps.journalWriter, audit: deps.auditService }, target, locked, actorUserId);
   }
 
   const reversedEventId = paymentReversedEventId(tenantId, collection.id);

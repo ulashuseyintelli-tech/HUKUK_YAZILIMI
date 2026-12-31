@@ -53,7 +53,9 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
   ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED:
     "Tahsilat kaydedilecek; ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadığı için tahsilatın tamamı mahsup bekletilecek.",
   ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN:
-    "Tahsilat kaydedilecek; ödeme gününde vadesi gelmiş alacak yok ve alacakların güvencesi kayıtlı olmadığı için hangisinin önce ödeneceği belirlenemiyor (TBK 102). Tahsilatın tamamı mahsup bekletilecek.",
+    "Tahsilat kaydedilecek; ödemenin vadesi gelmiş alacaklardan artan kısmı vadesi gelmemiş birden çok alacağa kalıyor ve alacakların güvencesi kayıtlı olmadığı için hangisinin önce ödeneceği belirlenemiyor (TBK 102). Tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN:
+    "Tahsilat kaydedilecek; açık alacaklardan birinin vadesi yazılı olmadığı için hangisinin önce ödeneceği belirlenemiyor (TBK 90 ve 102). Tahsilatın tamamı mahsup bekletilecek; alacak kalemine vadesini yazınca tamamlanabilir.",
   ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE:
     "Tahsilat kaydedilecek; alacakların ödeme sırası kurulamadığı için tahsilatın tamamı mahsup bekletilecek.",
   ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE:
@@ -760,7 +762,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                       ? "Ödeme günü kuru yazılıp ödeme borca sayıldıktan sonra dağıtım yapılabilir."
                       : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
                       ? "Mahsup bekletileceği için dağıtım önerilmez; işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca bekletilen tahsilat mahsup edilebilir."
-                      : previewResult.acceptance.warnings.some((code) => code === "ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE" || code === "ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING" || code === "ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE")
+                      : previewResult.acceptance.warnings.some((code) => code === "ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE" || code === "ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING" || code === "ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE")
                       ? "Mahsup bekletileceği için dağıtım önerilmez; nedeni yukarıda yazılıdır."
                       : previewResult.remainder?.handling === "ALLOCATION_HELD"
                       ? "Mahsup bekletileceği için dağıtım önerilmez; ödeme mevcut kurallarla mahsup edilebilen tutarı aştığı için mahsup yapılmaz. Alacak kalemleri ya da sorumluluk seçimi güncellenip tutar mahsup edilebilir olduğunda bekletilen tahsilat tamamlanabilir."

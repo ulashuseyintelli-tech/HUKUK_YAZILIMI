@@ -129,6 +129,26 @@ describe("CollectionModal hesabına ödeme yapılan borçlu (K3-L)", () => {
     expect(document.body.textContent).not.toMatch(/ACCRUED_INTEREST/);
   });
 
+  it.each([
+    ["ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN", /vadesi gelmiş alacaklardan artan kısmı vadesi gelmemiş birden çok alacağa kalıyor/],
+    ["ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN", /birinin vadesi yazılı olmadığı için.*alacak kalemine vadesini yazınca/],
+  ])("S22-A: borç sırası bilinmiyorsa (%s) nedeni önizlemede Türkçe yazılır", async (warning, text) => {
+    previewCasePayment.mockResolvedValue({
+      nonPersistent: true,
+      caseId: "case-1",
+      input: { amount: 777.43, currency: "TRY", caseDebtorId: null },
+      acceptance: { wouldAccept: true, blockingReasons: [], warnings: [warning] },
+      balanceImpact: { currentOutstandingAmount: 5000, paymentAmount: 777.43, appliedAmount: 0, overpaymentAmount: 0, projectedOutstandingAmount: 5000 },
+      distributionPreview: { status: "BLOCKED", source: "SINGLE_CASE_CLIENT", totalAmount: 777.43, requiresClientSelection: false, lines: [] },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "777.43" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    expect((await screen.findByTestId("collection-preview-distribution-blocked")).textContent).toMatch(/nedeni yukarıda yazılıdır/);
+    expect(document.body.textContent).toMatch(text);
+    expect(document.body.textContent).not.toMatch(/ALLOCATION_HELD/);
+  });
+
   it("borçlunun rolü ham kodla değil Türkçe adıyla yazılır", () => {
     render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={[{ id: "cd-asil", role: "ASIL_BORCLU", lifecycleStatus: "ACTIVE", debtor: { name: "Sentetik Borçlu" } }]} />);
     expect(screen.getByRole("option", { name: "Sentetik Borçlu (Asıl Borçlu)" })).toBeTruthy();

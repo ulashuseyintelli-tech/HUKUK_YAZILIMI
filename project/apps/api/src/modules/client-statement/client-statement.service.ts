@@ -23,6 +23,7 @@ import {
 } from './dto/client-statement.dto';
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
+import { listPayoutRefunds, sumPayoutRefunds } from '../accounting-journal/client-payout-refund-lines';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
 import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, UNLEDGERED_COLLECTION_CREATE_REFUSAL, type StatementSplitScope } from './client-statement-collection-split';
@@ -54,6 +55,8 @@ const INTEREST_CLAIM_ITEM_TYPES = [
   ClaimItemType.PRE_INTEREST,
   ClaimItemType.POST_INTEREST,
 ] as const;
+/** Müvekkilin iade ettiği ödemenin satırı; adı kaynağından yazılır (yeni satır türü eklenmez). */
+const PAYOUT_REFUND_LINE = { lineType: ClientStatementLineType.ADJUST, refType: 'ClientPayoutRefund', note: 'Müvekkil ödemeyi iade etti' } as const;
 /** Faz B: client-level ekstre kapsamı (müvekkilin alacaklı olduğu dosyalar). */
 const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
 
@@ -642,6 +645,7 @@ export class ClientStatementService {
    * Kaynak/etki (KİLİTLİ — Ulaş):
    *   CLIENT_PAYABLE disposition (POSTED, manualReversalRequiredAt null) → credit + (CASE_COLLECTION_PAYABLE)
    *   ClientPayout (RECORDED)                                            → debit −  (CLIENT_PAYOUT_SENT)
+   *   Müvekkilin iade ettiği ödeme (yevmiye; kendi tarihinde)            → credit + (ADJUST*)
    *   ExpenseRequest (≠CANCELLED)                                        → debit −  (EXPENSE_REQUESTED*)
    *   ExpensePayment                                                     → credit + (CLIENT_PAYMENT*)
    *   ExpensePaymentReversal (kesinleşmiş; kendi tarihinde)              → debit −  (ADJUST*)
@@ -690,7 +694,8 @@ export class ClientStatementService {
         _sum: { amount: true },
         where: { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, status: 'RECORDED', paidAt: { lt: periodStart } },
       });
-      opening = opening.minus(payoutBefore._sum.amount ?? ZERO);
+      opening = opening.minus(payoutBefore._sum.amount ?? ZERO)
+        .plus(await sumPayoutRefunds(db, { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, postedAt: { lt: periodStart } }));
     }
     // W4 MODEL-1 RATIFIED (owner D2): PENDING ExpenseRequest bilgi/ödeme TALEBİDİR — açılış
     // bakiyesine KATILMAZ (önceki erBefore düşümü kaldırıldı). Bakiye etkisi yalnız POSTED
@@ -803,6 +808,14 @@ export class ClientStatementService {
             credit: ZERO,
             note: 'Müvekkile ödeme',
           },
+        });
+      }
+      const refunds = await listPayoutRefunds(db, { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, postedAt: { gte: periodStart, lte: periodEnd } });
+      for (const refund of refunds) {
+        items.push({
+          date: refund.journalEntry.postedAt,
+          effect: refund.amount, // iade edilen ödeme müvekkilin borcunu kapatır +
+          draft: { ...PAYOUT_REFUND_LINE, lineDate: refund.journalEntry.postedAt, refId: refund.id, caseId: refund.caseId, caseClientId: refund.caseClientId, debit: ZERO, credit: refund.amount },
         });
       }
     }
@@ -1032,7 +1045,7 @@ export class ClientStatementService {
     // H-07: devir, dönem içindeki AYNI parasal etkileri taşır. Bilgi satırları ve
     // OFFSET_CLIENT_ADVANCE burada eklenmez (avans zaten BalanceLedger içindedir).
     if (statementCaseClientId) {
-      const [proceeds, payouts, offsets] = await Promise.all([
+      const [proceeds, payouts, refunds, offsets] = await Promise.all([
         this.prisma.collectionDispositionLine.aggregate({
           where: {
             caseClientId: statementCaseClientId,
@@ -1045,13 +1058,14 @@ export class ClientStatementService {
           where: { tenantId, caseId, caseClientId: statementCaseClientId, status: 'RECORDED', paidAt: { lt: periodStart } },
           _sum: { amount: true },
         }),
+        sumPayoutRefunds(this.prisma, { tenantId, caseId, caseClientId: statementCaseClientId, postedAt: { lt: periodStart } }),
         this.prisma.clientOffset.groupBy({
           by: ['kind'],
           where: { tenantId, payableCaseId: caseId, payableCaseClientId: statementCaseClientId, createdAt: { lt: periodStart } },
           _sum: { amount: true },
         }),
       ]);
-      opening = opening.plus(proceeds._sum.amount ?? ZERO).minus(payouts._sum.amount ?? ZERO);
+      opening = opening.plus(proceeds._sum.amount ?? ZERO).minus(payouts._sum.amount ?? ZERO).plus(refunds);
       for (const offset of offsets) {
         const amount = offset._sum.amount ?? ZERO;
         opening = offset.kind === 'APPLY' ? opening.minus(amount) : opening.plus(amount);
@@ -1124,6 +1138,9 @@ export class ClientStatementService {
       });
       payoutRows = payouts.map((p) => ({ id: p.id, amount: p.amount, paidAt: p.paidAt }));
     }
+    const refundRows = statementCaseClientId
+      ? await listPayoutRefunds(this.prisma, { tenantId, caseId, caseClientId: statementCaseClientId, postedAt: { gte: periodStart, lte: periodEnd } })
+      : [];
 
     // TM3 Faz C C-1 — ClientOffset bacakları (yalnız bu dosyaya ait). payable bacağı (payableCaseId==caseId &&
     // payableCaseClientId==statementCaseClientId) proceeds gibi case-level bakiyeyi OYNATIR; expense bacağı
@@ -1152,6 +1169,7 @@ export class ClientStatementService {
       ...requestRows.map((r) => ({ kind: 'info' as const, date: r.createdAt, r })),
       ...dispositionRows.map((d) => ({ kind: 'proceeds' as const, date: d.postedAt, d })),
       ...payoutRows.map((p) => ({ kind: 'payout' as const, date: p.paidAt, p })),
+      ...refundRows.map((refund) => ({ kind: 'payoutRefund' as const, date: refund.journalEntry.postedAt, refund })),
       ...offsetPayableItems,
       ...offsetExpenseItems,
     ].sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -1257,6 +1275,18 @@ export class ClientStatementService {
           credit: ZERO,
           runningBalance: running,
           note: 'Müvekkile ödeme',
+        });
+      } else if (it.kind === 'payoutRefund') {
+        running = running.plus(it.refund.amount);
+        lines.push({
+          ...PAYOUT_REFUND_LINE,
+          lineDate: it.date,
+          refId: it.refund.id,
+          caseId: null, // case-level ekstre satırı
+          caseClientId: statementCaseClientId,
+          debit: ZERO,
+          credit: it.refund.amount,
+          runningBalance: running,
         });
       } else if (it.kind === 'offsetPayable') {
         // Mahsup payable bacağı — proceeds payable azalır. APPLY → debit (running −X); REVERSAL → credit (running +X).

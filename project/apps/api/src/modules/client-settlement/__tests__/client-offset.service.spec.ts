@@ -69,6 +69,7 @@ function makeDb(opts: any = {}) {
       groupBy: jest.fn().mockResolvedValue(opts.reservedLines ?? []), // FINAL R03 B02-EK-1: dağıtıma ayrılan tutar
     },
     collection: { findMany: jest.fn().mockResolvedValue(opts.confirmed ?? [{ id: 'col1' }]) },
+    accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
     clientPayout: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: opts.paid ?? null } }) },
     clientOffset: {
       findUnique: jest.fn().mockResolvedValue(opts.existing ?? null),

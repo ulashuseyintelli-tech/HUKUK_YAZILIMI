@@ -1000,8 +1000,9 @@ function validateAccountingJournalManualAdjustmentBusiness(draft: JournalEntryDr
 function validateClientPayoutBusiness(draft: JournalEntryDraft): JournalValidationResult {
   const errors: JournalValidationError[] = [];
 
-  if (draft.sourceAction !== 'recorded') {
-    errors.push(validationError('INVALID_SOURCE_ACTION', 'ClientPayout sourceAction must be recorded.', 'sourceAction', {
+  const refunded = draft.sourceAction === 'refunded';
+  if (draft.sourceAction !== 'recorded' && !refunded) {
+    errors.push(validationError('INVALID_SOURCE_ACTION', 'ClientPayout sourceAction must be recorded or refunded.', 'sourceAction', {
       sourceAction: draft.sourceAction,
     }));
   }
@@ -1021,8 +1022,8 @@ function validateClientPayoutBusiness(draft: JournalEntryDraft): JournalValidati
   const payableLine = findSingleLine(errors, draft.lines, 'CLIENT_PAYABLE', 'ClientPayout payable leg');
   const cashLine = findSingleLine(errors, draft.lines, 'CASH_CLEARING', 'ClientPayout cash leg');
 
-  if (payableLine) validateClientPayoutLine(errors, draft, payableLine, 'DEBIT');
-  if (cashLine) validateClientPayoutLine(errors, draft, cashLine, 'CREDIT');
+  if (payableLine) validateClientPayoutLine(errors, draft, payableLine, refunded ? 'CREDIT' : 'DEBIT');
+  if (cashLine) validateClientPayoutLine(errors, draft, cashLine, refunded ? 'DEBIT' : 'CREDIT');
 
   return errors.length === 0 ? { ok: true, draft } : { ok: false, errors };
 }
@@ -1055,7 +1056,7 @@ function validateClientPayoutLine(
     errors.push(validationError('MISSING_REQUIRED_DIMENSION', 'ClientPayout journal line requires caseClientId.', `lines[${line.lineNo}].caseClientId`));
   }
 
-  if (line.payoutId !== draft.sourceId) {
+  if (draft.sourceAction === 'refunded' ? !line.payoutId : line.payoutId !== draft.sourceId) {
     errors.push(validationError('MISSING_REQUIRED_DIMENSION', 'ClientPayout journal line must carry payoutId from sourceId.', `lines[${line.lineNo}].payoutId`, {
       expectedPayoutId: draft.sourceId,
       payoutId: line.payoutId,

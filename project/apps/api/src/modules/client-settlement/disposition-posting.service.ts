@@ -907,9 +907,12 @@ export class DispositionPostingService {
     disp: { beneficiaryScope: string; caseClientId: string | null; totalAmount: Prisma.Decimal },
     lines: PostDispositionDto['lines'],
   ): ResolvedLine[] {
-    if (!lines || lines.length === 0) throw new BadRequestException('En az bir dağıtım satırı gerekir');
+    if (!Array.isArray(lines)) throw new BadRequestException('Dağıtım satırları liste olarak gönderilmelidir');
+    if (lines.length === 0) throw new BadRequestException('En az bir dağıtım satırı gerekir');
     let sum = new Prisma.Decimal(0);
     const resolved = lines.map((ln, i) => {
+      if (!ln || typeof ln !== 'object') throw new BadRequestException(`Satır ${i}: dağıtım satırı okunamadı`);
+      if (!Object.values(CollectionDispositionLineType).includes(ln.type)) throw new BadRequestException(`Satır ${i}: dağıtım türü tanınmıyor`);
       if (ln.type === HELD) {
         throw new BadRequestException(`Satır ${i}: HELD_PENDING_DISTRIBUTION dağıtım satırı olamaz`);
       }
@@ -920,6 +923,9 @@ export class DispositionPostingService {
         throw new BadRequestException(`Satır ${i}: geçersiz tutar`);
       }
       if (amount.lte(0)) throw new BadRequestException(`Satır ${i}: tutar pozitif olmalı`);
+      // Sütun iki ondalıktır: kuruş altı satır yuvarlanır, onaylanan dağıtım tahsilat tutarını tutmaz ve kesinleşemezdi.
+      if (amount.decimalPlaces() > 2) throw new BadRequestException(`Satır ${i}: tutar en çok iki ondalık basamak taşıyabilir`);
+      if (ln.note != null && typeof ln.note !== 'string') throw new BadRequestException(`Satır ${i}: not metin olmalı`);
       sum = sum.plus(amount);
 
       let caseClientId: string | null;

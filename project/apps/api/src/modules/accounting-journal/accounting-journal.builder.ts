@@ -773,8 +773,9 @@ function expenseApplicationLine(
   };
 }
 function buildClientPayoutJournal(source: ClientPayoutJournalSource): JournalBuildResult {
-  if (source.sourceAction !== 'recorded') {
-    return buildError('UNSUPPORTED_SOURCE_ACTION', 'ClientPayout sourceAction must be recorded.', 'sourceAction', {
+  const refunded = source.sourceAction === 'refunded';
+  if (source.sourceAction !== 'recorded' && !refunded) {
+    return buildError('UNSUPPORTED_SOURCE_ACTION', 'ClientPayout sourceAction must be recorded or refunded.', 'sourceAction', {
       sourceAction: source.sourceAction,
     });
   }
@@ -791,7 +792,7 @@ function buildClientPayoutJournal(source: ClientPayoutJournalSource): JournalBui
 
   const metadata: JournalMetadata = {
     ...source.metadata,
-    description: 'Client payout recorded',
+    description: refunded ? 'Client payout refunded by client' : 'Client payout recorded',
   };
 
   const draft: JournalEntryDraft = {
@@ -813,8 +814,8 @@ function buildClientPayoutJournal(source: ClientPayoutJournalSource): JournalBui
     metadata,
     reversalOf: null,
     lines: [
-      clientPayoutLine(source, 1, 'CLIENT_PAYABLE', 'DEBIT'),
-      clientPayoutLine(source, 2, 'CASH_CLEARING', 'CREDIT'),
+      clientPayoutLine(source, 1, 'CLIENT_PAYABLE', refunded ? 'CREDIT' : 'DEBIT'),
+      clientPayoutLine(source, 2, 'CASH_CLEARING', refunded ? 'DEBIT' : 'CREDIT'),
     ],
   };
 

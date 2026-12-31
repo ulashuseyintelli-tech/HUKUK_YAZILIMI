@@ -3931,11 +3931,15 @@ export class CaseService {
       || (convertedDebtOf(existing as any) !== null && (
         (data.fxRate !== undefined && Number(data.fxRate ?? 0) !== Number((existing as any).fxRate ?? 0))
         || (data.exchangeDate !== undefined && (data.exchangeDate ? new Date(data.exchangeDate as any).getTime() : null) !== ((existing as any).exchangeDate?.getTime() ?? null))));
+    // Tahsilat kaydıyla aynı dosya kilidi: ödeme kaydedilirken talep biçimi değişmez. Sıra da tahsilatınkidir: mahsup kilidi dosya
+    // satırından ÖNCE alınır; ters sırada durum + kur türü değişikliği ile gelen tahsilat birbirini beklerdi (D02-13).
+    const lockForFxClaim = async (db: Prisma.TransactionClient) => {
+      if (fxClaimChanges) await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+    };
     const write = async (db: Prisma.TransactionClient) => {
+      await lockForFxClaim(db);
       await lockCaseOrderForChange(db, [id]);
       if (fxClaimChanges) {
-        // Tahsilat kaydıyla aynı dosya kilidi: ödeme kaydedilirken talep biçimi değişmez
-        await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
         await assertFxClaimUnlocked(db, { tenantId, caseId: id }, await isClientFinanceHidden(db, tenantId, userId, { cases: { id } }));
       }
       if (!guardClassification) return db.case.update({ where: { id }, data });
@@ -3961,6 +3965,7 @@ export class CaseService {
     const updated = await (statusChanges
       ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
           this.prisma.$transaction(async (tx) => {
+            await lockForFxClaim(tx);
             const locked = await lockCaseStatus(tx, tenantId, id);
             await assertNoPendingFinancialClose(tx, tenantId, id);
             // Soru 19-A: işlemiş faizi yazılmamış dosya bu eski alandan onaysız kapatılmaz.

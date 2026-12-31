@@ -13,6 +13,7 @@ const collected = (id: string, amount: number, date: string, currency = 'TRY') =
 function setup(dossier: Dossier, collections: Row[] = [], engine = true, verified = true) {
   const prisma = {
     case: { findFirst: async () => CASE_ROW },
+    caseBalance: { findMany: async () => [] }, // avans hesabı yok
     collection: { findMany: async () => collections, findFirst: async () => null },
     collectionAllocationHold: { findMany: async () => [] },
     ledgerAllocation: { findMany: async () => [] },

@@ -2,10 +2,21 @@ import { ConflictException } from '@nestjs/common';
 
 export const COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT = 'COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT';
 const MESSAGE =
-  'Ödeme kaydedilmedi: açıklamada teminat yazıyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedin. Bu para teminat değilse bunu açıkça onaylayıp yeniden kaydedin.';
+  'Ödeme kaydedilmedi: açıklama teminattan ya da depo edilen paradan söz ediyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedin. Bu para teminat değilse bunu açıkça onaylayıp yeniden kaydedin.';
 
-/** Metin teminattan söz ediyor mu? Banka metinleri "TEMINAT" ve "TEMİNAT" diye iki türlü yazılır. */
-export const mentionsSecurityDeposit = (...texts: unknown[]): boolean => texts.some((text) => typeof text === 'string' && /tem[iıİI]nat/i.test(text));
+/**
+ * Metin teminattan söz ediyor mu? Banka metinleri "TEMINAT", "teminât", "T E M İ N A T" ya da harf arasında görünmez karakterle yazabilir; işaretler
+ * ve görünmez karakterler atılır, tek tek yazılmış harfler birleştirilir. Tehiri icra, icranın geri bırakılması, depozito ve kira dışındaki "depo" da
+ * sorulur. Eşleşme kaydı reddetmez, yalnız kişinin onayını ister.
+ * Aynı kural ekranda: apps/web/src/lib/security-deposit.ts.
+ */
+const DEPOSIT_TEXT = /teminat|tehir[^a-z0-9]*i?[^a-z0-9]*icra|geri[^a-z0-9]*birakil|depozit|(?<![a-z0-9])depo(?:[^a-z0-9]*edil|(?![a-z0-9]|[^a-z0-9]*kira))/;
+const mentionsDeposit = (text: string): boolean => {
+  const plain = text.normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').toLowerCase().replace(/ı/g, 'i');
+  const spelled = plain.replace(/(?<![a-z0-9])([a-z])[^a-z0-9]+(?=[a-z](?![a-z0-9]))/g, '$1');
+  return [plain, spelled, plain.replace(/[^a-z0-9\s]/g, '')].some((form) => DEPOSIT_TEXT.test(form));
+};
+export const mentionsSecurityDeposit = (...texts: unknown[]): boolean => texts.some((text) => typeof text === 'string' && mentionsDeposit(text));
 
 /**
  * Soru 25-A: teminat kendiliğinden ödeme sayılmaz. Açıklaması teminattan söz eden para, kişi teminat olmadığını açıkça onaylamadan
@@ -33,7 +44,7 @@ export function assertUpdateNotSecurityDeposit(changedFields: readonly string[],
   if (confirmed !== true && mentionsSecurityDeposit(...changed)) {
     throw new ConflictException({
       code: COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT,
-      message: 'Değişiklik kaydedilmedi: açıklamada teminat yazıyor, oysa bu kayıt ödeme sayılıyor ve borçtan düşülüyor. Para teminatsa tahsilatı iptal ettirip dosyanın Teminatlar bölümüne kaydedin; değilse bunu açıkça onaylayın.',
+      message: 'Değişiklik kaydedilmedi: açıklama teminattan ya da depo edilen paradan söz ediyor, oysa bu kayıt ödeme sayılıyor ve borçtan düşülüyor. Para teminatsa tahsilatı iptal ettirip dosyanın Teminatlar bölümüne kaydedin; değilse bunu açıkça onaylayın.',
     });
   }
 }

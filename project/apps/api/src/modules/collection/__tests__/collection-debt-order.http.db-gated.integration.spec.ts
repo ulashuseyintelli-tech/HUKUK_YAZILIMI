@@ -177,6 +177,35 @@ if (process.env.CI && !url) throw new Error('S22 requires disposable TEST_DATABA
       expect(near).not.toBe(far);
     });
 
+    describe('muaccel borçtan artan para', () => {
+      const due = (amount: number, day: string | null) => item('PRINCIPAL', amount, { ...INTEREST_FREE, dueDate: day ? new Date(`${day}T00:00:00Z`) : null });
+
+      it('vadesi gelmemiş iki borca kalıyorsa bekletilir; muaccel borçta biten ya da hepsini kapatan ödeme bekletilmez', async () => {
+        const [ripe, near, far] = [await due(777.43, FIRST), await due(5000, '2027-01-04'), await due(5000, '2027-02-04')];
+        expect((await preview({ amount: 1000 })).body.acceptance.warnings).toContain('ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN');
+        expect((await preview({ amount: 777.43 })).body.acceptance.warnings).not.toContain('ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN');
+        const held = await collected({ amount: 1000 });
+        expect([await hold(held), await shares(held)]).toEqual([['HELD', 'SECURITY_ORDER_UNKNOWN'], {}]);
+        expect(await shares(await collected({ amount: 777.43 }))).toEqual({ [ripe]: 777.43 });
+        expect(await shares(await collected({ amount: 10_000 }))).toEqual({ [near]: 5000, [far]: 5000 });
+      });
+
+      it('vadesi yazılmamış borç vadesi gelmemiş borcun arkasına konmaz: vade yazılana kadar bekletilir', async () => {
+        const [upcoming, undated] = [await due(5000, '2027-06-04'), await due(5000, null)];
+        expect((await preview({ amount: 777.43 })).body.acceptance.warnings).toContain('ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN');
+        const held = await collected({ amount: 777.43 });
+        expect([await hold(held), await shares(held)]).toEqual([['HELD', 'DEBT_DUE_DATE_UNKNOWN'], {}]);
+        const complete = () => http.post(w.u.resp, `/cases/${w.c.c1}/collections/${held}/allocation/complete`, { caseDebtorId: payer.caseDebtorId });
+        const refused = await complete();
+        expect([refused.status, refused.body.message]).toEqual([409, expect.stringMatching(/vadesi yazılı değil/)]);
+        await db.claimItem.update({ where: { id: undated }, data: { dueDate: new Date(`${SECOND}T00:00:00Z`) } });
+        const done = await complete();
+        expect([done.status, done.body.message]).toEqual([201, undefined]);
+        expect(await shares(held)).toEqual({ [undated]: 777.43 });
+        expect(upcoming).not.toBe(undated);
+      });
+    });
+
     it('bekletilen mahsup tamamlanırken kayıttaki seçim uygulanır', async () => {
       const [third, second, first] = [await debt(THIRD), await debt(SECOND), await debt(FIRST)];
       const id = await collected(notice(third));

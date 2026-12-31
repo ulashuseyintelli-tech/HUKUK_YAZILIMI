@@ -36,7 +36,7 @@ export type AccountingDryRunAccountCode =
   | 'CLIENT_ADVANCE_BALANCE';
 
 export type AccountingDryRunDirection = 'DEBIT' | 'CREDIT';
-export type AccountingDryRunSourceAction = 'posted' | 'recorded' | 'apply' | 'reversal';
+export type AccountingDryRunSourceAction = 'posted' | 'recorded' | 'refunded' | 'apply' | 'reversal';
 
 export interface AccountingLedgerDryRunOptions {
   caseId?: string;
@@ -232,6 +232,16 @@ interface ClientPayoutSource {
   paidAt: Date;
 }
 
+interface ClientPayoutRefundSource {
+  id: string;
+  caseId: string;
+  caseClientId: string;
+  clientPayoutId: string | null;
+  amount: Prisma.Decimal;
+  currency: string;
+  closedAt: Date | null;
+}
+
 interface ClientOffsetSource {
   id: string;
   tenantId: string;
@@ -296,6 +306,8 @@ export interface AccountingLedgerDryRunSources {
   filters?: AccountingLedgerDryRunOptions;
   dispositionLines: DispositionLineSource[];
   clientPayouts: ClientPayoutSource[];
+  /** Müvekkilin iade ettiği paylar (iade takibi REFUND ile kapanmış). */
+  clientPayoutRefunds?: ClientPayoutRefundSource[];
   clientOffsets: ClientOffsetSource[];
   balanceLedgerRows: BalanceLedgerSource[];
   persistedJournalEntries?: PersistedAccountingJournalEntry[];
@@ -336,7 +348,7 @@ export class AccountingLedgerDryRunService {
     };
     const journalWhere = accountingJournalComparisonWhere(tenantId, options);
 
-    const [dispositionLines, clientPayouts, clientOffsets, balanceLedgerRows, persistedJournalEntries] = await Promise.all([
+    const [dispositionLines, clientPayouts, clientPayoutRefunds, clientOffsets, balanceLedgerRows, persistedJournalEntries] = await Promise.all([
       this.prisma.collectionDispositionLine.findMany({
         where: dispositionWhere,
         select: {
@@ -359,6 +371,10 @@ export class AccountingLedgerDryRunService {
       this.prisma.clientPayout.findMany({
         where: payoutWhere,
         select: { id: true, caseId: true, caseClientId: true, amount: true, currency: true, paidAt: true },
+      }),
+      this.prisma.clientPayoutManualReversal.findMany({
+        where: { tenantId, status: 'CLOSED', closureMethod: 'REFUND', ...(options.caseId ? { caseId: options.caseId } : {}), ...(options.currency ? { currency: options.currency } : {}) },
+        select: { id: true, caseId: true, caseClientId: true, clientPayoutId: true, amount: true, currency: true, closedAt: true },
       }),
       this.prisma.clientOffset.findMany({
         where: offsetWhere,
@@ -433,6 +449,7 @@ export class AccountingLedgerDryRunService {
       filters: options,
       dispositionLines,
       clientPayouts,
+      clientPayoutRefunds,
       clientOffsets,
       balanceLedgerRows,
       persistedJournalEntries,
@@ -445,7 +462,7 @@ function accountingJournalComparisonWhere(tenantId: string, options: AccountingL
     {
       OR: [
         { sourceType: 'COLLECTION_DISPOSITION_LINE', sourceAction: 'posted' },
-        { sourceType: 'CLIENT_PAYOUT', sourceAction: 'recorded' },
+        { sourceType: 'CLIENT_PAYOUT', sourceAction: { in: ['recorded', 'refunded'] } },
         { sourceType: 'CLIENT_OFFSET', sourceAction: { in: ['apply', 'reversal'] } },
         { sourceType: 'BALANCE_LEDGER', sourceAction: 'posted' },
       ],
@@ -617,6 +634,24 @@ export function buildAccountingLedgerDryRunReport(sources: AccountingLedgerDryRu
     addOutstanding(clientAccountingExpected, sources.tenantId, payout.caseId, payout.caseClientId, payout.currency, payout.amount.negated());
   }
 
+  for (const refund of sources.clientPayoutRefunds ?? []) {
+    const refs = { payoutId: refund.clientPayoutId, caseClientId: refund.caseClientId };
+    pushEntry({
+      idempotencyKey: accountingDryRunIdempotencyKey('CLIENT_PAYOUT', sources.tenantId, refund.id, 'refunded', accountingDryRunSourceVersion(refund.id, refund.closedAt)),
+      sourceType: 'CLIENT_PAYOUT',
+      sourceId: refund.id,
+      tenantId: sources.tenantId,
+      caseId: refund.caseId,
+      currency: refund.currency,
+      effectiveAt: refund.closedAt?.toISOString() ?? null,
+      lines: [
+        dryRunLine('CLIENT_PAYABLE', 'CREDIT', refund.amount, sources.tenantId, refund.caseId, refund.currency, refs),
+        dryRunLine('CASH_CLEARING', 'DEBIT', refund.amount, sources.tenantId, refund.caseId, refund.currency, refs),
+      ],
+    });
+    addOutstanding(clientAccountingExpected, sources.tenantId, refund.caseId, refund.caseClientId, refund.currency, refund.amount);
+  }
+
   for (const offset of sources.clientOffsets) {
     const dryRunEntry = buildClientOffsetDryRunEntry(sources.tenantId, offset);
     pushEntry(dryRunEntry);
@@ -711,6 +746,7 @@ export function buildAccountingLedgerDryRunReport(sources: AccountingLedgerDryRu
   const totalSourceRows =
     sources.dispositionLines.length +
     sources.clientPayouts.length +
+    (sources.clientPayoutRefunds?.length ?? 0) +
     sources.clientOffsets.length +
     sources.balanceLedgerRows.length;
 
@@ -720,7 +756,7 @@ export function buildAccountingLedgerDryRunReport(sources: AccountingLedgerDryRu
     entries,
     sourceCounts: {
       COLLECTION_DISPOSITION_LINE: sources.dispositionLines.length,
-      CLIENT_PAYOUT: sources.clientPayouts.length,
+      CLIENT_PAYOUT: sources.clientPayouts.length + (sources.clientPayoutRefunds?.length ?? 0),
       CLIENT_OFFSET: sources.clientOffsets.length,
       BALANCE_LEDGER: sources.balanceLedgerRows.length,
     },
@@ -1139,9 +1175,9 @@ function journalEntryMismatchReasons(expected: AccountingDryRunJournalEntry, act
 }
 
 function expectedSourceAction(entry: AccountingDryRunJournalEntry): AccountingDryRunSourceAction {
-  if (entry.sourceType === 'CLIENT_PAYOUT') return 'recorded';
+  const payableLine = entry.lines.find((line) => line.accountCode === 'CLIENT_PAYABLE');
+  if (entry.sourceType === 'CLIENT_PAYOUT') return payableLine?.direction === 'CREDIT' ? 'refunded' : 'recorded';
   if (entry.sourceType === 'CLIENT_OFFSET') {
-    const payableLine = entry.lines.find((line) => line.accountCode === 'CLIENT_PAYABLE');
     return payableLine?.direction === 'CREDIT' ? 'reversal' : 'apply';
   }
   return 'posted';

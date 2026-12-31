@@ -45,6 +45,14 @@ describe("SecurityDepositPanel (soru 25-A)", () => {
     expect(close).toHaveBeenCalledWith("c1", "t1", expect.objectContaining({ outcome: "PAID_TO_CREDITOR", collectionId: "o1", reason: "Ödendi" }));
   });
 
+  it("tahsilatı iptal edilmiş ödeme kaydı yeniden sonuçlandırılabilir; tahsilatı duran kayıt kapalıdır", async () => {
+    const paid = (id: string, status: string) => ({ ...row, id, status: "PAID_TO_CREDITOR", collection: { id: `k-${id}`, status, date: "2025-03-01T00:00:00Z", amount: "777.43", currency: "TRY" } });
+    get.mockResolvedValue([paid("t1", "CANCELLED"), paid("t2", "CONFIRMED")]);
+    render(<SecurityDepositPanel caseId="c1" currency="TRY" payments={payments} />);
+    expect(await screen.findByText(/artık geçerli değil/)).toBeTruthy();
+    expect(screen.getAllByText("Teminatı kapat")).toHaveLength(1);
+  });
+
   it.each([["hata", () => get.mockRejectedValue(new Error("ağ"))], ["liste olmayan yanıt", () => get.mockResolvedValue({})]])("%s boş liste gibi gösterilmez", async (_ad, kur) => {
     kur();
     render(<SecurityDepositPanel caseId="c1" payments={[]} />);
@@ -60,7 +68,7 @@ describe("Yeni Ödeme: teminat yazan açıklama", () => {
     fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "777.43" } });
     fireEvent.submit(screen.getByPlaceholderText("0.00").closest("form")!);
   };
-  it.each(["Tehiri icra TEMİNATI", "TEMINAT YATIRILDI"])("%s: onaylanmazsa istek gönderilmez", async (text) => {
+  it.each(["Tehiri icra TEMİNATI", "TEMINAT YATIRILDI", "TEMİNAT".normalize("NFD"), "teminât", "depo edilen tehiri icra bedeli", "icranın geri bırakılması için depo", "depo kararı bedeli", "T E M İ N A T", "te\u200Bminat"])("%s: onaylanmazsa istek gönderilmez", async (text) => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     await kaydet(text);
     expect(ask).toHaveBeenCalledTimes(1);
@@ -71,9 +79,9 @@ describe("Yeni Ödeme: teminat yazan açıklama", () => {
     await kaydet("teminat değil, ödeme");
     await waitFor(() => expect(createCollection).toHaveBeenCalledWith("c1", expect.objectContaining({ confirmedNotSecurityDeposit: true })));
   });
-  it("teminat geçmeyen ödemede soru sorulmaz", async () => {
+  it.each(["Havale", "Depo kirası borcu", "sistemin ataması"])("teminat geçmeyen ödemede soru sorulmaz: %s", async (text) => {
     const ask = vi.spyOn(window, "confirm");
-    await kaydet("Havale");
+    await kaydet(text);
     await waitFor(() => expect(createCollection).toHaveBeenCalledTimes(1));
     expect(ask).not.toHaveBeenCalled();
     expect(createCollection.mock.calls[0][1]).not.toHaveProperty("confirmedNotSecurityDeposit");

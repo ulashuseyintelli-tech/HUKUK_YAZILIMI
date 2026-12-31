@@ -1572,6 +1572,19 @@ export default function CasesPage() {
     }
   };
 
+  /** Arşivdeki dosyada tahsilat iptali durur; onay penceresinin söylediği geri alma yolu budur. */
+  const handleUnarchive = async (caseId: string) => {
+    try {
+      setProcessingIds(prev => [...prev, caseId]);
+      await api.patch(`/cases/${caseId}`, { isArchived: false });
+      fetchCases();
+    } catch (error: any) {
+      alert(error.message || 'Dosya arşivden çıkarılamadı');
+    } finally {
+      setProcessingIds(prev => prev.filter(id => id !== caseId));
+    }
+  };
+
   const handleHardDelete = async (caseId: string) => {
     try {
       setProcessingIds(prev => [...prev, caseId]);
@@ -2769,9 +2782,11 @@ export default function CasesPage() {
                   {/* 1. Takip No */}
                   <td className="p-3">
                     <span className="font-medium text-muted-foreground">{c.fileNumber}</span>
-                    {c.isArchived && (
+                    {c.isArchived && (<>
                       <Badge variant="default" className="ml-1 text-xs">Arşiv</Badge>
-                    )}
+                      <button type="button" className="ml-1 text-xs underline disabled:opacity-50" disabled={processingIds.includes(c.id)}
+                        onClick={(e) => { e.stopPropagation(); handleUnarchive(c.id); }}>Arşivden çıkar</button>
+                    </>)}
                   </td>
                   {/* 2. Tarih */}
                   <td className="p-3 text-muted-foreground">

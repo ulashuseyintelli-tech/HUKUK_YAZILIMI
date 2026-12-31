@@ -32,7 +32,7 @@ export function BalanceDifferenceNotice({ caseId, currency, data, disabled, onDo
       <p role="note">
         {difference < 0
           ? `Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından ${shown} düşük; farkın nedeni kayıtlı değil. Neden belgelenip onaylanana kadar bu eksik her müvekkilin kullanılabilir avansını sınırlayabilir.`
-          : `Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından ${shown} yüksek; kaynağı bilinmeyen tutar hiçbir müvekkilin avansına yazılmaz. Eksik avans kaydını belgesiyle bulun.`}
+          : `Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından ${shown} yüksek; kaynağı bilinmeyen tutar hiçbir müvekkilin avansına yazılmaz. Programda bu fazlayı gideren bir işlem yok ve fark durdukça dosya kapatılamaz. Fazlanın hangi avans girişinden kaldığını belgesiyle belirleyip büronun mali yetkilisine bildirin.`}
       </p>
       {difference < 0 && !open && <button type="button" className="mt-1 underline disabled:opacity-50" disabled={disabled} onClick={() => setOpen('client')}>Farkı belgeyle düzelt</button>}
       {difference < 0 && !open && <button type="button" className="ml-4 mt-1 underline disabled:opacity-50" disabled={disabled} onClick={() => setOpen('office')}>Büro zararı olarak yaz</button>}

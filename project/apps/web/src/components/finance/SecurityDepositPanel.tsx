@@ -106,7 +106,7 @@ export function SecurityDepositPanel({ caseId, currency, payments }: { caseId: s
                 {row.collection.status === "CONFIRMED" ? "" : " (artık geçerli değil; borçtan düşülmez)"}
               </p>
             )}
-            {row.status === "HELD" && closing?.id !== row.id && (
+            {(row.status === "HELD" || (row.status === "PAID_TO_CREDITOR" && row.collection?.status === "CANCELLED")) && closing?.id !== row.id && (
               <button type="button" className="text-blue-600 hover:underline" onClick={() => setClosing({ id: row.id, outcome: "RETURNED", closedAt: turkeyToday(), reason: "", collectionId: "" })}>Teminatı kapat</button>
             )}
             {closing?.id === row.id && (

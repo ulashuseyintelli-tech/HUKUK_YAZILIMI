@@ -168,3 +168,18 @@ describe('Düzenleme formu — statü reddi', () => {
     expect(selectWith('INFAZ').value).toBe('INFAZ');
   });
 });
+
+describe('Dosya listesi — arşivden çıkarma', () => {
+  it('yalnız arşivdeki satırda düğme vardır; dosyayı arşivden çıkarır ve listeyi yeniler', async () => {
+    mocked.getCases.mockResolvedValue({ data: [{ ...CASE, isArchived: true }, { ...CASE, id: 'case-2', fileNumber: '2026/2' }], meta: { total: 2, totalPages: 1 } });
+    render(<CasesPage />);
+    await screen.findByText('2026/2', undefined, WAIT);
+    const buttons = screen.getAllByRole('button', { name: 'Arşivden çıkar' });
+    expect(buttons).toHaveLength(1);
+    mocked.getCases.mockClear();
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(mocked.patch).toHaveBeenCalledWith('/cases/case-1', { isArchived: false }));
+    await waitFor(() => expect(mocked.getCases).toHaveBeenCalled(), WAIT);
+    expect(push).not.toHaveBeenCalled();
+  });
+});

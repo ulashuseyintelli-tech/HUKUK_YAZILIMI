@@ -142,7 +142,7 @@ export class ClientAccountingJournalSummaryReaderService {
           tenantId,
           OR: [
             { sourceType: 'COLLECTION_DISPOSITION_LINE', sourceAction: 'posted' },
-            { sourceType: 'CLIENT_PAYOUT', sourceAction: 'recorded' },
+            { sourceType: 'CLIENT_PAYOUT', sourceAction: { in: ['recorded', 'refunded'] } },
             { sourceType: 'CLIENT_OFFSET', sourceAction: 'apply' },
             { sourceType: 'CLIENT_OFFSET', sourceAction: 'reversal' },
           ],
@@ -168,6 +168,10 @@ export class ClientAccountingJournalSummaryReaderService {
       if (sourceType === 'CLIENT_PAYOUT' && sourceAction === 'recorded') {
         payableNet = payableNet.minus(amount);
         paidToClient = paidToClient.plus(amount);
+      }
+      if (sourceType === 'CLIENT_PAYOUT' && sourceAction === 'refunded') {
+        payableNet = payableNet.plus(amount);
+        paidToClient = paidToClient.minus(amount);
       }
       if (sourceType === 'CLIENT_OFFSET' && sourceAction === 'apply') {
         payableNet = payableNet.minus(amount);

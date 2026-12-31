@@ -51,7 +51,8 @@ export class CaseSecurityDepositService {
       if (day(dto.closedAt) < row.depositedAt) throw new BadRequestException('Kapanış günü teminatın yatırıldığı günden önce olamaz.');
       if (paid) await this.assertPayment(tx, row, dto.collectionId!);
       const { count } = await tx.caseSecurityDeposit.updateMany({
-        where: { id, tenantId, caseId, status: 'HELD' },
+        // Alacaklıya ödeme olarak kapanan kaydın tahsilatı iptal edildiyse teminat yeniden sonuçlandırılabilir; ödemesi duran bağ değişmez
+        where: { id, tenantId, caseId, OR: [{ status: 'HELD' }, { status: 'PAID_TO_CREDITOR', collection: { is: { status: 'CANCELLED' } } }] },
         data: { status: dto.outcome, closedAt: day(dto.closedAt), closeReason: dto.reason.trim(), closedById: actorUserId, collectionId: paid ? dto.collectionId : null },
       });
       if (!count) throw new ConflictException('Teminat kaydı daha önce kapatılmış.');

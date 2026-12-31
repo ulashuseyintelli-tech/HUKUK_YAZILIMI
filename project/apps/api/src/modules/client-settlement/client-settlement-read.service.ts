@@ -3,6 +3,7 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
+import { listPayoutRefunds, sumPayoutRefunds } from '../accounting-journal/client-payout-refund-lines';
 import { readActiveAllocationHoldSummary } from '../collection/collection-allocation-hold';
 import {
   buildClientAccountingCurrencyScope,
@@ -223,7 +224,7 @@ export class ClientSettlementReadService {
 
   /**
    * Outstanding payable (TEK KAYNAK, drift yok): Σ POSTED CLIENT_PAYABLE (underlying Collection
-   * CONFIRMED) − Σ RECORDED ClientPayout − Σ APPLY ClientOffset(payable leg) + Σ REVERSAL ClientOffset.
+   * CONFIRMED) − Σ RECORDED ClientPayout + Σ müvekkilin iadesi (yevmiye) − Σ APPLY ClientOffset(payable leg) + Σ REVERSAL ClientOffset.
    * Scope tenant+case+caseClientId+currency. manualReversalRequiredAt dolu POSTED disposition dahil değil.
    * HELD/CONTRACTUAL_FEE/FIRM_REIMB/CollectionDispositionLine-tipi-OFFSET/OTHER ve BalanceLedger DAHİL DEĞİL.
    * (ClientOffset ≠ CollectionDispositionLine.type 'OFFSET'; ClientOffset Faz C C-1 read-time uygulanır, MUTATE etmez.)
@@ -282,6 +283,7 @@ export class ClientSettlementReadService {
 
     return payable
       .minus(paidAgg._sum.amount ?? ZERO)
+      .plus(await sumPayoutRefunds(db, { tenantId, caseId, caseClientId, currency }))
       .minus(offApply._sum.amount ?? ZERO)
       .plus(offReversal._sum.amount ?? ZERO);
   }
@@ -456,7 +458,8 @@ export class ClientSettlementReadService {
         _sum: { amount: true },
         where: { tenantId, caseId: cc.caseId, caseClientId: cc.id, currency, status: 'RECORDED' },
       });
-      const paid = paidAgg._sum.amount ?? ZERO;
+      const refunds = await sumPayoutRefunds(db, { tenantId, caseId: cc.caseId, caseClientId: cc.id, currency });
+      const paid = (paidAgg._sum.amount ?? ZERO).minus(refunds);
       totalPayableNet = totalPayableNet.plus(payableNet);
       totalPaid = totalPaid.plus(paid);
       const prev = aByCase.get(cc.caseId) ?? { payableNet: ZERO, paid: ZERO };
@@ -969,6 +972,26 @@ export class ClientSettlementReadService {
           currency,
           clientEffect: 'DECREASE_CLIENT_PAYABLE',
           status: 'RECORDED',
+        });
+      }
+      for (const refund of await listPayoutRefunds(this.prisma, { tenantId, caseClientId: { in: clientCaseClientIds }, currency })) {
+        const at = refund.journalEntry.postedAt;
+        if (!inDate(at) || !refund.caseId) continue;
+        movements.push({
+          id: `payout-refund:${refund.id}`,
+          sourceType: 'CLIENT_PAYOUT',
+          sourceId: refund.id,
+          scopeGroup: 'CLIENT_SPECIFIC',
+          occurredAt: at.toISOString(),
+          caseId: refund.caseId,
+          caseNo: caseNo.get(refund.caseId) ?? '',
+          caseClientId: refund.caseClientId,
+          label: 'Müvekkil ödemeyi iade etti',
+          description: null,
+          amount: refund.amount.toString(),
+          currency,
+          clientEffect: 'INCREASE_CLIENT_PAYABLE',
+          status: 'REFUNDED',
         });
       }
     }
