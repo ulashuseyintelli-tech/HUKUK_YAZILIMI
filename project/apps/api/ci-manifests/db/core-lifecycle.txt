@@ -676,6 +676,7 @@ src/modules/report/__tests__/workload.http.db-gated.integration.spec.ts
 src/modules/report/__tests__/report-view-scope.http.db-gated.integration.spec.ts
 # Dosya tutarı tek kaynak: ekran, rapor, kapak, ön izleme, belge ve dışa aktarma aynı sonucu verir ya da nedeniyle durur
 src/modules/report/__tests__/dosya-tutar-tek-kaynak.http.db-gated.integration.spec.ts
+src/modules/report/__tests__/hatlar-arasi-mali-tutarlilik.http.db-gated.integration.spec.ts
 src/modules/case-security-deposit/__tests__/case-security-deposit.http.db-gated.integration.spec.ts
 src/modules/report/__tests__/mahsupsuz-eski-tahsilat.http.db-gated.integration.spec.ts
 # F05 R03 PR-7 — yetkili yonetim ozeti ve gorev baglantisi.

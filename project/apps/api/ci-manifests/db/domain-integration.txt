@@ -217,6 +217,7 @@ src/modules/collection/__tests__/collection-allocation-hold-readers.db-gated.int
 # YR-4: işlemiş faizi kalemlerce karşılanmayan dosyada mahsup bekletilir (tahsilat kaydı durur, gölge dağıtım yazılmaz)
 src/modules/collection/__tests__/collection-accrued-interest-hold.http.db-gated.integration.spec.ts
 src/modules/collection/__tests__/collection-debt-order.http.db-gated.integration.spec.ts
+src/modules/collection/__tests__/zero-or-negative-payment-refused.http.db-gated.integration.spec.ts
 # B-1 / B-2: para birimi uymayan ödemede önizleme ve kayıt aynı nedeni söyler; kayıt oluşmaz
 src/modules/collection/__tests__/collection-currency-refusal.http.db-gated.integration.spec.ts
 # S7-A: döviz dosyasına TL ödeme kaydedilir; kuru yazılana kadar hesap, borç belgesi ve dağıtım durur
