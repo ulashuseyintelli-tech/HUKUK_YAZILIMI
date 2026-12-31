@@ -187,33 +187,36 @@ export class ClaimInterestChoiceService {
     }
     if (!requiresFixedRate(written.source.interestType)) return;
     const measured = await this.legalRateAtBirth(tenantId, next);
-    if ('unknown' in measured) {
-      if (!exceedsCheckedLimit(written.source, choice, writtenRatesOf(item).source)) return;
+    const unknown = 'unknown' in measured ? measured.unknown : measured.ownerUnknown;
+    if (unknown && exceedsCheckedLimit(written.source, choice, writtenRatesOf(item).source)) {
       throw new BadRequestException({
         code: 'EMREDICI_SINIR_ASILAMAZ',
-        message: `Oran, kayıtlı faiz seçiminde denetlenen orandan (${percentText((choice.maxRatePercent ?? 0) / 100)}) yüksek yazılamaz; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${measured.unknown}`,
+        message: `Oran, kayıtlı faiz seçiminde denetlenen orandan (${percentText((choice.maxRatePercent ?? 0) / 100)}) yüksek yazılamaz; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown}`,
       });
     }
+    if ('unknown' in measured) return;
     const [over] = exceededLimits(written.source, measured.legalRate, choice.rateKind);
     if (over) throw limitError(over);
   }
 
   /**
-   * Alacağın doğduğu günün kanuni oranı; gün ya da oran bilinmiyorsa nedeni.
+   * Alacağın doğduğu günün kanuni oranı; gün ya da oran bilinmiyorsa nedeni. `ownerUnknown`: oran alacağın kendi başlangıcına
+   * göredir ama aynı günde başlayan başka alacak yüzünden işlemiş faiz kaydının sahibi kesin değildir; denetlenmiş sınır gevşemez.
    *
    * <remarks>Çağrıldığı yerler: ClaimInterestChoiceService.plan(), assertMandatoryLimit()</remarks>
    */
-  private async legalRateAtBirth(tenantId: string, item: any): Promise<{ legalRate: number } | { unknown: string }> {
+  private async legalRateAtBirth(tenantId: string, item: any): Promise<{ legalRate: number; ownerUnknown?: string } | { unknown: string }> {
     const caseRow = await this.prisma.case.findFirst({ where: { id: item.caseId, tenantId }, select: { caseDate: true } });
     const filingDay = filingDayOf(caseRow?.caseDate);
     const issued = toISO(item.issueDate);
     const recorded = issued ? null : await this.recordedStart(tenantId, item, filingDay);
-    if (recorded && 'unknown' in recorded) return { unknown: recorded.unknown };
-    const born = issued ?? recorded?.day ?? this.ownStart(item, filingDay);
+    const ownerUnknown = recorded && 'unknown' in recorded ? recorded.unknown : undefined;
+    if (recorded && 'unknown' in recorded && !recorded.sameDayClaim) return { unknown: recorded.unknown };
+    const born = issued ?? (recorded && 'day' in recorded ? recorded.day : null) ?? this.ownStart(item, filingDay);
     if (!born) return { unknown: 'faiz başlangıç günü yazılı değil.' };
     const [legal] = (await this.engine().rates.getRatesForPeriod({ tenantId, interestType: InterestTypeCode.LEGAL_3095, startDate: born, endDate: born, currency: 'TRY' }))
       .filter((row) => row.validFrom <= born && (!row.validTo || row.validTo >= born));
-    return legal ? { legalRate: legal.annualRate } : { unknown: 'alacağın doğduğu günün kanuni oranı kayıtlı değil.' };
+    return legal ? { legalRate: legal.annualRate, ownerUnknown } : { unknown: 'alacağın doğduğu günün kanuni oranı kayıtlı değil.' };
   }
 
   /**
@@ -258,7 +261,11 @@ export class ClaimInterestChoiceService {
     const { rows, single, fixed, source } = writtenRatesOf(item);
     const measured = await this.legalRateAtBirth(tenantId, item);
     if ('unknown' in measured) return `Sözleşme oranının sınırı ölçülemedi: ${measured.unknown}`;
-    const { legalRate } = measured;
+    const { legalRate, ownerUnknown } = measured;
+    const recordedChoice = parseInterestChoice(item.interestChoice);
+    if (ownerUnknown && recordedChoice?.kind === 'TBK_SINIR' && !recordedChoice.bothMerchants && exceedsCheckedLimit(source, recordedChoice)) {
+      return `Yazılı oran, kayıtlı faiz seçiminde denetlenen sınırı aşıyor ve sınır yeniden ölçülemedi: ${ownerUnknown}`;
+    }
     const exceeded = (kind: ContractRateKind | null) => exceededLimits(source, legalRate, kind);
     if (exceeded('AKDI').length === 0) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
 

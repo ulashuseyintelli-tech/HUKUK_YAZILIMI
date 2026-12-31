@@ -66,6 +66,29 @@ describe('S26: en yüksek TL mevduat faizi', () => {
     });
   });
 
+  it('DOG-2: ikinci alacak kaydın gününde başlıyorsa ileti asıl başlangıcı ister; takip gününden yazılan çizelge uyarısız hesaplanmaz', async () => {
+    const [START, FILING] = ['2024-08-15', '2025-06-01'];
+    const rows = [row(START, '2025-08-14', 36.5), row('2025-08-15', '2026-08-14', 40)];
+    const second = principal('k2', 100.43, START, {});
+    const recorded = feri('i1', 'INTEREST', 50_111.43, { interestStartDate: day(START), interestEndDate: day(FILING) });
+    const read = (schedule: unknown[], start = FILING) => balance({
+      items: [principal('k1', 177_777.43, start, { interestTypeCode: 'MEVDUAT_TL_BANKALARCA', interestRateSchedule: schedule, interestStartDateProvenance: start === FILING ? 'ENFORCEMENT_PROCEEDING_DATE' : 'DUE_DATE' }), second, recorded],
+      rates: [rate('l', '2020-01-01', null, 24)], caseRow: { caseDate: day(FILING) },
+    }, '2026-01-10');
+    const stopped = await read(rows);
+    const text = stopped.diagnostics.perCurrency.map((d) => d.message).join();
+    expect(stopped.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+    expect(text).toContain('faizin gerçekten başladığı günü yazın');
+    expect(text).not.toContain('Dönemleri yıl dönümlerine göre yazın');
+    const warned = await read([row(FILING, '2026-05-31', 40)]);
+    expect(warned.currencyResults[0].result).not.toBeNull();
+    expect(warned.diagnostics.perCurrency.map((d) => d.code)).toContain('DEPOSIT_RATE_PERIOD_NOT_CHECKED');
+    // İletiye uyulunca: k1 42.167,35 + k2 100,43 × %24 × 223 / 365 + kayıtlı 50.111,43
+    const fixed = await read(rows, START);
+    expect(fixed.currencyResults[0].result?.totalInterest).toBe(92_293.51);
+    expect(fixed.diagnostics.perCurrency.map((d) => d.code)).not.toContain('DEPOSIT_RATE_PERIOD_NOT_CHECKED');
+  });
+
   it('başka faiz türündeki alacağın hesabına girmez', async () => {
     const { currencyResults: [got] } = await balance({ items: [principal('y1', 100_000, '2024-01-01')], rates: [rate('l', '2020-01-01', null, 36.5)] }, '2024-01-11');
     expect(got.result?.totalInterest).toBe(1_000);

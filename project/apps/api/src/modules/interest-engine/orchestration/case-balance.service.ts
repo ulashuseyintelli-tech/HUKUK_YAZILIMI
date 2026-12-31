@@ -1019,7 +1019,8 @@ export class CaseBalanceService {
         const earlier = (id: string): string | null => { const found = recordedStart.get(id); return found && 'day' in found ? found.day : null; };
         const startedOn = (id: string): string | null => earlier(id) ?? (original.get(id)?.ibrazTarihi || original.get(id)?.startDate || null);
         const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? earlier(id) ?? original.get(id)?.startDate ?? null;
-        const bornUnknown = (id: string): string | null => { const found = recordedStart.get(id); return !inputById.get(id)?.issueDate && found && 'unknown' in found ? found.unknown : null; };
+        const ownerUnknown = (id: string) => { const found = recordedStart.get(id); return !inputById.get(id)?.issueDate && found && 'unknown' in found ? found : null; };
+        const bornUnknown = (id: string): string | null => { const found = ownerUnknown(id); return found && !found.sameDayClaim ? found.unknown : null; };
         const startUnknown = (id: string): string | null => { const found = recordedStart.get(id); return found && 'cause' in found ? found.cause : null; };
         const comparison: RateEntry[] = [];
         for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
@@ -1027,7 +1028,7 @@ export class CaseBalanceService {
         }
         const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
         const overLimit = group.buckets.flatMap((bucket) => {
-          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null, bornUnknown(bucket.id));
+          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id)?.unknown ?? null);
           return message ? [{ bucket, message }] : [];
         });
         if (overLimit.length > 0) {
