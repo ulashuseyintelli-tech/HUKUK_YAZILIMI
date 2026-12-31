@@ -13,7 +13,7 @@ import {
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "@/components/tebligat/CaseDebtorSelect";
-import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, keptNoticeDay, needsResultDay, NoticeDays, PostalDayFields, postalDaysBody } from "@/components/tebligat/service-days";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, keptNoticeDay, needsResultDay, NoticeDays, PostalDayFields, postalDaysBody, takesPostalResult } from "@/components/tebligat/service-days";
 import { toActionErrorMessage } from "@/lib/action-error";
 
 interface TebligatPanelProps {
@@ -354,7 +354,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                         </button>
                       )}
                       {!readOnly && <CorrectServiceDate notice={teb} onSaved={() => { void loadData(); onTebligatChange?.(); }} />}
-                      {!readOnly && ((teb.status === "GONDERILDI" && !entersOwnDay(teb.channel)) || teb.tk21_2ReviewRequired) && (
+                      {!readOnly && takesPostalResult(teb) && (
                         <button
                           onClick={() => { setSelectedTebligat(teb); setShowPttResult(true); setChosenDebtor(""); setPostalDays(EMPTY_POSTAL_DAYS); setPttForm(prev => ({ ...prev, barcodeNo: teb.barcodeNo || "" })); }}
                           className="p-1 hover:bg-green-50 rounded text-green-600"

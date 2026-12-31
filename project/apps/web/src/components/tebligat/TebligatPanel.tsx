@@ -11,7 +11,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
 import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
 import { CaseDebtorSelect, debtorToSend } from "./CaseDebtorSelect";
-import { CorrectServiceDate, EMPTY_POSTAL_DAYS, entersOwnDay, isServed, keptNoticeDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody, showDay } from "./service-days";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, isServed, keptNoticeDay, needsResultDay, NoticeDays, type NoticeRow, PostalDayFields, postalDaysBody, showDay, takesPostalResult } from "./service-days";
 import { isElectronicChannel, RecipientDecisionFields, RecipientReviewModal, useRecipientOptions, type RecipientChoice, type RecipientDecision } from "./RecipientDecision";
 
 // Tebligat Türleri
@@ -556,7 +556,7 @@ export function TebligatPanel({ caseId, caseDebtorId, debtorName, readOnly = fal
                     İncelemeyi kapat
                   </button>
                 )}
-                {(t.status === "GONDERILDI" || t.tk21_2ReviewRequired) && !entersOwnDay(t.channel) && (
+                {takesPostalResult(t) && (
                   <button
                     type="button"
                     onClick={() => {

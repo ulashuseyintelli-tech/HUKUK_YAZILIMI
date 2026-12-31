@@ -24,7 +24,8 @@ export interface NoticeRow {
   ilanDate?: string | null;
   serviceTerm?: ServiceTermDTO;
   serviceDateCorrections?: ServiceDateCorrectionDTO[];
-  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null }; publication?: { days: number; evidence: string }; electronicResults?: ElectronicResultDTO[] } } | null;
+  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null }; publication?: { days: number; evidence: string }; electronicResults?: ElectronicResultDTO[] }; recipientReview?: unknown } | null;
+  tk21_2ReviewRequired?: boolean;
 }
 
 /** Türkiye takvimindeki gün (YYYY-MM-DD). */
@@ -41,6 +42,13 @@ const isElectronic = (channel: string) => channel === "UETS" || channel === "KEP
 export const entersOwnDay = (channel: string) => isElectronic(channel) || channel === "ILANEN";
 export const isServed = (row: NoticeRow) =>
   row.status === "TESLIM_EDILDI" || row.status === "TEBLIG_EDILMIS_SAYILDI" || (row.status === "MUHTARLIGA_BIRAKILDI" && !!row.tk21Type);
+
+/**
+ * "PTT Sonucu Gir" düğmesi çıkar mı: sonuç bekleyen, incelemesi süren ya da incelemesi muhatap kararıyla kapanmış ama tebliğ günü yazılmamış
+ * posta evrakı (karar 26). Kapanan inceleme sonucu kilitlemez; sunucu yeni sonucu kabul eder ve gerekirse incelemeyi yeniden açar.
+ */
+export const takesPostalResult = (row: NoticeRow) =>
+  !entersOwnDay(row.channel) && (row.status === "GONDERILDI" || !!row.tk21_2ReviewRequired || (row.status === "MUHTARLIGA_BIRAKILDI" && !row.tk21Type && !!row.metadata?.recipientReview));
 
 const COMPLETION: Record<Tk20CompletionMode, string> = {
   NOTICE_POSTED: "Muhtara / kolluğa bırakıldı, ihbarname kapıya yapıştırıldı",

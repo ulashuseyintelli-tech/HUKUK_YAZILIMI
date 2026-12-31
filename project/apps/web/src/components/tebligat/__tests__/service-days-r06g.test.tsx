@@ -134,6 +134,37 @@ describe.each(PANELS)("posta sonucu formu — %s (soru 57)", (_label, open) => {
   });
 });
 
+describe.each(PANELS)("muhatap incelemesi kapanmış, tebliğ günü yazılmamış evrak — %s (karar 26)", (_label, open) => {
+  const closed = (over: object = {}) => row({
+    status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", muhtarlikDate: day("2026-09-07"), tk21_2ReviewRequired: false,
+    metadata: { recipientReview: { kind: "PUBLIC_INSTITUTION", recipientName: "Sentetik Kurum", reason: "Yetkili birim" } }, ...over,
+  });
+  const button = () => screen.queryByRole("button", { name: /PTT Sonucu Gir/ });
+
+  it("posta sonucu yeniden girilebilir ve o evraka kaydolur", async () => {
+    const save = open(closed());
+    fireEvent.click(await screen.findByRole("button", { name: /PTT Sonucu Gir/ }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "TASINMIS" } });
+    type(/^(Sonuç Tarihi|Tarih)/, "2026-09-14");
+    fireEvent.click(screen.getByRole("button", { name: /^Kaydet/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toContain("t1");
+    expect(save.mock.calls[0][1]).toMatchObject({ pttResult: "TASINMIS", pttResultDate: "2026-09-14" });
+  });
+
+  it("tebliğ günü yazılı, incelemesiz, elektronik, iptal ve salt okunur evrakta düğme çıkmaz", async () => {
+    for (const over of [{ tk21Type: "TK_21_1", ilanDate: day("2026-09-08") }, { metadata: null }, { channel: "UETS" }, { status: "IPTAL" }]) {
+      open(closed(over));
+      await screen.findAllByText(/Sentetik/);
+      expect(button()).toBeNull();
+      cleanup();
+    }
+    open(closed(), true);
+    await screen.findAllByText(/Sentetik/);
+    expect(button()).toBeNull();
+  });
+});
+
 describe.each(PANELS)("evrakın günleri — %s", (_label, open) => {
   const days = async () => within(await screen.findByLabelText("Evrakın günleri"));
 
