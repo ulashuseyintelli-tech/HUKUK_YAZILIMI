@@ -1,5 +1,5 @@
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import { assertFinanceMessageLawyer, isClientApprovalMessage, isFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
+import { assertFinanceMessageLawyer, assertFinanceTextLawyer, isClientApprovalMessage, isFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -258,6 +258,7 @@ export class NotificationDispatcherService {
       await assertClientFinanceVisible(this.prisma, tenantId, userId, { clientIds: [input.clientId] });
       await assertFinanceMessageLawyer(this.prisma, tenantId, userId); // S34 (A)
     }
+    await assertFinanceTextLawyer(this.prisma, tenantId, userId, ...Object.values((input.tokens ?? {}) as Record<string, unknown>).map(String));
     assertCaseStatusNotificationComplete(input.templateCode, input.caseId, input.tokens as Record<string, unknown>);
     // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
     // denetiminden SONRA okunur (kapsam dışı aktöre şablon bilgisi sızmaz). Şablon yoksa ret

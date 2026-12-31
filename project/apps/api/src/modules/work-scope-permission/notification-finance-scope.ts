@@ -48,9 +48,43 @@ export async function isFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 
  * S34 (A) — elle yazılıp gönderilen mali iletinin onayı, gönderenin avukat olmasıdır: etkin hesap ve etkin avukat kartı ister.
  * Callers: ClientNotificationService.sendEmailForActor / sendSmsForActor; NotificationDispatcherService.resendForActor.
  */
-export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<void> {
+export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string, reason = 'Mali ileti avukat onayı olmadan gönderilmez.'): Promise<void> {
   if (await isFinanceMessageLawyer(db, tenantId, userId)) return;
-  throw new ForbiddenException({ code: 'FINANCE_MESSAGE_LAWYER_REQUIRED', message: 'Mali ileti avukat onayı olmadan gönderilmez. İletiyi büronun avukatı göndermelidir.' });
+  throw new ForbiddenException({ code: 'FINANCE_MESSAGE_LAWYER_REQUIRED', message: `${reason} İletiyi büronun avukatı göndermelidir.` });
+}
+
+const MONEY_AMOUNT = /\d[\d.,]*\s*(?:tl|try|usd|eur|gbp|lira|dolar|euro|avro|sterlin)(?![a-z])|\d\s*[₺$€£]|[₺$€£]\s*\d|(?<![\d.,])\d{1,3}(?:\.?\d{3})*,\d{2}(?!\d)/;
+/** Sözcük başları (Türkçe harfsiz). `borçlu` ve yer adları (Borçka, Ödemiş) mali değildir. */
+const MONEY_WORD = /(?<![a-z])(?:tahsil|ode(?:me|n|d|y|r)|odemis(?=ti|siniz)|borc(?!lu|ka)|bakiye|masraf|avans|ekstre|faiz|iban(?![a-z])|mahsu[pb]|makbuz|dekont|havale|eft(?![a-z])|harc|ucret|fatura|taksit|teminat|tutar(?!li)|(?:para(?:yi|ya|si|niz|nin|miz|niza|nizi|dan|lar)?|lira|tl)(?![a-z]))/;
+
+/** Biçim etiketi, kaçış dizisi, görünmez karakter ve Türkçe harf farkı aramayı atlatmasın. */
+const plainText = (text: string): string => text
+  .replace(/&#(x[0-9a-f]+|\d+);/gi, (all, code: string) => { const point = Number(/^x/i.test(code) ? `0${code}` : code); return point <= 0x10ffff ? String.fromCodePoint(point) : all; })
+  .replace(/&nbsp;/gi, ' ').replace(/&([a-z])(?:uml|cedil|circ|breve|dot);/gi, '$1')
+  .normalize('NFKD').replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+  .replace(/ı/g, 'i').toLowerCase();
+
+/**
+ * S34 (A) — türü mali olmayan iletinin metni para ya da mali işlem anlatıyor mu? Sözcük ve tutar biçimi arar: para birimi yazılmadan ve bu
+ * sözcükler geçmeden kurulmuş dolaylı anlatımı tanımaz.
+ */
+export const describesFinance = (...texts: (string | null | undefined)[]): boolean =>
+  texts.some((text) => !!text && ['', ' '].some((gap) => { // etiket sözcüğü bölebilir ya da iki sözcüğü ayırabilir
+    const plain = plainText(text.replace(/<[^>]*>/g, gap));
+    return MONEY_AMOUNT.test(plain) || MONEY_WORD.test(plain);
+  }));
+
+/**
+ * Serbest metinli ileti: metni mali ise gönderen avukat olmalıdır.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientNotificationService.sendEmailForActor / sendSmsForActor / sendBulkEmailForActor (müvekkil alıcılar)
+ * - NotificationDispatcherService.resendForActor (çağıranın yazdığı alan değerleri)
+ * </remarks>
+ */
+export async function assertFinanceTextLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string, ...texts: (string | null | undefined)[]): Promise<void> {
+  if (describesFinance(...texts)) await assertFinanceMessageLawyer(db, tenantId, userId, 'İletinin konusu ya da metni para ya da mali işlem anlatıyor; avukat onayı olmadan gönderilmez.');
 }
 
 /** Konu, gövde ve hata metni bu kişiye verilebilir mi? */

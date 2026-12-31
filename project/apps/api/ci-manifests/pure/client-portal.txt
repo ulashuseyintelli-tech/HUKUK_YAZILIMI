@@ -356,6 +356,7 @@ src/modules/portal/__tests__/portal-change-password-policy-r02.spec.ts
 src/modules/client-notification/__tests__/client-notification-dto-validation.spec.ts
 src/modules/client-notification/__tests__/client-notification-provider-error-sanitization.spec.ts
 src/modules/client-notification/__tests__/client-notification-authorization-characterization.spec.ts
+src/modules/work-scope-permission/__tests__/finance-text-detection.spec.ts
 src/modules/client-notification/__tests__/client-notification-authority-wiring.spec.ts
 src/modules/client-notification/__tests__/client-notification-overview-s2-omission.spec.ts
 src/modules/client-notification/client-notification-overview.spec.ts

@@ -608,6 +608,7 @@ src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/finance-message-lawyer-approval.http.db-gated.integration.spec.ts
+src/modules/client-notification/__tests__/free-text-finance-lawyer.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/held-client-message.http.db-gated.integration.spec.ts
 # R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
