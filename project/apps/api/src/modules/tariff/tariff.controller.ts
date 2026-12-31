@@ -1,10 +1,15 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Request, UseGuards } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Post, Put, Delete, Body, Param, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { TariffService, TariffData, TariffSummary } from './tariff.service';
 import { TariffChangeService } from './tariff-change.service';
 import { GazetteWatcherService, GazetteNotification } from './gazette-watcher.service';
+import { turkeyToday } from '../../common/turkey-calendar';
 import type { Tariff as SharedTariff } from '@shared/types';
+
+/** Kayıtlı olmayan tarife başarı koduyla dönmez. <remarks>Çağrıldığı yerler: TariffController.getActiveTariff() / getTariff() / exportTariff()</remarks> */
+const tariffNotFound = (year: string): NotFoundException =>
+  new NotFoundException({ code: 'TARIFF_NOT_FOUND', message: `${year} yılı harç ve masraf tarifesi kayıtlı değil.` });
 
 // F02-D-2 dilim 2 (owner "Burada başla" 30.10.2026): VIEWER tarife oluşturamaz / güncelleyemez / silemez / içe aktaramaz (dosya yazma),
 // Resmî Gazete bildirimini okundu işaretleyemez, manuel kontrol tetikleyemez (durum yazma + dış RSS çekimi). Ölçülen boşluk: yalnız JWT;
@@ -27,20 +32,20 @@ export class TariffController {
 
   // Aktif tarifeyi getir
   @Get('active')
-  getActiveTariff(): SharedTariff | null | { error: string } {
+  getActiveTariff(): SharedTariff {
     const tariff = this.tariffService.getActiveTariff();
     if (!tariff) {
-      return { error: 'Aktif tarife bulunamadi' };
+      throw tariffNotFound(turkeyToday().slice(0, 4));
     }
     return tariff;
   }
 
   // Belirli yilin tarifesini getir
   @Get(':year')
-  getTariff(@Param('year') year: string): SharedTariff | null | { error: string } {
+  getTariff(@Param('year') year: string): SharedTariff {
     const tariff = this.tariffService.getTariff(parseInt(year));
     if (!tariff) {
-      return { error: `${year} yili tarifesi bulunamadi` };
+      throw tariffNotFound(year);
     }
     return tariff;
   }
@@ -95,10 +100,10 @@ export class TariffController {
 
   // JSON olarak export et
   @Get(':year/export')
-  exportTariff(@Param('year') year: string): TariffData | null | { error: string } {
+  exportTariff(@Param('year') year: string): TariffData {
     const tariff = this.tariffService.getTariffData(parseInt(year));
     if (!tariff) {
-      return { error: `${year} yili tarifesi bulunamadi` };
+      throw tariffNotFound(year);
     }
     return tariff;
   }

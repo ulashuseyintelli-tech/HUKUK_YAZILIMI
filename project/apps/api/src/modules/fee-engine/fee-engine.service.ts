@@ -166,7 +166,7 @@ export class FeeEngineService implements OnModuleInit {
    *
    * Cagrildigi yerler:
    * - FeeEngineController.calculateOpeningFees() / calculate() (POST /fee-engine/calculate-opening-fees, /calculate)
-   * Tarife ya da gerekli kalemi yoksa reddeder (eksik kalemle toplam vermez). Profili olmayan takip türünde liste boştur.
+   * Tarife ya da gerekli kalemi yoksa ya da takip türünün masraf profili yoksa reddeder (422): eksik kalemle toplam, profilsiz türde 0 vermez.
    */
   calculateOpeningFees(
     caseType: string,
@@ -189,6 +189,10 @@ export class FeeEngineService implements OnModuleInit {
         code: calculation.tariffFound ? 'TARIFF_ITEM_MISSING' : 'TARIFF_NOT_FOUND',
         message: 'Bu yılın tarifesinde gerekli harç ya da gider kayıtlı değil; masraflar hesaplanamadı.',
       });
+    }
+    if (!calculation.profileFound) {
+      const { error } = this.resolveFeeCaseType(undefined, caseType) as { error: { code: string; message: string } };
+      throw new UnprocessableEntityException(error);
     }
     return calculation.items;
   }
@@ -338,6 +342,17 @@ export class FeeEngineService implements OnModuleInit {
     };
   }
 
+  /**
+   * Doğrudan hesap uçlarının takip türü: takip türü kodu (ILAMSIZ_GENEL …) masraf profiline çevrilir, profil kodu aynen geçer.
+   * Çözülemeyen değer olduğu gibi döner; hesap onu 422 ile reddeder.
+   *
+   * <remarks>Çağrıldığı yerler: FeeEngineController.calculateOpeningFees() / calculate()</remarks>
+   */
+  feeCaseTypeFrom(value?: string): string {
+    const code = String(value ?? '').trim();
+    return FEE_PROFILE_CASE_TYPE_BY_TAKIP_TURU[code] ?? code;
+  }
+
   private findProfileForCaseType(caseType: string): InternalFeeProfile | null {
     for (const [, profile] of this.feeProfiles) {
       if (profile.applies_to_case_types.includes(caseType)) {
@@ -347,7 +362,7 @@ export class FeeEngineService implements OnModuleInit {
     return null;
   }
 
-  /** Yılın tarifesi; yoksa 422. Tutar yerine 0 verilmez. Callers: getPostageAmount(), calculatePenaltyDetailed(). */
+  /** Yılın tarifesi; yoksa 422. Tutar yerine 0 verilmez. Callers: getPostageAmount(), calculatePenaltyDetailed(), getPostageTypes(). */
   private requireTariff(tariffYear?: number): Tariff {
     const tariff = this.getTariff(tariffYear);
     if (tariff) return tariff;
@@ -414,9 +429,8 @@ export class FeeEngineService implements OnModuleInit {
    * Tüm tebligat türlerini getir
    */
   getPostageTypes(tariffYear?: number): Array<{ code: string; label: string; amount: number | null }> {
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return [];
-    
+    const tariff = this.requireTariff(tariffYear);
+
     return Object.entries(tariff.postage).map(([code, data]) => ({
       code,
       label: data.label,
