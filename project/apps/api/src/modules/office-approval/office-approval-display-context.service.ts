@@ -102,7 +102,7 @@ export class OfficeApprovalDisplayContextService {
       amount: row.amount.toFixed(2),
       currency: row.currency,
       date: row.date.toISOString().slice(0, 10),
-      clientNames: row.case.caseClients.map((entry) => entry.client.displayName || entry.client.name),
+      clientNames: row.case.caseClients.map((entry) => entry.client.displayName || entry.client.name).filter((name): name is string => !!name),
     };
   }
 
