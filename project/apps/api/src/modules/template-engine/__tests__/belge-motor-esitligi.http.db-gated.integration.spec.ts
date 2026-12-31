@@ -526,6 +526,14 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         }
       });
 
+      it('kalemlerin başlangıcı farklı biçimde yazılıysa da en erken gün görülür: senette günü yazılmamış kalemin vadesi', async () => {
+        const senet = { ...form, type: 'BOND', proceedingType: 'CAMBIO' };
+        const vadeli = early({ undated: 'YOK', due: EARLY });
+        const sonra = early({ amount: 500, start: '2026-08-20' });
+        const [tek, iki] = [await mkCase('a', FILED, [vadeli], senet), await mkCase('a', FILED, [vadeli, sonra], { ...senet, fxTlEquivalent: 61_875 })];
+        for (const id of [tek, iki]) expect([codeOf(await takip(id)), codeOf(await order(id))]).toEqual(Array(2).fill({ status: 400, code: 'DOVIZ_TAKIP_ONCESI_FAIZ' }));
+      });
+
       it('takip gününden başlayan faiz, ayrı kayıtlı işlemiş faiz, faizsiz alacak, dövizde kalan talep ve vade kuru bu nedenle durmaz', async () => {
         const kapali = async (items: ItemInput[], extra: Record<string, unknown>) => {
           const id = await mkCase('a', FILED, items, extra);
@@ -547,6 +555,31 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         expect({ format, nokta: /\.{6,}TL/.test(text), not: text.includes(stripWhitespace('Taslakta Türk Lirası karşılığı yoktur')) }).toEqual({ format, nokta: false, not: true });
       }
     });
+  });
+
+  it('kaleme tablodan farklı oran yazılmışsa ödeme ve icra emri de durur; oran aynıysa ya da sözleşme oranıysa çıkar (B-3)', async () => {
+    const ILAMLI = { proceedingType: 'JUDGMENT_ENFORCEMENT' };
+    const yollar = (id: string) => [`/template-engine/odeme-emri/case/${id}`, `/template-engine/case/${id}/pdf?type=odeme-emri`, `/template-engine/case/${id}/word?type=odeme-emri`, `/documents/case/${id}/payment-order`];
+    const sonuc = async (paths: string[]) => { const out = []; for (const path of paths) { const res = await binary(path); out.push(res.status === 200 ? { status: 200 } : codeOf(res)); } return out; };
+    const farkli = await mkCase('a', FILED, [legal({ rate: 30.99 })]);
+    const dur = { status: 400, code: 'FAIZ_ORANI_TABLODAN_FARKLI' };
+    expect(await sonuc(yollar(farkli))).toEqual(Array(4).fill(dur));
+    const { message } = jsonOf(await order(farkli));
+    for (const parca of ['%30,99', '%31']) expect(message).toContain(parca);
+    // Takip talebi aynı kalemde UYAP karşılaştırmasında durur (karşılaştırma burada GERÇEK kodla koşar)
+    const compare = jest.mocked(compareInterestClaims);
+    compare.mockImplementation(jest.requireActual('../takip-talebi-interest-parity').compareInterestClaims);
+    try {
+      expect(codeOf(await takip(farkli))).toEqual({ status: 400, code: 'TAKIP_UYAP_FARKI' });
+    } finally {
+      compare.mockImplementation(() => []);
+    }
+    const ilamli = await mkCase('a', FILED, [legal({ rate: 30.99 })], ILAMLI);
+    expect(await sonuc([`/template-engine/icra-emri/case/${ilamli}`])).toEqual([dur]);
+    // İki kalemden biri farklıysa da durur
+    expect(await sonuc(yollar(await mkCase('a', FILED, [legal(), avans({ amount: 777.43, rate: 39 })])))).toEqual(Array(4).fill(dur));
+    const cikar = Array(4).fill({ status: 200 });
+    for (const kalem of [legal({ rate: 31 }), legal(), { code: 'CONTRACTUAL', rate: 9 }]) expect(await sonuc(yollar(await mkCase('a', FILED, [kalem])))).toEqual(cikar);
   });
 
   it('ödeme emri takip talebindeki faizin türünü, oranını ve başlangıcını yazar (İİK m.60/2-1); faizsiz dosyada cümle yoktur', async () => {
@@ -629,6 +662,13 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     } finally {
       compare.mockImplementation(() => []);
     }
+  });
+
+  it('UYAP denetimi, tablodan okunan faiz oranının dosyaya yazılmadığını söyler; faizsiz dosyada söylemez (B-4)', async () => {
+    const uyarilar = async (item: ItemInput) => (await get(`/uyap-export/validate/${await mkCase('a', FILED, [item])}`)).body.warnings as string[];
+    const not = expect.stringContaining('faiz oranını yazmaz');
+    expect(await uyarilar(legal())).toContainEqual(not);
+    expect(await uyarilar(recorded('PRINCIPAL', 777.43))).not.toContainEqual(not);
   });
 
   it('takip talebinin kullandığı hesap saklanır; duran belge kayıt bırakmaz (K-14)', async () => {

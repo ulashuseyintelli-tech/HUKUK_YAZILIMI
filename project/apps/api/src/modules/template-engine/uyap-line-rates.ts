@@ -5,7 +5,8 @@ import type { RateProviderService } from '../interest-engine/rates/rate-provider
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import type { UyapInterestLine } from './takip-talebi-interest-parity';
 
-const codeOf = (type: string): InterestTypeCode | null => {
+/** Kanonik kod ya da eski tür adı → kanonik kod; tanınmıyorsa null. */
+export const interestCodeOf = (type: string): InterestTypeCode | null => {
   if ((Object.values(InterestTypeCode) as string[]).includes(type)) return type as InterestTypeCode;
   const mapped = tryMapInterestTypeString(type);
   return mapped.ok ? mapped.code : null;
@@ -30,7 +31,7 @@ export async function withScheduleRates(
   lines: readonly UyapInterestLine[],
 ): Promise<UyapInterestLine[]> {
   const read = async (line: UyapInterestLine): Promise<UyapInterestLine> => {
-    const interestType = line.interestRate === null && line.interestType ? codeOf(line.interestType) : null;
+    const interestType = line.interestRate === null && line.interestType ? interestCodeOf(line.interestType) : null;
     if (!interestType || requiresFixedRate(interestType) || !filingDay || !line.currency) return line;
     try {
       const { annualRate } = await rates.requireRateOnDate({ tenantId, interestType, currency: line.currency, date: filingDay });

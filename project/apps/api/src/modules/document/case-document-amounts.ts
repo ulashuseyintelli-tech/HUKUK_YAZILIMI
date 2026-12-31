@@ -25,7 +25,7 @@ import {
   readFilingSelection,
   type FilingClaims,
 } from '../template-engine/filing-claims';
-import { assertEarlyStartConfirmed, assertFilingOutput, readFilingEngine } from '../template-engine/filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertWrittenRatesMatchTable, readFilingEngine } from '../template-engine/filing-output-gates';
 import { isConvertingForm, isForeignCurrency, type FxClaimOutput } from '../template-engine/fx-claim-output';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
@@ -103,6 +103,7 @@ export async function readCaseDocumentAmounts(
       const amounts = known(recordedInterest, interestInfo);
       try {
         const fx = assertFilingOutput({ caseRecord, claims, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine });
+        if (interestInfo.accrual === 'ACCRUES') assertWrittenRatesMatchTable(caseRecord, currency, interestInfo, engine);
         return { ...amounts, ...(fx ? { fx } : {}), ...(claims.filingDate ? { calculation: { hesapGunu: addDays(claims.filingDate, 1) } } : {}) };
       } catch (error) {
         // Takip günündeki tutarlar bilinir; önizleme onları ve nedeni gösterir, belge durur

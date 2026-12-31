@@ -3,6 +3,7 @@
  * yazamayacağı bir faiz kaydı varsa (bitiş günü, dönemli oran, takip sonrası faiz kalemi) sessizce düşmez, çıktı gerekçesiyle durur.
  */
 import { BadRequestException } from '@nestjs/common';
+import { rateToPercent, requiresFixedRate } from '@shared/types';
 import { roleRefusal } from '../../common/f03-role-refusal';
 import type { PrismaService } from '../../prisma/prisma.service';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
@@ -16,6 +17,7 @@ import { isClientFinanceHidden } from '../work-scope-permission/client-finance-s
 import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } from './filing-claims';
 import { isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
+import { interestCodeOf } from './uyap-line-rates';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, templateTotalsBucket, type ProceedingKind } from './template-case-classification';
 import type { TemplateInterestInfo } from './template-interest-info';
 
@@ -162,6 +164,34 @@ export function assertNoFxInterestBeforeFiling(info: Pick<TemplateInterestInfo, 
   if (!info?.fxInterestBeforeFiling) return;
   throw stopError('DOVIZ_TAKIP_ONCESI_FAIZ',
     `alacak takip günündeki kurla Türk Lirasına çevriliyor, faizi ise ${trDate(info.fxInterestBeforeFiling)} gününden, yani takip gününden önce başlıyor. Takip gününden önce işleyen döviz faizi ile sonraki Türk Lirası faizini ayrı yazan cümle henüz yok; belge önceki süreye de Türk Lirası faizi istemiş olurdu. Takip gününe kadar işlemiş faizi ayrı alacak kalemi olarak eklerseniz faiz takip gününden istenir.`);
+}
+
+const percent = (rate: number): string => `%${Number(rate.toFixed(4)).toString().replace('.', ',')}`;
+
+/**
+ * Oranı doğrulanmış tablodan gelen türde (yasal, avans…) kaleme elle başka bir oran yazılmışsa hangisinin istendiği belirsizdir. Takip
+ * talebi UYAP karşılaştırmasında zaten durur; ödeme ve icra emri de tablodaki oranla sessizce çıkmaz. Sözleşme / sabit oran kayıttan gelir.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - TemplateEngineService.getCaseData() → ödeme emri, icra emri (bütün biçimler)
+ * - readCaseDocumentAmounts() → /documents ödeme emri ve önizleme
+ * </remarks>
+ */
+export function assertWrittenRatesMatchTable(caseRecord: any, currency: string, info: TemplateInterestInfo | undefined, engine: FilingEngine | null): void {
+  // Türk Lirasına çevrilen talepte belge TL faizini yazar; kalemdeki oran döviz faizinindir, karşılaştırılmaz
+  if (!info || (isForeignCurrency(currency) && isConvertingForm(caseRecord.fxClaimForm))) return;
+  for (const item of eligibleRecords(caseRecord)) {
+    const written = Number(item.interestRate ?? 0);
+    const code = interestCodeOf(String(item.interestTypeCode ?? item.interestType ?? caseRecord.interestType ?? ''));
+    if (!(written > 0) || !code || requiresFixedRate(code) || !itemDemandsInterest({ ...item, type: typeOf(item) })) continue;
+    const own = engine?.rates.get(item.id)?.rate;
+    const sameType = [...new Set((info.components ?? []).filter((c) => c.interestTypeCode === code).map((c) => c.rate))];
+    const printed = own !== undefined ? rateToPercent(own) : (sameType.length === 1 ? sameType[0] : info.rate);
+    if (printed === undefined || printed === null || Math.abs(printed - written) < 0.00005) continue;
+    throw stopError('FAIZ_ORANI_TABLODAN_FARKLI',
+      `"${item.description || 'Alacak kalemi'}" kalemine yıllık ${percent(written)} yazılmış; doğrulanmış oran tablosunda bu faiz türünün takip günündeki oranı ${percent(printed)}. Hangi oranın istendiği belli değil. Kalemdeki oranı silin ya da düzeltin; sözleşme oranı isteniyorsa faiz türünü sözleşme faizi olarak seçin.`);
+  }
 }
 
 const typeOf = (item: any): string => String(item.itemType || item.type || 'PRINCIPAL');

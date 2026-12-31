@@ -248,7 +248,7 @@ const readable = (content: string): string =>
 
 const numberOf = (text: string): number | null => {
   if (/^\d+$/.test(text)) return Number(text);
-  const words = text.match(new RegExp(WORD, 'gu')) ?? [];
+  const words: string[] = text.match(new RegExp(WORD, 'gu')) ?? [];
   return words.length > 0 && words.join('') === text.replace(/\s+/g, '') ? words.reduce((sum, word) => sum + NUMBER_WORDS[word], 0) : null;
 };
 

@@ -63,7 +63,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestOf, readFilingSelection } from './filing-claims';
-import { assertFilingOutput, assertNoFxInterestBeforeFiling, readFilingEngine } from './filing-output-gates';
+import { assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
@@ -785,8 +785,9 @@ export class TemplateEngineService {
         assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
         // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
         await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
-      } else if (interestDemanded && !itemDemandsWritable(interestInfo)) {
-        throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_WRITABLE_MESSAGE });
+      } else if (interestDemanded) {
+        if (!itemDemandsWritable(interestInfo)) throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_WRITABLE_MESSAGE });
+        assertWrittenRatesMatchTable(caseRecord, totals.currency, interestInfo, engine);
       }
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
