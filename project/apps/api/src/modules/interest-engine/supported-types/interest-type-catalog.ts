@@ -95,7 +95,7 @@ export const INTEREST_TYPE_CATALOG: readonly InterestTypeCatalogItem[] = [
     oranKullanicidan: false,
     destekleniyor: true,
     uyari:
-      'Yargıtay 6. Hukuk Dairesi bu maddeyi yalnız mal tedarikine uyguluyor (E.2024/124 K.2025/524); hizmet ve eser işinde riskli. Bazı dönemlerde oranı avans faizinin altında kalır (2018, 2023 ve 2024 ikinci yarıları).',
+      'Yargıtay 6. Hukuk Dairesi bu maddeyi yalnız mal tedarikine uyguluyor (E.2024/124 K.2025/524); hizmet ve eser işinde riskli. Bazı dönemlerde oranı avans faizinin altında kalır (2018, 2023 ve 2024 ikinci yarıları). Koşullarını dosya açıldıktan sonra Alacak Kalemleri bölümünde kaydedin; kayıt yoksa hesap durur.',
   },
   {
     kod: InterestTypeCode.CONTRACTUAL,
