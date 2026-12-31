@@ -363,7 +363,7 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       const staff = await db.staffMember.create({
         data: { tenantId: o.tenantId, officeId: o.officeId, firstName: 'Test', lastName: 'R05', staffType: 'SEKRETER', tckn: syntheticTckn(1) },
       });
-      expect((await o.post(o.card1, '/auth/account-card-links', { userId: o.bare, staffMemberId: staff.id })).status).toBe(201);
+      expect((await o.post(o.card2, '/auth/account-card-links', { userId: o.bare, staffMemberId: staff.id })).status).toBe(201);
       const refused = [403, FD_SELF, 'CONTENT_APPROVAL_PENDING', null, 0];
       expect(await fd.approveContent(o.card3)).toEqual(refused);
       flag.off(); // kişi eşitliği kuralı (OFF/OD-11) bayraktan bağımsızdır
