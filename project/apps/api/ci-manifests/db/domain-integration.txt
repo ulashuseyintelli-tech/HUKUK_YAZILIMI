@@ -435,6 +435,8 @@ src/modules/expense-request/__tests__/expense-view-f03-restricted-role.http.db-g
 src/common/__tests__/f03-guard-install.db-gated.integration.spec.ts
 #   Kurulum provasi B8: migration'i eksik veritabaniyla API acilmaz (tam ve kisitli rol); bekleyen gecmis icin uyari.
 src/common/__tests__/schema-startup-check.db-gated.integration.spec.ts
+#   R06i D06-06: kaydedilemeyen karakter, sigmayan tutar ve buyuk govde 500 degil 400 / 413 alir.
+src/common/__tests__/bad-input-full-app.http.db-gated.integration.spec.ts
 #   R06b S27: tarife yazimi yalniz ADMIN + ortak / yonetici; dayanak zorunlu, onceki surum ve denetim izi kalir.
 src/modules/tariff/__tests__/tariff-change.http.db-gated.integration.spec.ts
 #

@@ -114,6 +114,7 @@ import { MetricsAggregatorModule } from "./modules/metrics-aggregator/metrics-ag
 import { MetricsRegistryModule } from "./modules/metrics-registry/metrics-registry.module";
 import { HttpMetricsMiddleware } from "./modules/metrics-registry/http-metrics.middleware";
 import { RequestIdMiddleware } from "./common/request-id.middleware";
+import { StorableTextMiddleware } from "./common/storable-text.middleware";
 import { F03ProfileModule } from "./common/f03-profile.module";
 import { SchemaStartupCheck } from "./common/schema-startup-check";
 // TODO: IcrabotModule geçici olarak devre dışı - Prisma client regenerate gerekli
@@ -286,6 +287,6 @@ export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     // PR-2a: RequestIdMiddleware ÖNCE çalışır → x-request-id tüm downstream (metrics + ExceptionFilter)
     // tarafından görülür.
-    consumer.apply(RequestIdMiddleware, HttpMetricsMiddleware).forRoutes('*');
+    consumer.apply(RequestIdMiddleware, HttpMetricsMiddleware, StorableTextMiddleware).forRoutes('*');
   }
 }
