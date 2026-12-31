@@ -152,7 +152,8 @@ export function reportInterestOf(balance: CaseBalanceResult, currency: string): 
   if (balance.diagnostics.perCurrency.some((d) => d.currency === currency && d.code === 'RATE_COVERAGE_MISSING')) {
     return { available: false, reason: RATE_MISSING };
   }
-  if (!row && currency !== 'TRY' && balance.diagnostics.perCurrency.some((d) => d.code === 'FX_CLAIM_CONVERTED')) {
+  // Dövizle alınan ödeme, çevrilen alacağın döviz satırını boş olarak geri getirir: neden yine çevrilmedir
+  if ((!row || row.skippedReason === 'NO_BUCKETS') && currency !== 'TRY' && balance.diagnostics.perCurrency.some((d) => d.code === 'FX_CLAIM_CONVERTED')) {
     const converted = reportInterestOf(balance, 'TRY');
     const outcome = converted.available ? 'Faiz ve borç Türk Lirası üzerinden hesaplandı; tutarlar dosya borç raporunun "TRY borcu" bölümündedir.' : converted.reason;
     return { available: false, reason: `Bu dosyada ${currency} üzerinden faiz hesaplanmaz: alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. ${outcome}` };

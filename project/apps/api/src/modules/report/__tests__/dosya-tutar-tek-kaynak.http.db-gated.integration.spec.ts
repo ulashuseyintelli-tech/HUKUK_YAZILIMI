@@ -7,7 +7,7 @@
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('kullanılmaz'); } }));
 import { type INestApplication } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
@@ -317,6 +317,46 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     }
   });
 
+  it('kapanmış dosyaya kapatma önerilmez (tam ödenmiş, sonra kapatılmış)', async () => {
+    const { caseId } = await dosyaKur({ ad: 'kapanan', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: tamOdeme, hesaplanir: true }, 100);
+    expect((await kuralMotoru(caseId)).kapat).toBe(true);
+    const sonuc: Array<[string, boolean]> = [];
+    for (const caseStatus of ['HITAM', 'INFAZ', 'FERAGAT', 'SULH']) {
+      await db.case.update({ where: { id: caseId }, data: { caseStatus } as never });
+      app.get(FactStoreService, { strict: false }).invalidateCache(caseId);
+      sonuc.push([caseStatus, (await kuralMotoru(caseId)).kapat]);
+    }
+    expect(sonuc).toEqual([['HITAM', false], ['INFAZ', false], ['FERAGAT', false], ['SULH', false]]);
+  });
+
+  it('tahsilat iptali onay beklerken kapanış ucu da kural motoru da "kapatılabilir" demez; talep reddedilince yeniden der', async () => {
+    const { caseId } = await dosyaKur({ ad: 'iptal bekleyen', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: tamOdeme, hesaplanir: true }, 101);
+    const tahsilat = await db.collection.findFirstOrThrow({ where: { tenantId, caseId } });
+    const talep = await gonder(`/collections/${tahsilat.id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
+    expect([200, 201, 202]).toContain(talep.status);
+    const kapanis = await govde(`/collections/check-completion/${caseId}`);
+    expect([kapanis.canClose, kapanis.message]).toEqual([false, expect.stringMatching(/iptali onay bekliyor/)]);
+    expect(await kuralMotoru(caseId)).toMatchObject({ kapat: false, neden: expect.stringMatching(/iptali onay bekliyor/) });
+
+    await db.officeApprovalRequest.updateMany({ where: { tenantId, targetRef: tahsilat.id }, data: { status: 'REJECTED' } });
+    expect((await govde(`/collections/check-completion/${caseId}`)).canClose).toBe(true);
+    expect((await kuralMotoru(caseId)).kapat).toBe(true);
+  });
+
+  it('dövizli dosyada deftere girmemiş Türk Lirası ödeme varken kalan borç yazılmaz; finans özeti iki para birimini toplamaz', async () => {
+    const { caseId, paraBirimi } = await dosyaKur({ ad: 'karışık ödemeli', paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 4_321, paraBirimi: 'USD', ek: usd }], odeme: { tutar: 321, gun: TAKIP, mahsup: true }, hesaplanir: true }, 102);
+    expect((await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`)).balance.remainingDebt).toBeGreaterThan(0);
+    // Para birimi denetiminden önceki kayıt: bugün kayıt ucu bu ödemeyi reddeder
+    await db.collection.create({ data: { tenantId, caseId, amount: 8_000, currency: 'TRY', date: gun(TAKIP), status: 'CONFIRMED', type: 'BANK_TRANSFER', channel: 'BANKA', idempotencyKey: `eski-${randomUUID()}` } as never });
+    const finans = await govde(`/cases/${caseId}/finance-summary`);
+    expect([finans.currency, finans.totalDues, finans.totalCollections, finans.otherCurrencyTotals]).toEqual(['USD', 0, 321, [{ currency: 'TRY', totalDues: 0, totalCollections: 8_000 }]]);
+    expect(finans.collectionsByChannel.map((x: { amount: number }) => x.amount)).toEqual([321]);
+    const { satirlar } = await tutarlar(caseId, paraBirimi);
+    expect(satirlar.filter(([, , kalan]) => typeof kalan === 'number').map(([uc]) => uc)).toEqual([]);
+    expect(satirlar.filter(([, , kalan]) => kalan === null).length).toBeGreaterThanOrEqual(5);
+    expect((await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`)).balance.remainingDebt).toBeNull();
+  });
+
   const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
   it("Türk Lirasına çevrilen döviz alacağında raporlar 'asıl alacak kayıtlı değil' demez; çevrildiğini ve tutarın yerini yazar", async () => {
     const { caseId } = await dosyaKur({ ad: 'çevrilen', paraBirimi: 'USD', dosya: tlyeCevrilen, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: yasal }], hesaplanir: false }, 91);
@@ -330,6 +370,17 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     // Tutar değişmedi: dosya parasında sayı yok, çevrilen borç (777,43 × 40 + faizi) kendi satırında
     expect([rapor.claimDetails.totalClaim, rapor.balance.remainingDebt, faiz.interestDetails.calculatedAmount]).toEqual([null, null, null]);
     expect(rapor.otherCurrencies.map((x: any) => [x.currency, x.remainingDebt > 31_097.2])).toEqual([['TRY', true]]);
+  });
+
+  it('dövizle ödeme alındıktan sonra Türk Lirasına çevrilen alacakta da neden çevrilme olarak yazılır', async () => {
+    const { caseId } = await dosyaKur({ ad: 'ödemeli çevrilen', paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: usd }], odeme: { tutar: 100, gun: TAKIP, mahsup: true }, hesaplanir: true }, 103);
+    await db.case.update({ where: { id: caseId }, data: tlyeCevrilen as never });
+    await db.claimItem.updateMany({ where: { tenantId, caseId }, data: { ...yasal, interestRateSchedule: Prisma.DbNull } as never });
+    const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
+    expect(rapor.claimDetails.interestUnavailableReason).toMatch(/Türk Lirasına çevrildi/);
+    expect(rapor.claimDetails.interestUnavailableReason).not.toMatch(/asıl alacak kalemi kayıtlı değil/);
+    // Ödemenin günündeki kur kayıtlı değil: kalan borç hiçbir para biriminde yazılmaz
+    expect([rapor.balance.remainingDebt, ...rapor.otherCurrencies.map((x: { remainingDebt: number | null }) => x.remainingDebt)].filter((x) => x !== null)).toEqual([]);
   });
 
   it('çevrilen alacağın Türk Lirası hesabı da durduysa rapor hesaplandı demez, duran hesabın nedenini yazar', async () => {
