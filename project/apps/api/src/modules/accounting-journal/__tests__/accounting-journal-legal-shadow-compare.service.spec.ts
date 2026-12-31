@@ -102,6 +102,15 @@ function ledgerEntry(overrides: any = {}) {
 }
 
 describe('AccountingJournalLegalShadowCompareService', () => {
+  it.each(['CASE_COLLECTION_CLEARING', 'CASH_CLEARING'])('S16-A: %s borçlandıran dağıtım fişi (yeni / eski) farksızdır', async (accountCode) => {
+    const prisma = prismaMock({
+      journalLines: [journalLine({ accountCode, caseClientId: 'cc-A' }), journalLine({ accountCode: 'CLIENT_PAYABLE', direction: 'CREDIT', caseClientId: 'cc-A' })],
+      dispositionLines: [dispositionLine()],
+    });
+    const report = await new AccountingJournalLegalShadowCompareService(prisma).compare({ tenantId: 'tenant-1' });
+    expect(report.rows.map((row) => [row.accountCode, Number(row.delta)]).sort()).toEqual([[accountCode, 0], ['CLIENT_PAYABLE', 0]].sort());
+  });
+
   it('marks all-zero legal sample evidence as ready for primary cutover', async () => {
     const prisma = prismaMock({
       journalLines: [

@@ -10,6 +10,7 @@ import {
   type AccountingAccountCode,
   type CollectionDispositionExpenseApplicationJournalSource,
   type CollectionDispositionLineJournalSource,
+  type DistributionDebitAccountCode,
   type ValidatedJournalEntryDraft,
 } from '../accounting-journal';
 import { PostDispositionDto } from './dto/post-disposition.dto';
@@ -312,15 +313,6 @@ export class DispositionPostingService {
 
     const postedAt = new Date();
     const clientIdsByCaseClientId = await this.resolveJournalLineClientIds(tenantId, disp.caseId, lines);
-    const journalDrafts = this.buildCollectionDispositionJournalDrafts(
-      tenantId,
-      disp,
-      lines,
-      clientIdsByCaseClientId,
-      postedAt,
-      actor?.userId ?? null,
-    );
-
     const messageScope = lines.some((l) => REIMBURSEMENT_TYPES.has(l.type)) ? await this.postExpenseMessageScope(tenantId, actor.userId) : null;
 
     await this.prisma.$transaction(async (tx) => {
@@ -334,6 +326,16 @@ export class DispositionPostingService {
       // F04: YETKILI tahsilat kontrolu. Collection satiri ILK finansal yazimdan ONCE kilitlenir
       // ve kilit transaction sonuna kadar tutulur (asagidaki metodun dokumantasyonuna bakiniz).
       await this.assertCollectionConfirmedForUpdate(tx, disp, tenantId);
+      // S16-A: tahsilat kilidi altında; tahsilat fişinin kasaya girişi görülmeden dağıtım fişinin borç bacağı belirlenemez.
+      const journalDrafts = this.buildCollectionDispositionJournalDrafts(
+        tenantId,
+        disp,
+        lines,
+        clientIdsByCaseClientId,
+        postedAt,
+        actor?.userId ?? null,
+        await this.distributionDebitAccount(tx, tenantId, disp.collectionId),
+      );
       // ROLL-001: iade satırlarının ortak kalan kilitleri, ilk finansal yazımdan ÖNCE ve tek sırayla (over-apply + kilitlenme önlenir).
       await this.lockReimbursementTargets(tx, tenantId, disp, this.reimbursedExpenseIds(lines));
 
@@ -567,6 +569,25 @@ export class DispositionPostingService {
       },
     };
   }
+
+  /**
+   * Owner kararı S16-A (31.12.2026): dağıtımlı tahsilatta kasa bir kez borçlanır. Tahsilat fişi kasayı borçlandırıp ara hesabı
+   * (CASE_COLLECTION_CLEARING — dağıtım bekleyen tahsilat) alacaklandırmıştır; dağıtım ara hesabı kapatır. Tahsilat fişi hiç yazılmamış
+   * ya da terslenmiş eski kayıtta para kasaya bu fişle ilk kez girer.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * ///  - DispositionPostingService.post() → $transaction içinde, tahsilat satırı kilitliyken
+   * /// </remarks>
+   */
+  private async distributionDebitAccount(tx: Prisma.TransactionClient, tenantId: string, collectionId: string): Promise<DistributionDebitAccountCode> {
+    const received = await tx.accountingJournalEntry.findFirst({
+      where: { tenantId, sourceType: 'COLLECTION', sourceId: collectionId, sourceAction: 'recorded', reversedByEntry: { is: null } },
+      select: { id: true },
+    });
+    return received ? 'CASE_COLLECTION_CLEARING' : 'CASH_CLEARING';
+  }
+
   private buildCollectionDispositionJournalDrafts(
     tenantId: string,
     disp: {
@@ -580,6 +601,7 @@ export class DispositionPostingService {
     clientIdsByCaseClientId: Map<string, string>,
     postedAt: Date,
     actorUserId: string | null,
+    debitAccountCode: DistributionDebitAccountCode,
   ): ValidatedJournalEntryDraft[] {
     return lines.map((line) => {
       const source = this.collectionDispositionLineJournalSource(
@@ -589,6 +611,7 @@ export class DispositionPostingService {
         clientIdsByCaseClientId,
         postedAt,
         actorUserId,
+        debitAccountCode,
       );
       const built = buildAccountingJournal(source);
       if (!built.ok) {
@@ -615,6 +638,7 @@ export class DispositionPostingService {
     clientIdsByCaseClientId: Map<string, string>,
     postedAt: Date,
     actorUserId: string | null,
+    debitAccountCode: DistributionDebitAccountCode,
   ): CollectionDispositionLineJournalSource {
     const creditAccountCode = this.dispositionCreditAccount(line.type);
     if (!creditAccountCode) {
@@ -646,6 +670,7 @@ export class DispositionPostingService {
         clientId: line.caseClientId ? (clientIdsByCaseClientId.get(line.caseClientId) ?? null) : null,
         collectionId: disp.collectionId,
         dispositionLineId: line.id,
+        debitAccountCode,
         creditAccountCode,
         manualReversalRequiredAt: disp.manualReversalRequiredAt?.toISOString() ?? null,
       },

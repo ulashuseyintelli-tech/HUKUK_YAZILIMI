@@ -66,6 +66,9 @@ export class AccountingJournalWriterService {
       };
     }
 
+    const alreadyReversed = await this.findExistingReversalOfSource(draft, db);
+    if (alreadyReversed) return alreadyReversed;
+
     const reversalOriginalError = await this.validateReversalOriginal(draft, db);
     if (reversalOriginalError) {
       return { ok: false, errors: [reversalOriginalError] };
@@ -146,6 +149,30 @@ export class AccountingJournalWriterService {
         })],
       };
     }
+  }
+
+  /**
+   * Bir fiş yalnız BİR KEZ terslenir (owner kararı S16-A, 31.12.2026). Kaynağından terslenen fişin (tahsilat iptali gibi) aslı daha önce
+   * genel uçtan terslenmişse ikinci ters fiş yazılmaz, var olan ters fiş döner; yoksa 777,43 TL'lik tahsilatın kasası −777,43'e düşerdi.
+   */
+  private async findExistingReversalOfSource(draft: ValidatedJournalEntryDraft, db: AccountingJournalWriteClient): Promise<JournalWriterResult | null> {
+    if (!draft.reversalOf || draft.reversalOf.journalEntryId) return null;
+    const { sourceType, sourceId, sourceAction } = draft.reversalOf;
+    const original = await db.accountingJournalEntry.findFirst({
+      where: { tenantId: draft.tenantId, sourceType, sourceId, sourceAction, reversedByEntry: { isNot: null } },
+      select: { reversedByEntry: { select: { id: true, _count: { select: { lines: true } } } } },
+    });
+    if (!original?.reversedByEntry) return null;
+    return {
+      ok: true,
+      output: {
+        status: 'REPLAYED',
+        journalEntryId: original.reversedByEntry.id,
+        idempotencyKey: draft.idempotencyKey,
+        sourceVersion: draft.sourceVersion,
+        lineCount: original.reversedByEntry._count.lines,
+      },
+    };
   }
 
   private async validateReversalOriginal(draft: ValidatedJournalEntryDraft, db: AccountingJournalWriteClient): Promise<JournalWriterError | null> {
