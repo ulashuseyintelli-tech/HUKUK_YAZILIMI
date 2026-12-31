@@ -56,11 +56,11 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const KIND_LABEL: Record<ClaimRateKind, string> = { AKDI: 'Akdi faiz', TEMERRUT: 'Temerrüt faizi', DOVIZ_BANKA: 'Banka yazısı' };
 const MAX_ROWS = 200;
 
-const record = (value: unknown): Record<string, unknown> => {
+export const record = (value: unknown): Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new ClaimRateRecordError('Kayıt biçimi geçersiz.');
   return value as Record<string, unknown>;
 };
-const day = (value: unknown, label: string): string => {
+export const day = (value: unknown, label: string): string => {
   const text = typeof value === 'string' ? value.slice(0, 10) : '';
   const parsed = DAY.test(text) ? new Date(`${text}T00:00:00.000Z`) : null;
   if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) throw new ClaimRateRecordError(`${label} geçerli bir gün değil.`);
@@ -70,7 +70,7 @@ const positive = (value: unknown, label: string, max: number): number => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > max) throw new ClaimRateRecordError(`${label} sıfırdan büyük bir sayı olmalı.`);
   return value;
 };
-const reference = (value: unknown): string => {
+export const reference = (value: unknown): string => {
   const text = typeof value === 'string' ? value.trim() : '';
   if (text.length < 3 || text.length > 300) throw new ClaimRateRecordError('Yazılı kaynak (sözleşme maddesi, banka yazısı ya da kur kaynağı) 3–300 karakter olmalı.');
   return text;

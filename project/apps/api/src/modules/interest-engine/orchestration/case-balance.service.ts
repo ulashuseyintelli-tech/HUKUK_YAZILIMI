@@ -1029,6 +1029,7 @@ export class CaseBalanceService {
               interestStartDateProvenance: input?.interestStartDateProvenance ?? null,
               interestPolicyHold: input?.interestPolicyHold ?? false,
               rateSchedule: input?.rateSchedule,
+              ttk1530: input?.ttk1530,
             },
             asOfDate,
             filingDay,

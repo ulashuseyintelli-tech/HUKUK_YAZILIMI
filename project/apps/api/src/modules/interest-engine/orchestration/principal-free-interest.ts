@@ -3,6 +3,7 @@ import { toTurkeyCalendarDay } from '../../../common/turkey-calendar';
 import { INTEREST_DAY_RULE } from '../calc-prep/day-rule';
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { hasContractSchedule } from '../calc-prep/rate-coverage';
+import { ttk1530Stop } from '../calc-prep/ttk1530-terms';
 import type { ClaimBucket, InterestTypeCode } from '../types/domain.types';
 
 /**
@@ -28,6 +29,8 @@ export type PrincipalFreeInterestReason =
   | 'START_DATE_MISSING'
   | 'ENFORCEMENT_DATE_MISSING'
   | 'FINALITY_RECORD_MISSING'
+  | 'TTK1530_TERMS_MISSING'
+  | 'TTK1530_START_TOO_EARLY'
   | 'START_DATE_AFTER_AS_OF'
   | 'INTEREST_END_BEFORE_START'
   | 'FIXED_RATE_REQUIRED'
@@ -61,6 +64,7 @@ export interface PrincipalFreeInterestItem {
   interestStartDateProvenance: string | null;
   interestPolicyHold?: boolean;
   rateSchedule?: ClaimBucket['rateSchedule'];
+  ttk1530?: ClaimBucket['ttk1530'];
 }
 
 /**
@@ -149,6 +153,8 @@ export function resolvePrincipalFreeInterestBucket(
   if (!finalityRecorded(item.interestStartDateProvenance, startDate, ctx.finalizationDays)) {
     return { result: notComputed('FINALITY_RECORD_MISSING', item, startDate) };
   }
+  const ttk1530 = ttk1530Stop({ interestType: item.interestTypeCode as InterestTypeCode, startDate, ttk1530: item.ttk1530 });
+  if (ttk1530) return { result: notComputed(ttk1530.code, item, startDate) };
   if (startDate > ctx.asOfDate) return { result: notComputed('START_DATE_AFTER_AS_OF', item, startDate) };
   if (item.interestEndDate && item.interestEndDate <= startDate) return { result: notComputed('INTEREST_END_BEFORE_START', item, startDate) };
 

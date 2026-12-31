@@ -92,14 +92,14 @@ describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 153
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });
     await prisma.caseDebtor.create({ data: { caseId, debtorId } });
-    for (const { itemType = 'PRINCIPAL', amount = 777.43, interestType = null, interestTypeCode = null } of items) {
+    for (const { itemType = 'PRINCIPAL', amount = 777.43, interestType = null, interestTypeCode = null, ttk1530Terms = undefined } of items) {
       const faiz = interestType || interestTypeCode ? { interestType, interestTypeCode, interestRate: interestTypeCode === 'COMMERCIAL_FIXED' || interestTypeCode === 'CONTRACTUAL' ? 24 : null, interestStartDate: GUN } : {};
       const faizsiz = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: 'sentetik-onay', noInterestConfirmedAt: GUN };
       const due = await prisma.due.create({ data: { caseId, type: itemType, amount, currency: 'TRY', description: 'Sentetik kalem', dueDate: GUN, ...faiz } as never });
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType, originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: 'Sentetik kalem', status: 'ACTIVE',
-          metadata: { dueSync: { sourceDueId: due.id } }, ...(interestType || interestTypeCode ? { interestAccrualStatus: 'ACCRUES' } : faizsiz), interestTypeCode, ...faiz,
+          metadata: { dueSync: { sourceDueId: due.id } }, ...(interestType || interestTypeCode ? { interestAccrualStatus: 'ACCRUES' } : faizsiz), interestTypeCode, ttk1530Terms, ...faiz,
         } as never,
       });
     }
@@ -168,7 +168,7 @@ describeDb('22-A — kodu doğrulanmamış faizde çıktı yok; avans ve TTK 153
   it.each<[string, Record<string, unknown>, Kalem, string]>([
     ['avans (ticari) faizi', { interestType: 'TICARI' }, FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2'), '%40,00 (TİCARİ)'],
     ['avans, kalemde yalnız ayrıntılı kod', {}, { interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' }, '%40,00 (TİCARİ)'],
-    ['TTK m. 1530 (yalnız ayrıntılı kod)', {}, { interestTypeCode: 'TTK_1530' }, '%41,00 (TTK 1530)'],
+    ['TTK m. 1530 (yalnız ayrıntılı kod)', {}, { interestTypeCode: 'TTK_1530', ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2025-12-31', sourceReference: 'Sentetik sözleşme m.3' } }, '%41,00 (TTK 1530)'],
   ])('%s: kodu resmî listede adıyla doğrulandı, takip talebi her biçimde çıkar; UYAP dosyası yine yalnız genel kapıda durur', async (_ad, data, kalem, oran) => {
     const id = await seedCase(data, [kalem]);
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));

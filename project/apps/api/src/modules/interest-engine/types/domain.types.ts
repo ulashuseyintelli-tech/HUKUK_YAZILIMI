@@ -109,6 +109,17 @@ export const ClaimBucketSchema = z.object({
       }),
     )
     .optional(),
+  /** TTK m.1530 koşul kaydı. Kural: calc-prep/ttk1530-terms.ts. */
+  ttk1530: z
+    .object({
+      commercialEnterprises: z.literal(true),
+      creditorPerformed: z.literal(true),
+      subject: z.enum(['MAL', 'HIZMET', 'ESER']),
+      basis: z.enum(['ODEME_SURESI', 'FATURA', 'TESLIM', 'KABUL']),
+      basisDate: z.string().regex(isoDateRegex),
+      sourceReference: z.string().min(1),
+    })
+    .optional(),
   // Strategy selection hint
   claimType: z.string().optional(), // e.g., 'CEK', 'BONO', 'POLICE', 'KIRA', etc.
   // PR-X1: cost-inclusive balance — masraf (costs) ve fer'i (ancillaries) slotları.

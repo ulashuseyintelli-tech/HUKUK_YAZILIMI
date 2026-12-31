@@ -50,6 +50,14 @@ describe("kalem alanı değişikliği özeti", () => {
     expect(projectClaimItemUpdate(intent({ interestRateSchedule: [{ ...schedule[0], sourceReference: "" }] }), {}).kind).toBe("unsafe");
   });
 
+  it("TTK 1530 koşulları onaylayana eksiksiz yazılır; eksik kayıt özetlenmez", () => {
+    const terms = { commercialEnterprises: true, creditorPerformed: true, subject: "MAL", basis: "FATURA", basisDate: "2025-01-05", sourceReference: "Sentetik fatura 7" };
+    expect(values(projectClaimItemUpdate(intent({ ttk1530Terms: terms }), {}))).toMatchObject({
+      "TTK 1530 koşulları": "Boş → İki taraf da ticari işletme; alacaklı borcunu yerine getirdi; konu: Mal; Faturanın alındığı gün: 05.01.2025 (Sentetik fatura 7)",
+    });
+    expect(projectClaimItemUpdate(intent({ ttk1530Terms: { ...terms, creditorPerformed: false } }), {}).kind).toBe("unsafe");
+  });
+
   it("faiz işler + kesinleşme: yalnız değişen alanlar; sunucunun aynen yazdığı faiz türü listelenmez", () => {
     const result = projectClaimItemUpdate(
       intent({

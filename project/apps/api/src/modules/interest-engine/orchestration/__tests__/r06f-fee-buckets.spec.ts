@@ -123,7 +123,7 @@ describe('K-24: fer\'inin faizi kendi kaydından', () => {
   });
 
   it('fer\'inin oranı bulunamazsa o para biriminde hesap durur (fer\'i faizsiz sayılmaz)', async () => {
-    const raw = await balance({ items: [principal('p1', 10000, '2025-01-01'), fee({ ...accrues, interestTypeCode: 'TTK_1530' })], rates: [rate('l1', '2024-01-01', null, 36.5)] }, '2025-01-21');
+    const raw = await balance({ items: [principal('p1', 10000, '2025-01-01'), fee({ ...accrues, interestTypeCode: 'TTK_1530', ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2024-12-31', sourceReference: 'Sentetik sözleşme m.3' } })], rates: [rate('l1', '2024-01-01', null, 36.5)] }, '2025-01-21');
     expect(raw.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 10000, unsimulatedPrincipal: 0 });
   });
 });

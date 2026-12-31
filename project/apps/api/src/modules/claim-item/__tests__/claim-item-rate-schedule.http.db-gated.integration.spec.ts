@@ -123,6 +123,8 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
 
   const bankRow = { kind: 'DOVIZ_BANKA', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 3.65, sourceReference: 'Sentetik banka yazısı 1' };
 
+  const ttk = { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'FATURA', basisDate: '2025-01-05', sourceReference: 'Sentetik fatura 7' };
+
   async function approve(f: Fixture, body: Record<string, unknown>) {
     const res = await put(f, body);
     expect([res.status, res.body.message]).toEqual([200, undefined]);
@@ -149,10 +151,24 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     expect(removed.after.interestRateSchedule).toBeNull();
   });
 
+  it('TTK 1530 koşulları onaydan önce yazılmaz, onayla yazılır; null onayla kaldırır; önceki değer talepte kalır', async () => {
+    const f = await fixture('ttk');
+    const written = await approve(f, { ttk1530Terms: ttk });
+    expect(written.pending.ttk1530Terms).toBeNull();
+    // Alan boşken talep görüntüsüne girmez: bu alandan önce açılmış talepler geçerli kalır
+    expect('ttk1530Terms' in written.intent.currentSnapshot).toBe(false);
+    expect(written.after.ttk1530Terms).toEqual(ttk);
+    const removed = await approve(f, { ttk1530Terms: null });
+    expect(removed.intent.currentSnapshot.ttk1530Terms).toEqual(ttk);
+    expect(removed.after.ttk1530Terms).toBeNull();
+  });
+
   it.each([
     ['kaynaksız', { interestRateSchedule: [{ ...bankRow, sourceReference: ' ' }] }, 'Yazılı kaynak'],
     ['bitişi yazılmamış banka yazısı', { interestRateSchedule: [{ ...bankRow, validTo: null }] }, 'bitiş günü'],
     ['çakışan dönem', { interestRateSchedule: [bankRow, { ...bankRow, validFrom: '2025-06-01' }] }, 'çakışıyor'],
+    ['TTK 1530: ifa onaylanmamış', { ttk1530Terms: { ...ttk, creditorPerformed: false } }, 'kendi borcunu yerine getirdiğini'],
+    ['TTK 1530: bilinmeyen dayanak', { ttk1530Terms: { ...ttk, basis: 'IHTAR' } }, 'basis'],
     ['bilinmeyen tür', { interestRateSchedule: [{ ...bankRow, kind: 'TCMB' }] }, 'kind'],
     ['dosyada olmayan ödeme', { paymentConversions: [{ paymentId: 'yok', paymentCurrency: 'TRY', rateDate: '2025-01-11', rate: 40, sourceReference: 'Sentetik bülten' }] }, 'bulunamadı'],
   ])('ret: %s → 400, talep oluşmaz', async (_name, body, text) => {

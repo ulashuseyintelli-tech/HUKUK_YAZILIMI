@@ -9,6 +9,8 @@ import {
   CLAIM_ITEM_TYPE_LABELS,
   INTEREST_ACCRUAL_STATUS_LABELS,
   INTEREST_START_PROVENANCE_LABELS,
+  TTK1530_BASIS_LABELS,
+  TTK1530_SUBJECT_LABELS,
   humanizeClaimItemName,
 } from "@/components/claim-item/claim-item-labels";
 import { getInterestReadDisplayLabel } from "@/lib/interest-type-resolver";
@@ -23,7 +25,7 @@ const unsupported = (): ApprovalSummaryResult => ({ kind: "unsafe", fields: [], 
 
 class UnknownValue extends Error {}
 
-type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions";
+type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions" | "ttk1530";
 
 /** Özetlenebilen alanlar (sıra = gösterim sırası). Listede olmayan alan → unsafe. */
 const FIELDS: { key: string; label: string; kind: Kind }[] = [
@@ -37,6 +39,7 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "interestRate", label: "Faiz oranı (%)", kind: "number" },
   { key: "interestRateSchedule", label: "Oran çizelgesi", kind: "rateSchedule" },
   { key: "paymentConversions", label: "Ödeme kuru", kind: "conversions" },
+  { key: "ttk1530Terms", label: "TTK 1530 koşulları", kind: "ttk1530" },
   { key: "noInterestReason", label: "Faiz işlememe gerekçesi", kind: "text" },
   { key: "noInterestConfirmedById", label: "Faizsizliği teyit eden", kind: "confirmer" },
   { key: "issueDate", label: "Kalemin günü", kind: "date" },
@@ -82,6 +85,15 @@ function recordRows(kind: "rateSchedule" | "conversions", value: unknown): strin
     .join("; ");
 }
 
+/** TTK m.1530 koşul kaydı; onaylayan bütün koşulları görür. Beklenmeyen biçim → unsafe. */
+function ttk1530Text(value: unknown): string {
+  if (!isRecord(value) || value.commercialEnterprises !== true || value.creditorPerformed !== true) throw new UnknownValue();
+  const subject = TTK1530_SUBJECT_LABELS[String(value.subject)];
+  const basis = TTK1530_BASIS_LABELS[String(value.basis)];
+  if (!subject || !basis || typeof value.sourceReference !== "string" || !value.sourceReference.trim()) throw new UnknownValue();
+  return `İki taraf da ticari işletme; alacaklı borcunu yerine getirdi; konu: ${subject}; ${basis}: ${trDay(value.basisDate)} (${value.sourceReference})`;
+}
+
 /** Karşılaştırma anahtarı: aynı anlamdaki iki değer aynı anahtarı verir (ör. tarih saat kısmı, "24" ile 24). */
 function comparable(kind: Kind, value: unknown): string {
   if (isEmpty(value)) return "";
@@ -92,6 +104,7 @@ function comparable(kind: Kind, value: unknown): string {
     return String(n);
   }
   if (kind === "rateSchedule" || kind === "conversions") return recordRows(kind, value);
+  if (kind === "ttk1530") return ttk1530Text(value);
   if (typeof value !== "string") throw new UnknownValue();
   return value;
 }
@@ -138,6 +151,8 @@ function display(kind: Kind, value: unknown): string {
     case "rateSchedule":
     case "conversions":
       return recordRows(kind, value);
+    case "ttk1530":
+      return ttk1530Text(value);
     case "confirmer":
       // Sunucu bu alanı talep edenin hesabıyla doldurur (faizsizlik beyanı); kimlik gösterilmez.
       return "Talep eden";

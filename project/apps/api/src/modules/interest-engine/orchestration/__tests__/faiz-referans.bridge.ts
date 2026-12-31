@@ -13,6 +13,7 @@ import { defaultInterestAccrualStatusForItemType } from '../../../claim-item/int
 import { assertKurusAmount } from '../../../claim-item/claim-amount.validator';
 import { assertFxClaimFields, type FxClaimFields } from '../../../case/fx-claim/fx-claim';
 import { parseClaimRateSchedule } from '../../calc-prep/claim-rate-records';
+import { parseTtk1530Terms } from '../../calc-prep/ttk1530-terms';
 import { InterestTypeCode } from '../../types/domain.types';
 import { verifiedRateCatalog } from '../../rates/verified-rate-catalog';
 import type { CaseBalanceResult } from '../case-balance.service';
@@ -96,7 +97,17 @@ function faizAlanlari(k: any, f: any, takip: string): Record<string, any> {
   if (k.kesinlesme?.gerekli) x.interestStartDateProvenance = 'JUDGMENT_FINALIZATION_DATE';
   const takipGununden = f.baslangic_durumu === 'ISTENMIYOR' || (!f.baslangic && k.kayitli_takip_oncesi_faiz?.length);
   if (takipGununden) x.interestStartDateProvenance = 'ENFORCEMENT_PROCEEDING_DATE';
-  return Object.assign(x, oranAlanlari(k, takip));
+  return Object.assign(x, oranAlanlari(k, takip), ttk1530Alanlari(sonEvre.ttk1530));
+}
+
+/** TTK m.1530 koşulları; biri eksikse ürün kaydı kabul etmez, kalemde alan boş kalır. */
+function ttk1530Alanlari(t: any): Record<string, any> {
+  if (!t) return {};
+  const kayit = {
+    commercialEnterprises: t.iki_ticari_isletme && t.tedarik && t.avukat_onayi, creditorPerformed: t.alacakli_ifa, subject: t.konu,
+    basis: t.odeme_suresi_sonu ? 'ODEME_SURESI' : 'FATURA', basisDate: t.odeme_suresi_sonu ?? t.fatura_alinma, sourceReference: 'Sentetik sözleşme / fatura',
+  };
+  return reddi(() => parseTtk1530Terms(kayit)) ? {} : { ttk1530Terms: kayit };
 }
 
 /** Sözleşme oranı ve kaynağı yazılı çizelge: kalemin bütün evreleri tek çizelgede yazılır. */
@@ -266,6 +277,8 @@ const DURMA_NEDENI: Record<string, (gun: string) => RegExp> = {
   BASLANGIC_KESINLESMEDEN_ONCE: () => /FINALITY_RECORD_MISSING/,
   DONEM_CAKISMASI: () => /RECORDED_INTEREST_PERIOD_AFTER_FILING|RECORDED_INTEREST_PERIODS_OVERLAP|RECORDED_INTEREST_START_INSIDE_PERIOD|CONTRACT_RATE_PERIODS_OVERLAP/,
   BASLANGIC_DAYANAK_YOK: () => /PRE_FILING_START_UNCONFIRMED/,
+  TTK1530_BASLANGIC_ERKEN: () => /TTK1530_START_TOO_EARLY/,
+  TTK1530_KOSUL_EKSIK: () => /TTK1530_TERMS_MISSING/,
   FAIZE_FAIZ_YASAK: () => /RECORDED_INTEREST_BEARS_INTEREST/,
   TBK121_ONAY_YOK: () => /RECORDED_INTEREST_BEARS_INTEREST/,
   KAYITLI_FAIZDEN_ONCE_ODEME: () => /PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST/,

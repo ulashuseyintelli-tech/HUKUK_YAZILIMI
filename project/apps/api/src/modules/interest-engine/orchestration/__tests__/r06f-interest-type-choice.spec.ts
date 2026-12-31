@@ -50,7 +50,7 @@ describe('K-10: "temerrüt" bir oran türü değildir', () => {
   });
 
   it('TTK 1530 açıkça seçilmişse kendi oranıyla çalışır; ödeme varken de', async () => {
-    const result = await balance({ items: [principal('p1', 36500, '2025-01-01', { interestTypeCode: 'TTK_1530' })], payments: [payment('o1', '2025-01-11', 600)], rates: RATES }, '2025-01-11');
+    const result = await balance({ items: [principal('p1', 36500, '2025-01-01', { interestTypeCode: 'TTK_1530', ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2024-12-31', sourceReference: 'Sentetik sözleşme m.3' } })], payments: [payment('o1', '2025-01-11', 600)], rates: RATES }, '2025-01-11');
     expect(result.currencyResults[0].result).toMatchObject({ totalInterest: 600, totalDue: 36500 });
   });
 });

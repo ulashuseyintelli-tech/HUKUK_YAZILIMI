@@ -6473,6 +6473,8 @@ model ClaimItem {
   // kur kaydı. Biçim ve kural: interest-engine/calc-prep/claim-rate-records.ts. Yazım yalnız onaylı kalem değişikliğiyle.
   interestRateSchedule Json?
   paymentConversions   Json?
+  // TTK m.1530 faizinin koşul kaydı (tek nesne). Biçim ve kural: interest-engine/calc-prep/ttk1530-terms.ts. Aynı onaylı yol.
+  ttk1530Terms         Json?
 
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026). YALNIZ itemType=ATTORNEY_FEE kalemde dolu olabilir
   // (DB CHECK kısıtı). NULL = bilinmiyor: açıklama / etiket / belge türünden ÇIKARIM yapılmaz, eski kayıtlar

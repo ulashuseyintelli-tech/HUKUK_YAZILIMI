@@ -347,7 +347,7 @@ describe('CaseBalanceService (G4c-1)', () => {
       }];
       const { service, rateProvider, computeBalanceSpy } = setup({
         caseRow: { interestType: 'YASAL', interestStartDate: new Date('2024-01-01') },
-        claimItems: [principal({ interestTypeCode: code, interestType: null })],
+        claimItems: [principal({ interestTypeCode: code, interestType: null, ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2024-12-31', sourceReference: 'Sentetik sözleşme m.3' } })],
         rates,
       });
 

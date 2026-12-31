@@ -104,3 +104,12 @@ export const OPENING_LIABILITY_KIND_LABELS: Record<string, string> = {
   PAYLI: "Paylı sorumluluk",
   TUTARLA_SINIRLI: "Tutarla sınırlı",
 };
+
+/** TTK m.1530 koşul kaydındaki seçimler (sunucu: ttk1530-terms.ts). */
+export const TTK1530_SUBJECT_LABELS: Record<string, string> = { MAL: "Mal", HIZMET: "Hizmet", ESER: "Eser" };
+export const TTK1530_BASIS_LABELS: Record<string, string> = {
+  ODEME_SURESI: "Sözleşmedeki ödeme süresinin son günü",
+  FATURA: "Faturanın alındığı gün",
+  TESLIM: "Malın ya da hizmetin teslim günü",
+  KABUL: "Kabul ya da gözden geçirme günü",
+};

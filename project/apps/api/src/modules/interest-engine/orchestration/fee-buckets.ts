@@ -32,6 +32,8 @@ const REASONS: Record<string, string> = {
   START_DATE_PROVENANCE_MISSING: 'faiz başlangıcının dayanağı seçilmemiş',
   START_DATE_MISSING: 'faiz başlangıç günü yazılmamış',
   ENFORCEMENT_DATE_MISSING: 'takip günü kayıtlı değil',
+  TTK1530_TERMS_MISSING: 'TTK m.1530 koşulları kayıtlı değil',
+  TTK1530_START_TOO_EARLY: 'faiz TTK m.1530’un izin verdiği ilk günden önce başlatılmış',
   FINALITY_RECORD_MISSING: 'faiz kesinleşmeden başlatılmış ama başlangıç gününe kadar kesinleşmiş ilam kaydı yok',
   INTEREST_END_BEFORE_START: 'faiz bitiş günü başlangıçtan sonra değil',
   FIXED_RATE_REQUIRED: 'sözleşme oranı yazılmamış',
@@ -113,6 +115,7 @@ export function buildFeeBuckets(
         interestStartDateProvenance: input.interestStartDateProvenance ?? null,
         interestPolicyHold: input.interestPolicyHold,
         rateSchedule: input.rateSchedule,
+        ttk1530: input.ttk1530,
       },
       { enforcementProceedingDate: ctx.filingDay, asOfDate: ctx.asOfDate, finalizationDays: finalizationDaysOf(input.metadata, ctx.finalizationDays) },
     );

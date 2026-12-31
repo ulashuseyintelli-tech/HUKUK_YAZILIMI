@@ -6,6 +6,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { turkeyCalendarDate, turkeyToday } from "@/lib/turkey-calendar";
 import { decimalInput, parseRateRows, sourceMissing, toRateRowForm, trDay, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
+import { TTK1530_BASIS_LABELS, TTK1530_SUBJECT_LABELS } from "./claim-item-labels";
 import { RateScheduleRows } from "./RateScheduleRows";
 
 /** Sunucudaki `paymentConversions` satırı; gün ve tutar sunucunun ödeme kaydından yazdığı bilgidir. */
@@ -19,11 +20,22 @@ export interface StoredPaymentConversion {
   paymentAmount?: number;
 }
 
+/** Sunucudaki `ttk1530Terms` kaydı. */
+export interface StoredTtk1530Terms {
+  commercialEnterprises: boolean;
+  creditorPerformed: boolean;
+  subject: string;
+  basis: string;
+  basisDate: string;
+  sourceReference: string;
+}
+
 export interface ClaimRecordItem {
   id: string;
   currency: string;
   interestRateSchedule?: ClaimRateRow[] | null;
   paymentConversions?: StoredPaymentConversion[] | null;
+  ttk1530Terms?: StoredTtk1530Terms | null;
   issueDate?: string | null;
   metadata?: { issueDateSource?: unknown } | null;
 }
@@ -246,6 +258,82 @@ export function FeeDayModal(props: ModalProps) {
         Dayanak (makbuz, karar ya da belge)
         <input id={`${id}-dayanak`} maxLength={300} value={dayanak} onChange={(e) => setDayanak(e.target.value)} className={ALAN} />
       </label>
+    </KayitPenceresi>
+  );
+}
+
+/** Ödeme süresi yazılıysa ertesi gün (+1); yoksa seçilen günü izleyen otuz günün sonu (+31). Sunucu kuralı: ttk1530-terms.ts. */
+const enErkenGun = (gun: string, ekle: number): string => {
+  const d = new Date(`${gun}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + ekle);
+  return trDay(d.toISOString().slice(0, 10));
+};
+
+export function Ttk1530Modal(props: ModalProps) {
+  const { item } = props;
+  const id = useId();
+  const kayitli = item.ttk1530Terms;
+  const [form, setForm] = useState({
+    taraflar: kayitli?.commercialEnterprises ?? false, ifa: kayitli?.creditorPerformed ?? false, konu: kayitli?.subject ?? "", dayanak: kayitli?.basis ?? "",
+    gun: kayitli?.basisDate ?? "", kaynak: kayitli?.sourceReference ?? "",
+  });
+  const guncelle = (patch: Partial<typeof form>) => setForm((onceki) => ({ ...onceki, ...patch }));
+  return (
+    <KayitPenceresi
+      {...props}
+      baslik="TTK 1530 koşulları"
+      aciklama="Geç ödeme faizi yalnız iki ticari işletme arasındaki mal ya da hizmet tedarikinde, alacaklı kendi borcunu yerine getirmişse istenir. Koşullar kayıtlı değilse hesap durur."
+      govde={() => {
+        if (!form.taraflar) return "İki tarafın da ticari işletme olduğunu onaylayın. Değilse başka bir faiz türü seçin.";
+        if (!form.ifa) return "Alacaklının kendi borcunu yerine getirdiğini onaylayın.";
+        if (!form.konu) return "Tedarikin konusunu seçin.";
+        if (!form.dayanak) return "Faiz başlangıcının dayandığı günü seçin.";
+        if (!form.gun) return "Dayanak günü yazın.";
+        if (sourceMissing(form.kaynak)) return "Kaynağı yazın (sözleşme maddesi, fatura ya da teslim belgesi).";
+        return {
+          ttk1530Terms: {
+            commercialEnterprises: true, creditorPerformed: true, subject: form.konu, basis: form.dayanak, basisDate: form.gun, sourceReference: form.kaynak.trim(),
+          },
+        };
+      }}
+    >
+      <label className="flex items-start gap-2 text-xs">
+        <input type="checkbox" checked={form.taraflar} onChange={(e) => guncelle({ taraflar: e.target.checked })} />
+        Alacaklı ve borçlu ticari işletme; alacak aralarındaki mal ya da hizmet tedarikinden doğdu
+      </label>
+      <label className="flex items-start gap-2 text-xs">
+        <input type="checkbox" checked={form.ifa} onChange={(e) => guncelle({ ifa: e.target.checked })} />
+        Alacaklı kendi borcunu yerine getirdi
+      </label>
+      <label htmlFor={`${id}-konu`} className="block text-xs">
+        Tedarikin konusu
+        <select id={`${id}-konu`} value={form.konu} onChange={(e) => guncelle({ konu: e.target.value })} className={ALAN}>
+          <option value="">Seçin</option>
+          {Object.entries(TTK1530_SUBJECT_LABELS).map(([kod, ad]) => <option key={kod} value={kod}>{ad}</option>)}
+        </select>
+      </label>
+      {(form.konu === "HIZMET" || form.konu === "ESER") && (
+        <p role="status" className="text-xs text-amber-800">Bu maddenin hizmet ve eser sözleşmesinde uygulanması tartışmalıdır; hesap uyarıyla yapılır.</p>
+      )}
+      <label htmlFor={`${id}-dayanak`} className="block text-xs">
+        Faiz başlangıcının dayandığı gün
+        <select id={`${id}-dayanak`} value={form.dayanak} onChange={(e) => guncelle({ dayanak: e.target.value })} className={ALAN}>
+          <option value="">Seçin</option>
+          {Object.entries(TTK1530_BASIS_LABELS).map(([kod, ad]) => <option key={kod} value={kod}>{ad}</option>)}
+        </select>
+      </label>
+      <label htmlFor={`${id}-gun`} className="block text-xs">
+        Dayanak gün
+        <input id={`${id}-gun`} type="date" value={form.gun} onChange={(e) => guncelle({ gun: e.target.value })} className={ALAN} />
+      </label>
+      {form.dayanak && form.gun && (
+        <p role="status" className="text-xs">Faiz en erken {enErkenGun(form.gun, form.dayanak === "ODEME_SURESI" ? 1 : 31)} gününden işler.</p>
+      )}
+      <label htmlFor={`${id}-kaynak`} className="block text-xs">
+        Kaynak (sözleşme maddesi, fatura ya da teslim belgesi)
+        <input id={`${id}-kaynak`} maxLength={300} value={form.kaynak} onChange={(e) => guncelle({ kaynak: e.target.value })} className={ALAN} />
+      </label>
+      <p className="text-xs text-muted-foreground">Sözleşmedeki ödeme süresi kural olarak altmış günü aşamaz (TTK m.1530/5). Aşıyorsa fatura, teslim ya da kabul gününü seçin.</p>
     </KayitPenceresi>
   );
 }

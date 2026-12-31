@@ -39,6 +39,7 @@ import {
 } from './invoice-claim-item.policy';
 import { interestWriteData, normalizeInterestWriteIntent } from './interest-write-admission';
 import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions } from '../interest-engine/calc-prep/claim-rate-records';
+import { parseTtk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { issueDateSourceOf, normalizeFeeDay } from './claim-item-fee-day';
 import { type ClaimItemWriteGateResult } from './claim-item-write-gate.service';
@@ -1364,6 +1365,7 @@ export class ClaimItemService {
         if (new Set(rows.map((row) => row.paymentId)).size !== rows.length) throw new ClaimRateRecordError('Aynı ödeme için birden çok kur yazılmış.');
         patch.paymentConversions = rows.length > 0 ? rows : null;
       }
+      if ('ttk1530Terms' in patch) patch.ttk1530Terms = parseTtk1530Terms(patch.ttk1530Terms);
     } catch (error) {
       if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
       throw error;
@@ -1487,6 +1489,8 @@ export class ClaimItemService {
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
+      // Yalnız doluysa: bu alan eklenmeden önce açılmış taleplerin görüntüsü aynı kalır
+      ...(item.ttk1530Terms == null ? {} : { ttk1530Terms: item.ttk1530Terms }),
       issueDate: this.toSnapshotDate(item.issueDate),
       issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,

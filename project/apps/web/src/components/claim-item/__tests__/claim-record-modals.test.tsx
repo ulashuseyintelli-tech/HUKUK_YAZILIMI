@@ -18,6 +18,7 @@ const m = api as unknown as Record<"get" | "put" | "getCaseCollections" | "getCa
 const ITEMS = [
   { id: "usd", itemType: "PRINCIPAL", amount: 1000, currency: "USD", description: "Sentetik dolar alacağı", interestAccrualStatus: "UNKNOWN" },
   { id: "tl", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik lira alacağı", interestAccrualStatus: "UNKNOWN" },
+  { id: "ttk", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik tedarik alacağı", interestAccrualStatus: "ACCRUES", interestTypeCode: "TTK_1530" },
   { id: "masraf", itemType: "EXPENSE", amount: 777.43, currency: "TRY", description: "Sentetik masraf", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null },
   { id: "vu", itemType: "ATTORNEY_FEE", amount: 777.43, currency: "TRY", description: "Sentetik vekâlet ücreti", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null, attorneyFeeBasis: null },
   { id: "teyitli", itemType: "ATTORNEY_FEE", amount: 10, currency: "TRY", description: "Sentetik teyitli ücret", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: "u1" },
@@ -86,6 +87,33 @@ describe("oran çizelgesi", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     expect(screen.getByLabelText("Yıllık oran (%)")).toHaveValue("40");
     expect(screen.getByRole("button", { name: "Onaya gönder" })).toBeEnabled();
+  });
+});
+
+describe("TTK 1530 koşulları", () => {
+  it("düğme yalnız bu faiz türünde; her koşul zorunlu, en erken gün yazılır, kayıt onaya gider", async () => {
+    await ac("ttk", "TTK 1530 koşulları");
+    expect(screen.getAllByRole("button", { name: "TTK 1530 koşulları" })).toHaveLength(1);
+    gonder();
+    await hata("ticari işletme olduğunu onaylayın");
+    fireEvent.click(screen.getByLabelText(/Alacaklı ve borçlu ticari işletme/));
+    gonder();
+    await hata("kendi borcunu yerine getirdiğini onaylayın");
+    fireEvent.click(screen.getByLabelText("Alacaklı kendi borcunu yerine getirdi"));
+    yaz("Tedarikin konusu", "HIZMET");
+    expect(screen.getByText(/tartışmalıdır/)).toBeInTheDocument();
+    gonder();
+    await hata("dayandığı günü seçin");
+    yaz("Faiz başlangıcının dayandığı gün", "FATURA");
+    yaz("Dayanak gün", "2025-01-05");
+    expect(screen.getByText("Faiz en erken 05.02.2025 gününden işler.")).toBeInTheDocument();
+    gonder();
+    await hata("Kaynağı yazın");
+    yaz(/^Kaynak/, " Sentetik fatura 7 ");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/ttk", {
+      ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: "HIZMET", basis: "FATURA", basisDate: "2025-01-05", sourceReference: "Sentetik fatura 7" },
+    }));
   });
 });
 

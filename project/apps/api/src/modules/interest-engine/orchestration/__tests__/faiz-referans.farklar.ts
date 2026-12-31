@@ -44,11 +44,9 @@ export const UYUSMAYAN: Record<string, BilinenFark> = {
 export const BAGLANAMAYAN: Record<string, BilinenFark> = {
   'AKDI-08': { motor: 'TRY 100000.00+0.00+22438.35=122438.35', neden: 'Bileşik faiz istemi için alan yok; motor yalnız basit faiz hesaplar.' },
   'FAIZE_FAIZ-04': { motor: 'DUR INTEREST_UNRESOLVED,RECORDED_INTEREST_BEARS_INTEREST', neden: 'TBK 121 onayı ve dayanağı için alan yok; işlemiş akdi faize onaylı faiz (404,38 TL) hesaplanamıyor, hesap nedeniyle duruyor.' },
-  'TTK_1530-04': { motor: 'TRY 48000.00+0.00+8823.45=56823.45', neden: 'TTK 1530 ödeme süresi / fatura alınma günü alanı yok; başlangıcın erken olduğu görülemiyor (nitelik uyarısı var).', uyari: 'TTK_1530_NATURE_UNCONFIRMED' },
-  'TTK_1530-05': { motor: 'TRY 48000.00+0.00+6442.52=54442.52', neden: 'TTK 1530 koşullarının onayı için alan yok (nitelik uyarısı var).', uyari: 'TTK_1530_NATURE_UNCONFIRMED' },
   'DOVIZ-15': { motor: 'DUR INTEREST_UNRESOLVED,UNSUPPORTED_INTEREST_TYPE', neden: 'Sterlin için devlet bankası mevduat faizi türü yok (yalnız USD ve EUR).' },
   'ILAM_FERI-02': { motor: 'TRY 365000.00+73000.00+32277.00=470277.00', neden: 'İlamda yazılı faiz türü kaleme bağlı bir alan değil (ilam kaydında dosya düzeyinde duruyor ve motor okumuyor); vekâlet ücretine avans istemi denetlenemiyor, yasal olmayan tür uyarı alıyor.', uyari: 'JUDGMENT_FEE_NOT_LEGAL_RATE' },
   'ODEME-14': { motor: 'TRY 0.00+0.00+0.00=0.00 (fazla 7756.00)', neden: 'Ödeme kaydında teminat niteliği yok; teminat ödeme diye yazılırsa borçtan düşer.' },
 };
 
-export const SAYILAR = { KURUSU_KURUSUNA: 105, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 49, UYUSMAYAN: 20, BAGLANAMAYAN: 7 } as const;
+export const SAYILAR = { KURUSU_KURUSUNA: 105, YALNIZ_YUVARLAMA: 10, DURMA_ESLESEN: 51, UYUSMAYAN: 20, BAGLANAMAYAN: 5 } as const;

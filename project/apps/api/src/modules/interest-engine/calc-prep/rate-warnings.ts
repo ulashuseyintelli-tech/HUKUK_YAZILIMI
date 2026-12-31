@@ -170,7 +170,7 @@ export function rateWarnings(
     }
 
     if (bucket.interestType === InterestTypeCode.TTK_1530) {
-      add('TTK_1530_NATURE_UNCONFIRMED', 'TTK m.1530 temerrüt faizi seçildi; alacağın bu maddeye giren mal ya da hizmet tedarikinden doğduğunu doğrulayın (hizmet ve eser sözleşmesinde uygulanması tartışmalıdır).');
+      if (bucket.ttk1530?.subject !== 'MAL') add('TTK_1530_NATURE_UNCONFIRMED', 'TTK m.1530 temerrüt faizi seçildi; alacağın bu maddeye giren mal ya da hizmet tedarikinden doğduğunu doğrulayın (hizmet ve eser sözleşmesinde uygulanması tartışmalıdır).');
       const avans = comparison.filter((rate) => rate.interestType === InterestTypeCode.COMMERCIAL_AVANS_3095_2_2);
       const cuts = [...new Set([...pieces.map((piece) => piece.from), ...avans.map((row) => row.validFrom).filter((from) => from > start && from < end)])].sort();
       const lower = cuts.find((day) => {

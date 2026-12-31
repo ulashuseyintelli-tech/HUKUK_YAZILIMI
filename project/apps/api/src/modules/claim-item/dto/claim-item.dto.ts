@@ -14,6 +14,7 @@ import { InterestTypeCode } from '@prisma/client';
 import type { ClaimSummaryCurrencyStatus, ClaimSummaryTotals } from '../claim-summary-currency';
 import { AttorneyFeeBasis } from '../attorney-fee-basis';
 import { CLAIM_RATE_KINDS, type ClaimRateKind } from '../../interest-engine/calc-prep/claim-rate-records';
+import { TTK1530_BASES, TTK1530_SUBJECTS } from '../../interest-engine/calc-prep/ttk1530-terms';
 import { IsKurusAmount } from '../claim-amount.validator';
 import { IsClaimDescription } from '../claim-description.validator';
 
@@ -225,6 +226,27 @@ export class PaymentConversionDto {
   sourceReference: string;
 }
 
+// TTK m.1530 geç ödeme faizinin koşulları (kural: interest-engine/calc-prep/ttk1530-terms.ts)
+export class Ttk1530TermsDto {
+  @IsBoolean()
+  commercialEnterprises: boolean;
+
+  @IsBoolean()
+  creditorPerformed: boolean;
+
+  @IsIn(TTK1530_SUBJECTS)
+  subject: (typeof TTK1530_SUBJECTS)[number];
+
+  @IsIn(TTK1530_BASES)
+  basis: (typeof TTK1530_BASES)[number];
+
+  @IsDateString({ strict: true })
+  basisDate: string;
+
+  @IsString()
+  sourceReference: string;
+}
+
 // Alacak Kalemi Güncelleme DTO
 export class UpdateClaimItemDto {
   @IsOptional()
@@ -291,6 +313,12 @@ export class UpdateClaimItemDto {
   @ValidateNested({ each: true })
   @Type(() => PaymentConversionDto)
   paymentConversions?: PaymentConversionDto[];
+
+  // TTK m.1530 koşul kaydı; `null` kaydı kaldırır. Onaya gider.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => Ttk1530TermsDto)
+  ttk1530Terms?: Ttk1530TermsDto | null;
 
   // Masraf / yan alacağın borca girdiği gün ve dayanağı; ikisi birlikte gönderilir (kural: claim-item-fee-day.ts).
   @IsOptional()

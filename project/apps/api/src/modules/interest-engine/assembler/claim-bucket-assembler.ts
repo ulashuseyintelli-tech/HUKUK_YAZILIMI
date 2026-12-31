@@ -63,6 +63,8 @@ export interface ClaimItemInput {
   isVirtual?: boolean;
   /** Kaleme bağlı, kaynağı yazılı oran çizelgesi (kesir). */
   rateSchedule?: ClaimBucket['rateSchedule'];
+  /** TTK m.1530 koşul kaydı. */
+  ttk1530?: ClaimBucket['ttk1530'];
   /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
   paymentConversions?: PaymentConversionRow[];
   /** Alacağın dayandığı çek / senet kaydı. */
@@ -207,6 +209,9 @@ export type PrincipalStopCode =
   | 'CHECK_PENALTY_LIMIT'
   /** Akdi ve temerrüt oran satırları aynı günlere yazılmış (orchestration/principal-record-check.ts). */
   | 'CONTRACT_RATE_PERIODS_OVERLAP'
+  // TTK m.1530 koşulları kayıtlı değil / başlangıç kanunun ilk gününden önce (ttk1530-terms)
+  | 'TTK1530_TERMS_MISSING'
+  | 'TTK1530_START_TOO_EARLY'
   /** Faiz takipten önce başlıyor; ne dayanağı ne kayıtlı işlemiş faiz var (orchestration/recorded-interest.ts). */
   | 'PRE_FILING_START_UNCONFIRMED';
 
@@ -674,6 +679,7 @@ function buildPrincipalBucket(
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
     ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
+    ...(item.ttk1530 ? { ttk1530: item.ttk1530 } : {}),
   };
 
   // E-G2b WIRING: requiresFixedRate ise interestRate(%) → fixedRate(0-1)

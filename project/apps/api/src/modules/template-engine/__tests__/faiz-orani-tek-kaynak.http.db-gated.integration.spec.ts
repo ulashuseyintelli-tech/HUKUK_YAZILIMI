@@ -96,6 +96,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
   interface ItemInput {
     amount?: number;
     code?: string;
+    ttk1530?: Record<string, unknown>;
     type?: string;
     rate?: number;
     /** Kaynağı yazılı oran çizelgesi (döviz alacağında zorunlu). */
@@ -141,7 +142,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
           ...(item.noInterest
             ? { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin[k], noInterestConfirmedAt: new Date() }
             : {
-                interestType: item.type, interestTypeCode: item.code, interestRate: item.rate, interestRateSchedule: item.schedule,
+                interestType: item.type, interestTypeCode: item.code, interestRate: item.rate, interestRateSchedule: item.schedule, ttk1530Terms: item.ttk1530,
                 interestStartDate: item.undated ? null : day(item.start ?? caseDate),
                 interestStartDateProvenance: item.undated ? (item.undated === 'TAKIP' ? 'ENFORCEMENT_PROCEEDING_DATE' : null) : 'MANUAL_LAWYER_CONFIRMED',
                 interestAccrualStatus: 'ACCRUES',
@@ -427,7 +428,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     });
 
     it('oran satırı sonradan eklenince belge ve hesap motoru aynı anda aynı satırı görür (süreç içi eski sonuç yok)', async () => {
-      const caseId = await mkCase('a', '2026-08-15', [{ code: 'TTK_1530' }]);
+      const caseId = await mkCase('a', '2026-08-15', [{ code: 'TTK_1530', ttk1530: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2026-08-14', sourceReference: 'Sentetik sözleşme m.3' } }]);
       const before = await get(`/interest-engine/case/${caseId}/balance?asOfDate=2026-09-30`);
       expect(before.body.currencyResults[0].result).toBeNull(); // oran yok: hesap durur
       const rateId = await mkRate('TTK_1530', 0.43, '2026-01-01', '2026-12-31');
@@ -665,7 +666,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
         const early = await mkRate('TTK_1530', 0.24, '2026-01-01', '2026-07-30');
         const late = await mkRate('TTK_1530', 0.31, '2026-07-31', '2099-12-31');
         try {
-          const caseId = await mkCase('a', '2026-07-01', [{ code: 'TTK_1530', start: '2026-01-15', due: '2026-01-15' }], SENET);
+          const caseId = await mkCase('a', '2026-07-01', [{ code: 'TTK_1530', start: '2026-01-15', due: '2026-01-15', ttk1530: { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'ODEME_SURESI', basisDate: '2026-01-14', sourceReference: 'Sentetik sözleşme m.3' } }], SENET);
           await expectClause(caseId, 'vade tarihinden');
           await expectLetters(caseId, 36_500 + 24 * 197 + 31 * daysFrom('2026-07-31')); // 15.01 – 30.07.2026: 197 gün
         } finally {
