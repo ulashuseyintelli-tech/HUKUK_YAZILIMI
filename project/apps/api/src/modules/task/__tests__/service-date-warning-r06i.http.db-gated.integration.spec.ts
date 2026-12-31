@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { createServiceDayWorld, utcDay } from "../../../../test/service-day-world";
+import { withSingleConnectionApp } from "../../../../test/single-connection-app";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditModule } from "../../audit/audit.module";
 import { DebtorModule } from "../../debtor/debtor.module";
@@ -118,6 +119,31 @@ describeDb("S35-A — tebliğ günü düzelince görev uyarısı", () => {
     expect(await warnings(row.id)).toMatchObject([{ tebligatId: id, newDay: null, resolvedAt: null, createdById: w.u.link }]);
     await decide("APPLICABLE");
     expect((await warnings(row.id)).map((x) => x.resolution)).toEqual(["REVERTED"]);
+  });
+
+  it("süreyi yenileyen yazımlar tek bağlantıyla da tamamlanır: gönderim günü, adres kararı, tarih düzeltmesi, posta sonucu (D05-Y2)", async () => {
+    const { t, id } = await setup();
+    const fresh = await t.send();
+    const mernis = await createServiceDayWorld(db, app, w);
+    await mernis.assignLawyer();
+    const muhtar = await mernis.send(mernis.toMernis);
+    expect((await mernis.result(muhtar, { pttResult: "MUHTARLIGA_BIRAKILDI", muhtarlikDate: "2026-12-14", ilanDate: "2026-12-14" })).status).toBe(201);
+    const wide = app;
+    await withSingleConnectionApp(() => buildScopeApp(() => db, [AuditModule, DebtorModule, TebligatModule, TaskModule]), async (narrow) => {
+      app = narrow;
+      try {
+        for (const sentAt of ["2026-12-20", "2026-12-10"]) expect([sentAt, (await put(`/tebligat/${id}`, { sentAt })).status]).toEqual([sentAt, 200]);
+        for (const tk21_2Eligibility of ["NOT_APPLICABLE", "APPLICABLE"]) {
+          const address = await db.debtorAddress.findFirstOrThrow({ where: { debtorId: mernis.debtorId, type: "MERNIS" } });
+          const res = await put(`/addresses/${address.id}/eligibility`, { expectedUpdatedAt: address.updatedAt.toISOString(), basis: "Sentetik karar", tk21_2Eligibility });
+          expect([tk21_2Eligibility, res.status]).toEqual([tk21_2Eligibility, 200]);
+        }
+        expect((await t.correct(id, { deliveredDate: "2026-12-14", reason })).status).toBe(201);
+        expect((await t.result(fresh, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-12-16" })).status).toBe(201);
+      } finally {
+        app = wide;
+      }
+    });
   });
 
   it("ikinci düzeltme tek uyarı bırakır; ilk güne dönülürse uyarı düşer", async () => {

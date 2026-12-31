@@ -2,7 +2,7 @@ import type { Prisma, Tebligat } from "@prisma/client";
 import { limited } from "@/common/f03-boundary";
 import { calendarDay, showDay } from "../legal-deadline/execution-period";
 import { LegalDeadlineService } from "../legal-deadline/legal-deadline.service";
-import type { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
+import type { LegalPeriodCalculationService, PeriodDb } from "../legal-deadline/legal-period-calculation.service";
 import { noticeRecordOf } from "../legal-deadline/notice-record";
 import { DELIVERY_STATUSES, writesDebtorCard } from "./service-status-history";
 import { isOneHeirNotice, storedDecision } from "../tebligat/recipient-decision";
@@ -132,7 +132,7 @@ export async function withheldTermOf(db: TermDb, tenantId: string, row: Notice):
 }
 
 /** Tebliğ yapılmış sayılan evrakın süresi; tebliğ yapılmamışsa null. Muhatap kararıyla kapanan incelemede gün belirsiz olduğu söylenir. */
-export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string, row: Notice): Promise<ServiceTerm | null> {
+export async function noticeTerm(db: TermDb & PeriodDb, periods: Periods, tenantId: string, row: Notice): Promise<ServiceTerm | null> {
   if (closedWithoutDay(row)) return review(CLOSED_WITHOUT_DAY, row.id);
   if (!isServed(row)) return null;
   const legal = legalServiceDayOf(row);
@@ -147,7 +147,7 @@ export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string,
     };
   }
   if (limited || !periods) return review("Bu kurulumda süre hesaplanmaz.", row.id, serviceDay);
-  const term = await periods.termFor(tenantId, row.caseId, legal);
+  const term = await periods.termFor(tenantId, row.caseId, legal, db);
   if (!term) return review(`Tebliğ günü ${show(serviceDay)}, ancak bu takip türünün süresi programda kayıtlı değil.`, row.id, serviceDay);
   const objection = term.objectionDays != null;
   const days = `Tebliğ günü ${showDay(legal)}, ilk hesap günü ${showDay(term.firstDay)}, ${objection ? "itiraz için " : ""}kanuni son gün ${showDay(term.lastDay)}.`;
@@ -166,7 +166,7 @@ type Card = { id: string; caseId: string; serviceStatus?: string | null; deliver
  * bekleyen evrak, karttaki günün evraktan farklı olması ve evraka dayanmayan kart tarihi avukat incelemesidir: gün seçilmez.
  */
 export async function serviceTermsOf(
-  db: Pick<Prisma.TransactionClient, "tebligat" | "caseDebtor" | "debtorAddress" | "debtorAddressHistory" | "debtor">, periods: Periods, tenantId: string, caseId: string, cards: Card[],
+  db: Pick<Prisma.TransactionClient, "tebligat" | "caseDebtor" | "debtorAddress" | "debtorAddressHistory" | "debtor"> & PeriodDb, periods: Periods, tenantId: string, caseId: string, cards: Card[],
 ): Promise<Map<string, ServiceTerm>> {
   const terms = new Map<string, ServiceTerm>();
   if (!cards.length) return terms;

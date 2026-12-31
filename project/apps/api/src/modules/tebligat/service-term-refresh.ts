@@ -55,7 +55,7 @@ export async function refreshServiceTerm(
     const description = `${NOT_CALCULATED} Evrakta tebliğ günü belli, borçlu kartında yazılı değil. Evrakta "Tebliğ tarihini düzelt" düğmesine basıp gerekçeyle kaydedin; kart da güncellenir.`;
     await openTk212ReviewTask(tx, { tenantId, caseId: row.caseId, tebligatId: row.id, kind: "TERM", description });
   } else await closeTk212ReviewTask(tx, tenantId, row.id);
-  const objectionDays = term.status === "OK" ? (await services.periods?.termFor(tenantId, row.caseId, new Date(term.serviceDay!)))?.objectionDays : null;
+  const objectionDays = term.status === "OK" ? (await services.periods?.termFor(tenantId, row.caseId, new Date(term.serviceDay!), tx))?.objectionDays : null;
   const latest = await tx.serviceOccurrence.findFirst({ where: { tenantId, sourceTebligatId: row.id }, orderBy: { recordedAt: "desc" } });
   if (!objectionDays || latest?.status !== "ACTIVE" || !(latest.serviceRegimeCode || latest.sourceCode === TK_32_DECLARED) || !latest.addressTypeAtOccurrence) return;
   await services.deadlines?.calculateInTransaction(tx, { tenantId, serviceOccurrenceId: latest.id, calculationVersion: CALCULATION_VERSION, objectionPeriodDays: objectionDays }, row.id);

@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger } from "@nestjs/common";
-import { NextActionType, ProceedingType } from "@prisma/client";
+import { NextActionType, Prisma, ProceedingType } from "@prisma/client";
 import { LegalDeadlineService } from "./legal-deadline.service";
 import { ProceedingClassificationService } from "./proceeding-classification.service";
 import { addCalendarDays, calendarDay, executionPeriod, type ExecutionPeriod } from "./execution-period";
@@ -57,6 +57,9 @@ export type CanonicalLegalPeriodResult =
     };
 
 const MAX_CALLER_SUPPLIED_PERFORMANCE_DAYS = 365;
+
+/** Süre hesabının okuduğu tablolar. */
+export type PeriodDb = Pick<Prisma.TransactionClient, "case" | "caseCollateral" | "ownerConfirmation">;
 
 @Injectable()
 export class LegalPeriodCalculationService {
@@ -133,15 +136,16 @@ export class LegalPeriodCalculationService {
    * Hukuki tebliğ gününe göre sürenin ilk günü, son günü ve tatil notu; borçlu kartı, uyarı, görev ve kayıtlı süre buradan okur (owner
    * kararı 27.12.2026, soru 27 ve 71). Gün sayısı takip türü kuralından gelir: itiraz süresi, kuralda itiraz yoksa kuralın süresi. Kural
    * yoksa ya da süreyi mahkeme / icra müdürü belirliyorsa null; tahmin üretilmez. Takvim onayı yoksa süre yine hesaplanır, `calendarNote`
-   * bunu söyler (owner talimatı 31.12.2026, S35-A).
+   * bunu söyler (owner talimatı 31.12.2026, S35-A). `db`: çağıranın açık işlemi; verilirse ikinci bağlantı istenmez.
    */
-  async termFor(tenantId: string, caseId: string, serviceDay: Date): Promise<(ExecutionPeriod & { objectionDays: number | null; calendarNote: string | null }) | null> {
-    const classification = await this.proceedingClassificationService.resolveProceedingClassification(tenantId, caseId);
+  async termFor(tenantId: string, caseId: string, serviceDay: Date, db?: PeriodDb): Promise<(ExecutionPeriod & { objectionDays: number | null; calendarNote: string | null }) | null> {
+    const classification = await this.proceedingClassificationService.resolveProceedingClassification(tenantId, caseId, db);
     const rule = classification && resolveLegalPeriodRule(classification.proceedingType, classification.subTypeCode);
     if (!rule || rule.requiresCallerSuppliedPerformanceDays) return null;
     const days = rule.objectionDays ?? maxOf(rule.paymentDays, rule.vacateDays, rule.performanceDays, rule.complaintDays);
     const period = executionPeriod(calendarDay(serviceDay), days);
-    const waiting = this.prisma ? await unapprovedCalendarYears(this.prisma, tenantId, period.firstDay, period.lastDay) : [];
+    const reader = db ?? this.prisma;
+    const waiting = reader ? await unapprovedCalendarYears(reader, tenantId, period.firstDay, period.lastDay) : [];
     return { ...period, objectionDays: rule.objectionDays, calendarNote: calendarApprovalNote(waiting) };
   }
 
