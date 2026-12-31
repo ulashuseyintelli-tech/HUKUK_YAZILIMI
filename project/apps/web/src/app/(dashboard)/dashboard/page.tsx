@@ -253,14 +253,14 @@ export default function DashboardPage() {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div>
           <h1 className="text-lg font-bold">Dashboard</h1>
           <p className="text-xs text-muted-foreground">Otomasyon durumu</p>
           {/* K-EK-09: dosya sayaçları (istatistik kartları ve özet şeridi) dosya görünüm kapsamındadır; kapsamı sunucu yazar */}
           <p className="text-xs text-muted-foreground">Dosya sayaçları <ViewScopeBadge area="cases" /></p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => updateSettings({ dashboardLocked: !settings.dashboardLocked })}
             className={`flex items-center gap-1 text-xs px-2 py-1 rounded-lg ${

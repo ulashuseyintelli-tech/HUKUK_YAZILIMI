@@ -1387,11 +1387,11 @@ function OfficeSettingsInner() {
             <span>İzin durumları yüklenemedi.</span>
             <button type="button" onClick={() => void leave.refresh()} className="underline underline-offset-2">İzin durumlarını yenile</button>
           </div>}
-          <div className="flex gap-4">
+          <div className="flex flex-col lg:flex-row gap-4">
             {/* Büro & Banka — mavi/kurumsal */}
             <div className="flex-1 min-w-0 bg-blue-50/30 border border-slate-200 border-t-[3px] border-t-blue-500 rounded-2xl p-4 shadow-sm">
               <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-blue-800 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-500" />BÜRO &amp; BANKA</p>
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {readState.office !== "ready" ? (
                   <BlockedCard icon={<Building2 className="h-4 w-4 text-blue-600" />} title="Büro Bilgileri" borderClass="border-blue-200" iconBgClass="bg-blue-100/70" state={readState.office} onRetry={() => retryRead("office")} />
                 ) : (
@@ -1440,7 +1440,7 @@ function OfficeSettingsInner() {
             {/* Bildirim Kanalları — emerald/bağlantı */}
             <div className="flex-1 min-w-0 bg-teal-50/30 border border-slate-200 border-t-[3px] border-t-teal-500 rounded-2xl p-4 shadow-sm">
               <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-teal-800 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-teal-500" />BİLDİRİM KANALLARI</p>
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {readState.smtp !== "ready" ? (
                   <BlockedCard icon={<Mail className="h-4 w-4 text-teal-600" />} title="SMTP" borderClass="border-teal-200" iconBgClass="bg-teal-100/70" state={readState.smtp} onRetry={() => retryRead("smtp")} />
                 ) : (
@@ -1479,7 +1479,7 @@ function OfficeSettingsInner() {
           {/* Kadro & Operasyon — indigo/operasyon */}
           <div className="bg-indigo-50/30 border border-slate-200 border-t-[3px] border-t-indigo-500 rounded-2xl p-4 shadow-sm">
             <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-indigo-800 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-indigo-500" />KADRO &amp; OPERASYON</p>
-            <div className="flex gap-4 items-start">
+            <div className="flex flex-col lg:flex-row gap-4 lg:items-start">
               <div className="flex-1 min-w-0 bg-white border border-indigo-200 rounded-xl overflow-hidden flex flex-col">
                 <div className="flex items-center gap-2.5 px-4 py-2.5 border-b border-stone-200 bg-stone-50/60">
                   <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-100/70"><Users className="h-4 w-4 text-indigo-600" /></span>
@@ -2661,7 +2661,7 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
           
           {/* Genel Ayarlar */}
           <div className="flex flex-col gap-3 pt-2 border-t">
-            <div className="flex gap-4">
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
               <label className="flex items-center gap-1"><input type="checkbox" checked={form.canSign} onChange={e => setForm({...form, canSign: e.target.checked})} />İmza yetkisi</label>
               <label className="flex items-center gap-1"><input type="checkbox" checked={form.canAppearInUyap} onChange={e => setForm({...form, canAppearInUyap: e.target.checked})} />UYAP</label>
               {(form.lawyerRank === 'PARTNER' || form.lawyerRank === 'MANAGER') && (

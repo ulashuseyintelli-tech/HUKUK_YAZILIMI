@@ -733,7 +733,8 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    // Telefonda rehber ile seçili borçlular alt alta dizilir ve adım kayar; geniş ekranda iki sütun.
+    <div data-testid="debtor-step" className="h-full flex flex-col overflow-y-auto md:overflow-hidden">
       {/* 🧠 Akıllı Borçlu Sihirbazı - Kompakt Üst Panel */}
       {!showWizard && !wizardResult && (
         <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-yellow-50 border border-amber-200 rounded-lg p-2 mb-2 flex-shrink-0">
@@ -1092,7 +1093,7 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
         </div>
       )}
 
-      <div className="flex-1 grid grid-cols-2 gap-2 min-h-0 overflow-hidden">
+      <div className="shrink-0 md:shrink md:flex-1 grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0 md:overflow-hidden">
         {/* Sol Panel: Borçlu Rehberi */}
         <div className="border rounded p-2 flex flex-col min-h-0 overflow-hidden">
           <h3 className="font-medium mb-1 flex items-center gap-1 text-xs flex-shrink-0">
