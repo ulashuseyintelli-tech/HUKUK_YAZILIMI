@@ -29,7 +29,7 @@ import { paymentOrderNoticeText } from '../payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { CaseModule } from '../../case/case.module';
 import { DocumentModule } from '../../document/document.module';
@@ -88,7 +88,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
 
   const mkRate = async (interestType: string, annualRate: number, validFrom: string, validTo: string | null) =>
     (
-      await db.rateSchedule.create({
+      await sentetikOranYaz(db, {
         data: {
           ...SENTETIK_DOGRULAMA,
           tenantId: office.a, interestType, annualRate, validFrom: day(validFrom), validTo: validTo ? day(validTo) : SENTETIK_ORAN_SONU,

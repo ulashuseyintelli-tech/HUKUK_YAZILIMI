@@ -15,7 +15,7 @@ import * as request from 'supertest';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -123,7 +123,7 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     await prisma.tenant.create({ data: { id: tenantId, name: `CI ACILIS ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `CI ACILIS ${label} Büro` } });
     officeIds.add(office.id);
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
         ...SENTETIK_DOGRULAMA,
         tenantId: office.id,

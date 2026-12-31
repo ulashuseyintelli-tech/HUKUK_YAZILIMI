@@ -19,7 +19,7 @@
  */
 import { PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import {
   runSyntheticScenarioDiagnostic,
   runOrganicReadinessDiagnostic,
@@ -122,7 +122,7 @@ async function seedLegalRateForScenario(
 ): Promise<void> {
   await prisma.office.create({ data: { id: tenantId, tenantId, name: `W0.3 Diagnostic Office (${tenantId})` } });
   for (const [index, row] of rows.entries()) {
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
         ...SENTETIK_DOGRULAMA,
         tenantId,

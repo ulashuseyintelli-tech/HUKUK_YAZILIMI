@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp } from '../../../../../test/p3-scope-world';
+import { onayliAday, onayliOranSil } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { RateScheduleService } from '../../rate-schedule.service';
 import { InterestTypeCode } from '../../types/domain.types';
@@ -41,7 +42,7 @@ describeDb('GET /interest-rates (gerçek HTTP + tek kullanımlık PostgreSQL)', 
   afterAll(async () => {
     await app?.close();
     await db.permissionGrant.deleteMany({ where: { tenantId: { in: tenants } } });
-    await db.rateSchedule.deleteMany({ where: { tenant: { tenantId: { in: tenants } } } });
+    await onayliOranSil(db, tenants);
     await db.tenant.deleteMany({ where: { id: { in: tenants } } });
     await db.$disconnect();
   });
@@ -50,8 +51,8 @@ describeDb('GET /interest-rates (gerçek HTTP + tek kullanımlık PostgreSQL)', 
     const [own, other] = [await world(), await world()];
     const legal = verifiedRateCatalog(InterestTypeCode.LEGAL_3095);
     const service = new RateScheduleService(db as never);
-    await service.addRate(legal[legal.length - 1], own.officeId, { actor: 'test', approvedById: own.admin, reason: 'ilk yükleme' });
-    await service.addRate(legal[0], other.officeId, { actor: 'test', approvedById: other.admin });
+    await service.addRate(await onayliAday(db, own.officeId, legal[legal.length - 1], own.admin), own.officeId, { actor: 'test', approvedById: own.admin, reason: 'ilk yükleme' });
+    await service.addRate(await onayliAday(db, other.officeId, legal[0], other.admin), other.officeId, { actor: 'test', approvedById: other.admin });
 
     const response = await list(own.user);
     expect(response.status).toBe(200);

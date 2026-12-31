@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -177,7 +177,7 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     const legalRate = async (tenantId: string) => {
       const office = await prisma.office.findFirstOrThrow({ where: { tenantId } });
       officeIds.add(office.id);
-      await prisma.rateSchedule.create({
+      await sentetikOranYaz(prisma, {
         data: {
           ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'LEGAL_3095', annualRate: '0.240000', validFrom: day('2024-06-01'), validTo: SENTETIK_ORAN_SONU,
           source: 'MANUAL', sourceRef: 'sentetik test oranı', versionHash: `secim-${randomUUID()}`,

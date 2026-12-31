@@ -1,4 +1,4 @@
-import { assertNafakaMonthFree, assertNafakaPeriods, type NafakaPeriodInput } from './nafaka-period';
+import { assertNafakaMonthFree, assertNafakaMonthUnchanged, assertNafakaPeriods, type NafakaPeriodInput } from './nafaka-period';
 import type { CommissionBasis } from '../claim-item/commission-basis';
 import { recordedCommission } from '../interest-engine/orchestration/negotiable-instrument-rules';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Inject, forwardRef, Optional } from "@nestjs/common";
@@ -193,7 +193,7 @@ import {
   createCollectionMutationTrace,
   logCollectionMutationInTransaction,
 } from "../collection/collection-audit";
-import type { DebtDesignation } from "../collection/debt-designation";
+import { assertReceiptOfDesignationKept, type DebtDesignation } from "../collection/debt-designation";
 import { assertUpdateNotSecurityDeposit } from "../case-security-deposit/security-deposit-text";
 // RFA-016: case.create içindeki inline taraf oluşturma artık bu guard'lı servislere devredilir
 // (tx.client/lawyer/debtor.create duplicate guard'ı atlıyordu → Şükrü-deseninin dış-kapı hali).
@@ -5722,6 +5722,7 @@ export class CaseService {
       }
 
       // Bütün retler ilk yazımdan ÖNCE verilir.
+      assertNafakaMonthUnchanged(claimItem?.nafakaPeriodKey, data.nafakaPeriodKey);
       const plan = planDueCanonicalUpdate({
         due,
         claimItem,
@@ -6319,6 +6320,7 @@ export class CaseService {
           : COLLECTION_METADATA_UPDATE_FIELDS,
         ["date", "valueDate"],
       );
+      assertReceiptOfDesignationKept(collection, updateData);
       const changedFields = changedCollectionFields(collection as unknown as Record<string, unknown>, updateData);
       if (changedFields.length === 0) return collection;
       assertUpdateNotSecurityDeposit(changedFields, updateData, confirmedNotSecurityDeposit);

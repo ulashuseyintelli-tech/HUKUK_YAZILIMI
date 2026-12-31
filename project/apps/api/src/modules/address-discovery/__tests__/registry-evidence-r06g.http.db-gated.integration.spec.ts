@@ -36,8 +36,8 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
   const http = scopeHttp(() => app);
   const put = (path: string, body: object, user: string = w.u.link) => request(app.getHttpServer()).put(path).set("x-test-user-id", user).send(body);
   /** Teyit kaydı silinemez; son kayıt geçerlidir. */
-  const decide = (row: ReviewedRegistryRow, decision = "CONFIRMED", hash = contentHash(registryRowContent(row)), tenantId = w.tA) =>
-    db.ownerConfirmation.create({ data: { tenantId, subject: registryRowSubject(row), contentHash: hash, content: {}, decision, decidedById: w.u.link } });
+  const decide = (row: ReviewedRegistryRow, decision = "CONFIRMED", hash = contentHash(registryRowContent(row)), tenantId = w.tA, decidedById = w.u.link) =>
+    db.ownerConfirmation.create({ data: { tenantId, subject: registryRowSubject(row), contentHash: hash, content: {}, decision, decidedById } });
   const daysAgo = (n: number) => turkeyCalendarDate(new Date(Date.now() - n * 86_400_000));
 
   let sequence = 0;
@@ -90,7 +90,9 @@ describeDb("soru 24-B — nüfus adres yanıtından karar", () => {
     try {
       const fresh = (await db.tenant.create({ data: { id: `test-teyitsiz-${w.suffix}`, name: "Sentetik", slug: `test-teyitsiz-${w.suffix}` } })).id;
       expect([...(await confirmedRegistryRows(db, fresh))]).toEqual([]);
-      await decide(29, "CONFIRMED", undefined, fresh);
+      // Kararı büronun kendi kişisi verir; başka büronun kişisini veritabanı kabul etmez
+      const decider = await db.user.create({ data: { tenantId: fresh, email: `teyit-${w.suffix}@example.test`, name: "Sentetik", surname: "Kişi", passwordHash: "x" } });
+      await decide(29, "CONFIRMED", undefined, fresh, decider.id);
       expect([...(await confirmedRegistryRows(db, fresh))]).toEqual([29]);
       await db.tenant.delete({ where: { id: fresh } });
     } finally {

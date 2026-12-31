@@ -162,6 +162,21 @@ describe("ClaimItemPanel — PR-5c metadata-only edit", () => {
     expect(alertSpy).toHaveBeenCalledWith("Yüksek etkili alacak kalemi değişikliği onaya gönderildi.");
   });
 
+  it("boşaltılan vade sessizce yok sayılmaz: açık null olarak onaya gider", async () => {
+    vi.spyOn(window, "alert").mockImplementation(() => {});
+    get.mockImplementation((url: string) => Promise.resolve({ data: { data: url.endsWith("/summary") ? null : [{ id: "i9", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik", status: "ACTIVE", dueDate: "2026-01-05T00:00:00.000Z" }] } }));
+    put.mockResolvedValueOnce({ data: { data: { approvalRequired: true, approvalRequestId: "appr-2" } } });
+    const { container } = render(<ClaimItemPanel caseId="c1" readOnly metadataEdit />);
+    await waitFor(() => expect(screen.getByText("Düzenle")).toBeTruthy());
+    fireEvent.click(screen.getByText("Düzenle"));
+    const dueDate = container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect(dueDate.value).toBe("2026-01-05");
+    fireEvent.change(dueDate, { target: { value: "" } });
+    fireEvent.click(screen.getByText("Onaya Gönder"));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put.mock.calls[0]).toEqual(["/claim-items/i9", expect.objectContaining({ dueDate: null })]);
+  });
+
   it("delete aksiyonu silindi mesajı yerine approval request sonucunu gösterir", async () => {
     const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
     vi.spyOn(window, "confirm").mockReturnValue(true);

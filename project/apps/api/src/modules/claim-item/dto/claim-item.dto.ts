@@ -320,9 +320,10 @@ export class UpdateClaimItemDto {
   @IsDateString({ strict: true })
   interestEndDate?: string | null;
 
+  // `null` vadeyi boşaltır (onaydan geçer); aylık nafaka kaleminde reddedilir.
   @IsOptional()
   @IsDateString({ strict: true })
-  dueDate?: string;
+  dueDate?: string | null;
 
   @IsOptional()
   @IsEnum(InterestAccrualStatus)

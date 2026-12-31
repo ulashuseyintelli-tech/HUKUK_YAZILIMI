@@ -2,7 +2,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
-import { SENTETIK_DOGRULAMA } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { assertCollectedStatusIsBacked } from '../../claim-item/claim-item-lifecycle-contract';
 import { ClaimItemService } from '../../claim-item/claim-item.service';
@@ -33,7 +33,7 @@ if (process.env.CI && !url) throw new Error('Çevrilmiş alacağa dövizle ödem
   beforeAll(async () => {
     await w.start();
     const office = await db.office.findFirst({ where: { tenantId: w.tenantId } }) ?? await db.office.create({ data: { tenantId: w.tenantId, name: 'Sentetik Büro' } as never });
-    await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'LEGAL_3095', annualRate: 0.365, validFrom: day('2026-01-01'), validTo: day('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: randomUUID() } as never });
+    await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'LEGAL_3095', annualRate: 0.365, validFrom: day('2026-01-01'), validTo: day('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: randomUUID() } as never });
   });
   afterAll(async () => { await w.stop(); await db.$disconnect(); });
 

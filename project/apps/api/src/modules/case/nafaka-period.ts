@@ -28,12 +28,40 @@ const reject = (code: string, message: string): never => {
 
 export const nafakaMonthOf = (key: string): string => key.slice(-7);
 
-/** Faiz başlangıcı ayın vadesinden önceyse reddeder. Çağrıldığı yerler: assertNafakaPeriods(), ClaimItemService (kalem değişikliği) */
+/** Faiz başlangıcı ayın vadesinden önceyse reddeder. Çağrıldığı yerler: assertNafakaPeriods(), assertNafakaClaimChange() */
 export function assertNafakaInterestStart(key: unknown, dueDate: unknown, interestStartDate: unknown): void {
   if (!key || !dueDate || !interestStartDate) return;
   if (dayOf(interestStartDate as string) < dayOf(dueDate as string)) {
     reject('NAFAKA_FAIZ_VADEDEN_ONCE', `${nafakaMonthOf(String(key))} nafakasında faiz, o ayın vadesinden önce başlatılamaz.`);
   }
+}
+
+/**
+ * Kayıtlı aylık nafaka kaleminin değişikliği: kalem, açılışta aranan tür, para birimi ve vade kuralını korur. Anahtarsız kaleme karışmaz.
+ *
+ * <remarks>Çağrıldığı yerler: ClaimItemService (PUT /claim-items/:id) ve OfficeApprovalDomainSyncService (onayın yürütülmesi)</remarks>
+ */
+export function assertNafakaClaimChange(key: unknown, next: { itemType: unknown; currency: unknown; dueDate: unknown; interestStartDate: unknown }): void {
+  if (!key) return;
+  const month = nafakaMonthOf(String(key));
+  if (next.itemType !== 'PRINCIPAL') reject('NAFAKA_KALEM_TURU', `${month} nafakasının kalem türü değiştirilemez. Kalem yanlışsa iptal edip doğru türle yeniden ekleyin.`);
+  if (next.currency && next.currency !== 'TRY') reject('NAFAKA_PARA_BIRIMI', 'Nafaka alacağı yalnız Türk Lirası olarak yazılır.');
+  if (!next.dueDate) reject('NAFAKA_VADESI_GEREKLI', `${month} nafakasının vadesi boşaltılamaz; doğru günü yazın.`);
+  if (dayOf(next.dueDate as string) < `${month}-01`) reject('NAFAKA_VADESI_AYDAN_ONCE', `${month} nafakasının vadesi o aydan önce olamaz.`);
+  assertNafakaInterestStart(key, next.dueDate, next.interestStartDate);
+}
+
+/**
+ * Dosya kalemi isteği kayıtlı nafaka ayını değiştiremez; aynı ayı yineleyen istek kabul edilir.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.updateDueCoreInTx() → PATCH /cases/:id/dues/:dueId ve onay yürütmesi</remarks>
+ */
+export function assertNafakaMonthUnchanged(recorded: string | null | undefined, requested: string | null | undefined): void {
+  if (requested === undefined || (requested ?? null) === (recorded ?? null)) return;
+  throw new ConflictException({
+    code: 'NAFAKA_AYI_DEGISTIRILEMEZ',
+    message: 'Kayıtlı kalemin nafaka ayı ya da türü değiştirilemez. Kalemi iptal edip doğru ayla yeniden ekleyin. Hiçbir kayıt değiştirilmedi.',
+  });
 }
 
 /**

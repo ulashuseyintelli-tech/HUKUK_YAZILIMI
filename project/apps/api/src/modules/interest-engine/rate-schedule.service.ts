@@ -175,6 +175,7 @@ export class RateScheduleService {
     if (!context.actor?.trim()) throw new RateWriteRefusedError('RATE_INVALID', 'Oran satırı yazılmadı: işlemi yapan belirtilmeli.');
     if (!context.approvedById?.trim()) throw new RateWriteRefusedError('RATE_INVALID', 'Oran satırı yazılmadı: onaylayan belirtilmeli.');
     rates.forEach(assertVerified);
+    if (rates.some((rate) => !rate.proposalId)) throw new RateWriteRefusedError('RATE_INVALID', 'Oran satırı yazılmadı: satır yalnız onaylanmış adaydan yazılır.');
 
     const approvedAt = new Date();
     await this.lock(tx, tenantId, interestType);

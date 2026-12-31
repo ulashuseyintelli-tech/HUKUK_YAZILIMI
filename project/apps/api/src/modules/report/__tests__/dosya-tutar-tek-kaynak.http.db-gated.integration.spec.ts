@@ -15,7 +15,7 @@ import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi'
 import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
-import { SENTETIK_DOGRULAMA, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, sentetikOranSil, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { BalanceDisplayShadowDiffModule } from '../../balance-display-shadow-diff/balance-display-shadow-diff.module';
@@ -108,7 +108,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     await metinOnayla(db, tenantId, userId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never })).id;
     lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id;
-    await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: ek } });
+    await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: ek } });
   });
   afterAll(async () => {
     await app?.close();

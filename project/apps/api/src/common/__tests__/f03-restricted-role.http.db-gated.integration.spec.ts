@@ -562,7 +562,6 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         expect([path, response.status, response.body.code, ...(await sent()).writes]).toEqual([path, 403, 'F03_READ_ONLY']);
       }
     } finally {
-      await db.collectionFxConversion.deleteMany({ where: { caseId: file.id } });
       await db.ledgerAllocation.deleteMany({ where: { ledgerEntry: { caseId: file.id } } });
       await db.ledgerEntry.deleteMany({ where: { caseId: file.id } });
       await db.collection.deleteMany({ where: { caseId: file.id } });

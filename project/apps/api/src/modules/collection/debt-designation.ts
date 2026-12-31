@@ -50,6 +50,18 @@ export function readDebtDesignation(raw: unknown, payment: { date: string | Date
 }
 
 /**
+ * Makbuza dayanan alacak seçiminde makbuz numarası silinemez; yazım yanlışı için başka numarayla değiştirilebilir (denetim izi kalır).
+ *
+ * <remarks>Çağrıldığı yerler: CollectionService.update() → PUT /collections/:id, CaseService.updateCollection() → PATCH /cases/:id/collections/:collectionId.</remarks>
+ */
+export function assertReceiptOfDesignationKept(collection: { designationBasis: string | null }, updateData: Record<string, unknown>): void {
+  if (collection.designationBasis !== 'RECEIPT' || !('receiptNo' in updateData)) return;
+  if (!String(updateData.receiptNo ?? '').trim()) {
+    throw new BadRequestException({ code: DEBT_DESIGNATION_INVALID, message: 'Değişiklik kaydedilmedi: bu ödeme makbuzda gösterilen alacağa sayıldı, makbuz numarası silinemez.' });
+  }
+}
+
+/**
  * Seçilen kalem dosyanın etkin asıl alacağı olmalıdır; başka dosyanın kalemi ile hiç olmayan aynı yanıtı alır.
  *
  * <remarks>Çağrıldığı yerler: CollectionService.create(), CasePaymentPreviewService.preview().</remarks>

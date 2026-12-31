@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -112,7 +112,7 @@ describeWithDisposableDb('D1 anaparasız açıklayıcı faiz — HTTP + gerçek 
     const office = await prisma.office.create({ data: { tenantId, name: `CI PFI ${label} Büro` } });
     officeIds.add(office.id);
     if (withRate) {
-      await prisma.rateSchedule.create({
+      await sentetikOranYaz(prisma, {
         data: {
           ...SENTETIK_DOGRULAMA,
           tenantId: office.id,

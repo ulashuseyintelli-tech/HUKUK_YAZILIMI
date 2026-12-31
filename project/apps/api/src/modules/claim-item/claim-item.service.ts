@@ -1,5 +1,5 @@
 import { isPaymentRatePending } from '../collection/collection-allocation-hold';
-import { assertNafakaInterestStart } from '../case/nafaka-period';
+import { assertNafakaClaimChange } from '../case/nafaka-period';
 import { assertCommissionBasisMatchesItemType } from './commission-basis';
 import { Injectable, NotFoundException, BadRequestException, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
 import { OfficeApprovalStatus, type Prisma } from '@prisma/client';
@@ -251,7 +251,7 @@ export class ClaimItemService {
     if (Object.prototype.hasOwnProperty.call(normalizedPatch, 'interestRate')) updateData.interestRate = normalizedPatch.interestRate;
     if (dto.interestStartDate) updateData.interestStartDate = new Date(dto.interestStartDate);
     if (dto.interestEndDate) updateData.interestEndDate = new Date(dto.interestEndDate);
-    if (dto.dueDate) updateData.dueDate = new Date(dto.dueDate);
+    if (dto.dueDate !== undefined) updateData.dueDate = dto.dueDate === null ? null : new Date(dto.dueDate);
     if (normalizedPatch.interestAccrualStatus) updateData.interestAccrualStatus = normalizedPatch.interestAccrualStatus;
     if (dto.interestStartDateProvenance) updateData.interestStartDateProvenance = dto.interestStartDateProvenance;
     if (Object.prototype.hasOwnProperty.call(dto, 'attorneyFeeBasis') && dto.attorneyFeeBasis !== undefined) {
@@ -1352,7 +1352,10 @@ export class ClaimItemService {
       effectiveField(patch, existing, 'attorneyFeeBasis'),
     );
     assertCommissionBasisMatchesItemType(effectiveField(patch, existing, 'itemType'), effectiveField(patch, existing, 'commissionBasis'));
-    assertNafakaInterestStart(existing.nafakaPeriodKey, effectiveField(patch, existing, 'dueDate'), effectiveField(patch, existing, 'interestStartDate'));
+    assertNafakaClaimChange(existing.nafakaPeriodKey, {
+      itemType: effectiveField(patch, existing, 'itemType'), currency: effectiveField(patch, existing, 'currency'),
+      dueDate: effectiveField(patch, existing, 'dueDate'), interestStartDate: effectiveField(patch, existing, 'interestStartDate'),
+    });
   }
 
   /**

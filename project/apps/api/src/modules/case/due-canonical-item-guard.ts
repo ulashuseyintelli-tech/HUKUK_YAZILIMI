@@ -55,6 +55,8 @@ export const DUE_HIGH_IMPACT_FIELDS = [
   'noInterestReason',
   'interestStartDate',
   'interestEndDate',
+  'attorneyFeeBasis',
+  'commissionBasis',
 ] as const;
 
 export type DueHighImpactField = (typeof DUE_HIGH_IMPACT_FIELDS)[number];
@@ -71,6 +73,8 @@ const FIELD_LABELS: Record<DueHighImpactField, string> = {
   noInterestReason: 'faizsizlik gerekçesi',
   interestStartDate: 'faiz başlangıç tarihi',
   interestEndDate: 'faiz bitiş tarihi',
+  attorneyFeeBasis: 'vekâlet ücretinin dayanağı',
+  commissionBasis: 'komisyonun dayanağı',
 };
 
 /** Kullanıcıya gösterilen, yinelenmeyen alan adları ("tutar, vade tarihi"). */
@@ -110,6 +114,8 @@ export interface BoundClaimItemForCanonicalGuard {
   readonly interestEndDate: Date | null;
   readonly interestAccrualStatus: string;
   readonly noInterestReason: string | null;
+  readonly attorneyFeeBasis?: string | null;
+  readonly commissionBasis?: string | null;
 }
 
 /** `normalizeDueInterestForWrite` çıktısının Due'ya yazılacak faiz üçlüsü (yalnız istek faiz alanı taşıyorsa dolu). */
@@ -224,6 +230,10 @@ export function planDueCanonicalUpdate(input: {
   }
   if (has(request, 'noInterestReason')) {
     check('noInterestReason', false, sameText(request.noInterestReason?.trim() || null, claimItem.noInterestReason));
+  }
+  // Dayanak alanları da Due'da saklanmaz; farklı değer sessizce yok sayılmaz.
+  for (const field of ['attorneyFeeBasis', 'commissionBasis'] as const) {
+    if (has(request, field)) check(field, false, sameText(request[field], claimItem[field]));
   }
   // Boş faiz tarihi "gönderilmedi" sayılır (mevcut yazım kuralı: Due ucu faiz tarihini boşaltamaz).
   if (has(request, 'interestStartDate') && request.interestStartDate) {

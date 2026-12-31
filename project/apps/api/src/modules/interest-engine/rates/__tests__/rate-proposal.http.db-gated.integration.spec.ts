@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { appointFinanceManager } from '../../../../../test/finance-access';
 import { buildScopeApp } from '../../../../../test/p3-scope-world';
-import { onayliOranSil } from '../../../../../test/sentetik-oran-satirlari';
+import { onayliOranSil, sentetikOranYaz } from '../../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../../test/test-db-env';
 import { InterestEngineModule } from '../../interest-engine.module';
 import { InterestTypeCode } from '../../types/domain.types';
@@ -162,6 +162,25 @@ describeDb('resmî oran adayı ve onayı (gerçek HTTP + tek kullanımlık Postg
     expect(rows.map((row: any) => [row.amount, row.active, row.previousVersionId]).sort()).toEqual([[2020, false, null], [777.43, true, before.rows[0].id]].sort());
   });
 
+  it.each<[string, string]>([[MINIMUM_RECOVERY_KIND, 'tutar'], [AVANS, 'oran']])('aynı dönemin iki adayı birlikte onaylanamaz: nedeni söylenir, ikisi de beklemede kalır; tek tek seçilebilir (%s, %s)', async (kind) => {
+    const documentId = (await upload()).body.id;
+    const amount = kind === MINIMUM_RECOVERY_KIND;
+    // Kişinin adayı ile otomatik denetimin adayı yan yana durur (RateProposalService.prepare)
+    const [official] = amount ? minimumRecoveryCandidates().filter((row) => row.validFrom === '2026-01-01') : [];
+    await post('proposals', amount
+      ? { kind, year: 2026, amount: 777.43, seenOn: '2026-12-31', sourceUrl: RG, gazetteDate: '2026-01-02', gazetteNumber: '1', reason: 'Sentetik', documentId } : avans(documentId));
+    const [mine] = await db.rateProposal.findMany({ where: { tenantId: w.officeId, kind } });
+    const { id: _id, createdAt: _createdAt, ...copy } = mine;
+    await db.rateProposal.create({ data: { ...copy, origin: 'OTOMATIK_DENETIM', ...(amount ? { amount: official.amount } : { annualRate: 0.3975 }) } });
+    const both = (await pending(kind)).map((row) => row.id);
+    expect(both).toHaveLength(2);
+    const refused = await post('proposals/approve', { ids: both, reason: 'x' });
+    expect([refused.status, refused.body.code, refused.body.message]).toEqual([409, 'RATE_OVERLAP', expect.stringMatching(/01\.01\.202[67].*(yalnız birini|çakışıyor)/)]);
+    expect((await pending(kind)).map((row) => row.id)).toEqual(both);
+    expect((await post('proposals/approve', { ids: [mine.id], reason: 'x' })).status).toBe(201);
+    expect(await db.rateProposal.count({ where: { tenantId: w.officeId, kind, status: 'ONAYLANDI' } })).toBe(1);
+  });
+
   it('düzeltme üzerine yazmaz: eski satır aynen kalır, yeni sürüm ona bağlanır, dönem dışı günler eski oranla sürer', async () => {
     await post('proposals/approve', { ids: await prepared(TTK), reason: 'ilk' });
     const [old] = await db.rateSchedule.findMany({ where: { tenantId: w.officeId, validFrom: new Date('2026-01-01') } });
@@ -197,7 +216,7 @@ describeDb('resmî oran adayı ve onayı (gerçek HTTP + tek kullanımlık Postg
     expect(only.annualRate).toBe(0.3575);
     expect((await get('/proposals')).body.decided).toEqual([expect.objectContaining({ status: 'GECERSIZ', annualRate: 0.3775 })]);
     // Eski aday beklerken aynı dönem başka yoldan yazılmış olsun (yarış)
-    await db.rateSchedule.create({ data: {
+    await sentetikOranYaz(db, { data: {
       tenantId: w.officeId, interestType: AVANS, validFrom: new Date('2027-01-01'), validTo: new Date('2027-06-30'), annualRate: 0.4, source: 'TCMB', sourceRef: 's', sourceUrl: TCMB,
       verifiedAt: new Date('2027-01-01'), verificationMethod: 's', status: 'DOGRULANDI', approvedById: w.owner, versionHash: 's',
     } });

@@ -109,7 +109,7 @@ import {
 import { hasPendingCollectionVoid, PENDING_VOID_REASON } from "./collection-pending-void";
 import { resolveCanonicalCollectionReceiptCommand } from "./collection-receipt-command";
 import { holdExternalCaseForReceiptInTx, reprojectExternalCaseAfterReentryInTx } from "../debtor/external-case-receipts";
-import { assertDesignatedDebt, readDebtDesignation } from './debt-designation';
+import { assertDesignatedDebt, assertReceiptOfDesignationKept, readDebtDesignation } from './debt-designation';
 import { readReenterableCollectionInTx, readReentryReason, reentryCommandOf, COLLECTION_REENTRY_CODE } from './collection-reentry';
 import {
   assertCollectionSemanticReplay,
@@ -2057,6 +2057,7 @@ export class CollectionService {
           : COLLECTION_METADATA_UPDATE_FIELDS,
         ["date"],
       );
+      assertReceiptOfDesignationKept(collection, updateData);
       const changedFields = changedCollectionFields(collection, updateData);
 
       if (changedFields.length === 0) {

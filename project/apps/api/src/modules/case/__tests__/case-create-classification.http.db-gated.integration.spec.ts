@@ -12,6 +12,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
@@ -286,6 +287,10 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     expect(talep.body.templateCode).toBe('ORNEK_1_KAMBIYO_CEK');
     expect(talep.body.selection).toEqual({ kind: 'KAMBIYO_CEK', basis: 'TAKIP_TURU', explicit: true, warnings: [] });
 
+    // Resmî ihtar metni onaylanmadan ödeme emri çıkmaz (S36, soru 43)
+    const onaysiz = await getDoc(f.userId, `/template-engine/odeme-emri/case/${row.id}`);
+    expect([onaysiz.status, onaysiz.body.code]).toEqual([400, 'RESMI_METIN_ONAY_BEKLIYOR']);
+    await metinOnayla(prisma, f.tenantId, f.userId, 'ODEME_EMRI_KAMBIYO');
     const odemeEmri = await getDoc(f.userId, `/template-engine/odeme-emri/case/${row.id}`);
     expect(odemeEmri.status).toBe(200);
     expect(odemeEmri.body.title).toBe('ODEME EMRI (ORNEK 10)');
@@ -314,6 +319,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     expect({ status: talep.status, code: talep.body.code, message: talep.body.message }).toEqual({ status: 200 });
     expect(talep.body.templateCode).toBe('ORNEK_1_ILAMSIZ');
     expect(talep.body.selection).toEqual({ kind: 'ILAMSIZ', basis: 'TAKIP_TURU', explicit: true, warnings: [] });
+    await metinOnayla(prisma, f.tenantId, f.userId, 'ODEME_EMRI_ILAMSIZ');
     const odemeEmri = await getDoc(f.userId, `/template-engine/odeme-emri/case/${row.id}`);
     expect(odemeEmri.body.title).toBe('ODEME EMRI (ORNEK 7)');
   });
