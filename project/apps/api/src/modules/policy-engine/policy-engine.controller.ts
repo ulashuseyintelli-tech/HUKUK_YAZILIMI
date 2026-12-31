@@ -28,6 +28,7 @@ import {
   UseGuards,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Optional,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
@@ -66,6 +67,7 @@ class CanPerformActionDto {
 }
 
 export const CPE_CLIENT_CONTEXT_REJECTED = 'CPE_CLIENT_CONTEXT_REJECTED';
+export const CPE_ACTION_EXECUTION_UNVERIFIED = 'CPE_ACTION_EXECUTION_UNVERIFIED';
 
 /** `newFacts` istemciden ALINMAZ: dosya olgusunu sunucu üretir (listede olmadığı için 400). */
 class ActionExecutedResultDto implements Omit<ActionResult, 'newFacts'> {
@@ -282,6 +284,8 @@ export class PolicyEngineController {
   @Post('cases/:caseId/action-executed')
   // Y-46: gövde sözleşmesi onarılınca uç ilk kez çalışır hâle geldi. İstemci beyanıyla yürütme kaydı yazdığı için yalnız ADMIN kullanır
   // (kısıtlayıcı yön; ekrandan çağıranı yok). Kapsamdan SONRA sorulur: kapsam dışı dosya yöneticiye de 404 verir.
+  // Owner kararı S16-A (31.12.2026): işlemin gerçekten yapıldığı istemci beyanından doğrulanamaz. Uç hiçbir gövdeyle yürütme kaydı
+  // yazmaz; kaydı yalnız işlemi yapan sunucu akışı motoru doğrudan çağırarak yazar. Kapılar ve gövde denetimi aynen durur.
   @UseGuards(AdminGuard)
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @HttpCode(HttpStatus.OK)
@@ -289,24 +293,13 @@ export class PolicyEngineController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
     @Body() dto: ActionExecutedDto,
-  ) {
+  ): Promise<never> {
     rejectClientContext(dto);
     await this.assertCaseInTenant(tenantId, caseId);
-    this.logger.log(`onActionExecuted: ${dto.actionCode} for case ${caseId}`);
-
-    const response = await this.cpe.onActionExecuted(
-      tenantId,
-      caseId,
-      dto.actionCode,
-      undefined, // bağlam istemciden alınmaz
-      dto.result,
-      dto.executionId,
-    );
-
-    return {
-      success: response.success,
-      data: response,
-    };
+    throw new ConflictException({
+      code: CPE_ACTION_EXECUTION_UNVERIFIED,
+      message: 'İşlemin gerçekten yapıldığı bu bildirimle doğrulanamaz; kayıt yazılmadı. Sonuç, işlem kendi ekranından yapıldığında sistem tarafından kaydedilir.',
+    });
   }
 
   /// <remarks>
