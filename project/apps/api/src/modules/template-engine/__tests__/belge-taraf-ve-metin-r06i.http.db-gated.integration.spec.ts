@@ -222,6 +222,18 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     it.each([
       ['faiz başlangıç günü yok', { interestTypeCode: 'LEGAL_3095', interestStartDateProvenance: null }, {}, 'başlangıç günü'],
       ['faiz türü yok', { interestStartDate: day('2026-01-05') }, { metadata: {} }, 'faiz türü'],
+
+    it('tek borçlulu dosyada çekin düzenleyeni başka kişiyse tazminatın keşideciden istendiği yazılır, UYAP biçimi durur (VB-1)', async () => {
+      const cumle = 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir';
+      const kalemler = [{ amount: 10000 }, { itemType: 'CHECK_PENALTY', amount: 1000, ad: 'Çek tazminatı' }];
+      for (const role of ['ASIL_BORCLU', 'KESIDECI']) for (const [drawerName, yazilir] of [['Dosyada Olmayan Sentetik Ltd. Şti.', true], ['BİRİNCİ Borçlu Ltd. Şti.', false]] as const) {
+        const { id } = await dosya({ proceedingType: 'CAMBIO' }, kalemler, { borclu: [{ b: 'b1', role }], senet: { instrumentType: 'CEK', drawerName } });
+        for (const tur of ['takip-talebi', 'odeme-emri']) for (const [bicim, { status, metin }] of Object.entries(await bicimler(id, tur))) expect({ role, drawerName, tur, bicim, status, yazilir: icerir(metin, cumle).length === 0 }).toEqual({ role, drawerName, tur, bicim, status: 200, yazilir });
+        expect(icerir((await eski(id)).metin, cumle).length === 0).toBe(yazilir);
+        const { status, code } = await oku(get(`${T}/case/${id}/xml?type=takip-talebi`));
+        expect({ role, drawerName, status, code }).toEqual({ role, drawerName, status: yazilir ? 400 : 200, code: yazilir ? 'CEK_TAZMINATI_UYAP_BICIMI_YOK' : undefined });
+      }
+    });
       ['akdi ve temerrüt dönemi çakışıyor', { interestTypeCode: 'CONTRACTUAL', interestRate: 30, interestStartDate: day('2025-12-01'), interestRateSchedule: [{ kind: 'AKDI', currency: 'TRY', validFrom: '2025-12-01', validTo: '2026-04-01', annualRatePercent: 30, sourceReference: 'Sentetik sözleşme m.1' }, { kind: 'TEMERRUT', currency: 'TRY', validFrom: '2026-02-01', validTo: null, annualRatePercent: 45, sourceReference: 'Sentetik sözleşme m.2' }] }, { interestType: 'SABIT' }, 'çakış'],
     ])('%s: ileti bunu söyler, belge farkını değil', async (_ad, kalem, extra, neden) => {
       for (const { status, code, message } of await faizli(kalem, extra)) expect({ status, fark: code === 'TAKIP_UYAP_FARKI', neden: message.toLocaleLowerCase('tr-TR').includes(neden) ? neden : message }).toEqual({ status: 400, fark: false, neden });

@@ -32,11 +32,27 @@ describe('çek / senet takip talebinin sabit cümlesi', () => {
     for (const role of ['MUTESELSIL_KEFIL', 'ADI_KEFIL', 'MUSETEREK_BORCLU', 'LEHDAR', 'ASIL_BORCLU', 'MIRASCI']) expect([role, needsPenaltyNote(ceza, [kesideci, kisi('b', role)])]).toEqual([role, true]);
     const iki = [kisi('a', 'ASIL_BORCLU'), kisi('b', 'ASIL_BORCLU')];
     expect([needsPenaltyNote(ceza, iki), needsPenaltyNote(ceza, iki, [{ drawerName: 'Sentetik a' }])]).toEqual([true, true]);
-    expect([needsPenaltyNote(ceza, [iki[0]]), needsPenaltyNote(ceza, [kesideci], [{ drawerName: 'Başka yazım' }]), needsPenaltyNote(ceza, [kisi('c', 'CIRANTA')])]).toEqual([false, false, true]);
+    expect([needsPenaltyNote(ceza, [iki[0]]), needsPenaltyNote(ceza, [kisi('c', 'CIRANTA')])]).toEqual([false, true]);
     // iki keşideci, iki ayrı çek: her biri yalnız kendi çekinin tazminatından sorumludur; ödenmiş çek sayılmaz
     const ikiKesideci = [kesideci, kisi('m', 'KESIDECI')];
     const cekler = [{ drawerName: 'Sentetik k', isBounced: true }, { drawerName: 'Sentetik m', isBounced: true }];
     expect([needsPenaltyNote(ceza, ikiKesideci), needsPenaltyNote(ceza, ikiKesideci, cekler), needsPenaltyNote(ceza, [kesideci, kisi('b', 'CIRANTA')], [{ ...cekler[0] }, { drawerName: 'Sentetik b', isBounced: false }])]).toEqual([false, true, true]);
+  });
+
+  it('çekte düzenleyen olarak başka kişi yazılıysa borçlunun rolü onu düzenleyen saymaya yetmez (VB-1)', () => {
+    const ceza = [{ type: 'CHECK_PENALTY' }];
+    const kisi = (role: string, ek: object = {}) => ({ debtorId: 'k', role, debtor: { name: 'Sentetik Borçlu Ltd. Şti.', ...ek } });
+    const baska = { drawerName: 'Dosyada Olmayan Sentetik A.Ş.' };
+    for (const role of ['ASIL_BORCLU', 'KESIDECI']) {
+      const not = (cek: object, ek?: object) => needsPenaltyNote(ceza, [kisi(role, ek)], [cek]);
+      // sırayla: başka ad; aynı ad (yazımı farklı); ad yok; aynı numara, adı farklı yazılmış; başka numara; numarası kayıtlı olmayan aynı ad
+      expect([role, not(baska), not({ drawerName: 'SENTETİK BORÇLU LTD ŞTİ' }), not({ drawerName: null }), not({ ...baska, drawerIdentity: '1112223334' }, { vkn: '1112223334' }), not({ drawerName: 'Sentetik Borçlu Ltd. Şti.', drawerIdentity: '9998887776' }, { vkn: '1112223334' }), not({ drawerName: 'Sentetik Borçlu Ltd. Şti.', drawerIdentity: '1112223334' })])
+        .toEqual([role, true, false, false, false, true, false]);
+      // iki karşılıksız çekten biri başkasınınsa tazminatın o kısmından sorumlu değildir
+      expect(needsPenaltyNote(ceza, [kisi(role)], [{ drawerName: 'Sentetik Borçlu Ltd. Şti.', isBounced: true }, { ...baska, isBounced: true }])).toBe(true);
+    }
+    const aval = { debtorId: 'a', role: 'AVAL', avalForDebtorId: 'k', debtor: { name: 'Sentetik Aval' } };
+    expect([needsPenaltyNote(ceza, [kisi('KESIDECI'), aval], [baska]), needsPenaltyNote(ceza, [kisi('KESIDECI'), aval], [{}])]).toEqual([true, false]);
   });
 
   it('ayrılmış cümlede senedin başlangıcı "vade tarihi" kalır', () => {
