@@ -13,13 +13,17 @@ const NOT_XML = /[\u0000-\u0008\u000e-\u001f\ufffe\uffff\ud800-\udfff]/gu;
 /// <remarks>Çağrıldığı yerler: withPrintableText(); TemplateEngineService.textToWord().</remarks>
 export const printableText = (text: string): string => text.replace(/[\u000b\u000c]/g, ' ').replace(NOT_XML, '');
 
-/** Belge verisindeki bütün metinler ayıklanmış olarak; kayıt değişmez. */
+/**
+ * Belge verisindeki bütün metinler ayıklanmış olarak; kayıt değişmez. Taslağın tarafları istek doğrulamasından sınıf örneği olarak
+ * gelir, onlar da ayıklanır; tarih, tutar (Decimal) ve ikili veri olduğu gibi kalır.
+ */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), asDraft() → bütün belge biçimleri.</remarks>
 export function withPrintableText<T>(value: T): T {
   if (typeof value === 'string') return printableText(value) as T;
   if (Array.isArray(value)) return value.map((item) => withPrintableText(item)) as T;
-  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withPrintableText(item)])) as T;
+  if (value === null || typeof value !== 'object' || Object.prototype.toString.call(value) !== '[object Object]') return value;
+  const cleaned = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withPrintableText(item)]));
+  return Object.setPrototypeOf(cleaned, Object.getPrototypeOf(value)) as T;
 }
 
 interface StructuredClaim<Item> {

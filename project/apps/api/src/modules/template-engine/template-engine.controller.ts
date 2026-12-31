@@ -17,6 +17,10 @@ import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
 
 // Nested DTO'lar
+/** Taslağın dosya adına giren takip numarası: yanıt başlığının taşıyamadığı karakter (kontrol karakteri, ş, ğ, ı) isteği düşürmesin. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineController taslak metin, PDF, Word ve XML indirme uçları.</remarks>
+const draftFileLabel = (fileNumber?: string): string => (fileNumber || 'belge').replace(/[^\x20-\x7e\xa0-\xff]|["\\]/g, '_');
+
 class ExecutionOfficeDto {
   @IsString()
   name: string;
@@ -382,7 +386,7 @@ export class TemplateEngineController {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return new StreamableFile(content, {
       type: 'text/plain; charset=utf-8',
-      disposition: `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.txt"`,
+      disposition: `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.txt"`,
       length: content.length,
     });
   }
@@ -480,7 +484,7 @@ export class TemplateEngineController {
     const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.pdf"`);
     res.send(pdfBuffer);
   }
 
@@ -530,7 +534,7 @@ export class TemplateEngineController {
     const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.docx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.docx"`);
     res.send(wordBuffer);
   }
 
@@ -637,7 +641,7 @@ export class TemplateEngineController {
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.xml"`);
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.xml"`);
     res.send(xmlContent);
   }
 

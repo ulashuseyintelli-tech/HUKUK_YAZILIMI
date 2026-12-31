@@ -80,26 +80,26 @@ describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () =
   const post = (path: string, body: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', adminId).send(body);
   const metin = (res: { body: unknown }) => (res.body as Buffer).toString('utf8');
 
-  interface Kalem { amount: number; tur?: string; faizBasi?: string; aciklama?: string }
+  interface Kalem { amount: number; tur?: string; faizBasi?: string; faizSonu?: string; faizTuru?: 'TICARI'; cizelge?: object[]; aciklama?: string }
   /** Olağan dosya: kalem ile eski satır (Due) aynı değeri taşır ve birbirine bağlıdır. */
-  async function dosya(kalemler: Kalem[], borclu = debtorId): Promise<string> {
+  async function dosya(kalemler: Kalem[], borclu = debtorId, ek: { currency?: string } & Record<string, unknown> = {}): Promise<string> {
     const { id: caseId } = await prisma.case.create({
       data: {
         tenantId, fileNumber: `UYB-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
-        startDate: TAKIP, caseDate: TAKIP, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+        startDate: TAKIP, caseDate: TAKIP, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, ...ek,
       } as never,
     });
     await prisma.caseClient.create({ data: { caseId, clientId } });
     await prisma.caseDebtor.create({ data: { caseId, debtorId: borclu } });
-    for (const { amount, tur = 'PRINCIPAL', faizBasi, aciklama = 'Sentetik kalem' } of kalemler) {
+    for (const { amount, tur = 'PRINCIPAL', faizBasi, faizSonu, faizTuru, cizelge, aciklama = 'Sentetik kalem' } of kalemler) {
       const gun = faizBasi ? new Date(faizBasi) : null;
-      const faiz = { interestType: gun ? 'YASAL' : null, interestTypeCode: gun ? 'LEGAL_3095' : null, interestStartDate: gun };
-      const ortak = { currency: 'TRY', description: aciklama, dueDate: gun ?? TAKIP, amount };
+      const faiz = { interestType: gun ? (faizTuru ?? 'YASAL') : null, interestTypeCode: gun ? (faizTuru ? 'COMMERCIAL_AVANS_3095_2_2' : 'LEGAL_3095') : null, interestStartDate: gun };
+      const ortak = { currency: ek.currency ?? 'TRY', description: aciklama, dueDate: gun ?? TAKIP, amount };
       const due = await prisma.due.create({ data: { caseId, type: tur, ...ortak, ...faiz, accruesInterest: Boolean(gun) } as never });
       await prisma.claimItem.create({
         data: {
           tenantId, caseId, itemType: tur, originalAmount: amount, demandedAmount: amount, status: 'ACTIVE', ...ortak, ...faiz, metadata: { dueSync: { sourceDueId: due.id } },
-          ...(gun ? { interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED' }
+          ...(gun ? { interestAccrualStatus: 'ACCRUES', interestStartDateProvenance: 'MANUAL_LAWYER_CONFIRMED', interestEndDate: faizSonu ? new Date(faizSonu) : undefined, interestRateSchedule: cizelge }
             : { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe', noInterestConfirmedById: adminId, noInterestConfirmedAt: TAKIP }),
         } as never,
       });
@@ -129,6 +129,29 @@ describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () =
         expect({ type, ad, gecerli: Boolean(create(text).root()), bozuk: /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(text), unvan: text.includes('Sentetik Bozuk Unvan Ltd') })
           .toEqual({ type, ad, gecerli: true, bozuk: false, unvan: true });
       }
+    }
+  });
+
+  it('D08-Y1: kaydedilmemiş taslakta da kontrol karakteri Word ve XML dosyasını bozmaz', async () => {
+    const K = 'Sentetik\u0001 Bozuk\u000bUnvan\ufffe';
+    const taslak = {
+      fileNumber: 'T-1', executionPath: 'HACIZ', caseType: 'ILAMSIZ', subCategory: 'GENEL', filingDate: '2026-02-01', executionOffice: { name: `Daire ${K}`, city: 'Ankara' },
+      creditors: [{ type: 'COMPANY', name: `Alacaklı ${K}`, address: K }], lawyers: [], debtors: [{ type: 'COMPANY', name: `Borçlu ${K}`, address: K }],
+      claimItems: [{ type: 'PRINCIPAL', description: K, amount: 777.43, currency: 'TRY' }], totals: { principal: 777.43, interest: 0, fees: 0, total: 777.43, currency: 'TRY' },
+      interestInfo: { type: 'YASAL', description: '', variableRate: true, demanded: true },
+    };
+    for (const bicim of ['word', 'xml']) {
+      const res = await post(`/template-engine/takip-talebi/${bicim}`, taslak).responseType('blob');
+      expect({ bicim, durum: res.status }).toEqual({ bicim, durum: 201 });
+      const text = bicim === 'word' ? new AdmZip(res.body as Buffer).getEntry('word/document.xml')!.getData().toString('utf8') : metin(res);
+      // eslint-disable-next-line no-control-regex
+      expect({ bicim, bozuk: /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(text), alacakli: text.includes('Alacaklı Sentetik Bozuk Unvan'), borclu: text.includes('Borçlu Sentetik Bozuk Unvan') }).toEqual({ bicim, bozuk: false, alacakli: true, borclu: true });
+      expect(create(text).root()).toBeTruthy();
+    }
+    // Dosya adı da istemci metnidir: kontrol karakteri yanıt başlığını bozup 500 vermemeli
+    for (const bicim of ['download', 'word', 'pdf', 'xml']) {
+      const res = await post(`/template-engine/takip-talebi/${bicim}`, { ...taslak, fileNumber: 'T\u0001-ş/1' }).responseType('blob');
+      expect({ bicim, durum: res.status }).toEqual({ bicim, durum: 201 });
     }
   });
 
