@@ -156,6 +156,9 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     return caseId;
   }
 
+  /** Borçluya ait taşınmazda m. 149/b ipoteği: ödeme emri gönderilir. */
+  const seedMortgage = (caseId: string) => prisma.caseCollateral.create({ data: { tenantId, caseId, collateralType: 'IPOTEK', description: 'Sentetik taşınmaz', registrationDate: new Date('2025-01-05'), mortgageDeedNature: 'DIGER', ownerStatus: 'BORCLU' } });
+
   const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '01.02.2026', secondIhbarnameDate: '01.03.2026' };
   /** Tutar basan eski uçlar (UYAP XML ayrıca: asıl alacaklı dosyada kendi nedeniyle durur). */
   const legacy = (caseId: string, thirdParty: object = UCUNCU): Record<string, () => request.Test> => ({
@@ -249,7 +252,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const adi = await metin(ilamsiz, 'emir');
     expect(adi).toContain('tebliğinden itibaren 7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz'); // m. 60/2-2
     expect(adi).toContain('aynı süre içinde icra dairesine bildirmeniz'); // m. 62
-    expect(adi).not.toMatch(/10 GÜN|5 GÜN|icra mahkemesi/);
+    expect(adi).not.toMatch(/10 GÜN|5 GÜN|icra mahkemesine/);
+    expect(adi).toMatch(/alacaklının talebi üzerine.*üç ayı geçmemek üzere hapisle tazyik olunacağınız \(İİK m\. 76\)/); // m. 60/2-4, S44
 
     const kambiyo = await metin(await seedCase({ proceedingType: 'CAMBIO' }, [FAIZSIZ], { instrument: 'BONO' }), 'emir');
     expect(kambiyo).toContain('10 GÜN içinde yukarıda yazılı borcu'); // m. 168/2
@@ -267,11 +271,14 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const emir = (caseId: string) => ({ pdf: () => get(`/documents/case/${caseId}/payment-order`), metin: () => get(`/template-engine/odeme-emri/case/${caseId}`), xml: () => get(`/template-engine/case/${caseId}/xml?type=odeme-emri`) });
     const sablon = await template('ODEME_EMRI_SURE', 'ODEME_EMRI', 'İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde ödeyin.');
     const yerTutuculu = await template('ODEME_EMRI_YER_TUTUCU', 'ODEME_EMRI', '{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
+    const rehinAlanli = await template('ODEME_EMRI_REHIN_ALANI', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
     for (const [data, gunler] of [
       [{ proceedingType: 'MORTGAGE' }, [30, 7]], [{ executionPath: 'IPOTEK' }, [30, 7]], [{ executionPath: 'IFLAS' }, [7]],
       [{ proceedingType: 'BANKRUPTCY', bankruptcyType: 'CAMBIO', executionPath: 'IFLAS' }, [5]],
     ] as Array<[Record<string, unknown>, number[]]>) {
       const caseId = await seedCase(data, [FAIZSIZ]);
+      const ipotek = gunler[0] === 30;
+      if (ipotek) await seedMortgage(caseId);
       const out = await run(emir(caseId));
       expect({ data, pdf: out.pdf.status, metin: out.metin.status, xml: out.xml.code }).toEqual({ data, pdf: 200, metin: 200, xml: 'ODEME_EMRI_BELGE_KODU_YOK' });
       for (const text of [out.pdf.text, out.metin.text]) {
@@ -279,8 +286,9 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
         expect(text).not.toMatch(/hapis|mal beyan/i);
       }
       expect(await codes({ sablon: () => get(`/documents/case/${caseId}/generate/${sablon}`) })).toEqual({ sablon: 'SABLON_SURESI_UYUSMUYOR' });
-      const dolan = (await get(`/documents/case/${caseId}/generate/${yerTutuculu}`).expect(200)).body.content;
-      expect(dolan).toBe(`${gunler[0]} GÜN içinde ödeyin; ${gunler[1] ?? gunler[0]} GÜN içinde itiraz edin.`);
+      if (ipotek) expect(await codes({ sablon: () => get(`/documents/case/${caseId}/generate/${yerTutuculu}`) })).toEqual({ sablon: 'SABLONDA_REHIN_BILGISI_YOK' });
+      const dolan = (await get(`/documents/case/${caseId}/generate/${ipotek ? rehinAlanli : yerTutuculu}`).expect(200)).body.content;
+      expect(dolan).toBe(`${ipotek ? '\nREHİN BİLGİSİ:\nRehnedilen: Sentetik taşınmaz\nİpotek belgesi: 05.01.2025\n\n' : ''}${gunler[0]} GÜN içinde ödeyin; ${gunler[1] ?? gunler[0]} GÜN içinde itiraz edin.`);
 
       // Takip talebinin 9. maddesi aynı kayıttan: rehin / ipotek / iflas dosyasında "HACİZ" yazmaz
       const yol = gunler[0] === 30 ? 'İPOTEK' : 'İFLAS';
@@ -296,6 +304,43 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const caseId = await seedCase(data, [FAIZSIZ]);
       expect({ data, kod: await codes(emir(caseId)) }).toEqual({ data, kod: each(emir(caseId), 'ODEME_EMRI_SURESI_BELIRSIZ') });
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+    }
+  });
+
+  it('S47: 6183 dosyasında ödeme emri hiçbir çıkış yolundan çıkmaz, iz ve belge kaydı bırakmaz', async () => {
+    const hazir = await template('ODEME_EMRI_HAZIR_6183', 'ODEME_EMRI', '{{paymentOrderNotice}}');
+    for (const data of [{ proceedingType: 'PUBLIC_RECEIVABLE' }, { proceedingType: 'PUBLIC_RECEIVABLE', executionPath: 'IPOTEK' }, { proceedingType: 'PUBLIC_RECEIVABLE', subType: 'ILAMSIZ' }]) {
+      const caseId = await seedCase(data, [FAIZSIZ]);
+      const tur = (yol: string) => () => get(`/template-engine/case/${caseId}/${yol}?type=odeme-emri`);
+      const yollar = {
+        metin: () => get(`/template-engine/odeme-emri/case/${caseId}`), 'eski PDF': () => get(`/documents/case/${caseId}/payment-order`), sablon: () => get(`/documents/case/${caseId}/generate/${hazir}`),
+        pdf: tur('pdf'), word: tur('word'), udf: tur('udf'), 'udf indirme': tur('udf/download'), xml: tur('xml'),
+        ...Object.fromEntries(['pdf', 'docx', 'xml'].map((bicim) => [`kayıtlı ${bicim}`, () => post(`/template-engine/cases/${caseId}/documents/${bicim}?type=odeme-emri`)])),
+      };
+      const sonuc = await run(yollar);
+      expect({ data, kod: Object.fromEntries(Object.entries(sonuc).map(([ad, r]) => [ad, r.code ?? r.status])) }).toEqual({ data, kod: each(yollar, 'ODEME_EMRI_SURESI_BELIRSIZ') });
+      for (const { text } of Object.values(sonuc)) expect(text).toContain('6183 sayılı Kanun kapsamındaki kamu alacağı takibinde ödeme emri üretimi kapalıdır');
+      expect(await codes({ icra: () => get(`/template-engine/icra-emri/case/${caseId}`) })).not.toEqual({ icra: 200 });
+      expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
+      expect(await prisma.documentArtifact.count({ where: { caseId } })).toBe(0);
+    }
+    const taslak = { caseType: 'PUBLIC_RECEIVABLE', subCategory: '' };
+    expect((await post('/template-engine/odeme-emri', taslak)).status).toBe(400);
+  });
+
+  it('S46: hazır ihtar alanı dosyanın kendi yolunun paragrafını basar; ekrana metnin sürümü ve onay beklediği gider', async () => {
+    const hazir = await template('ODEME_EMRI_HAZIR', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentOrderNotice}}');
+    const elle = await template('ODEME_EMRI_ALANLI', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
+    for (const [data, extra, key, metin] of [
+      [{}, {}, 'ODEME_EMRI_ILAMSIZ', /7 GÜN içinde.*icra dairesine bildirmeniz/], [{ proceedingType: 'CAMBIO' }, { instrument: 'BONO' }, 'ODEME_EMRI_KAMBIYO', /10 GÜN içinde.*5 GÜN içinde icra mahkemesine/],
+      [{ proceedingType: 'MORTGAGE' }, {}, 'ODEME_EMRI_IPOTEK', /30 GÜN içinde.*taşınmazın satışını/],
+    ] as Array<[Record<string, unknown>, { instrument?: string }, string, RegExp]>) {
+      const caseId = await seedCase(data, [FAIZSIZ], extra);
+      if (data.proceedingType === 'MORTGAGE') await seedMortgage(caseId);
+      const { body } = await get(`/documents/case/${caseId}/generate/${hazir}`).expect(200);
+      expect(body.content).toMatch(metin);
+      expect(body.officialText).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringContaining('avukat onayını bekliyor') });
+      expect((await get(`/documents/case/${caseId}/generate/${elle}`).expect(200)).body).not.toHaveProperty('officialText');
     }
   });
 

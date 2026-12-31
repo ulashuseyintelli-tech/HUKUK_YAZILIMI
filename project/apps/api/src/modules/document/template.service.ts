@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
-import { isSpecialPaymentOrderPath, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
+import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
+import { garnishmentNotice, garnishmentStatute, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentData {
   fileNumber: string;
@@ -53,7 +54,7 @@ export interface DocumentData {
 @Injectable()
 export class TemplateService {
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = ''): TDocumentDefinitions {
+  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = '', pledgeLines: readonly string[] = []): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
@@ -65,7 +66,7 @@ export class TemplateService {
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "ÖDEME EMRİ", style: "title", alignment: "center" },
-        ...(isSpecialPaymentOrderPath(path) ? [{ text: SPECIAL_PATH_TITLES[path], alignment: "center" as const }] : []),
+        ...(isSpecialPaymentOrderPath(path) ? [{ text: `${SPECIAL_PATH_TITLES[path]} (Örnek No: ${PAYMENT_ORDER_FORM_NUMBERS[path]})`, alignment: "center" as const }] : []),
         { text: "\n\n" },
 
         // Alacaklı bilgileri
@@ -117,6 +118,7 @@ export class TemplateService {
         },
         ...(data.amounts.fxLines ?? []).map((text) => ({ text })),
         ...(demand ? [{ text: "\n" }, { text: demand }] : []),
+        ...(pledgeLines.length > 0 ? [{ text: "REHİN BİLGİSİ:", style: "label" }, ...pledgeLines.map((text) => ({ text }))] : []),
         { text: "\n\n" },
 
         // Uyarı metni
@@ -330,6 +332,22 @@ export class TemplateService {
     };
   }
 
+  /** İhbarnamenin ihtarı ve muhataba bildirilen kanun fıkraları (tek kaynak: official-notice-texts). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TemplateService.getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template()
+  /// </remarks>
+  private garnishmentNoticeContent(stage: GarnishmentNoticeStage): Content[] {
+    const { title, paragraphs } = garnishmentStatute(stage);
+    return [
+      { text: garnishmentNotice(stage).map((part) => ({ ...part })) },
+      { text: "\n" },
+      { text: title, bold: true, fontSize: 8 },
+      ...paragraphs.map((text): Content => ({ text, fontSize: 8, margin: [0, 2, 0, 0] })),
+      { text: "\n" },
+    ];
+  }
+
   // 89/1 Haciz İhbarnamesi (Birinci Haciz İhbarnamesi)
   getIhbarname89_1Template(
     data: DocumentData,
@@ -358,20 +376,20 @@ export class TemplateService {
     }
 
     return {
+      pageMargins: [40, 40, 40, 40],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
         { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
+        { text: "\n" },
         { text: "BİRİNCİ HACİZ İHBARNAMESİ (89/1)", style: "title", alignment: "center" },
         { text: "(İİK m. 89/1)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        { text: "\n" },
 
         {
           text: [
@@ -391,65 +409,52 @@ export class TemplateService {
             ` tutarındaki borcundan dolayı, borçlunun tarafınız ${relationText} üzerine haciz konulmuştur.`,
           ],
         },
-        { text: "\n\n" },
-
-        {
-          text: "İşbu ihbarnamenin tebliğinden itibaren 7 (yedi) gün içinde:",
-          style: "label",
-        },
-        {
-          ol: [
-            "Borçlunun nezdinizdeki hak ve alacaklarını icra dairesine bildirmeniz,",
-            "Borçluya ait hak ve alacakları icra dairesine ödemeniz veya icra dairesi adına bloke etmeniz,",
-            "Borçlunun nezdinizdeki hak ve alacağı yoksa bu durumu yazılı olarak bildirmeniz,",
-          ],
-          margin: [20, 5, 0, 10],
-        },
         { text: "\n" },
 
-        {
-          text: "gerekmektedir. Aksi halde İİK m. 89/4 gereğince borçlunun nezdinizdeki hak ve alacakları oranında sorumlu tutulacağınız ve cezai yaptırımlarla karşılaşabileceğiniz ihtar olunur.",
-          style: "warning",
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_1"),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n" },
-
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] as Content[] : []),
-        { text: "\n\n" },
-
-        // İmza
-        {
-          columns: [
-            { text: "" },
+          unbreakable: true,
+          stack: [
+            // Borçlu bilgileri
+            { text: "BORÇLU BİLGİLERİ:", style: "label" },
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              table: {
+                widths: ["30%", "70%"],
+                body: [
+                  ["Ad Soyad / Unvan:", data.debtor.name],
+                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                ],
+              },
+              layout: "noBorders",
+            },
+
+            // İcra Dairesi Hesap Bilgileri
+            ...(data.executionOfficeDetails?.iban ? [
+              { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
+              {
+                table: {
+                  widths: ["30%", "70%"],
+                  body: [
+                    ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
+                    ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
+                  ],
+                },
+                layout: "noBorders",
+              },
+            ] as Content[] : []),
+            { text: "\n" },
+
+            // İmza
+            {
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -480,75 +485,59 @@ export class TemplateService {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
+      pageMargins: [40, 40, 40, 40],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
         { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
+        { text: "\n" },
         { text: "İKİNCİ HACİZ İHBARNAMESİ (89/2)", style: "title", alignment: "center" },
         { text: "(İİK m. 89/2)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
-
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından `,
-            { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
-            ` tarihinde tarafınıza gönderilen Birinci Haciz İhbarnamesine (89/1) yasal süre içinde cevap verilmediği tespit edilmiştir.`,
-          ],
-        },
-        { text: "\n\n" },
-
-        {
-          text: "İşbu İkinci Haciz İhbarnamesinin tebliğinden itibaren 7 (yedi) gün içinde:",
-          style: "label",
-        },
-        {
-          ol: [
-            "Borçlunun nezdinizdeki hak ve alacaklarını icra dairesine bildirmeniz,",
-            "Borçluya ait hak ve alacakları icra dairesine ödemeniz,",
-            "Borçlunun nezdinizdeki hak ve alacağı yoksa bu durumu yazılı olarak bildirmeniz,",
-          ],
-          margin: [20, 5, 0, 10],
-        },
         { text: "\n" },
 
         {
           text: [
-            { text: "UYARI: ", bold: true, color: "#8B0000" },
-            "Bu ihbarnameye de süresinde cevap verilmemesi halinde, İİK m. 89/3 gereğince Üçüncü Haciz İhbarnamesi gönderilecek ve borçlunun nezdinizdeki hak ve alacakları oranında ",
-            { text: "kesin olarak sorumlu tutulacaksınız.", bold: true },
+            `Dairemizin yukarıda numarası yazılı dosyasından tarafınıza `,
+            { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
+            ` tarihli Birinci Haciz İhbarnamesi (89/1) gönderilmiştir.`,
           ],
-          style: "warning",
         },
-        { text: "\n\n" },
+        { text: "\n" },
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
-        {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_2"),
 
-        // İmza
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          columns: [
-            { text: "" },
+          unbreakable: true,
+          stack: [
+            // Borçlu bilgileri
+            { text: "BORÇLU BİLGİLERİ:", style: "label" },
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              table: {
+                widths: ["30%", "70%"],
+                body: [
+                  ["Ad Soyad / Unvan:", data.debtor.name],
+                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                ],
+              },
+              layout: "noBorders",
+            },
+            { text: "\n" },
+
+            // İmza
+            {
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -580,72 +569,62 @@ export class TemplateService {
     const today = new Date().toLocaleDateString("tr-TR");
 
     return {
+      pageMargins: [40, 40, 40, 40],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
         { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
+        { text: "\n" },
         { text: "ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)", style: "title", alignment: "center" },
         { text: "(İİK m. 89/3)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        { text: "\n" },
 
         {
           text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından `,
+            `Dairemizin yukarıda numarası yazılı dosyasından tarafınıza `,
             { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
             ` tarihli Birinci ve `,
             { text: thirdPartyDetails.secondIhbarnameDate, bold: true },
-            ` tarihli İkinci Haciz İhbarnamelerine yasal süre içinde cevap verilmediği tespit edilmiştir.`,
+            ` tarihli İkinci Haciz İhbarnameleri gönderilmiştir.`,
           ],
         },
-        { text: "\n\n" },
+        { text: "\n" },
 
-        {
-          text: [
-            { text: "KESİN İHTAR: ", bold: true, color: "#8B0000" },
-            "İşbu Üçüncü Haciz İhbarnamesinin tebliğinden itibaren ",
-            { text: "15 (onbeş) gün", bold: true },
-            " içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da icra takibinin yapıldığı veya yerleşim yerinizin bulunduğu yer mahkemesinde menfi tespit davası açmanız gerekir. Aksi halde zimmetinizde sayılan borcu ödemeye veya yedinizde sayılan malı teslime ",
-            { text: "ZORLANACAKSINIZ", bold: true, color: "#8B0000" },
-            " (İİK m. 89/3).",
-          ],
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_3"),
 
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          text: "Menfi tespit davası açarsanız, dava açtığınıza dair belgeyi bu ihbarnamenin tebliğinden itibaren 20 (yirmi) gün içinde icra dairesine teslim etmeniz gerekir; bu durumda hakkınızdaki cebri icra işlemleri karar kesinleşinceye kadar durur.",
-          style: "warning",
-        },
-        { text: "\n\n" },
-
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
-        {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-              ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n\n" },
-
-        // İmza
-        {
-          columns: [
-            { text: "" },
+          unbreakable: true,
+          stack: [
+            // Borçlu bilgileri
+            { text: "BORÇLU BİLGİLERİ:", style: "label" },
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              table: {
+                widths: ["30%", "70%"],
+                body: [
+                  ["Ad Soyad / Unvan:", data.debtor.name],
+                  ["TC/Vergi No:", data.debtor.identityNo || "-"],
+                  ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
+                ],
+              },
+              layout: "noBorders",
+            },
+            { text: "\n" },
+
+            // İmza
+            {
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },

@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { resolveLegalPeriodRule } from '../legal-deadline/legal-period-rule-matrix';
+import { PLEDGE_PERIOD_TYPES, REJECTED_OBJECTION_DECLARATION_DAYS, resolveLegalPeriodRule } from '../legal-deadline/legal-period-rule-matrix';
 import { isKambiyoKind, type ProceedingClassificationSource, type ProceedingSelection } from './template-case-classification';
 
 /**
@@ -7,12 +7,14 @@ import { isKambiyoKind, type ProceedingClassificationSource, type ProceedingSele
  * kaynaktan okur. SAF: veritabanına erişmez.
  *
  * Resmî metin: 2004 sayılı İcra ve İflas Kanunu, mevzuat.gov.tr (MevzuatNo=2004), 31.12.2026'da okundu.
- *  - Genel haciz yolu m. 60, 62: ödeme ve itiraz 7 gün. Kambiyo haciz yolu m. 168: ödeme 10, itiraz ve şikâyet 5 gün.
+ *  - Genel haciz yolu m. 60, 62: ödeme ve itiraz 7 gün. Kambiyo haciz yolu m. 168: ödeme 10, itiraz ve şikâyet 5 gün;
+ *    m. 168/6: mal beyanı itiraz edilmezse 10 gün (m. 74), itiraz reddedilirse 3 gün (m. 75). Örnek 10.
  *  - Taşınır rehni m. 146: ödeme 15 gün, itiraz 7 gün; itiraz edilmez ve ödenmezse rehin satılır. m. 147: itiraz icra dairesine.
  *  - İpotek (ödeme emri) m. 149/b: ödeme 30 gün, itiraz 7 gün; m. 150: rehin hakkı itiraz konusu yapılamaz.
  *  - Adi iflas m. 155: ödeme ve itiraz 7 gün, icra dairesine dilekçeyle; konkordato teklif edilebileceği yazılır.
  *  - Kambiyo iflas m. 171: ödeme, itiraz ve şikâyet 5 gün, icra dairesine dilekçeyle.
- * Haciz ve iflas yollarının günleri var olan süre tablosundan gelir; tabloda bilerek yer almayan rehin ve ipotek burada yazılıdır.
+ * İhtar cümleleri Yönetmelik ekindeki örneklere göredir: 7, 8, 9, 10, 11, 12 (mevzuat.gov.tr MevzuatNo=8043 eki; değişik RG 16.04.2013, 28620;
+ * 31.12.2026'da okundu). Bütün günler ortak süre tablosundan gelir.
  */
 export type PaymentOrderPath = 'ILAMSIZ' | 'KAMBIYO' | 'TASINIR_REHNI' | 'IPOTEK' | 'IFLAS_ADI' | 'IFLAS_KAMBIYO';
 
@@ -30,8 +32,8 @@ const fromMatrix = (...key: Parameters<typeof resolveLegalPeriodRule>): PaymentO
 export const PAYMENT_ORDER_PERIODS: Readonly<Record<PaymentOrderPath, PaymentOrderPeriods>> = Object.freeze({
   ILAMSIZ: fromMatrix('GENERAL_EXECUTION'),
   KAMBIYO: fromMatrix('CAMBIO'),
-  TASINIR_REHNI: { payment: 15, objection: 7 },
-  IPOTEK: { payment: 30, objection: 7 },
+  TASINIR_REHNI: fromMatrix('PLEDGE', PLEDGE_PERIOD_TYPES.MOVABLE_PAYMENT_ORDER),
+  IPOTEK: fromMatrix('MORTGAGE', PLEDGE_PERIOD_TYPES.MORTGAGE_PAYMENT_ORDER),
   IFLAS_ADI: fromMatrix('BANKRUPTCY', 'ORDINARY'),
   IFLAS_KAMBIYO: fromMatrix('BANKRUPTCY', 'CAMBIO'),
 });
@@ -43,6 +45,8 @@ export const SPECIAL_PATH_TITLES: Readonly<Record<SpecialPaymentOrderPath, strin
   IFLAS_ADI: 'Genel İflas Yolu',
   IFLAS_KAMBIYO: 'Kambiyo Senetlerine Mahsus İflas Yolu',
 });
+/** Yönetmelik ekindeki ödeme emri örneğinin numarası. */
+export const PAYMENT_ORDER_FORM_NUMBERS: Readonly<Record<PaymentOrderPath, number>> = Object.freeze({ ILAMSIZ: 7, TASINIR_REHNI: 8, IPOTEK: 9, KAMBIYO: 10, IFLAS_ADI: 11, IFLAS_KAMBIYO: 12 });
 export const isSpecialPaymentOrderPath = (path: PaymentOrderPath): path is SpecialPaymentOrderPath => path in SPECIAL_PATH_TITLES;
 
 export interface NoticePart {
@@ -51,6 +55,16 @@ export interface NoticePart {
 }
 
 const PAY = ' içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz';
+
+/**
+ * Mal beyanı ihtarı: tazyik m. 76'daki koşullarla, cezalandırma ihtarı m. 32 ve m. 60/4'ün emrettiği sözlerle. Beyanda bulunmama suçunu
+ * düzenleyen m. 337/1 Anayasa Mahkemesi'nce iptal edildiğinden (28.02.2008, E. 2006/71, K. 2008/69) ceza maddesine atıf yapılmaz.
+ */
+export const DECLARATION_OF_ASSETS =
+  'mal beyanında bulunmanız, bulunmazsanız alacaklının talebi üzerine, bir defaya mahsus ve üç ayı geçmemek üzere hapisle tazyik olunacağınız (İİK m. 76), mal beyanında bulunmaz ya da gerçeğe aykırı beyanda bulunursanız ayrıca hapisle cezalandırılacağınız';
+
+const PARTIAL_AND_SIGNATURE =
+  'borcun bir kısmına itirazınız varsa o kısmın cihet ve miktarını açıkça göstermediğiniz takdirde itiraz etmemiş sayılacağınız; senet altındaki imzayı inkâr ediyorsanız bunu ayrıca ve açıkça bildirmeniz, aksi halde senetteki imzayı kabul etmiş sayılacağınız; ';
 
 /** İhtar paragrafı, parça parça (`bold`: koyu basılan süre). */
 /// <remarks>
@@ -65,25 +79,27 @@ export function paymentOrderNotice(path: PaymentOrderPath): readonly NoticePart[
   switch (path) {
     case 'ILAMSIZ':
       return [
-        ...start, t(`${PAY}, senetteki imzaya, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu `), { text: 'aynı süre içinde', bold: true },
-        t(' icra dairesine bildirmeniz, itiraz etmezseniz yine bu süre içinde mal beyanında bulunmanız gerektiği, borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.'),
+        ...start, t(`${PAY}; borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu `), { text: 'aynı süre içinde', bold: true },
+        t(' icra dairesine bildirmeniz; takibin dayandığı senetteki imza size ait değilse bunu yine bu süre içinde ayrıca ve açıkça bildirmeniz, aksi halde senedin icra takibinde sizden sadır sayılacağı; imzayı reddederseniz icra mahkemesi önündeki duruşmada hazır bulunmanız, bulunmazsanız itirazınızın geçici olarak kaldırılacağı; '),
+        t(`senede veya borca itiraz etmezseniz aynı süre içinde İİK m. 74 gereğince ${DECLARATION_OF_ASSETS}; itirazla birlikte yurt içinde bir adres bildirmek zorunda olduğunuz; borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.`),
       ];
     case 'KAMBIYO':
       return [
         ...start, t(`${PAY}; takibin dayanağı senet kambiyo senedi niteliğinde değilse `), gun(objection),
         t(' içinde icra mahkemesine şikâyet etmeniz; senetteki imza size ait değilse bunu '), gun(objection),
-        t(' içinde açıkça bir dilekçe ile icra mahkemesine bildirmeniz; borçlu olmadığınıza, borcun ödendiğine, süre verildiğine, zamanaşımına ya da yetkiye ilişkin itirazınızı sebepleriyle birlikte '), gun(objection),
-        t(' içinde bir dilekçe ile icra mahkemesine bildirmeniz; itiraz etmez ve borcu ödemezseniz '), gun(payment),
-        t(' içinde mal beyanında bulunmanız gerektiği, icra mahkemesinden itirazınızın kabulüne dair karar getirmediğiniz takdirde cebri icraya devam olunacağı ihtar olunur.'),
+        t(' içinde ayrıca ve açıkça bir dilekçe ile icra mahkemesine bildirmeniz, aksi halde senetteki imzanın bu takipte sizden sadır sayılacağı, imzanızı haksız yere inkâr ederseniz bu senede dayanan takip konusu alacağın yüzde onu oranında para cezasına mahkûm edileceğiniz; borçlu olmadığınıza, borcun ödendiğine, süre verildiğine, zamanaşımına ya da yetkiye ilişkin itirazınızı sebepleriyle birlikte '), gun(objection),
+        t(' içinde bir dilekçe ile icra mahkemesine bildirmeniz; icra mahkemesinden itirazınızın kabulüne dair karar getirmediğiniz takdirde cebri icraya devam olunacağı; itiraz etmediğiniz ve borcu ödemediğiniz takdirde '), gun(payment),
+        t(' içinde İİK m. 74, itiraz edip de itirazınız reddedildiği takdirde '), gun(REJECTED_OBJECTION_DECLARATION_DAYS), t(` içinde İİK m. 75 gereğince ${DECLARATION_OF_ASSETS} ihtar olunur.`),
       ];
     case 'TASINIR_REHNI':
       return [
-        ...start, t(`${PAY}; borca ya da rehin hakkına itirazınız varsa bunu `), gun(objection), t(' içinde açıkça icra dairesine bildirmeniz gerektiği; '), gun(objection),
+        ...start, t(`${PAY}; borca ya da rehin hakkına itirazınız varsa bunu `), gun(objection), t(` içinde dilekçe ile veya sözlü olarak icra dairesine bildirmeniz; ${PARTIAL_AND_SIGNATURE}`),
+        t('bu süre içinde rehin hakkına açıkça itiraz etmediğiniz takdirde alacaklının rehin hakkının takip safhası içinde artık tartışma konusu olamayacağı; yalnız rehin hakkına itiraz ettiğiniz takdirde alacaklının bu takip yolundan vazgeçerek takibin haciz yolu ile devamını ve İİK m. 74 gereğince mal beyanında bulunmanızı isteyebileceği; '), gun(objection),
         t(' içinde itiraz olunmaz ve '), gun(payment), t(' içinde borç ödenmezse rehnin satılacağı ihtar olunur.'),
       ];
     case 'IPOTEK':
       return [
-        ...start, t(`${PAY}; borca itirazınız varsa bunu `), gun(objection), t(' içinde icra dairesine bildirmeniz gerektiği, rehin hakkının itiraz konusu yapılamayacağı; '), gun(objection),
+        ...start, t(`${PAY}; borca itirazınız varsa bunu `), gun(objection), t(` içinde yazılı veya sözlü olarak icra dairesine bildirmeniz, rehin hakkının itiraz konusu yapılamayacağı (İİK m. 150); ${PARTIAL_AND_SIGNATURE}`), gun(objection),
         t(' içinde itiraz olunmaz ve '), gun(payment), t(' içinde borç ödenmezse alacaklının taşınmazın satışını isteyebileceği ihtar olunur.'),
       ];
     case 'IFLAS_ADI':
@@ -94,7 +110,7 @@ export function paymentOrderNotice(path: PaymentOrderPath): readonly NoticePart[
     case 'IFLAS_KAMBIYO':
       return [
         ...start, t(`${PAY}; kambiyo senedine ve borca dair her türlü itiraz ve şikâyetinizi sebepleriyle birlikte, karşı tarafa tebliğ edilecek nüshadan bir fazla dilekçe ile `), gun(objection),
-        t(' içinde icra dairesine bildirmeniz gerektiği; '), gun(payment), t(' içinde borç ödenmez, itiraz ve şikâyet de edilmezse alacaklının ticaret mahkemesinden iflasınızı isteyebileceği ihtar olunur.'),
+        t(' içinde icra dairesine bildirmeniz gerektiği; '), gun(payment), t(' içinde borç ödenmez, itiraz ve şikâyet de edilmezse alacaklının ticaret mahkemesinden iflasınızı isteyebileceği; itiraz veya şikâyet ettiğiniz takdirde alacaklının ticaret mahkemesinden itiraz ve şikâyetinizin kaldırılmasını ve iflasınıza karar verilmesini isteyebileceği ihtar olunur.'),
       ];
   }
 }
@@ -150,7 +166,7 @@ function specialMarks(source: PaymentOrderSource): Set<Mark> {
 export function resolvePaymentOrderPath(source: PaymentOrderSource, selection: Pick<ProceedingSelection, 'kind'>): PaymentOrderPath {
   const marks = specialMarks(source);
   if (marks.size === 0) return isKambiyoKind(selection.kind) ? 'KAMBIYO' : 'ILAMSIZ';
-  if (marks.has('KAMU_ALACAGI')) throw unclear('Kamu alacağı takibinde ödeme emrinin süreleri doğrulanamadığı için belge üretilmedi. Takip türünü kontrol edin.');
+  if (marks.has('KAMU_ALACAGI')) throw unclear('6183 sayılı Kanun kapsamındaki kamu alacağı takibinde ödeme emri üretimi kapalıdır; belge üretilmedi. Takip türü yanlış seçildiyse düzeltip yeniden deneyin.');
 
   const kambiyo = Boolean(source.formType?.isKambiyo) || selectedLabels(source).some((label) => KAMBIYO_LABELS.has(label));
   const general = selectedLabels(source).some((label) => GENERAL_LABELS.has(label));
@@ -210,20 +226,48 @@ export function filingExecutionPath(source: PaymentOrderSource): string {
   return pledge[0] === 'IPOTEK' ? 'IPOTEK' : 'REHIN';
 }
 
+/** Dosya rehin yolunda mı; türü yazılmamış ya da çelişkiliyse 'REHIN'. Rehin yolu değilse null. */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateEngineService.getCaseData(), assertCaseDocumentRequirements(), assertClientDraftRequirements(), resolveExecutionOrderPath()
+/// </remarks>
+export function pledgePathOf(source: PaymentOrderSource): 'TASINIR_REHNI' | 'IPOTEK' | 'REHIN' | null {
+  const marks = specialMarks(source);
+  const pledge = (['TASINIR_REHNI', 'IPOTEK'] as const).filter((mark) => marks.has(mark));
+  if (pledge.length === 1) return pledge[0];
+  return pledge.length > 1 || marks.has('REHIN') ? 'REHIN' : null;
+}
+
+export type ExecutionOrderPath = 'PARA' | 'IPOTEK' | 'TASINIR_REHNI';
+
 /**
- * İcra emri metni para alacağı ilamına göre yazılıdır (m. 32, 7 gün). Rehin, ipotek ve iflas yolunun icra emri metni yoktur
- * (ör. ipotekte süre 30 gündür, m. 149); bu dosyada icra emri çıkmaz.
+ * İcra emrinin hangi örnekle yazılacağı: para alacağı ilamı (m. 32, Örnek 4-5), ipotek (m. 149, Örnek 6) ya da ilamlı taşınır rehni
+ * (m. 150/h, Örnek 44). İflas ve kamu alacağı yolunda icra emri çıkmaz; türü belirsiz rehinde süre tahmin edilmez.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
-///  - assertCaseDocumentRequirements()
+///  - assertCaseDocumentRequirements(), TemplateEngineService.getCaseData()
 /// </remarks>
-export function assertExecutionOrderPeriodKnown(source: PaymentOrderSource): void {
-  if (specialMarks(source).size === 0) return;
-  throw new BadRequestException({
-    code: 'ICRA_EMRI_SURESI_BELIRSIZ',
-    message: 'Rehin, ipotek ve iflas yolundaki dosya için icra emri metni hazır değil; eldeki metin 7 günlük süre yazıyor ve bu yolda doğru olmayabilir. Belge üretilmedi.',
-  });
+export function resolveExecutionOrderPath(source: PaymentOrderSource, selection: Pick<ProceedingSelection, 'kind'>): ExecutionOrderPath {
+  const marks = specialMarks(source);
+  if (marks.size === 0) return 'PARA';
+  if (marks.has('KAMU_ALACAGI')) {
+    throw new BadRequestException({ code: 'ICRA_EMRI_SURESI_BELIRSIZ', message: '6183 sayılı Kanun kapsamındaki kamu alacağı takibinde icra emri düzenlenmez; belge üretilmedi. Takip türü yanlış seçildiyse düzeltip yeniden deneyin.' });
+  }
+  const stop = (message: string) => new BadRequestException({ code: 'ICRA_EMRI_SURESI_BELIRSIZ', message });
+  const path = pledgePathOf(source);
+  const isBankruptcy = marks.has('IFLAS') || marks.has('IFLAS_ADI') || marks.has('IFLAS_KAMBIYO');
+  const kambiyo = Boolean(source.formType?.isKambiyo) || selectedLabels(source).some((label) => KAMBIYO_LABELS.has(label));
+  if (path && (isBankruptcy || kambiyo || (marks.has('TASINIR_REHNI') && marks.has('IPOTEK')))) {
+    throw stop('Dosyadaki takip türü, takip yolu ve form birbiriyle uyuşmuyor; icra emrinin yasal süresi buna göre değiştiği için belge üretilmedi. Takip türünü ve takip yolunu düzeltip yeniden deneyin.');
+  }
+  if (isBankruptcy) throw stop('İflas yolundaki takipte borçluya iflas ödeme emri gönderilir (İİK m. 155, 171); bu yol için icra emri hazırlanmaz. Belge üretilmedi.');
+  if (path === 'IPOTEK') return path;
+  if (path === 'TASINIR_REHNI') {
+    if (selection.kind === 'ILAMLI') return path;
+    throw stop('Taşınır rehninde icra emri yalnız alacak ya da rehin hakkı ilamla veya ilam niteliğinde belgeyle tespit edilmişse gönderilir (İİK m. 150/h); bu dosya ilamsız takip olarak kayıtlı. İcra emri üretilmedi, ödeme emri alın.');
+  }
+  throw stop('Dosyada rehin yolu seçilmiş ama taşınır rehni mi ipotek mi olduğu yazılmamış; icra emrinin süresi buna göre değiştiği için belge üretilmedi. Takip türünü ya da formu seçip yeniden deneyin.');
 }
 
 const NUMBER_WORDS: Readonly<Record<string, number>> = {
@@ -268,14 +312,14 @@ const numberOf = (text: string): number | null => {
   return words.length > 0 && words.join('') === text.replace(/\s+/g, '') ? words.reduce((sum, word) => sum + NUMBER_WORDS[word], 0) : null;
 };
 
-/** Şablonda yasal sürenin yazılacağı yer tutucular; değeri dosyanın takip yolundan gelir. */
+/** Şablonda yasal sürenin ve ihtar paragrafının yazılacağı yer tutucular; değeri dosyanın takip yolundan gelir. */
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - DocumentTemplateService.generateDocument()
 /// </remarks>
-export const paymentOrderPeriodVariables = (path: PaymentOrderPath): { paymentDays: string; objectionDays: string } =>
-  ({ paymentDays: String(PAYMENT_ORDER_PERIODS[path].payment), objectionDays: String(PAYMENT_ORDER_PERIODS[path].objection) });
-export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays)\b/;
+export const paymentOrderPeriodVariables = (path: PaymentOrderPath): { paymentDays: string; objectionDays: string; paymentOrderNotice: string } =>
+  ({ paymentDays: String(PAYMENT_ORDER_PERIODS[path].payment), objectionDays: String(PAYMENT_ORDER_PERIODS[path].objection), paymentOrderNotice: paymentOrderNoticeText(path) });
+export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays|paymentOrderNotice)\b/;
 
 /**
  * Kayıtlı ödeme emri şablonunun süresi dosyanın takip yoluna uymuyorsa ya da okunamıyorsa belge durur. Ödeme ve itiraz süresi farklı olan
@@ -288,7 +332,7 @@ export const PERIOD_PLACEHOLDER = /\{\{\s*(?:paymentDays|objectionDays)\b/;
 export function assertStoredPeriodsMatch(templateContent: string, path: PaymentOrderPath): void {
   const { payment, objection } = PAYMENT_ORDER_PERIODS[path];
   // § yasal sürenin yer tutucusudur; ¤ başka yer tutucudur, basacağı sayı bilinmez
-  const text = readable(templateContent.replace(/\{\{\s*(?:paymentDays|objectionDays)\s*\}\}/g, '§').replace(/\{\{([^}]*)\}\}/g, (_m, inner: string) => (inner.includes('?') ? ` ${inner} ¤` : '¤')));
+  const text = readable(templateContent.replace(/\{\{\s*paymentOrderNotice\s*\}\}/g, ' § gün ').replace(/\{\{\s*(?:paymentDays|objectionDays)\s*\}\}/g, '§').replace(/\{\{([^}]*)\}\}/g, (_m, inner: string) => (inner.includes('?') ? ` ${inner} ¤` : '¤')));
   const periods = [...text.matchAll(PERIOD)].filter(([, number, inside, , unit]) => !isDate(number, unit) && (number || (inside && numberOf(inside.trim()) !== null)));
   const ok = periods.every(([, number, inside, dayKind, unit]) => {
     const inDays = unit.startsWith('gün') && !/^i/.test(dayKind ?? '');
@@ -298,6 +342,6 @@ export function assertStoredPeriodsMatch(templateContent: string, path: PaymentO
   if (ok && (!isSpecialPaymentOrderPath(path) || periods.length > 0)) return;
   throw new BadRequestException({
     code: 'SABLON_SURESI_UYUSMUYOR',
-    message: `Kayıtlı ödeme emri şablonundaki süre bu dosyanın takip yoluna uymuyor ya da doğrulanamıyor (ödeme ${payment} gün, itiraz ${objection} gün). Belge üretilmedi; ödeme emrini dosya sayfasından alın ya da şablonda süreyi elle yazmak yerine {{paymentDays}} ve {{objectionDays}} alanlarını kullanın.`,
+    message: `Kayıtlı ödeme emri şablonundaki süre bu dosyanın takip yoluna uymuyor ya da doğrulanamıyor (ödeme ${payment} gün, itiraz ${objection} gün). Belge üretilmedi; ödeme emrini dosya sayfasından alın ya da şablonda süreyi elle yazmak yerine {{paymentOrderNotice}} alanını (hazır ihtar paragrafı) veya {{paymentDays}} ve {{objectionDays}} alanlarını kullanın.`,
   });
 }

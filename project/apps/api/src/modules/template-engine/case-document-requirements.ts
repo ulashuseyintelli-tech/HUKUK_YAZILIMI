@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, basisLines, isBasisKind, readStoredBasis, type BasisField } from './ilam-basis-document';
-import { assertExecutionOrderPeriodKnown, resolvePaymentOrderPath, type PaymentOrderSource } from './payment-order-notice';
+import { assertMortgageOrder, mortgageDeedNature, mortgageNatureUnclear, PLEDGE_MISSING_CODE, pledgeMissing, pledgePathOfRows, resolvePledgeInfo, type PledgeInfo, type PledgeRow } from '../case-collateral/pledge-record';
+import { filingExecutionPath, pledgePathOf, resolveExecutionOrderPath, resolvePaymentOrderPath, type PaymentOrderSource } from './payment-order-notice';
 import {
   hasRentMark,
   isTemplateEligibleClaimItem,
@@ -243,6 +244,23 @@ export function courtInfoError(resolution: Pick<CourtInfoResolution, 'missing' |
   });
 }
 
+/**
+ * Belgeye yazılacak rehin bilgisi; rehin yolunda olmayan dosyada null. Eksik bilgi ve istenen emre uymayan ipotek belgeyi durdurur.
+ * Takip talebinde türü yazılmamış rehin yolu, kayıtların hepsi aynı türdense o türle yazılır (m. 145).
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - assertCaseDocumentRequirements(), TemplateEngineService.getCaseData(), readPaymentOrderPledge()
+/// </remarks>
+export function casePledgeInfo(source: PaymentOrderSource, rows: readonly PledgeRow[], documentType: CaseDocumentType): PledgeInfo | null {
+  const marked = pledgePathOf(source);
+  if (!marked) return null;
+  const path = marked === 'REHIN' ? pledgePathOfRows(rows) : marked;
+  if (!path) throw pledgeMissing(['rehin kaydı (tek türde: taşınır rehni ya da ipotek)']);
+  if (path === 'IPOTEK' && documentType !== 'takip-talebi') assertMortgageOrder(rows, documentType);
+  return resolvePledgeInfo(rows, path, documentType);
+}
+
 /** ORTAK BELGE KAPISI: dosya kaydından üretilen her takip talebi / ödeme emri / icra emri, biçim seçilmeden önce. */
 export function assertCaseDocumentRequirements(input: {
   readonly selection: ProceedingSelection;
@@ -250,14 +268,21 @@ export function assertCaseDocumentRequirements(input: {
   readonly documentType: CaseDocumentType;
   readonly court: CourtInfoResolution;
   readonly evidence?: PathEvidence;
+  /** Rehin yolundaki dosyanın rehin kayıtları. */
+  readonly pledges?: readonly PledgeRow[];
 }): void {
-  const { selection, source, documentType, court, evidence } = input;
+  const { selection, source, documentType, court, evidence, pledges = [] } = input;
   if (selection.kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selection.warnings);
   if (requiresRentInfo(source, documentType)) throw rentInfoError();
   // İcra emri ilamlı belgedir; kendi ilam denetimi aşağıdadır
   const pathReason = documentType === 'icra-emri' ? null : unselectedPathReason(selection, evidence ?? {});
   if (pathReason) throw new BadRequestException({ code: PROCEEDING_PATH_REQUIRED_CODE, message: pathReason });
-  if (requiresCourtInfo(selection.kind, source.subCategory, documentType)) {
+  // İpotekte takibin dayanağı akit tablosudur (İİK m. 148, 149); ilam aranmaz, tablonun niteliği aranır
+  const mortgageNature = mortgageDeedNature(pledges);
+  const isMortgage = pledgePathOf(source) === 'IPOTEK' && selection.kind !== 'NAFAKA' && String(source.subCategory ?? '').toUpperCase() !== 'NAFAKA';
+  if (isMortgage && selection.kind === 'ILAMLI' && !court.courtInfo && court.conflicting.length === 0 && !mortgageNature) throw mortgageNatureUnclear();
+  const needsCourt = requiresCourtInfo(selection.kind, source.subCategory, documentType);
+  if (needsCourt && !(isMortgage && court.conflicting.length === 0 && (documentType === 'icra-emri' || !court.courtInfo))) {
     if (!court.courtInfo) throw courtInfoError(court);
     // Nafaka metinleri nafaka ilamına göre yazılıdır; başka belgeyle basılmaz
     if (court.courtInfo.basis && (selection.kind === 'NAFAKA' || String(source.subCategory ?? '').toUpperCase() === 'NAFAKA')) {
@@ -275,7 +300,15 @@ export function assertCaseDocumentRequirements(input: {
   }
   // Yasal süresi bilinmeyen yolda ödeme / icra emri çıkmaz
   if (documentType === 'odeme-emri') resolvePaymentOrderPath(source, selection);
-  if (documentType === 'icra-emri') assertExecutionOrderPeriodKnown(source);
+  if (documentType === 'icra-emri') resolveExecutionOrderPath(source, selection);
+  if (documentType === 'takip-talebi') filingExecutionPath(source);
+  casePledgeInfo(source, pledges, documentType);
+  if (documentType === 'odeme-emri' && isMortgage && selection.kind === 'ILAMLI') {
+    throw new BadRequestException({
+      code: ICRA_ORDER_REQUIRED_CODE,
+      message: 'Dosya ilamlı ipotek takibi olarak kayıtlı, ama akit tablosunun niteliği ödeme emri gerektiriyor (İİK m. 149/b). Takip türünü ya da ipotek bilgisini düzeltin; ödeme emri üretilmedi.',
+    });
+  }
 }
 
 /** Dosyasız taslağın ödeme emri yolu, istemcinin gönderdiği etiketlerden. Çağrıldığı yerler: assertClientDraftRequirements(), TemplateEngineService.generateOdemeEmri(). */
@@ -314,4 +347,11 @@ export function assertClientDraftRequirements(
   if (requiresRentInfo({ type: data.caseType, subCategory: data.subCategory, executionPath: data.executionPath }, documentType)) throw rentInfoError();
   if (selections[0].kind === 'KAMBIYO_BELGE_TURU_BELIRSIZ') throw documentKindUnclearError(selections[0].warnings);
   if (documentType === 'odeme-emri') resolvePaymentOrderPath(draftPaymentOrderSource(data), selections[0]);
+  // Gövdede rehin bilgisi yoktur: rehnedilen, malik ve ipoteğin niteliği yazılmadan belge çıkmaz (S45)
+  if (pledgePathOf(draftPaymentOrderSource(data))) {
+    throw new BadRequestException({
+      code: PLEDGE_MISSING_CODE,
+      message: 'Bu ekrandaki taslakta rehin bilgisi (rehnedilen, maliki, ipotekte akit tablosunun niteliği) yer almadığı için belge üretilmedi. Dosyayı kaydedip rehin bilgisini girin ve belgeyi dosya sayfasından alın.',
+    });
+  }
 }

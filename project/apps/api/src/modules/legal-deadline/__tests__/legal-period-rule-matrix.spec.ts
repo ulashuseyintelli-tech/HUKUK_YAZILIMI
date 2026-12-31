@@ -136,6 +136,17 @@ describe("resolveLegalPeriodRule — owner'ın açıkça UNRESOLVED bıraktığ�
   );
 });
 
+describe("resolveLegalPeriodRule — rehin ve ipotekte gönderilen emre göre süre (S45)", () => {
+  it.each<[ProceedingType, string, Record<string, number | null>]>([
+    [ProceedingType.PLEDGE, "MOVABLE_PAYMENT_ORDER", { paymentDays: 15, objectionDays: 7, performanceDays: null }], // m. 146, Örnek 8
+    [ProceedingType.MORTGAGE, "MORTGAGE_PAYMENT_ORDER", { paymentDays: 30, objectionDays: 7, performanceDays: null }], // m. 149/b, Örnek 9
+    [ProceedingType.MORTGAGE, "MORTGAGE_EXECUTION_ORDER", { paymentDays: null, objectionDays: null, performanceDays: 30 }], // m. 149, Örnek 6
+    [ProceedingType.PLEDGE, "MOVABLE_EXECUTION_ORDER", { paymentDays: null, objectionDays: null, performanceDays: 7 }], // m. 150/h, Örnek 44
+  ])("%s:%s", (proceedingType, subType, days) => {
+    expect(resolveLegalPeriodRule(proceedingType, subType)).toMatchObject({ ...days, nextActionType: NextActionType.SALE_REQUEST_ELIGIBLE });
+  });
+});
+
 describe("resolveLegalPeriodRule — hiçbir sonuç enstrüman ayrımı taşımaz (owner Decision)", () => {
   it("CAMBIO ve BANKRUPTCY.CAMBIO kuralları instrumentType alanı İÇERMEZ", () => {
     const cambio = resolveLegalPeriodRule(ProceedingType.CAMBIO);

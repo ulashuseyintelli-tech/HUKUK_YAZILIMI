@@ -1802,6 +1802,15 @@ class ApiClient {
     return this.request<CaseCollateral[]>(`/case-collaterals/case/${caseId}`);
   }
 
+  /** Dosya sayfasındaki rehin bölümü: boş bırakılan alan boş metin olarak gider ve kayıtta silinir. */
+  async createPledge(caseId: string, data: Record<string, string>) {
+    return this.request<CaseCollateral>("/case-collaterals", { method: "POST", body: JSON.stringify({ caseId, ...data }) });
+  }
+
+  async updatePledge(id: string, data: Record<string, string>) {
+    return this.request<CaseCollateral>(`/case-collaterals/${id}`, { method: "PUT", body: JSON.stringify(data) });
+  }
+
   async getCollateral(id: string) {
     return this.request<CaseCollateral>(`/case-collaterals/${id}`);
   }
@@ -4482,7 +4491,10 @@ export interface CaseJudgment {
 // Case Collateral (Rehin/Ipotek) Types
 // ============================================
 
-export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_ISLETME_REHNI' | 'MENKUL_REHNI' | 'DIGER';
+export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_REHIN' | 'ALACAK_REHNI' | 'MENKUL_REHIN' | 'DIGER';
+/** İpotek akit tablosunun niteliği; ödeme emri mi icra emri mi gönderileceğini belirler (İİK m. 149, 149/b, 150/ı). */
+export type MortgageDeedNature = 'KAYITSIZ_SARTSIZ_IKRAR' | 'KREDI_HESAP_OZETI' | 'DIGER';
+export type PledgeOwnerStatus = 'BORCLU' | 'UCUNCU_KISI_REHIN_VERDI' | 'MULKIYET_UCUNCU_KISIYE_GECTI';
 
 export interface CaseCollateral {
   id: string;
@@ -4504,6 +4516,14 @@ export interface CaseCollateral {
   currency: string;
   registrationDate?: string;
   registrationNo?: string;
+  registrationOffice?: string | null;
+  mortgageDeedNature?: MortgageDeedNature | null;
+  accountStatementServedAt?: string | null;
+  ownerStatus?: PledgeOwnerStatus | null;
+  ownerName?: string | null;
+  ownerAddress?: string | null;
+  subsequentCreditor?: string | null;
+  subsequentAddress?: string | null;
   notaryName?: string;
   notaryCity?: string;
   notes?: string;

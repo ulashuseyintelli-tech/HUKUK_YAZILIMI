@@ -1,8 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import type { PrismaClient } from '@prisma/client';
 import { CLAIM_ITEM_TARGET_TYPE, type ClaimItemHighImpactSavedIntent } from '../claim-item/claim-item-approval.constants';
-import { DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, hasIlamRecord, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
-import { resolvePaymentOrderPath, type PaymentOrderPath } from './payment-order-notice';
+import { readPledgeRows, type PledgeInfo } from '../case-collateral/pledge-record';
+import { casePledgeInfo, DOCUMENT_KIND_UNCLEAR_CODE, DOCUMENT_KIND_UNCLEAR_MESSAGE, hasIlamRecord, PROCEEDING_PATH_REQUIRED_CODE, RENT_MISSING_CODE, unselectedPathReason } from './case-document-requirements';
+import { pledgePathOf, resolvePaymentOrderPath, type PaymentOrderPath } from './payment-order-notice';
 import { hasRentMark, isKambiyoKind, ProceedingSelectionWarning, resolveProceedingSelection } from './template-case-classification';
 
 /**
@@ -104,6 +105,17 @@ export async function findIlamRecordWarning(reader: unknown, caseId: string, ten
 export async function readPaymentOrderPath(reader: unknown, caseId: string, tenantId?: string): Promise<PaymentOrderPath | null> {
   const loaded = tenantId ? await loadSelection(reader as CaseReader, caseId, tenantId) : null;
   return loaded && resolvePaymentOrderPath(loaded.source, loaded.selection);
+}
+
+/** Dosyanın ödeme emrine yazılacak rehin bilgisi; rehin yolunda değilse null. Bilgi eksikse ya da ipotek icra emri gerektiriyorsa belge durur. */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - DocumentService.generatePaymentOrder(), DocumentTemplateService.generateDocument() (kayıtlı ödeme emri şablonu)
+/// </remarks>
+export async function readPaymentOrderPledge(reader: unknown, caseId: string, tenantId?: string): Promise<PledgeInfo | null> {
+  const loaded = tenantId ? await loadSelection(reader as CaseReader, caseId, tenantId) : null;
+  if (!loaded || !pledgePathOf(loaded.source)) return null;
+  return casePledgeInfo(loaded.source, await readPledgeRows(reader, tenantId!, caseId), 'odeme-emri');
 }
 
 /// <remarks>

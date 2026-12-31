@@ -1,5 +1,6 @@
 import { assertStoredPeriodsMatch, paymentOrderPeriodVariables, PERIOD_PLACEHOLDER } from '../template-engine/payment-order-notice';
-import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath } from '../template-engine/case-output-boundary';
+import { officialTextNotice, type OfficialTextNotice } from '../template-engine/official-notice-texts';
+import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath, readPaymentOrderPledge } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
@@ -27,6 +28,10 @@ export interface TemplateVariables {
   /** Ödeme emrinin yasal süreleri (gün); yalnız ödeme emri şablonunda dolar. */
   paymentDays?: string;
   objectionDays?: string;
+  /** Takip yolunun hazır ihtar paragrafı; yalnız ödeme emri şablonunda dolar. */
+  paymentOrderNotice?: string;
+  /** Rehin yolundaki ödeme emrinde rehnedilen, maliki ve sonra gelen rehin hakkı sahibi (S45). */
+  pledgeInfo?: string;
   
   // İcra Dairesi
   executionOffice?: {
@@ -464,6 +469,17 @@ export class DocumentTemplateService {
     return isCaseProceedingTemplate(template) ? findIlamRecordWarning(this.prisma, caseId, tenantId) : null;
   }
 
+  /** Hazır ihtar paragrafını basan ödeme emri şablonunda metnin sürümü ve onay durumu (öteki şablonda null). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - DocumentController.generateFromTemplate()
+  /// </remarks>
+  async findOfficialTextNotice(caseId: string, tenantId: string, template: { templateContent: string }): Promise<OfficialTextNotice | null> {
+    if (!/\{\{\s*paymentOrderNotice\s*\}\}/.test(template.templateContent)) return null;
+    const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
+    return path && officialTextNotice(`ODEME_EMRI_${path}`);
+  }
+
   // Belge üret
   /// <remarks>
   /// Çağrıldığı yerler:
@@ -475,7 +491,7 @@ export class DocumentTemplateService {
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
     const isProceeding = isCaseProceedingTemplate(template);
     let outputStop: { code: string; message: string } | null = null;
-    let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays'> | undefined;
+    let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays' | 'paymentOrderNotice' | 'pledgeInfo'> | undefined;
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
       if (String(template.category) === 'ODEME_EMRI' || template.code.includes('ODEME_EMRI')) {
@@ -483,6 +499,13 @@ export class DocumentTemplateService {
         if (path) {
           assertStoredPeriodsMatch(template.templateContent, path);
           periods = paymentOrderPeriodVariables(path);
+          const pledge = await readPaymentOrderPledge(this.prisma, caseId, tenantId);
+          if (pledge) {
+            if (!/\{\{\s*pledgeInfo\s*\}\}/.test(template.templateContent)) {
+              throw new BadRequestException({ code: 'SABLONDA_REHIN_BILGISI_YOK', message: 'Kayıtlı ödeme emri şablonunda rehnedileni ve malikini yazacak {{pledgeInfo}} alanı yok; rehin ve ipotek takibinde bu bilgi olmadan belge üretilmez. Ödeme emrini dosya sayfasından alın ya da şablona bu alanı ekleyin.' });
+            }
+            periods = { ...periods, pledgeInfo: `\nREHİN BİLGİSİ:\n${pledge.lines.join('\n')}\n` };
+          }
         }
       }
       // Soru 23-A ve 12-A: kayıtlı takip talebi, ödeme emri ve icra emri şablonu da dosyanın takip belgeleriyle birlikte durur

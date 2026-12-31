@@ -26,6 +26,7 @@ import {
   templateTotalsCurrencyRejection,
 } from './template-totals-currency';
 import {
+  casePledgeInfo,
   assertCaseDocumentRequirements,
   documentKindUnclearError,
   requiresCourtInfo,
@@ -34,7 +35,9 @@ import {
   type CourtInfo,
   draftPaymentOrderSource,
 } from './case-document-requirements';
-import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, PAYMENT_ORDER_PERIODS, paymentOrderNoticeText, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
+import { executionOrderNoticeText, pledgeExecutionOrderNoticeText } from './official-notice-texts';
+import { mortgageDeedNature, readPledgeRows, type PledgeInfo } from '../case-collateral/pledge-record';
+import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNoticeText, pledgePathOf, resolveExecutionOrderPath, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type ExecutionOrderPath, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
 import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
@@ -126,6 +129,9 @@ const STATEMENT_MARK = /\{\{interestInfo\.statement\}\}/g;
 /** Metin şablonlarında toplam satırı; dövizli dosyanın Türk Lirası karşılığı bunun altına yazılır. */
 const TOTAL_LINE = /^((?:\+-+\n|TOPLAM +: )\{\{totals\.total\}\} \{\{totals\.currency\}\})$/gm;
 const FX_MARK = '{{fxClaim.lines}}';
+/** Rehin satırlarının yeri: ödeme / icra emrinde bu işaret, takip talebinde 5. maddenin başlığı. */
+const PLEDGE_MARK = '{{pledge.lines}}';
+const PLEDGE_HEADING = /^(5-Taşınır rehni [^\n]*:)\n/m;
 /** Metin ödeme / icra emirleri Türkçe harfsiz yazılır; ortak ihtar metni aynı biçime çevrilir. */
 const asciiTurkish = (text: string) => text.replace(/[çğıöşüâîÇĞİÖŞÜ]/g, (c) => 'cgiosuaiCGIOSU'['çğıöşüâîÇĞİÖŞÜ'.indexOf(c)]);
 const asciiUpper = (text: string) => asciiTurkish(text.toLocaleUpperCase('tr-TR'));
@@ -265,6 +271,8 @@ export interface TemplateData {
   proceedingSelection?: ProceedingSelection;
   /** Yalnız dosyadan üretilen ödeme emrinde: yasal sürelerin yolu (payment-order-notice). */
   paymentOrderPath?: PaymentOrderPath;
+  /** İcra emrinin örneği: para alacağı ilamı, ipotek ya da ilamlı taşınır rehni (S45). */
+  executionOrderPath?: ExecutionOrderPath;
   // İstemci verisiyle üretilen önizleme (kayıt yok) — çıktı TASLAK olarak işaretlenir
   isDraft?: boolean;
   // Taslağa alınmayan istemci satırları (kayıtlı kalem olmayan çek tazminatı) — yalnız not olarak belirtilir
@@ -323,13 +331,7 @@ export interface TemplateData {
     endDate?: string;             // Kira bitiş tarihi
   };
   // Rehin/İpotek bilgileri
-  collateralInfo?: {
-    type: 'REHIN' | 'IPOTEK';
-    description: string;          // Rehnedilen mal/taşınmaz
-    ownerName?: string;           // Malik adı (3. kişi ise)
-    subsequentCreditor?: string;  // Sonra gelen rehin hakkı sahibi
-    subsequentAddress?: string;
-  };
+  collateralInfo?: PledgeInfo;
   // Tereke bilgileri
   estateInfo?: {
     deceasedName: string;
@@ -472,6 +474,8 @@ export class TemplateEngineService {
     // Icra Emri sablonlari (Ornek 4-5)
     this.templates.set('ORNEK_4_ILAMLI', this.getIcraEmriTemplate());
     this.templates.set('ORNEK_5_NAFAKA', this.getIcraEmriNafakaTemplate());
+    this.templates.set('ORNEK_6_IPOTEK', this.getPledgeExecutionOrderTemplate('IPOTEK'));
+    this.templates.set('ORNEK_44_TASINIR_REHNI', this.getPledgeExecutionOrderTemplate('TASINIR_REHNI'));
     // Haciz Tutanagi
     this.templates.set('HACIZ_TUTANAGI', this.getHacizTutanagiTemplate());
     // Karşılıksız Çek Şikayeti
@@ -498,16 +502,21 @@ export class TemplateEngineService {
     const path = data.paymentOrderPath ?? resolvePaymentOrderPath(draftPaymentOrderSource(data), selection);
     const templateCode = path === 'KAMBIYO' ? 'ORNEK_7_KAMBIYO' : path === 'ILAMSIZ' ? 'ORNEK_7_ILAMSIZ' : `ODEME_EMRI_${path}`;
     const template = this.templates.get(templateCode);
-    const title = path === 'KAMBIYO' ? 'ODEME EMRI (ORNEK 10)' : path === 'ILAMSIZ' ? 'ODEME EMRI (ORNEK 7)' : `ODEME EMRI (${asciiUpper(SPECIAL_PATH_TITLES[path])})`;
+    const title = path === 'KAMBIYO' ? 'ODEME EMRI (ORNEK 10)' : path === 'ILAMSIZ' ? 'ODEME EMRI (ORNEK 7)' : `ODEME EMRI (ORNEK ${PAYMENT_ORDER_FORM_NUMBERS[path]}, ${asciiUpper(SPECIAL_PATH_TITLES[path])})`;
     return { title, content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
   }
 
   generateIcraEmri(data: TemplateData): GeneratedDocument {
     const selection = this.resolveSelection(data);
+    if (data.executionOrderPath === 'IPOTEK' || data.executionOrderPath === 'TASINIR_REHNI') {
+      const isMortgage = data.executionOrderPath === 'IPOTEK';
+      const code = isMortgage ? 'ORNEK_6_IPOTEK' : 'ORNEK_44_TASINIR_REHNI';
+      return { title: isMortgage ? 'ICRA EMRI (ORNEK 6, IPOTEK)' : 'ICRA EMRI (ORNEK 44, TASINIR REHNI)', content: this.renderTemplate(this.templates.get(code), data), format: 'text', templateCode: code, selection };
+    }
     const isNafaka = selection.kind === 'NAFAKA';
     const templateCode = isNafaka ? 'ORNEK_5_NAFAKA' : 'ORNEK_4_ILAMLI';
     const template = this.templates.get(templateCode);
-    return { title: isNafaka ? 'ICRA EMRI (ORNEK 5)' : 'ICRA EMRI (ORNEK 4)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
+    return { title: isNafaka ? 'NAFAKA ICRA EMRI (ORNEK 4-5)' : 'ICRA EMRI (ORNEK 4-5)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
   }
 
   generateHacizTutanagi(data: TemplateData): GeneratedDocument {
@@ -555,6 +564,8 @@ export class TemplateEngineService {
       { code: 'ORNEK_7_KAMBIYO', name: 'Kambiyo Odeme Emri', category: 'Odeme Emri' },
       { code: 'ORNEK_4_ILAMLI', name: 'Ilamli Icra Emri', category: 'Icra Emri' },
       { code: 'ORNEK_5_NAFAKA', name: 'Nafaka Icra Emri', category: 'Icra Emri' },
+      { code: 'ORNEK_6_IPOTEK', name: 'Ipotek Icra Emri', category: 'Icra Emri' },
+      { code: 'ORNEK_44_TASINIR_REHNI', name: 'Ilamli Tasinir Rehni Icra Emri', category: 'Icra Emri' },
       { code: 'HACIZ_TUTANAGI', name: 'Haciz Tutanagi', category: 'Haciz' },
       // Ceza Davaları
       { code: 'KARSILIKSIZ_CEK_SIKAYET', name: 'Karşılıksız Çek Şikayet Dilekçesi', category: 'Ceza Davaları' },
@@ -730,13 +741,22 @@ export class TemplateEngineService {
       };
     });
     const instrumentInfo = instrumentInfos[0];
+    const pledges = documentType && pledgePathOf(classificationSource) ? await readPledgeRows(this.prisma, tenantId, caseId) : [];
     if (documentType) {
-      assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
+      assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, pledges, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
     }
+    const collateralInfo = (documentType && casePledgeInfo(classificationSource, pledges, documentType)) || undefined;
     const paymentOrderPath = documentType === 'odeme-emri' ? resolvePaymentOrderPath(classificationSource, selection) : undefined;
     if (paymentOrderPath && isSpecialPaymentOrderPath(paymentOrderPath) && ['XML', 'UDF'].includes(document!.format)) {
       throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Rehin, ipotek ve iflas yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
     }
+    const executionOrderPath = documentType === 'icra-emri' ? resolveExecutionOrderPath(classificationSource, selection) : undefined;
+    if (executionOrderPath && executionOrderPath !== 'PARA' && ['XML', 'UDF'].includes(document!.format)) {
+      throw new BadRequestException({ code: 'ICRA_EMRI_BELGE_KODU_YOK', message: 'Rehin ve ipotek yolundaki icra emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
+    }
+    // Akit tablosuna dayanan ipotekte ilam yoktur: takip talebinin ilam bölümü boş mahkeme / esas satırıyla basılmaz
+    const printedSelection: ProceedingSelection =
+      documentType === 'takip-talebi' && selection.kind === 'ILAMLI' && !courtInfo && mortgageDeedNature(pledges) ? { ...selection, kind: 'ILAMSIZ' } : selection;
     const executionPath = documentType ? filingExecutionPath(classificationSource) : caseRecord.executionPath || 'HACIZ';
     if (documentType && hasClaimItemRecords && rows.length === 0) {
       throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
@@ -849,21 +869,6 @@ export class TemplateEngineService {
     }
     if (document?.type === 'takip-talebi' && document.format === 'TEXT' && selection.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems);
 
-    // Rehin/İpotek bilgilerini çek
-    let collateralInfo: TemplateData['collateralInfo'] = undefined;
-    if (executionPath === 'REHIN' || executionPath === 'IPOTEK' || caseRecord.hasCollateral) {
-      const collateral = await (this.prisma as any).caseCollateral.findFirst({ where: { caseId } });
-      if (collateral) {
-        collateralInfo = {
-          type: collateral.collateralType || 'REHIN',
-          description: collateral.description || '',
-          ownerName: collateral.ownerName,
-          subsequentCreditor: collateral.subsequentCreditor,
-          subsequentAddress: collateral.subsequentAddress,
-        };
-      }
-    }
-    
     // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
     if (document && document.type !== 'takip-talebi' && filingDate && hasClaimItemRecords) {
       await assertMatchesLastFilingRequest(
@@ -973,8 +978,9 @@ export class TemplateEngineService {
       caseType: caseRecord.type || 'ILAMSIZ', 
       subCategory: caseRecord.subCategory || 'GENEL', 
       executionPath,
-      ...this.selectionFields(selection),
+      ...this.selectionFields(printedSelection),
       ...(paymentOrderPath ? { paymentOrderPath } : {}),
+      ...(executionOrderPath && executionOrderPath !== 'PARA' ? { executionOrderPath } : {}),
       leaseInfo,
       courtInfo,
       instrumentInfo,
@@ -1324,6 +1330,9 @@ export class TemplateEngineService {
     }
     content = this.replaceVariables(content, data);
     content = this.processLoops(content, data).replace(FX_MARK, () => fxLines.join('\n'));
+    const pledge = data.collateralInfo?.lines ?? [];
+    content = content.replace(PLEDGE_MARK, () => (pledge.length > 0 ? `\n\nREHIN BILGISI   :\n${pledge.map((line) => `  ${line}`).join('\n')}` : ''));
+    if (pledge.length > 0) content = content.replace(PLEDGE_HEADING, (_match, heading: string) => `${heading}\n\n${pledge.join('\n')}\n`);
     if (/\{\{|\}\}/.test(content)) {
       throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgede doldurulamayan alan kaldı. Belge hazırlanmadı; bu durumu yazılım destek kişisine bildirin.' });
     }
@@ -2117,7 +2126,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren ${PAYMENT_ORDER_PERIODS.ILAMSIZ.payment} gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.
+${asciiTurkish(paymentOrderNoticeText('ILAMSIZ'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2126,12 +2135,13 @@ Teblig Tarihi: ....../....../..........
 ` };
   }
 
-  /** Rehin, ipotek ve iflas yolu: genel ödeme emrinin düzeni, yolun kendi başlığı ve ihtarı (payment-order-notice). Örnek numarası yazılmaz: resmî örnekle karşılaştırılmadı. */
+  /** Rehin, ipotek ve iflas yolu: genel ödeme emrinin düzeni, yolun kendi örnek numarası, başlığı ve ihtarı (payment-order-notice); rehinde rehin bilgisi (S45). */
   private getSpecialPaymentOrderTemplate(path: SpecialPaymentOrderPath): any {
     const base = this.getOdemeEmriIlamsizTemplate().content as string;
     const content = base
-      .replace(/^ *\(ORNEK NO: 7\)$/m, () => `                    ${asciiUpper(SPECIAL_PATH_TITLES[path])}`)
-      .replace(/^Yukarda yazili borcun .*$/m, () => asciiTurkish(paymentOrderNoticeText(path)));
+      .replace(/^ *\(ORNEK NO: 7\)$/m, () => `                              (ORNEK NO: ${PAYMENT_ORDER_FORM_NUMBERS[path]})\n                    ${asciiUpper(SPECIAL_PATH_TITLES[path])}`)
+      .replace(TOTAL_LINE, (line) => `${line}${PLEDGE_MARK}`)
+      .replace(asciiTurkish(paymentOrderNoticeText('ILAMSIZ')), () => asciiTurkish(paymentOrderNoticeText(path)));
     return { code: `ODEME_EMRI_${path}`, name: `Odeme Emri - ${asciiTurkish(SPECIAL_PATH_TITLES[path])}`, content };
   }
 
@@ -2168,7 +2178,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren ${PAYMENT_ORDER_PERIODS.KAMBIYO.payment} GUN icinde odenmesi; takibin dayanagi olan senet kambiyo senedi niteliginde degilse ${PAYMENT_ORDER_PERIODS.KAMBIYO.objection} GUN icinde icra mahkemesine sikayet etmeniz; senetteki imza size ait degilse bunu ${PAYMENT_ORDER_PERIODS.KAMBIYO.objection} GUN icinde acikca bir dilekce ile icra mahkemesine bildirmeniz; borclu olmadiginiza, borcun odendigine, sure verildigine, zamanasimina ya da yetkiye iliskin itirazinizi sebepleriyle birlikte ${PAYMENT_ORDER_PERIODS.KAMBIYO.objection} GUN icinde bir dilekce ile icra mahkemesine bildirmeniz; itiraz etmez ve borcu odemezseniz ${PAYMENT_ORDER_PERIODS.KAMBIYO.payment} GUN icinde mal beyaninda bulunmaniz gerektigi, icra mahkemesinden itirazinizin kabulune dair karar getirmediginiz takdirde cebri icraya devam edilecegi ihtar olunur.
+${asciiTurkish(paymentOrderNoticeText('KAMBIYO'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2217,7 +2227,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili ilam alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde cebri icraya devam edilecegi ve mal beyaninda bulunmaniz gerektigi ihtar olunur.
+${asciiTurkish(executionOrderNoticeText('PARA'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2226,10 +2236,25 @@ Teblig Tarihi: ....../....../..........
 ` };
   }
 
+  /** Rehnin paraya çevrilmesi yoluyla icra emri: ipotek Örnek 6 (dayanak akit tablosu, ilam satırı yok), ilamlı taşınır rehni Örnek 44 (S45). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  ///  - loadTemplates()
+  /// </remarks>
+  private getPledgeExecutionOrderTemplate(path: 'IPOTEK' | 'TASINIR_REHNI'): any {
+    const isMortgage = path === 'IPOTEK';
+    const base = this.getIcraEmriTemplate().content as string;
+    const content = (isMortgage ? base.replace(/^DAYANAK ILAM[\s\S]*?(?=^ALACAGIN TUTARI)/m, '') : base)
+      .replace(/^ *\(ORNEK NO: 4-5\)$/m, () => `                              (ORNEK NO: ${isMortgage ? 6 : 44})\n                    ${asciiUpper(SPECIAL_PATH_TITLES[path])}`)
+      .replace(TOTAL_LINE, (line) => `${line}${PLEDGE_MARK}`)
+      .replace(asciiTurkish(executionOrderNoticeText('PARA')), () => asciiTurkish(pledgeExecutionOrderNoticeText(path)));
+    return { code: isMortgage ? 'ORNEK_6_IPOTEK' : 'ORNEK_44_TASINIR_REHNI', name: isMortgage ? 'Ipotek Icra Emri' : 'Ilamli Tasinir Rehni Icra Emri', content };
+  }
+
   private getIcraEmriNafakaTemplate(): any {
     return { code: 'ORNEK_5_NAFAKA', name: 'Nafaka Icra Emri', content: `
                               ICRA EMRI
-                              (ORNEK NO: 5)
+                              (ORNEK NO: 4-5)
                          NAFAKA ALACAGI
 
 {{executionOffice.city}} {{executionOffice.name}} MUDURLUGU
@@ -2263,7 +2288,7 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
                               *****
 
-Yukarda yazili nafaka alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde IIK m.344 geregince 3 aya kadar tazyik hapsi ile cezalandirilacaginiz ve cebri icraya devam edilecegi ihtar olunur.
+${asciiTurkish(executionOrderNoticeText('NAFAKA'))}
 
 Teblig Tarihi: ....../....../..........
 
@@ -2924,7 +2949,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
               // Madde 5 - Rehin/İpotek
               [
                 { text: '5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu:', style: 'label' },
-                { text: data.collateralInfo ? `${data.collateralInfo.description}\n${data.collateralInfo.ownerName || ''}` : '', style: 'value' }
+                { text: data.collateralInfo?.lines.join('\n') ?? '', style: 'value' }
               ],
               // Madde 6 - İlam bilgisi
               [
@@ -3281,7 +3306,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
         createTableRow('2-Borçlunun ve varsa kanuni temsilcisinin adı, soyadı ve yerleşim yerindeki adresi:', debtorLines || ''),
         createTableRow('3-Takip terekeye karşı açılmışsa mirasçıların, adı, soyadı ve yerleşim yerindeki adresleri:', data.estateInfo ? data.estateInfo.heirs.map(h => `${h.name}\n${h.address}`).join('\n\n') : ''),
         createTableRow('4-Alacağın veya istenen teminatın Türk parasıyla tutarı ve faizli alacaklarda faizin miktarı ile işlemeye başladığı gün:', `${claimLines}\n${totalText}\n\n${interestDesc}`),
-        createTableRow('5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu:', data.collateralInfo ? `${data.collateralInfo.description}\n${data.collateralInfo.ownerName || ''}` : ''),
+        createTableRow('5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu:', data.collateralInfo?.lines.join('\n') ?? ''),
         createTableRow('6-Takip, ilâma veya ilâm hükmündeki belgeye müstenit ise ilâm veya belgeyi veren makamın adı, ilâm veya belgenin tarihi, numarası ve özeti:', courtText),
         createTableRow('7-Adî veya hasılat kiralarına ait takip talebi:', leaseText),
         createTableRow('8-Tevdi edilen senet (Poliçe, emre muharrer senet, çek) in tarih ve numarası, özeti, senede dayalı değilse borcun sebebi:', instrumentText),
@@ -4203,6 +4228,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       executionPath: data.executionPath,
       proceedingSelection: data.proceedingSelection ?? null,
       ...(data.paymentOrderPath ? { paymentOrderPath: data.paymentOrderPath } : {}),
+      ...(data.executionOrderPath ? { executionOrderPath: data.executionOrderPath } : {}),
       interestInfo: data.interestInfo,
       ...(data.fxClaim ? { fxClaim: data.fxClaim } : {}),
       instrumentInfos: data.instrumentInfos ?? null,

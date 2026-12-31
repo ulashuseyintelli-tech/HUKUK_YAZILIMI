@@ -26,6 +26,8 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { PdfModule } from '../../pdf/pdf.module';
 import { TakipUyapDisputeService } from '../takip-uyap-dispute.service';
+import { executionOrderNoticeText } from '../official-notice-texts';
+import { paymentOrderNoticeText } from '../payment-order-notice';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
@@ -146,6 +148,8 @@ type Fingerprints = Record<string, string>;
 // Birleştirme (28.12.2026): anahtar hem takip seçiminin dayanağını hem oran satırını taşır; YALNIZ iki `dataHash` yenilendi, belgeler aynıdır.
 // R06 BELGE (28.12.2026, H-05): döviz belgesine kur, Türk Lirası karşılığı ve talep biçimi girdi. Yenilenen: USD PDF değerleri (akış geri
 // çevrilemez) ve iki `dataHash`; metin / XML / UDF / Word değerleri DEĞİŞMEDİ, eklenen satırlar `previousInterest` ile çıkarılıp karşılaştırılır.
+// S44 (31.12.2026): ihtar paragrafı ve icra emri örnek numarası değişti. Yenilenen: ödeme / icra emri PDF'leri (4 değer; akış geri çevrilemez);
+// metin ve Word değerleri DEĞİŞMEDİ, yeni paragraf `previousNotice` ile eski yazımına çevrilip karşılaştırılır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
@@ -157,13 +161,13 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:odeme-emri': '90e84aa80dd755cd24ca2abb3dd4d300e11f5b6abcd882535ff5b3b47050af42',
     'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
     'word:odeme-emri': 'a4668c55d17dd50e8df8d4be4e1417496c27f8c7e648a228d658184c9561aa83',
-    'pdf:odeme-emri': '1a90fb79d6e71364354aeb619ced8817bc93c2c570869c6c7931488df3fe02ab',
+    'pdf:odeme-emri': 'e50f1a82b93651df5c57ee378ab1478ccbb22d8d86e1ff63dcd307c40cec8894',
     'metin:icra-emri isteksiz': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
     'metin:icra-emri': '4aaa26c7246b8222db15924ded4229615ef4d2eee9996bca1bcedf7c787d3d7f',
     'xml:icra-emri': '0c3c5d4180bf7ba8a9de12023b4f198c5d90326ffe4c539654e9ac97240bcedc',
     'udf:icra-emri': '80ddadc9caa3e3e7cb4989c055ff471ab35e269517ffd5b9cddca1c2d8fd0c15',
     'word:icra-emri': '79c251cae420549c4008efa3fad1e8a835f0415c86acc7349b974b9b9af53866',
-    'pdf:icra-emri': '4678f364e3d58137daec11a624d95ec1330ea079ea46e172fe001b4587f6f4e4',
+    'pdf:icra-emri': '827cb0d987588016c191cf8b2742de74fe718b17b1b9edb9c1ff63e6252d2a27',
     'dilekce:itirazin-iptali': '4b99d48c12b168d5a2c1c7ee6692405fc606e2b398fefd6a88f7a7da298c95bb',
     'dilekce-word:itirazin-iptali': 'c1e9ca87149b327a84c4d2b439f14230db336077cfd37dd0480b4826f2ea1e6a',
     'dilekce:tasarrufun-iptali': '4128d2a923c85caee93154fff48ceea03b67c8b2e5ff703b108f32ab1a31e24c',
@@ -181,13 +185,13 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
     'word:odeme-emri': 'cff890a1b7e08dac57cbf24f914cd91f6faeda68c71507303b42dd1daabc0574',
-    'pdf:odeme-emri': '9700612ec61c1af09f5ade637d8860664d232ea211e70ca8ccda84fd1f02f0f6',
+    'pdf:odeme-emri': 'd4a1aa4b5cd61c2b69ddc8e5ba1917f554abd88b7fc52ac8e550ff417cf1eaeb',
     'metin:icra-emri isteksiz': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
     'metin:icra-emri': 'e1d9d20a797b7a0b384b7cf67766252f05bf7f889d0f1a621fbd1bbd8cb30a54',
     'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',
     'udf:icra-emri': 'd8bcedca60d5aefa77d51f0e21e3fded18060b8cd3621c3151abd2c8557a9ef3',
     'word:icra-emri': '5933e091574c7f0fe9165368785cf478e1ee50bd4a67a066136a46cb8ef67d3d',
-    'pdf:icra-emri': '7f8d0738e65807628de9bf2c963778b7b1ca541a62723c981cc1f911d5213b90',
+    'pdf:icra-emri': '1cd4c9ae2406816773d012ddae59e1323b606cc04368a185fdc032f48c9ac05d',
   },
   MERKEZI_TRY: {
     'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
@@ -374,6 +378,20 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
    * USD takip talebi PDF'inin parmak izi yenilendi, faiz cümlesi metinden ayrıca okunur.
    */
   const NEW_CLAUSE: Record<string, string> = { TRY: 'YILLIK %24,00 (YASAL) değişen oranlarda', USD: 'YILLIK %9,00 (SÖZLEŞME) (USD) sabit oranda' };
+  /**
+   * S44 (31.12.2026): ihtar paragrafı kanun metnine göre yenilendi. Yeni paragraf belgede bir kez aranıp eski yazımına çevrilir; böylece
+   * GOLDEN değerleri değişmeden "ihtar dışında her bayt aynı" iddiası sınanır. PDF akışı geri çevrilemez, o değerler yenilendi.
+   */
+  const NOTICES: Record<string, [string, string]> = {
+    'odeme-emri': [paymentOrderNoticeText('ILAMSIZ'), 'Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren 7 gun icinde odenmesi, borca itiraziniz varsa ayni sure icinde icra dairesine bildirmeniz, mal beyaninda bulunmaniz, aksi halde hapisle tazyik olunacaginiz, borcun odenmemesi ve itiraz edilmemesi halinde cebri icraya devam edilecegi ihtar olunur.'],
+    'icra-emri': [executionOrderNoticeText('PARA'), 'Yukarda yazili ilam alacaginin ve takip giderlerinin isbu icra emrinin tebliginden itibaren 7 GUN icinde odenmesi, bu sure icinde borcun odenmemesi halinde cebri icraya devam edilecegi ve mal beyaninda bulunmaniz gerektigi ihtar olunur.'],
+  };
+  const previousNotice = (kind: string, text: string): string => {
+    if (!NOTICES[kind]) return text;
+    const present = NOTICES[kind][0].replace(/ı/g, 'i').normalize('NFD').replace(/\p{M}/gu, ''); // metin şablonları Türkçe harfsiz yazılır
+    if (text.split(present).length !== 2) throw new Error(`İhtar paragrafı bir kez bulunmalı: ${kind}`);
+    return text.replace(present, () => NOTICES[kind][1]);
+  };
   async function previousInterest(caseId: string) {
     const { currency, interestDescription } = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
     const code = String(currency);
@@ -409,11 +427,12 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     };
     return {
       text: (kind: string, body: { content: string }) => {
-        const content = once(body.content, FX_LINES);
-        return { ...body, content: kind === 'takip-talebi' ? sentence(once(content, FX_STATEMENT), description) : content };
+        const content = previousNotice(kind, once(body.content, FX_LINES));
+        const title = (body as { title?: string }).title;
+        return { ...body, ...(kind === 'icra-emri' ? (expect(title).toBe('ICRA EMRI (ORNEK 4-5)'), { title: 'ICRA EMRI (ORNEK 4)' }) : {}), content: kind === 'takip-talebi' ? sentence(once(content, FX_STATEMENT), description) : content };
       },
       word: (kind: string) => (text: string) =>
-        text.startsWith('<') && text.includes('<w:document') ? wordBody(kind, kind === 'takip-talebi' ? dottedLine(text) : once(text, FX_PARAGRAPHS), rate) : text,
+        text.startsWith('<') && text.includes('<w:document') ? wordBody(kind, kind === 'takip-talebi' ? dottedLine(text) : previousNotice(kind, once(text, FX_PARAGRAPHS)), rate).replace('ICRA EMRI (ORNEK 4-5)', 'ICRA EMRI (ORNEK 4)') : text,
       xml: (xml: string) =>
         // K-36: sözleşme faizli kaleme eskiden "YASAL" yazılırdı
         once(xml, /\n    <FxClaim>[\s\S]*?<TlEquivalent>410000\.00<\/TlEquivalent>\s*<\/FxClaim>/).replace('<InterestType>CONTRACTUAL</InterestType>', '<InterestType>YASAL</InterestType>').replace(

@@ -196,7 +196,7 @@ export class NotificationService {
     });
   }
 
-  // 10 günlük ödeme süresi sayacı
+  // Ödeme süresi sayacı: son gün bildirim kaydındaki `expiresAt` alanıdır
   async getPaymentDeadline(tenantId: string, caseId: string): Promise<{ deadline: Date | null; daysRemaining: number }> {
     const notification = await this.prisma.notificationQueue.findFirst({
       ...(f03.limited ? { select: { expiresAt: true } } : {}),

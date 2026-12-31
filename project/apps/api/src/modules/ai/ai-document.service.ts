@@ -1,5 +1,6 @@
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
+import { PLEDGE_MISSING_CODE } from '../case-collateral/pledge-record';
 import { PAYMENT_ORDER_PATH_UNCLEAR_CODE, paymentOrderNoticeText, resolvePaymentOrderPath } from '../template-engine/payment-order-notice';
 import { isKambiyoKind, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
@@ -285,7 +286,11 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     if (!explicit || (kind !== 'ILAMSIZ' && !isKambiyoKind(kind))) {
       throw new BadRequestException({ code: PAYMENT_ORDER_PATH_UNCLEAR_CODE, message: 'Ödeme emrinin yasal süreleri takip yoluna göre değişir. Takip yolu yazılmadığı ya da bu taslağa uymadığı için belge üretilmedi; ödeme emrini dosya sayfasından alın.' });
     }
-    return paymentOrderNoticeText(resolvePaymentOrderPath(source, { kind }));
+    const path = resolvePaymentOrderPath(source, { kind });
+    if (path === 'IPOTEK' || path === 'TASINIR_REHNI') {
+      throw new BadRequestException({ code: PLEDGE_MISSING_CODE, message: 'Rehin ve ipotek takibinde ödeme emri; rehnedileni, malikini ve ipotekte akit tablosunun niteliğini gerektirir. Bu taslakta bu bilgiler yer almadığı için belge üretilmedi; ödeme emrini dosya sayfasından alın.' });
+    }
+    return paymentOrderNoticeText(path);
   }
 
   private getTemplate(code: string): { title: string; content: string } {

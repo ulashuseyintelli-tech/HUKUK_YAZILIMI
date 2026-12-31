@@ -219,9 +219,11 @@ export class DocumentController {
     const template =
       await this.documentTemplateService.findByCode(templateCode);
     const pathWarning = await this.documentTemplateService.findPathWarning(caseId, tenantId, template);
+    const officialText = await this.documentTemplateService.findOfficialTextNotice(caseId, tenantId, template);
 
     return {
       ...(pathWarning ? { pathWarnings: [pathWarning] } : {}),
+      ...(officialText ? { officialText } : {}),
       templateCode,
       templateName: template.name,
       title: template.title,

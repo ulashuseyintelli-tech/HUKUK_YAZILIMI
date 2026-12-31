@@ -1,4 +1,4 @@
-import { assertCaseOutputAllowed, readPaymentOrderPath, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
+import { assertCaseOutputAllowed, readPaymentOrderPath, readPaymentOrderPledge, hasPendingInterestDeclaration } from '../template-engine/case-output-boundary';
 import { interestDeclarationPendingError, interestUndecidedError, isInterestDemanded, itemDemandsInterest, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
@@ -335,10 +335,11 @@ export class DocumentService {
     if (!this.templateEngine) throw new BadRequestException("Takip talebindeki faiz isteği okunamadı; ödeme emri üretilmedi.");
     const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
     if (!path) throw new NotFoundException("Dosya bulunamadı");
+    const pledge = await readPaymentOrderPledge(this.prisma, caseId, tenantId);
     const request = await this.templateEngine.paymentOrderDemandOf(caseId, tenantId, actorUserId);
     const data = await this.printableDocumentData("PAYMENT_ORDER", caseId, tenantId, { actorUserId, document: 'ODEME_EMRI', format: 'PDF' });
     assertPaymentOrderMatchesRequest(request.amounts, { ...data.amounts, interest: data.amounts.interest ?? null, expenses: data.amounts.expenses ?? 0 }); // soru 12-A
-    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, request.demand);
+    const docDefinition = this.templateService.getPaymentOrderTemplate(data, path, request.demand, pledge?.lines);
     return this.generatePdf(docDefinition);
   }
 
