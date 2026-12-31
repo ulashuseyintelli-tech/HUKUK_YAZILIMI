@@ -373,6 +373,7 @@ src/modules/template-engine/__tests__/takip-talebi-interest-parity.spec.ts
 src/modules/template-engine/__tests__/template-engine-claim-item-guard.spec.ts
 src/modules/template-engine/__tests__/template-engine-endorsers-compat.spec.ts
 src/modules/template-engine/__tests__/template-engine-multi-instrument.spec.ts
+src/modules/template-engine/__tests__/word-alacak-satirlari.spec.ts
 src/modules/template-engine/__tests__/template-engine-passive-policy.spec.ts
 # K3-L Faz 2 (owner GO 2026-09-29 §5): şablon seçimi takip yolu + belge türü, kalem filtresi/toplamlar, çok borçlu,
 # rol/unvan, DocumentArtifact + denetim, istemci önizlemesi TASLAK; controller PII-log statik guard'ı.
