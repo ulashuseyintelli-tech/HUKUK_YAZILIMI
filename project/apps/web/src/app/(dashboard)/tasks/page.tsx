@@ -12,7 +12,7 @@ import { api } from "@/lib/api";
 import { MANUAL_TASK_TIMEOUT_MS, useManualTaskReceipt } from "@/lib/manual-task-receipt";
 import { useAuth } from "@/lib/auth-context";
 import { AssignFromPool } from "@/components/tasks/AssignFromPool";
-import { ServiceDateWarnings, type ServiceDateWarning } from "@/components/tasks/ServiceDateWarnings";
+import { NoticeTaskNote, ServiceDateWarnings, type ServiceDateWarning } from "@/components/tasks/ServiceDateWarnings";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { expenseTaskClosureText } from "@/lib/expense-task-closure";
@@ -79,6 +79,8 @@ interface Task {
   addressId?: string | null;
   /** S35-A: tebliğ günü düzeltildi, vade kontrol edilecek. */
   serviceDateWarnings?: ServiceDateWarning[];
+  /** 89 görevi gereksiz kaldı: süresinde cevap var ya da üçüncü kişi silindi. */
+  noticeTaskNote?: string;
 }
 
 
@@ -190,7 +192,7 @@ function visibleTask(row: Task): Task {
     assigneeRestricted, assignee: assigneeRestricted ? null : assignee,
     ...(restricted ? {
       title: row.title === "Masraf takibi" ? "Masraf takibi" : "Kapsamı sınırlı görev",
-      description: null, reviewNote: null, serviceDateWarnings: undefined,
+      description: null, reviewNote: null, serviceDateWarnings: undefined, noticeTaskNote: undefined,
     } : {}),
   };
 }
@@ -258,6 +260,7 @@ function LinkedTaskDialog({ id, tenantId, remaining }: { id: string | null; tena
           <>
             <h3 className="break-words font-medium">{result.title}</h3>
             {id && <ServiceDateWarnings taskId={id} warnings={result.serviceDateWarnings} />}
+            <NoticeTaskNote text={result.noticeTaskNote} />
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
               <dt className="text-muted-foreground">Durum</dt>
               <dd>{isAwaitingReview(result) ? "Kontrolde" : statusLabels[result.status]}</dd>
@@ -1045,6 +1048,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                   <p className="mb-2 text-sm text-muted-foreground">Bazı görev ayrıntıları görüntüleme kapsamınız dışında.</p>
                 )}
                 <ServiceDateWarnings taskId={task.id} warnings={task.serviceDateWarnings} />
+                <NoticeTaskNote text={task.noticeTaskNote} />
                 {task.description && (
                   <p className="text-sm text-muted-foreground mb-2">{task.description}</p>
                 )}

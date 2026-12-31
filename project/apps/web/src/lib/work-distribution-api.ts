@@ -251,6 +251,7 @@ const linkedTask = z.object({
   clientId: z.string().nullish(), debtorId: z.string().nullish(), addressId: z.string().nullish(),
   dedupeKey: z.string().nullish(), taskSubType: z.string().nullish(),
   serviceDateWarnings: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
+  noticeTaskNote: z.string().optional(),
 });
 
 export function isLinkedTaskId(value: string) {
@@ -264,6 +265,6 @@ export async function getLinkedTask(taskId: string, tenantId: string) {
   // Eski sunucularda scopeRestricted yok. Başlığın saklı kayda ait metin taşıyabildiği satırlarda nötr kal.
   const restricted = row.scopeRestricted || (row.caseId && row.case?.id !== row.caseId)
     || (row.scopeRestricted === undefined && (row.clientId || row.debtorId || row.addressId || row.dedupeKey || row.taskSubType));
-  const { status, priority, dueDate, reviewStatus, serviceDateWarnings } = row;
-  return { title: restricted ? 'Kapsamı sınırlı görev' : row.title, status, priority, dueDate, reviewStatus, ...(!restricted && serviceDateWarnings && { serviceDateWarnings }) };
+  const { status, priority, dueDate, reviewStatus, serviceDateWarnings, noticeTaskNote } = row;
+  return { title: restricted ? 'Kapsamı sınırlı görev' : row.title, status, priority, dueDate, reviewStatus, ...(!restricted && serviceDateWarnings && { serviceDateWarnings }), ...(!restricted && noticeTaskNote && { noticeTaskNote }) };
 }

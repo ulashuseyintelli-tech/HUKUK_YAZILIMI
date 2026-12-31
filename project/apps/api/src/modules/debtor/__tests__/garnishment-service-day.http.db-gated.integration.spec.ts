@@ -19,6 +19,7 @@ import { CaseModule } from '../../case/case.module';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { DocumentModule } from '../../document/document.module';
 import { serviceDateWarningsOf } from '../../task/service-date-warning';
+import { TaskModule } from '../../task/task.module';
 import { SchedulerService } from '../../scheduler/scheduler.service';
 import { extractPdfText, stripWhitespace } from '../../template-engine/__tests__/pdf-text-extract';
 import { DebtorModule } from '../debtor.module';
@@ -51,7 +52,7 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule, DebtorModule, DocumentModule]);
+    app = await buildScopeApp(() => db, [CaseModule, DebtorModule, DocumentModule, TaskModule]);
     for (const id of [tenantId, other]) {
       await db.tenant.create({ data: { id, name: id, slug: id } });
       await db.office.create({ data: { tenantId: id, name: 'Sentetik ofis' } });
@@ -335,6 +336,39 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     const iki = await ikinciBorclu(caseId);
     for (const caseDebtorId of [ilk.id, iki.cdId]) {
       await db.externalCase.create({ data: { tenantId, caseDebtorId, externalCaseNo: '2026/777', externalOffice: 'Sentetik İcra', counterpartyName: 'Sentetik Karşı Taraf', claimAmount: 777.43, attachmentStatus: 'HACIZ_KONDU', attachedAt: new Date(once(60)) } as never });
+  it('89 görevi gereksiz kalınca kart bunu söyler: süresinde cevap ve silinen üçüncü kişi; görev kendiliğinden kapanmaz (VB-3)', async () => {
+    const gunler = { ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(90)) };
+    const { caseId, id, name } = await mkThird(gunler);
+    await zamanlayici().checkIhbarnameDeadlines();
+    const gorev = await db.task.findFirstOrThrow({ where: { caseId } });
+    // Eski sürümün görevi kaynağını taşımaz; aynı dosyadaki başka iş not almaz
+    const kaynaksiz = await db.task.create({ data: { tenantId, caseId, title: gorev.title, status: 'PENDING', dueDate: new Date(once(1)) } as never });
+    const ilgisiz = await db.task.create({ data: { tenantId, caseId, title: `${name} ile görüş`, status: 'PENDING', dueDate: new Date(once(1)) } as never });
+    const notlar = async () => {
+      const liste = (await get(`/tasks?caseId=${caseId}&limit=50`)).body.data as Array<{ id: string; status: string; noticeTaskNote?: string }>;
+      return [gorev, kaynaksiz, ilgisiz].map((row) => liste.find((kart) => kart.id === row.id)!.noticeTaskNote ?? null);
+    };
+    const cevap = (responseDate: string | null) => post(`/third-parties/${id}/response`, { responseDate, ...(responseDate && { responseContent: 'Sentetik itiraz' }) });
+    expect(await notlar()).toEqual([null, null, null]);
+
+    expect((await cevap(once(86))).status).toBe(201);
+    const goster = (iso: string) => iso.split('-').reverse().join('.');
+    const gereksiz = `Üçüncü kişi 89/1 ihbarnamesine süresinde, ${goster(once(86))} günü cevap vermiş: 89/2 hazırlanamaz. Cevabı değerlendirin. Bu görev artık gerekmeyebilir; kontrol edip kapatın.`;
+    expect(await notlar()).toEqual([gereksiz, gereksiz, null]);
+    expect((await get(`/tasks/${gorev.id}`)).body).toMatchObject({ status: 'PENDING', noticeTaskNote: gereksiz });
+    // Cevap silinirse ya da geç cevaba düzeltilirse iş sürer
+    expect((await cevap(null)).status).toBe(201);
+    expect(await notlar()).toEqual([null, null, null]);
+    expect((await cevap(once(5))).status).toBe(201);
+    expect(await notlar()).toEqual([null, null, null]);
+
+    expect((await request(app.getHttpServer()).delete(`/third-parties/${id}`).set('x-test-user-id', user.sahip)).status).toBe(200);
+    const silinmis = `Görevin üçüncü kişisi (${name}) bu dosyada artık kayıtlı değil. Bu görev artık gerekmeyebilir; kontrol edip kapatın.`;
+    expect(await notlar()).toEqual([silinmis, silinmis, null]);
+    await db.task.update({ where: { id: gorev.id }, data: { status: 'COMPLETED' } });
+    expect((await notlar())[0]).toBeNull();
+  });
+
     }
     for (let kosu = 0; kosu < 2; kosu++) {
       await zamanlayici().checkExternalCaseFollowups();
