@@ -589,7 +589,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
     // Mahsup ters kaydının da aynı ortak kilidi tuttuğunu ve ödemenin onun commit'ini beklediğini sabitler.
     it('önce mahsup ters kaydı (kilit altında, yazmak üzere), sonra tam ödeme: ödeme bekler ve ters kayıtla açılan kalana göre kabul edilir', async () => {
       const offsetId = offsetIdOf(await offset(1000, 'b01-reversal-first-apply'));
-      const state = holdAfter(offsets, 'writeClientOffsetJournal');
+      const state = holdAfter((offsets as unknown as { journalWriter: object }).journalWriter, 'write', 1);
       const [reversed, paid] = await race(state, reverse(offsetId, 'b01-reversal-first'), () => pay(expenseService(a), 1000));
       expect([status(reversed), status(paid)]).toEqual(['OK', 'OK']);
       const after = await footprint();
@@ -701,7 +701,7 @@ dbDescribe('F07 R03 PR-1 — ödeme / iptal ↔ mahsup / iade yarışı: ortak k
       it('önce mahsup ters kaydı (kilit altında, yazmak üzere), sonra aynı mahsubun ikinci ters kaydı: ikincisi birincinin commit\'ini görür ve iş kuralıyla reddedilir (409)', async () => {
         expect(await defaultIsolation()).toBe('repeatable read');
         const offsetId = offsetIdOf(await offset(1000, 'b01-rr-reversal-apply'));
-        const state = holdAfter(offsets, 'writeClientOffsetJournal');
+        const state = holdAfter((offsets as unknown as { journalWriter: object }).journalWriter, 'write', 1);
         const [first, second] = await race(state, reverse(offsetId, 'b01-rr-reversal-first'), () => settle(rrOffsets.reverseOffset(
           w.tenantId, w.adminId, offsetId, { reason: 'Sentetik ikinci mahsup ters kaydı', idempotencyKey: `b01-rr-reversal-second-${w.suffix}` } as never,
         )));

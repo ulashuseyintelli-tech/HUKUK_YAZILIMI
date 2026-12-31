@@ -19,6 +19,7 @@ import {
   reversePostedDispositionLineJournals,
   writeReimbursementReversals,
 } from "../client-settlement/disposition-reversal-entries";
+import { lockCancelledDistribution, reverseUnfundedOffsets } from "../client-settlement/cancelled-collection-offsets";
 import {
   COLLECTION_AUDIT_ACTION,
   createCollectionMutationTrace,
@@ -313,10 +314,12 @@ export async function executeCollectionCancelInTransaction(
     : null;
   if (posted) {
     const target = { id: posted.id, tenantId, caseId: collection.caseId, collectionId: collection.id };
+    const locked = await lockCancelledDistribution(tx, target);
     if (await hasPostedDispositionLineJournals(tx, target)) {
       await reversePostedDispositionLineJournals(tx, deps.journalWriter, target, { userId: actorUserId, ref: trace.correlationId ?? null });
     }
     await writeReimbursementReversals(tx, deps.journalWriter, target, actorUserId);
+    await reverseUnfundedOffsets(tx, { journalWriter: deps.journalWriter, audit: deps.auditService }, target, locked, actorUserId);
   }
 
   const reversedEventId = paymentReversedEventId(tenantId, collection.id);

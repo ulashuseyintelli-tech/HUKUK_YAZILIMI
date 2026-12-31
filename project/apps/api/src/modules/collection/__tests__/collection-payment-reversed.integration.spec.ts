@@ -128,6 +128,7 @@ function buildHarness() {
       }),
     },
     collectionDisposition: {
+      findUniqueOrThrow: jest.fn(async () => ({ currency: 'TRY', lines: [] })), // müvekkil payı yok: geri alınacak mahsup da yok
       findUnique: jest.fn(async (args: any) => {
         const collectionId = args.where?.collectionId;
         return collectionId ? dispositions.get(collectionId) ?? null : null;
