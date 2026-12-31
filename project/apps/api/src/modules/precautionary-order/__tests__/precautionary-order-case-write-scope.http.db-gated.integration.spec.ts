@@ -117,6 +117,24 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     expect(await footprint()).toEqual(before);
   });
 
+  it("masraf güncelleme: tutar sayı, talep işareti evet / hayır değilse 400 ve açık ileti; hiçbir satır değişmez", async () => {
+    flag.off();
+    const { cost } = await seed("gecersiz", w.c.c4);
+    const before = await footprint();
+    const put = (body: object) => send(w.u.link, "put", `${ORDERS}/costs/${cost}`, body);
+    for (const amount of [null, "", "abc", "9,5", true, {}, [9], 1e13]) {
+      const res = await put({ amount });
+      expect([amount, res.status, res.body.message]).toEqual([amount, 400, "Masraf tutarı geçerli bir sayı olmalıdır."]);
+    }
+    for (const isClaimedInEnforcement of [null, "false", "", 0]) {
+      const res = await put({ isClaimedInEnforcement });
+      expect([isClaimedInEnforcement, res.status, res.body.message]).toEqual([isClaimedInEnforcement, 400, "Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir."]);
+    }
+    expect(await footprint()).toEqual(before);
+    expect((await put({ amount: 7.43, isClaimedInEnforcement: false })).status).toBe(200);
+    expect(Number((await db.precautionaryCost.findUniqueOrThrow({ where: { id: cost } })).amount)).toBe(7.43);
+  });
+
   describe("bayrak AÇIK — yazım dosya kapsamı ister", () => {
     beforeAll(() => flag.on());
 

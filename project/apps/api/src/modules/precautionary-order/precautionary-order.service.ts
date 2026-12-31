@@ -295,10 +295,20 @@ export class PrecautionaryOrderService {
   /**
    * İhtiyati haciz masraf kalemini güncelle. Takipte istenen masrafın borcu bağlı alacak kalemindedir ve yalnız iki kişi onayıyla
    * değişir: tutar, tür, para birimi ve talep işareti burada ancak alacak kaleminin kayıtlı hâline uyuyorsa yazılır (U-MALI-3).
+   * Sayı olmayan tutar ve evet / hayır olmayan talep işareti yazılmadan reddedilir (400).
    *
    * <remarks>Çağrıldığı yerler: PrecautionaryOrderController.updateCost() → PUT /precautionary-orders/costs/:costId</remarks>
    */
   async updateCost(tenantId: string, costId: string, dto: Partial<CreatePrecautionaryCostDto>) {
+    const amount: unknown = dto.amount;
+    const numeric = typeof amount === 'number' || (typeof amount === 'string' && /^-?\d+(\.\d+)?$/.test(amount));
+    // Sütun Decimal(15,2): 13 basamaktan uzun tutar yazılamaz
+    if (amount !== undefined && (!numeric || !(Math.abs(Number(amount)) < 1e13))) {
+      throw new BadRequestException('Masraf tutarı geçerli bir sayı olmalıdır.');
+    }
+    if (dto.isClaimedInEnforcement !== undefined && typeof dto.isClaimedInEnforcement !== 'boolean') {
+      throw new BadRequestException('Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir.');
+    }
     const updateData: any = {};
 
     if (dto.costType) updateData.costType = dto.costType;
