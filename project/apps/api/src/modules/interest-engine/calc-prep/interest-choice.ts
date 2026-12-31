@@ -7,7 +7,7 @@
  *   YAZILI_ORAN ya da SINIR_ORANI. Sınır emredicidir: aşan oran yalnız iş iki tarafın da ticari işletmesiyle ilgiliyse
  *   (TTK m.8/1) ve bu, kaynağıyla beyan edildiyse seçilebilir. Aksi hâlde kullanıcı tercihi sınırı aşamaz.
  *
- * Yargıtay'da görüş ayrılığı vardır: 6. HD 25.02.2015, E. 2015/1512, K. 2015/1793 sınırı ticari işte de uygular; 3. HD 29.05.2018,
+ * Yargıtay'da görüş ayrılığı vardır: 6. HD 25.02.2015, E. 2015/1512, K. 2015/1793 sınırı ticari işte de uygular; 3. HD,
  * E. 2017/9085, K. 2018/6024 tacirler arasında oranın serbestçe kararlaştırılabileceğini söyler. Ekran bunu yazar.
  *
  * <remarks>
