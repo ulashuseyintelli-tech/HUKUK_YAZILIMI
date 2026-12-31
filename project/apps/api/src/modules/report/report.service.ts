@@ -778,7 +778,7 @@ export class ReportService {
       const read = async (day: string): Promise<DebtDay> => {
         const measured = await caseBalance.computeCaseBalance(tenantId, caseId, day, tx);
         const balance = verified ? measured : withholdUnverifiedSplit(caseId, measured);
-        return { balance, account: await loadEngineAccount(tx as unknown as PrismaService, { tenantId, caseId, balance }) };
+        return { balance, account: await loadEngineAccount(tx, { tenantId, caseId, balance }) };
       };
       const items = await tx.claimItem.findMany({ where: { tenantId, caseId }, select: { id: true, itemType: true, description: true, attorneyFeeBasis: true } });
       return { caseInfo: { id: row.id, fileNumber: row.fileNumber }, ...explainDebtChange(await read(ilkGun), await read(sonGun), new Map(items.map((item) => [item.id, etiket(item)]))) };

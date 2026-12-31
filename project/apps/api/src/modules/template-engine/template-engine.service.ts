@@ -73,6 +73,7 @@ import { noPendingTextError, pendingTexts, textPendingError } from './interest-t
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, readFilingEngine } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
+import { assertMatchesLastFilingRequest } from './last-filing-request';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { CalculationRecordService } from '../interest-engine/calculation-record/calculation-record.service';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
@@ -856,6 +857,13 @@ export class TemplateEngineService {
       }
     }
     
+    // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
+    if (document && document.type !== 'takip-talebi' && filingDate && hasClaimItemRecords) {
+      await assertMatchesLastFilingRequest(
+        { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate },
+      );
+    }
+
     // K-14: belgenin dayandığı hesap, bütün ret kapılarından sonra saklanır
     const usedRateIds = [...(engine?.rates.values() ?? [])].map(({ rateId }) => rateId);
     const calculationRecordId =

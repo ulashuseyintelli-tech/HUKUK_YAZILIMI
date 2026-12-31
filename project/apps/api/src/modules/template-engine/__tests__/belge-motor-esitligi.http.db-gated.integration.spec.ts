@@ -681,6 +681,31 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     expect(await uyarilar(recorded('PRINCIPAL', 777.43))).not.toContainEqual(not);
   });
 
+  it('takip talebi üretildikten sonra değişen alacakla ödeme emri çıkmaz; takip talebi yenilenince açılır (soru 12-A)', async () => {
+    const caseId = await mkCase('a', FILED, [legal({ amount: 777.43 })]);
+    const emirler = async () => [await order(caseId), await get(`/template-engine/case/${caseId}/word?type=odeme-emri`), await get(`/documents/case/${caseId}/payment-order`)].map((res) => (res.status === 200 ? 200 : jsonOf(res)));
+    // Takip talebi hiç üretilmemiş dosyada karşılaştırılacak belge yoktur
+    expect(await emirler()).toEqual([200, 200, 200]);
+    expect((await takip(caseId)).status).toBe(200);
+    // Takipten sonraki tahsilat takipte istenen alacağı değiştirmez
+    await collect(caseId, 111.11, '2026-09-10');
+    expect(await emirler()).toEqual([200, 200, 200]);
+
+    await db.claimItem.updateMany({ where: { caseId }, data: { amount: 888.54, originalAmount: 888.54, demandedAmount: 888.54 } });
+    const onceki = (await records(caseId)).length;
+    for (const yanit of await emirler()) {
+      expect(yanit).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI', message: expect.stringContaining('asıl alacak (takip talebi: 777,43 TRY; bugün: 888,54 TRY)') });
+    }
+    expect(await records(caseId)).toHaveLength(onceki); // duran belge kayıt bırakmaz
+    expect((await takip(caseId)).status).toBe(200);
+    expect(await emirler()).toEqual([200, 200, 200]);
+
+    // Takip günü ve faizin oranı değişirse de aynı kural geçerlidir
+    await db.case.update({ where: { id: caseId }, data: { caseDate: day('2026-07-20'), startDate: day('2026-07-20') } });
+    await db.claimItem.updateMany({ where: { caseId }, data: { interestStartDate: day('2026-07-20') } });
+    for (const yanit of await emirler()) expect(yanit).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI', message: expect.stringMatching(/takip günü \(takip talebi: 15\.08\.2026; bugün: 20\.07\.2026\)/) });
+  });
+
   it('takip talebinin kullandığı hesap saklanır; duran belge kayıt bırakmaz (K-14)', async () => {
     const caseId = await mkCase('a', FILED, [legal()]);
     const res = await takip(caseId);
