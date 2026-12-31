@@ -27,6 +27,7 @@ import { serviceDateConflicts, type ServiceDateConflict } from "../debtor/servic
 import { CHOOSE_DEBTOR, debtorLinkOf, isThirdPartyNotice, TO_DEBTOR_TYPES } from "../debtor/tebligat-debtor-link";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { refreshServiceTerm } from "./service-term-refresh";
+import { taskWarningNote, warnTasksOfServiceDate } from "../task/service-date-warning";
 import { closeTk212ReviewTask, openTk212ReviewTask } from "./tk212-review-task";
 import { correctedNotice, enteredDay, entersOwnDay, isoDay, occurrenceTypeOf, recordedDays, sameNoticeDay, serviceFactsOf } from "./service-date-correction";
 import { foldField } from "@/common/address-hash.util";
@@ -788,6 +789,7 @@ export class TebligatService {
     let withdrawal: Awaited<ReturnType<DebtorService["withdrawTk212StatusInTx"]>> = { withdrawn: false };
     let dropsRegime = false;
     let previousRegime: string | undefined;
+    let warnedTasks = 0;
     let hadResult = false; // sonuç girilmemiş tebligat borçluya hiçbir şey yazmamıştır
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -892,6 +894,9 @@ export class TebligatService {
       if (review) await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: separate ? "SEPARATE" : tk21Type === Tk21Type.TK_21_1 && !tebligSayilmaDate ? "TK_21_1_DATE" : "TK_21_2", description: [review.text, ...declared].filter(Boolean).join(" ") });
       else if (term?.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: tebligat.caseId, tebligatId: id, kind: "TERM", description: term.text });
       else if (hadResult) await closeTk212ReviewTask(tx, tenantId, id);
+      warnedTasks = await warnTasksOfServiceDate(tx, {
+        tenantId, caseId: tebligat.caseId, caseDebtorId: tebligat.caseDebtorId, tebligatId: id, from: isoDay(servedDay), to: term?.serviceDay ?? null, actorUserId,
+      });
 
       return upd;
     });
@@ -922,7 +927,7 @@ export class TebligatService {
               : withdrawn
                 ? `; borçluda önceki kayda dayanan durum var: ${remaining}`
                 : `; borçludaki tebliğ durumu (${remaining}) bu sonuca bağlı olmadığı için değişmedi`) +
-          `. ${review.text}`,
+          `. ${review.text}${taskWarningNote(warnedTasks)}`,
       };
     }
 
@@ -945,7 +950,8 @@ export class TebligatService {
         (term ? ` ${term.text}` : "") +
         (dropsRegime ? ` ${dateUnknown || (cardKept && !withdrawal.withdrawn) ? "Tebligattaki önceki" : "Önceki"} ${previousRegime === "Teslim" ? "teslim" : previousRegime} sonucu ve tarihi geri alındı.` : "") +
         (dateUnknown ? ` Dikkat: borçludaki tebliğ tarihinin (${keptDate}) hangi kayda dayandığı doğrulanamadı; bu tarih geri alınmadı, kontrol edin.` : "") +
-        (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : ""),
+        (keptDate && !dateUnknown ? ` Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: ${keptDate}.` : "") +
+        taskWarningNote(warnedTasks),
     };
   }
 
@@ -1037,6 +1043,7 @@ export class TebligatService {
     const [oldText, newText] = [isoDay(legalServiceDayOf(stored)), isoDay(newDay)].map((day) => (day ? showDay(new Date(day)) : "yok"));
     let card: { followed: boolean; note: string } = { followed: false, note: "" };
     let synced: Awaited<ReturnType<DebtorService["syncServiceStatusInTx"]>> = null;
+    let warnedTasks = 0;
 
     const tebligat = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Tebligat" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
@@ -1068,9 +1075,12 @@ export class TebligatService {
 
       if (term.status === "REVIEW") await openTk212ReviewTask(tx, { tenantId, caseId: stored.caseId, tebligatId: id, kind: "TERM", description: term.text });
       else await closeTk212ReviewTask(tx, tenantId, id);
+      warnedTasks = await warnTasksOfServiceDate(tx, {
+        tenantId, caseId: stored.caseId, caseDebtorId, tebligatId: id, from: served ? isoDay(legalServiceDayOf(stored)) : null, to: term.serviceDay, actorUserId,
+      });
       await audit.logInTransaction(tx, {
         tenantId, action: served ? "TEBLIGAT_SERVICE_DATE_CORRECTED" : "TEBLIGAT_SERVICE_DATE_ENTERED", entityType: "TEBLIGAT", entityId: id, userId: actorUserId,
-        oldValues: from, newValues: to, metadata: { reason: reason || null, evidence: evidence || null, caseDebtorId, cardFollowed: card.followed },
+        oldValues: from, newValues: to, metadata: { reason: reason || null, evidence: evidence || null, caseDebtorId, cardFollowed: card.followed, warnedTasks },
       });
       return updated;
     });
@@ -1081,7 +1091,7 @@ export class TebligatService {
     }
     return {
       tebligat, serviceTerm: term, cardFollowed: card.followed,
-      message: `${served ? "Tebliğ tarihi düzeltildi; eski gün geçmişte." : newDay ? "Tebliğ günü kaydedildi." : "Sonuç kaydedildi."} ${term.text}${card.note ? ` ${card.note}` : ""}`,
+      message: `${served ? "Tebliğ tarihi düzeltildi; eski gün geçmişte." : newDay ? "Tebliğ günü kaydedildi." : "Sonuç kaydedildi."} ${term.text}${card.note ? ` ${card.note}` : ""}${taskWarningNote(warnedTasks)}`,
     };
   }
 

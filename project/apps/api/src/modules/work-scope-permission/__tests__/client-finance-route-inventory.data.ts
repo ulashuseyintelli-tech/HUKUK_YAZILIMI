@@ -896,7 +896,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "task/task.controller.ts": [
     "görev yazımı; yanıt aynı karttan (projectTaskCards) süzülür",
-    "POST /tasks", "POST /tasks/:id/cancel", "POST /tasks/:id/review-requirement", "POST /tasks/:id/review", "PUT /tasks/:id", "DELETE /tasks/:id",
+    "POST /tasks", "POST /tasks/:id/cancel", "POST /tasks/:id/review-requirement", "POST /tasks/:id/review", "POST /tasks/:id/service-date-warnings/seen", "PUT /tasks/:id", "DELETE /tasks/:id",
   ],
   "tebligat/tebligat.controller.ts": [
     "tebligat",

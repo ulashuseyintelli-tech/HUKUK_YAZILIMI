@@ -2404,6 +2404,7 @@ model Task {
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
 
+  serviceDateWarnings TaskServiceDateWarning[]
   // K2: eskalasyon geçmişi (append-only). Task = canlı durum; EscalationEvent = iz.
   escalationEvents         EscalationEvent[]
   // D-G3a: dosya görevi eskalasyon izleri (operasyonel EscalationEvent'ten AYRI, K-D1)
@@ -2422,6 +2423,28 @@ model Task {
   @@index([addressId])
   @@index([nextFollowUpAt])
   @@index([tenantId, reviewStatus])
+}
+
+// S35-A: tebliğ günü düzeltilince açık ve vadeli göreve yazılan uyarı. Görevin vadesi değişmez; vade sonradan değişirse uyarı düşer.
+model TaskServiceDateWarning {
+  id           String    @id @default(cuid())
+  tenantId     String
+  taskId       String
+  tebligatId   String
+  previousDay  DateTime  @db.Date
+  newDay       DateTime? @db.Date // null: yeni gün belirlenemedi
+  taskDueDate  DateTime // uyarı anındaki vade
+  createdById  String
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+  resolution   String? // SEEN | REPLACED | REVERTED
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, taskId, resolvedAt])
+  @@index([taskId])
+  @@index([tenantId, tebligatId])
 }
 
 // 2b / KI-048: append-only manual cancellation facts; raw reason is domain data, not AuditLog metadata.

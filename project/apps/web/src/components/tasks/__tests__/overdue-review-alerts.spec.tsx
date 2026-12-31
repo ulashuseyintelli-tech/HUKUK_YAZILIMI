@@ -67,6 +67,17 @@ it('soru 30: kaydı girilmemiş zamanaşımı görevi kontrol uyarısından ayr�
   expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
 });
 
+it('S35-A: tebliğ günü değişen görev ayrı kutuda, görev bağlantısı ve iki günle yazılır', async () => {
+  const text = 'Tebliğ günü düzeltildi: 15.12.2026 yerine 14.12.2026. Bu görevin vadesi değişmedi; kontrol edin.';
+  get.mockResolvedValue({ data: { data: [], serviceDate: [{ id: 's1', title: 'Haciz talebi', text }] } });
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('service-date-alerts');
+  expect(box).toHaveTextContent('Tebliğ günü değişen 1 görevinizin vadesini kontrol edin');
+  expect(box).toHaveTextContent(text);
+  expect(screen.getByRole('link', { name: 'Haciz talebi' })).toHaveAttribute('href', '/tasks?taskId=s1');
+  expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
+});
+
 it('uyarı yoksa ya da okunamadıysa kutu çıkmaz, sayfa açık kalır', async () => {
   respond([]);
   const view = render(<DashboardLayout>içerik</DashboardLayout>);

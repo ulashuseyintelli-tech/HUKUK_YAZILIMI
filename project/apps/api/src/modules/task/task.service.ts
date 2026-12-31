@@ -59,6 +59,7 @@ import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, t
 import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../case/case-view-scope";
 import { isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
+import { serviceDateWarningsOf, withServiceDateWarnings } from "./service-date-warning";
 import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
 /** TaskController.findAll → TaskService.findAll sorgu parametreleri (ListTasksQueryDto ile uyumlu). */
@@ -366,7 +367,7 @@ export class TaskService {
 
     const counts = summarizeTaskGroups(groups as TaskStatusGroup[]);
     return {
-      data: await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope),
+      data: await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope)),
       meta: {
         total,
         page,
@@ -409,7 +410,7 @@ export class TaskService {
       throw new NotFoundException("Görev bulunamadı");
     }
 
-    const card = (await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope))[0];
+    const [card] = await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, [task], this.caseViewScope));
     // Y-80: oluşturma yanıtı yolda kaybolduysa oluşturan uyarıyı burada görür (ekran sonucu bu uçtan doğrular). Başkasına yazılmaz.
     if (task.createdById !== actorUserId || CLOSED_TASK_STATUSES.has(task.status)) return card;
     return { ...card, ...(await this.assigneeWarning(this.prisma, task)) };
@@ -438,7 +439,8 @@ export class TaskService {
       return holidays;
     };
     const limitation = await this.limitationAlerts(tenantId, actorUserId, loadHolidays, now);
-    if (!isReviewOverdueAlertEnabled()) return { data: [], limitation, meta: { enabled: false, calendarMissingYears: [], calendarUnreadable, halfDay: false } };
+    const serviceDate = await this.serviceDateAlerts(tenantId, actorUserId);
+    if (!isReviewOverdueAlertEnabled()) return { data: [], limitation, serviceDate, meta: { enabled: false, calendarMissingYears: [], calendarUnreadable, halfDay: false } };
     const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
     const rows = await this.prisma.task.findMany({
       where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, reviewSubmittedAt: { not: null }, OR: [{ caseId: null }, { case: { tenantId } }] },
@@ -467,8 +469,46 @@ export class TaskService {
     return {
       data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt, decisionNotice: decisionNotices.get(card.id) })),
       limitation,
+      serviceDate,
       meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnreadable, halfDay },
     };
+  }
+
+  /** S35-A: aktöre atanmış, tebliğ günü düzeltildiği için vadesi kontrol edilecek görevler. */
+  private async serviceDateAlerts(tenantId: string, actorUserId: string) {
+    if (limited) return [];
+    const scope = await this.viewScopeWhere(tenantId, actorUserId);
+    const tasks = await this.prisma.task.findMany({
+      where: { tenantId, assigneeId: actorUserId, status: { in: ["PENDING", "IN_PROGRESS"] }, serviceDateWarnings: { some: { tenantId, resolvedAt: null } }, ...(scope ? { AND: [scope] } : {}) },
+      orderBy: [{ dueDate: "asc" }, { id: "asc" }],
+    });
+    const cards = await withServiceDateWarnings(this.prisma, tenantId, await projectTaskCards(this.prisma, tenantId, actorUserId, tasks, this.caseViewScope));
+    return cards.flatMap(({ id, title, serviceDateWarnings }) => (serviceDateWarnings ? [{ id, title, text: serviceDateWarnings.map((row) => row.text).join(" ") }] : []));
+  }
+
+  /**
+   * TaskController.serviceDateWarningsSeen → POST /tasks/:id/service-date-warnings/seen (S35-A). Yalnız ekranda görülen uyarılar kapanır; bu
+   * sırada yazılan yeni uyarı durur ve yanıtta döner. Görevin vadesi ve durumu değişmez.
+   */
+  async markServiceDateWarningsSeen(tenantId: string, id: string, userId: string, warningIds: string[]) {
+    this.assertCancellationIdentity(tenantId, id, userId);
+    if (!warningIds.length) throw new BadRequestException("Görülen uyarı belirtilmedi.");
+    const audit = this.requireHistoryAudit();
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Task" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      const { task } = await this.cancellationContext(tx, tenantId, id, userId, true);
+      const { count } = await tx.taskServiceDateWarning.updateMany({
+        where: { tenantId, taskId: id, id: { in: warningIds }, resolvedAt: null },
+        data: { resolvedAt: new Date(), resolvedById: userId, resolution: "SEEN" },
+      });
+      if (count) {
+        await audit.logInTransaction(tx, {
+          tenantId, userId, action: "TASK_SERVICE_DATE_WARNING_SEEN", entityType: "TASK", entityId: id,
+          description: "Tebliğ günü değişikliği uyarısı kontrol edildi; görevin vadesi bu işlemle değişmedi.", metadata: { warningIds },
+        });
+      }
+      return { serviceDateWarnings: (await serviceDateWarningsOf(tx, tenantId, [task])).get(id) ?? [] };
+    });
   }
 
   /** Kaydı girilmemiş zamanaşımı görevleri: kural `overdueLimitationTasks`. Pasif hesap ve salt okuma rolü yönetici sayılmaz. */

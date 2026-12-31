@@ -647,6 +647,7 @@ src/modules/task/__tests__/task-review-consumers.db-gated.integration.spec.ts
 # Owner karari 1-A: iki is gunu bakilmayan kontrol icin kontrolcuye uygulama ici tek uyari; motor kapaliyken uretilmez.
 src/modules/task/__tests__/limitation-task-closing.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-review-overdue-alert.http.db-gated.integration.spec.ts
+src/modules/task/__tests__/service-date-warning-r06i.http.db-gated.integration.spec.ts
 # F04 R03: gorev atama, pasiflestirme, inceleme ve geri alma yarislari.
 src/modules/task/__tests__/task-assignment.db-gated.integration.spec.ts
 # F05 R03 PR-5: sirali atama, ayrilis ve kisisel uyeliklerin atomik iptali.

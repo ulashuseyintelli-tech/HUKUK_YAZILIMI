@@ -1026,6 +1026,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /tasks/:id/cancel", "BASKA_KAPI", "görev yazma kapsamı: görev görünümü + bağlı dosya (K-EK-09; task.service.ts::writeScopes)"],
     ["POST /tasks/:id/review-requirement", "BASKA_KAPI", "görev yazma kapsamı: görev görünümü + bağlı dosya (K-EK-09; task.service.ts::writeScopes)"],
     ["POST /tasks/:id/review", "BASKA_KAPI", "görev yazma kapsamı: görev görünümü + bağlı dosya (K-EK-09; task.service.ts::writeScopes)"],
+    ["POST /tasks/:id/service-date-warnings/seen", "BASKA_KAPI", "görev yazma kapsamı: görev görünümü + bağlı dosya (K-EK-09; task.service.ts::writeScopes)"],
     ["PUT /tasks/:id", "BASKA_KAPI", "görev yazma kapsamı: görev görünümü + bağlı dosya (K-EK-09; task.service.ts::writeScopes)"],
     ["DELETE /tasks/:id", "ISTISNA", "görev fiziksel olarak silinmez: her istek 405 alır, yazmaz (TASK_PHYSICAL_DELETE_DISABLED)"],
   ],

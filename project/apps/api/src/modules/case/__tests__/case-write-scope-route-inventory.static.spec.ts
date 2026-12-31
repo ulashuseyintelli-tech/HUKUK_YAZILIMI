@@ -72,6 +72,7 @@ const UNGATED: Readonly<Record<string, { reason: string; inner?: Inner }>> = {
   "POST tasks/:id/cancel": { reason: "görev yazma kapsamı", inner: ["task/task.service.ts", "cancel", "cancellationContext(tx, tenantId, id, userId, true)"] },
   "POST tasks/:id/review-requirement": { reason: "görev yazma kapsamı", inner: ["task/task.service.ts", "setReviewRequirement", "cancellationContext(tx, tenantId, id, userId, true)"] },
   "POST tasks/:id/review": { reason: "görev yazma kapsamı", inner: ["task/task.service.ts", "review", "cancellationContext(tx, tenantId, id, userId, true)"] },
+  "POST tasks/:id/service-date-warnings/seen": { reason: "görev yazma kapsamı", inner: ["task/task.service.ts", "markServiceDateWarningsSeen", "cancellationContext(tx, tenantId, id, userId, true)"] },
   "POST tasks/:id/assign-from-pool": { reason: "görev yazma kapsamı", inner: ["task/assignment-pool.service.ts", "assign", "writableTask("] },
   "DELETE tasks/:id": { reason: "fiziksel silme herkese kapalı (405)", inner: ["task/task.service.ts", "delete", "TASK_PHYSICAL_DELETE_DISABLED"] },
   "POST assignment-pools": { reason: "havuz yönetimi (yalnız ADMIN); dosyaya bağlı değil" },
