@@ -18,6 +18,7 @@ import {
 } from "@/lib/interest-type-resolver";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { trDay } from "@/lib/claim-rate-records";
+import { OFFICE_NO_INTEREST_REASON } from "@/lib/case-opening-claims";
 import { CheckPresentmentDays } from "./CheckPresentmentDays";
 import { FeeDayModal, issueDateSourceOf, PaymentConversionModal, RateScheduleModal, type ClaimRecordItem } from "./ClaimRecordModals";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
@@ -75,15 +76,16 @@ interface ClaimItem extends ClaimRecordItem {
   isCalculated: boolean;
   /** Faizsizliği teyit eden; null = teyit yok, durum tür varsayımıyla yazılmış. */
   noInterestConfirmedById?: string | null;
+  noInterestReason?: string | null;
 }
 
 /** Günü hesapta kullanılan kalemler: asıl alacak ve kayıtlı faiz dışındakiler (sunucu kuralı: `normalizeFeeDay`). */
 const hasFeeDay = (itemType: string) => !["PRINCIPAL", "INTEREST", "PRE_INTEREST", "POST_INTEREST"].includes(itemType);
 
-/** Teyitsiz "faiz işlemez": kimse seçmedi, tür varsayımı yazdı. Seçim yapılabilir; teyitli kayıt kilitlidir. */
+/** "Faiz işlemez" seçimle değil tür varsayımıyla ya da büro tercihiyle (S24) yazıldıysa değiştirilebilir; seçilmiş kayıt kilitlidir. */
 const UNCONFIRMED_NO_INTEREST = "NO_INTEREST_UNCONFIRMED";
 const formStatusOf = (item: ClaimItem) =>
-  item.interestAccrualStatus === "NO_INTEREST" && item.noInterestConfirmedById === null
+  item.interestAccrualStatus === "NO_INTEREST" && (item.noInterestConfirmedById === null || item.noInterestReason === OFFICE_NO_INTEREST_REASON)
     ? UNCONFIRMED_NO_INTEREST
     : item.interestAccrualStatus ?? "UNKNOWN";
 
@@ -677,6 +679,7 @@ export function ClaimItemPanel({
                         const status = item.interestAccrualStatus ?? "UNKNOWN";
                         const statusLabel = INTEREST_ACCRUAL_STATUS_LABELS[status as InterestAccrualStatusCode] ?? "Tanımsız durum";
                         const parts = [`Faiz: ${statusLabel}`];
+                        if (status === "NO_INTEREST" && item.noInterestReason) parts.push(item.noInterestReason);
                         if (status === "ACCRUES") {
                           if (item.interestStartDate) parts.push(`başlangıç ${new Date(item.interestStartDate).toLocaleDateString("tr-TR")}`);
                           const provenance = item.interestStartDateProvenance;
@@ -1173,6 +1176,7 @@ function EditMetadataModal({
   const initialAttorneyFeeBasis = item.attorneyFeeBasis ?? "";
   const initialStatus = formStatusOf(item);
   const unconfirmedNoInterest = initialStatus === UNCONFIRMED_NO_INTEREST;
+  const officeDefault = unconfirmedNoInterest && item.noInterestReason === OFFICE_NO_INTEREST_REASON;
   const { katalog, hata: katalogHatasi, yenile: kataloguYenile } = useInterestTypeCatalog();
   const typeChanged = form.interestAccrualStatus === "ACCRUES" && form.interestType !== formInterestTypeOf(item);
   const initialProvenance = item.interestStartDateProvenance ?? "";
@@ -1435,7 +1439,7 @@ function EditMetadataModal({
               onChange={(e) => setForm((p) => ({ ...p, interestAccrualStatus: e.target.value }))}
               className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-gray-100"
             >
-              {unconfirmedNoInterest && <option value={UNCONFIRMED_NO_INTEREST}>Faiz işlemez (seçilmedi)</option>}
+              {unconfirmedNoInterest && <option value={UNCONFIRMED_NO_INTEREST}>{officeDefault ? "Faiz işlemez (büro tercihi)" : "Faiz işlemez (seçilmedi)"}</option>}
               {(statusLocked ? [initialStatus as InterestAccrualStatusCode] : EDITABLE_INTEREST_STATUSES).map((code) => (
                 <option key={code} value={code}>
                   {INTEREST_ACCRUAL_STATUS_LABELS[code] ?? "Tanımsız durum"}
@@ -1445,6 +1449,8 @@ function EditMetadataModal({
             <p className="text-[11px] text-muted-foreground mt-1">
               {statusLocked
                 ? "Faiz işlemeyen kalemin durumu bu pencereden değiştirilmez."
+                : officeDefault
+                ? "Büro tercihiyle faizsiz geldi; kanun hükmü değildir. Faiz istenecekse durumu değiştirin; değişiklik onaya gönderilir."
                 : unconfirmedNoInterest
                 ? "Bu durumu kimse seçmedi; kalemin türü nedeniyle kendiliğinden yazıldı. Belgeye göre seçebilirsiniz; değişiklik onaya gönderilir."
                 : "Belgeye göre seçin. \"Belirlenmedi\" kayıt siz değiştirmedikçe aynen kalır; değişiklik onaya gönderilir."}

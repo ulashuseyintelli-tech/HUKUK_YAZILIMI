@@ -21,6 +21,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ProfessionalClaimItemForm } from "../ProfessionalClaimItemForm";
 import { apiClient } from "@/lib/api/client";
 import { api } from "@/lib/api";
+import { OFFICE_NO_INTEREST_REASON, judgmentFeeInterestUnchosen, officeNoInterestApplies } from "@/lib/case-opening-claims";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: { get: vi.fn(), post: vi.fn() },
@@ -378,5 +379,48 @@ describe("Hesap Özeti — tarife dayanağı (S42)", () => {
     expect(row("TOPLAM BORÇ")).not.toMatch(TL_TUTAR);
     expect(row("SON BORÇ")).not.toMatch(TL_TUTAR);
     expect(screen.queryByTestId("kalem-hesap-vekalet-ucreti-dayanagi")).toBeNull();
+  });
+});
+
+describe("ProfessionalClaimItemForm — masraf, harç ve icra vekâlet ücreti faizsiz gelir (S24)", () => {
+  const faizTuru = () => screen.getByLabelText("Faizsiz takip gerekçesi") as HTMLInputElement;
+  const secim = (kalemTuru: string) => ({ ...KALEM(kalemTuru), takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" });
+
+  beforeEach(() => {
+    masrafIstekleri = [];
+    agiKur(() => BASARILI(50, 1400));
+  });
+  afterEach(cleanup);
+
+  const turSec = async (hedef: string) => {
+    await goster({ kalem: secim("ASIL_ALACAK") });
+    const tur = Array.from(document.querySelectorAll("select")).find((s) => Array.from(s.options).some((o) => o.value === hedef))!;
+    fireEvent.change(tur, { target: { value: hedef } });
+    return tur;
+  };
+
+  it.each(["MASRAF", "HARC", "VEKALET_UCRETI"])("%s seçilince faizsiz gelir; gerekçe ve büro tercihi notu görünür", async (hedef) => {
+    await turSec(hedef);
+    expect(await screen.findByTestId("faiz-buro-tercihi")).toHaveTextContent("Kanun hükmü değildir");
+    expect(faizTuru().value).toBe(OFFICE_NO_INTEREST_REASON);
+  });
+
+  it("başka türe geçilince büro gerekçesi kalkar", async () => {
+    const tur = await turSec("MASRAF");
+    await screen.findByTestId("faiz-buro-tercihi");
+    fireEvent.change(tur, { target: { value: "ASIL_ALACAK" } });
+    await vi.waitFor(() => expect(screen.queryByTestId("faiz-buro-tercihi")).toBeNull());
+    expect(screen.queryByLabelText("Faizsiz takip gerekçesi")).toBeNull();
+  });
+
+  it("ilamda hükmedilen vekâlet ücretinde büro tercihi uygulanmaz ve kullanıcının seçimi sayılmaz", () => {
+    const ilam = { vekaletUcretiKaynagi: "JUDGMENT_AWARDED" };
+    expect(officeNoInterestApplies("VEKALET_UCRETI", ilam)).toBe(false);
+    expect(officeNoInterestApplies("VEKALET_UCRETI", { ilamKaynakli: true })).toBe(false);
+    expect(officeNoInterestApplies("ILAM_VEKALET_UCRETI", undefined)).toBe(false);
+    expect(officeNoInterestApplies("VEKALET_UCRETI", { vekaletUcretiKaynagi: "ENFORCEMENT_TARIFF" })).toBe(true);
+    const kalem = { kalemTuru: "VEKALET_UCRETI", takipOncesiFaiz: "YOK", acilisBeyani: ilam };
+    expect(judgmentFeeInterestUnchosen({ ...kalem, faizsizGerekce: OFFICE_NO_INTEREST_REASON })).toBe(true);
+    expect(judgmentFeeInterestUnchosen({ ...kalem, faizsizGerekce: "Müvekkil istemedi" })).toBe(false);
   });
 });

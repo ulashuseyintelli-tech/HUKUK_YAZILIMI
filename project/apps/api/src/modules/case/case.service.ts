@@ -120,6 +120,7 @@ import { FeeEngineService, type EnforcementCosts } from '../fee-engine/fee-engin
 import { TARIFF_ITEM_MISSING } from '../expense-request/expense-calculator.service';
 import { COLLECTION_FEE_RATES } from '../fee-engine/collection-fee';
 import { feeCaseTypeOfCase } from '../fee-engine/fee-case-type';
+import { withOfficeNoInterestDefault } from "../claim-item/interest-accrual-policy";
 import { engineFieldsOf } from "./case-calculation-summary.engine-fields";
 import { assertCaseClaimCurrency } from "../claim-item/case-claim-currency-policy";
 import { resolveInitialPolicy } from "../interest-engine/interest-strategy.config";
@@ -3291,7 +3292,12 @@ export class CaseService {
         let openingClaimItemIds: Array<string | null> = [];
         if (dto.dues && dto.dues.length > 0) {
           const createdDues: DueForClaimItemSync[] = [];
-          for (const dueDto of dto.dues) {
+          const accrualDeclared = new Set(dto.openingClaimRequests?.interestAccruals?.map((accrual) => accrual.dueIndex));
+          for (const [dueIndex, rawDue] of dto.dues.entries()) {
+            // S24: faiz seçilmemiş masraf / harç / icra vekâlet ücreti büro tercihiyle faizsiz gelir; "faiz işler" beyanı üstündür
+            const dueDto = historicalImport || accrualDeclared.has(dueIndex)
+              ? rawDue
+              : withOfficeNoInterestDefault(rawDue, newCase.proceedingType === "JUDGMENT_ENFORCEMENT");
             const normalizedInterest = this.normalizeDueInterestForWrite(dueDto, userId);
             const due = await tx.due.create({
               data: {
@@ -5302,7 +5308,9 @@ export class CaseService {
       const currency = data.currency === undefined ? caseRow.currency : data.currency;
       assertCaseClaimCurrency(caseRow.currency, currency);
 
-      const intent = buildCaseDueCreateIntent(caseId, data, String(currency));
+      // S24: büro tercihi talebe yazılır; onaylayan gerekçeyi görür
+      const due = withOfficeNoInterestDefault(data, caseRow.proceedingType === "JUDGMENT_ENFORCEMENT");
+      const intent = buildCaseDueCreateIntent(caseId, due, String(currency));
       const request = await officeApproval.createPendingRequestInTransaction(
         {
           tenantId,

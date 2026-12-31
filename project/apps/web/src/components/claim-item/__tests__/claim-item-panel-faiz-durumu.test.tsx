@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ClaimItemPanel, validateInterestEdit } from "../ClaimItemPanel";
 import { api } from "@/lib/api";
+import { OFFICE_NO_INTEREST_REASON } from "@/lib/case-opening-claims";
 
 vi.mock("@/lib/api", () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
@@ -40,6 +41,11 @@ const ITEMS = [
   {
     id: "faizsiz", itemType: "EXPENSE", amount: 20, currency: "TRY", description: "Sentetik faizsiz masraf", status: "ACTIVE",
     isCalculated: false, interestAccrualStatus: "NO_INTEREST", interestType: null, interestTypeCode: null,
+  },
+  {
+    id: "buro", itemType: "HARC", amount: 777.43, currency: "TRY", description: "Sentetik harç", status: "ACTIVE",
+    isCalculated: false, interestAccrualStatus: "NO_INTEREST", interestType: null, interestTypeCode: null,
+    noInterestReason: OFFICE_NO_INTEREST_REASON, noInterestConfirmedById: "kullanici-1",
   },
 ];
 
@@ -162,6 +168,15 @@ describe("ClaimItemPanel — faiz durumu ve başlangıç dayanağı", () => {
     expect((screen.getByTestId("claim-item-interest-start-date") as HTMLInputElement).disabled).toBe(true);
   });
 
+
+  it("S24: büro tercihiyle faizsiz gelen kalemde gerekçe görünür ve durum değiştirilebilir", async () => {
+    await duzenle("buro");
+    expect(screen.getByTestId("claim-item-interest-status-buro")).toHaveTextContent(OFFICE_NO_INTEREST_REASON);
+    const durum = screen.getByTestId("claim-item-interest-accrual-status-select") as HTMLSelectElement;
+    expect(durum).toBeEnabled();
+    expect(durum.selectedOptions[0]).toHaveTextContent("büro tercihi");
+    expect(screen.getByText(/kanun hükmü değildir/)).toBeInTheDocument();
+  });
 
   it("Faiz işlemez geçişi gerekçeli açık null değerlerini onaya yollar ve vadeyi yükten çıkarır", async () => {
     await duzenle("yg-isler");

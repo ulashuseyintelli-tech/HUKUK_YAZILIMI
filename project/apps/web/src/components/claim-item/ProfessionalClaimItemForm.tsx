@@ -2,8 +2,12 @@
 
 import { OpeningClaimDeclarationFields, type OpeningIlamInfo } from "./opening/OpeningClaimDeclarationFields";
 import {
+  OFFICE_NO_INTEREST_NOTE,
+  OFFICE_NO_INTEREST_REASON,
   OPENING_INTEREST_DISPOSITION_NOTES,
+  isAttorneyFeeKind,
   normalizeOpeningClaimDeclaration,
+  officeNoInterestApplies,
   openingInterestDisposition,
   type OpeningClaimDeclaration,
   type OpeningInterestDisposition,
@@ -900,6 +904,9 @@ export function ProfessionalClaimItemForm({
   // Düzenlemeye açılan kalemin faiz seçimi kullanıcınındır; kalem türü değişene kadar varsayılanla ezilmez
   const kayitliFaizTuru = useRef<string | null>(initialItems?.[0]?.takipOncesiFaiz ? kalem.kalemTuru : null);
 
+  // S24: masraf, harç ve icra vekâlet ücreti büro tercihiyle faizsiz gelir; ilamdan doğan vekâlet ücretinde tercih kalkar
+  const buroFaizsiz = officeNoInterestApplies(kalem.kalemTuru, kalem.acilisBeyani);
+
   // Kalem türü değiştiğinde faiz türünü yeniden hesapla
   useEffect(() => {
     const config = TAKIP_TIPI_CONFIG[kalem.kalemTuru];
@@ -918,8 +925,13 @@ export function ProfessionalClaimItemForm({
     });
     
     setInterestTypeResult(result);
-    if (kayitliFaizTuru.current === kalem.kalemTuru) return;
+    const buroTercihiKaldi = !buroFaizsiz && kalem.faizsizGerekce === OFFICE_NO_INTEREST_REASON;
+    if (kayitliFaizTuru.current === kalem.kalemTuru && !buroTercihiKaldi) return;
     kayitliFaizTuru.current = null;
+    if (buroFaizsiz) {
+      setKalem(prev => ({ ...prev, takipOncesiFaiz: "YOK", takipSonrasiFaiz: "YOK", faizOrani: null, oranCizelgesi: undefined, faizsizGerekce: OFFICE_NO_INTEREST_REASON }));
+      return;
+    }
     
     // Faiz türünü kalem'e uygula (sadece değiştirilebilir ise veya ilk yüklemede)
     if (config?.canOverrideInterest !== false || kalem.takipOncesiFaiz === config?.faizTuru) {
@@ -927,9 +939,10 @@ export function ProfessionalClaimItemForm({
         ...prev,
         takipOncesiFaiz: result.interestType,
         takipSonrasiFaiz: result.interestType,
+        faizsizGerekce: prev.faizsizGerekce === OFFICE_NO_INTEREST_REASON ? "" : prev.faizsizGerekce,
       }));
     }
-  }, [kalem.kalemTuru, isCommercial, contractInterestRate, documentSource]);
+  }, [kalem.kalemTuru, buroFaizsiz, isCommercial, contractInterestRate, documentSource]);
 
   // takipTuruCode veya documentSource değiştiğinde kalem türünü güncelle
 
@@ -1823,6 +1836,12 @@ export function ProfessionalClaimItemForm({
                 <RateScheduleRows rows={kalem.oranCizelgesi ?? []} currency="TRY" onChange={(oranCizelgesi) => setKalem(prev => ({ ...prev, oranCizelgesi }))} />
               </div>
             </details>
+          )}
+          {kalem.takipOncesiFaiz === "YOK" && kalem.faizsizGerekce === OFFICE_NO_INTEREST_REASON && (
+            <p data-testid="faiz-buro-tercihi" className="mt-1 text-[10px] text-gray-600">
+              {OFFICE_NO_INTEREST_NOTE}
+              {isAttorneyFeeKind(kalem.kalemTuru) && " Ücrete ilamda hükmedildiyse kaynağını seçin; o kalemin faizi ayrıca belirlenir."}
+            </p>
           )}
           <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz]} currency={kalem.currency} />
           {hasSplitInterestSelection(kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz) && (

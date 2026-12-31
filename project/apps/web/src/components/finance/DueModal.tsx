@@ -13,6 +13,7 @@ import {
   mapApiToUiInterestType,
   type InterestTypeCode,
 } from "@/lib/interest-type-resolver";
+import { ATTORNEY_FEE_BASIS_LABELS, type AttorneyFeeBasis } from "@/components/claim-item/claim-item-labels";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 
@@ -68,6 +69,8 @@ export interface DueFormState {
   /** Yalnız nafaka: satırın alacak kalemi olmadığından "faiz istenmiyor" kaydı satırda tutulur. */
   noInterest?: boolean;
   noInterestReason?: string;
+  /** Yalnız yeni vekâlet ücreti; boş = bilinmiyor (gönderilmez). */
+  attorneyFeeBasis?: "" | AttorneyFeeBasis;
 }
 
 /** Eski kayıtların tek kelimelik türü → form kodu. Karşılığı kesin olmayan tür (ör. TEMERRUT) çevrilmez. */
@@ -232,6 +235,7 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
               dueDate: form.dueDate,
               currency: form.currency,
               ...(interestFields as any),
+              ...(form.type === 'VEKALET_UCRETI' && form.attorneyFeeBasis ? { attorneyFeeBasis: form.attorneyFeeBasis } : {}),
               ...(form.type === 'NAFAKA' && form.noInterest
                 ? { interestAccrualStatus: 'NO_INTEREST' as const, noInterestReason: form.noInterestReason?.trim() }
                 : {}),
@@ -444,6 +448,31 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
               )}
               <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[form.interestType]} currency={form.currency} />
             </div>
+          )}
+
+          {/* S24: faiz varsayılanını sunucu yazar; burada yalnız sonucu ve ilam ayrımı gösterilir */}
+          {!due?.id && form.type === 'VEKALET_UCRETI' && (
+            <div>
+              <label htmlFor="due-attorney-fee-basis" className="block text-xs font-medium text-gray-700 mb-1">Vekâlet ücretinin kaynağı</label>
+              <select
+                id="due-attorney-fee-basis"
+                value={form.attorneyFeeBasis ?? ""}
+                onChange={(e) => setForm({ ...form, attorneyFeeBasis: e.target.value as "" | AttorneyFeeBasis })}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              >
+                <option value="">{ATTORNEY_FEE_BASIS_LABELS.UNKNOWN}</option>
+                <option value="ENFORCEMENT_TARIFF">{ATTORNEY_FEE_BASIS_LABELS.ENFORCEMENT_TARIFF}</option>
+                <option value="JUDGMENT_AWARDED">{ATTORNEY_FEE_BASIS_LABELS.JUDGMENT_AWARDED}</option>
+              </select>
+            </div>
+          )}
+          {!due?.id && ['EXPENSE', 'HARC', 'VEKALET_UCRETI'].includes(form.type) && (
+            <p data-testid="due-buro-tercihi" className="text-[11px] text-gray-600 leading-snug">
+              {form.attorneyFeeBasis === 'JUDGMENT_AWARDED' && form.type === 'VEKALET_UCRETI'
+                ? "İlamda hükmedilen vekâlet ücreti faizsiz sayılmaz; kalem eklenince faizini Alacak Kalemleri panelinde belirleyin."
+                : `Büro tercihi: bu kalem faizsiz gelir. Kanun hükmü değildir; faiz istenecekse kalem eklenince Alacak Kalemleri panelinden değiştirin.${
+                    form.type === 'VEKALET_UCRETI' ? " İlamlı takipte kaynak seçilmezse faiz belirlenmemiş kalır." : ""}`}
+            </p>
           )}
 
           {/* Nafaka: satırın alacak kalemi yoktur; faiz istenmediği burada kaydedilir (owner kararı 27.12.2026, soru 69-A) */}

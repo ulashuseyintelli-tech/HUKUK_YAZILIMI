@@ -19,6 +19,7 @@ import { OfficeApprovalService } from '../../office-approval/office-approval.ser
 import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
 import { CaseModule } from '../case.module';
+import { OFFICE_NO_INTEREST_REASON } from '../../claim-item/interest-accrual-policy';
 
 /**
  * Due (dosya kalemi) EKLEME ve kaleme ULAŞMAYAN etkili Due değişiklikleri iki kişi onayına tabidir — owner kararı
@@ -314,6 +315,16 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       const after = await balanceView(f);
       expect(after).not.toEqual(before);
       expect(Number(after.summary.asilAlacak)).toBe(1000);
+    });
+
+    it('S24: faiz seçilmeden eklenen masraf büro tercihiyle faizsiz istenir; gerekçe talepte ve onaylanan kalemde yazılır', async () => {
+      const f = await fixture('s24');
+      const id = await requestId(await post(f.duesPath, f.yetkili.userId, { type: 'EXPENSE', amount: 777.43, dueDate: '2025-02-02' }));
+      expect((await rows(f)).requests[0].savedIntent).toMatchObject({ due: { interestAccrualStatus: 'NO_INTEREST', noInterestReason: OFFICE_NO_INTEREST_REASON } });
+      await approvals.approve(id, f.onayci.userId);
+      const [claim] = (await rows(f)).claims;
+      expect(claim).toMatchObject({ itemType: 'EXPENSE', interestAccrualStatus: 'NO_INTEREST', noInterestReason: OFFICE_NO_INTEREST_REASON });
+      expect(claim.noInterestConfirmedById).not.toBeNull();
     });
 
     it('kalem üretmeyen türde (nafaka) onay yalnız Due oluşturur', async () => {

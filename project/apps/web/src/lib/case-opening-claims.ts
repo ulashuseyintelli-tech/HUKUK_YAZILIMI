@@ -107,13 +107,27 @@ export const JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE =
   'İlamda hükmedilen vekâlet ücretinde faiz seçimi yapılmamış. Kalemi açın: açılış beyanında "Faiz işler" ve dayanağını seçin ya da "Uygulanacak Faiz" alanında "Faiz Yok" seçip gerekçesini yazın.';
 
 /** H-04: ilamda hükmedilen vekâlet ücretinde faizin işleyip işlemeyeceğini kullanıcı seçer; seçilmeden kalem açılışa girmez. */
-export function judgmentFeeInterestUnchosen(item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; __legacyDue?: unknown } | null | undefined): boolean {
-  if (!item || item.__legacyDue || !isAttorneyFeeKind(item.kalemTuru) || item.takipOncesiFaiz === "YOK") return false;
-  const declaration = normalizeOpeningClaimDeclaration(item.acilisBeyani);
-  const judgment = item.kalemTuru === "ILAM_VEKALET_UCRETI" || declaration.vekaletUcretiKaynagi === "JUDGMENT_AWARDED" ||
-    (declaration.ilamKaynakli && !declaration.vekaletUcretiKaynagi);
-  return judgment && !declaration.faizIsler;
+export function judgmentFeeInterestUnchosen(item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; faizsizGerekce?: unknown; __legacyDue?: unknown } | null | undefined): boolean {
+  if (!item || item.__legacyDue || !isAttorneyFeeKind(item.kalemTuru)) return false;
+  // Büro tercihi ilam vekâlet ücretinde kullanıcının seçimi sayılmaz
+  if (item.takipOncesiFaiz === "YOK" && item.faizsizGerekce !== OFFICE_NO_INTEREST_REASON) return false;
+  const judgment = item.kalemTuru === "ILAM_VEKALET_UCRETI" || declaredFromJudgment(item.acilisBeyani);
+  return judgment && !normalizeOpeningClaimDeclaration(item.acilisBeyani).faizIsler;
 }
+
+/** Sunucudaki `OFFICE_NO_INTEREST_REASON` ile aynı metin. */
+export const OFFICE_NO_INTEREST_REASON = "Büro tercihi: takip masrafı, icra vekâlet ücreti ve tahsil harcı varsayılan olarak faizsiz gelir.";
+export const OFFICE_NO_INTEREST_NOTE = "Büro tercihi: bu kalem faizsiz gelir. Kanun hükmü değildir; faiz istenecekse türü ve gerekçesini siz seçin.";
+const OFFICE_NO_INTEREST_KINDS = new Set(["MASRAF", "HARC", "VEKALET_UCRETI"]);
+
+const declaredFromJudgment = (acilisBeyani: unknown): boolean => {
+  const declaration = normalizeOpeningClaimDeclaration(acilisBeyani);
+  return declaration.vekaletUcretiKaynagi === "JUDGMENT_AWARDED" || (declaration.ilamKaynakli && !declaration.vekaletUcretiKaynagi);
+};
+
+/** S24: kalem büro tercihiyle faizsiz mi gelir. İlamda hükmedilen vekâlet ücreti ayrı değerlendirilir. */
+export const officeNoInterestApplies = (kalemTuru: unknown, acilisBeyani: unknown): boolean =>
+  typeof kalemTuru === "string" && OFFICE_NO_INTEREST_KINDS.has(kalemTuru) && !(isAttorneyFeeKind(kalemTuru) && declaredFromJudgment(acilisBeyani));
 
 export const isAttorneyFeeKind = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && ATTORNEY_FEE_KINDS.has(kalemTuru);
 export const canMarkIlamSourced = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && ILAM_SOURCED_ANCILLARY_KINDS.has(kalemTuru);

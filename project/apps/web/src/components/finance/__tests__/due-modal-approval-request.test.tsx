@@ -38,6 +38,33 @@ describe("dueApprovalNotice", () => {
   });
 });
 
+describe("DueModal — masraf, harç ve vekâlet ücretinde faiz (S24)", () => {
+  it("masraf ve harç: faizsiz geleceği ve bunun büro tercihi olduğu yazar; asıl alacakta yazmaz", () => {
+    renderModal();
+    const tur = screen.getAllByRole("combobox")[0];
+    expect(screen.queryByTestId("due-buro-tercihi")).toBeNull();
+    for (const type of ["EXPENSE", "HARC"]) {
+      fireEvent.change(tur, { target: { value: type } });
+      expect(screen.getByTestId("due-buro-tercihi")).toHaveTextContent("Büro tercihi: bu kalem faizsiz gelir. Kanun hükmü değildir");
+    }
+  });
+
+  it("vekâlet ücreti: ilamda hükmedilen seçilirse tercih uygulanmaz ve kaynak sunucuya gider", async () => {
+    vi.mocked(api.createDue).mockResolvedValueOnce(pending("Kalem ekleme talebi onaya gönderildi.") as never);
+    renderModal();
+    fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "VEKALET_UCRETI" } });
+    expect(screen.getByTestId("due-buro-tercihi")).toHaveTextContent("Büro tercihi");
+    fireEvent.change(screen.getByLabelText("Vekâlet ücretinin kaynağı"), { target: { value: "JUDGMENT_AWARDED" } });
+    expect(screen.getByTestId("due-buro-tercihi")).toHaveTextContent("faizsiz sayılmaz");
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "777.43" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ekle" }));
+    await screen.findByRole("status");
+    const body = vi.mocked(api.createDue).mock.calls[0][1];
+    expect(body).toMatchObject({ type: "VEKALET_UCRETI", amount: 777.43, attorneyFeeBasis: "JUDGMENT_AWARDED" });
+    expect(body).not.toHaveProperty("interestAccrualStatus");
+  });
+});
+
 describe("DueModal — onaya giden istek kayıt edilmiş gibi gösterilmez", () => {
   it("yeni kalem: istek gider; pencere kapanmaz, liste yenilenmez, onay iletisi pencerede kalır", async () => {
     vi.mocked(api.createDue).mockResolvedValueOnce(pending("Kalem ekleme talebi onaya gönderildi. İkinci bir kişinin onayından sonra dosyaya eklenir.") as never);
