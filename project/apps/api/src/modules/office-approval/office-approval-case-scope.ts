@@ -1,7 +1,7 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
-import { CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION } from '../claim-item/claim-item-approval.constants';
+import { CHECK_PRESENTMENT_CHANGE_INTENT_VERSION, CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION } from '../claim-item/claim-item-approval.constants';
 import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { UNOWNED_EXPENSE_TARGET_TYPE } from './ledger-correction-approval';
 
@@ -68,9 +68,9 @@ export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE
   ExpenseRequest: true,
   ClientFinancialDisclosureVersion: true,
 };
-/** Toplu alacak kalemi talebinde sorumluluk seçimi tahsil edilen ve kalan tutarı taşır; ötekiler (toplu oluşum) taşımaz. */
-const carriesRecovery = (intent: unknown): boolean =>
-  (intent as { version?: unknown } | null | undefined)?.version === CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION;
+/** Dosya hedefli talepte sorumluluk seçimi tahsil edilen ve kalan tutarı taşır, çek ibraz günü faizi değiştirir; ötekiler (toplu oluşum) taşımaz. */
+const FINANCE_INTENTS: readonly unknown[] = [CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION, CHECK_PRESENTMENT_CHANGE_INTENT_VERSION];
+const carriesRecovery = (intent: unknown): boolean => FINANCE_INTENTS.includes((intent as { version?: unknown } | null | undefined)?.version);
 export const isClientFinanceApproval = (req: Pick<OfficeApprovalRequest, 'targetType'> & { savedIntent?: unknown }): boolean =>
   Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType)
     ? APPROVAL_CLIENT_FINANCE[req.targetType] || (req.targetType === 'CLAIM_ITEM_CASE' && carriesRecovery(req.savedIntent)) : true;

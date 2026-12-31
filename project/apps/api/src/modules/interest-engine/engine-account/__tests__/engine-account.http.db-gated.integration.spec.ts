@@ -140,12 +140,15 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
 
     expect((await write({ presentmentDate: '2026-01-10', sourceReference })).status).toBe(200);
     expect((await summary(caseId, '2026-03-02')).durum).toBe('HESAPLANDI');
-    expect((await write({ presentmentDate: '2026-01-20', sourceReference })).status).toBe(200);
+    // S32: yazılmış günün değişikliği doğrudan uygulanmaz; gerekçesiz istek reddedilir, gerekçeli istek onaya gider ve hesap değişmez
+    expect((await write({ presentmentDate: '2026-01-20', sourceReference })).body.code).toBe('IBRAZ_GUNU_GEREKCE_GEREKLI');
+    expect((await write({ presentmentDate: '2026-01-20', sourceReference, changeReason: 'Sentetik düzeltme' })).status).toBe(202);
+    expect((await summary(caseId, '2026-03-02')).durum).toBe('HESAPLANDI');
+    await prisma.caseInstrument.update({ where: { id: check.id }, data: { presentmentDate: day('2026-01-20') } });
     expect(await codes()).toContain('CHECK_START_BEFORE_PRESENTMENT');
     const audit = await prisma.auditLog.findMany({ where: { tenantId, action: 'CHECK_PRESENTMENT_DAY_SET', entityId: check.id }, orderBy: { createdAt: 'asc' } });
     expect(audit.map((row) => row.metadata)).toEqual([
-      { caseId, oncekiGun: null, yeniGun: '2026-01-10', dayanak: sourceReference },
-      { caseId, oncekiGun: '2026-01-10', yeniGun: '2026-01-20', dayanak: sourceReference },
+      { caseId, oncekiGun: null, oncekiDayanak: null, yeniGun: '2026-01-10', dayanak: sourceReference },
     ]);
 
     // Genel güncelleme ucu ibraz gününü yazmaz (GG-3): dayanak, ileri gün, yalnız çek, mali izin ve denetim kuralları atlanmasın
@@ -196,7 +199,7 @@ describeWithDisposableDb('Hesap Özeti motor dökümü — HTTP + PostgreSQL', (
     const saved = await create({ presentmentDate: '2026-01-10', sourceReference });
     expect([saved.status, saved.body.presentmentDate]).toEqual([201, '2026-01-10T00:00:00.000Z']);
     const audit = await prisma.auditLog.findMany({ where: { tenantId, action: 'CHECK_PRESENTMENT_DAY_SET', entityId: saved.body.id } });
-    expect(audit.map((row) => [row.userId, row.metadata])).toEqual([[userId, { caseId, oncekiGun: null, yeniGun: '2026-01-10', dayanak: sourceReference }]]);
+    expect(audit.map((row) => [row.userId, row.metadata])).toEqual([[userId, { caseId, oncekiGun: null, oncekiDayanak: null, yeniGun: '2026-01-10', dayanak: sourceReference }]]);
   });
 
   it('faiz başlangıcı yoksa tutar yerine gerekçe döner', async () => {

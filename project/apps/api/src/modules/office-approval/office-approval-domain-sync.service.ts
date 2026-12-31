@@ -19,6 +19,7 @@ import {
 } from '../collection/collection-cancel-executor';
 import {
   CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE,
+  CHECK_PRESENTMENT_CHANGE_INTENT_VERSION,
   CLAIM_ITEM_INTENT_VERSION,
   CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION,
   CLAIM_ITEM_TARGET_TYPE,
@@ -129,6 +130,7 @@ export class OfficeApprovalDomainSyncService {
   private claimItemFormationBatchHandler?: ClaimItemFormationBatchApprovalHandler;
   private claimItemLiabilitySelectionHandler?: ClaimItemLiabilitySelectionApprovalHandler;
   private caseDueChangeHandler?: CaseDueChangeApprovalHandler;
+  private checkPresentmentChangeHandler?: CaseDueChangeApprovalHandler;
   private readonly ledgerCorrectionHandlers = new Map<string, LedgerCorrectionHandler>();
 
   constructor(
@@ -169,6 +171,9 @@ export class OfficeApprovalDomainSyncService {
     // değişikliği dalından ÖNCE yakalanır.
     if (this.isCaseDueChangeApproval(req)) {
       return this.syncCaseDueChange(tx, req);
+    }
+    if (this.isCheckPresentmentChangeApproval(req)) {
+      return this.syncCaseDueChange(tx, req, this.checkPresentmentChangeHandler, 'Çek ibraz günü');
     }
     if (this.isClaimItemHighImpactApproval(req)) {
       return this.syncClaimItemHighImpact(tx, req);
@@ -224,6 +229,14 @@ export class OfficeApprovalDomainSyncService {
     this.caseDueChangeHandler = handler;
   }
 
+  /** S32: çek ibraz günü değişikliği onayının tek yürütme işleyicisi. Çağrıldığı yerler: CheckPresentmentApprovalHandlerService.onModuleInit() */
+  registerCheckPresentmentChangeHandler(handler: CaseDueChangeApprovalHandler): void {
+    if (this.checkPresentmentChangeHandler && this.checkPresentmentChangeHandler !== handler) {
+      throw new Error('Check presentment change approval handler is already registered');
+    }
+    this.checkPresentmentChangeHandler = handler;
+  }
+
   /**
    * R06b — avans düzeltmesi (ödeme ters kaydı, hareketin sahibi) onayının yürütme işleyicisi; işlem kodu başına tek kayıt.
    * Çağrıldığı yerler: BalanceLedgerOwnerService.onModuleInit(), ExpensePaymentCorrectionApprovalHandler.onModuleInit()
@@ -263,31 +276,37 @@ export class OfficeApprovalDomainSyncService {
     return Boolean(intent && typeof intent === 'object' && intent.version === CASE_DUE_CHANGE_APPROVAL_INTENT_VERSION);
   }
 
+  /** Niyet sürümüyle ayrışır; genel kalem değişikliği dalından önce yakalanır. Çağrıldığı yerler: syncAfterDecision() */
+  private isCheckPresentmentChangeApproval(req: OfficeApprovalRequest): boolean {
+    return req.actionCode === CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE && req.targetType === CLAIM_ITEM_CASE_TARGET_TYPE
+      && (req.savedIntent as { version?: unknown } | null)?.version === CHECK_PRESENTMENT_CHANGE_INTENT_VERSION;
+  }
+
   /**
    * Onay → Due satırı ve köprü kalemi karar transaction'ında birlikte yazılır (ya hep ya hiç). Ret, revizyon ve iptal
    * hiçbir kayıt YAZMAZ. Değiştirerek onay desteklenmez: onay içeriği talep edilen kaleme bağlıdır.
    */
-  private async syncCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+  private async syncCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest, handler = this.caseDueChangeHandler, konu = 'Dosya kalemi'): Promise<void> {
     switch (req.status) {
       case OfficeApprovalStatus.APPROVED:
-        return this.approveCaseDueChange(tx, req);
+        return this.approveCaseDueChange(tx, req, handler, konu);
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
         throw approvalRefusal(
-          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Dosya kalemi talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', `${konu} talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.`,
         );
       default:
         return;
     }
   }
 
-  private async approveCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+  private async approveCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest, handler: CaseDueChangeApprovalHandler | undefined, konu: string): Promise<void> {
     if (!req.approverUserId) {
       throw new ConflictException('Onayli CLAIM_ITEM approval kaydinda approverUserId yok.');
     }
-    if (!this.caseDueChangeHandler) {
+    if (!handler) {
       throw new ConflictException({
         code: 'CASE_DUE_CHANGE_HANDLER_UNAVAILABLE',
-        message: 'Dosya kalemi talebinin onayı bu ortamda uygulanamaz; talep onay bekler durumda kalır.',
+        message: `${konu} talebinin onayı bu ortamda uygulanamaz; talep onay bekler durumda kalır.`,
       });
     }
     const claim = await tx.officeApprovalRequest.updateMany({
@@ -305,7 +324,7 @@ export class OfficeApprovalDomainSyncService {
       throw new ConflictException('ClaimItem approval zaten yurutulmus veya yurutme icin kilitlenmis.');
     }
 
-    await this.caseDueChangeHandler(tx, req);
+    await handler(tx, req);
 
     const done = await tx.officeApprovalRequest.updateMany({
       where: {
