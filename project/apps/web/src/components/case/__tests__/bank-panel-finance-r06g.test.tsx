@@ -1,10 +1,10 @@
 // Owner kararı 27.12.2026, soru 51-B ve 58-A: eşleşmemiş hareket ve banka toplamları ayrı izin ister. İzni olmayan kişi hesapları yine
 // görür; kapalı bölümde "hareket yok" ya da sıfır değil, nedeni yazar.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const get = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/api", () => ({ api: { get, post: vi.fn() } }));
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock("@/lib/api", () => ({ api: { get, post } }));
 
 import { BankPanel } from "../BankPanel";
 
@@ -44,5 +44,21 @@ describe("BankPanel: mali izin", () => {
     answer({ "/bank/accounts": denied });
     render(<BankPanel />);
     expect(await screen.findByRole("alert")).toHaveTextContent(DENIED);
+  });
+
+  it("soru 25-A: açıklaması teminat olan hareket sorulmadan eşleştirilmez; onay isteğe eklenir", async () => {
+    const row = { id: "h9", transactionDate: "2026-10-01", amount: 777.43, currency: "TRY", transactionType: "INCOMING", description: "TEHİRİ İCRA TEMİNATI", isMatched: false };
+    answer({ "/bank/transactions/unmatched": () => Promise.resolve({ data: [row] }) });
+    post.mockResolvedValue({ data: { transaction: row, collection: { id: "c1" } } });
+    vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    render(<BankPanel caseId="case-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Eşleşmemiş (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: /Eşleştir/ }));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Eşleştir/ }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post).toHaveBeenCalledWith("/bank/transactions/h9/match", { caseId: "case-1", confirmedNotSecurityDeposit: true, confirmationToken: undefined });
   });
 });

@@ -178,6 +178,7 @@ import {
   logCollectionMutationInTransaction,
 } from "../collection/collection-audit";
 import type { DebtDesignation } from "../collection/debt-designation";
+import { assertUpdateNotSecurityDeposit } from "../case-security-deposit/security-deposit-text";
 // RFA-016: case.create içindeki inline taraf oluşturma artık bu guard'lı servislere devredilir
 // (tx.client/lawyer/debtor.create duplicate guard'ı atlıyordu → Şükrü-deseninin dış-kapı hali).
 import { buildClientMutationActor, ClientService, type ClientMutationActorContext } from "../client/client.service";
@@ -6123,7 +6124,7 @@ export class CaseService {
     tenantId: string,
     caseId: string,
     collectionId: string,
-    data: {
+    { confirmedNotSecurityDeposit, ...data }: {
       amount?: number;
       type?: string;
       channel?: string;
@@ -6137,6 +6138,7 @@ export class CaseService {
       currency?: string;
       paymentDate?: string;
       collectionDate?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
     },
     actorUserId?: string,
     correlationId?: string,
@@ -6159,6 +6161,7 @@ export class CaseService {
       );
       const changedFields = changedCollectionFields(collection as unknown as Record<string, unknown>, updateData);
       if (changedFields.length === 0) return collection;
+      assertUpdateNotSecurityDeposit(changedFields, updateData, confirmedNotSecurityDeposit);
 
       const updated = await tx.collection.update({
         where: { id: collectionId },

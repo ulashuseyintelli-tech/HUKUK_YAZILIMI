@@ -841,6 +841,7 @@ export class CaseController {
       bankName?: string;
       notes?: string;
       status?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
     },
     @Req() req: any,
   ) {

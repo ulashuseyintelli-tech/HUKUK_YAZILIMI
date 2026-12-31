@@ -61,7 +61,7 @@ import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
-import { assertNotSecurityDeposit } from '../case-security-deposit/security-deposit-text';
+import { assertNotSecurityDeposit, assertUpdateNotSecurityDeposit } from '../case-security-deposit/security-deposit-text';
 import { closeFinanceBlock } from '../case-status/case-close-finance-block';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
@@ -1909,7 +1909,7 @@ export class CollectionService {
   async update(
     tenantId: string,
     id: string,
-    dto: UpdateCollectionDto,
+    { confirmedNotSecurityDeposit, ...dto }: UpdateCollectionDto,
     actorUserId?: string,
     options: CollectionRequestContext & { expectedCaseId?: string } = {},
   ) {
@@ -1941,6 +1941,7 @@ export class CollectionService {
       if (changedFields.length === 0) {
         return collection;
       }
+      assertUpdateNotSecurityDeposit(changedFields, updateData, confirmedNotSecurityDeposit);
 
       const updated = await (tx.collection as any).update({
         where: { id },

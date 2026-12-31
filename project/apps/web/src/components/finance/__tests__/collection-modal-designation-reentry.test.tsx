@@ -123,3 +123,14 @@ describe("iptal edilmiş tahsilatın yeniden kaydı (S32-A)", () => {
     expect(api.reenterCollection).not.toHaveBeenCalled();
   });
 });
+
+it("kayıtlı ödemenin açıklaması teminat diye değiştirilirse sorar; onay isteğe eklenir (soru 25-A)", async () => {
+  open({ collection: { id: "c1", status: "CONFIRMED", type: "TAHSILAT", channel: "BANKA", amount: 5, currency: "TRY", date: "2026-10-01", description: "Ödeme" } });
+  confirms.mockReturnValueOnce(false);
+  fireEvent.change(screen.getByPlaceholderText("Opsiyonel açıklama"), { target: { value: "Teminat bedeli" } });
+  fireEvent.click(screen.getByRole("button", { name: "Güncelle" }));
+  expect(api.updateCollection).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Güncelle" }));
+  await waitFor(() => expect(api.updateCollection).toHaveBeenCalledTimes(1));
+  expect(api.updateCollection.mock.calls[0][2]).toMatchObject({ description: "Teminat bedeli", confirmedNotSecurityDeposit: true });
+});

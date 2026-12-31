@@ -6801,6 +6801,7 @@ export interface CreateCollectionDTO {
 }
 
 export interface UpdateCollectionDTO {
+  confirmedNotSecurityDeposit?: true;
   amount?: number;
   type?: CollectionType;
   channel?: CollectionChannel;

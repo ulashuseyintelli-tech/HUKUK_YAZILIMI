@@ -205,6 +205,11 @@ export class UpdateCollectionDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  /** Soru 25-A: yeni açıklamada teminat geçse de para teminat değildir */
+  @IsOptional()
+  @IsBoolean()
+  confirmedNotSecurityDeposit?: boolean;
 }
 
 // Tahsilat İptal DTO

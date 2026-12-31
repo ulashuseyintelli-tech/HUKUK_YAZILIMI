@@ -253,8 +253,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
       alert(designationError);
       return;
     }
-    // Soru 25-A: teminat ödeme olarak yazılmaz
-    const notDeposit = collection?.id ? {} : confirmNotSecurityDeposit(form.description);
+    // Soru 25-A: teminat ödeme olarak yazılmaz; kayıtlı ödemenin açıklaması da sonradan sessizce teminata çevrilmez
+    const notDeposit = collection?.id && form.description === (collection.description || "") ? {} : confirmNotSecurityDeposit(form.description);
     if (!notDeposit) return;
 
     setLoading(true);
@@ -276,7 +276,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
         collection?.id
           ? // UPDATE (PATCH) receipt-authorization kapısından GEÇMEZ → zarf dönmez, token GÖNDERİLMEZ.
             // runGuarded bu yolda inert kalır (zarf yoksa doğrudan {ok}).
-            api.updateCollection(caseId, collection.id, data)
+            api.updateCollection(caseId, collection.id, { ...data, ...notDeposit })
           : api.createCollection(caseId, {
               ...data,
               ...notDeposit,

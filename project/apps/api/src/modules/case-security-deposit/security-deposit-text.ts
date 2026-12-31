@@ -21,3 +21,19 @@ export function assertNotSecurityDeposit(dto: { description?: unknown; notes?: u
     throw new ConflictException({ code: COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT, message: MESSAGE });
   }
 }
+
+/**
+ * Kayıtlı tahsilatın açıklaması ya da notu sonradan teminat diye değiştirilirse aynı onay istenir; ödeme sayılmaya devam eden para
+ * sessizce teminat diye adlandırılmaz.
+ *
+ * <remarks>Çağrıldığı yerler: CollectionService.update() → PUT /collections/:id, CaseService.updateCollection() → PATCH /cases/:id/collections/:collectionId.</remarks>
+ */
+export function assertUpdateNotSecurityDeposit(changedFields: readonly string[], values: Record<string, unknown>, confirmed: unknown): void {
+  const changed = ['description', 'notes'].filter((field) => changedFields.includes(field)).map((field) => values[field]);
+  if (confirmed !== true && mentionsSecurityDeposit(...changed)) {
+    throw new ConflictException({
+      code: COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT,
+      message: 'Değişiklik kaydedilmedi: açıklamada teminat yazıyor, oysa bu kayıt ödeme sayılıyor ve borçtan düşülüyor. Para teminatsa tahsilatı iptal ettirip dosyanın Teminatlar bölümüne kaydedin; değilse bunu açıkça onaylayın.',
+    });
+  }
+}

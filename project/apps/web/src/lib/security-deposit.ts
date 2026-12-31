@@ -38,7 +38,7 @@ export async function listSecurityDeposits(caseId: string): Promise<SecurityDepo
  * Tahsilat metni teminattan söz ediyorsa kişiye sorar. Dönen değer isteğe eklenir; null = kişi vazgeçti, istek gönderilmez.
  * Kesin denetim sunucudadır (aynı kural).
  *
- * <remarks>Çağrıldığı yerler: CollectionModal (Yeni Ödeme), ThirdPartyPanel (haricî dosya tahsilatı).</remarks>
+ * <remarks>Çağrıldığı yerler: CollectionModal (Yeni Ödeme), BankPanel (hareket eşleştirme), ThirdPartyPanel (haricî dosya tahsilatı).</remarks>
  */
 export function confirmNotSecurityDeposit(...texts: Array<string | null | undefined>): { confirmedNotSecurityDeposit?: true } | null {
   if (!texts.some((text) => text && /tem[iıİI]nat/i.test(text))) return {};

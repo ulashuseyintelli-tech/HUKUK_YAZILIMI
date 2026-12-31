@@ -177,4 +177,17 @@ if (process.env.CI && !url) throw new Error('S22 requires disposable TEST_DATABA
     const held = await collected({ amount: 100, caseDebtorId: payer.caseDebtorId, debtDesignation: { claimItemId: restricted, basis: 'DEBTOR_NOTICE', noticeDate: PAID } });
     expect(await hold(held)).toEqual(['HELD', 'DESIGNATED_DEBT_NOT_LIABLE']);
   });
+
+  it('kayıtlı ödemenin açıklaması sonradan teminat diye değiştirilemez; onaylanırsa değişir (iki uç)', async () => {
+    await item('PRINCIPAL', 5000, INTEREST_FREE);
+    const id = await collected({ amount: 777.43, description: 'Sentetik ödeme' });
+    const change = (method: 'patch' | 'put', path: string, body: object) => request(app.getHttpServer())[method](path).set('x-test-user-id', w.u.resp).send(body);
+    for (const [method, path] of [['patch', `/cases/${w.c.c1}/collections/${id}`], ['put', `/collections/${id}`]] as const) {
+      const refused = await change(method, path, { description: 'İcra TEMİNATI' });
+      expect([refused.status, refused.body.code]).toEqual([409, 'COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT']);
+      expect((await db.collection.findUniqueOrThrow({ where: { id } })).description).not.toMatch(/TEM/);
+      expect((await change(method, path, { description: 'Teminat değil, borç ödemesi', confirmedNotSecurityDeposit: true })).status).toBe(200);
+      await db.collection.update({ where: { id }, data: { description: 'Sentetik ödeme' } });
+    }
+  });
 });
