@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
-import { auditActionLabel, auditEntityLabel } from '@/lib/audit-labels';
+import { auditActionLabel, auditDescription, auditEntityLabel } from '@/lib/audit-labels';
 import { FileText, User, Calendar, Bell, CheckCircle, AlertCircle, Clock } from 'lucide-react';
 import {
   type DashboardReadState,
@@ -49,7 +49,7 @@ const validateActivities = (raw: unknown): Activity[] | undefined => {
       id: l.id,
       type:
         l.action === 'CREATE' ? 'case_created' : l.action === 'UPDATE' ? 'case_updated' : 'notification',
-      title: l.safeProjection?.description || `${auditActionLabel(l.action)} - ${auditEntityLabel(l.entityType)}`,
+      title: auditDescription(l.safeProjection?.description) || `${auditActionLabel(l.action)} - ${auditEntityLabel(l.entityType)}`,
       timestamp: l.createdAt,
       user: l.safeProjection?.actor?.displayName || undefined,
     } as Activity);

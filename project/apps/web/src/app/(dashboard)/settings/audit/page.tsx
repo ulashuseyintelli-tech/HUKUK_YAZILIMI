@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { auditActionLabel, auditEntityLabel, auditTechnicalCode } from '@/lib/audit-labels';
+import { auditActionLabel, auditDescription, auditEntityLabel, auditTechnicalCode } from '@/lib/audit-labels';
 import { api } from '@/lib/api';
 import { toActionErrorMessage } from '@/lib/action-error';
 import { Shield, User, Clock, FileText, RefreshCw } from 'lucide-react';
@@ -56,11 +56,11 @@ const ACTION_COLORS: Record<string, string> = {
 };
 
 function safeSummary(log: AuditLog): string {
-  return log.safeProjection?.description || `${auditActionLabel(log.action)} - ${auditEntityLabel(log.entityType)}`;
+  return auditDescription(log.safeProjection?.description) || `${auditActionLabel(log.action)} - ${auditEntityLabel(log.entityType)}`;
 }
 
 function safeActor(log: AuditLog): string {
-  return log.safeProjection?.actor.displayName || log.safeProjection?.actor.id || '-';
+  return log.safeProjection?.actor.displayName || (log.safeProjection?.actor.id ? 'Adı kayıtta yok' : '-');
 }
 
 function hasSafeFields(fields?: Record<string, AuditSafeValue>): boolean {
@@ -401,6 +401,9 @@ export default function AuditLogPage() {
                 <div className="col-span-2">
                   <label className="text-xs text-gray-500">Teknik kod</label>
                   <p className="font-mono text-xs break-all">{auditTechnicalCode(selectedLog.action, selectedLog.entityType)}</p>
+                  {!selectedLog.safeProjection?.actor.displayName && selectedLog.safeProjection?.actor.id && (
+                    <p className="font-mono text-xs break-all">Kullanıcı kaydı: {selectedLog.safeProjection.actor.id}</p>
+                  )}
                 </div>
               </div>
 
@@ -408,7 +411,7 @@ export default function AuditLogPage() {
 
               <div>
                 <label className="text-xs text-gray-500">Güvenli Özet</label>
-                <p className="text-sm mt-1">{selectedLog.safeProjection?.description || 'Safe audit summary unavailable'}</p>
+                <p className="text-sm mt-1">{selectedLog.safeProjection ? safeSummary(selectedLog) : 'Safe audit summary unavailable'}</p>
               </div>
 
               <SafeFieldList title="Güvenli Metadata" fields={selectedLog.safeProjection?.metadata} tone="neutral" />

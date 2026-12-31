@@ -65,6 +65,18 @@ const ACTIONS: Record<string, string> = {
   CASE_INSTRUMENT_UPDATED: 'Dayanak belge güncellendi',
   CASE_INSTRUMENT_DELETED: 'Dayanak belge silindi',
   CASE_OPEN_LAWYER_DEFAULT_PERMISSIONS: 'Dosya açılışında avukat yetkileri verildi',
+  CASE_RECEIPT_UPLOADED: 'Dekont yüklendi',
+  CASE_RECEIPT_INVALIDATED: 'Dekont geçersiz kılındı',
+  CLAIM_ITEM_CREATED: 'Alacak kalemi eklendi',
+  CLAIM_ITEM_UPDATED: 'Alacak kalemi güncellendi',
+  CLAIM_ITEM_CANCELLED: 'Alacak kalemi iptal edildi',
+  CLAIM_ITEM_WAIVED: 'Alacak kaleminden feragat edildi',
+  CLAIM_ITEM_COLLECTED: 'Alacak kalemi tahsil edildi',
+  CLAIM_ITEM_ROLLED_BACK: 'Alacak kalemi değişikliği geri alındı',
+  CLAIM_ITEM_METADATA_UPDATED: 'Alacak kalemi bilgisi güncellendi',
+  CLAIM_ITEM_SYSTEM_CREATED: 'Alacak kalemi sistemce eklendi',
+  CLAIM_ITEM_SYSTEM_UPDATED: 'Alacak kalemi sistemce güncellendi',
+  CLAIM_ITEM_SYSTEM_CANCELLED: 'Alacak kalemi sistemce iptal edildi',
   DOCUMENT_GENERATED: 'Belge üretildi',
   DOCUMENT_TEXT_APPROVED: 'Belge metni onaylandı',
   DOCUMENT_TEXT_APPROVAL_REVOKED: 'Belge metni onayı kaldırıldı',
@@ -150,6 +162,10 @@ export const auditActionLabel = (action: string): string => own(ACTIONS, action)
 
 /** Aynı varlık sunucuda iki yazımla gelir (CASE / Case, ClaimItem). <remarks>Çağrıldığı yerler: auditActionLabel ile aynı</remarks> */
 export const auditEntityLabel = (entityType: string): string => own(ENTITIES, String(entityType).toUpperCase()) ?? 'Diğer kayıt';
+
+/** Sunucunun her kalem kaydına yazdığı sabit İngilizce açıklama özet sayılmaz. <remarks>Çağrıldığı yerler: auditActionLabel ile aynı</remarks> */
+export const auditDescription = (description: string | null | undefined): string | null =>
+  !description || description === 'ClaimItem lifecycle continuity audit' ? null : description;
 
 /** Ayrıntıda gösterilen teknik kod. <remarks>Çağrıldığı yerler: denetim kaydı ayrıntısı</remarks> */
 export const auditTechnicalCode = (action: string, entityType: string): string => `${action} / ${entityType}`;

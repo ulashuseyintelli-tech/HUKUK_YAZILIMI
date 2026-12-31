@@ -5,7 +5,7 @@ import { ActivityFeed } from '@/components/dashboard/activity-feed';
 import { caseExpenseRefusalText } from '@/components/client-accounting/read-refusal';
 import { OFFICE_APPROVAL_DENIED } from '@/components/office-approval/status-labels';
 import { api } from '@/lib/api';
-import { auditActionLabel, auditEntityLabel } from '@/lib/audit-labels';
+import { auditActionLabel, auditDescription, auditEntityLabel } from '@/lib/audit-labels';
 import { financialStatementNoteLabel, financialStatementSourceLabel, financialStatementWarningLabel } from '@/lib/api/financial-statement';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -20,6 +20,7 @@ describe('ham kod ve İngilizce metin ekrana çıkmaz', () => {
     expect(auditActionLabel('PERMISSION_WOULD_DENY')).toBe('Yetki uyarısı (işlem engellenmedi)');
     expect([auditEntityLabel('Case'), auditEntityLabel('CASE')]).toEqual(['Takip', 'Takip']);
     expect([auditActionLabel('BILINMEYEN_KOD'), auditEntityLabel('constructor')]).toEqual(['Diğer işlem', 'Diğer kayıt']);
+    expect([auditActionLabel('CLAIM_ITEM_SYSTEM_CREATED'), auditDescription('ClaimItem lifecycle continuity audit'), auditDescription('Dekont yüklendi')]).toEqual(['Alacak kalemi sistemce eklendi', null, 'Dekont yüklendi']);
   });
 
   it('pano aktivite satırı kod değil ad gösterir', async () => {
