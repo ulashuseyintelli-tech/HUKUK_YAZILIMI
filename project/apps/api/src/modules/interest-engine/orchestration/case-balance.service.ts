@@ -53,7 +53,7 @@ import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fe
 import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
 import { checkInstrumentClaims } from './negotiable-instrument-rules';
-import { judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
+import { judgmentFeeTypeUnconfirmed, judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
 import { checkPrincipalRecords } from './principal-record-check';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
@@ -792,6 +792,9 @@ export class CaseBalanceService {
           stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'CONTRACT_RATE_PERIODS_OVERLAP' });
           warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code: 'CONTRACT_RATE_PERIODS_OVERLAP', message: overlapMessage(overlap) });
         }
+        if (judgmentFeeTypeUnconfirmed(inputById.get(bucket.id))) {
+          stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'JUDGMENT_FEE_TYPE_UNCONFIRMED' });
+        }
         const reason = unsupportedReasonOf(bucket);
         if (!reason) continue;
         stoppedFees.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: 'UNSUPPORTED_INTEREST_TYPE' });
@@ -1030,6 +1033,7 @@ export class CaseBalanceService {
               interestPolicyHold: input?.interestPolicyHold ?? false,
               rateSchedule: input?.rateSchedule,
               ttk1530: input?.ttk1530,
+              typeUnconfirmed: judgmentFeeTypeUnconfirmed(input),
             },
             asOfDate,
             filingDay,

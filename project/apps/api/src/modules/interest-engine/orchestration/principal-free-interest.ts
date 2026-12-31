@@ -29,6 +29,7 @@ export type PrincipalFreeInterestReason =
   | 'START_DATE_MISSING'
   | 'ENFORCEMENT_DATE_MISSING'
   | 'FINALITY_RECORD_MISSING'
+  | 'JUDGMENT_FEE_TYPE_UNCONFIRMED'
   | 'TTK1530_TERMS_MISSING'
   | 'TTK1530_START_TOO_EARLY'
   | 'START_DATE_AFTER_AS_OF'
@@ -65,6 +66,8 @@ export interface PrincipalFreeInterestItem {
   interestPolicyHold?: boolean;
   rateSchedule?: ClaimBucket['rateSchedule'];
   ttk1530?: ClaimBucket['ttk1530'];
+  /** İlam fer'isinde yasal faizden başka tür, ilamdaki dayanağı yazılmadan seçilmiş. */
+  typeUnconfirmed?: boolean;
 }
 
 /**
@@ -142,6 +145,8 @@ export function resolvePrincipalFreeInterestBucket(
   if (item.interestPolicyHold) return { result: notComputed('INTEREST_POLICY_HOLD', item) };
   if (item.interestTypeCode == null) return { result: notComputed('INTEREST_TYPE_CODE_MISSING', item) };
   if (item.interestStartDateProvenance == null) return { result: notComputed('START_DATE_PROVENANCE_MISSING', item) };
+
+  if (item.typeUnconfirmed) return { result: notComputed('JUDGMENT_FEE_TYPE_UNCONFIRMED', item) };
 
   // Başlangıç: kalemin kayıtlı tarihi; YALNIZ dayanak açıkça ENFORCEMENT_PROCEEDING_DATE ise takip tarihinden (assembler ile aynı).
   let startDate = item.interestStartDate;

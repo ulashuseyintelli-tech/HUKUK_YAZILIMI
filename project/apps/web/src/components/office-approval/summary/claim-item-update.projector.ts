@@ -40,6 +40,7 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "interestRateSchedule", label: "Oran çizelgesi", kind: "rateSchedule" },
   { key: "paymentConversions", label: "Ödeme kuru", kind: "conversions" },
   { key: "ttk1530Terms", label: "TTK 1530 koşulları", kind: "ttk1530" },
+  { key: "judgmentInterestSource", label: "Yasal faizden başka türün ilamdaki yeri", kind: "text" },
   { key: "noInterestReason", label: "Faiz işlememe gerekçesi", kind: "text" },
   { key: "noInterestConfirmedById", label: "Faizsizliği teyit eden", kind: "confirmer" },
   { key: "issueDate", label: "Kalemin günü", kind: "date" },

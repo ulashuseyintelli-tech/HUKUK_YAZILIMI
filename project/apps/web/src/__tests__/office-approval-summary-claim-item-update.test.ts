@@ -58,6 +58,12 @@ describe("kalem alanı değişikliği özeti", () => {
     expect(projectClaimItemUpdate(intent({ ttk1530Terms: { ...terms, creditorPerformed: false } }), {}).kind).toBe("unsafe");
   });
 
+  it("ilam faizinin dayanağı önce → sonra yazılır", () => {
+    expect(values(projectClaimItemUpdate(intent({ judgmentInterestSource: "Sentetik ilam fıkra 3" }), {}))).toMatchObject({
+      "Yasal faizden başka türün ilamdaki yeri": "Boş → Sentetik ilam fıkra 3",
+    });
+  });
+
   it("faiz işler + kesinleşme: yalnız değişen alanlar; sunucunun aynen yazdığı faiz türü listelenmez", () => {
     const result = projectClaimItemUpdate(
       intent({

@@ -33,6 +33,8 @@ export const CLAIM_ITEM_HIGH_IMPACT_USER_FIELDS = [
   'paymentConversions',
   // TTK m.1530 faizinin koşulları ve en erken başlangıcı: faizi değiştirir → onaylı yol.
   'ttk1530Terms',
+  // İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası: faizi değiştirir → onaylı yol.
+  'judgmentInterestSource',
   // Masraf / yan alacağın borca girdiği gün ve dayanağı: ödeme mahsubunu değiştirir → onaylı yol.
   'issueDate',
   'issueDateSource',

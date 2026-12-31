@@ -46,6 +46,7 @@ export const CLAIM_ITEM_LIABILITY_INDEPENDENT_PATCH_FIELDS = [
   'interestRateSchedule',
   'paymentConversions',
   'ttk1530Terms',
+  'judgmentInterestSource',
   'issueDate',
   'issueDateSource',
   ...CLAIM_ITEM_DESCRIPTIVE_FIELDS,

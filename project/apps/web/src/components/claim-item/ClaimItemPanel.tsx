@@ -19,7 +19,7 @@ import {
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { trDay } from "@/lib/claim-rate-records";
 import { CheckPresentmentDays } from "./CheckPresentmentDays";
-import { FeeDayModal, issueDateSourceOf, PaymentConversionModal, RateScheduleModal, Ttk1530Modal, type ClaimRecordItem } from "./ClaimRecordModals";
+import { FeeDayModal, issueDateSourceOf, JudgmentInterestModal, PaymentConversionModal, RateScheduleModal, Ttk1530Modal, type ClaimRecordItem } from "./ClaimRecordModals";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
@@ -245,7 +245,7 @@ export function ClaimItemPanel({
   };
   const [addType, setAddType] = useState<string>("");
   const [editItem, setEditItem] = useState<ClaimItem | null>(null); // PR-5c: metadata-edit modal hedefi
-  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" | "TTK1530" } | null>(null);
+  const [recordTarget, setRecordTarget] = useState<{ item: ClaimItem; tur: "ORAN" | "KUR" | "GUN" | "TTK1530" | "ILAM" } | null>(null);
   // Seçimlik borçlu sorumluluğu: kalem başına durum (sunucu hesabı). Okunamazsa etiket ve yazma girişi yoktur; nedeni yazılır (Y-22).
   const [liability, setLiability] = useState<ClaimLiabilityStateDTO | null>(null);
   const [liabilityUnreadable, setLiabilityUnreadable] = useState<string | null>(null);
@@ -720,6 +720,12 @@ export function ClaimItemPanel({
                       Ödeme kuru
                     </button>
                   ))}
+                  {metadataEdit && (item.itemType === "YARGILAMA_GIDERI" || (item.itemType === "ATTORNEY_FEE" && item.attorneyFeeBasis === "JUDGMENT_AWARDED"))
+                    && (item.judgmentInterestSource || (item.interestTypeCode && item.interestTypeCode !== "LEGAL_3095")) && (
+                    <button type="button" onClick={() => setRecordTarget({ item, tur: "ILAM" })} className={KAYIT_DUGMESI} title="Yasal faizden başka türün ilamdaki yerini yaz (onaya gider)">
+                      İlam faizi
+                    </button>
+                  )}
                   {metadataEdit && item.interestTypeCode === "TTK_1530" && (
                     <button type="button" onClick={() => setRecordTarget({ item, tur: "TTK1530" })} className={KAYIT_DUGMESI} title="Geç ödeme faizinin koşullarını yaz (onaya gider)">
                       TTK 1530 koşulları
@@ -920,6 +926,7 @@ export function ClaimItemPanel({
           onRequested: (mesaj: string) => { setRecordTarget(null); setApprovalNotice(mesaj); },
         };
         if (recordTarget.tur === "ORAN") return <RateScheduleModal {...ortak} />;
+        if (recordTarget.tur === "ILAM") return <JudgmentInterestModal {...ortak} />;
         if (recordTarget.tur === "TTK1530") return <Ttk1530Modal {...ortak} />;
         if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} />;
         return <FeeDayModal {...ortak} />;

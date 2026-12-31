@@ -58,6 +58,7 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     ...(ci.interestRateSchedule == null ? {} : { rateSchedule: toBucketRateSchedule(parseClaimRateSchedule(ci.interestRateSchedule, ci.currency)) }),
     ...(ci.paymentConversions == null ? {} : { paymentConversions: parsePaymentConversions(ci.paymentConversions, ci.currency) }),
     ...(ci.ttk1530Terms == null ? {} : { ttk1530: parseTtk1530Terms(ci.ttk1530Terms) ?? undefined }),
+    judgmentInterestSource: ci.judgmentInterestSource ?? null,
     isVirtual: ci.isVirtual ?? false,
     instrumentId: ci.instrumentId ?? null,
     description: ci.description ?? null,

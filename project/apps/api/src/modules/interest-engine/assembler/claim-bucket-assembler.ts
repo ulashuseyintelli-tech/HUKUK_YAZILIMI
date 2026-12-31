@@ -65,6 +65,8 @@ export interface ClaimItemInput {
   rateSchedule?: ClaimBucket['rateSchedule'];
   /** TTK m.1530 koşul kaydı. */
   ttk1530?: ClaimBucket['ttk1530'];
+  /** İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası. */
+  judgmentInterestSource?: string | null;
   /** Farklı para birimindeki ödemelerin bu alacağa çevrim kayıtları. */
   paymentConversions?: PaymentConversionRow[];
   /** Alacağın dayandığı çek / senet kaydı. */
@@ -212,6 +214,8 @@ export type PrincipalStopCode =
   // TTK m.1530 koşulları kayıtlı değil / başlangıç kanunun ilk gününden önce (ttk1530-terms)
   | 'TTK1530_TERMS_MISSING'
   | 'TTK1530_START_TOO_EARLY'
+  // İlam fer'isinde yasal faizden başka tür, ilamdaki dayanağı yazılmadan seçilmiş (judgment-item-warnings)
+  | 'JUDGMENT_FEE_TYPE_UNCONFIRMED'
   /** Faiz takipten önce başlıyor; ne dayanağı ne kayıtlı işlemiş faiz var (orchestration/recorded-interest.ts). */
   | 'PRE_FILING_START_UNCONFIRMED';
 

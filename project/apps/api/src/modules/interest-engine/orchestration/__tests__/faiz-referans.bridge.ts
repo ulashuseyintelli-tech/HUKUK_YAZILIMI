@@ -171,6 +171,7 @@ export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
     if (k.alt_tur === 'KAMBIYO_KOMISYONU') x.description = 'Kambiyo komisyonu';
     if (k.alt_tur === 'CEK_TAZMINATI') x.instrumentId = `${k.bagli_kalem}s`;
     if (itemType === 'ATTORNEY_FEE') x.attorneyFeeBasis = k.alt_tur === 'ICRA_VEKALET_UCRETI' ? 'ENFORCEMENT_TARIFF' : 'JUDGMENT_AWARDED';
+    if (k.ilamda_yazili_tur && k.ilamda_yazili_tur === f?.tur) x.judgmentInterestSource = 'Sentetik ilam hüküm fıkrası';
     if (faizsiz) {
       Object.assign(x, { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Faiz istenmiyor (sentetik)', noInterestConfirmedById: 'u1', noInterestConfirmedAt: day('2020-01-01') });
     } else if (!f) {
@@ -279,6 +280,7 @@ const DURMA_NEDENI: Record<string, (gun: string) => RegExp> = {
   BASLANGIC_DAYANAK_YOK: () => /PRE_FILING_START_UNCONFIRMED/,
   TTK1530_BASLANGIC_ERKEN: () => /TTK1530_START_TOO_EARLY/,
   TTK1530_KOSUL_EKSIK: () => /TTK1530_TERMS_MISSING/,
+  FERI_TUR_UYUMSUZ: () => /JUDGMENT_FEE_TYPE_UNCONFIRMED/,
   FAIZE_FAIZ_YASAK: () => /RECORDED_INTEREST_BEARS_INTEREST/,
   TBK121_ONAY_YOK: () => /RECORDED_INTEREST_BEARS_INTEREST/,
   KAYITLI_FAIZDEN_ONCE_ODEME: () => /PAYMENT_BEFORE_FILING_WITH_RECORDED_INTEREST/,

@@ -320,6 +320,11 @@ export class UpdateClaimItemDto {
   @Type(() => Ttk1530TermsDto)
   ttk1530Terms?: Ttk1530TermsDto | null;
 
+  // İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası; boş metin kaydı kaldırır. Onaya gider.
+  @IsOptional()
+  @IsString()
+  judgmentInterestSource?: string;
+
   // Masraf / yan alacağın borca girdiği gün ve dayanağı; ikisi birlikte gönderilir (kural: claim-item-fee-day.ts).
   @IsOptional()
   @IsDateString({ strict: true })

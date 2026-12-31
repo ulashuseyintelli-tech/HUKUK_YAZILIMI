@@ -21,6 +21,7 @@ const ITEMS = [
   { id: "ttk", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik tedarik alacağı", interestAccrualStatus: "ACCRUES", interestTypeCode: "TTK_1530" },
   { id: "masraf", itemType: "EXPENSE", amount: 777.43, currency: "TRY", description: "Sentetik masraf", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null },
   { id: "vu", itemType: "ATTORNEY_FEE", amount: 777.43, currency: "TRY", description: "Sentetik vekâlet ücreti", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: null, attorneyFeeBasis: null },
+  { id: "ilam", itemType: "ATTORNEY_FEE", amount: 777.43, currency: "TRY", description: "Sentetik ilam ücreti", interestAccrualStatus: "ACCRUES", attorneyFeeBasis: "JUDGMENT_AWARDED", interestTypeCode: "COMMERCIAL_AVANS_3095_2_2" },
   { id: "teyitli", itemType: "ATTORNEY_FEE", amount: 10, currency: "TRY", description: "Sentetik teyitli ücret", interestAccrualStatus: "NO_INTEREST", noInterestConfirmedById: "u1" },
 ].map((i) => ({ status: "ACTIVE", isCalculated: false, ...i }));
 
@@ -114,6 +115,18 @@ describe("TTK 1530 koşulları", () => {
     await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/ttk", {
       ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: "HIZMET", basis: "FATURA", basisDate: "2025-01-05", sourceReference: "Sentetik fatura 7" },
     }));
+  });
+});
+
+describe("ilam faizi", () => {
+  it("yasal faizden başka tür seçilen ilam ücretinde hükümdeki yer zorunlu; onaya gider", async () => {
+    await ac("ilam", "İlam faizi");
+    expect(screen.getAllByRole("button", { name: "İlam faizi" })).toHaveLength(1);
+    gonder();
+    await hata("ya da kalemde yasal faizi seçin");
+    yaz(/^Hükümdeki yeri/, " Sentetik ilam fıkra 3 ");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/ilam", { judgmentInterestSource: "Sentetik ilam fıkra 3" }));
   });
 });
 

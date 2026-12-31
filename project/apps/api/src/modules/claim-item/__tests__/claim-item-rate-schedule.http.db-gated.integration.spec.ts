@@ -163,7 +163,15 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
     expect(removed.after.ttk1530Terms).toBeNull();
   });
 
+  it('ilam faizinin dayanağı onayla yazılır, boş metin onayla kaldırır', async () => {
+    const f = await fixture('ilam', { itemType: 'ATTORNEY_FEE', attorneyFeeBasis: 'JUDGMENT_AWARDED' });
+    const written = await approve(f, { judgmentInterestSource: ' Sentetik ilam hüküm fıkrası 3 ' });
+    expect([written.pending.judgmentInterestSource, written.after.judgmentInterestSource]).toEqual([null, 'Sentetik ilam hüküm fıkrası 3']);
+    expect((await approve(f, { judgmentInterestSource: '' })).after.judgmentInterestSource).toBeNull();
+  });
+
   it.each([
+    ['ilam faizinin dayanağı çok kısa', { judgmentInterestSource: 'x' }, 'Yazılı kaynak'],
     ['kaynaksız', { interestRateSchedule: [{ ...bankRow, sourceReference: ' ' }] }, 'Yazılı kaynak'],
     ['bitişi yazılmamış banka yazısı', { interestRateSchedule: [{ ...bankRow, validTo: null }] }, 'bitiş günü'],
     ['çakışan dönem', { interestRateSchedule: [bankRow, { ...bankRow, validFrom: '2025-06-01' }] }, 'çakışıyor'],

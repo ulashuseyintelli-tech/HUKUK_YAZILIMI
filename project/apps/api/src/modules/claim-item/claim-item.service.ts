@@ -38,7 +38,7 @@ import {
   assertInvoiceClaimItemTypeTransitionAllowed,
 } from './invoice-claim-item.policy';
 import { interestWriteData, normalizeInterestWriteIntent } from './interest-write-admission';
-import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions } from '../interest-engine/calc-prep/claim-rate-records';
+import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions, reference } from '../interest-engine/calc-prep/claim-rate-records';
 import { parseTtk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { issueDateSourceOf, normalizeFeeDay } from './claim-item-fee-day';
@@ -1366,6 +1366,9 @@ export class ClaimItemService {
         patch.paymentConversions = rows.length > 0 ? rows : null;
       }
       if ('ttk1530Terms' in patch) patch.ttk1530Terms = parseTtk1530Terms(patch.ttk1530Terms);
+      if ('judgmentInterestSource' in patch) {
+        patch.judgmentInterestSource = String(patch.judgmentInterestSource ?? '').trim() ? reference(patch.judgmentInterestSource) : null;
+      }
     } catch (error) {
       if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
       throw error;
@@ -1491,6 +1494,7 @@ export class ClaimItemService {
       paymentConversions: item.paymentConversions ?? null,
       // Yalnız doluysa: bu alan eklenmeden önce açılmış taleplerin görüntüsü aynı kalır
       ...(item.ttk1530Terms == null ? {} : { ttk1530Terms: item.ttk1530Terms }),
+      ...(item.judgmentInterestSource == null ? {} : { judgmentInterestSource: item.judgmentInterestSource }),
       issueDate: this.toSnapshotDate(item.issueDate),
       issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,

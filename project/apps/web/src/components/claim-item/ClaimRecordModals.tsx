@@ -36,6 +36,7 @@ export interface ClaimRecordItem {
   interestRateSchedule?: ClaimRateRow[] | null;
   paymentConversions?: StoredPaymentConversion[] | null;
   ttk1530Terms?: StoredTtk1530Terms | null;
+  judgmentInterestSource?: string | null;
   issueDate?: string | null;
   metadata?: { issueDateSource?: unknown } | null;
 }
@@ -334,6 +335,30 @@ export function Ttk1530Modal(props: ModalProps) {
         <input id={`${id}-kaynak`} maxLength={300} value={form.kaynak} onChange={(e) => guncelle({ kaynak: e.target.value })} className={ALAN} />
       </label>
       <p className="text-xs text-muted-foreground">Sözleşmedeki ödeme süresi kural olarak altmış günü aşamaz (TTK m.1530/5). Aşıyorsa fatura, teslim ya da kabul gününü seçin.</p>
+    </KayitPenceresi>
+  );
+}
+
+export function JudgmentInterestModal(props: ModalProps) {
+  const id = useId();
+  const kayitli = props.item.judgmentInterestSource ?? "";
+  const [kaynak, setKaynak] = useState(kayitli);
+  return (
+    <KayitPenceresi
+      {...props}
+      baslik="İlam faizi"
+      aciklama="İlam vekâlet ücretine ve yargılama giderine yasal faiz işler. İlam bu kaleme açıkça başka bir faiz türü yazıyorsa hükümdeki yerini yazın; yazılmazsa hesap durur."
+      govde={() => {
+        if (kaynak.trim() === kayitli) return kayitli ? "Kayıtlı bilgiden farklı bir bilgi yazılmadı." : "Hükümdeki yeri yazın ya da kalemde yasal faizi seçin.";
+        if (kaynak.trim() && sourceMissing(kaynak)) return "Hükümdeki yeri en az üç karakterle yazın.";
+        return { judgmentInterestSource: kaynak.trim() };
+      }}
+    >
+      <label htmlFor={`${id}-kaynak`} className="block text-xs">
+        Hükümdeki yeri (karar tarihi, sayısı ve fıkrası)
+        <input id={`${id}-kaynak`} maxLength={300} value={kaynak} onChange={(e) => setKaynak(e.target.value)} className={ALAN} />
+      </label>
+      {!kaynak.trim() && kayitli && <p role="status" className="text-xs text-amber-800">Bilgi kaldırıldı; onaylanırsa bu türle hesap yapılmaz.</p>}
     </KayitPenceresi>
   );
 }

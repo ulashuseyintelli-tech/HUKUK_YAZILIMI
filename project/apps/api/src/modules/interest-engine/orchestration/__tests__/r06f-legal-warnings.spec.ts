@@ -94,11 +94,15 @@ describe('H-04, H-08, H-09: ilama dayanan kalemler', () => {
     expect(codes(await balance({ items: [asil, vekalet({ ...none, attorneyFeeBasis: null })] }, AS_OF))).toEqual([]);
   });
 
-  it('ilam fer\'isinde yasal faizden başka tür uyarı verir, tutar değişmez', async () => {
+  it('ilam fer\'isinde yasal faizden başka tür, ilamdaki dayanağı yazılmadan hesaplanmaz (ILAM_FERI-02)', async () => {
     const rates = [rate('l', '2024-01-01', null, 36.5), rate('a', '2024-01-01', null, 73, 'COMMERCIAL_AVANS_3095_2_2')];
-    const raw = await balance({ items: [asil, vekalet({ interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' })], rates, tables: finalized }, AS_OF);
-    expect(interest(raw)).toBe(30);
-    expect(codes(raw)).toEqual(['JUDGMENT_FEE_NOT_LEGAL_RATE']);
+    const run = (type: string, extra: Record<string, unknown> = {}) => balance({ items: [asil, vekalet({ interestTypeCode: type, ...extra })], rates, tables: finalized }, AS_OF);
+    const stopped = await run('COMMERCIAL_AVANS_3095_2_2');
+    expect(stopped.currencyResults[0].result).toBeNull();
+    expect(stopped.unsimulatedPrincipals).toContainEqual(expect.objectContaining({ claimItemId: 'v1', reasonCode: 'JUDGMENT_FEE_TYPE_UNCONFIRMED' }));
+    const confirmed = await run('COMMERCIAL_AVANS_3095_2_2', { judgmentInterestSource: 'Sentetik ilam hüküm fıkrası 3' });
+    expect([interest(confirmed), codes(confirmed)]).toEqual([30, []]);
+    expect(interest(await run('LEGAL_3095'))).toBe(20);
     expect(codes(await balance({ items: [asil, vekalet()], tables: finalized }, AS_OF))).toEqual([]);
   });
 
