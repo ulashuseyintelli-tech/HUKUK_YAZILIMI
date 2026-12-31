@@ -3,6 +3,7 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('pdf-po
 
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingLedgerDryRunService } from '../../client-settlement/accounting-ledger-dry-run.service';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
@@ -29,6 +30,7 @@ if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI iç
   });
   const reenter = (f: CancelFile, id: string, extra: object = {}) => w.post(w.admin, `/cases/${f.caseId}/collections/${id}/reentry`, { reason: 'Sentetik yeniden kayıt', ...extra });
   const change = (f: CancelFile, status: string) => w.post(w.admin, `/case-status/${f.caseId}/change`, { status, reason: 'Sentetik kapanış' });
+  const write = (method: 'put' | 'patch', f: CancelFile, body: object) => request((w as any).server)[method](`/api/cases/${f.caseId}`).set('Authorization', `Bearer ${w.admin.token}`).send(body);
   const statusOf = async (f: CancelFile) => (await db.case.findUniqueOrThrow({ where: { id: f.caseId } })).caseStatus;
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   /** Hesap başına borç eksi alacak. */
@@ -246,6 +248,89 @@ if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI iç
       expect((await db.collection.findUniqueOrThrow({ where: { id } })).status).toBe('CONFIRMED');
     });
 
+    it.each<[string, (f: CancelFile) => Promise<unknown>, (f: CancelFile) => PromiseLike<unknown>]>([
+      ...['MUVEKKILE_IADE', 'ACIZ', 'BATAK', 'MAHSUP', 'TEMLIK'].map((status): [string, (f: CancelFile) => Promise<unknown>, (f: CancelFile) => PromiseLike<unknown>] => [
+        status, async (f) => w.approve((await change(f, status)).body.approval.requestId), (f) => change(f, 'DERDEST'),
+      ]),
+      ...['SULH', 'FERAGAT', 'AZIL'].map((status): [string, (f: CancelFile) => Promise<unknown>, (f: CancelFile) => PromiseLike<unknown>] => [status, (f) => change(f, status), (f) => change(f, 'DERDEST')]),
+      ['eski durum alanı CLOSED', async (f) => write('put', f, { status: 'CLOSED' }), (f) => write('put', f, { status: 'ACTIVE' })],
+      ['arşiv', async (f) => write('patch', f, { isArchived: true }), (f) => write('patch', f, { isArchived: false })],
+    ])('%s: kapalı dosyada iptal borcu sessizce açmaz; dosya yeniden açılınca iptal edilir', async (name, close, reopen) => {
+      const { f, id } = await closed();
+      await close(f);
+      const file = await db.case.findUniqueOrThrow({ where: { id: f.caseId } });
+      expect(name === 'arşiv' ? file.isArchived : name.startsWith('eski') ? file.status : file.caseStatus).toBe(name === 'arşiv' ? true : name.startsWith('eski') ? 'CLOSED' : name);
+      expect(sum(await w.post(w.admin, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal' }))).toEqual([409, 'COLLECTION_CANCEL_CASE_CLOSED']);
+      await reopen(f);
+      const ask = await w.requestCancel(id);
+      // İptal talebi beklerken dosya kapanmış gibi: onay anında da aynı engel
+      const { caseStatus, status, isArchived } = file;
+      await db.case.update({ where: { id: f.caseId }, data: { caseStatus, status, isArchived } });
+      expect((await w.approve(ask)).status).toBe(409);
+      expect((await db.collection.findUniqueOrThrow({ where: { id } })).status).toBe('CONFIRMED');
+      await reopen(f);
+      expect((await w.approve(ask)).status).toBe(201);
+      expect((await db.collection.findUniqueOrThrow({ where: { id } })).status).toBe('CANCELLED');
+    });
+
+    it('avans bakiyesi hareketlerden yüksekse ileti, uygulanamayan fark kaydına yönlendirmez', async () => {
+      const { f } = await closed();
+      const account = await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: f.caseId, balance: 5300, currency: 'TRY' } as never });
+      await db.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: account.id, type: 'CREDIT', amount: 5000, currency: 'TRY', source: 'topup', createdById: w.admin.userId } as never });
+      const refused = await change(f, 'INFAZ');
+      expect(sum(refused)).toEqual([409, 'CASE_CLOSE_FINANCE_BLOCKED']);
+      expect(refused.body.message).toMatch(/yüksek/);
+      expect(refused.body.message).toMatch(/programda.*işlem yok/);
+      expect(refused.body.message).not.toMatch(/nedenini kaydedin/);
+      const correction = await w.post(w.admin, `/cases/${f.caseId}/balance/difference`, { amount: '300', clientId: f.clients[0], reason: 'Sentetik fark', documentRef: await w.evidence(f.caseId) });
+      expect(sum(correction)).toEqual([409, 'ADVANCE_DIFFERENCE_SURPLUS']);
+      expect(correction.body.message).toMatch(/programda.*işlem yok/);
+      await db.caseBalance.update({ where: { id: account.id }, data: { balance: 4700 } });
+      expect((await change(f, 'INFAZ')).body.message).toMatch(/nedenini kaydedin/);
+    });
+
+    it('durum ve kur türü birlikte değişirken gelen tahsilat: iki istek sırayla tamamlanır', async () => {
+      const g = await w.file();
+      await change(g, 'DERDEST');
+      await db.case.update({ where: { id: g.caseId }, data: { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', fxRateType: 'EFEKTIF_SATIS' } as never });
+      await db.claimItem.updateMany({ where: { caseId: g.caseId }, data: { currency: 'USD' } });
+      let payment: any; let file: any;
+      await db.$transaction(async (tx) => {
+        // Mahsup kilidi dışarıdan tutulur: önce tahsilat, sonra dosya isteği sıraya girer.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${g.caseId}, 0))`;
+        payment = pay(g, 777.43, { currency: 'USD' }).then((res: any) => res);
+        await wait(1500);
+        file = write('put', g, { status: 'SUSPENDED', fxRateType: 'DOVIZ_SATIS' }).then((res: any) => res);
+        await wait(1500);
+      }, { timeout: 60_000 });
+      const [paidRes, fileRes] = [await payment, await file];
+      expect(paidRes.status).toBe(201);
+      // Aynı para birimindeki ödeme kurla sayılmadığı için kur türü değişebilir: iki istek de tamamlanır
+      expect([fileRes.status, fileRes.body.message]).toEqual([200, undefined]);
+      expect(await db.collection.count({ where: { caseId: g.caseId } })).toBe(1);
+      expect(await db.case.findUniqueOrThrow({ where: { id: g.caseId } })).toMatchObject({ status: 'SUSPENDED', fxRateType: 'DOVIZ_SATIS' });
+    });
+
+    it('takipte istenen ihtiyati haciz masrafı silinirken gelen tahsilat: iki istek sırayla tamamlanır', async () => {
+      const f = await w.file();
+      const order = await w.post(w.admin, '/precautionary-orders', { caseId: f.caseId, courtName: 'Sentetik Mahkeme', decisionDate: '2026-02-02', securedAmount: 777.43 });
+      expect([order.status, order.body.message]).toEqual([201, undefined]);
+      const cost = await w.post(w.admin, `/precautionary-orders/${order.body.id}/costs`, { costType: 'HARC', amount: 100.43 });
+      expect([cost.status, cost.body.message]).toEqual([201, undefined]);
+      expect((await db.precautionaryCost.findUniqueOrThrow({ where: { id: cost.body.id } })).claimItemId).toBeTruthy();
+      let payment: any; let removal: any;
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${f.caseId}, 0))`;
+        payment = pay(f, 777.43).then((res: any) => res);
+        await wait(1500);
+        removal = w.remove(w.admin, `/precautionary-orders/costs/${cost.body.id}`).then((res: any) => res);
+        await wait(1500);
+      }, { timeout: 60_000 });
+      const [paidRes, removed] = [await payment, await removal];
+      expect(paidRes.status).toBe(201);
+      expect(sum(removed)).toEqual([409, 'CASE_RECORD_DELETE_RESTRICTED']);
+    });
+
     it('avans hesabında açıklanamayan fark varken dosya kapanmaz', async () => {
       const { f } = await closed();
       const account = await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: f.caseId, balance: 4700, currency: 'TRY' } as never });
@@ -323,7 +408,8 @@ if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI iç
     await w.drain();
     const held = await db.collectionDisposition.findFirstOrThrow({ where: { caseId: f.caseId } });
     const line = { type: 'CLIENT_PAYABLE', amount: '777.43', caseClientId: f.links[0] };
-    for (const lines of [[{ ...line, type: 'YOK' }], 'x', { 0: line }, [null], ['x'], [{ ...line, type: undefined }]]) {
+    for (const lines of [[{ ...line, type: 'YOK' }], 'x', { 0: line }, [null], ['x'], [{ ...line, type: undefined }], [{ ...line, note: { x: 1 } }], [{ ...line, note: 5 }], [{ ...line, note: ['x'] }],
+      [{ ...line, amount: '777.425' }, { ...line, amount: '0.005' }]]) {
       const res = await w.post(w.admin, `/collection-dispositions/${held.id}/recommend`, { lines });
       expect([JSON.stringify(lines), res.status]).toEqual([JSON.stringify(lines), 400]);
     }
