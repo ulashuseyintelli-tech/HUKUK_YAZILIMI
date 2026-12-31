@@ -180,6 +180,8 @@ describe("faiz karşılaştırması (S23)", () => {
     fireEvent.click(await screen.findByLabelText(/^Sözleşmedeki yazılı oran/));
     gonder();
     await hata("ticari işletmesiyle ilgili olup olmadığını");
+    yaz(/ticari işletmesiyle ilgili mi/, "EVET");
+    expect(screen.getByRole("status")).toHaveTextContent(/Hukuk Genel Kurulu.*uygulamıyor.*E\. 2017\/1650, K\. 2019\/507.*Kira alacağında daire kararları ayrılıyor/);
     yaz(/ticari işletmesiyle ilgili mi/, "HAYIR");
     expect(screen.getByText(/sınırı aşan yazılı oran seçilemez/)).toBeInTheDocument();
     yaz("Yazılı oranın türü", "TEMERRUT");

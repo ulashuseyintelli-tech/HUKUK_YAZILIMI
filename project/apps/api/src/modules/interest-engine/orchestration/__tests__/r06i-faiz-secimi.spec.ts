@@ -2,7 +2,7 @@
 import { ClaimInterestChoiceService } from '../../../claim-item/claim-interest-choice.service';
 import { CaseBalanceService } from '../case-balance.service';
 import { RateProviderService } from '../../rates/rate-provider.service';
-import { balance, balanceService, day, principal, rate, type Dossier } from './r06f-balance.fixture';
+import { balance, balanceService, day, feri, principal, rate, type Dossier } from './r06f-balance.fixture';
 
 const RATES = [
   rate('ttk', '2024-01-01', null, 48, 'TTK_1530'),
@@ -110,7 +110,16 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
     const patch = await choose(contract(60), { chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind: 'AKDI' });
     const result = await balance({ items: [contract(60, patch)], rates: RATES }, '2025-07-01');
     expect(result.currencyResults[0].result?.totalInterest).toBe(60_000);
-    expect(result.diagnostics.perCurrency.find((d) => d.code === 'INTEREST_CHOICE_RECORDED')?.message).toContain('E. 2015/1512');
+    const note = result.diagnostics.perCurrency.find((d) => d.code === 'INTEREST_CHOICE_RECORDED')?.message;
+    expect(note).toContain('E. 2015/1512');
+    expect(note).toContain('E. 2017/1650, K. 2019/507');
+    expect(note).toContain('kira alacağında daire kararları ayrılıyor');
+  });
+
+  it('seçim yapılmamış aşımda da ticari işte sınırın uygulanmadığı söylenir; oran kesilmez', async () => {
+    const result = await balance({ items: [contract(60)], rates: RATES }, '2025-07-01');
+    expect(result.currencyResults[0].result?.totalInterest).toBe(60_000);
+    expect(result.diagnostics.perCurrency.find((d) => d.code === 'CONTRACT_RATE_ABOVE_LIMIT')?.message).toContain('E. 2017/1650, K. 2019/507');
   });
 
   it('seçimden sonra oran sınırın üstüne çıkarılırsa hesap durur (her iki seçimde)', async () => {
@@ -136,5 +145,42 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
     const item = contract(40, { issueDate: day('2024-01-15') });
     const got = await service({ items: [item] }).alternatives('t1', 's1', '2025-07-01');
     expect(got.alternatives.filter((row) => row.code === 'SINIR_ORANI').map((row) => row.ratePercent)).toEqual([13.5, 18]);
+  });
+
+  describe('kayıtlı işlemiş faiz varken de sınır, faizin asıl başladığı günün kanuni oranıyla ölçülür', () => {
+    // Faiz 17.03.2024'te başlar (kanuni oran %9), takip 01.06.2025'tedir (%24)
+    const START = '2024-03-17';
+    const FILING = { caseDate: day('2025-06-01') };
+    const recorded = feri('i1', 'INTEREST', 50_111.43, { interestStartDate: day(START), interestEndDate: day('2025-06-01') });
+    const own = (percent: number, extra: Record<string, unknown> = {}) => principal('s1', 177_777.43, START, { interestTypeCode: 'CONTRACTUAL', interestRate: percent, ...extra });
+    const read = async (items: Array<Record<string, unknown>>) => balance({ items, rates: RATES, caseRow: FILING }, '2025-07-01');
+    const limitText = (result: Awaited<ReturnType<typeof read>>) => result.diagnostics.perCurrency.find((d) => d.code === 'CONTRACT_RATE_ABOVE_LIMIT')?.message;
+
+    it.each([20, 40])('%%%s oranda uyarı, işlemiş faiz kaydı olsun olmasın aynıdır', async (percent) => {
+      const without = limitText(await read([own(percent)]));
+      expect(without).toContain('17.03.2024 günündeki kanuni orana (%9)');
+      expect(without).toContain('(%13,5)');
+      expect(without).toContain('m.120 sınırı da (%18) aşılıyor');
+      expect(limitText(await read([own(percent), recorded]))).toBe(without);
+    });
+
+    it('sınır seçiminden sonra kayıtta sınırı aşan oran bulunursa hesap durur', async () => {
+      const interestChoice = { chosen: 'SINIR_ORANI', reason: 'Sentetik gerekçe metni', sourceReference: 'Sentetik m.7', bothMerchants: false, rateKind: 'TEMERRUT', maxRatePercent: 18, asOfDate: '2025-07-01', compared: [], decidedById: 'u1', decidedAt: '2025-07-01T00:00:00.000Z' };
+      const result = await read([own(45, { interestChoice }), recorded]);
+      expect(result.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+      expect(codes(result)).toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+      expect(codes(await read([own(18, { interestChoice }), recorded]))).not.toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+    });
+
+    it('döviz banka yazısında bir yıllık dönem de asıl başlangıçtan sayılır', async () => {
+      const row = (validFrom: string, validTo: string | null, annualRatePercent: number) => ({ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik banka yazısı' });
+      const usd = (changeDay: string, dayBefore: string) => principal('d1', 7_777.43, START, {
+        currency: 'USD', interestTypeCode: 'MEVDUAT_USD_KAMU', interestRateSchedule: [row(START, dayBefore, 4), row(changeDay, '2026-12-31', 5)],
+      });
+      const usdInterest = { ...recorded, amount: 311.43, currency: 'USD' };
+      const warned = async (changeDay: string, dayBefore: string) => codes(await balance({ items: [usd(changeDay, dayBefore), usdInterest], rates: RATES, caseRow: { ...FILING, currency: 'USD', fxClaimForm: 'AYNEN_ODEME' } }, '2026-07-01'));
+      expect(await warned('2026-03-17', '2026-03-16')).not.toContain('BANK_RATE_CHANGED_MID_YEAR');
+      expect(await warned('2026-06-01', '2026-05-31')).toContain('BANK_RATE_CHANGED_MID_YEAR');
+    });
   });
 });

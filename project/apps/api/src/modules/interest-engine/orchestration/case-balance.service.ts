@@ -785,6 +785,8 @@ export class CaseBalanceService {
     // Senet takibinde vadeden başlayan faizin dayanağı vadedir (takip belgesinin kuralıyla aynı: assertEarlyStartConfirmed)
     const noteCase = caseRow.type === 'BOND' || ['SENET', 'KAMBIYO_SENET'].includes(caseRow.subCategory ?? '');
     const instrumentStarts = new Set([...instruments.confirmedStarts, ...(noteCase ? finalPrincipals.filter((bucket) => bucket.startDate === inputById.get(bucket.id)?.dueDate).map((bucket) => bucket.id) : [])]);
+    // Kayıtlı faiz ayrılırken başlangıç takip gününe alınır; sınır ve yıllık dönem faizin asıl başladığı günden ölçülür
+    const original = new Map(finalPrincipals.map((bucket) => [bucket.id, bucket]));
     // Kayıtlı takip öncesi faiz ayrı kalemdir; motor o dönemi yeniden hesaplamaz
     const split = splitRecordedInterest({ items: itemInputs, principals: finalPrincipals, payments: paymentsInScope, filingDay, asOfDate, instrumentStarts });
     principalCarry.push(...split.carry);
@@ -1009,7 +1011,8 @@ export class CaseBalanceService {
           });
           continue;
         }
-        const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? null;
+        const startedOn = (id: string): string | null => original.get(id)?.ibrazTarihi || original.get(id)?.startDate || null;
+        const bornOn = (id: string): string | null => inputById.get(id)?.issueDate ?? original.get(id)?.startDate ?? null;
         const comparison: RateEntry[] = [];
         for (const need of comparisonNeeds(group.buckets, bornOn, asOfDate)) {
           comparison.push(...(await this.fetchRates({ ...need, currency: 'TRY', tenantId }, readContext)));
@@ -1031,7 +1034,7 @@ export class CaseBalanceService {
           });
           continue;
         }
-        warnings.push(...rateWarnings(group.buckets, rates, comparison, bornOn, asOfDate));
+        warnings.push(...rateWarnings(group.buckets, rates, comparison, { bornOn, startedOn }, asOfDate));
         const request: CalculationRequest = {
           caseId,
           claimBuckets: group.buckets,
