@@ -180,7 +180,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   it('TL dosya (kontrol): tek toplam gösterilebilir; bütün alanlar TRY ve geçerli', async () => {
     const summary = await summaryOf(await openCase('try', { currency: 'TRY', dues: [principal(10_000), EXPENSE] }));
 
-    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, basvurmaHarci: 732, tebligatGideri: null });
+    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, basvurmaHarci: 732, tebligatGideri: 210 });
     // İşlemiş faiz bilinmediği için takip tutarı da bilinmez: orana bağlı harç ve vekâlet ücreti yazılmaz
     expect(numbersOf(summary)).toMatchObject({ pesinHarc: null, vekaletUcreti: null });
     expect(summary.tarifeDurumu.nedenler.length).toBeGreaterThan(0);
