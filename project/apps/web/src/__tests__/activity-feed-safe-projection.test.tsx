@@ -40,7 +40,7 @@ describe('ActivityFeed standard audit response', () => {
   it('falls back to action and entity without exposing raw-only content', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: { logs: [{ ...log, safeProjection: null }] } });
     render(<ActivityFeed />);
-    expect(await screen.findByText('UPDATE - CLIENT')).toBeInTheDocument();
+    expect(await screen.findByText('Güncelleme - Müvekkil')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('RAW_');
   });
 

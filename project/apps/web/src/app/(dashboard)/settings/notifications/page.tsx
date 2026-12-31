@@ -34,6 +34,16 @@ const TYPE_LABEL: Record<string, string> = {
   TEBRIK: 'Tebrik',
   TEST: 'Test',
   POA_EXPIRY: 'Vekalet süresi',
+  MASRAF_GERCEKLESEN: 'Gerçekleşen masraf',
+  STATEMENT_READY: 'Ekstre bildirimi',
+  PAYMENT_INFO: 'Ödeme bilgisi',
+  BIRTHDAY: 'Doğum günü',
+  CLIENT_APPROVAL: 'Müvekkil onayı',
+  DOSYA_DURUMU: 'Dosya durumu',
+  TAHSILAT: 'Tahsilat',
+  TEBLIGAT: 'Tebligat',
+  GENEL: 'Genel',
+  MESAJ: 'Mesaj',
   DIGER: 'Diğer',
 };
 
@@ -689,7 +699,7 @@ export default function NotificationControlCenterPage() {
                     <tr key={d.id} className="border-b last:border-0 align-top">
                       <td className="px-3 py-2 whitespace-nowrap text-gray-600">{fmtDateTime(d.createdAt)}</td>
                       <td className="px-3 py-2 text-gray-900">
-                        {TYPE_LABEL[d.type] || d.type}
+                        {TYPE_LABEL[d.type] ?? 'Diğer'}
                         {d.type === 'TEST' && (
                           <span className="ml-1.5 text-[10px] font-semibold text-violet-700 bg-violet-100 px-1.5 py-0.5 rounded">Test</span>
                         )}
