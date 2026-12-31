@@ -282,6 +282,78 @@ describeAdvanceDb('Soru 15 (A) — ortak dosyada mali iletinin tek tek gönderil
     expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['birinci@local.test']);
   });
 
+  describe('ileti hazırlandıktan sonra düzeltilen kayıt (ikinci tur denetimi, Z-1 ve Z-2)', () => {
+    beforeEach(async () => {
+      const second = await t.secondPartner();
+      await grant(second, t.a, t.b);
+      await t.appointFinanceApprovers();
+    });
+    const messageOf = async (refId: string): Promise<string> =>
+      (await t.db.clientNotification.findFirstOrThrow({ where: { tenantId: t.w.tenantId, dedupeKey: { contains: `:${refId}:` } } })).id;
+    const listed = async (id: string) => (await list()).body.messages.some((message: Row) => message.id === id);
+    /** Düzeltmeden önceki önizlemeyle gönderilir: ekranı açık kalmış avukatın isteği. */
+    const refusedAfter = async (id: string, contentHash: string) => {
+      expect(await listed(id)).toBe(false);
+      const refused = await send(id, { confirmed: true, contentHash });
+      expect([refused.status, refused.body.code, sendMail.mock.calls.length]).toEqual([409, 'HELD_MESSAGE_RECORD_CORRECTED', 0]);
+    };
+    const expense = async (clientId: string) => {
+      const res = await t.write('expense-actual', clientId, 777.43);
+      expect(res.status).toBe(201);
+      const { id: supersedesId } = await t.db.balanceLedgerOwner.findFirstOrThrow({ where: { balanceLedgerId: res.body.ledgerId } });
+      return { ledgerId: res.body.ledgerId as string, id: res.body.notification.notificationId as string, supersedesId };
+    };
+
+    it.each([['tam', 5000], ['kısmi', 200.43]])('onayla geri alınan %s ödemenin "ödemeniz alınmıştır" iletisi geri çekilir; öteki ödemeninki kalır', async (kind, amount) => {
+      const { totalAmount } = await t.db.expenseRequest.findUniqueOrThrow({ where: { id: t.w.expenseRequestId } });
+      const kept = kind === 'kısmi' ? await messageOf(await t.payA(100.17)) : null;
+      const paymentId = await t.payA(kind === 'tam' ? Number(totalAmount) : amount);
+      const id = await messageOf(paymentId);
+      const { contentHash } = await preview(id);
+      const pending = await t.pendingCorrection(paymentId);
+      expect([await listed(id), await status(id)]).toEqual([true, 'QUEUED']); // talep tek başına bir şey değiştirmez
+      expect((await t.approve(pending)).status).toBe(201);
+      await refusedAfter(id, contentHash);
+      expect(await status(id)).toBe('CANCELLED');
+      if (kept) expect((await approve(kept)).status).toBe(201);
+    });
+
+    it('sahibi düzeltilen masrafın iletisi eski müvekkile gönderilemez; öteki masrafınki kalır', async () => {
+      const { ledgerId, id, supersedesId } = await expense(t.a);
+      const other = await prepare(t.a, 111.29);
+      const { contentHash } = await preview(id);
+      expect((await t.assign(ledgerId, t.b, supersedesId)).status).toBe(201);
+      await refusedAfter(id, contentHash);
+      expect(await status(id)).toBe('CANCELLED');
+      expect((await approve(other)).status).toBe(201);
+    });
+
+    it('bu kuraldan önce düzeltilmiş kaydın beklemede kalmış iletisi de gönderilemez', async () => {
+      const { ledgerId, id, supersedesId } = await expense(t.a);
+      const paymentId = await t.payA(200.43);
+      const paid = await messageOf(paymentId);
+      const hashes = [(await preview(id)).contentHash, (await preview(paid)).contentHash];
+      expect((await t.assign(ledgerId, t.b, supersedesId)).status).toBe(201);
+      await t.correctPayment(paymentId);
+      await t.db.clientNotification.updateMany({ where: { id: { in: [id, paid] } }, data: { status: 'QUEUED' } });
+      await refusedAfter(id, hashes[0]);
+      await refusedAfter(paid, hashes[1]);
+    });
+
+    it('düzeltme ile gönderim aynı anda: ya ileti gider ve kayıt gönderildi yazar ya da hiç gitmez', async () => {
+      for (let round = 0; round < 4; round += 1) {
+        const paymentId = await t.payA(100.17 + round);
+        const id = await messageOf(paymentId);
+        const { contentHash } = await preview(id);
+        const pending = await t.pendingCorrection(paymentId);
+        sendMail.mockClear();
+        const [approved, sent] = await Promise.all([t.approve(pending), send(id, { confirmed: true, contentHash })]);
+        expect(approved.status).toBe(201);
+        expect([sent.status, sendMail.mock.calls.length, await status(id)]).toEqual(sent.status === 201 ? [201, 1, 'SENT'] : [409, 0, 'CANCELLED']);
+      }
+    });
+  });
+
   it('eski hazırlanmış satır da yeni metinle gider: kayıtlı tutarlar iletiye geçmez', async () => {
     const id = await prepare(t.b, 666.31);
     await t.db.clientNotification.update({ where: { id }, data: { subject: 'Eski 666,31 TL', body: 'Tutar: 666,31 TL' } });

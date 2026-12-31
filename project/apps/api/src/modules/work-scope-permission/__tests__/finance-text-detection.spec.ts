@@ -12,6 +12,7 @@ describe('describesFinance', () => {
     'Alacağınızın 12.500 lirasını borçludan aldık.', 'Size beş bin lirayı yarın yatırıyoruz.', 'Yarın 12.500 ödüyoruz.', 'Borçlu 45.000 yatırdı, hesabınıza geçecek.',
     'Liranızı aldık', 'yüz dolar geldi', 'dolarları gönderdik', '750 euroluk', 'eurosunu', 'sterlini', '5000 TLniz', '5000 T.L.', '40 kuruşunuz', '₺ geldi', 'USD olarak', 'beş bin gönderiyoruz',
     '1,5 milyonu aldık', 'on iki bin geldi', '45.000 geldi', '45000 gönderdik', 'Hesabınıza yarın aktaracağız', 'hesabınıza geçti', 'Alacağınızın tamamı geldi', 'ödüyoruz', 'ödeyeceğiz', 'ödesin',
+    'Bu ay <tahsilat 5.000 TL> var', '<tahsilat>', 'Bu ay <5.000 TL> var', '<b title="tahsilat">Bilgi</b>', 'Bilgi <!-- ödemeniz alındı -->', 'tutar < 5.000 TL >', // düz metin kanalında ayraç içi görünür
     'paranızın tamamı', 'paramız', 'paralarınızı', 'peşinatı aldık', 'nakit geldi', 'komisyon kesildi',
   ])('mali: %s', (text) => expect(describesFinance(text)).toBe(true));
 
@@ -20,6 +21,7 @@ describe('describesFinance', () => {
     'Dosya numarası 2026/12345', 'Telefon 0312 000 00 00', 'Paraf edilmiş sayfa', 'Tutarlı beyan', 'Sentetik metin', 'Ödev', 'Gelecek hafta yer alacak',
     'Süreniz yarın dolar', 'İtiraz süresi dolarsa', 'Ödülünüz', 'Portal hesabınıza belge gönderdik', 'Portal hesabınız açıldı', 'Hesabınıza giriş yapabilirsiniz', '6.100 sayılı Kanun', '3 binanın tapusu',
     '15 Bingöl', 'Randevu alacağınız gün', 'Esas 2026/45000', 'T.C. kimlik', 'Paragraf 3', 'Parametre', 'Yatay hat', 'Avrupa Birliği', 'Kuruluş yıldönümünüz', 'Binlerce teşekkür', '2026 geldi, yeni yılınız kutlu olsun',
+    '<p style="margin:0 0 16px;color:rgb(16,24,40)">Duruşma <strong>10.11.2026</strong></p><br/>', '<div class="tl"><h2>Bilgi</h2></div>', '3 < 5',
     '', null, undefined,
   ])('mali değil: %s', (text) => expect(describesFinance(text)).toBe(false));
 

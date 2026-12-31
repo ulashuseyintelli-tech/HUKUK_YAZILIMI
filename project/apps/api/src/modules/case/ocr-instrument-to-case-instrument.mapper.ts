@@ -6,6 +6,7 @@ import {
   ChainProvenance,
 } from '../case-instrument/instrument-chain.contract';
 import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
+import { requireCalendarDay } from '../../common/calendar-day-input';
 import { hasPresentmentSource } from '../../common/presentment-day';
 import { inferPartyType, isValidVkn, isValidTckn } from '../../common/identity-validation.util';
 
@@ -195,16 +196,25 @@ export function resolveBounceFields(
 ): { isBounced?: boolean; bounceDate?: Date | null } {
   if (!isCek || input.isBounced === undefined) return {};
   if (input.isBounced !== true) return { isBounced: false, bounceDate: null };
-  const date = input.bounceDate ? new Date(input.bounceDate) : null;
-  if (!date || Number.isNaN(date.getTime())) return {};
+  const date = dayOf(input.bounceDate);
+  if (!date) return {};
   return { isBounced: true, bounceDate: date };
+}
+
+/** Evrakın günü: saatli girdi `/case-instruments` gibi Türkiye takvimindeki güne indirilir; boş ya da geçersiz gün null. */
+function dayOf(value: string | null | undefined): Date | null {
+  const day = value ? toTurkeyCalendarDay(value) : null;
+  return day ? new Date(day) : null;
 }
 
 /** Dayanaklı ibraz günü; denetlenen gün yazılır (saatli girdi Türkiye takvimindeki güne indirilir). Çağrıldığı yerler: bu dosyadaki iki kurucu. */
 function presentmentDateOf(input: CaseInstrumentInputDto): Date | null {
-  const day = input.presentmentDate && hasPresentmentSource(input.presentmentSource) ? toTurkeyCalendarDay(input.presentmentDate) : null;
-  return day ? new Date(day) : null;
+  return hasPresentmentSource(input.presentmentSource) ? dayOf(input.presentmentDate) : null;
 }
+
+/** İstek denetimi (`IsIsoCalendarDay`) geçersiz günü zaten geri çevirir; o denetimden geçmeyen iç çağrıda gün sessizce boş yazılmaz. */
+const requiredDay = (value: string): Date => new Date(requireCalendarDay(value));
+const optionalDay = (value: string | null | undefined): Date | null => (value ? requiredDay(value) : null);
 
 export function buildCaseInstrumentData(
   tenantId: string,
@@ -222,8 +232,8 @@ export function buildCaseInstrumentData(
     serialNo: input.documentNo, // ZORUNLU (resolveCaseInstrumentType + DTO garanti eder; sessiz '' YOK)
     amount: input.amount,
     currency: input.currency, // KORUNUR (Corollary-2; sessiz TRY-default YOK)
-    issueDate: new Date(input.issueDate),
-    maturityDate: !isCek && input.dueDate ? new Date(input.dueDate) : null,
+    issueDate: requiredDay(input.issueDate),
+    maturityDate: isCek ? null : optionalDay(input.dueDate),
     presentmentDate,
     presentmentDateSource: presentmentDate ? input.presentmentSource!.trim() : null,
     bankName: input.bankName ?? null,
@@ -265,6 +275,6 @@ export function buildInstrumentPrincipalClaimItemData(
     instrumentId,
     description: `${input.documentNo} numaralı kambiyo (asıl alacak)`,
     // Çekte ödeme günü ibraz günüdür; dayanaklı gün yoksa boş kalır (S41)
-    dueDate: input.type === OcrInstrumentInputType.CEK ? presentmentDateOf(input) : input.dueDate ? new Date(input.dueDate) : null,
+    dueDate: input.type === OcrInstrumentInputType.CEK ? presentmentDateOf(input) : optionalDay(input.dueDate),
   };
 }

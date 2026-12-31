@@ -228,6 +228,8 @@ export class ClientStatementController {
     @Query('status') status?: ClientStatementStatus,
   ) {
     await this.assertExpensesVisible(req, { clientId });
+    // Soru 61 (A): aylık koşunun yazmadığı ekstrenin yokluğu, ortak dosyadaki mahsupsuz tahsilatı söylerdi.
+    await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, clientId);
     return this.service.listByClient(req.user.tenantId, clientId, status);
   }
 
