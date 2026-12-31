@@ -234,6 +234,7 @@ src/common/f03-read-guard-wiring.spec.ts
 # K-EK-12: kisitli profilde varsayilan ret (belgeli izin matrisi <-> gercek rotalar; HTTP sirasi).
 src/common/f03-write-matrix.spec.ts
 src/common/f03-release-rights.spec.ts
+src/common/eski-surum-kapisi.spec.ts
 src/common/f03-write-matrix.http.spec.ts
 # K-EK-13: kisitli profil, veritabanindaki f03_guard islevi olmadan acilmaz ve nedenini yazar.
 src/common/f03-startup-check.spec.ts
