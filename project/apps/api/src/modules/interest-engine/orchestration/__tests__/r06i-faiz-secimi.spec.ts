@@ -18,8 +18,11 @@ const service = (dossier: Dossier) => {
   const provider = new RateProviderService();
   provider.loadRates((dossier.rates ?? RATES) as never);
   const prisma = {
-    claimItem: { findFirst: async ({ where }: { where: { id: string; tenantId: string } }) => dossier.items.find((i) => i.id === where.id && i.tenantId === where.tenantId) ?? null },
-    case: { findFirst: async () => ({ caseDate: day('2025-01-01') }) },
+    claimItem: {
+      findFirst: async ({ where }: { where: { id: string; tenantId: string } }) => dossier.items.find((i) => i.id === where.id && i.tenantId === where.tenantId) ?? null,
+      findMany: async ({ where }: { where: { caseId: string; tenantId: string } }) => dossier.items.filter((i) => i.caseId === where.caseId && i.tenantId === where.tenantId),
+    },
+    case: { findFirst: async () => ({ caseDate: day('2025-01-01'), ...dossier.caseRow }) },
   };
   const engine = new Map<unknown, unknown>([[CaseBalanceService, balanceService({ rates: RATES, ...dossier })], [RateProviderService, provider]]);
   return new ClaimInterestChoiceService(prisma as never, { get: (token: unknown) => engine.get(token) } as never);
@@ -181,6 +184,83 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
       const warned = async (changeDay: string, dayBefore: string) => codes(await balance({ items: [usd(changeDay, dayBefore), usdInterest], rates: RATES, caseRow: { ...FILING, currency: 'USD', fxClaimForm: 'AYNEN_ODEME' } }, '2026-07-01'));
       expect(await warned('2026-03-17', '2026-03-16')).not.toContain('BANK_RATE_CHANGED_MID_YEAR');
       expect(await warned('2026-06-01', '2026-05-31')).toContain('BANK_RATE_CHANGED_MID_YEAR');
+    });
+
+    describe('döviz banka oranı takipte ya da önce değişmişse', () => {
+      const row = (validFrom: string, validTo: string | null, annualRatePercent: number) => ({ kind: 'DOVIZ_BANKA', currency: 'USD', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik banka yazısı' });
+      const usdInterest = { ...recorded, amount: 311.43, currency: 'USD' };
+      const mid = async (rows: unknown[], withRecord: boolean, start = START) => (await balance({
+        items: [principal('d1', 7_777.43, start, { currency: 'USD', interestTypeCode: 'MEVDUAT_USD_KAMU', interestRateSchedule: rows }), ...(withRecord ? [usdInterest] : [])],
+        rates: RATES, caseRow: { ...FILING, currency: 'USD', fxClaimForm: 'AYNEN_ODEME' },
+      }, '2026-01-10')).diagnostics.perCurrency.find((d) => d.code === 'BANK_RATE_CHANGED_MID_YEAR')?.message;
+
+      it.each([['takipten önce', '2025-04-30', '2025-05-01'], ['takip gününde', '2025-05-31', '2025-06-01']])('%s: uyarı işlemiş faiz kaydıyla da çıkar', async (_ad, before, from) => {
+        const rows = [row(START, before, 4), row(from, '2026-12-31', 5)];
+        const without = await mid(rows, false);
+        expect(without).toContain(from.split('-').reverse().join('.'));
+        expect(await mid(rows, true)).toBe(without);
+        // Asıl alacağın faizi takip gününden yazılmışsa da dönem kaydın başladığı günden sayılır
+        expect(await mid(rows, true, '2025-06-01')).toBe(without);
+      });
+
+      it('yıl dönümünde değişen, değişmeyen ve yalnız takipten sonrası yazılmış çizelgede uyarı yoktur', async () => {
+        expect(await mid([row(START, '2025-03-16', 4), row('2025-03-17', '2026-12-31', 5)], true)).toBeUndefined();
+        expect(await mid([row(START, '2025-04-30', 4), row('2025-05-01', '2026-12-31', 4)], true)).toBeUndefined();
+        expect(await mid([row('2025-06-01', '2026-12-31', 5)], true)).toBeUndefined();
+      });
+    });
+
+    describe('asıl alacağın faizi takip gününden, önceki dönem işlemiş faiz kalemiyle istenmişse', () => {
+      const FROM_FILING = '2025-06-01';
+      const late = (percent: number, extra: Record<string, unknown> = {}) => own(percent, { interestStartDate: day(FROM_FILING), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE', ...extra });
+      const notChecked = (result: Awaited<ReturnType<typeof read>>) => result.diagnostics.perCurrency.find((d) => d.code === 'CONTRACT_RATE_LIMIT_NOT_CHECKED')?.message;
+      const choices = (items: Array<Record<string, unknown>>) => service({ items, caseRow: FILING }).alternatives('t1', 's1', '2026-01-10');
+
+      it.each([20, 40])('%%%s oranda sınır kaydın başladığı günün oranıyla ölçülür; tutar değişmez', async (percent) => {
+        const got = await read([late(percent), recorded]);
+        expect(limitText(got)).toBe(limitText(await read([own(percent)])));
+        const interest = Math.round(((177_777.43 * percent) / 100) * (30 / 365) * 100) / 100;
+        expect(got.currencyResults[0].result?.totalInterest).toBe(Math.round((50_111.43 + interest) * 100) / 100);
+        expect((await choices([late(percent), recorded])).alternatives.map((row) => row.ratePercent)).toEqual([percent, 13.5, 18]);
+      });
+
+      it('feragat edilen kayıt da faizin başladığı günü gösterir; iptal edilen kayıt göstermez', async () => {
+        expect(limitText(await read([late(20), { ...recorded, status: 'WAIVED' }]))).toContain('17.03.2024');
+        expect(limitText(await read([late(20), { ...recorded, status: 'CANCELLED' }]))).toBeUndefined();
+      });
+
+      it('düzenleme günü yazılıysa o gün esas alınır', async () => {
+        expect(limitText(await read([late(40, { issueDate: day('2024-07-01') }), recorded]))).toContain('01.07.2024 günündeki kanuni orana (%24)');
+      });
+
+      it('sınır seçiminden sonra kayıtta kalan yüksek oran hesabı durdurur; yeni yüksek oran yazılamaz', async () => {
+        const interestChoice = { chosen: 'SINIR_ORANI', reason: 'Sentetik gerekçe metni', sourceReference: 'Sentetik m.7', bothMerchants: false, rateKind: 'TEMERRUT', maxRatePercent: 18, asOfDate: '2025-07-01', compared: [], decidedById: 'u1', decidedAt: '2025-07-01T00:00:00.000Z' };
+        expect(codes(await read([late(40, { interestChoice }), recorded]))).toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+        const saved = late(18, { interestChoice });
+        await expect(service({ items: [saved, recorded], caseRow: FILING }).assertMandatoryLimit('t1', saved, { interestRate: 40 })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+      });
+
+      it('kaydın hangi alacağa ait olduğu ya da başlangıcı yazılı değilse sınırın ölçülemediği söylenir', async () => {
+        const second = principal('s2', 1_111.43, FROM_FILING, { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+        for (const items of [[late(40), second, recorded], [late(40), { ...recorded, interestStartDate: null }]]) {
+          const got = await read(items);
+          expect(notChecked(got)).toContain('faizin gerçekten başladığı günü yazın');
+          expect(limitText(got)).toBeUndefined();
+          expect(got.currencyResults[0].result).not.toBeNull();
+          // İletinin söylediği düzeltme ölçümü açar ve tutarı değiştirmez
+          const fixed = await read([own(40), ...items.slice(1)]);
+          expect(limitText(fixed)).toContain('17.03.2024 günündeki kanuni orana (%9)');
+          expect([notChecked(fixed), fixed.currencyResults[0].result?.totalInterest]).toEqual([undefined, got.currencyResults[0].result?.totalInterest]);
+          expect(await choices(items)).toMatchObject({ kind: null, alternatives: [], reason: expect.stringContaining('faizin gerçekten başladığı günü yazın') });
+        }
+      });
+
+      it('kaydın başladığı günde faizi başlayan başka alacak varsa takip gününden başlayan alacağın ölçü günü değişmez', async () => {
+        const first = principal('s0', 1_111.43, START, {});
+        const got = await read([late(60), first, recorded]);
+        expect(limitText(got)).toContain('01.06.2025 günündeki kanuni orana (%24)');
+        expect(notChecked(got)).toBeUndefined();
+      });
     });
   });
 });

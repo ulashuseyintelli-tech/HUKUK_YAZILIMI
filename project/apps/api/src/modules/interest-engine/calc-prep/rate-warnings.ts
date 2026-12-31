@@ -96,7 +96,7 @@ export function rateWarnings(
   buckets: readonly ClaimBucket[],
   rates: readonly RateEntry[],
   comparison: readonly RateEntry[],
-  days: { bornOn: (id: string) => string | null; startedOn: (id: string) => string | null },
+  days: { bornOn: (id: string) => string | null; bornUnknown: (id: string) => string | null; startedOn: (id: string) => string | null },
   asOfDate: string,
 ): RateWarning[] {
   const out: RateWarning[] = [];
@@ -107,7 +107,10 @@ export function rateWarnings(
     const { pieces } = buildRateLine(bucket, [...rates], start, end);
 
     if ((bucket.rateSchedule ?? []).some((row) => row.kind === 'DOVIZ_BANKA')) {
-      const changed = midYearRateChange(days.startedOn(bucket.id) ?? start, pieces.map((piece) => piece.from).filter((from) => from !== start));
+      // İşlemiş faiz ayrı kalemse parçalar takip gününde başlar; değişim günleri faizin asıl başlangıcından aranır
+      const since = days.startedOn(bucket.id) ?? start;
+      const whole = buildRateLine(bucket, [...rates], since, end).pieces;
+      const changed = midYearRateChange(since, whole.filter((piece, i) => whole[i - 1]?.toExclusive === piece.from).map((piece) => piece.from));
       if (changed) {
         add('BANK_RATE_CHANGED_MID_YEAR', `Banka yazısındaki oran ${trDate(changed)} gününde, faiz başlangıcından işleyen bir yıllık dönemin ortasında değişiyor; oranın dönem başında belirlenip dönem boyunca sabit kalması gerekip gerekmediğini doğrulayın.`);
       }
@@ -154,7 +157,10 @@ export function rateWarnings(
     } else if (agreed.length > 0) {
       const day = days.bornOn(bucket.id) ?? bucket.startDate;
       const legal = rateRowOn(day, legalRates);
-      if (!legal) {
+      const unknown = days.bornUnknown(bucket.id);
+      if (unknown) {
+        add('CONTRACT_RATE_LIMIT_NOT_CHECKED', `Sözleşme oranının üst sınırı (TBK m.88 ve m.120) ölçülemedi: ${unknown}`);
+      } else if (!legal) {
         add('CONTRACT_RATE_LIMIT_NOT_CHECKED', `Sözleşme oranının üst sınırı denetlenemedi: ${trDate(day)} günü için kanuni oran kayıtlı değil.`);
       } else {
         for (const [kind, factor, article] of [['AKDI', 1.5, 'm.88'], ['TEMERRUT', 2, 'm.120']] as const) {

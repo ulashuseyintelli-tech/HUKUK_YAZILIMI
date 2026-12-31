@@ -19,6 +19,7 @@ import {
 } from '../interest-engine/calc-prep/interest-choice';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { filingDayOf, toISO, toNum } from '../interest-engine/orchestration/claim-item-input';
+import { recordedInterestStart } from '../interest-engine/orchestration/recorded-interest';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { mapPersistedInterestTypeCode } from '../interest-engine/mapping/interest-type-bridge';
 import type { InterestChoiceDto } from './dto/claim-item.dto';
@@ -165,13 +166,36 @@ export class ClaimInterestChoiceService {
     const choice = parseInterestChoice(item.interestChoice);
     if (choice?.kind !== 'TBK_SINIR' || choice.bothMerchants) return;
     if (!['interestTypeCode', 'interestType', 'interestRate', 'interestRateSchedule', 'issueDate', 'interestStartDate'].some((field) => field in patch)) return;
-    const plan = await this.plan(tenantId, { ...item, ...patch });
+    const plan = await this.plan(tenantId, { ...item, ...patch }, true);
     const over = typeof plan === 'string' ? undefined : plan.exceeded(choice.rateKind)[0];
     if (over) throw limitError(over);
   }
 
-  /** Kalemde karşılaştırılacak iki hesap ya da neden olmadığı. */
-  private async plan(tenantId: string, item: any): Promise<Plan | string> {
+  /**
+   * İşlemiş faiz kaydına göre faizin başladığı gün (kural: recordedInterestStart, hesapla aynı).
+   *
+   * <remarks>Çağrıldığı yerler: ClaimInterestChoiceService.plan()</remarks>
+   */
+  private async recordedStart(tenantId: string, item: any, filingDay: string | null): Promise<ReturnType<typeof recordedInterestStart>> {
+    const rows = (await this.prisma.claimItem.findMany({ where: { tenantId, caseId: item.caseId } })).filter((row) => row.currency === item.currency);
+    const principals = rows.map((row) => (row.id === item.id ? item : row))
+      .filter((row) => row.itemType === 'PRINCIPAL' && !row.isVirtual && !['CANCELLED', 'WAIVED'].includes(row.status) && row.interestAccrualStatus !== 'NO_INTEREST');
+    return recordedInterestStart(
+      rows.map((row) => ({ itemType: row.itemType, isVirtual: row.isVirtual, status: row.status, amount: toNum(row.amount) ?? 0, demandedAmount: toNum(row.demandedAmount), interestStartDate: toISO(row.interestStartDate) })),
+      principals.map((row) => ({ start: this.ownStart(row, filingDay) })),
+      filingDay,
+    );
+  }
+
+  private ownStart(item: any, filingDay: string | null): string | null {
+    return toISO(item.interestStartDate) ?? (item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE' ? filingDay : null);
+  }
+
+  /**
+   * Kalemde karşılaştırılacak iki hesap ya da neden olmadığı. `keepOwnDay`: ölçü günü belirsizse kalemin kendi başlangıcı
+   * kullanılır; yazılı seçimden sonraki oran denetimi belirsizlik yüzünden gevşemez.
+   */
+  private async plan(tenantId: string, item: any, keepOwnDay = false): Promise<Plan | string> {
     if (item.currency !== 'TRY') return 'Bu karşılaştırma yalnız Türk Lirası alacakta yapılır.';
     if (item.interestAccrualStatus !== 'ACCRUES' || !item.interestTypeCode) return 'Kalemde işleyen bir faiz seçilmemiş.';
     const code = mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode;
@@ -193,8 +217,11 @@ export class ClaimInterestChoiceService {
     const fixed = toNum(item.interestRate);
     const source = { interestType: code, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) };
     const caseRow = await this.prisma.case.findFirst({ where: { id: item.caseId, tenantId }, select: { caseDate: true } });
-    const born = toISO(item.issueDate) ?? toISO(item.interestStartDate)
-      ?? (item.interestStartDateProvenance === 'ENFORCEMENT_PROCEEDING_DATE' ? filingDayOf(caseRow?.caseDate) : null);
+    const filingDay = filingDayOf(caseRow?.caseDate);
+    const issued = toISO(item.issueDate);
+    const recorded = issued ? null : await this.recordedStart(tenantId, item, filingDay);
+    if (recorded && 'unknown' in recorded && !keepOwnDay) return `Sözleşme oranının sınırı ölçülemedi: ${recorded.unknown}`;
+    const born = issued ?? (recorded && 'day' in recorded ? recorded.day : this.ownStart(item, filingDay));
     if (!born) return 'Faiz başlangıç günü yazılı olmadığından sözleşme oranının sınırı ölçülemedi.';
     const [legal] = (await this.engine().rates.getRatesForPeriod({ tenantId, interestType: InterestTypeCode.LEGAL_3095, startDate: born, endDate: born, currency: 'TRY' }))
       .filter((row) => row.validFrom <= born && (!row.validTo || row.validTo >= born));
