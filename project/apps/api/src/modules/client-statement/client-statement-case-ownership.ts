@@ -587,11 +587,16 @@ export async function resolveCaseStatementLedgerIds(
   if (unverified.length > 0) {
     throw statementOwnershipUndetermined([...new Set<ClientStatementCurrencySource>([...(ownership?.undeterminedSources(clientId) ?? []), 'BalanceLedger'])].sort(), unverified);
   }
-  if (!ownership || (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId) && !ownership.hasBrokenSource)) return null;
+  if (!ownership) return null;
+  // İptal edilen tahsilatın avans mahsubu, dağıtımın öteki satırları gibi ekstreden çıkar (mizanda ters kaydı vardır)
+  const live = ownership.ledger.filter((row) => !ownership.voidedOffsetIds.has(row.id));
+  if (ownership.linkedClientIds.has(clientId) && !ownership.hasOtherClient(clientId) && !ownership.hasBrokenSource) {
+    return live.length === ownership.ledger.length ? null : live.map((row) => row.id);
+  }
   const undetermined = ownership.undeterminedSources(clientId);
   if (undetermined.length > 0) throw statementOwnershipUndetermined(undetermined);
   if (!ownership.namesClient(clientId) && !(await hasMovementInCase(db, scope))) throw statementNoCaseRelation();
-  return ownership.ledger.filter((row) => row.clientId === clientId).map((row) => row.id);
+  return live.filter((row) => row.clientId === clientId).map((row) => row.id);
 }
 
 /**
