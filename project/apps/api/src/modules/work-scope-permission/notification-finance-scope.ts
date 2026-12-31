@@ -92,13 +92,20 @@ const plainText = (text: string): string => text
   .normalize('NFKD').replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
   .replace(/ı/g, 'i').toLowerCase();
 
+/** Etiketin biçim öznitelikleri renk ve ölçü taşır ("16,24"); tutar sanılmasın. */
+const withoutLayout = (text: string): string =>
+  text.replace(/<[a-z][^<>]*>/gi, (tag) => tag.replace(/\s(?:style|class|width|height)\s*=\s*(?:"[^"]*"|'[^']*')/gi, ''));
+
 /**
  * S34 (A) — türü mali olmayan iletinin metni para ya da mali işlem anlatıyor mu? Sözcük ve tutar biçimi arar; kuşkulu metni mali sayar.
  * Bu sözcükler ve biçimler geçmeden kurulmuş dolaylı anlatımı ("beklediğiniz sonuç bugün geldi" gibi) tanımaz.
  */
 export const describesFinance = (...texts: (string | null | undefined)[]): boolean =>
-  texts.some((text) => !!text && ['', ' '].some((gap) => { // etiket sözcüğü bölebilir ya da iki sözcüğü ayırabilir
-    const plain = plainText(text.replace(/<[^>]*>/g, gap));
+  texts.some((text) => !!text && [
+    text.replace(/<[^>]*>/g, ''), text.replace(/<[^>]*>/g, ' '), // etiket sözcüğü bölebilir ya da iki sözcüğü ayırabilir
+    withoutLayout(text).replace(/[<>]/g, ' '), // portal iletisi düz metindir: ayraç içini müvekkil okur
+  ].some((variant) => {
+    const plain = plainText(variant);
     return MONEY_AMOUNT.test(plain) || MONEY_WORD.test(plain);
   }));
 
