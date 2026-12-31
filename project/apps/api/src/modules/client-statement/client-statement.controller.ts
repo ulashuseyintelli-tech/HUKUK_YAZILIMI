@@ -20,7 +20,7 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
-import { assertClientFinanceVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisible, assertClientStatementCasesVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -75,8 +75,10 @@ export class ClientStatementController {
   }
 
   /** Kendi kimliğiyle yazılan ekstre: görünürlük yazmadan önce aranır; var olmayan ekstreyi servis aynı 404 ile karşılar. */
-  private async assertStatementWritable(req: AuthRequest, id: string): Promise<void> {
-    await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
+  private async assertStatementWritable(req: AuthRequest, id: string) {
+    const statement = await this.service.findOne(req.user.tenantId, id);
+    await this.assertStatementVisible(req, statement);
+    return statement;
   }
 
   /**
@@ -165,6 +167,7 @@ export class ClientStatementController {
     @Body() dto: CreateClientLevelStatementDto,
   ) {
     await this.assertExpensesVisible(req, { clientId });
+    await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, clientId);
     return this.service.createClientLevel(req.user.tenantId, clientId, req.user.id, dto);
   }
 
@@ -176,7 +179,8 @@ export class ClientStatementController {
     @Param('id') id: string,
     @Body() dto: SupersedeClientStatementDto,
   ) {
-    await this.assertStatementWritable(req, id);
+    const statement = await this.assertStatementWritable(req, id);
+    if (!statement.caseId) await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, statement.clientId);
     return this.service.supersede(req.user.tenantId, id, req.user.id, dto);
   }
 

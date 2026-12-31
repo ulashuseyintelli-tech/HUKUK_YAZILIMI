@@ -344,6 +344,7 @@ src/modules/client-statement/__tests__/client-statement-case-ownership.http.db-g
 src/modules/client-statement/__tests__/client-statement-line-order.http.db-gated.integration.spec.ts
 # YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan ekstre üretilmez, indirilmez, gönderilmez
 src/modules/client-statement/__tests__/client-statement-collection-split.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-shared-case-finance.http.db-gated.integration.spec.ts
 #
 #   DEBTOR-LIFECYCLE-ADJACENT-CI-COVERAGE-RECONCILIATION-P1-I11 (R02-E, MAP_NOW)
 #     collection-cancel-reversal.db-gated.integration.spec.ts: already follows the

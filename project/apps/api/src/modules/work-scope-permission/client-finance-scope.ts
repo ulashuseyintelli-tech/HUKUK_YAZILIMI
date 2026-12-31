@@ -154,6 +154,20 @@ export async function assertClientFinanceVisible(
 }
 
 /**
+ * Soru 61 (A) — müvekkilin genel ekstresi bütün dosyalarını kapsar; ortak dosyanın öteki müvekkilinde izin eksikse üretilmez. Ret dosyada
+ * tahsilat aranmadan verilir: yanıt, mahsupsuz tahsilatın varlığıyla değişmez.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientStatementController.createClientLevel / supersede (genel ekstre)
+ * - ClientStatementNativeController.create / supersede (para birimi başına ekstre)
+ * </remarks>
+ */
+export async function assertClientStatementCasesVisible(db: Db | undefined, tenantId: string, userId: string, clientId: string): Promise<void> {
+  await assertClientFinanceVisible(db, tenantId, userId, { clientIds: [clientId], cases: { OR: [{ clientId }, { caseClients: { some: { clientId } } }] } });
+}
+
+/**
  * Dosya / müvekkil kapsamı dışındaki mali kaydın yanıtı: var olmayan kayıtla AYNI. Uç kapısı (`ClientFinanceScopeGuard`) bulunamayan
  * kayıtta büronun bütün müvekkillerine izinli olmayana 403 verir; burada da o kişi aynı 403'ü, ötekiler "bulunamadı" yanıtını alır.
  * Caller: kapsamı serviste sorulan, kendi kimliğiyle açılan mali kayıtlar (belge seti, ekstre teslimi, müvekkil onayı).
