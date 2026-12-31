@@ -95,14 +95,14 @@ export class OfficeApprovalDisplayContextService {
     if (request.targetType !== COLLECTION_VOID_TARGET_TYPE) return null;
     const row = await this.prisma.collection.findFirst({
       where: { id: request.targetRef, tenantId: request.tenantId },
-      select: { amount: true, currency: true, date: true, case: { select: { caseClients: { select: { client: { select: { displayName: true } } }, orderBy: { id: 'asc' } } } } },
+      select: { amount: true, currency: true, date: true, case: { select: { caseClients: { select: { client: { select: { displayName: true, name: true } } }, orderBy: { id: 'asc' } } } } },
     });
     if (!row) return null;
     return {
       amount: row.amount.toFixed(2),
       currency: row.currency,
       date: row.date.toISOString().slice(0, 10),
-      clientNames: row.case.caseClients.map((entry) => entry.client.displayName).filter(Boolean),
+      clientNames: row.case.caseClients.map((entry) => entry.client.displayName || entry.client.name),
     };
   }
 
