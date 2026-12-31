@@ -1,5 +1,24 @@
 import { AutomationService } from '../automation.service';
 
+describe('AutomationService.updateDaysLeft', () => {
+  it('kalan gün Türkiye takvim günüyle yazılır: gece 01.00 koşusu bir gün fazla göstermez', async () => {
+    jest.useFakeTimers({ now: new Date('2026-05-07T22:00:00.000Z') }); // 08.05.2026 01.00 TSİ
+    try {
+      const update = jest.fn();
+      const prisma = {
+        case: { findMany: jest.fn().mockResolvedValue([{ id: 'c', nextActionAt: new Date('2026-05-09T00:00:00.000Z') }]), update },
+        $transaction: jest.fn().mockResolvedValue([]),
+        $executeRaw: jest.fn(),
+        $queryRaw: jest.fn(),
+      };
+      await new AutomationService(prisma as any, {} as any, {} as any, {} as any, {} as any).updateDaysLeft();
+      expect(update).toHaveBeenCalledWith({ where: { id: 'c' }, data: { daysLeft: 1 } });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe('AutomationService.sendExpiringPoaNotifications — POA_EXPIRY_NOTIFICATION_ENABLED flag gate', () => {
   const originalEnv = process.env.POA_EXPIRY_NOTIFICATION_ENABLED;
 

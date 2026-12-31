@@ -10,6 +10,7 @@ import { CaseStatus, WorkflowStage, NotificationStatus, LegalCaseStatus, PoaStat
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import { readComputedCaseDebt } from "../policy-engine/case-debt-metrics";
 import { filterConfirmedCollections } from "../../common/collection-confirmed.util";
+import { turkeyDaysUntil } from "../../common/turkey-calendar";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
@@ -161,9 +162,7 @@ export class AutomationService {
 
         for (const caseData of activeCases) {
           if (caseData.nextActionAt) {
-            const daysLeft = Math.ceil(
-              (caseData.nextActionAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-            );
+            const daysLeft = turkeyDaysUntil(caseData.nextActionAt);
             await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
               where: { id: caseData.id },
               data: { daysLeft: Math.max(0, daysLeft) },

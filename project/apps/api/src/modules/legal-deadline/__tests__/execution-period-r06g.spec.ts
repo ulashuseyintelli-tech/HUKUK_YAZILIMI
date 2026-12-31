@@ -82,12 +82,12 @@ describe("Sürenin ilk ve son günü", () => {
   });
 });
 
-it("kanonik süre hesabı aynı kuralı kullanır: 22.10.2026 tebliğinde uygun tarih 29.10 değil 30.10", async () => {
+it("kanonik süre hesabı aynı kuralı kullanır: 22.10.2026 tebliğinde son gün 30.10, uygun tarih ertesi gün 31.10", async () => {
   const service = new LegalPeriodCalculationService(
     { resolveLegalServiceDateForTebligat: async () => ({ legalServiceDate: day("2026-10-22"), deadlineReasonCode: "TK_21_1", calculationRule: "TK_21_1_NO_DELAY" }) } as never,
     { resolveProceedingClassification: async () => ({ proceedingType: ProceedingType.GENERAL_EXECUTION, subTypeCode: null }) } as never,
   );
   expect(await service.computeCanonicalLegalPeriod({ tenantId: "t", tebligatId: "b", caseId: "c" })).toMatchObject({
-    periodStartDate: day("2026-10-23"), nextActionEligibleDate: day("2026-10-30"),
+    periodStartDate: day("2026-10-23"), nextActionEligibleDate: day("2026-10-31"),
   });
 });

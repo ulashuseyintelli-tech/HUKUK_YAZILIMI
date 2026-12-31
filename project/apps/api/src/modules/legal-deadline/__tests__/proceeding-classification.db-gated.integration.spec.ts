@@ -109,7 +109,7 @@ describeWithDisposableDb("PR-3C — disposable DB (Proceeding Classification + L
     if (result.status !== "RESOLVED") throw new Error("unreachable");
     expect(result.periodStartDate).toEqual(new Date("2026-07-14T00:00:00Z"));
     expect(result.nextActionWaitingDays).toBe(7);
-    expect(result.nextActionEligibleDate).toEqual(new Date("2026-07-20T00:00:00Z"));
+    expect(result.nextActionEligibleDate).toEqual(new Date("2026-07-21T00:00:00Z")); // son gün 20.07, ertesi gün dolar
   });
 
   it("RENT.RESIDENTIAL_COMMERCIAL: gerçek Postgres'te RESOLVED, 30 gün", async () => {

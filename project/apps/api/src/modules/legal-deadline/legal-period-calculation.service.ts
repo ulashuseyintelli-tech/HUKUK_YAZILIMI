@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { NextActionType, ProceedingType } from "@prisma/client";
 import { LegalDeadlineService } from "./legal-deadline.service";
 import { ProceedingClassificationService } from "./proceeding-classification.service";
-import { calendarDay, executionPeriod, type ExecutionPeriod } from "./execution-period";
+import { addCalendarDays, calendarDay, executionPeriod, type ExecutionPeriod } from "./execution-period";
 import { PrismaService } from "@/prisma/prisma.service";
 import { unapprovedCalendarYears } from "../owner-confirmation/calendar-review";
 import { resolveLegalPeriodRule } from "./legal-period-rule-matrix";
@@ -51,6 +51,7 @@ export type CanonicalLegalPeriodResult =
       performanceDays: number | null;
       complaintDays: number | null;
       nextActionWaitingDays: number;
+      /** Sürenin dolmuş olduğu ilk gün: son günün ertesi. */
       nextActionEligibleDate: Date;
       nextActionType: NextActionType;
     };
@@ -102,7 +103,9 @@ export class LegalPeriodCalculationService {
       performanceDays,
       rule.complaintDays,
     );
-    const { firstDay: periodStartDate, lastDay: nextActionEligibleDate } = executionPeriod(calendarDay(legalServiceResult.legalServiceDate), nextActionWaitingDays);
+    const { firstDay: periodStartDate, lastDay } = executionPeriod(calendarDay(legalServiceResult.legalServiceDate), nextActionWaitingDays);
+    // Borçlu son gün bitene kadar ödeyebilir ya da itiraz edebilir: süre, son günün ertesi günü dolmuş olur
+    const nextActionEligibleDate = addCalendarDays(lastDay, 1);
 
     this.logger.log(
       `Canonical legal period hesaplandı: case=${input.caseId}, proceedingType=${classification.proceedingType}, ` +
