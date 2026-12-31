@@ -379,6 +379,8 @@ export interface UdfDocument {
     subCategory: string;
     /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni. */
     identityNotice?: string;
+    /** Dosyasız taslakta çek tazminatının nasıl gösterildiği ya da neden yer almadığı. */
+    penaltyNotice?: string;
   };
   content: {
     sections: Array<{
@@ -2743,7 +2745,7 @@ Borçlu: ............................    Yediemin: .............................
     <ExecutionPath>${escapeXml(data.executionPath)}</ExecutionPath>
     <CreatedAt>${new Date().toISOString()}</CreatedAt>
   </Metadata>
-  ${data.draftIdentityNotice ? `<!--${xmlCommentText(escapeXml(data.draftIdentityNotice))}-->` : ''}
+  ${data.draftIdentityNotice ? `<!--${xmlCommentText(escapeXml(data.draftIdentityNotice))}-->` : ''}${data.isDraft && data.draftPenaltyNotice ? `<!--${xmlCommentText(escapeXml(data.draftPenaltyNotice))}-->` : ''}
   <ExecutionOffice>
     <Name>${escapeXml(data.executionOffice.name)}</Name>
     <City>${escapeXml(data.executionOffice.city)}</City>
@@ -3455,6 +3457,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
         caseType: data.caseType,
         subCategory: data.subCategory,
         ...(data.draftIdentityNotice ? { identityNotice: data.draftIdentityNotice } : {}),
+        ...(data.isDraft && data.draftPenaltyNotice ? { penaltyNotice: data.draftPenaltyNotice } : {}),
       },
       content: {
         sections: [

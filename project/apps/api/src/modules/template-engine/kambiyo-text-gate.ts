@@ -12,8 +12,8 @@ export const CHECK_PENALTY_MISSING_CODE = 'CEK_TAZMINATI_KALEMI_YOK';
 export const hasCheckPenaltyItem = (items: ReadonlyArray<{ readonly type: string }>): boolean => items.some((item) => CLIENT_PENALTY_TYPES.has(String(item.type).toUpperCase()));
 
 /**
- * Dosyasız taslakta kullanıcının istediği tazminat hesaplanamadıysa metin durur: isteğin düştüğü gizlenmez (PDF ve Word aynı nedeni
- * belgenin üstüne yazar). Tazminat istenmemişse engel yoktur.
+ * Dosyasız taslakta kullanıcının istediği tazminat hesaplanamadıysa metin durur: isteğin düştüğü gizlenmez (PDF, Word, XML ve UDF
+ * aynı nedeni belgeye yazar). Tazminat istenmemişse engel yoktur.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
