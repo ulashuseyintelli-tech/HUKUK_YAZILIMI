@@ -1362,9 +1362,7 @@ export class TemplateEngineService {
         ].join('\n');
       }
 
-      const issueDateText = format === 'pdf'
-        ? `\nDüzenleme Tarihi: ${instrument.issueDate ? this.formatDate(instrument.issueDate) : ''}`
-        : '';
+      const issueDateText = `\nDüzenleme Tarihi: ${instrument.issueDate ? this.formatDate(instrument.issueDate) : ''}`;
       return `${amountAndCurrency} SENET/BONO ALACAĞI\nVade Tarihi: ${instrument.dueDate ? this.formatDate(instrument.dueDate) : ''}${issueDateText}`;
     }).join('\n\n');
   }
@@ -3264,6 +3262,9 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     const feeItems = data.claimItems.filter(i => ['FEE', 'POSTAGE', 'STAMP', 'EXPENSE', 'MASRAF'].includes(i.type));
     const otherItems = data.claimItems.filter(i => !['PRINCIPAL', 'ASIL_ALACAK', 'INTEREST', 'ISLEMIS_FAIZ', 'FEE', 'POSTAGE', 'STAMP', 'EXPENSE', 'MASRAF'].includes(i.type));
     
+    // Toplam satırı yalnız o kovada hiç kalem yoksa yazılır: nafaka / kira ve ayrı yazılmış takip öncesi faiz aşağıda kendi adıyla yazar
+    const hasItemIn = (bucket: 'principal' | 'interest') => data.claimItems.some((item) => templateTotalsBucket(item.type) === bucket);
+
     // Alacak kalemlerini formatla
     let claimLines = '';
     
@@ -3274,7 +3275,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
         if (item.dueDate) claimLines += ` (${this.formatDate(item.dueDate)})`;
         claimLines += '\n';
       });
-    } else if (data.totals.principal > 0) {
+    } else if (data.totals.principal > 0 && !hasItemIn('principal')) {
       // Eğer ayrı kalem yoksa toplam asıl alacağı yaz
       claimLines += `${this.formatMoney(data.totals.principal)} ${this.getCurrencySymbol(data.totals.currency)} Asıl Alacak\n`;
     }
@@ -3287,7 +3288,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
           if (item.interestStartDate) claimLines += ` (${this.formatDate(item.interestStartDate)} tarihinden itibaren)`;
           claimLines += '\n';
         });
-      } else if (data.totals.interest > 0) {
+      } else if (data.totals.interest > 0 && !hasItemIn('interest')) {
         claimLines += `${this.formatMoney(data.totals.interest)} ${this.getCurrencySymbol(data.totals.currency)} İşlemiş Faiz\n`;
       }
     }
