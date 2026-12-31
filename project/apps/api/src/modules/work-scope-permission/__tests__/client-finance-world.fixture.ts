@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
 import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
@@ -26,6 +28,8 @@ export const A_WORD = 'GORUNUR';
 
 /** Kuruşlu, bin liradan büyük tutar: B'nin tutarı ya da B'yi içeren toplam / fark. */
 const B_AMOUNTS = /(?<![\d.,])(?:\d{4,}|\d{1,3}(?:[.,]\d{3})+)[.,](?!0{1,2}(?!\d))\d{1,2}(?!\d)/g;
+const OFFICIAL_TARIFF_AMOUNTS = ['2025', '2026'].flatMap((year) =>
+  (readFileSync(join(__dirname, `../../../config/tariffs/${year}.yaml`), 'utf8').match(/(?<=(?:amount|fixed|rate): *)\d+(?:\.\d+)?/g) ?? []).map(Number));
 
 export class ClientFinanceWorld {
   readonly suffix = randomUUID().slice(0, 8);
@@ -367,7 +371,9 @@ export class ClientFinanceWorld {
           // Alacak hesabı (faiz, harç) da kuruşlu olabilir: aynı tutar yalnız A'nın dosyasında da çıkıyorsa B'nin mali verisi değildir.
           const twin = url.replace(this.kb, this.ka).replace(this.kab, this.kaa);
           const same = twin === url ? '' : ((await this.get(who, twin).buffer(true)).text ?? '');
-          const own = [...amounts].filter((amount) => !same.includes(amount));
+          // Resmî tarife müvekkil verisi değildir: yalnız tarife uçlarında ve yalnız depodaki tarifede aynen yazan tutar sayılmaz.
+          const official = url.startsWith('/tariffs/') ? OFFICIAL_TARIFF_AMOUNTS : [];
+          const own = [...amounts].filter((amount) => !same.includes(amount) && !official.includes(Number(amount)));
           if (own.length) found = `tutar ${own[0]}`;
         }
         if (found) leaks.set(route, (leaks.get(route) ?? new Set()).add(found));
