@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, Body, UseGuards, Request, Res, Header, Optional, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Param, Post, Body, UseGuards, Request, Res, Header, Optional, StreamableFile } from '@nestjs/common';
 import { Response } from 'express';
 import { AiService } from './ai.service';
 import { AiDocumentService, DocumentGenerationRequest } from './ai-document.service';
@@ -61,17 +61,21 @@ export class AiController {
   // Toplu öneri al (birden fazla dosya için)
   @Post('batch-suggest')
   async batchSuggest(@Request() req: any, @Body() body: { caseIds: string[] }) {
+    const caseIds = body?.caseIds;
+    if (!Array.isArray(caseIds) || caseIds.some((id) => typeof id !== 'string' || !id)) {
+      throw new BadRequestException('Öneri istenen dosyalar liste olarak gönderilmelidir.');
+    }
     const tenantId = req.user.tenantId;
     // S6: toplu öneride kapsam dışı dosya var olmayan dosyayla AYNI satırı alır (öneri üretilmez).
-    const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
+    const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, req.user.id, caseIds);
     // Soru 61 (A): öneri tahsilat oranına dayanır; izinsiz dosyada öneri değil izin nedeni döner.
-    const finance = await financeVisibleCaseIds(this.prisma, tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
+    const finance = await financeVisibleCaseIds(this.prisma, tenantId, req.user.id, caseIds);
     // Olmayan dosya, izinsiz dosyayla aynı satırı alır; büronun bütün müvekkillerine izinli kişiye "izniniz yok" denmez (uç kapısıyla aynı kural).
-    const denied = (Array.isArray(body?.caseIds) ? body.caseIds : []).filter((id) => !finance.has(id));
+    const denied = caseIds.filter((id) => !finance.has(id));
     const existing = denied.length && this.prisma && !(await isClientFinanceHidden(this.prisma, tenantId, req.user.id, { office: true }))
       ? new Set((await this.prisma.case.findMany({ where: { tenantId, id: { in: denied } }, select: { id: true } })).map((row) => row.id)) : null;
     const results = await Promise.all(
-      body.caseIds.map(async (caseId) => {
+      caseIds.map(async (caseId) => {
         try {
           if ((visible && !visible.has(caseId)) || (existing && !finance.has(caseId) && !existing.has(caseId))) throw new Error('Case not found');
           if (!finance.has(caseId)) throw new Error(CLIENT_FINANCE_SCOPE_DENIED.message);

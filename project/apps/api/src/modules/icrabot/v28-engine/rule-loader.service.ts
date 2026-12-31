@@ -12,7 +12,7 @@
  * - Pack-based loading
  * - Rule metadata stamping for EngineRun
  */
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { roleRefusal } from '../../../common/f03-role-refusal';
 import { RuleDefinition } from './engine-runner.service';
@@ -784,17 +784,13 @@ export class RuleLoaderService implements OnModuleInit {
       where: { name: packName },
     });
 
-    if (!pack) {
-      throw new Error(`Pack not found: ${packName}`);
-    }
+    if (!pack) throw new NotFoundException('Kural paketi bulunamadı.');
 
     const rule = await (this.prisma as any).icrabotRule.findFirst({
       where: { packId: pack.id, ruleKey },
     });
 
-    if (!rule) {
-      throw new Error(`Rule not found: ${packName}:${ruleKey}`);
-    }
+    if (!rule) throw new NotFoundException('Kural bulunamadı.');
 
     const revisions = await (this.prisma as any).icrabotRuleRevision.findMany({
       where: { ruleId: rule.id },

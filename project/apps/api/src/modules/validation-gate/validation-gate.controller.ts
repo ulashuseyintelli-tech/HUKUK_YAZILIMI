@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Param, Body, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Param, Body, Query, UseGuards } from '@nestjs/common';
 import { ValidationGateService, GateId, GateValidationResult } from './validation-gate.service';
 import { validateBankClaim, isBankClaim, getBankClaimInterestRules, BankClaimValidation } from './rules/bank-claim.rules';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -149,6 +149,7 @@ export class ValidationGateController {
    */
   @Get('policy')
   getPolicy(@Query('key') key: string) {
+    if (typeof key !== 'string' || !key) throw new BadRequestException('Sorulan politika anahtarı yazılmalıdır.');
     return {
       key,
       value: this.validationGateService.getPolicy(key),
