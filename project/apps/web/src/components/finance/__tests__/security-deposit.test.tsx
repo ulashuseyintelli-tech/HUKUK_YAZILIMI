@@ -45,6 +45,14 @@ describe("SecurityDepositPanel (soru 25-A)", () => {
     expect(close).toHaveBeenCalledWith("c1", "t1", expect.objectContaining({ outcome: "PAID_TO_CREDITOR", collectionId: "o1", reason: "Ödendi" }));
   });
 
+  it("tahsilatı iptal edilmiş ödeme kaydı yeniden sonuçlandırılabilir; tahsilatı duran kayıt kapalıdır", async () => {
+    const paid = (id: string, status: string) => ({ ...row, id, status: "PAID_TO_CREDITOR", collection: { id: `k-${id}`, status, date: "2025-03-01T00:00:00Z", amount: "777.43", currency: "TRY" } });
+    get.mockResolvedValue([paid("t1", "CANCELLED"), paid("t2", "CONFIRMED")]);
+    render(<SecurityDepositPanel caseId="c1" currency="TRY" payments={payments} />);
+    expect(await screen.findByText(/artık geçerli değil/)).toBeTruthy();
+    expect(screen.getAllByText("Teminatı kapat")).toHaveLength(1);
+  });
+
   it.each([["hata", () => get.mockRejectedValue(new Error("ağ"))], ["liste olmayan yanıt", () => get.mockResolvedValue({})]])("%s boş liste gibi gösterilmez", async (_ad, kur) => {
     kur();
     render(<SecurityDepositPanel caseId="c1" payments={[]} />);

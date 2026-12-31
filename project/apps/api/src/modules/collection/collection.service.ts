@@ -2008,6 +2008,8 @@ export class CollectionService {
             throw new ConflictException({ code: 'BANK_TRANSACTION_MATCH_INCOMPLETE', message: 'Tahsilat yeniden kaydedilmedi: banka hareketi artık bu tahsilatla eşleşmiyor.' });
           }
         }
+        // Teminat, ödemesi olan tahsilatla kapandıysa bağ da yeni kayda geçer; iptal edilmiş kayda bağlı kalmaz
+        await tx.caseSecurityDeposit.updateMany({ where: { tenantId, caseId: input.caseId, collectionId: cancelled.id }, data: { collectionId: collection.id } });
         return collection;
       });
       return this.findById(tenantId, created.id);
