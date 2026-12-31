@@ -194,6 +194,7 @@ export async function assertFinanceDecisionInTx(tx: Db, tenantId: string, approv
 export const STAFF_SECOND_APPROVER_ACTIONS: ReadonlySet<string> = new Set([
   'CLIENT_PAYOUT_POST', 'COLLECTION_DISPOSITION_POST', 'COLLECTION_VOID', 'FINANCIAL_CASE_CLOSE', 'CLAIM_ITEM_HIGH_IMPACT_CHANGE',
   'EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'UNOWNED_EXPENSE_RECORD',
+  'UNOWNED_EXPENSE_TRANSFER', 'OFFICE_LOSS_RECORD', 'MANUAL_JOURNAL_ENTRY', 'JOURNAL_ENTRY_REVERSAL', // S16-A, S33-A: belgeli ve iki onaylı
 ]);
 export const staffSecondApproverMayDecide = (req: { actionCode: string }): boolean => STAFF_SECOND_APPROVER_ACTIONS.has(req.actionCode);
 
