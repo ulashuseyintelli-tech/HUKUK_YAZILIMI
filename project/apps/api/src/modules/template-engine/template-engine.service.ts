@@ -37,7 +37,7 @@ import {
 } from './case-document-requirements';
 import { executionOrderNoticeText, pledgeExecutionOrderNoticeText, type OfficialTextKey } from './official-notice-texts';
 import { mortgageDeedNature, readPledgeRows, type PledgeInfo } from '../case-collateral/pledge-record';
-import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNoticeText, pledgePathOf, resolveExecutionOrderPath, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type ExecutionOrderPath, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
+import { executionPathLabel, filingExecutionPath, isCambioBankruptcy, isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNoticeText, pledgePathOf, resolveExecutionOrderPath, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type ExecutionOrderPath, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
 import { hasPendingInterestDeclaration } from './case-output-boundary';
 import {
   interestRateUnverifiedError,
@@ -66,7 +66,7 @@ import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { amountInWords } from './amount-in-words';
 import { companyAccusedWarning, companyDrawerComplaint, complaintCheckProblems, pickComplaintCheck } from './check-complaint-gate';
-import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeTitle, fullAddressLine } from './document-party';
+import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeAccount, executionOfficeTitle, fullAddressLine } from './document-party';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
@@ -229,6 +229,10 @@ export interface TemplateData {
   filingDate: string;
   executionNumber?: string;
   executionOffice: { name: string; city: string; uyapCode?: string };
+  /** Ödeme / icra emrinde paranın yatırılacağı daire hesabı; UYAP biçimlerine taşınmaz. */
+  executionOfficeAccount?: { bank: string; iban: string };
+  /** Kambiyo senetlerine özgü iflas yolu (`executionPath` yalnız IFLAS der). */
+  cambioBankruptcy?: true;
   creditors: Array<{ 
     type: 'INDIVIDUAL' | 'COMPANY'; 
     name: string; 
@@ -455,6 +459,8 @@ const creditorBlock = (creditors: TemplateData['creditors']): string =>
 
 /** Takip talebinin dayandığı maddeler; bütün biçimlerde aynıdır. */
 const REQUEST_ARTICLES: Partial<Record<ProceedingKind, string>> = { ILAMLI: '(İİK m.8, 32 vd.)', NAFAKA: '(İİK m.8, 32 vd.)', KAMBIYO_CEK: '(İİK m.8, 58, 167 vd.)', KAMBIYO_SENET: '(İİK m.8, 58, 167 vd.)' };
+/// <remarks>Çağrıldığı yerler: generateTakipTalebiPdfFormatted(), generateTakipTalebiWordFormatted(), replaceVariables().</remarks>
+const requestArticles = (data: TemplateData): string => (data.cambioBankruptcy ? REQUEST_ARTICLES.KAMBIYO_SENET : REQUEST_ARTICLES[data.proceedingSelection?.kind as ProceedingKind]) ?? '(İİK m.8, 58)';
 
 /** İmza bölümünün ilk satırı: sondaki girintili satırlar, üstlerindeki tarih ya da istem satırı ve ondan önceki son metin (ihtar). İmza yoksa satır sayısı. */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.textToPdf(), textToWord().</remarks>
@@ -969,6 +975,8 @@ export class TemplateEngineService {
       filingDate,
       executionNumber: caseRecord.executionFileNumber || undefined,
       executionOffice: { name: caseRecord.executionOffice?.name || '', city: caseRecord.executionOffice?.city || '', uyapCode: caseRecord.executionOffice?.uyapCode },
+      ...(documentType === 'odeme-emri' || documentType === 'icra-emri' ? { executionOfficeAccount: executionOfficeAccount(caseRecord.executionOffice) } : {}),
+      ...(documentType === 'takip-talebi' && isCambioBankruptcy(classificationSource) ? { cambioBankruptcy: true as const } : {}),
       ...(draftIdentityNotice ? { draftIdentityNotice } : {}),
       creditors: creditorClients.map((client: any) => {
         const c = { client };
@@ -1348,6 +1356,13 @@ export class TemplateEngineService {
     return split;
   }
 
+  /** Takip talebinin 9. maddesi: kambiyo senetlerine özgü yol adıyla yazılır (İİK m. 167). */
+  /// <remarks>Çağrıldığı yerler: replaceVariables(), generateTakipTalebiPdfFormatted(), generateTakipTalebiWordFormatted().</remarks>
+  private requestPathLabel(data: TemplateData): string {
+    const kind = data.proceedingSelection?.kind;
+    return executionPathLabel(data.executionPath, Boolean(data.cambioBankruptcy) || kind === 'KAMBIYO_CEK' || kind === 'KAMBIYO_SENET');
+  }
+
   /** Takip talebinin 8. maddesindeki senet / çek satırları; Word ve PDF aynı metni basar. */
   /// <remarks>Çağrıldığı yerler: generateTakipTalebiPdfFormatted(), generateTakipTalebiWordFormatted(), renderTemplate() (checkLines).</remarks>
   private formatTakipTalebiInstrumentText(data: TemplateData): string {
@@ -1359,18 +1374,19 @@ export class TemplateEngineService {
         ? `${instrument.amount} ${this.getCurrencySymbol(instrument.currency || data.totals.currency)}`
         : `${this.formatMoney(data.totals.principal)} ${this.getCurrencySymbol(data.totals.currency)}`;
 
+      const number = instrument.instrumentNo || instrument.serialNo;
       if (instrument.type === 'CEK') {
         const bankText = `${instrument.bankName || ''} ${instrument.branchName || ''}`;
-        const number = instrument.instrumentNo || instrument.serialNo;
         return [
           `${amountAndCurrency} ÇEK ALACAĞI`,
           ...(number ? [`Çek No: ${number}`] : []),
           ...(bankText.trim() ? [`Banka: ${bankText}`] : []),
+          ...(instrument.issueDate ? [`Düzenleme Tarihi: ${this.formatDate(instrument.issueDate)}`] : []),
           ...(instrument.presentationDate ? [`İbraz Tarihi: ${this.formatDate(instrument.presentationDate)}`] : []), // ibraz edilmemiş çekte satır yoktur
         ].join('\n');
       }
 
-      return `${amountAndCurrency} SENET/BONO ALACAĞI\nVade Tarihi: ${instrument.dueDate ? this.formatDate(instrument.dueDate) : ''}\nDüzenleme Tarihi: ${instrument.issueDate ? this.formatDate(instrument.issueDate) : ''}`;
+      return `${amountAndCurrency} SENET/BONO ALACAĞI${number ? `\nSenet No: ${number}` : ''}\nVade Tarihi: ${instrument.dueDate ? this.formatDate(instrument.dueDate) : ''}\nDüzenleme Tarihi: ${instrument.issueDate ? this.formatDate(instrument.issueDate) : ''}`;
     }).join('\n\n');
   }
   
@@ -1409,7 +1425,7 @@ export class TemplateEngineService {
     // Soru 10-B: UYAP kodu doğrulanmamış faizi isteyen taslağın yalnız XML / UDF biçimi durur
     if (isUyapFileFormat(format)) assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
     if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertDraftPenaltyWritten(claimItems, draft.draftPenaltyNotice ?? (draft.draftExcludedItems?.length ? DRAFT_EXCLUDED_PENALTY_NOTICE : undefined));
-    const resolved: TemplateData = documentType === 'takip-talebi' ? { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) } : { ...draft, interestInfo };
+    const resolved: TemplateData = documentType === 'takip-talebi' ? { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)), ...(isCambioBankruptcy(draftPaymentOrderSource(data)) ? { cambioBankruptcy: true as const } : {}) } : { ...draft, interestInfo };
     const texts = this.draftTextsOf(resolved, documentType);
     if (texts.length === 0) return resolved;
     const approved = await readApprovedTexts(this.prisma, tenantId);
@@ -1492,11 +1508,13 @@ export class TemplateEngineService {
 
   private replaceVariables(source: string, data: TemplateData): string {
     let content = this.expandCreditors(source, data.creditors);
-    content = content.replace(/\{\{checkLines\}\}/g, () => this.formatTakipTalebiInstrumentText(data) || `${this.formatMoney(data.totals.principal)} ${this.getCurrencySymbol(data.totals.currency)} ÇEK ALACAĞI`);
+    content = content.replace(/\{\{checkLines\}\}/g, () => this.formatTakipTalebiInstrumentText(data) || `${this.formatMoney(data.totals.principal)} ${this.getCurrencySymbol(data.totals.currency)} ${data.proceedingSelection?.kind === 'KAMBIYO_SENET' ? 'SENET/BONO' : 'ÇEK'} ALACAĞI`);
     content = content.replace(/\{\{fileNumber\}\}/g, () => data.fileNumber || '');
     content = content.replace(/\{\{executionNumber\}\}/g, () => data.executionNumber || BLANK_EXECUTION_NUMBER);
     content = content.replace(/\{\{filingDate\}\}/g, () => this.formatDate(data.filingDate));
     content = content.replace(/\{\{executionOffice\.title\}\}/g, () => executionOfficeTitle(data.executionOffice));
+    const { bank, iban } = data.executionOfficeAccount ?? executionOfficeAccount();
+    content = content.replace(/\{\{executionOffice\.account\}\}/g, () => `${bank}\n                  IBAN: ${iban}`);
     content = content.replace(/\{\{executionOffice\.name\}\}/g, () => data.executionOffice.name);
     content = content.replace(/\{\{executionOffice\.city\}\}/g, () => data.executionOffice.city);
     content = content.replace(/\{\{totals\.principal\}\}/g, () => this.formatMoney(data.totals.principal));
@@ -1572,7 +1590,7 @@ export class TemplateEngineService {
       content = content.replace(/^.*\{\{leaseInfo\.[a-zA-Z]+\}\}.*\n/gm, ''); // kira bilgisi yoksa satırları basılmaz
     }
     // Takip yolu
-    content = content.replace(/\{\{executionPath\}\}/g, () => executionPathLabel(data.executionPath));
+    content = content.replace(/\{\{executionPath\}\}/g, () => this.requestPathLabel(data));
     
     // Çek/Senet (instrument) bilgileri
     const instrument = data.instrumentInfo;
@@ -1941,9 +1959,7 @@ Telefon:{{lawyer.phone}} - Faks:{{lawyer.fax}}
 
 8-Tevdi edilen senet (Poliçe, emre muharrer senet, çek) in tarih ve numarası, özeti, senede dayalı değilse borcun sebebi:
 
-{{#each claimItems}}
-{{amount}} {{currency}} BONO/SENET ALACAĞI{{#if dueDate}} (Vade Tarihi:{{dueDate}}){{/if}}
-{{/each}}
+{{checkLines}}
 
 EK: Senet aslı
 
@@ -2198,6 +2214,8 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
 {{claimDemand}}
 
+ÖDEME HESABI    : {{executionOffice.account}}
+
                               *****
 
 ${paymentOrderNoticeText('ILAMSIZ')}
@@ -2250,6 +2268,8 @@ TOPLAM          : {{totals.total}} {{totals.currency}}
 
 {{claimDemand}}
 
+ÖDEME HESABI    : {{executionOffice.account}}
+
                               *****
 
 ${paymentOrderNoticeText('KAMBIYO')}
@@ -2298,6 +2318,8 @@ ALACAĞIN TUTARI :
 TOPLAM          : {{totals.total}} {{totals.currency}}
 
 {{claimDemand}}
+
+ÖDEME HESABI    : {{executionOffice.account}}
 
                               *****
 
@@ -2359,6 +2381,8 @@ NAFAKA ALACAĞI  :
 TOPLAM          : {{totals.total}} {{totals.currency}}
 
 {{claimDemand}}
+
+ÖDEME HESABI    : {{executionOffice.account}}
 
                               *****
 
@@ -2958,7 +2982,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     }
     
     // Takip yolu
-    const executionPath = executionPathLabel(data.executionPath);
+    const executionPath = this.requestPathLabel(data);
 
     const docDefinition: TDocumentDefinitions = {
       content: [
@@ -3029,7 +3053,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
               // Madde 9 - Takip yolu
               [
                 { text: '9-Alacaklının takip yollarından hangisini seçtiği:', style: 'label' },
-                { text: `: ${executionPath}`, style: 'valueBold' }
+                { text: executionPath, style: 'valueBold' }
               ],
             ]
           },
@@ -3050,7 +3074,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
           stack: [
             // Alt kısım - talep metni
             {
-              text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. ${REQUEST_ARTICLES[data.proceedingSelection?.kind as ProceedingKind] ?? '(İİK m.8, 58)'}`,
+              text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. ${requestArticles(data)}`,
               style: 'content',
               margin: [0, 8, 0, 3] as [number, number, number, number]
             },
@@ -3240,7 +3264,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     }
     
     // Takip yolu
-    const executionPath = executionPathLabel(data.executionPath);
+    const executionPath = this.requestPathLabel(data);
 
     // Metni satırlara bölerek Paragraph dizisi oluştur
     const textToParagraphs = (text: string, fontSize: number = 16): Paragraph[] => {
@@ -3281,7 +3305,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
         createTableRow('6-Takip, ilâma veya ilâm hükmündeki belgeye müstenit ise ilâm veya belgeyi veren makamın adı, ilâm veya belgenin tarihi, numarası ve özeti:', courtText),
         createTableRow('7-Adî veya hasılat kiralarına ait takip talebi:', leaseText),
         createTableRow('8-Tevdi edilen senet (Poliçe, emre muharrer senet, çek) in tarih ve numarası, özeti, senede dayalı değilse borcun sebebi:', instrumentText),
-        createTableRow('9-Alacaklının takip yollarından hangisini seçtiği:', `: ${executionPath}`),
+        createTableRow('9-Alacaklının takip yollarından hangisini seçtiği:', executionPath),
       ]
     });
 
@@ -3314,7 +3338,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
           table,
           // Alt kısım
           new Paragraph({
-            children: [new TextRun({ text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. ${REQUEST_ARTICLES[data.proceedingSelection?.kind as ProceedingKind] ?? '(İİK m.8, 58)'}`, size: 18, font: 'Courier New' })],
+            children: [new TextRun({ text: `Yukarıda yazdığım hakkımın alınmasını talep ederim. ${requestArticles(data)}`, size: 18, font: 'Courier New' })],
             keepNext: true,
             spacing: { before: 150 }
           }),
@@ -4241,6 +4265,8 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       claimItems: data.claimItems,
       totals: data.totals,
       executionOffice: data.executionOffice,
+      ...(data.executionOfficeAccount ? { executionOfficeAccount: data.executionOfficeAccount } : {}),
+      ...(data.cambioBankruptcy ? { cambioBankruptcy: true } : {}),
       caseType: data.caseType,
       subCategory: data.subCategory,
       executionPath: data.executionPath,
@@ -4256,7 +4282,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       collateralInfo: data.collateralInfo ?? null,
       ...(data.estateInfo ? { estateInfo: data.estateInfo } : {}),
       ...(data.penaltyNote ? { penaltyNote: data.penaltyNote } : {}),
-      sablonSurumu: 'R06I', // şablon metni değişti: önceki metinle saklanmış belge yeniden verilmez
+      sablonSurumu: 'R06I-2', // şablon metni değişti: önceki metinle saklanmış belge yeniden verilmez
       filingDate: (data as any).filingDate ?? null,
       executionNumber: (data as any).executionNumber ?? null,
     };

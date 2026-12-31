@@ -58,6 +58,14 @@ export function pledgeExecutionOrderNoticeText(path: 'IPOTEK' | 'TASINIR_REHNI')
 const OBJECTION_GROUNDS =
   'borcunuz olmadığı veya malın yedinizde bulunmadığı, haciz ihbarnamesinin tebliğinden önce borcun ödendiği, malın istihlak edildiği veya kusurunuz olmaksızın telef olduğu, malın borçluya ait olmadığı veya size rehnedildiği ya da alacağın borçluya veya emrettiği yere verildiği gibi bir iddianız varsa';
 
+/** Maaş ve ücret haczinde işverene yazılan kanuni ödevler (m. 355, 356). Belgeye yalnız onaylıysa basılır. */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - TemplateService.getSeizureNoticeTemplate() (maaş haczi); officialText()
+/// </remarks>
+export const salarySeizureNoticeText = (): string =>
+  'İİK m. 355 gereğince haczin icra edildiğini ve borçlunun maaş ve ücretinin miktarını en geç bir hafta içinde icra dairesine bildirmeniz; borç bitinceye kadar haczolunan miktarı kesip hemen icra dairesine göndermeniz; borçlunun maaş, ücret veya görevindeki değişikliği ya da hizmetine son verildiğini derhal icra dairesine bildirmeniz gerekir. İİK m. 356 gereğince kesilmeyen veya ilk vasıta ile gönderilmeyen para, ayrıca mahkemeden hüküm alınmasına gerek kalmaksızın, sorumluların maaşlarından veya sair mallarından alınır.';
+
 export type GarnishmentNoticeStage = '89_1' | '89_2' | '89_3';
 
 /** Haciz ihbarnamelerinin ihtar paragrafı (m. 89; Yönetmelik m. 42-44; Örnek 20, 21, 21/a). */
@@ -108,7 +116,7 @@ export const garnishmentStatute = (stage: GarnishmentNoticeStage): { readonly ti
     ? { title: 'İcra ve İflas Kanunu m. 89, 3-5. fıkralar', paragraphs: ARTICLE_89_PARAGRAPHS.slice(1) }
     : { title: 'İcra ve İflas Kanunu m. 89, 2-5. fıkralar', paragraphs: ARTICLE_89_PARAGRAPHS };
 
-export type OfficialTextKey = `ODEME_EMRI_${PaymentOrderPath}` | 'ICRA_EMRI_PARA' | 'ICRA_EMRI_NAFAKA' | 'ICRA_EMRI_IPOTEK' | 'ICRA_EMRI_TASINIR_REHNI' | `IHBARNAME_${GarnishmentNoticeStage}`;
+export type OfficialTextKey = `ODEME_EMRI_${PaymentOrderPath}` | 'ICRA_EMRI_PARA' | 'ICRA_EMRI_NAFAKA' | 'ICRA_EMRI_IPOTEK' | 'ICRA_EMRI_TASINIR_REHNI' | `IHBARNAME_${GarnishmentNoticeStage}` | 'MAAS_HACZI';
 
 export interface OfficialTextVersion {
   /** Metin değişince artar; `digest` uymuyorsa test düşer. */
@@ -139,6 +147,7 @@ export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTe
   IHBARNAME_89_1: pending('2026-12-31.1', '00236acedac55b5f', 'İİK m. 89/1-5; Yönetmelik m. 42, Örnek 20'),
   IHBARNAME_89_2: pending('2026-12-31.1', '60147d9b275007da', 'İİK m. 89/3; Yönetmelik m. 43, Örnek 21'),
   IHBARNAME_89_3: pending('2026-12-31.1', '638c1a2f11fb6e35', 'İİK m. 89/3; Yönetmelik m. 44, Örnek 21/a'),
+  MAAS_HACZI: pending('2027-01-01.1', 'a0421d9d45e29a0c', 'İİK m. 355, 356'),
 });
 
 /** Sürüm kaydının kapsadığı tam metin. */
@@ -147,6 +156,7 @@ export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTe
 ///  - officialTextDigest(); onay ekranı ve sürüm testi
 /// </remarks>
 export function officialText(key: OfficialTextKey): string {
+  if (key === 'MAAS_HACZI') return salarySeizureNoticeText();
   if (key === 'ICRA_EMRI_PARA') return executionOrderNoticeText('PARA');
   if (key === 'ICRA_EMRI_NAFAKA') return executionOrderNoticeText('NAFAKA');
   if (key === 'ICRA_EMRI_IPOTEK') return pledgeExecutionOrderNoticeText('IPOTEK');
@@ -175,6 +185,7 @@ const TITLES: Readonly<Record<OfficialTextKey, string>> = Object.freeze({
   IHBARNAME_89_1: '89/1 haciz ihbarnamesi ihtarı (Örnek 20)',
   IHBARNAME_89_2: '89/2 haciz ihbarnamesi ihtarı (Örnek 21)',
   IHBARNAME_89_3: '89/3 haciz ihbarnamesi ihtarı (Örnek 21/a)',
+  MAAS_HACZI: 'Maaş ve ücret haczi müzekkeresi: işverenin ödevleri',
 });
 
 /// <remarks>Çağrıldığı yerler: documentText() → Ayarlar > Belge Metinleri ve onay bekleyen metin uyarıları.</remarks>

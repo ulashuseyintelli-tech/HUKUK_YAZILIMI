@@ -196,8 +196,20 @@ export const EXECUTION_PATH_UNCLEAR_CODE = 'TAKIP_YOLU_BELIRSIZ';
 const EXECUTION_PATH_LABELS: Readonly<Record<string, string>> = {
   HACIZ: 'HACİZ', HACIZ_TAHLIYE: 'HACİZ, TAHLİYE', TAHLIYE: 'TAHLİYE', IFLAS: 'İFLAS', REHIN: 'REHİN', IPOTEK: 'İPOTEK',
 };
-/** Takip talebinin 9. maddesinde yazan ad (metin, PDF ve Word aynı adı basar). */
-export const executionPathLabel = (path: string | null | undefined): string => EXECUTION_PATH_LABELS[path || 'HACIZ'] ?? String(path);
+const KAMBIYO_PATH_LABELS: Readonly<Record<string, string>> = { HACIZ: 'KAMBİYO SENETLERİNE MAHSUS HACİZ YOLU', IFLAS: 'KAMBİYO SENETLERİNE MAHSUS İFLAS YOLU' };
+/** Takip talebinin 9. maddesinde yazan ad (metin, PDF ve Word aynı adı basar). `kambiyo`: senede özgü yol seçilmiş (İİK m. 167). */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.requestPathLabel().</remarks>
+export const executionPathLabel = (path: string | null | undefined, kambiyo = false): string =>
+  (kambiyo ? KAMBIYO_PATH_LABELS[path || 'HACIZ'] : undefined) ?? EXECUTION_PATH_LABELS[path || 'HACIZ'] ?? String(path);
+
+/** Alacaklı kambiyo senetlerine özgü iflas yolunu mu seçmiş; adi iflastan yalnız kayıttaki tür ayırır. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), resolveDraftInterest().</remarks>
+export function isCambioBankruptcy(source: PaymentOrderSource): boolean {
+  const marks = specialMarks(source);
+  if (marks.has('IFLAS_ADI')) return false;
+  const kambiyo = Boolean(source.formType?.isKambiyo) || selectedLabels(source).some((label) => KAMBIYO_LABELS.has(label));
+  return marks.has('IFLAS_KAMBIYO') || (marks.has('IFLAS') && kambiyo);
+}
 
 /**
  * Takip talebinin 9. maddesine ("hangi takip yolunu seçtiği") yazılacak yol; ödeme emrinin süresiyle aynı kayıtlardan okunur.

@@ -163,6 +163,7 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
       'Banka: Birinci Banka Merkez\n' +
       'İbraz Tarihi: 02.01.2026\n\n' +
       '500,00 EUR SENET/BONO ALACAĞI\n' +
+      'Senet No: SENET-2\n' +
       'Vade Tarihi: 01.02.2026\n' +
       'Düzenleme Tarihi: 02.12.2025',
     );

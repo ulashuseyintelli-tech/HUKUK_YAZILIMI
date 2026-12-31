@@ -29,7 +29,7 @@ const SAMPLES: Readonly<Record<Exclude<WrittenTextKey, 'ISLEMIS_FAIZ' | 'TASLAK_
   FAIZ_DONEMLI_ORAN: { ...INPUT, lines: [contract({ agreedPeriods: [{ from: FILING, rate: 30 }, { from: '2026-07-01', rate: 36 }] })] },
   FAIZ_ORAN_DONEMLERI: { ...INPUT, accrued: [{ claimItemId: 'A', amount: 777.43, currency: 'TRY', label: 'A faturası', periods: [{ from: '2025-11-01', rate: 9 }, { from: '2026-01-01', rate: 24 }] }] },
   DOVIZ_TL_IKI_DONEM: {
-    ...INPUT, info: { ...INFO, onTlEquivalent: true }, fxAccrued: [{ claimItemId: 'A', amount: 49.32, currency: 'USD', label: 'A faturası', periods: [{ from: '2026-01-10', rate: 3 }] }],
+    ...INPUT, info: { ...INFO, onTlEquivalent: true }, fxAccrued: [{ claimItemId: 'A', amount: 3.77, principal: 777.43, currency: 'USD', label: 'A faturası', periods: [{ from: '2026-01-10', rate: 3 }] }],
   },
 };
 
