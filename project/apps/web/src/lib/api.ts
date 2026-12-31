@@ -6804,8 +6804,10 @@ export const CollectionStatusLabels: Record<CollectionStatus, string> = {
 export interface CaseFinanceSummaryDTO {
   caseId: string;
   currency: string;
+  /** Toplamlar ve kırılımlar yalnız dosyanın para birimindedir; ötekiler otherCurrencyTotals'tadır. */
   totalDues: number;
   totalCollections: number;
+  otherCurrencyTotals: Array<{ currency: string; totalDues: number; totalCollections: number }>;
   /** Bugünkü kalan borç (borç raporuyla aynı hesap). null: hesaplanamadı, 0 değildir; neden unavailableReason'dadır. */
   balance: number | null;
   unavailableReason?: string;

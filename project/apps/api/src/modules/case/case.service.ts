@@ -6262,11 +6262,21 @@ export class CaseService {
     // K3-L: mahsubu bekletilen tahsilat bakiyeden DÜŞÜLMEZ; ayrı gösterilir.
     const collections = confirmedCollections.filter((c) => !allocationHold.collectionIds.has(c.id));
 
-    const totalDues = dues.reduce((sum, d) => sum + Number(d.amount), 0);
-    const totalCollections = collections.reduce((sum, c) => sum + Number(c.amount), 0);
+    // Toplamlar yalnız dosyanın para birimindedir; öteki para birimleri ayrı satırda durur, birbirine eklenmez.
+    const currency = caseExists.currency || "TRY";
+    const inCurrency = <T extends { currency: string | null }>(rows: T[], code: string) => rows.filter((row) => (row.currency || currency) === code);
+    const sum = (rows: Array<{ amount: unknown }>) => rows.reduce((total, row) => total + Number(row.amount), 0);
+    const otherCurrencyTotals = [...new Set([...dues, ...collections].map((row) => row.currency || currency))]
+      .filter((code) => code !== currency)
+      .sort()
+      .map((code) => ({ currency: code, totalDues: sum(inCurrency(dues, code)), totalCollections: sum(inCurrency(collections, code)) }));
+    const caseDues = inCurrency(dues, currency);
+    const caseCollections = inCurrency(collections, currency);
+    const totalDues = sum(caseDues);
+    const totalCollections = sum(caseCollections);
 
     // Group dues by type
-    const duesByType = dues.reduce((acc, d) => {
+    const duesByType = caseDues.reduce((acc, d) => {
       const existing = acc.find((x) => x.type === d.type);
       if (existing) {
         existing.amount += Number(d.amount);
@@ -6278,7 +6288,7 @@ export class CaseService {
     }, [] as Array<{ type: string; amount: number; count: number }>);
 
     // Group collections by channel
-    const collectionsByChannel = collections.reduce((acc, c) => {
+    const collectionsByChannel = caseCollections.reduce((acc, c) => {
       const existing = acc.find((x) => x.channel === c.channel);
       if (existing) {
         existing.amount += Number(c.amount);
@@ -6289,7 +6299,6 @@ export class CaseService {
       return acc;
     }, [] as Array<{ channel: string; amount: number; count: number }>);
 
-    const currency = caseExists.currency || "TRY";
     const { interest, others } = await readCaseDebt(this.canonicalCaseBalance, tenantId, caseId, currency, turkeyToday());
     const verified = await this.collectionService.allocationVerified(tenantId, caseId);
     const unavailableReason = debtUnavailableReason(interest) ?? (verified ? undefined : UNVERIFIED_SPLIT_REASON);
@@ -6303,6 +6312,7 @@ export class CaseService {
       balance: verified && interest.available ? interest.totals?.remainingDebt ?? null : null,
       ...(unavailableReason ? { unavailableReason } : {}),
       otherCurrencies: verified ? others : others.map((row) => ({ ...row, remainingDebt: null, reason: row.reason ?? UNVERIFIED_SPLIT_REASON })),
+      otherCurrencyTotals,
       duesByType,
       collectionsByChannel,
     };
