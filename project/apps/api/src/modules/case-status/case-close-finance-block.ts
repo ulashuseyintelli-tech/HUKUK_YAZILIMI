@@ -5,6 +5,7 @@ import { LIVE_LEDGER_PAYMENT, type CaseBalanceReader } from '../interest-engine/
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { findActiveCollectionAllocationHolds } from '../collection/collection-allocation-hold';
+import { loadCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import { hasPendingCollectionVoid } from '../collection/collection-pending-void';
 import { FINANCIAL_CASE_CLOSE_STATUSES, INTEREST_GATED_CLOSE_STATUSES } from './financial-case-close.constants';
 
@@ -29,6 +30,21 @@ async function collectedAmountsExplained(db: Prisma.TransactionClient, tenantId:
   return items.every((item) => toCents(Number(item.collectedAmount ?? 0)) === toCents(byItem.get(item.id) ?? 0));
 }
 
+/** Dosyanın her para birimindeki avans bakiyesi kendi hareketleriyle açıklanıyor mu? Para birimi tutarsız hareket varsa açıklanmamış sayılır. */
+async function advanceExplained(db: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<boolean> {
+  const accounts = await db.caseBalance.findMany({ where: { tenantId, caseId }, select: { id: true, balance: true, currency: true } });
+  for (const account of accounts) {
+    try {
+      const ownership = await loadCaseOwnership(db, { tenantId, caseId, caseBalanceId: account.id });
+      const difference = ownership?.balanceDifference(account);
+      if (!difference || !difference.isZero()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Kapatmayı engelleyen mali neden; yoksa null. Yalnız okur. Hesap hata verirse bakiye açıklanamamış sayılır. Tahsilatı olmayan dosyada
  * yazılmamış faiz engel değildir: o dosya soru 19-A gereği avukat onayına gider.
@@ -44,6 +60,7 @@ export async function closeFinanceBlock(db: Prisma.TransactionClient, balances: 
   if (await hasPendingCollectionVoid(db, tenantId, caseId)) return `${REFUSED}bir tahsilatın iptali onay bekliyor; iptal kesinleşirse borç yeniden doğar. Önce iptal talebini sonuçlandırın.`;
   if ((await findActiveCollectionAllocationHolds(db, tenantId, caseId)).length > 0) return `${REFUSED}mahsubu bekleyen tahsilat var. Önce tahsilatın mahsubunu tamamlayın ya da tahsilatı iptal edin.`;
   if (await hasUnledgeredCollection(db, { tenantId, caseIds: [caseId] })) return `${REFUSED}bakiye açıklanamıyor. ${UNLEDGERED_COLLECTION_REASON}`;
+  if (!(await advanceExplained(db, tenantId, caseId))) return `${REFUSED}avans hesabının bakiyesi kayıtlı avans hareketleriyle uyuşmuyor. Önce Masraf Avansı Hareketleri bölümünde farkın nedenini kaydedin.`;
   let explained = false;
   try {
     explained = (await collectedAmountsExplained(db, tenantId, caseId)) && (await caseAllocationVerified(db, balances, { tenantId, caseId }));
