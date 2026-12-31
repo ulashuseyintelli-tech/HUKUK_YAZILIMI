@@ -46,7 +46,8 @@ export function assertNafakaClaimChange(key: unknown, next: { itemType: unknown;
   const month = nafakaMonthOf(String(key));
   if (next.itemType !== 'PRINCIPAL') reject('NAFAKA_KALEM_TURU', `${month} nafakasının kalem türü değiştirilemez. Kalem yanlışsa iptal edip doğru türle yeniden ekleyin.`);
   if (next.currency && next.currency !== 'TRY') reject('NAFAKA_PARA_BIRIMI', 'Nafaka alacağı yalnız Türk Lirası olarak yazılır.');
-  if (next.dueDate && dayOf(next.dueDate as string) < `${month}-01`) reject('NAFAKA_VADESI_AYDAN_ONCE', `${month} nafakasının vadesi o aydan önce olamaz.`);
+  if (!next.dueDate) reject('NAFAKA_VADESI_GEREKLI', `${month} nafakasının vadesi boşaltılamaz; doğru günü yazın.`);
+  if (dayOf(next.dueDate as string) < `${month}-01`) reject('NAFAKA_VADESI_AYDAN_ONCE', `${month} nafakasının vadesi o aydan önce olamaz.`);
   assertNafakaInterestStart(key, next.dueDate, next.interestStartDate);
 }
 

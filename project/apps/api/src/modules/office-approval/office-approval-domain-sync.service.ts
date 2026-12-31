@@ -1257,14 +1257,14 @@ export class OfficeApprovalDomainSyncService {
     if (Object.prototype.hasOwnProperty.call(patch, 'interestType')) data.interestType = patch.interestType;
     if (Object.prototype.hasOwnProperty.call(patch, 'interestTypeCode')) data.interestTypeCode = patch.interestTypeCode;
     if (patch.interestRate !== undefined) data.interestRate = patch.interestRate;
-    // An explicit null clears the approved interest field. Omission preserves the stored value.
+    // An explicit null clears the approved date field. Omission preserves the stored value.
     if (patch.interestStartDate !== undefined) {
       data.interestStartDate = patch.interestStartDate === null ? null : new Date(String(patch.interestStartDate));
     }
     if (patch.interestEndDate !== undefined) {
       data.interestEndDate = patch.interestEndDate === null ? null : new Date(String(patch.interestEndDate));
     }
-    if (patch.dueDate) data.dueDate = new Date(String(patch.dueDate));
+    if (patch.dueDate !== undefined) data.dueDate = patch.dueDate === null ? null : new Date(String(patch.dueDate));
     if (patch.interestAccrualStatus) data.interestAccrualStatus = patch.interestAccrualStatus;
     if (patch.interestStartDateProvenance !== undefined) {
       data.interestStartDateProvenance = patch.interestStartDateProvenance;

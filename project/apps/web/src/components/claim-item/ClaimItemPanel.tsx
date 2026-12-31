@@ -1289,7 +1289,7 @@ function EditMetadataModal({
         referenceNo: form.referenceNo || undefined,
         sortOrder: form.sortOrder !== "" ? parseInt(form.sortOrder, 10) : undefined,
       };
-      if (form.dueDate !== initialHighImpact.dueDate) payload.dueDate = form.dueDate || undefined;
+      if (form.dueDate !== initialHighImpact.dueDate) payload.dueDate = form.dueDate || null; // boş vade açık null gider; yoksa sessizce yok sayılırdı
       if (requestNoInterest) {
         Object.assign(payload, {
           interestType: null,

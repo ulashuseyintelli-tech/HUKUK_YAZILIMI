@@ -251,7 +251,7 @@ export class ClaimItemService {
     if (Object.prototype.hasOwnProperty.call(normalizedPatch, 'interestRate')) updateData.interestRate = normalizedPatch.interestRate;
     if (dto.interestStartDate) updateData.interestStartDate = new Date(dto.interestStartDate);
     if (dto.interestEndDate) updateData.interestEndDate = new Date(dto.interestEndDate);
-    if (dto.dueDate) updateData.dueDate = new Date(dto.dueDate);
+    if (dto.dueDate !== undefined) updateData.dueDate = dto.dueDate === null ? null : new Date(dto.dueDate);
     if (normalizedPatch.interestAccrualStatus) updateData.interestAccrualStatus = normalizedPatch.interestAccrualStatus;
     if (dto.interestStartDateProvenance) updateData.interestStartDateProvenance = dto.interestStartDateProvenance;
     if (Object.prototype.hasOwnProperty.call(dto, 'attorneyFeeBasis') && dto.attorneyFeeBasis !== undefined) {

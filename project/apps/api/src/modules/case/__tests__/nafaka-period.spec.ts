@@ -39,6 +39,7 @@ describe('aylık nafaka kabul kuralları', () => {
     ['tür', { itemType: 'EXPENSE' }, 'türü değiştirilemez'],
     ['para birimi', { currency: 'USD' }, 'yalnız Türk Lirası'],
     ['vade aydan önce', { dueDate: '2025-12-31' }, 'o aydan önce olamaz'],
+    ['vade boş', { dueDate: null }, 'vadesi boşaltılamaz'],
     ['faiz vadeden önce', { interestStartDate: new Date('2026-01-04') }, 'vadesinden önce'],
   ])('kayıtlı nafaka kaleminde değişiklik: %s', (_ad, change, reason) => {
     const run = (key: string | null) => () => assertNafakaClaimChange(key, { itemType: 'PRINCIPAL', currency: 'TRY', dueDate: new Date('2026-01-05'), interestStartDate: '2026-01-05', ...change });
