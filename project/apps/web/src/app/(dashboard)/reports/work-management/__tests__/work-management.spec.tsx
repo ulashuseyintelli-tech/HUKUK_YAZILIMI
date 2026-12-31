@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WorkManagementPage from '../page';
+import { OFFICE_APPROVAL_DENIED } from '@/components/office-approval/status-labels';
 
 const getWorkManagement = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({ user: { tenantId: 't1', id: 'u1', role: 'ADMIN' }, loading: false }));
@@ -92,7 +93,7 @@ describe('İş yönetimi ve günlük özet', () => {
   it('kapsam daralınca eski onay kutusunu, açık ayrıntıları ve havuz verisini kaldırır', async () => {
     render(<WorkManagementPage />);
     fireEvent.click(await screen.findByRole('button', { name: /Dosya durumu değişikliği/ }));
-    await screen.findByText('Yetkiniz yok');
+    await screen.findByText(OFFICE_APPROVAL_DENIED);
     expect(screen.getByText(/yetkili olduğunuz gelen kutusu/)).toBeTruthy();
     getWorkManagement.mockResolvedValue({ ...report, data: { ...empty, byPool: null } });
     fireEvent.click(screen.getByRole('button', { name: 'Yenile' }));
@@ -106,12 +107,12 @@ describe('İş yönetimi ve günlük özet', () => {
   it('talep içeriği ve karar yetkisi ayrıntı açılırken yeniden okunur', async () => {
     render(<WorkManagementPage />);
     const open = await screen.findByRole('button', { name: /Dosya durumu değişikliği/ });
-    expect(screen.queryByText('Yetkiniz yok')).toBeNull();
+    expect(screen.queryByText(OFFICE_APPROVAL_DENIED)).toBeNull();
     fireEvent.click(open);
-    expect(await screen.findByText('Yetkiniz yok')).toBeTruthy();
+    expect(await screen.findByText(OFFICE_APPROVAL_DENIED)).toBeTruthy();
     expect(document.body.innerHTML).not.toContain('hidden-request-id');
     fireEvent.click(screen.getByRole('button', { name: 'Kapat' }));
-    expect(screen.queryByText('Yetkiniz yok')).toBeNull();
+    expect(screen.queryByText(OFFICE_APPROVAL_DENIED)).toBeNull();
   });
 
   it('20 üzerindeki görevleri kesmez, sunucunun en eski önce sırasını ve bilinen, sıfır, bilinmeyen süreleri korur', async () => {
