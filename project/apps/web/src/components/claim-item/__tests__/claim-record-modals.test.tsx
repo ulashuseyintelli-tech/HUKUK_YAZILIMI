@@ -247,6 +247,23 @@ describe("ödeme kuru", () => {
     }));
   });
 
+  it("kuru ödemenin kendisinde yazılan tahsilat satır olarak sunulmaz; nereden yazılacağı söylenir (D09-5)", async () => {
+    m.getCaseCollections.mockResolvedValue([
+      odeme("p1", "TRY"),
+      odeme("p2", "TRY", { allocationHold: { status: "HELD", ratePending: true } }),
+      odeme("p3", "TRY", { fxConversion: { rate: "40" } }),
+    ]);
+    await ac("usd", "Ödeme kuru");
+    expect(await screen.findAllByTestId(/^odeme-kuru-/)).toHaveLength(1);
+    expect(screen.getByRole("note")).toHaveTextContent("2 ödemenin kuru buradan yazılmaz");
+    expect(screen.getByRole("note")).toHaveTextContent("Ödemeler bölümünde");
+    cleanup();
+    m.getCaseCollections.mockResolvedValue([odeme("p2", "TRY", { allocationHold: { status: "HELD", ratePending: true } })]);
+    await ac("usd", "Ödeme kuru");
+    expect(await screen.findByRole("note")).toHaveTextContent("1 ödemenin kuru buradan yazılmaz");
+    expect(screen.queryByText(/kur gerektiren ödeme yok/)).toBeNull();
+  });
+
   it("mali izin yoksa ödeme listesi yerine nedeni yazılır; kur gönderilmez", async () => {
     m.getCaseCollections.mockRejectedValue({ response: { status: 403, data: { code: "CLIENT_FINANCE_SCOPE_DENIED", message: "x" } } });
     await ac("usd", "Ödeme kuru");
