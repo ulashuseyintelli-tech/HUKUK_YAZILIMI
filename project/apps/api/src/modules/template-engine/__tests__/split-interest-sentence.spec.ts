@@ -1,4 +1,4 @@
-import { MIXED_INTEREST_PENDING_MESSAGE, mixedInterestPendingMessage, SIDE_INTEREST_PENDING_MESSAGE, splitInterestDemand, splitInterestSentenceApproved } from '../split-interest-sentence';
+import { MIXED_INTEREST_PENDING_MESSAGE, mixedInterestPendingMessage, SIDE_INTEREST_PENDING_MESSAGE, splitInterestDemand, splitInterestSentenceApproved, withSplitInterestSentence } from '../split-interest-sentence';
 import { TemplateEngineService } from '../template-engine.service';
 
 /** Soru 53-A (owner kararı 27.12.2026): ayrı hesap ve ayrı cümle; saf kurallar. HTTP karşılığı: mixed-interest-demand.http spec'i. */

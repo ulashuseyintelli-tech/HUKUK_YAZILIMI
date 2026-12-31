@@ -63,7 +63,7 @@ describe('InterestEngineController.getCaseBalance (G4c-2)', () => {
 
   it.each([
     ['ayrım denetlenemiyorsa (veritabanı bağlı değil)', undefined],
-    ['ayrım doğrulanamıyorsa', { collection: { findMany: async () => [{ id: 'c1' }], findFirst: async () => null } }],
+    ['ayrım doğrulanamıyorsa', { case: { findFirst: async () => ({ currency: 'TRY' }) }, collection: { findMany: async () => [{ id: 'c1' }], findFirst: async () => null } }],
   ])('%s sonuç verilmez, nedeni yazılır; hesaplanamayan para birimi kendi nedenini korur', async (_ad, prisma) => {
     const compute = jest.fn().mockResolvedValue({
       ...fakeResult,
