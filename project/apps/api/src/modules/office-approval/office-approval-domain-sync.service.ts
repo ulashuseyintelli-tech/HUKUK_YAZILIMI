@@ -46,6 +46,9 @@ import {
   type FinancialCaseCloseSavedIntent,
 } from '../case-status/financial-case-close.constants';
 import { applyCaseStatusChange } from '../case-status/case-status.service';
+import { assertApprovedCloseClear } from '../case-status/case-close-interest-gate';
+import { lockCaseStatus } from '../case-status/pending-financial-close';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { interestWriteData, normalizeInterestWriteIntent } from '../claim-item/interest-write-admission';
 import { validateInterestAccrualState } from '../claim-item/interest-accrual-policy';
@@ -135,6 +138,8 @@ export class OfficeApprovalDomainSyncService {
     @Optional() private readonly domainEventIngestService?: DomainEventIngestService,
     @Optional() private readonly journalWriter?: AccountingJournalWriterService,
     @Optional() private readonly auditService?: AuditService,
+    // Bağlı değilse bakiye ölçülemez; tahsilatlı dosyanın kapanışı uygulanmaz (kapalı kural).
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   /**
@@ -571,6 +576,11 @@ export class OfficeApprovalDomainSyncService {
     await applyCaseStatusChange(tx, req.tenantId, intent.caseId, intent.status, req.approverUserId, intent.reason ?? undefined, {
       approvalRequestId: req.id,
       approvalAttempt: Number(req.retryCount) || 0,
+    }, async (locked) => {
+      // Soru 49-A: talepten sonra doğan iptal / mahsup / bakiye engeli onayı geri çevirir; talep beklemede kalır
+      const current = await lockCaseStatus(locked, req.tenantId, intent.caseId);
+      await assertApprovedCloseClear(locked, this.caseBalance, { tenantId: req.tenantId, caseId: intent.caseId, actorUserId: req.approverUserId, status: intent.status });
+      return current;
     });
 
     const done = await tx.officeApprovalRequest.updateMany({

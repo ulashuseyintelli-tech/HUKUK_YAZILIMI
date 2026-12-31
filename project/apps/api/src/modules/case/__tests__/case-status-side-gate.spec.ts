@@ -7,6 +7,7 @@
  *
  * Test deseni: case-update-fk-tenant.spec ile aynı (mock prisma + findOne override; findOne caseStatus döndürür).
  */
+import { cleanCloseFinance } from '../../../common/__tests__/clean-close-finance.mock';
 import { BadRequestException } from '@nestjs/common';
 import { CaseService } from '../case.service';
 import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
@@ -29,7 +30,7 @@ function setup(currentStatus = 'DERDEST') {
     court: { findFirst: jest.fn(async () => ({ id: 'crt-1' })) },
     executionOffice: { findFirst: jest.fn(async () => ({ id: 'off-1' })) },
     // soru 19-A: alacak kalemi ve bekletme yok → işlemiş faiz sorusu doğmaz
-    collectionAllocationHold: { findMany: jest.fn(async () => []) }, claimItem: { count: jest.fn(async () => 0) },
+    ...cleanCloseFinance(),
     case: { update: caseUpdate },
   }), { tenantId: 'tenant-1', viewers: ['user-1'] });
   return { service, caseUpdate };

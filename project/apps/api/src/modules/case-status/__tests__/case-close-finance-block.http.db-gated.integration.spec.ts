@@ -1,0 +1,178 @@
+// CaseModule grafiği pdf-poppler'a uzanır; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
+import { buildScopeApp, createScopeWorld, grantClientFinanceView, grantFinanceAuthority, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { CaseModule } from '../../case/case.module';
+import { CollectionModule } from '../../collection/collection.module';
+import { OfficeApprovalExecutorModule } from '../../office-approval/office-approval-executor.module';
+import { CaseStatusModule } from '../case-status.module';
+import { CaseStatusService } from '../case-status.service';
+
+/**
+ * Owner kararı 31.12.2026, soru 49-A: bekleyen ödeme iptali, mahsup ya da açıklanamayan bakiye varken dosya hiçbir yoldan kapatılmaz;
+ * onay da engeli aşmaz. Gerçek HTTP + gerçek faiz motoru + tek kullanımlık PostgreSQL.
+ */
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('S49 requires disposable TEST_DATABASE_URL in CI.');
+const describeDb = url ? describe : describe.skip;
+const CODE = 'CASE_CLOSE_FINANCE_BLOCKED';
+const REVIEW = 'CASE_CLOSE_FINANCE_SCOPE_REVIEW';
+
+describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
+  jest.setTimeout(300_000);
+  let db: PrismaClient;
+  let app: INestApplication;
+  let w: ScopeWorld;
+  let partner = '';
+  let clientId = '';
+  const http = scopeHttp(() => app);
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [CaseModule, CollectionModule, CaseStatusModule, OfficeApprovalExecutorModule]);
+  });
+  afterAll(async () => {
+    await app?.close();
+    await db.$disconnect();
+  });
+  beforeEach(async () => {
+    w = await createScopeWorld(db, 's49');
+    clientId = (await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik Alacaklı', type: 'COMPANY' } as never })).id;
+    await db.case.update({ where: { id: w.c.c1 }, data: { clientId, currency: 'TRY', caseStatus: 'DERDEST' } });
+    await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp } });
+    const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: 'INDIVIDUAL', name: 'Sentetik Borçlu' } as never });
+    await db.caseDebtor.create({ data: { caseId: w.c.c1, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
+    partner = (await db.user.create({ data: { tenantId: w.tA, email: `s49-${w.suffix}@example.test`, name: 'partner', surname: 'S49', role: 'USER' } })).id;
+    await db.lawyer.create({ data: { tenantId: w.tA, userId: partner, name: 'Av', surname: 'Ortak', isActive: true, lawyerRank: 'PARTNER', tckn: '10000000146' } });
+    await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { tckn: '20000000046' } });
+    await grantClientFinanceView(db, w.tA, clientId, [w.u.resp, partner]);
+    await grantFinanceAuthority(db, w.tA, w.u.resp, partner);
+  });
+
+  const item = (type: string, amount: number, extra: Record<string, unknown> = {}) => seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, type, amount, extra);
+  const change = (status: string, actor = w.u.resp) => http.post(actor, `/case-status/${w.c.c1}/change`, { status });
+  const row = () => db.case.findUniqueOrThrow({ where: { id: w.c.c1 }, select: { caseStatus: true, status: true, isArchived: true } });
+  const OPEN = { caseStatus: 'DERDEST', status: 'ACTIVE', isArchived: false };
+  const closeRequests = () => db.officeApprovalRequest.count({ where: { tenantId: w.tA, actionCode: 'FINANCIAL_CASE_CLOSE' } });
+  const collect = async () => {
+    const res = await http.post(w.u.resp, `/cases/${w.c.c1}/collections`, { idempotencyKey: `s49-${randomUUID()}`, amount: 777.43, currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA', date: '2026-10-01' });
+    expect([res.status, res.body.message]).toEqual([201, undefined]);
+    return res.body.id as string;
+  };
+  const requestVoid = async (id: string) => {
+    const res = await http.post(w.u.resp, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
+    expect(res.status).toBe(201);
+    return db.officeApprovalRequest.findFirstOrThrow({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
+  };
+
+  const ENGELLER: Array<[string, RegExp, () => Promise<unknown>]> = [
+    ['iptali onay bekleyen tahsilat', /iptali onay bekliyor/, async () => { await item('PRINCIPAL', 10_000, INTEREST_FREE); await requestVoid(await collect()); }],
+    ['mahsubu bekleyen tahsilat', /mahsubu bekleyen tahsilat/, async () => { await item('PRINCIPAL', 10_000, accruing('2026-09-01')); await collect(); }],
+    ['mahsup kaydı olmayan eski tahsilat', /mahsup kaydı olmayan eski tahsilat/, async () => {
+      await item('PRINCIPAL', 10_000, INTEREST_FREE);
+      await db.collection.create({ data: { tenantId: w.tA, caseId: w.c.c1, amount: 7_000, currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA', status: 'CONFIRMED', date: new Date('2026-09-15'), idempotencyKey: `eski-${randomUUID()}` } as never });
+    }],
+    ['kalemde defterle açıklanamayan tahsil tutarı', /bakiye açıklanamıyor/, async () => {
+      const id = await item('PRINCIPAL', 10_000, INTEREST_FREE);
+      await db.claimItem.update({ where: { id }, data: { collectedAmount: 333.21 } });
+    }],
+  ];
+  const YOLLAR: Array<[string, () => Promise<request.Response>]> = [
+    ...['HITAM', 'INFAZ', 'MUVEKKILE_IADE', 'ACIZ', 'BATAK', 'MAHSUP', 'TEMLIK', 'SULH', 'FERAGAT', 'AZIL'].map((status): [string, () => Promise<request.Response>] => [status, () => change(status)]),
+    ...['CLOSED', 'ARCHIVED'].map((status): [string, () => Promise<request.Response>] => [`eski durum alanı ${status}`, async () => request(app.getHttpServer()).put(`/cases/${w.c.c1}`).set('x-test-user-id', w.u.resp).send({ status })]),
+    ['arşive kaldırma', async () => request(app.getHttpServer()).patch(`/cases/${w.c.c1}`).set('x-test-user-id', w.u.resp).send({ isArchived: true })],
+  ];
+
+  it.each(ENGELLER)('%s: bütün kapatma yolları 409 ve nedeni döner, talep açılmaz, dosya değişmez', async (_ad, neden, kur) => {
+    await kur();
+    const sonuc: unknown[] = [];
+    for (const [yol, kapat] of YOLLAR) {
+      const res = await kapat();
+      sonuc.push([yol, res.status, res.body.code, neden.test(res.body.message)]);
+    }
+    expect(sonuc).toEqual(YOLLAR.map(([yol]) => [yol, 409, CODE, true]));
+    expect(await row()).toEqual(OPEN);
+    expect(await closeRequests()).toBe(0);
+    // Açık statüler arasındaki geçiş kapatma değildir
+    expect((await change('ISLEMDE')).body.success).toBe(true);
+  });
+
+  it('talepten sonra doğan engel onayı geri çevirir, talep beklemede kalır; engel kalkınca aynı onay uygulanır', async () => {
+    await item('PRINCIPAL', 10_000, INTEREST_FREE);
+    const id = await collect();
+    const talep = await change('HITAM');
+    expect(talep.body.outcome).toBe('APPROVAL_REQUIRED');
+    const iptal = await requestVoid(id);
+    const approve = () => http.post(partner, `/office-approvals/${talep.body.approval.requestId}/approve`, {});
+    const red = await approve();
+    expect([red.status, red.body.code]).toEqual([409, CODE]);
+    expect(red.body.message).toMatch(/iptali onay bekliyor/);
+    expect(await row()).toEqual(OPEN);
+    expect(await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: talep.body.approval.requestId }, select: { status: true, executionStatus: true } })).toEqual({ status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN' });
+    expect((await http.post(partner, `/office-approvals/${iptal.id}/reject`, { note: 'sentetik' })).status).toBe(201);
+    expect((await approve()).status).toBe(201);
+    expect((await row()).caseStatus).toBe('HITAM');
+  });
+
+  it('onaylanmış statü talebinin yürütücüsü de engeli aşamaz', async () => {
+    await item('PRINCIPAL', 10_000, INTEREST_FREE);
+    await requestVoid(await collect());
+    const statuses = app.get(CaseStatusService, { strict: false });
+    for (const status of ['SULH', 'HITAM'] as const) {
+      await expect(statuses.changeStatus(w.tA, w.c.c1, status, partner, undefined, { approvalRequestId: 'sentetik', approvalAttempt: 0 })).rejects.toMatchObject({ response: { code: CODE } });
+    }
+    expect(await row()).toEqual(OPEN);
+  });
+
+  it('zaten kapanmış dosyanın eski durum alanı ve arşivi engelden etkilenmez', async () => {
+    await item('PRINCIPAL', 10_000, INTEREST_FREE);
+    await requestVoid(await collect());
+    await db.case.update({ where: { id: w.c.c1 }, data: { caseStatus: 'HITAM' } });
+    expect((await request(app.getHttpServer()).patch(`/cases/${w.c.c1}`).set('x-test-user-id', w.u.resp).send({ isArchived: true })).status).toBe(200);
+  });
+
+  it('mali izni olmayan kişinin yanıtı engelden bağımsızdır', async () => {
+    const goren: unknown[] = [];
+    await item('PRINCIPAL', 10_000, INTEREST_FREE);
+    const id = await collect();
+    const dene = async (sonStatu: string) => {
+      const res = await change(sonStatu, w.u.link);
+      const requestId = res.body.approval.requestId as string;
+      const onay = await http.post(w.u.resp, `/office-approvals/${requestId}/reject`, { note: 'sentetik' });
+      goren.push([res.status, JSON.stringify(res.body).split(requestId).join('TALEP'), onay.status]);
+      expect(JSON.stringify(res.body)).not.toMatch(/iptal|mahsub|tahsilat|bakiye/i);
+    };
+    await dene('HITAM');
+    await requestVoid(id);
+    await dene('HITAM');
+    expect(goren[1]).toEqual(goren[0]);
+    expect(await row()).toEqual(OPEN);
+  });
+
+  it('kapanışı onaylayan kişi mali bilgiyi göremiyorsa ret engelden bağımsız aynıdır', async () => {
+    const other = await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik İkinci', type: 'COMPANY' } as never });
+    await item('PRINCIPAL', 10_000, INTEREST_FREE);
+    const id = await collect();
+    const talep = await change('HITAM');
+    await db.caseClient.create({ data: { caseId: w.c.c1, clientId: other.id, role: 'ALACAKLI' } as never }); // yetkili ikinci müvekkile izinli değil
+    const approve = async () => { const res = await http.post(partner, `/office-approvals/${talep.body.approval.requestId}/approve`, {}); return [res.status, res.body.code, res.body.message]; };
+    const once = await approve();
+    expect(once.slice(0, 2)).toEqual([409, REVIEW]);
+    expect(once[2]).not.toMatch(/iptal|mahsub|tahsilat|bakiye/i);
+    await grantClientFinanceView(db, w.tA, other.id, [w.u.resp]);
+    await requestVoid(id);
+    expect(await approve()).toEqual(once);
+    expect(await row()).toEqual(OPEN);
+  });
+});

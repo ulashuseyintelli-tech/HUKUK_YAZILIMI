@@ -92,11 +92,13 @@ describeDb('19-A — işlemiş faizi yazılmamış dosya onaysız kapatılmaz', 
     expect((await current()).caseStatus).toBe('DERDEST');
   });
 
-  it('mahsubu faiz nedeniyle bekleyen tahsilat varken faiz ölçümü değişse de kapanış onaya gider', async () => {
+  it('mahsubu faiz nedeniyle bekleyen tahsilat varken faiz ölçümü değişse de kapanış engellenir (soru 49-A)', async () => {
     const principal = await item('PRINCIPAL', 10_000, accruing('2026-09-01'));
     await collect();
     await db.claimItem.update({ where: { id: principal }, data: { ...INTEREST_FREE, interestTypeCode: null, interestRate: null, interestStartDate: null, interestStartDateProvenance: null } as never });
-    expect((await change('SULH')).body.reasonCode).toBe(CODE);
+    const res = await change('SULH');
+    expect([res.status, res.body.code]).toEqual([409, 'CASE_CLOSE_FINANCE_BLOCKED']);
+    expect(await db.officeApprovalRequest.count({ where: { tenantId: w.tA } })).toBe(0);
   });
 
   it.each([

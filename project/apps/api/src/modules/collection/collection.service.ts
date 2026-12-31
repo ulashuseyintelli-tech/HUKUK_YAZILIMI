@@ -61,6 +61,7 @@ import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { closeFinanceBlock } from '../case-status/case-close-finance-block';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
@@ -2458,6 +2459,9 @@ export class CollectionService {
     const open = cover.otherCurrencies.filter((row) => row.remainingDebt !== 0);
     if (remainingDebt <= 0 && open.length === 0) {
       if (await hasPendingCollectionVoid(this.prisma, tenantId, caseId)) return { canClose: false, remainingDebt, message: PENDING_VOID_REASON };
+      // Soru 49-A: kapatma ucunun reddedeceği dosyaya "kapatılabilir" denmez
+      const blocked = await closeFinanceBlock(this.prisma, this.caseBalance, { tenantId, caseId });
+      if (blocked) return { canClose: false, remainingDebt, message: blocked };
       const row = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { caseStatus: true } });
       if (row && CLOSING_CASE_STATUSES.includes(row.caseStatus)) return { canClose: false, remainingDebt, message: "Dosya zaten kapalı." };
       return {
