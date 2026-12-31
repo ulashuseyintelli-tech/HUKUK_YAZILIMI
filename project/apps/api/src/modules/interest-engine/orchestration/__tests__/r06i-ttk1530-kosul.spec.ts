@@ -52,7 +52,7 @@ describe('TTK m.1530 koşul kaydı', () => {
   it('altmış günü aşan ödeme süresi istisna koşulları beyan edilmeden kaydedilmez', () => {
     const term = (termCountedFrom: string, extra = {}) => parseTtk1530Terms({ ...TERMS, basis: 'ODEME_SURESI', basisDate: '2025-03-01', termCountedFrom, ...extra });
     expect(term('2024-12-31')).toMatchObject({ termCountedFrom: '2024-12-31' });
-    expect(() => term('2024-12-30')).toThrow('Ödeme süresi 61 gün');
+    expect(() => term('2024-12-30')).toThrow(/Ödeme süresi 61 gün.*KOBİ ya da tarım \/ hayvan üreticisiyse veya borçlu büyük ölçekli işletmeyse hiç kabul etmez/);
     expect(term('2024-12-30', { longerTermConfirmed: true })).toMatchObject({ longerTermConfirmed: true });
     expect(term('2024-12-31', { longerTermConfirmed: true })).not.toHaveProperty('longerTermConfirmed');
     expect(() => term('2025-03-02')).toThrow('sonra olamaz');

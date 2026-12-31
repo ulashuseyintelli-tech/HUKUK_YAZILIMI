@@ -35,7 +35,7 @@ export interface Ttk1530Terms {
   sourceReference: string;
   /** Yalnız ODEME_SURESI: sürenin sayıldığı gün (fatura, teslim ya da kabul). Eski kayıtta yoktur. */
   termCountedFrom?: string;
-  /** Altmış günü aşan sürede: açık anlaşma var, ağır haksızlık yok, alacaklı KOBİ ya da üretici ve borçlu büyük ölçekli değil. */
+  /** Altmış günü aşan sürede: açık anlaşma var, ağır haksızlık yok, alacaklı KOBİ ya da üretici değil, borçlu da büyük ölçekli değil. */
   longerTermConfirmed?: true;
 }
 
@@ -67,8 +67,8 @@ export function parseTtk1530Terms(value: unknown): Ttk1530Terms | null {
   if (days <= MAX_PAYMENT_TERM_DAYS) return terms;
   if (raw.longerTermConfirmed !== true) {
     throw new ClaimRateRecordError(
-      `Ödeme süresi ${days} gün; TTK m.1530/5 altmış günü aşan süreyi yalnız açık anlaşma varsa, alacaklı aleyhine ağır haksızlık yoksa, alacaklı KOBİ ya da üretici ve borçlu büyük ölçekli işletme değilse kabul eder. ` +
-        'Bunu onaylayın ya da dayanak olarak fatura, teslim veya kabul gününü seçin.',
+      `Ödeme süresi ${days} gün; TTK m.1530/5 altmış günü aşan süreyi yalnız açık anlaşma varsa, alacaklı aleyhine ağır haksızlık yoksa kabul eder; alacaklı KOBİ ya da tarım / hayvan üreticisiyse veya borçlu büyük ölçekli işletmeyse hiç kabul etmez. ` +
+        'Bu koşulların sağlandığını onaylayın ya da dayanak olarak fatura, teslim veya kabul gününü seçin.',
     );
   }
   return { ...terms, longerTermConfirmed: true };
