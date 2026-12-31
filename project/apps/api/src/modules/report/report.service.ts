@@ -390,6 +390,8 @@ export class ReportService {
       responsibleStaffId?: string; // G5a: gerçek-kişi personel owner kolonu filtresi
       caseStatus?: string;
       search?: string;
+      /** Büro ya da icra dosya numarası (tam eşleşme) veya dosya kimliği; rapor ekranı dosyayı bununla bulur. */
+      fileNo?: string;
     },
     caseFilter?: Prisma.CaseWhereInput,
     exportScope?: Prisma.CaseWhereInput,
@@ -416,12 +418,17 @@ export class ReportService {
         { client: { name: { contains: filters.search, mode: 'insensitive' } } },
       ];
     }
+    const fileNo = filters?.fileNo?.trim();
+    if (fileNo) {
+      where.AND = [...scopes, { OR: [{ id: fileNo }, { fileNumber: { equals: fileNo, mode: 'insensitive' } }, { executionFileNumber: { equals: fileNo, mode: 'insensitive' } }] }];
+    }
 
     const cases = await this.prisma.case.findMany({
       where,
       select: {
         id: true,
         fileNumber: true,
+        executionFileNumber: true,
         principalAmount: true,
         caseStatus: true,
         client: { select: { name: true } },
@@ -449,6 +456,7 @@ export class ReportService {
       return {
         id: c.id,
         fileNumber: c.fileNumber,
+        executionFileNumber: c.executionFileNumber,
         clientName: exportScope ? genericExportClientNames(c.caseClients) : c.client?.name,
         principalAmount: c.principalAmount,
         caseStatus: c.caseStatus,

@@ -21,7 +21,7 @@ const INTEREST = {
   generatedAt: '2026-02-01T00:00:00.000Z',
 };
 const calculate = (id: string) => {
-  fireEvent.change(screen.getByPlaceholderText('Dosya ID girin...'), { target: { value: id } });
+  fireEvent.change(screen.getByPlaceholderText('Dosya numarası girin...'), { target: { value: id } });
   fireEvent.click(screen.getByRole('button', { name: /Hesapla/ }));
 };
 

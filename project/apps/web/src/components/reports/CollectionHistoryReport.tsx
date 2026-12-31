@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { CASE_NOT_FOUND_TEXT, CaseNumberChoices, findReportCases, type ReportCaseMatch } from "./report-case-number";
 import { api } from "@/lib/api";
 import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { DollarSign, Loader2, Search, Filter, BarChart3 } from "lucide-react";
@@ -68,6 +69,7 @@ export function CollectionHistoryReport() {
   const [currency, setCurrency] = useState('');
   const [currencies, setCurrencies] = useState<string[]>([]);
   const requestVersion = useRef(0);
+  const [choices, setChoices] = useState<ReportCaseMatch[]>([]);
   const [filters, setFilters] = useState({
     caseId: "",
     startDate: "",
@@ -81,14 +83,24 @@ export function CollectionHistoryReport() {
     return () => { requestVersion.current += 1; };
   }, []);
 
-  const loadReport = async (selectedCurrency: string) => {
+  /** `pickedId`: aynı numaralı dosyalar arasından seçilen dosya. */
+  const loadReport = async (selectedCurrency: string, pickedId?: string) => {
     const version = ++requestVersion.current;
     setLoading(true);
     setError("");
     setReport(null);
+    setChoices([]);
     try {
+      let caseId = pickedId ?? "";
+      if (!caseId && filters.caseId.trim()) {
+        const matches = await findReportCases(filters.caseId);
+        if (version !== requestVersion.current) return;
+        if (matches.length === 0) throw new Error(CASE_NOT_FOUND_TEXT);
+        if (matches.length > 1) return setChoices(matches);
+        caseId = matches[0].id;
+      }
       const params = new URLSearchParams();
-      if (filters.caseId) params.append("caseId", filters.caseId);
+      if (caseId) params.append("caseId", caseId);
       if (filters.startDate) params.append("startDate", filters.startDate);
       if (filters.endDate) params.append("endDate", filters.endDate);
       if (filters.channels.length) params.append("channels", filters.channels.join(","));
@@ -139,12 +151,13 @@ export function CollectionHistoryReport() {
         {showFilters && (
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-4 border-t">
             <div>
-              <label className="block text-sm font-medium mb-1">Dosya ID</label>
+              <label htmlFor="tahsilat-dosya-no" className="block text-sm font-medium mb-1">Dosya numarası</label>
               <input
+                id="tahsilat-dosya-no"
                 type="text"
                 value={filters.caseId}
                 onChange={(e) => setFilters((p) => ({ ...p, caseId: e.target.value }))}
-                placeholder="Dosya ID..."
+                placeholder="Büro ya da icra dosya numarası"
                 className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
               />
             </div>
@@ -178,6 +191,7 @@ export function CollectionHistoryReport() {
             </div>
           </div>
         )}
+        <CaseNumberChoices choices={choices} onPick={(id) => loadReport(currency, id)} />
         {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
         <label className="mt-3 flex items-center gap-2 text-sm">
           Para birimi

@@ -7,6 +7,7 @@ import { FileText, Calculator, Loader2, Download, Search } from "lucide-react";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { turkeyToday } from "@/lib/turkey-calendar";
 import { DebtChangePanel } from "@/components/finance/DebtChangePanel";
+import { CaseNumberChoices, loadByCaseNumber, type ReportCaseMatch } from "./report-case-number";
 import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface CaseDebtReportData {
@@ -74,19 +75,26 @@ export function CaseDebtReport() {
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<CaseDebtReportData | null>(null);
   const [error, setError] = useState("");
+  const [choices, setChoices] = useState<ReportCaseMatch[]>([]);
 
-  const loadReport = async () => {
+  /** `pickedId`: aynı numaralı dosyalar arasından seçilen dosya. */
+  const loadReport = async (pickedId?: string) => {
     if (!caseId.trim()) {
-      setError("Lütfen dosya ID girin");
+      setError("Lütfen dosya numarası girin");
       return;
     }
     setLoading(true);
     setError("");
+    setChoices([]);
     try {
       const params = new URLSearchParams();
       if (calculationDate) params.append("calculationDate", calculationDate);
-      const res = await api.get(`/reports/case-debt/${caseId}?${params}`);
-      setReport(res.data?.data);
+      const read = (id: string) => api.get(`/reports/case-debt/${id}?${params}`);
+      const result = pickedId ? { data: await read(pickedId) } : await loadByCaseNumber(caseId, read);
+      if ("choices" in result) {
+        setChoices(result.choices);
+        setReport(null);
+      } else setReport(result.data.data?.data);
     } catch (err) {
       // Sunucunun iletisi hata nesnesinin gövdesindedir; kapsam dışı dosya var olmayanla aynı "Dosya bulunamadı"yı alır (K-EK-09).
       setError(toActionErrorMessage(err, "Rapor yüklenemedi"));
@@ -115,12 +123,13 @@ export function CaseDebtReport() {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <label className="block text-sm font-medium mb-1">Dosya ID</label>
+            <label htmlFor="case-debt-dosya-no" className="block text-sm font-medium mb-1">Dosya numarası</label>
             <input
+              id="case-debt-dosya-no"
               type="text"
               value={caseId}
               onChange={(e) => setCaseId(e.target.value)}
-              placeholder="Dosya ID girin..."
+              placeholder="Dosya numarası girin..."
               className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
             />
           </div>
@@ -135,7 +144,7 @@ export function CaseDebtReport() {
           </div>
           <div className="flex items-end">
             <button
-              onClick={loadReport}
+              onClick={() => loadReport()}
               disabled={loading}
               className="w-full px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 flex items-center justify-center gap-2"
             >
@@ -144,6 +153,8 @@ export function CaseDebtReport() {
             </button>
           </div>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">Büro dosya numarası ya da icra dosya numarası (ör. 2026/123).</p>
+        <CaseNumberChoices choices={choices} onPick={loadReport} />
         {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
       </div>
 

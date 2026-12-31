@@ -46,7 +46,7 @@ describe('raporlar', () => {
     for (const verified of [false, true]) {
       vi.mocked(api.get).mockResolvedValue({ data: { data: body(verified) } } as never);
       render(<Report />);
-      fireEvent.change(screen.getByPlaceholderText('Dosya ID girin...'), { target: { value: 'd' } });
+      fireEvent.change(screen.getByPlaceholderText('Dosya numarası girin...'), { target: { value: 'd' } });
       fireEvent.click(screen.getByRole('button', { name: /Hesapla/ }));
       expect((await screen.findAllByText(/777,43/)).length).toBeGreaterThan(0);
       expect(screen.queryAllByTestId('unverified-interest')).toHaveLength(verified ? 0 : 1);
@@ -60,7 +60,7 @@ describe('kapak hesabı: oran uyarısı', () => {
     const body = debt(false);
     vi.mocked(api.get).mockResolvedValue({ data: { data: { ...body, claimDetails: { ...body.claimDetails, ...ek } } } } as never);
     render(<CaseDebtReport />);
-    fireEvent.change(screen.getByPlaceholderText('Dosya ID girin...'), { target: { value: 'd' } });
+    fireEvent.change(screen.getByPlaceholderText('Dosya numarası girin...'), { target: { value: 'd' } });
     fireEvent.click(screen.getByRole('button', { name: /Hesapla/ }));
     expect((await screen.findAllByText(/777,43/)).length).toBeGreaterThan(0);
     return screen.queryAllByTestId('unverified-interest').length;
