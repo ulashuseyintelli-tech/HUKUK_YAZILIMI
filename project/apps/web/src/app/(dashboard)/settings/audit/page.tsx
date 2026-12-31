@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { auditActionLabel, auditDescription, auditEntityLabel, auditTechnicalCode } from '@/lib/audit-labels';
 import { api } from '@/lib/api';
 import { toActionErrorMessage } from '@/lib/action-error';
 import { Shield, User, Clock, FileText, RefreshCw } from 'lucide-react';
@@ -42,44 +43,24 @@ interface AuditLog {
   createdAt: string;
 }
 
-const actionLabels: Record<string, { label: string; color: string }> = {
-  CREATE: { label: 'Oluşturma', color: 'bg-green-100 text-green-700' },
-  UPDATE: { label: 'Güncelleme', color: 'bg-blue-100 text-blue-700' },
-  DELETE: { label: 'Silme', color: 'bg-red-100 text-red-700' },
-  LOGIN: { label: 'Giriş', color: 'bg-purple-100 text-purple-700' },
-  LOGOUT: { label: 'Çıkış', color: 'bg-gray-100 text-gray-700' },
-  EXPORT: { label: 'Dışa Aktarma', color: 'bg-yellow-100 text-yellow-700' },
-  MESSAGE_TEMPLATE_DEFAULTS_LOADED: { label: 'Varsayılan şablonlar yüklendi', color: 'bg-green-100 text-green-700' },
-  OFFICE_APPROVAL_SUPERSEDED: { label: 'Onay talebi yenisiyle değişti', color: 'bg-blue-100 text-blue-700' },
-  OFFICE_APPROVAL_CANCELLED: { label: 'Onay talebi iptal edildi', color: 'bg-red-100 text-red-700' },
+const ACTION_COLORS: Record<string, string> = {
+  CREATE: 'bg-green-100 text-green-700',
+  UPDATE: 'bg-blue-100 text-blue-700',
+  DELETE: 'bg-red-100 text-red-700',
+  LOGIN: 'bg-purple-100 text-purple-700',
+  LOGOUT: 'bg-gray-100 text-gray-700',
+  EXPORT: 'bg-yellow-100 text-yellow-700',
+  MESSAGE_TEMPLATE_DEFAULTS_LOADED: 'bg-green-100 text-green-700',
+  OFFICE_APPROVAL_SUPERSEDED: 'bg-blue-100 text-blue-700',
+  OFFICE_APPROVAL_CANCELLED: 'bg-red-100 text-red-700',
 };
-
-const entityLabels: Record<string, string> = {
-  CASE: 'Takip',
-  CLIENT: 'Müvekkil',
-  POA: 'Vekalet',
-  USER: 'Kullanıcı',
-  DEBTOR: 'Borçlu',
-  TASK: 'Görev',
-  DOCUMENT: 'Belge',
-  MESSAGE_TEMPLATE: 'Mesaj şablonu',
-  OFFICE_APPROVAL: 'Onay talebi',
-};
-
-function labelAction(action: string): string {
-  return actionLabels[action]?.label || action;
-}
-
-function labelEntity(entityType: string): string {
-  return entityLabels[entityType] || entityType;
-}
 
 function safeSummary(log: AuditLog): string {
-  return log.safeProjection?.description || `${labelAction(log.action)} - ${labelEntity(log.entityType)}`;
+  return auditDescription(log.safeProjection?.description) || `${auditActionLabel(log.action)} - ${auditEntityLabel(log.entityType)}`;
 }
 
 function safeActor(log: AuditLog): string {
-  return log.safeProjection?.actor.displayName || log.safeProjection?.actor.id || '-';
+  return log.safeProjection?.actor.displayName || (log.safeProjection?.actor.id ? 'Adı kayıtta yok' : '-');
 }
 
 function hasSafeFields(fields?: Record<string, AuditSafeValue>): boolean {
@@ -321,14 +302,14 @@ export default function AuditLogPage() {
                       </div>
                     </td>
                     <td className="p-3">
-                      <span className={`px-2 py-1 rounded text-xs font-medium ${actionLabels[log.action]?.color || 'bg-gray-100'}`}>
-                        {labelAction(log.action)}
+                      <span className={`px-2 py-1 rounded text-xs font-medium ${ACTION_COLORS[log.action] || 'bg-gray-100'}`}>
+                        {auditActionLabel(log.action)}
                       </span>
                     </td>
                     <td className="p-3">
                       <div className="flex items-center gap-2">
                         <FileText className="h-4 w-4 text-gray-400" />
-                        <span>{labelEntity(log.entityType)}</span>
+                        <span>{auditEntityLabel(log.entityType)}</span>
                       </div>
                     </td>
                     <td className="p-3">
@@ -397,13 +378,13 @@ export default function AuditLogPage() {
                 </div>
                 <div>
                   <label className="text-xs text-gray-500">İşlem</label>
-                  <p><span className={`px-2 py-1 rounded text-xs ${actionLabels[selectedLog.action]?.color}`}>
-                    {labelAction(selectedLog.action)}
+                  <p><span className={`px-2 py-1 rounded text-xs ${ACTION_COLORS[selectedLog.action] || 'bg-gray-100'}`}>
+                    {auditActionLabel(selectedLog.action)}
                   </span></p>
                 </div>
                 <div>
                   <label className="text-xs text-gray-500">Varlık Tipi</label>
-                  <p className="font-medium">{labelEntity(selectedLog.entityType)}</p>
+                  <p className="font-medium">{auditEntityLabel(selectedLog.entityType)}</p>
                 </div>
                 <div>
                   <label className="text-xs text-gray-500">Varlık ID</label>
@@ -417,13 +398,20 @@ export default function AuditLogPage() {
                   <label className="text-xs text-gray-500">IP Adresi</label>
                   <p className="font-mono text-xs">{selectedLog.userIp || '-'}</p>
                 </div>
+                <div className="col-span-2">
+                  <label className="text-xs text-gray-500">Teknik kod</label>
+                  <p className="font-mono text-xs break-all">{auditTechnicalCode(selectedLog.action, selectedLog.entityType)}</p>
+                  {!selectedLog.safeProjection?.actor.displayName && selectedLog.safeProjection?.actor.id && (
+                    <p className="font-mono text-xs break-all">Kullanıcı kaydı: {selectedLog.safeProjection.actor.id}</p>
+                  )}
+                </div>
               </div>
 
               <SafeUnavailableNotice log={selectedLog} />
 
               <div>
                 <label className="text-xs text-gray-500">Güvenli Özet</label>
-                <p className="text-sm mt-1">{selectedLog.safeProjection?.description || 'Safe audit summary unavailable'}</p>
+                <p className="text-sm mt-1">{selectedLog.safeProjection ? safeSummary(selectedLog) : 'Safe audit summary unavailable'}</p>
               </div>
 
               <SafeFieldList title="Güvenli Metadata" fields={selectedLog.safeProjection?.metadata} tone="neutral" />

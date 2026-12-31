@@ -244,7 +244,6 @@ function StatementDetail({ statement, currency, caseNo }: { statement: ClientSta
       <div className="flex flex-wrap gap-4 mb-2 text-gray-600">
         <span>Açılış (devir): <strong>{formatMoneyString(statement.openingBalance, cur)}</strong></span>
         <span>Ekstre Net Bakiyesi: <strong>{formatMoneyString(statement.closingBalance, cur)}</strong></span>
-        <span>Üreten: {statement.generatedById}</span>
         <span>{new Date(statement.createdAt).toLocaleString('tr-TR')}</span>
       </div>
       {lines.length === 0 ? (

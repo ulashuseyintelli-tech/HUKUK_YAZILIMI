@@ -46,7 +46,7 @@ export interface OpeningExpenseBasisCalculable {
 
 export interface OpeningExpenseBasisNotCalculable {
   readonly calculable: false;
-  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING;
+  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | 'TARIFF_ITEM_MISSING';
   /** Kullanıcıya gösterilecek neden. */
   readonly message: string;
   /** Talebin oluşturulabilmesi için tamamlanması gereken bilgi. */

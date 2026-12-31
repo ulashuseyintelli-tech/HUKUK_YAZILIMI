@@ -141,7 +141,7 @@ export function QuickSummary() {
       color: 'text-blue-600 bg-blue-100',
     },
     {
-      label: 'Müvekkil',
+      label: 'Müvekkil (görevli olduğunuz dosyalarda)',
       value: data.totalClients,
       icon: Users,
       color: 'text-green-600 bg-green-100',

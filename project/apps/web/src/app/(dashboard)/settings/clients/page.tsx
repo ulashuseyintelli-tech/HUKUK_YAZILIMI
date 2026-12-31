@@ -446,6 +446,8 @@ export default function ClientsSettingsPage() {
         )}
       </div>
 
+      <p className="mb-2 text-xs text-muted-foreground">Bu liste yalnız görevli olduğunuz dosyaların müvekkillerini gösterir.</p>
+
       {/* Liste - Tablo Görünümü */}
       {clientsLoadError && (
         // WSMR-A4p: liste ZATEN yukluyken bir YENILEME basarisiz olursa

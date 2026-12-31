@@ -99,3 +99,47 @@ export const FINANCIAL_STATEMENT_ACCOUNT_LABELS: Record<string, string> = {
 export function financialStatementAccountLabel(accountCode: string): string {
   return FINANCIAL_STATEMENT_ACCOUNT_LABELS[accountCode] ?? accountCode;
 }
+
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  COLLECTION: 'Tahsilat',
+  COLLECTION_DISPOSITION_LINE: 'Tahsilat dağıtımı',
+  COLLECTION_DISPOSITION_EXPENSE_APPLICATION: 'Tahsilattan masraf mahsubu',
+  CLIENT_PAYOUT: 'Müvekkile ödeme',
+  CLIENT_OFFSET: 'Mahsup',
+  BALANCE_LEDGER: 'Avans hareketi',
+  EXPENSE_REQUEST: 'Masraf talebi',
+  EXPENSE_PAYMENT: 'Masraf ödemesi',
+  ACCOUNTING_JOURNAL_ENTRY: 'Muhasebe kaydı',
+};
+
+const SOURCE_ACTION_LABELS: Record<string, string> = {
+  cancel: 'iptal',
+  reversal: 'ters kayıt',
+  refund: 'iade',
+  refunded: 'iade',
+  'manual-adjustment': 'elle düzeltme',
+};
+
+const WARNING_LABELS: Record<string, string> = {
+  TRIAL_BALANCE_REQUIRED: 'Dönemde hareket olmadığı için defter dengesi doğrulanamadı.',
+  DIMENSION_SCOPED_EVIDENCE: 'Denge kontrolü yalnız bu dosya ve müvekkilin kayıtlarını kapsar.',
+  NO_FX_CONVERSION: 'Tutarlar kendi para biriminde gösterilir; kur çevrimi yapılmaz.',
+  LEGAL_LEDGER_COMPARISON_NOT_AUTHORITATIVE: 'Hukuki alacak hesabıyla karşılaştırma yalnız bilgi amaçlıdır; dosya hesabının yerine geçmez.',
+};
+
+const labelOf = (table: Record<string, string>, key: string): string | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
+
+/** Hareketin kaynağının Türkçe adı; ham kod gösterilmez. <remarks>Çağrıldığı yerler: FinancialStatementPanel hareket satırı</remarks> */
+export function financialStatementSourceLabel(source: { sourceType: string; sourceAction: string }): string {
+  const type = labelOf(SOURCE_TYPE_LABELS, source.sourceType) ?? 'Diğer kayıt';
+  const action = labelOf(SOURCE_ACTION_LABELS, source.sourceAction);
+  return action ? `${type} (${action})` : type;
+}
+
+/** Sunucunun İngilizce uyarısının Türkçesi. <remarks>Çağrıldığı yerler: FinancialStatementPanel uyarı listesi</remarks> */
+export const financialStatementWarningLabel = (code: string): string =>
+  labelOf(WARNING_LABELS, code) ?? 'Bu görünüm için ek bir denetim uyarısı var; yöneticinize başvurun.';
+
+/** Sunucunun her satıra yazdığı sabit İngilizce açıklama not sayılmaz. <remarks>Çağrıldığı yerler: FinancialStatementPanel hareket satırı</remarks> */
+export const financialStatementNoteLabel = (note: string | null): string =>
+  !note || note === 'Journal-derived client payable movement' ? '—' : note;

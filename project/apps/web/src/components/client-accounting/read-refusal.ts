@@ -12,6 +12,16 @@ export function readRefusalText(error: unknown, fallback: string): string {
   return transient || NOT_A_REASON.test(message) ? fallback : message;
 }
 
+/**
+ * Sayfada seçili dosyanın masraf okuması 404 dönerse neden yazılır. Sunucu görünmeyen ile bulunmayan dosyayı bilerek ayırmaz; metin de ayırmaz.
+ *
+ * <remarks>Çağrıldığı yerler: müvekkil cari sayfasının masraf ve avans kartları</remarks>
+ */
+export const caseExpenseRefusalText = (error: unknown): string =>
+  (error as { status?: number } | null)?.status === 404
+    ? 'Bu dosyanın masraf ve avans bilgisi size açık değil. Dosyada görevli değilseniz görevlendirme için büro yöneticisine başvurun.'
+    : readRefusalText(error, 'Yüklenemedi.');
+
 /** Yalnız kodla dönen ekstre işlemi retlerinin Türkçe karşılığı. Sunucu kodu sözleşmedir ve değişmez; metin yalnız burada yazılır. */
 const STATEMENT_CHANGED = 'Bu ekstre başka bir işlemle değişmiş. Sayfayı yenileyip güncel durumu kontrol edin.';
 const STATEMENT_ACTION_REASONS: Record<string, string> = {

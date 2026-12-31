@@ -39,7 +39,7 @@ import { StatementSection } from '@/components/client-accounting/StatementSectio
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
 import { FinancialStatementPanel } from '@/components/client-accounting/FinancialStatementPanel';
-import { readRefusalText } from '@/components/client-accounting/read-refusal';
+import { caseExpenseRefusalText, readRefusalText } from '@/components/client-accounting/read-refusal';
 
 const PAGE_SIZE = 20;
 /**
@@ -252,7 +252,7 @@ export default function ClientAccountingPage() {
           title="Müvekkilden Talep Edilen Masraf"
           loading={expenseQ.isLoading}
           error={expenseQ.isError}
-          errorText={readRefusalText(expenseQ.error, 'Yüklenemedi.')}
+          errorText={caseExpenseRefusalText(expenseQ.error)}
           fetching={expenseQ.isFetching}
           value={expenseQ.data ? formatMoneyString(String(expenseQ.data.totalRequested), EXPENSE_CURRENCY) : null}
           sub={expenseQ.data
@@ -271,7 +271,7 @@ export default function ClientAccountingPage() {
           title="Müvekkilden Tahsil Edilen Masraf"
           loading={expenseQ.isLoading}
           error={expenseQ.isError}
-          errorText={readRefusalText(expenseQ.error, 'Yüklenemedi.')}
+          errorText={caseExpenseRefusalText(expenseQ.error)}
           fetching={expenseQ.isFetching}
           value={expenseQ.data ? formatMoneyString(String(expenseQ.data.totalPaid), EXPENSE_CURRENCY) : null}
           note="Müvekkilin ödediği masraf/avans tutarı."
@@ -285,7 +285,7 @@ export default function ClientAccountingPage() {
           title="Masraf/Avans Bakiyesi"
           loading={balanceQ.isLoading}
           error={balanceQ.isError}
-          errorText={readRefusalText(balanceQ.error, 'Yüklenemedi.')}
+          errorText={caseExpenseRefusalText(balanceQ.error)}
           fetching={balanceQ.isFetching}
           value={
             balanceQ.data

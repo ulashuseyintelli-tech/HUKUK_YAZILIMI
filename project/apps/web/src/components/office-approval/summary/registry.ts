@@ -4,6 +4,7 @@
 import type { ApprovalSummaryContext, ApprovalSummaryProjector, ApprovalSummaryResult } from "./types";
 import { UNSAFE_SUMMARY_REASON } from "./types";
 import { projectCollectionDispositionPost } from "./collection-disposition-post.projector";
+import { projectCollectionVoid } from "./collection-void.projector";
 import { projectChangeStatus } from "./change-status.projector";
 import { projectFinancialCaseClose } from "./financial-case-close.projector";
 import { actionBehaviorNotes } from "./action-behavior-catalog";
@@ -29,6 +30,7 @@ const projectClaimItemHighImpact: ApprovalSummaryProjector = (savedIntent, ctx) 
 
 const PROJECTORS: Record<string, ApprovalSummaryProjector> = {
   COLLECTION_DISPOSITION_POST: projectCollectionDispositionPost,
+  COLLECTION_VOID: projectCollectionVoid,
   CHANGE_STATUS: projectChangeStatus,
   FINANCIAL_CASE_CLOSE: projectFinancialCaseClose,
   EXPENSE_REQUEST_SEND: projectExpenseSend,

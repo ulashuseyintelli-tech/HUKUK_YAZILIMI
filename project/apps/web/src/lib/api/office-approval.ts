@@ -63,6 +63,8 @@ export interface OfficeApprovalDisplayContext {
     claimItemLabel: string | null;
     intentCaseMatches: boolean | null;
   };
+  /** İptali istenen tahsilatın güncel kaydı; dosya ya da mali içerik kişiye kapalıysa sunucu hiç göndermez. */
+  collection?: { amount: string; currency: string; date: string; clientNames: string[] };
 }
 
 /** DETAIL — backend toDetailDtoForViewer ile birebir. savedIntent bazı durumlarda sunucu tarafında maskelenmiş olabilir. */

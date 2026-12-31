@@ -143,7 +143,7 @@ dbDescribe('F07 R03 PR-9 — çözülemeyen şablon alanı: gerçek dağıtıcı
     // İkame YOK: dağıtıcı ve şablon servisi üretimdeki sınıflardır; şablon veritabanındaki satırdan okunur.
     const dispatcher = new NotificationDispatcherService(prisma, transport, new MessageTemplateService(prisma), gate);
     const notification = new ExpenseNotificationService(prisma, {} as never, { get: () => undefined } as never, dispatcher);
-    const expenses = new ExpenseRequestService(prisma, {} as never, {} as never, notification, dispatcher, office as never, undefined, undefined,
+    const expenses = new ExpenseRequestService(prisma, {} as never, { calculateOpeningExpenses: () => [] } as never, notification, dispatcher, office as never, undefined, undefined,
       new WorkScopePermissionService(prisma, audit), approval, gate);
     const identity: CanActivate = { canActivate: async (ctx: ExecutionContext) => {
       const req = ctx.switchToHttp().getRequest(); const user = await db.user.findUnique({ where: { id: String(req.headers['x-test-user-id']) } });

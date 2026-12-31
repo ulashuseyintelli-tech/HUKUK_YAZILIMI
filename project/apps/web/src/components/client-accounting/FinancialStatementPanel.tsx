@@ -30,6 +30,9 @@ import { readRefusalText } from './read-refusal';
 import {
   financialStatementApi,
   financialStatementAccountLabel,
+  financialStatementNoteLabel,
+  financialStatementSourceLabel,
+  financialStatementWarningLabel,
   type FinancialStatementMovement,
 } from '@/lib/api/financial-statement';
 
@@ -170,7 +173,7 @@ export function FinancialStatementPanel({ caseId, clientId, caseClientId, curren
               {report.reconciliation.warnings.length > 0 && (
                 <div className="mt-2 text-[11px] text-gray-400">
                   {report.reconciliation.warnings.map((w) => (
-                    <div key={w.code}>{w.message}</div>
+                    <div key={w.code}>{financialStatementWarningLabel(w.code)}</div>
                   ))}
                 </div>
               )}
@@ -193,8 +196,8 @@ function MovementRow({ movement }: { movement: FinancialStatementMovement }) {
         <Badge variant="secondary">{movement.direction === 'CREDIT' ? 'Alacak' : 'Borç'}</Badge>
       </td>
       <td className="text-right">{formatMoneyString(movement.amount, movement.currency)}</td>
-      <td className="text-gray-600 text-xs">{movement.source.displayRef}</td>
-      <td className="text-gray-600">{movement.note ?? '—'}</td>
+      <td className="text-gray-600 text-xs">{financialStatementSourceLabel(movement.source)}</td>
+      <td className="text-gray-600">{financialStatementNoteLabel(movement.note)}</td>
     </tr>
   );
 }

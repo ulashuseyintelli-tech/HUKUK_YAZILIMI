@@ -2558,7 +2558,8 @@ export default function NewCasePage() {
         )}
 
         {currentStep === 2 && (
-          <div className="h-full flex flex-col overflow-hidden">
+          // Telefonda paneller alt alta dizilir ve adımın kendisi kayar; geniş ekranda iki sütun, her panel kendi içinde kayar.
+          <div data-testid="wizard-step-2" className="h-full flex flex-col overflow-y-auto md:overflow-hidden">
             {/* Header - Kompakt */}
             <div className="flex items-center justify-between mb-1 flex-shrink-0">
               <div>
@@ -2571,7 +2572,7 @@ export default function NewCasePage() {
             </div>
 
             {/* İki Sütunlu Layout */}
-            <div className="flex-1 grid grid-cols-2 gap-2 min-h-0 overflow-hidden">
+            <div className="shrink-0 md:shrink md:flex-1 grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0 md:overflow-hidden">
               {/* Sol: Seçili Avukatlar */}
               <div className="border rounded p-2 flex flex-col min-h-0 overflow-hidden">
                 <h3 className="font-medium mb-1 flex items-center gap-1 text-xs flex-shrink-0">
@@ -2707,7 +2708,8 @@ export default function NewCasePage() {
         )}
 
         {currentStep === 3 && (
-          <div className="h-full flex flex-col overflow-hidden">
+          // Telefonda paneller alt alta dizilir ve adımın kendisi kayar; geniş ekranda iki sütun, her panel kendi içinde kayar.
+          <div data-testid="wizard-step-3" className="h-full flex flex-col overflow-y-auto md:overflow-hidden">
             {/* Header - Kompakt */}
             <div className="flex items-center justify-between flex-shrink-0 mb-1">
               <div>
@@ -2780,7 +2782,7 @@ export default function NewCasePage() {
               </div>
             </div>
 
-            <div className="flex-1 grid grid-cols-2 gap-2 min-h-0 overflow-hidden">
+            <div className="shrink-0 md:shrink md:flex-1 grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0 md:overflow-hidden">
               {/* Sol Panel: Müvekkil Rehberi */}
               <div className="border rounded p-2 flex flex-col min-h-0 overflow-hidden">
                 <h3 className="font-medium mb-1 flex items-center gap-1 text-xs flex-shrink-0">

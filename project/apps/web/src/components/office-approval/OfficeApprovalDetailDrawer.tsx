@@ -10,7 +10,7 @@ import { relativeTime } from "@/lib/relative-time";
 import { useAuth } from "@/lib/auth-context";
 import { ApproverAvailability } from "./ApproverAvailability";
 import { toActionErrorMessage } from "@/lib/action-error";
-import { STATUS_LABELS } from "./status-labels";
+import { OFFICE_APPROVAL_DENIED, STATUS_LABELS } from "./status-labels";
 import { OfficeApprovalDecisionActions } from "./OfficeApprovalDecisionActions";
 import { PayoutFinalizeAction } from "./PayoutFinalizeAction";
 import { ApprovalIntentSummary } from "./ApprovalIntentSummary";
@@ -141,7 +141,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
         if (!cancelled) setDetail(d);
       })
       .catch((e: any) => {
-        if (!cancelled) setError(e?.status === 403 ? "Yetkiniz yok" : toActionErrorMessage(e, e?.message || "Detay yüklenemedi"));
+        if (!cancelled) setError(e?.status === 403 ? OFFICE_APPROVAL_DENIED : toActionErrorMessage(e, e?.message || "Detay yüklenemedi"));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -226,7 +226,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
                 title="Talep edilen değişiklik (talep anındaki kayıt)"
                 actionCode={detail.actionCode}
                 savedIntent={detail.savedIntent}
-                context={{ financeVisibility: detail.financeVisibility }}
+                context={{ financeVisibility: detail.financeVisibility, displayContext: detail.displayContext }}
                 copyAriaLabel="savedIntent kopyala"
               />
             </div>
@@ -236,7 +236,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
                 title="Onaylayanın değiştirdiği niyet (değişiklikle onay)"
                 actionCode={detail.actionCode}
                 savedIntent={detail.replacementSavedIntent}
-                context={{ financeVisibility: detail.financeVisibility }}
+                context={{ financeVisibility: detail.financeVisibility, displayContext: detail.displayContext }}
                 copyAriaLabel="replacementSavedIntent kopyala"
               />
             )}

@@ -6,6 +6,7 @@ import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CLAIM_ITEM_CASE_TARGET_TYPE, CLAIM_ITEM_TARGET_TYPE } from '../claim-item/claim-item-approval.constants';
 import { FINANCIAL_CASE_CLOSE_TARGET_TYPE } from '../case-status/financial-case-close.constants';
 import { isLedgerCorrection } from './ledger-correction-approval';
+import { COLLECTION_VOID_TARGET_TYPE } from '../collection/collection-cancel-executor';
 
 /**
  * Onay Kutusu — talebin GÜNCEL dosya bağlamı ve kişi adları (yalnız okuma; karar / yürütme / yetki kurallarına dokunmaz).
@@ -40,10 +41,21 @@ export interface OfficeApprovalCaseContextDto {
   intentCaseMatches: boolean | null;
 }
 
+/** İptali istenen tahsilatın GÜNCEL kaydı. Onaylayan hangi paranın kaydını iptal ettiğini görür; tutar kuruşuyla metindir. */
+export interface OfficeApprovalCollectionContextDto {
+  amount: string;
+  currency: string;
+  /** YYYY-AA-GG */
+  date: string;
+  clientNames: string[];
+}
+
 export interface OfficeApprovalDisplayContextDto {
   requesterName: string | null;
   approverName: string | null;
   case: OfficeApprovalCaseContextDto;
+  /** Yalnız tahsilat hedefinde, dosya VISIBLE ve mali içerik kişiye açıkken. */
+  collection?: OfficeApprovalCollectionContextDto;
 }
 
 const CASE_TARGET_TYPES = new Set<string>([FINANCIAL_CASE_CLOSE_TARGET_TYPE, CLAIM_ITEM_CASE_TARGET_TYPE]);
@@ -63,12 +75,34 @@ export class OfficeApprovalDisplayContextService {
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
-  async build(request: OfficeApprovalRequest, actorUserId: string): Promise<OfficeApprovalDisplayContextDto> {
+  /** `financeHidden`: müvekkil mali bilgisi bu kişiye kapalı; tahsilatın tutarı ve müvekkili hiç okunmaz. */
+  async build(request: OfficeApprovalRequest, actorUserId: string, financeHidden = true): Promise<OfficeApprovalDisplayContextDto> {
     const names = await this.userNames(request.tenantId, [request.requesterUserId, request.approverUserId]);
+    const caseContext = await this.caseContext(request, actorUserId);
+    const collection = !financeHidden && caseContext.status === 'VISIBLE' ? await this.collectionContext(request) : null;
     return {
       requesterName: names.get(request.requesterUserId) ?? null,
       approverName: request.approverUserId ? names.get(request.approverUserId) ?? null : null,
-      case: await this.caseContext(request, actorUserId),
+      case: caseContext,
+      ...(collection ? { collection } : {}),
+    };
+  }
+
+  /**
+   * <remarks>Çağrıldığı yerler: OfficeApprovalDisplayContextService.build() → GET /office-approvals/:id ve karar uçları (tahsilat iptali)</remarks>
+   */
+  private async collectionContext(request: OfficeApprovalRequest): Promise<OfficeApprovalCollectionContextDto | null> {
+    if (request.targetType !== COLLECTION_VOID_TARGET_TYPE) return null;
+    const row = await this.prisma.collection.findFirst({
+      where: { id: request.targetRef, tenantId: request.tenantId },
+      select: { amount: true, currency: true, date: true, case: { select: { caseClients: { select: { client: { select: { displayName: true, name: true } } }, orderBy: { id: 'asc' } } } } },
+    });
+    if (!row) return null;
+    return {
+      amount: row.amount.toFixed(2),
+      currency: row.currency,
+      date: row.date.toISOString().slice(0, 10),
+      clientNames: row.case.caseClients.map((entry) => entry.client.displayName || entry.client.name).filter((name): name is string => !!name),
     };
   }
 
@@ -103,6 +137,10 @@ export class OfficeApprovalDisplayContextService {
       claimItemLabel = (item.description ?? '').trim() || String(item.itemType);
     } else if (CASE_TARGET_TYPES.has(request.targetType)) {
       caseId = request.targetRef;
+    } else if (request.targetType === COLLECTION_VOID_TARGET_TYPE) {
+      const collection = await this.prisma.collection.findFirst({ where: { id: request.targetRef, tenantId }, select: { caseId: true } });
+      if (!collection) return { ...NOT_APPLICABLE, status: 'NOT_FOUND' };
+      caseId = collection.caseId;
     } else if (isLedgerCorrection(request)) {
       const intentCaseId = intentCaseIdOf(request.savedIntent);
       if (!intentCaseId) return NOT_APPLICABLE;

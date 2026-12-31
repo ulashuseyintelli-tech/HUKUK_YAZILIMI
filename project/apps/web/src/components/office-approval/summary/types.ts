@@ -24,6 +24,8 @@ export interface ApprovalSummaryResult {
 
 export interface ApprovalSummaryContext {
   financeVisibility?: OfficeApprovalDetail["financeVisibility"];
+  /** Sunucunun GÜNCEL kayıttan okuduğu bağlam (kişi adları, dosya, tahsilat). */
+  displayContext?: OfficeApprovalDetail["displayContext"];
 }
 
 export type ApprovalSummaryProjector = (

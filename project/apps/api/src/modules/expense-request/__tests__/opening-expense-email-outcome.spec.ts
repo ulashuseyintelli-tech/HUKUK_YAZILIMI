@@ -246,7 +246,7 @@ describe('ExpenseRequestService — açılış talebinin e-posta durumu ve takip
       expenseRequest: { findFirst: jest.fn(), count: jest.fn().mockResolvedValue(1) },
       task: { create: jest.fn().mockResolvedValue({ id: 'task-1' }) },
     };
-    const service = new ExpenseRequestService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const service = new ExpenseRequestService(prisma, {} as any, { calculateOpeningExpenses: () => [] } as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     return { service, prisma };
   }
 

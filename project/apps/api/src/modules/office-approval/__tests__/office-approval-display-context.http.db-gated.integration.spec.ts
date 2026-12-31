@@ -316,4 +316,37 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
       case: { status: 'NOT_APPLICABLE', caseId: null, fileNumber: null, claimItemLabel: null, intentCaseMatches: null },
     });
   });
+
+  it('tahsilat iptali: onaylayan tutarı, tarihi, dosyayı ve müvekkili görür; mali izni ya da dosyası olmayana hiçbiri verilmez', async () => {
+    const f = await fixture('void');
+    const collection = await prisma.collection.create({
+      data: { tenantId: f.tenantId, caseId: f.caseId, amount: '777.43', currency: 'TRY', type: 'TAHSILAT', status: 'CONFIRMED', date: new Date('2026-03-04T00:00:00.000Z'), idempotencyKey: `ctx-void-${randomUUID()}` } as never,
+    });
+    const created = await approvals.createPendingRequest({
+      tenantId: f.tenantId,
+      actionCode: 'COLLECTION_VOID',
+      targetType: 'COLLECTION',
+      targetRef: collection.id,
+      requesterUserId: f.requesterUserId,
+      savedIntent: { caseId: f.caseId, collectionId: collection.id, cancelReason: 'Sentetik mükerrer kayıt' },
+      idempotencyKey: `collection-void:${collection.id}`,
+      reason: 'Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.',
+    } as never);
+    expect((await detail(created.id, f.approverUserId)).status).toBe(404); // dosyayı görmüyor
+    await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: f.approverLawyerId, casePermissions: {} } });
+    const open = await detail(created.id, f.approverUserId);
+    expect(open.status).toBe(200);
+    expect(open.body.data.displayContext).toMatchObject({
+      case: { status: 'VISIBLE', caseId: f.caseId, fileNumber: f.fileNumber, claimItemLabel: null, intentCaseMatches: true },
+      collection: { amount: '777.43', currency: 'TRY', date: '2026-03-04', clientNames: ['Sentetik müvekkil'] },
+    });
+
+    // Mali izni kalkan talep eden: dosyayı görür, tahsilatın tutarını ve tarihini görmez.
+    await prisma.permissionGrant.deleteMany({ where: { tenantId: f.tenantId, subjectUserId: f.requesterUserId } });
+    const masked = await detail(created.id, f.requesterUserId);
+    expect(masked.status).toBe(200);
+    expect(masked.body.data.financeVisibility.level).toBe('MASKED');
+    expect(masked.body.data.displayContext).not.toHaveProperty('collection');
+    expect(JSON.stringify(masked.body)).not.toMatch(/777|2026-03-04/);
+  });
 });

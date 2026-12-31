@@ -197,7 +197,6 @@ function StatementDetail({ statement, currency }: { statement: ClientStatement; 
       <div className="flex flex-wrap gap-4 mb-2 text-gray-600">
         <span>Açılış: <strong>{formatMoneyString(statement.openingBalance, statement.currency || currency)}</strong></span>
         <span>Kapanış: <strong>{formatMoneyString(statement.closingBalance, statement.currency || currency)}</strong></span>
-        <span>Üreten: {statement.generatedById}</span>
         <span>{new Date(statement.createdAt).toLocaleString('tr-TR')}</span>
       </div>
       {lines.length === 0 ? (

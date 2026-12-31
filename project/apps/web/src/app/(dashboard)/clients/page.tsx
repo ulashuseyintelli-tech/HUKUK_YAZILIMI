@@ -89,6 +89,7 @@ export default function ClientsListPage() {
             <Users className="h-5 w-5 text-primary" /> Müvekkiller
           </h1>
           {!error && <p className="text-sm text-gray-500 mt-1">{clients.length} müvekkil</p>}
+          <p className="text-xs text-gray-500">Bu liste yalnız görevli olduğunuz dosyaların müvekkillerini gösterir.</p>
         </div>
         <div className="flex flex-wrap items-center gap-4">
           {canReview && <Link href="/clients/statement-review" className="text-sm underline">Yenilenecek ekstreler</Link>}
@@ -124,7 +125,7 @@ export default function ClientsListPage() {
       ) : filtered.length === 0 ? (
         <div className="rounded-xl border bg-white p-12 text-center text-gray-500">
           <Users className="h-10 w-10 mx-auto mb-3 opacity-30" />
-          <p>{clients.length === 0 ? 'Henüz müvekkil yok.' : 'Aramayla eşleşen müvekkil yok.'}</p>
+          <p>{search.trim() ? 'Aramayla eşleşen müvekkil yok.' : 'Görevli olduğunuz dosyalarda müvekkil yok.'}</p>
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border bg-white">

@@ -245,7 +245,7 @@ export class OfficeApprovalController {
     const detail = toDetailDtoForViewer(request, { ...context, ledgerEffectHidden, clientFinanceHidden });
     if (this.displayContext) {
       try {
-        detail.displayContext = await this.displayContext.build(request, context.actorUserId);
+        detail.displayContext = await this.displayContext.build(request, context.actorUserId, clientFinanceHidden);
       } catch {
         // Görünüm bağlamı yalnız bilgi amaçlıdır: okunamaması kararı / yanıtı bozmaz; web eksikliği açıkça gösterir.
         this.logger.warn('Approval display context unavailable; detail returned without it.');
