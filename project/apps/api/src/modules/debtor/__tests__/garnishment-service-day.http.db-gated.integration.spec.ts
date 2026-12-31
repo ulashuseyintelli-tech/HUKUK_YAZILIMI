@@ -155,6 +155,69 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect((await kisi(bir.id)).ihbarname89_1_served_on).toEqual(new Date(`${once(95)}T00:00:00.000Z`));
   });
 
+  it('ihbarname günü seçilebilir ve düzeltilebilir; ileri gün ve süresi dolmadan sonraki ihbarname kabul edilmez (D09-Y3)', async () => {
+    const { caseId, id } = await mkThird();
+    const gonder = (date?: string) => post(`/third-parties/${id}/send-next`, date ? { date } : {});
+    expect((await gonder(once(-1))).body.message).toContain('ileri tarihli olamaz');
+    expect((await gonder('2026-02-30')).status).toBe(400);
+    expect((await kisi(id)).ihbarname89_1_date).toBeNull();
+    expect((await gonder(once(40))).status).toBe(201);
+    expect((await kisi(id)).ihbarname89_1_date).toEqual(new Date(`${once(40)}T00:00:00.000Z`));
+
+    expect(await kaydet(id, { ihbarnameType: '89_1', date: once(-1) })).toBe('IHBARNAME_GUNU_GECERSIZ');
+    expect(await kaydet(id, { ihbarnameType: '89_1', date: once(42) })).toBe('KAYDEDİLDİ');
+    expect(await kaydet(id, { ihbarnameType: '89_1', servedOn: once(38) })).toBe('KAYDEDİLDİ');
+    // 89/2 geriye dönük yazılırken de önceki ihbarnamenin süresi aranır
+    expect((await gonder(once(35))).body.code).toBe('IHBARNAME_SURESI_DOLMADI');
+    expect((await gonder(once(10))).status).toBe(201);
+    expect(await durum(caseId)).toMatchObject({ currentStage: '89_2', nextAction: 'ENTER_SERVICE_DAY' });
+  });
+
+  it('üçüncü kişinin cevabı: gününe göre ilgili ihbarnameye yazılır, süreden sonra geldiyse söylenir, yanlış kayıt geri alınır (D09-Y2)', async () => {
+    const { caseId, id } = await mkThird();
+    const cevap = async (responseDate: string | null, responseContent?: string) => post(`/third-parties/${id}/response`, { responseDate, responseContent });
+    expect((await cevap(once(1), 'Sentetik')).body.code).toBe('CEVAP_KAYDEDILEMEZ'); // ihbarname yok
+    await db.thirdParty.update({ where: { id }, data: { ihbarname89_1_date: new Date(once(100)), ihbarname89_1_status: 'TEBLIG_EDILDI', ihbarname89_1_served_on: new Date(once(95)) } });
+    for (const [gun, metin] of [[once(-1), 'Sentetik'], [once(101), 'Sentetik'], [once(93), '  ']] as const) {
+      expect((await cevap(gun, metin)).body.code).toBe('CEVAP_KAYDEDILEMEZ');
+    }
+    expect((await post(`/third-parties/${id}/response`, { responseContent: 'Günsüz' })).status).toBe(400);
+    expect(await kisi(id)).toMatchObject({ responseDate: null, ihbarname89_1_status: 'TEBLIG_EDILDI' });
+
+    expect((await cevap(once(93), ' Borcu yoktur ')).status).toBe(201);
+    expect(await kisi(id)).toMatchObject({ responseContent: 'Borcu yoktur', ihbarname89_1_status: 'CEVAP_ALINDI' });
+    expect(await durum(caseId)).toMatchObject({ currentStage: 'COMPLETED', canProceed: false, message: 'Üçüncü şahıstan cevap alındı' });
+    // İhbarname günü düzeltilirken cevap durumu kaybolmaz; cevaptan sonraya alınamaz
+    expect(await kaydet(id, { ihbarnameType: '89_1', date: once(99) })).toBe('KAYDEDİLDİ');
+    expect((await kisi(id)).ihbarname89_1_status).toBe('CEVAP_ALINDI');
+
+    expect((await cevap(null)).status).toBe(201);
+    expect(await kisi(id)).toMatchObject({ responseDate: null, responseContent: null, ihbarname89_1_status: 'TEBLIG_EDILDI' });
+    expect(await durum(caseId)).toMatchObject({ canProceed: true, nextAction: 'SEND_89_2' });
+
+    // 89/2 yazıldıktan sonra girilen, ama 89/2'den önceki günlü cevap birinci ihbarnameye aittir
+    expect(await kaydet(id, { ihbarnameType: '89_2', date: once(50) })).toBe('KAYDEDİLDİ');
+    expect((await cevap(once(60), 'Geç cevap')).status).toBe(201);
+    expect(await kisi(id)).toMatchObject({ ihbarname89_1_status: 'CEVAP_ALINDI', ihbarname89_2_status: 'GONDERILDI' });
+    expect((await durum(caseId)).message).toMatch(/^Üçüncü şahıstan cevap alındı\. Cevap, 89\/1 süresinin son gününden \(\d\d\.\d\d\.\d{4}\) sonra gelmiş/);
+    expect((await post(`/third-parties/${id}/response`, { responseDate: null }, 'baska')).status).toBe(404);
+  });
+
+  it('dış dosya haciz tarihiyle ve tarihsiz eklenir; tarih düzenlenir ve silinir (D09-Y1)', async () => {
+    const { caseId } = await mkThird();
+    const cd = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const temel = { externalOffice: 'Sentetik 5. İcra Dairesi', counterpartyName: 'Sentetik Karşı Borçlu', claimAmount: 15777.43, claimCurrency: 'TRY', notes: '' };
+    const ekle = async (body: object) => { const res = await post(`/case-debtors/${cd.id}/external-cases`, { ...temel, ...body }); expect(res.status).toBe(201); return res.body; };
+    const gunlu = await ekle({ externalCaseNo: '2024/1', attachedAt: once(30) });
+    expect([gunlu.attachedAt, gunlu.attachmentStatus]).toEqual([`${once(30)}T00:00:00.000Z`, 'HACIZ_TALEP']);
+    expect((await ekle({ externalCaseNo: '2024/2' })).attachedAt).toBeNull();
+    const yaz = (attachedAt: unknown) => request(app.getHttpServer()).put(`/external-cases/${gunlu.id}`).set('x-test-user-id', user.sahip).send({ notes: 'Sentetik', attachedAt });
+    expect((await yaz(once(20))).body.attachedAt).toBe(`${once(20)}T00:00:00.000Z`);
+    expect((await yaz(undefined)).body.attachedAt).toBe(`${once(20)}T00:00:00.000Z`);
+    expect((await yaz(null)).body.attachedAt).toBeNull();
+    expect((await yaz('')).status).toBe(400);
+  });
+
   it('zamanlayıcı ve gecikme listesi yalnız tebliğ gününden sayar', async () => {
     const eski = { ihbarname89_1_date: new Date(once(100)), ihbarname89_1_status: 'GONDERILDI' };
     const tebligsiz = await mkThird(eski);

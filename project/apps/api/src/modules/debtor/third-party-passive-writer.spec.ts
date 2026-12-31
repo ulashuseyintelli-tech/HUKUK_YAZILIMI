@@ -99,7 +99,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
 
   // ─── recordResponse: late-result İSTİSNASI (ürün kararı) → PASSIVE'de BLOKLANMAZ ───
   describe("recordResponse (ThirdParty) — late-result istisnası", () => {
-    const tpResp = { id: "tp1", tenantId: TENANT, caseDebtorId: CD, ihbarname89_1_date: new Date() };
+    const tpResp = { id: "tp1", tenantId: TENANT, caseDebtorId: CD, ihbarname89_1_date: new Date("2025-12-29T00:00:00.000Z") };
 
     it("PASSIVE: recordResponse ÇALIŞIR — lifecycle guard ÇAĞRILMAZ + update çağrılır", async () => {
       const prisma = makePrisma();
