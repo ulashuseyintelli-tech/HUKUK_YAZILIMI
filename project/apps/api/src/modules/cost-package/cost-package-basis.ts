@@ -22,14 +22,18 @@
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
 import type { PrismaClient } from '@prisma/client';
+import type { ExpenseCalculatorService } from '@/modules/expense-request/expense-calculator.service';
 import {
   evaluateOpeningExpenseBasis,
   openingExpenseBasisInputOfCase,
   OPENING_EXPENSE_TARIFF_CURRENCY,
   OpeningExpenseBasisNotCalculable,
 } from '@/modules/expense-request/opening-expense-basis';
+import { applicablePackageItems, isOfficialRateItem, readMissingTariffItems } from './cost-package-official-items';
 
 export const COST_PACKAGE_FX_BASIS_POLICY_MISSING = 'COST_PACKAGE_FX_BASIS_POLICY_MISSING' as const;
+/** Resmî kalemin tutarı işlem gününün yıl tarifesinde yok: tutar üretilmez. */
+export const COST_PACKAGE_TARIFF_MISSING = 'COST_PACKAGE_TARIFF_MISSING' as const;
 
 /**
  * Yüzde kuralının para birimi TAŞIMAYAN (adet) tabanları. Bu listede OLMAYAN her taban parasal matrah sayılır: yeni bir
@@ -47,7 +51,7 @@ export interface CostPackageNotCalculableItem {
 
 /** Eksik öneri: paket kalemlerinin bir kısmı hesaplanamadı. Yalnız eksik sonucu kabul ettiğini beyan eden çağırana döner. */
 export interface CostPackageIncompleteSuggestion {
-  readonly reasonCode: typeof COST_PACKAGE_FX_BASIS_POLICY_MISSING;
+  readonly reasonCode: typeof COST_PACKAGE_FX_BASIS_POLICY_MISSING | typeof COST_PACKAGE_TARIFF_MISSING;
   /** Kullanıcıya gösterilecek neden. */
   readonly message: string;
   /** Önerinin tamamlanabilmesi için gereken bilgi. */
@@ -58,6 +62,8 @@ export interface CostPackageIncompleteSuggestion {
   /** Dosya para birimi dahil, matrahta görülen para birimleri (sıralı, tekil). */
   readonly basisCurrencies: readonly string[];
   readonly tariffCurrency: typeof OPENING_EXPENSE_TARIFF_CURRENCY;
+  /** Yalnız tarife eksikliğinde: tarifede neyin eksik olduğu. */
+  readonly tariffReason?: string;
 }
 
 /**
@@ -106,12 +112,42 @@ export function describeIncompleteSuggestion(
   };
 }
 
+/**
+ * Tarife eksikliğini anlatır; dövizli matrah nedeniyle eksik kalem de varsa iki neden birleştirilir, kalem bir kez sayılır.
+ *
+ * <remarks>Çağrıldığı yerler: loadIncompleteSuggestion()</remarks>
+ */
+export function describeMissingTariff(
+  packageName: string,
+  missing: { items: readonly CostPackageNotCalculableItem[]; reasons: readonly string[] },
+  caseCurrency: string,
+  fx: CostPackageIncompleteSuggestion | null,
+): CostPackageIncompleteSuggestion {
+  const labels = missing.items.map((item) => item.label).join(', ');
+  const tariffReason = missing.reasons.join('; ');
+  const message =
+    `${packageName} paketinin önerisi eksik: ${tariffReason}. ${labels} için tutar yazılmadı ve eksik tutar 0 sayılmadı; paket ` +
+    'toplamı eksiktir. Büronun mali yetkilisi yılın tarifesini onaylamalıdır; beklemeden masraf talebi, kalemler elle girilerek oluşturulabilir.';
+  const notCalculableItems = [...missing.items, ...(fx?.notCalculableItems ?? []).filter((item) => !missing.items.some((other) => other.itemCode === item.itemCode))]
+    .sort((left, right) => left.sortOrder - right.sortOrder);
+  return {
+    reasonCode: COST_PACKAGE_TARIFF_MISSING,
+    message: fx ? `${message} ${fx.message}` : message,
+    requiredInfo: notCalculableItems.map((item) => `${item.label} tutarı (TL)`),
+    notCalculableItems,
+    caseCurrency: fx?.caseCurrency ?? caseCurrency,
+    basisCurrencies: fx?.basisCurrencies ?? [caseCurrency],
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    tariffReason,
+  };
+}
+
 /** Önerinin eksik olup olmadığının okunması için gereken en küçük okuma yüzeyi (PrismaService ve işlem istemcisi uyar). */
 export type CostPackageBasisReadClient = Pick<PrismaClient, 'due' | 'claimItem'>;
 
 /**
- * Paketin matraha bağlı (oranlı) kalemleri bu dosyada hesaplanabiliyor mu? Hesaplanamıyorsa eksik öneriyi anlatır;
- * paket oranlı kalem içermiyorsa ya da matrah TL ise null döner. SALT OKUMA: hesap yapmaz, tutar çevirmez, kayıt yazmaz.
+ * Paketin resmî kalemleri yılın tarifesinde, matraha bağlı (oranlı) kalemleri bu dosyada hesaplanabiliyor mu? Hesaplanamıyorsa
+ * eksik öneriyi anlatır; tarife tam ve oranlı kalem yoksa ya da matrah TL ise null döner. SALT OKUMA: hesap yapmaz, tutar çevirmez, kayıt yazmaz.
  * Matrah, açılış masraf setiyle AYNI kayıtlardan okunur: anapara kalemleri (Due), yoksa anapara alacak kalemleri.
  *
  * <remarks>
@@ -122,15 +158,32 @@ export type CostPackageBasisReadClient = Pick<PrismaClient, 'due' | 'claimItem'>
  */
 export async function loadIncompleteSuggestion(
   client: CostPackageBasisReadClient,
-  caseRow: { id: string; currency: string },
+  caseRow: { id: string; currency: string; type?: string | null; proceedingType?: string | null },
   pkg: {
     name: string;
     items: ReadonlyArray<{ itemCode: string; label: string; isEditable: boolean; sortOrder: number; calcRule: unknown }>;
   },
+  calculator: ExpenseCalculatorService,
 ): Promise<CostPackageIncompleteSuggestion | null> {
-  const notCalculableItems: CostPackageNotCalculableItem[] = pkg.items
-    .filter((item) => isBasisDependentCalcRule(item.calcRule))
-    .map((item) => ({ itemCode: item.itemCode, label: item.label, isEditable: item.isEditable, sortOrder: item.sortOrder }));
+  const items = applicablePackageItems(caseRow, pkg.items);
+  const withoutAmount = (item: CostPackageNotCalculableItem): CostPackageNotCalculableItem =>
+    ({ itemCode: item.itemCode, label: item.label, isEditable: item.isEditable, sortOrder: item.sortOrder });
+  const missing = readMissingTariffItems(calculator, items);
+  const fx = await loadFxIncompleteSuggestion(client, caseRow, pkg.name, items
+    .filter((item) => isOfficialRateItem(item.itemCode) || isBasisDependentCalcRule(item.calcRule))
+    .map(withoutAmount));
+  return missing.items.length > 0
+    ? describeMissingTariff(pkg.name, { items: missing.items.map(withoutAmount), reasons: missing.reasons }, caseRow.currency, fx)
+    : fx;
+}
+
+/** Oranlı kalemlerin matrahı TL mi? <remarks>Çağrıldığı yerler: loadIncompleteSuggestion()</remarks> */
+async function loadFxIncompleteSuggestion(
+  client: CostPackageBasisReadClient,
+  caseRow: { id: string; currency: string },
+  packageName: string,
+  notCalculableItems: readonly CostPackageNotCalculableItem[],
+): Promise<CostPackageIncompleteSuggestion | null> {
   if (notCalculableItems.length === 0) {
     return null;
   }
@@ -141,7 +194,7 @@ export async function loadIncompleteSuggestion(
   ]);
   const basis = evaluateOpeningExpenseBasis(openingExpenseBasisInputOfCase({ currency: caseRow.currency, dues, claimItems }));
 
-  return basis.calculable ? null : describeIncompleteSuggestion(pkg.name, notCalculableItems, basis);
+  return basis.calculable ? null : describeIncompleteSuggestion(packageName, notCalculableItems, basis);
 }
 
 /**
@@ -162,5 +215,6 @@ export function incompleteSuggestionConflictBody(suggestion: CostPackageIncomple
     caseCurrency: suggestion.caseCurrency,
     basisCurrencies: suggestion.basisCurrencies,
     tariffCurrency: suggestion.tariffCurrency,
+    ...(suggestion.tariffReason ? { tariffReason: suggestion.tariffReason } : {}),
   };
 }

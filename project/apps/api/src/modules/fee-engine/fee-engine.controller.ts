@@ -240,13 +240,13 @@ export class FeeEngineController {
   }
 
   /**
-   * Ceza/tazminat hesapla
+   * Ceza/tazminat hesapla. Yılın tarifesi, ceza kalemi ya da oranı yoksa 422; 0 tutar dönmez.
    */
   @Post('calculate-penalty')
   calculatePenalty(
     @Body() dto: { penaltyType: string; principalAmount: number; customRate?: number },
   ): { amount: number; penaltyType: string; rate: number } {
-    const amount = this.feeEngineService.calculatePenalty(
+    const { amount, rate } = this.feeEngineService.calculatePenaltyDetailed(
       dto.penaltyType,
       dto.principalAmount,
       dto.customRate,
@@ -255,7 +255,7 @@ export class FeeEngineController {
     return {
       amount,
       penaltyType: dto.penaltyType,
-      rate: dto.customRate || 0.10,
+      rate,
     };
   }
 

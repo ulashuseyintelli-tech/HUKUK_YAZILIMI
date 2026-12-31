@@ -20,7 +20,7 @@ import {
   ClaimSummary,
   InterestCalculationResult,
 } from './dto/claim-item.dto';
-import { ClaimEngineService } from '../claim-engine/claim-engine.service';
+import { ClaimEngineService, penaltyRuleMissing } from '../claim-engine/claim-engine.service';
 import { assertKurusAmount } from './claim-amount.validator';
 import { defaultInterestAccrualStatusForItemType, validateInterestAccrualState } from './interest-accrual-policy';
 import { assertAttorneyFeeBasisMatchesItemType, effectiveField } from './attorney-fee-basis';
@@ -1035,12 +1035,11 @@ export class ClaimItemService {
     );
   }
 
-  // Çek tazminatı hesapla (kural motoru ile)
+  /** Çek tazminatı hesapla (kural motoru ile). <remarks>Çağrıldığı yerler: ClaimItemController.calculateCheckPenalty() → POST /claim-items/calculate-check-penalty</remarks> */
   async calculateCheckPenalty(principalAmount: number, customRate?: number): Promise<number> {
     if (!this.claimEngineService) {
-      // Varsayılan hesaplama
-      const rate = customRate || 0.10;
-      return principalAmount * rate;
+      // Kural motoru yokken koddaki sabit bir oran yerine geçmez
+      throw penaltyRuleMissing();
     }
 
     return this.claimEngineService.calculatePenalty(

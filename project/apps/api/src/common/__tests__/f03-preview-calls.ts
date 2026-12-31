@@ -24,7 +24,7 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
   return {
     'POST /case-instruments/chain/analyze': { body: { nodes: [{ role: 'DRAWER', party: { type: 'INDIVIDUAL', name: 'Sentetik' }, position: 0, provenance: manual }] } },
     'POST /cases/suggest-type': { body: { text: 'Sentetik çek metni' } },
-    'POST /claim-engine/calculate-penalty': { body: {} },
+    'POST /claim-engine/calculate-penalty': { body: { calculatorName: 'bad_check_compensation', principalAmount: 1000 } },
     'POST /claim-engine/classify': { body: { ocrText: 'Sentetik çek metni' }, status: 400 },
     'POST /claim-engine/generate-items': { body: {} },
     'POST /claim-engine/route': { body: {} },

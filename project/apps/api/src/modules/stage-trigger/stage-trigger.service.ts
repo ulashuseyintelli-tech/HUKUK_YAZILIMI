@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { advanceLimits, sharedAdvanceCeiling } from '../case-balance/advance-sufficiency';
 import { clientSelectionRequired } from '../case-balance/balance-ledger-owner';
@@ -6,6 +6,7 @@ import { readCaseAdvance } from '../case-balance/case-advance-reader';
 import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CostPackageService } from '@/modules/cost-package/cost-package.service';
+import { COST_PACKAGE_TARIFF_MISSING } from '@/modules/cost-package/cost-package-basis';
 import { ExpenseGateService } from '@/modules/expense-request/expense-gate.service';
 import type { OpeningExpenseNotDetermined, OpeningExpenseRequirement } from '@/modules/expense-request/opening-expense-requirement';
 import { CasePolicyEngine } from '@/modules/policy-engine/case-policy-engine.service';
@@ -387,13 +388,23 @@ export class StageTriggerService {
       };
     }
 
-    // Masraf hesapla
+    // Masraf hesapla. Yılın tarifesi eksikse gerekli avans bilinmez: eksik toplamla karşılaştırılmaz, hazır denmez.
     const computed = await this.costPackageService.computeExpenseRequest(tenantId, {
       caseId,
       packageCode,
       debtorCount: eventParams?.debtorCount || caseData.debtors?.length || 1,
       tebligatCount: eventParams?.tebligatCount || caseData.debtors?.length || 1,
+    }).catch((error: unknown) => {
+      const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; tariffReason?: string }) : null;
+      if (body?.code !== COST_PACKAGE_TARIFF_MISSING) throw error;
+      return { tariffReason: body.tariffReason };
     });
+    if ('tariffReason' in computed) {
+      return this.notReady(
+        'Masraf tarifesi eksik',
+        `UYAP'a gönderim hazırlığı yapılamaz: ${computed.tariffReason}. Gerekli masraf hesaplanamadığı için avans yeterli sayılmadı. Büronun mali yetkilisi yılın tarifesini onaylamalıdır.`,
+      );
+    }
 
     // Avans kaydı yoksa (okuma artık satır oluşturmaz) kullanılabilir avans yoktur → karşılaştırma ve mesaj bugünkü sıfır bakiyeyle aynı.
     const required = new Prisma.Decimal(computed.totalSuggested);

@@ -750,7 +750,7 @@ export class ExpenseRequestService {
       }
     }
 
-    // Eksik paketten kayıt reddi: pakette matraha bağlı (oranlı) kalem varsa ve bu dosyada TL olarak hesaplanamıyorsa
+    // Eksik paketten kayıt reddi: resmî kalemin tutarı yılın tarifesinde yoksa (eski yılın önerisi kaydedilmez) ya da pakette matraha bağlı (oranlı) kalem varsa ve bu dosyada TL olarak hesaplanamıyorsa
     // (dövizli / karma dosya) paket modu talebi oluşturulmaz; kalemler elle girilerek (POST /expense-requests) kaydedilir.
     // Hesap yapılmaz, kur ya da harç kuralı seçilmez. Paket kodu tanınmıyorsa bugünkü davranış (kayıt) değişmez; pasif
     // paket de denetlenir (kapalı-hata: pencereden seçilemez ama kod doğrudan gönderilebilir).
@@ -759,7 +759,7 @@ export class ExpenseRequestService {
       include: { items: true },
     });
     if (costPackage) {
-      const incomplete = await loadIncompleteSuggestion(this.prisma, caseItem, costPackage);
+      const incomplete = await loadIncompleteSuggestion(this.prisma, caseItem, costPackage, this.expenseCalculator);
       if (incomplete) {
         throw new ConflictException(incompleteSuggestionConflictBody(incomplete));
       }

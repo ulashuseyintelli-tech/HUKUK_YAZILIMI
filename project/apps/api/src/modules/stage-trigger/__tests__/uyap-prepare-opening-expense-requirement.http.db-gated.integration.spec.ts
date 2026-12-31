@@ -707,18 +707,18 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
       // Owner kararı 27.12.2026, soru 17-B: müvekkili kayıtlı olmayan dosyada avans bilgisi yazılmaz ve avans girilemez.
       expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: expect.stringMatching(/^Yetersiz bakiye\. Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için [^0-9]*$/) });
-      const refused = await post(`/cases/${caseId}/balance/credit`, { amount: 957.9, currency: 'TRY', source: 'manual', description: 'masraf avansı' }, advanceUserId);
+      const refused = await post(`/cases/${caseId}/balance/credit`, { amount: 1352, currency: 'TRY', source: 'manual', description: 'masraf avansı' }, advanceUserId);
       expect([refused.status, refused.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
       await prisma.case.update({ where: { id: caseId }, data: { clientId } });
 
       expect((await prepare(caseId)).body).toEqual({
         action: 'OPEN_EXPENSE_MODAL',
         // Avans kaydı yok: yokluk "0 TL" (gerçek sıfır bakiye) diye yazılmaz — owner kararı 5
-        blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: avans kaydı yok',
-        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,90 TL', packageCode: 'UYAP_PRE' },
+        blockReason: 'Yetersiz bakiye. Gerekli: 1.352,00 TL, Mevcut: avans kaydı yok',
+        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 1.352,00 TL', packageCode: 'UYAP_PRE' },
       });
 
-      await credit(caseId, 957.9);
+      await credit(caseId, 1352);
       await prisma.case.update({ where: { id: caseId }, data: { clientId: null } });
       // R06b A3: bakiye yetse de bağlı müvekkili olmayan dosya hazır sayılmaz.
       expect((await prepare(caseId)).body).toMatchObject({ action: 'BLOCKED', suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz' } });
@@ -727,13 +727,13 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (957,90 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (1.352,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
       });
     });
 
     it('dövizli dosya, açılış masrafı belirlenmemiş: bakiye HAM sayıdan hesaplanan paket toplamını aşsa da HAZIR SAYILMAZ', async () => {
       const caseId = await openUsdCase('izin-usd');
-      // 10.000 USD'nin sayısına TL oranı uygulanınca paket toplamı 957,90 TL çıkıyordu; bakiye bunun çok üstünde
+      // 10.000 USD'nin sayısına TL oranı uygulanınca paket toplamı 1.352,00 TL çıkıyordu; bakiye bunun çok üstünde
       await credit(caseId, 5_000);
 
       const prepared = await prepare(caseId);
@@ -751,8 +751,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     it('dövizli dosya, peşin harç elle kayıtlı: talep karşılanmadan HAZIR SAYILMAZ; karşılanınca hazır', async () => {
       const caseId = await openUsdCase('izin-usd-elle');
       const requestId = await createManualRequest(caseId, withAdvanceFee);
-      // Avans bakiyesi ham sayıdan hesaplanan paket toplamını (957,90 TL) aşıyor ama elle girilen talebi (2.888,50 TL) karşılamıyor
-      await credit(caseId, 1_000);
+      // Avans bakiyesi ham sayıdan hesaplanan paket toplamını (1.352,00 TL) aşıyor ama elle girilen talebi (2.888,50 TL) karşılamıyor
+      await credit(caseId, 1_400);
 
       expect((await prepare(caseId)).body).toEqual({
         action: 'BLOCKED',

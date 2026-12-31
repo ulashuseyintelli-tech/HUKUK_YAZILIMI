@@ -171,7 +171,7 @@ export class CalcPreviewService {
           totals: cached.interest || cached.fee ? {
             interest: cached.interest?.estimatedInterest,
             fees: cached.fee?.estimatedFees,
-            total: (cached.interest?.estimatedInterest || 0) + (cached.fee?.estimatedFees || 0),
+            total: this.completeTotal(cached.status, cached.interest?.estimatedInterest, cached.fee?.estimatedFees),
           } : undefined,
         });
       }
@@ -538,7 +538,7 @@ export class CalcPreviewService {
         totals: {
           interest: interestData?.estimatedInterest,
           fees: feeData?.estimatedFees,
-          total: (interestData?.estimatedInterest || 0) + (feeData?.estimatedFees || 0),
+          total: this.completeTotal(status, interestData?.estimatedInterest, feeData?.estimatedFees),
         },
         breakdownTruncated: interestData?.segmentsMeta?.truncated,
       });
@@ -559,7 +559,8 @@ export class CalcPreviewService {
       interest: interestData,
       fee: feeData,
       policy: policyData,
-      versions: finalVersions,
+      // Masraf hesaplanamadıysa kullanılmış bir tarife yoktur: içinde bulunulan yıl tarife yılı diye bildirilmez.
+      versions: feeVersions ? finalVersions : { ...finalVersions, tariffVersion: undefined, tariffYear: undefined },
       errors,
       warnings,
       uxGuidance,
@@ -652,6 +653,11 @@ export class CalcPreviewService {
         message: error.message,
       });
     }
+  }
+
+  /** Eksik bileşen 0 sayılıp toplam verilmez. <remarks>Çağrıldığı yerler: calculate() izleme sonucu (yeni ve önbellekten yanıt)</remarks> */
+  private completeTotal(status: string, interest?: number, fees?: number): number | undefined {
+    return status === 'FULL' ? (interest ?? 0) + (fees ?? 0) : undefined;
   }
 
   /**

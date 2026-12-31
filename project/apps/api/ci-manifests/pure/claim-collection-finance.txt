@@ -350,6 +350,7 @@ src/modules/case/backfill/__tests__/due-to-claimitem-backfill.core.spec.ts
 src/modules/case/fx-claim/__tests__/fx-claim.spec.ts
 src/modules/case/inventory/__tests__/due-claimitem-inventory.core.spec.ts
 src/modules/fee-engine/__tests__/integration.spec.ts
+src/modules/fee-engine/__tests__/penalty-rule-missing.spec.ts
 src/modules/hesap-ozeti-coverage/__tests__/component-coverage.analyzer.spec.ts
 src/modules/precautionary-order/__tests__/precautionary-cost-writer-routing.spec.ts
 
@@ -387,6 +388,7 @@ src/modules/case/__tests__/case-calculation-summary.engine-fields.spec.ts
 #   bagimsizdir; siniflandirilmamis taban parasal matrah sayilir (guvenli taraf). Dovizli takipte oranli kalemin kurali
 #   owner karari.
 src/modules/cost-package/__tests__/cost-package-basis.spec.ts
+src/modules/cost-package/__tests__/cost-package-official-tariff.spec.ts
 # Otomatik acilis masraf seti — pesin harc matrahi TL olarak hesaplanabilir mi? Saf karar (hesap ve cevirme YOK): dosya ya da
 #   matrahi olusturan anapara kalemleri TL degilse HESAPLANAMAZ; tutar, kur ya da toplam uretilmez, neden ve gereken bilgi
 #   bildirilir. Dovizli takipte pesin harcin hangi tutar ve kur uzerinden hesaplanacagi owner karari.

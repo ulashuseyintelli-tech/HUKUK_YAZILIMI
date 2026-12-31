@@ -1,6 +1,7 @@
 /**
  * Masraf paketi önerisi — EKSİK önerinin gösterimi.
  *
+ * Yılın harç ve masraf tarifesi onaylı değilse resmî harç, pul ve tebligat kalemleri tutarsız gelir (COST_PACKAGE_TARIFF_MISSING).
  * Dövizli / karma dosyada matraha bağlı (oranlı) paket kalemi TL olarak hesaplanamaz; sunucu o kalem için tutar üretmez
  * (0 da yazmaz) ve nedeni bildirir. Buradaki tipler ve yardımcı yalnız sunucunun kararını ve metnini GÖSTERMEK içindir:
  * istemci oranlı kalemi kendisi hesaplamaz, kur ya da tutar önermez, hangi kalemin hesaplanamayacağına kendisi karar vermez.
@@ -23,6 +24,8 @@ export interface CostPackageIncompleteSuggestion {
   caseCurrency: string;
   basisCurrencies: string[];
   tariffCurrency: string;
+  /** Yalnız tarife eksikse: tarifede neyin eksik olduğu. */
+  tariffReason?: string;
 }
 
 /** Hesaplanamayan kalemlerin adları ("Peşin Harç" ya da "Peşin Harç, Tahsil Harcı"); eksik öneri yoksa boş. */

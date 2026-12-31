@@ -235,12 +235,12 @@ describe('FeeEngineService Integration', () => {
       expect(service.getPostageAmount('FAST')).toBe(420);
     });
 
-    it('PUBLIC_ANNOUNCEMENT için 0 dönmeli (amount null)', () => {
-      expect(service.getPostageAmount('PUBLIC_ANNOUNCEMENT')).toBe(0);
+    it('PUBLIC_ANNOUNCEMENT için tutar yoksa hata vermeli; 0 dönmez (amount null)', () => {
+      expect(() => service.getPostageAmount('PUBLIC_ANNOUNCEMENT')).toThrow('hesaplanamadı');
     });
 
-    it('bilinmeyen tür için 0 dönmeli', () => {
-      expect(service.getPostageAmount('UNKNOWN')).toBe(0);
+    it('bilinmeyen tür için hata vermeli; 0 dönmez', () => {
+      expect(() => service.getPostageAmount('UNKNOWN')).toThrow('hesaplanamadı');
     });
   });
 
@@ -304,9 +304,8 @@ describe('FeeEngineService Integration', () => {
       });
     });
 
-    it('bilinmeyen ceza türü için 0 dönmeli', () => {
-      const penalty = service.calculatePenalty('unknown_penalty', 100_000);
-      expect(penalty).toBe(0);
+    it('bilinmeyen ceza türü için hata vermeli; 0 dönmez', () => {
+      expect(() => service.calculatePenalty('unknown_penalty', 100_000)).toThrow('hesaplanamadı');
     });
   });
 
@@ -396,12 +395,11 @@ describe('FeeEngineService Fallback Behavior', () => {
   });
 
   it('getPostageAmount() yedek tutar vermez', () => {
-    expect(service.getPostageAmount('NORMAL')).toBe(0);
+    expect(() => service.getPostageAmount('NORMAL')).toThrow('hesaplanamadı');
   });
 
   it('calculatePenalty() yedek oran vermez', () => {
-    const penalty = service.calculatePenalty('bad_check_compensation', 100_000);
-    expect(penalty).toBe(0);
+    expect(() => service.calculatePenalty('bad_check_compensation', 100_000)).toThrow('hesaplanamadı');
   });
 });
 

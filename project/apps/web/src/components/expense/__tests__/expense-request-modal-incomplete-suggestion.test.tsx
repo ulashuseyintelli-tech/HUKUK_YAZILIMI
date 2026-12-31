@@ -85,6 +85,25 @@ const USD_SUGGESTION = {
   },
 };
 
+/** Yılın tarifesi onaylı değil: resmî kalemlerin hiçbiri tutarla gelmez; yalnız büro tahmini kalem vardır (KAYNAK-2027 A1). */
+const TARIFF_MESSAGE = "UYAP Öncesi / Takip Açılış Masrafları paketinin önerisi eksik: 2027 yılı harç ve masraf tarifesi kayıtlı değil.";
+const missingOf = ({ itemCode, label, isEditable, sortOrder }: ReturnType<typeof item>) => ({ itemCode, label, isEditable, sortOrder });
+const TARIFF_MISSING_SUGGESTION = {
+  ...USD_SUGGESTION,
+  items: FIXED_ITEMS.filter((row) => row.itemCode === "DOSYA_GIDERI"),
+  totalSuggested: 2,
+  incompleteSuggestion: {
+    reasonCode: "COST_PACKAGE_TARIFF_MISSING",
+    message: TARIFF_MESSAGE,
+    tariffReason: "2027 yılı harç ve masraf tarifesi kayıtlı değil",
+    requiredInfo: ["Başvurma Harcı tutarı (TL)"],
+    notCalculableItems: [...FIXED_ITEMS.filter((row) => row.itemCode !== "DOSYA_GIDERI"), PESIN_HARC].map(missingOf),
+    caseCurrency: "TRY",
+    basisCurrencies: ["TRY"],
+    tariffCurrency: "TRY",
+  },
+};
+
 const SEIZURE_SUGGESTION = {
   packageCode: SEIZURE,
   packageName: "Haciz İşlemi Masrafları",
@@ -167,6 +186,18 @@ describe("ExpenseRequestModal — paket önerisi", () => {
         })),
       );
     });
+  });
+
+  it("yılın tarifesi onaylı değil: resmî kalemlerde tutar yok, neden yazılır, paketten talep kapalıdır", async () => {
+    mocked.computeExpenseRequest.mockResolvedValue(TARIFF_MISSING_SUGGESTION);
+    renderModal();
+
+    expect(await screen.findByTestId("paket-oneri-eksik")).toHaveTextContent(TARIFF_MESSAGE);
+    expect(screen.getAllByTestId("paket-kalem-hesaplanamadi")).toHaveLength(5);
+    expect(amountInputs().map((input) => input.value)).toEqual(["2"]);
+    expect(document.body.textContent).not.toMatch(/615|87,5|138/);
+    expect(screen.getByTestId("masraf-toplam-gosterilemez")).toHaveTextContent("gösterilemez");
+    expect(submitButton()).toBeDisabled();
   });
 
   describe("dövizli dosya: sunucu peşin harç için tutar üretmedi", () => {

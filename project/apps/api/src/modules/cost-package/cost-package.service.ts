@@ -1,12 +1,14 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
+import { ExpenseCalculatorService } from '@/modules/expense-request/expense-calculator.service';
+import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
 import { Decimal } from '@prisma/client/runtime/library';
 import {
   CostPackageIncompleteSuggestion,
   incompleteSuggestionConflictBody,
-  isBasisDependentCalcRule,
   loadIncompleteSuggestion,
 } from './cost-package-basis';
+import { applicablePackageItems, isOfficialRateItem, isOfficialTariffItem, officialItemAmount, withoutStoredOfficialAmounts } from './cost-package-official-items';
 
 export interface ComputedExpenseItem {
   itemCode: string;
@@ -33,13 +35,18 @@ export interface ComputeExpenseParams {
 
 @Injectable()
 export class CostPackageService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private readonly expenseCalculator: ExpenseCalculatorService,
+  ) {}
 
   /**
-   * Tüm aktif masraf paketlerini listele
+   * Tüm aktif masraf paketlerini listele. Resmî kalemin kayıtlı eski tutarı verilmez (cost-package-official-items.ts).
+   *
+   * <remarks>Çağrıldığı yerler: CostPackageController.findAll() → GET /cost-packages</remarks>
    */
   async findAll(tenantId?: string) {
-    return this.prisma.costPackage.findMany({
+    const packages = await this.prisma.costPackage.findMany({
       where: {
         isActive: true,
         OR: [
@@ -54,10 +61,13 @@ export class CostPackageService {
       },
       orderBy: { sortOrder: 'asc' },
     });
+    return packages.map(withoutStoredOfficialAmounts);
   }
 
   /**
-   * Tek bir paketi getir
+   * Tek bir paketi getir. Resmî kalemin kayıtlı eski tutarı verilmez.
+   *
+   * <remarks>Çağrıldığı yerler: CostPackageController.findByCode() → GET /cost-packages/:code; computeExpenseRequest()</remarks>
    */
   async findByCode(code: string, tenantId?: string) {
     const pkg = await this.prisma.costPackage.findFirst({
@@ -80,12 +90,15 @@ export class CostPackageService {
       throw new NotFoundException(`Masraf paketi bulunamadı: ${code}`);
     }
 
-    return pkg;
+    return withoutStoredOfficialAmounts(pkg);
   }
 
   /**
    * Masraf talebini hesapla (computeExpenseRequest)
    * Case parametrelerine göre kalemleri hesaplar. SALT HESAP: kayıt yazmaz.
+   *
+   * Resmî harç, pul ve tebligat kalemleri işlem gününün onaylı yıl tarifesindendir; paketteki kayıtlı tutar yalnız büro tahmini
+   * kalemde kullanılır. Tarife yoksa tutar üretilmez, öneri eksiktir (COST_PACKAGE_TARIFF_MISSING).
    *
    * Matraha bağlı (oranlı) kalemin önerisi yalnız matrah TL iken hesaplanır (bkz. cost-package-basis.ts). Dövizli / karma
    * dosyada bu kalemler için tutar ÜRETİLMEZ (0 da yazılmaz): `items` ve `totalSuggested` yalnız hesaplanabilen kalemleri
@@ -94,7 +107,7 @@ export class CostPackageService {
    * Cagrildigi yerler:
    * - CostPackageController.computeExpenseRequest() -> POST /cost-packages/compute (masraf talebi penceresi, paket modu)
    * - StageTriggerService.handleUyapPrepare() -> POST /cases/:caseId/uyap/prepare, .../stage-trigger, .../operations
-   *   (bakiye ↔ paket toplamı; eksik öneriyi kabul ettiğini beyan ETMEZ → dövizli / karma dosyada 409)
+   *   (bakiye ↔ paket toplamı; eksik öneriyi kabul ettiğini beyan ETMEZ → dövizli / karma dosyada ya da tarife yokken 409)
    */
   async computeExpenseRequest(tenantId: string, params: ComputeExpenseParams): Promise<{
     packageCode: string;
@@ -139,7 +152,7 @@ export class CostPackageService {
 
     // Matraha bağlı (oranlı) kalemin önerisi yalnız matrah TL iken hesaplanır. Eksik öneri, onu işleyebildiğini beyan
     // etmeyen çağırana verilmez: eksik toplam paket toplamı gibi kullanılamasın diye gerekçesiyle reddedilir.
-    const incompleteSuggestion = await loadIncompleteSuggestion(this.prisma, caseData, pkg);
+    const incompleteSuggestion = await loadIncompleteSuggestion(this.prisma, caseData, pkg, this.expenseCalculator);
     if (incompleteSuggestion && params.acceptIncomplete !== true) {
       throw new ConflictException(incompleteSuggestionConflictBody(incompleteSuggestion));
     }
@@ -148,17 +161,26 @@ export class CostPackageService {
     const items: ComputedExpenseItem[] = [];
     let totalSuggested = 0;
 
-    for (const item of pkg.items) {
+    const notCalculable = new Set(incompleteSuggestion?.notCalculableItems.map((item) => item.itemCode));
+
+    for (const item of applicablePackageItems(caseData, pkg.items)) {
       // Önerisi hesaplanamayan kalem: tutar üretilmez, 0 yazılmaz; eksik kalan `incompleteSuggestion` ile bildirilir
-      if (incompleteSuggestion && isBasisDependentCalcRule(item.calcRule)) {
+      if (notCalculable.has(item.itemCode)) {
         continue;
       }
 
       let suggestedAmount = Number(item.defaultAmount);
       const calcParams: Record<string, any> = {};
 
-      // Hesaplama kuralı varsa uygula
-      if (item.calcRule) {
+      if (isOfficialTariffItem(item.itemCode)) {
+        suggestedAmount = officialItemAmount(this.expenseCalculator, item.itemCode, { ...calcContext, feeCaseType: feeCaseTypeOfCase(caseData) });
+        calcParams.source = 'YIL_TARIFESI';
+        if (isOfficialRateItem(item.itemCode)) {
+          calcParams.base = 'principalAmount';
+          calcParams.baseValue = calcContext.principalAmount;
+        }
+      } else if (item.calcRule) {
+        // Büro tahmini kalemde hesaplama kuralı varsa uygula
         const rule = item.calcRule as any;
         
         if (rule.type === 'per_unit') {

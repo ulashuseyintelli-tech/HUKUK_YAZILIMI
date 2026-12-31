@@ -1,10 +1,15 @@
-import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
+import { Injectable, OnModuleInit, Logger, UnprocessableEntityException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { penaltyAmount } from '../fee-engine/penalty-amount';
 
 // Shared contracts
 import type { InterestTypeCode } from '@shared/types';
+
+/** <remarks>Çağrıldığı yerler: ClaimEngineService.calculatePenalty(), ClaimItemService.calculateCheckPenalty()</remarks> */
+export const penaltyRuleMissing = () =>
+  new UnprocessableEntityException({ code: 'PENALTY_RULE_MISSING', message: 'Bu ceza ya da tazminatın hesap kuralı veya oranı kayıtlı değil; tutar hesaplanamadı.' });
 
 /**
  * Claim Engine Service
@@ -494,20 +499,17 @@ export class ClaimEngineService implements OnModuleInit {
 
   // ==================== 8) PENALTY CALCULATORS ====================
 
-  // Ceza/tazminat hesapla
+  /**
+   * Ceza/tazminat hesapla. Kural dosyası, hesap kuralı ya da oran yoksa 422; 0 dönmez.
+   *
+   * <remarks>Çağrıldığı yerler: ClaimEngineController.calculatePenalty() → POST /claim-engine/calculate-penalty;
+   * ClaimItemService.calculateCheckPenalty() → POST /claim-items/calculate-check-penalty</remarks>
+   */
   calculatePenalty(calculatorName: string, principalAmount: number, customRate?: number): number {
-    if (!this.rules) return 0;
+    const calculator = this.rules?.penalty_calculators?.[calculatorName];
+    if (!calculator) throw penaltyRuleMissing();
 
-    const calculator = this.rules.penalty_calculators[calculatorName];
-    if (!calculator) return 0;
-
-    const rate = customRate ?? calculator.default_rate;
-    const maxRate = calculator.max_rate;
-
-    // Oran sınırını kontrol et
-    const effectiveRate = Math.min(rate, maxRate);
-
-    return principalAmount * effectiveRate;
+    return penaltyAmount(principalAmount, customRate, { defaultRate: calculator.default_rate, maxRate: calculator.max_rate }, penaltyRuleMissing).amount;
   }
 
   // ==================== YARDIMCI METODLAR ====================

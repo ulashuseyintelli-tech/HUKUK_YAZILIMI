@@ -19,6 +19,7 @@ import * as ownershipModule from '../../client-statement/client-statement-case-o
 import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service';
 import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import { TariffService } from '../../tariff/tariff.service';
 import { StageTriggerModule } from '../stage-trigger.module';
 
 /**
@@ -107,6 +108,26 @@ describeDb('A3 — UYAP hazırlığında masrafı ödeyecek müvekkil (gerçek H
       action: 'READY', caseStatus: 'READY_FOR_UYAP',
       suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (700,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
     });
+  });
+
+  it('resmî harç yılın tarifesindendir: kayıtlı eski tutar aranmaz; tarife yoksa yüksek avans da "hazır" demez (KAYNAK-2027 A1)', async () => {
+    const pkg = await db.costPackage.findFirstOrThrow({ where: { tenantId: w.tenantId, code: 'UYAP_PRE' } });
+    await db.costPackageItem.create({ data: { packageId: pkg.id, itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', defaultAmount: 615.4, sortOrder: 2 } });
+    await credit(1477.42);
+    const tariff = jest.spyOn(app.get(TariffService, { strict: false }).constructor.prototype, 'getActiveSharedTariff');
+    try {
+      tariff.mockReturnValue({ fixedFees: { application_fee: { amount: 777.43 } } } as never);
+      expect(await prepare()).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 1.477,43 TL, Mevcut: 1.477,42 TL' });
+      tariff.mockReturnValue(null as never);
+      await credit(100_000);
+      const body = await prepare();
+      expect(body).toMatchObject({ action: 'BLOCKED', suggestion: { title: 'Masraf tarifesi eksik' } });
+      expect(body.blockReason).toMatch(/yılı harç ve masraf tarifesi kayıtlı değil/);
+      expect(JSON.stringify(body)).not.toMatch(/615|700|TL/);
+      expect(await db.expenseRequest.count({ where: { tenantId: w.tenantId } })).toBe(0);
+    } finally {
+      tariff.mockRestore();
+    }
   });
 
   it('ortak dosya: dosya toplamı ve bir müvekkilin avansı yetse de hazır denmez; öteki müvekkilin tutarı yazılmaz', async () => {
