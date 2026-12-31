@@ -425,6 +425,7 @@ export function HesapOzetiPanel({
           <span className="font-medium text-gray-700">{nihaiToplamYok ? 'Takip Vekâlet Ücreti (tarife) =' : 'Vekalet Ücreti ='}</span>
           <span data-testid="hesap-deger-vekaletUcreti" className="font-semibold">{tutar('vekaletUcreti', displayHesap.vekaletUcreti)}</span>
         </div>
+        <TarifeDayanagi durum={hesap.tarifeDurumu} />
         
         {faizTutariVar && <UnverifiedInterestNotice className="my-1 text-[10px]" />}
         {/* Takip Sonrası Faiz */}
@@ -882,9 +883,25 @@ function MahsubuBekleyenSatiri({ metin }: { metin: string }) {
   );
 }
 
-/** Sunucunun sabit tarifeyle verdiği takip gideri tahmini. Kayıtlı alacak kalemi değildir; borç toplamına eklenmez. */
-function MasrafTahmini({ hesap, debtorCount, tutar }: { hesap: CaseCalculationResult; debtorCount: number; tutar: (ad: string, deger: number) => string }) {
-  const satirlar: Array<[string, string, number]> = [
+/** Vekâlet ücretinin dayandığı tarife ve hesaplanamayan satırların nedeni (sunucu metni). */
+function TarifeDayanagi({ durum }: { durum: CaseCalculationResult['tarifeDurumu'] }) {
+  if (!durum) return null;
+  return (
+    <div data-testid="hesap-tarife-dayanagi" className="space-y-0.5 py-1 text-[11px] text-gray-600">
+      {durum.vekaletUcreti && (
+        <p>
+          Vekâlet ücreti: {durum.vekaletUcreti.aciklama} Borçlu ödeme süresinde öderse {formatTL(durum.vekaletUcreti.odemeSuresindeTutar)}.{' '}
+          <a href={durum.vekaletUcreti.kaynak} target="_blank" rel="noopener noreferrer" className="underline">Resmî Gazete</a>
+        </p>
+      )}
+      {durum.nedenler.map((neden) => <p key={neden} className="text-amber-800">{neden}</p>)}
+    </div>
+  );
+}
+
+/** Sunucunun tarifeyle verdiği takip gideri tahmini. Kayıtlı alacak kalemi değildir; borç toplamına eklenmez. */
+function MasrafTahmini({ hesap, debtorCount, tutar }: { hesap: CaseCalculationResult; debtorCount: number; tutar: (ad: string, deger: number | null) => string }) {
+  const satirlar: Array<[string, string, number | null]> = [
     ['basvurmaHarci', 'Başvurma harcı', hesap.basvurmaHarci],
     ['vekaletHarci', 'Vekâlet harcı', hesap.vekaletHarci],
     ['pesinHarc', 'Peşin harç', hesap.pesinHarc],
@@ -901,6 +918,7 @@ function MasrafTahmini({ hesap, debtorCount, tutar }: { hesap: CaseCalculationRe
         Tarifeden hesaplanan tahmindir; yukarıdaki borca eklenmedi. Borca girmesi için alacak kalemi olarak kaydedin.
       </p>
       {satirlar.map(([ad, etiket, deger]) => <Row key={ad} label={etiket} value={deger} text={tutar(ad, deger)} light />)}
+      <TarifeDayanagi durum={hesap.tarifeDurumu} />
     </details>
   );
 }

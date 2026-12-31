@@ -1,4 +1,6 @@
+import { nafakaClaimProblem } from '@/lib/nafaka-months';
 import { turkeyToday } from '@/lib/turkey-calendar';
+import { claimPresentmentProblem } from '@/lib/presentment-day';
 import { INSTRUMENT_TYPE_LABELS, type InstrumentType } from '@/components/debtor/ocr-instrument';
 
 export interface CreateCaseDueInput {
@@ -29,6 +31,10 @@ export interface CreateCaseDueInput {
   kiraDonemBitis?: string;
   // Açılış beyanları: vekâlet ücreti kaynağı ve ilam kesinleşme tarihi açılışta kaleme yazılır (yalnız açık girdi).
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
+  /** Komisyonun hukuki dayanağı (S25); yalnız KOMISYON. */
+  commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
+  /** Aylık nafaka anahtarı (S27). */
+  nafakaPeriodKey?: string;
   ilamKesinlesmeTarihi?: string;
   // GEÇİCİ: "faiz işler" beyanı + sorumluluk seçimi. Due gövdesiyle GÖNDERİLMEZ; `buildOpeningClaimRequests`
   // (case-opening-claims) bunları `openingClaimRequests` bloğuna, gönderilen sıra numarasıyla taşır.
@@ -61,6 +67,10 @@ export interface CreateCaseDuePayload {
   kiraDonemBaslangic?: string;
   kiraDonemBitis?: string;
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
+  /** Komisyonun hukuki dayanağı (S25); yalnız KOMISYON. */
+  commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
+  /** Aylık nafaka anahtarı (S27). */
+  nafakaPeriodKey?: string;
   ilamKesinlesmeTarihi?: string;
 }
 
@@ -97,6 +107,8 @@ export function buildCreateCaseDuesPayload(dues: CreateCaseDueInput[]): CreateCa
       kiraDonemBitis: due.kiraDonemBitis,
       // Açılış beyanları: kaleme açılışta yazılan iki alan (yoksa undefined). `opening` bilinçli olarak TAŞINMAZ.
       attorneyFeeBasis: due.attorneyFeeBasis,
+      commissionBasis: due.commissionBasis,
+      nafakaPeriodKey: due.nafakaPeriodKey,
       ilamKesinlesmeTarihi: due.ilamKesinlesmeTarihi,
     }));
 }
@@ -138,6 +150,9 @@ const INSTRUMENT_REJECTION_REASON_LABELS: Record<string, string> = {
   AMOUNT_NOT_POSITIVE: 'tutar sıfır veya negatif',
   CURRENCY_MISSING: 'para birimi eksik',
   ISSUE_DATE_MISSING: 'düzenleme/keşide tarihi eksik',
+  PRESENTMENT_SOURCE_MISSING: 'ibraz gününün dayanağı yazılmamış; dayanağı yazın ya da ibraz gününü boş bırakın',
+  PRESENTMENT_DAY_MISSING: 'ibraz gününün dayanağı yazılmış ama günü boş; ibraz gününü yazın',
+  PRESENTMENT_ONLY_FOR_CHECK: 'ibraz günü yalnız çeke yazılır; ibraz gününü silin',
   PRESENTMENT_DAY_INVALID: 'ibraz günü geçerli bir tarih değil; ibraz gününü düzeltin',
   PRESENTMENT_DAY_IN_FUTURE: 'ibraz günü bugünden sonra yazılmış; ibraz gününü düzeltin',
 };
@@ -374,10 +389,10 @@ export function claimDescriptionOrUndefined(description?: string | null): string
   return !text || text === CLAIM_KALEM_TURU_VALIDATION_MESSAGE.slice(0, -1) ? undefined : (description as string);
 }
 
-/** Çekin ibraz günü faizi başlatır: gelecekteki gün ibraz olamaz (sunucudaki evrak kuralıyla aynı). */
+/** Çekin ibraz günü faizi başlatır: gelecekteki ya da dayanağı yazılmamış gün kabul edilmez (sunucudaki evrak kuralıyla aynı). */
 export class ClaimPresentmentDayError extends Error {
-  constructor() {
-    super('Çekin ibraz günü bugünden sonra yazılmış. Faiz ibraz gününden başladığı için kalem eklenmedi; ibraz gününü düzeltin.');
+  constructor(problem: string) {
+    super(`${problem} Kalem eklenmedi.`);
     this.name = 'ClaimPresentmentDayError';
   }
 }
@@ -386,8 +401,21 @@ export class ClaimPresentmentDayError extends Error {
 /// Çağrıldığı yerler:
 ///  - buildDuesFromClaimItem() → takip açılış sihirbazı (kalem ekleme ve gönderim)
 /// </remarks>
-export function assertPresentmentDayNotFuture(item: { kalemTuru?: string; cekBilgileri?: { ibrazTarihi?: string } | null }, today: string = turkeyToday()): void {
-  if (item.kalemTuru === 'CEK' && item.cekBilgileri?.ibrazTarihi && item.cekBilgileri.ibrazTarihi.slice(0, 10) > today) throw new ClaimPresentmentDayError();
+export function assertPresentmentDay(item: Parameters<typeof claimPresentmentProblem>[0], today: string = turkeyToday()): void {
+  const problem = claimPresentmentProblem(item, today);
+  if (problem) throw new ClaimPresentmentDayError(problem);
+}
+
+/// <summary>
+/// Nafaka tek toplam olarak yazılmaz; her ayın faizi kendi vadesinden önce başlamaz (S27).
+/// </summary>
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - buildDuesFromClaimItem() → takip açılış sihirbazı (kalem ekleme ve gönderim)
+/// </remarks>
+export function assertNafakaMonth(item: Parameters<typeof nafakaClaimProblem>[0]): void {
+  const problem = nafakaClaimProblem(item);
+  if (problem) throw new ClaimPresentmentDayError(problem);
 }
 
 export class ClaimKalemTuruValidationError extends Error {

@@ -181,8 +181,8 @@ export class CalculationRecordService {
       ...item,
       metadata: engineMetadata(itemMetadata),
       faizsizlikGerekcesiYazili: noInterestReason ? true : null,
-      kambiyoKomisyonu: isInstrumentCommission({ itemType: item.itemType, description }) ? true : null,
-      kambiyoKomisyonuBelirsiz: isUnclearCommission({ itemType: item.itemType, description }) ? true : null,
+      kambiyoKomisyonu: isInstrumentCommission({ itemType: item.itemType, description, commissionBasis: item.commissionBasis }) ? true : null,
+      kambiyoKomisyonuBelirsiz: isUnclearCommission({ itemType: item.itemType, description, commissionBasis: item.commissionBasis }) ? true : null,
     }));
     const odemeler = await db.ledgerEntry.findMany({
       where: { caseId, tenantId, entryType: { in: ['PAYMENT', 'REVERSAL'] }, status: 'CONFIRMED' },
@@ -212,7 +212,7 @@ export class CalculationRecordService {
     });
     const cekSenetKayitlari = await db.caseInstrument.findMany({
       where: { caseId, tenantId, id: { in: items.flatMap((item) => (item.instrumentId ? [item.instrumentId] : [])) } },
-      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true },
+      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true, presentmentDateSource: true },
       orderBy: { id: 'asc' },
     });
     const politikaBekletmeleri = [...(await readPolicyHoldClaimItemIds(db, tenantId, caseId))].sort();

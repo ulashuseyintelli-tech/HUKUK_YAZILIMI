@@ -166,7 +166,7 @@ export function urunKaydi(s: ReferansSenaryo): UrunKaydi {
       const gun = (value?: string) => (value ? day(value) : null);
       out.instruments.push({
         id: x.instrumentId, instrumentType: k.senet.tur === 'BONO' ? 'SENET' : k.senet.tur, amount: sutun(k.senet.senet_bedeli ?? k.tutar), currency: k.para_birimi,
-        issueDate: gun(k.senet.keside_tarihi) ?? day('2020-01-01'), maturityDate: gun(k.senet.vade), presentmentDate: gun(k.senet.ibraz_tarihi),
+        issueDate: gun(k.senet.keside_tarihi) ?? day('2020-01-01'), maturityDate: gun(k.senet.vade), presentmentDate: gun(k.senet.ibraz_tarihi), presentmentDateSource: 'Referans vakası: banka şerhi',
       });
     }
     if (k.alt_tur === 'KAMBIYO_KOMISYONU') x.description = 'Kambiyo komisyonu';

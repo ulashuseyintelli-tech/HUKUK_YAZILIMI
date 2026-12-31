@@ -22,6 +22,9 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { CaseModule } from '../case.module';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Hesap özeti (GET /cases/:id/calculation-summary) — para birimi bağlamı. GERÇEK HTTP + disposable PostgreSQL.
@@ -177,7 +180,10 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   it('TL dosya (kontrol): tek toplam gösterilebilir; bütün alanlar TRY ve geçerli', async () => {
     const summary = await summaryOf(await openCase('try', { currency: 'TRY', dues: [principal(10_000), EXPENSE] }));
 
-    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, pesinHarc: 120, vekaletUcreti: 9000 });
+    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, basvurmaHarci: 732, tebligatGideri: null });
+    // İşlemiş faiz bilinmediği için takip tutarı da bilinmez: orana bağlı harç ve vekâlet ücreti yazılmaz
+    expect(numbersOf(summary)).toMatchObject({ pesinHarc: null, vekaletUcreti: null });
+    expect(summary.tarifeDurumu.nedenler.length).toBeGreaterThan(0);
     // Faiz başlangıç günü girilmemiş: hesap durur, toplam boştur ve nedeni yazılır (tarife tahmininden toplam kurulmaz)
     expect(numbersOf(summary)).toMatchObject({ takipSonrasiFaiz: null, toplamBorc: null, sonBorc: null, kalanBorc: null });
     expect(summary.hesaplanamamaNedeni).toContain('faiz başlangıç günü yok');

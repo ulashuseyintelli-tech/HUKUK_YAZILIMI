@@ -156,10 +156,16 @@ describe('NB — nafaka legal-basis model-evidence guard ları', () => {
     // Bu görev model EKLEMEDİ: schema'da nafaka hukuki-dayanak modeli/ilişkisi yok.
     expect(schema).not.toMatch(/model\s+NafakaLegalBasis/);
     expect(schema).not.toMatch(/nafakaLegalBasis/);
-    // ClaimItem'a nafaka alanı da eklenmedi.
+    // ClaimItem'daki tek nafaka alanı ay anahtarıdır (S27): kullanıcının seçtiği tür ve ay; hukuki dayanak kanıtı değildir.
     const claimItemBlock = /model ClaimItem \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? '';
     expect(claimItemBlock.length).toBeGreaterThan(0);
-    expect(claimItemBlock).not.toMatch(/nafaka/i);
+    const fields = claimItemBlock.split('\n').filter((line) => /nafaka/i.test(line) && !line.trim().startsWith('//'));
+    expect(fields.map((line) => line.trim())).toEqual(['nafakaPeriodKey String?']);
+    // Resmî UYAP üretimi bu anahtarı okumaz; dayanak hükmü (M-01) değişmedi.
+    const official = path.resolve(__dirname, '..');
+    for (const file of fs.readdirSync(official).filter((name) => name.endsWith('.ts'))) {
+      expect(fs.readFileSync(path.join(official, file), 'utf8')).not.toContain('nafakaPeriodKey');
+    }
   });
 
   it('NB-09: M-02 (1045) davranışı DEĞİŞMEDİ', () => {

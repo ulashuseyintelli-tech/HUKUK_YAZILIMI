@@ -97,6 +97,20 @@ export interface FeePreviewRequest {
   currency?: string;
   /** Dosya para birimi (kalemden farklı olabilir) */
   caseCurrency?: string;
+  /** Takip günü (YYYY-MM-DD): harç ve masraf tarifesi. */
+  takipTarihi?: string;
+  /** Hesap günü (YYYY-MM-DD): vekâlet ücreti tarifesi. */
+  hesapTarihi?: string;
+  /** `principalAmount` (takip tutarı) içindeki asıl alacak. */
+  asilAlacak?: number;
+}
+
+/** Vekâlet ücreti ve dayanağı (Avukatlık Asgari Ücret Tarifesi). `estimatedAttorneyFee` null: hesaplanamadı. */
+export interface FeePreviewAttorneyFee {
+  estimatedAttorneyFee: number | null;
+  attorneyFee?:
+    | { hesaplandi: true; tutar: number; odemeSuresindeTutar: number; tarife: { yururluk: string; kaynak: string }; aciklama: string }
+    | { hesaplandi: false; neden: string };
 }
 
 /**
@@ -107,9 +121,10 @@ export type FeePreviewParaBirimiDurumu = Omit<ParaBirimiDurumu, 'asilAlacakParaB
 
 export interface FeePreviewResponse {
   success: boolean;
-  data?: {
+  data?: FeePreviewAttorneyFee & {
     estimatedFees: number;
-    estimatedAttorneyFee: number;
+    /** Hacizden önce ödemede tahsil harcı; matrahı takip tutarıdır (sunucu hesabı). */
+    tahsilHarci: { oran: number; tutar: number; pesinHarcDusulmus: number };
     tariffYear: number;
     breakdown: {
       basvurmaHarci: number;
@@ -123,10 +138,9 @@ export interface FeePreviewResponse {
     paraBirimiDurumu?: FeePreviewParaBirimiDurumu;
   };
   /**
-   * Yalnız `success:false` yanıtında: masraf hesaplanamasa da hesaplanabilen kısım (vekalet ücreti masraf profiline / tarifeye
-   * bağlı değil; formül seçimi ayrı hukuki karar). Satır kaybolmaz; masraf ve ona bağlı satırlar "hesaplanamadı" kalır.
+   * Yalnız `success:false` yanıtında: masraf hesaplanamasa da hesaplanabilen kısım (vekâlet ücreti ayrı tarifededir). Satır kaybolmaz; masraf ve ona bağlı satırlar "hesaplanamadı" kalır.
    */
-  partial?: { estimatedAttorneyFee: number };
+  partial?: FeePreviewAttorneyFee;
   /**
    * `success:false` = masraflar HESAPLANAMADI (sıfır DEĞİL): takip türü yok / eşleşmedi (`CASE_TYPE_UNRESOLVED`), tarife yok
    * (`TARIFF_NOT_FOUND`), profil yok (`FEE_PROFILE_NOT_FOUND`), tarifede gerekli kalem yok (`TARIFF_ITEM_MISSING`).

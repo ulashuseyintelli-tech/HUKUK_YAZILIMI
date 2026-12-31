@@ -1,16 +1,23 @@
 "use client";
 
+import { claimInterestStart, NAFAKA_MONTHLY_REQUIRED } from "@/lib/nafaka-months";
+import { monthLabel } from "@/lib/nafaka-month-label";
+import { requestedInstrumentCommission } from "@/lib/instrument-commission";
 import { OpeningClaimDeclarationFields, type OpeningIlamInfo } from "./opening/OpeningClaimDeclarationFields";
 import {
+  OFFICE_NO_INTEREST_NOTE,
+  OFFICE_NO_INTEREST_REASON,
   OPENING_INTEREST_DISPOSITION_NOTES,
   asksJudgmentInterestSource,
+  isAttorneyFeeKind,
   normalizeOpeningClaimDeclaration,
+  officeNoInterestApplies,
   openingInterestDisposition,
   type OpeningClaimDeclaration,
   type OpeningInterestDisposition,
 } from "@/lib/case-opening-claims";
 import { isPrincipalClaimKalemTuru, mapClaimKalemTuruToDueType } from "@/lib/case-due-payload";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useId, useRef } from "react";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import {
   Calculator,
@@ -29,6 +36,7 @@ import {
 import { api, TemplateData } from "@/lib/api";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { parseRateRows, scheduleSegments, trDay, type RateRowForm } from "@/lib/claim-rate-records";
+import { claimPresentmentProblem, documentedPresentmentDay, PRESENTMENT_MISSING_NOTE, PRESENTMENT_SOURCE_EXAMPLE, withoutCopiedPresentmentDay } from "@/lib/presentment-day";
 import { RateScheduleRows } from "./RateScheduleRows";
 import { Ttk1530Fields, ttk1530FormOf, type Ttk1530Form } from "./Ttk1530Fields";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
@@ -344,6 +352,8 @@ interface AlacakKalemi {
   // Çek bilgileri
   cekBilgileri?: {
     ibrazTarihi: string;
+    /** İbraz gününün dayanağı (S41); yoksa gün faize esas alınmaz. */
+    ibrazDayanagi?: string;
     duzenlemeYeri: string;
     cekSeriNo: string;
     hesapNo: string;
@@ -353,6 +363,11 @@ interface AlacakKalemi {
     karsiliksiz?: boolean;
     karsiliksizTarihi?: string;
   };
+  /** Aylık nafaka (S27): ay anahtarı ve o ayın faiz başlangıcı. */
+  nafakaAnahtari?: string;
+  nafakaFaizBaslangici?: string;
+  /** Kambiyo komisyonu istendi mi (S25); işaretlenmeden hesaba da dosyaya da girmez. */
+  kambiyoKomisyonu?: boolean;
   // K3-L Faz 2b: sunucudan alınan TASLAK tazminat önizlemesi (hash açılışta talebe bağlanır)
   cekTazminatOnizleme?: { durum: string; previewHash: string; tutar: number | null; aciklama: string } | null;
   // Senet bilgileri
@@ -664,7 +679,9 @@ const hesaplaMasrafFromBackend = async (
   debtorCount: number,
   // Kalemin ve dosyanın para birimi: sunucu tutarların para birimi kararını (`paraBirimiDurumu`) buna göre bildirir
   currency: string,
-  caseCurrency: string
+  caseCurrency: string,
+  // Tarife günleri ve asıl alacak: harç takip gününün, vekâlet ücreti hesap gününün tarifesinden okunur
+  tarife: { takipTarihi?: string; hesapTarihi?: string; asilAlacak: number }
 ): Promise<FeePreviewResponse> => {
   if (!principalAmount || principalAmount <= 0) {
     return { success: false, error: { code: 'INVALID_INPUT', message: 'Invalid principal amount' }, cached: false };
@@ -676,6 +693,7 @@ const hesaplaMasrafFromBackend = async (
     debtorCount,
     currency,
     caseCurrency,
+    ...tarife,
   });
 };
 
@@ -744,7 +762,8 @@ const createEmptyKalem = (kalemTuru: string, currency = "TRY"): AlacakKalemi => 
     hesaplanmisFaiz: false,
     aciklama: "",
     cekBilgileri: kalemTuru === "CEK" ? {
-      ibrazTarihi: today,
+      ibrazTarihi: "",
+      ibrazDayanagi: "",
       duzenlemeYeri: "",
       cekSeriNo: "",
       hesapNo: "",
@@ -839,9 +858,11 @@ export function ProfessionalClaimItemForm({
       ? // K3-L KP-8: boş kalem, yüklenen kalemin KENDİ türüne göre kurulur. Taramadan incelenmek üzere yüklenen kayıt
         // faiz / çek alanlarını taşımaz; dosyanın varsayılan türünün alanları başka türdeki kaleme sızmasın (ör. çek
         // dosyasında fatura kaydına çek bilgisi ve çek faiz varsayılanı). Tam kalem (düzenleme) aynen korunur.
-        ({ ...createEmptyKalem(initialItems[0].kalemTuru || getDefaultKalemTuru(), currency), ...initialItems[0] } as AlacakKalemi)
+        ({ ...createEmptyKalem(initialItems[0].kalemTuru || getDefaultKalemTuru(), currency), ...withoutCopiedPresentmentDay(initialItems[0]) } as AlacakKalemi)
       : createEmptyKalem(getDefaultKalemTuru(), currency),
   );
+  const ibrazId = useId();
+  const ibrazSorunu = claimPresentmentProblem(kalem);
   const [hesapOzeti, setHesapOzeti] = useState<HesapOzetiSatir[]>([]);
   const [isCalculated, setIsCalculated] = useState(false);
   // Hesap özetinin para birimi bağlamı: sunucunun kararı ve özetin hangi kalem / dosya para birimiyle hesaplandığı.
@@ -853,6 +874,8 @@ export function ProfessionalClaimItemForm({
     // Masraf önizlemesi alınamadıysa (takip türü yok / eşleşmedi, tarife yok / eksik, sunucuya ulaşılamadı) nedeni: ilgili
     // satırlar "hesaplanamadı", masrafa bağlı toplamlar "gösterilemez" yazılır; 0,00 gerçek sıfır gibi sunulmaz.
     masrafHesaplanamadi: { kod: string; mesaj: string } | null;
+    /** Vekâlet ücretinin dayandığı tarife (sunucu metni). */
+    vekaletUcretiDayanagi: { aciklama: string; odemeSuresindeTutar: number; tarife: { kaynak: string } } | null;
     /** Faiz oranı bulunamadı / okunamadı; `takipOncesi`: takip tutarı ve ona bağlı satırlar da bilinmiyor. */
     faizHesaplanamadi: { takipOncesi: boolean; mesaj: string } | null;
   } | null>(null);
@@ -899,6 +922,9 @@ export function ProfessionalClaimItemForm({
   // Düzenlemeye açılan kalemin faiz seçimi kullanıcınındır; kalem türü değişene kadar varsayılanla ezilmez
   const kayitliFaizTuru = useRef<string | null>(initialItems?.[0]?.takipOncesiFaiz ? kalem.kalemTuru : null);
 
+  // S24: masraf, harç ve icra vekâlet ücreti büro tercihiyle faizsiz gelir; ilamdan doğan vekâlet ücretinde tercih kalkar
+  const buroFaizsiz = officeNoInterestApplies(kalem.kalemTuru, kalem.acilisBeyani);
+
   // Kalem türü değiştiğinde faiz türünü yeniden hesapla
   useEffect(() => {
     const config = TAKIP_TIPI_CONFIG[kalem.kalemTuru];
@@ -917,8 +943,13 @@ export function ProfessionalClaimItemForm({
     });
     
     setInterestTypeResult(result);
-    if (kayitliFaizTuru.current === kalem.kalemTuru) return;
+    const buroTercihiKaldi = !buroFaizsiz && kalem.faizsizGerekce === OFFICE_NO_INTEREST_REASON;
+    if (kayitliFaizTuru.current === kalem.kalemTuru && !buroTercihiKaldi) return;
     kayitliFaizTuru.current = null;
+    if (buroFaizsiz) {
+      setKalem(prev => ({ ...prev, takipOncesiFaiz: "YOK", takipSonrasiFaiz: "YOK", faizOrani: null, oranCizelgesi: undefined, faizsizGerekce: OFFICE_NO_INTEREST_REASON }));
+      return;
+    }
     
     // Faiz türünü kalem'e uygula (sadece değiştirilebilir ise veya ilk yüklemede)
     if (config?.canOverrideInterest !== false || kalem.takipOncesiFaiz === config?.faizTuru) {
@@ -926,9 +957,10 @@ export function ProfessionalClaimItemForm({
         ...prev,
         takipOncesiFaiz: result.interestType,
         takipSonrasiFaiz: result.interestType,
+        faizsizGerekce: prev.faizsizGerekce === OFFICE_NO_INTEREST_REASON ? "" : prev.faizsizGerekce,
       }));
     }
-  }, [kalem.kalemTuru, isCommercial, contractInterestRate, documentSource]);
+  }, [kalem.kalemTuru, buroFaizsiz, isCommercial, contractInterestRate, documentSource]);
 
   // takipTuruCode veya documentSource değiştiğinde kalem türünü güncelle
 
@@ -944,7 +976,8 @@ export function ProfessionalClaimItemForm({
         takipOncesiFaiz: config.faizTuru,
         takipSonrasiFaiz: config.faizTuru,
         cekBilgileri: yeniKalemTuru === "CEK" ? {
-          ibrazTarihi: prev.vadeTarihi,
+          ibrazTarihi: "",
+          ibrazDayanagi: "",
           duzenlemeYeri: "",
           cekSeriNo: "",
           hesapNo: "",
@@ -966,10 +999,6 @@ export function ProfessionalClaimItemForm({
     }
   }, [takipTuruCode, documentSource]);
 
-  // ÇEK: Vade tarihi değiştiğinde ibraz tarihini güncelle
-  // Mantık: Vade tarihi değiştiğinde ibraz tarihini de vade tarihine eşitle
-  // (Kullanıcı daha sonra manuel olarak değiştirebilir)
-  const prevVadeTarihiRef = useRef(kalem.vadeTarihi);
   const calcGenerationRef = useRef(0);
   const mountedRef = useRef(true);
   const previewCacheRef = useRef(new Map<string, Awaited<ReturnType<typeof api.previewCekFormation>>>());
@@ -979,32 +1008,6 @@ export function ProfessionalClaimItemForm({
       mountedRef.current = false;
     };
   }, []);
-  useEffect(() => {
-    if (kalem.kalemTuru === "CEK" && kalem.cekBilgileri && kalem.vadeTarihi) {
-      const vadeTarihi = kalem.vadeTarihi;
-      const ibrazTarihi = kalem.cekBilgileri.ibrazTarihi;
-      const prevVadeTarihi = prevVadeTarihiRef.current;
-      
-      // Vade tarihi değiştiyse ibraz tarihini de güncelle
-      // VEYA ibraz tarihi yoksa/vade tarihinden küçükse güncelle
-      const vadeTarihiDegisti = prevVadeTarihi !== vadeTarihi;
-      const ibrazGecersiz = !ibrazTarihi || ibrazTarihi < vadeTarihi;
-      
-      if (vadeTarihiDegisti || ibrazGecersiz) {
-        setKalem(prev => ({
-          ...prev,
-          cekBilgileri: {
-            ...prev.cekBilgileri!,
-            ibrazTarihi: vadeTarihi
-          }
-        }));
-      }
-      
-      // Ref'i güncelle
-      prevVadeTarihiRef.current = vadeTarihi;
-    }
-  }, [kalem.vadeTarihi, kalem.kalemTuru]);
-
   // Zorunlu alan kontrolü
   const checkZorunluAlanlar = useCallback((): { valid: boolean; eksikAlanlar: string[] } => {
     const eksikAlanlar: string[] = [];
@@ -1075,9 +1078,9 @@ export function ProfessionalClaimItemForm({
     }
 
     // 4. Komisyon
-    let komisyon = 0;
-    if (config.komisyonOrani > 0) {
-      komisyon = kalem.bakiyeTutar * config.komisyonOrani;
+    // S25: yalnız istenirse; oran üst sınırdır, kendiliğinden talep edilmez
+    const komisyon = config.komisyonOrani > 0 ? requestedInstrumentCommission(kalem) : 0;
+    if (komisyon > 0) {
       satirlar.push({ key: "komisyon", label: "Komisyon", tutar: komisyon });
     }
 
@@ -1095,14 +1098,17 @@ export function ProfessionalClaimItemForm({
       : "HESAPLANIR";
     const faizKapsamDisi = faizHukmu === "HESAPLANIR" ? null : OPENING_INTEREST_DISPOSITION_NOTES[faizHukmu];
 
+    // S41: çekte dayanaklı ibraz günü yoksa faiz vadeden başlatılmaz; hesap durur ve nedeni yazılır
+    const ibrazBekliyor = kalem.kalemTuru === "CEK" && !documentedPresentmentDay(kalem.cekBilgileri);
     if (isIlamsizTakip && faizBaslangicTercih === "TAKIP") {
       // Takip tarihinden başlat - takip öncesi faiz yok
       takipOncesiFaiz = 0;
+    } else if (kalem.takipOncesiFaiz !== "YOK" && !faizKapsamDisi && ibrazBekliyor) {
+      takipOncesiUnavailable = true;
+      faizHatasi = PRESENTMENT_MISSING_NOTE;
     } else if (kalem.takipOncesiFaiz !== "YOK" && !faizKapsamDisi) {
       // Backend API'den faiz hesapla
-      const faizBaslangic = kalem.kalemTuru === "CEK" && kalem.cekBilgileri?.ibrazTarihi 
-        ? kalem.cekBilgileri.ibrazTarihi 
-        : kalem.vadeTarihi;
+      const faizBaslangic = documentedPresentmentDay(kalem.kalemTuru === "CEK" ? kalem.cekBilgileri : null) ?? claimInterestStart(kalem) ?? kalem.vadeTarihi;
       
       const result = await onIzlemeFaizi(kalem, kalem.takipOncesiFaiz, faizBaslangic, takipTarihi);
       
@@ -1140,7 +1146,8 @@ export function ProfessionalClaimItemForm({
       takipTuruCode,
       borcluSayisi,
       kalem.currency,
-      currency
+      currency,
+      { takipTarihi: takipTarihi || undefined, hesapTarihi: hesapTarihi || undefined, asilAlacak: kalem.bakiyeTutar }
     );
     
     if (masrafResult.success && masrafResult.data) {
@@ -1161,21 +1168,18 @@ export function ProfessionalClaimItemForm({
     }
 
     // 9. Tahsil Harçları
-    const pesinHarc = masrafResult.success && masrafResult.data ? masrafResult.data.breakdown.pesinHarc : 0;
-    const pesinHarcDahilTahsilHarci = (takipTutari + icraMasraflari) * 0.0455;
-    const pesinHarcHaricTahsilHarci = (takipTutari + icraMasraflari - pesinHarc) * 0.0455;
+    const tahsilHarci = masrafResult.success ? masrafResult.data?.tahsilHarci : undefined;
+    const pesinHarcDahilTahsilHarci = tahsilHarci?.tutar ?? 0;
+    const pesinHarcHaricTahsilHarci = tahsilHarci?.pesinHarcDusulmus ?? 0;
     satirlar.push({ key: "pesin_harc_dahil_tahsil", label: "Peşin Harç Dahil Tahsil Harcı", tutar: pesinHarcDahilTahsilHarci, ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
     satirlar.push({ key: "pesin_harc_haric_tahsil", label: "Peşin Harç Hariç Tahsil Harcı", tutar: pesinHarcHaricTahsilHarci, ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 10. Vekalet Ücreti - BACKEND API KULLANIMI
-    let vekaletUcreti = 0;
-    if (masrafResult.success && masrafResult.data) {
-      vekaletUcreti = masrafResult.data.estimatedAttorneyFee;
-      satirlar.push({ key: "vekalet_ucreti", label: "Vekalet Ücreti", tutar: vekaletUcreti, bold: true });
-    } else if (masrafResult.partial && Number.isFinite(masrafResult.partial.estimatedAttorneyFee)) {
-      // Masraf hesaplanamadı (takip türü / tarife / profil) ama vekalet ücreti masrafa bağlı değil: tabandaki gibi hesaplanır.
-      // Toplamlar yine eksik kalemle (masraf) TAM gösterilmez.
-      vekaletUcreti = masrafResult.partial.estimatedAttorneyFee;
+    // Masraf hesaplanamasa da vekâlet ücreti hesaplanabilir (ayrı tarife); toplamlar eksik kalemle TAM gösterilmez.
+    const ucretSonucu = masrafResult.success ? masrafResult.data : masrafResult.partial;
+    const vekaletUcretiBilinmiyor = !Number.isFinite(ucretSonucu?.estimatedAttorneyFee ?? NaN);
+    const vekaletUcreti = vekaletUcretiBilinmiyor ? 0 : Number(ucretSonucu?.estimatedAttorneyFee);
+    if (!vekaletUcretiBilinmiyor) {
       satirlar.push({ key: "vekalet_ucreti", label: "Vekalet Ücreti", tutar: vekaletUcreti, bold: true });
     } else {
       satirlar.push({ key: "vekalet_ucreti", label: "Vekalet Ücreti (Hesaplanamadı)", tutar: 0, color: "red", bold: true, hesaplanamadi: true });
@@ -1185,7 +1189,10 @@ export function ProfessionalClaimItemForm({
     let takipSonrasiFaiz = 0;
     let takipSonrasiUnavailable = false;
     
-    if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi) {
+    if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi && ibrazBekliyor) {
+      takipSonrasiUnavailable = true;
+      faizHatasi ??= PRESENTMENT_MISSING_NOTE;
+    } else if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi) {
       const result = await onIzlemeFaizi(kalem, kalem.takipSonrasiFaiz, takipTarihi, hesapTarihi);
       
       if (result.success && result.data) {
@@ -1208,13 +1215,14 @@ export function ProfessionalClaimItemForm({
     
     // 12. Toplam Borç
     const toplamBorc = takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz;
-    satirlar.push({ key: "toplam_borc", label: "Toplam Borç Tutarı", tutar: toplamBorc, bold: true, color: "blue", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
+    satirlar.push({ key: "toplam_borc", label: "Toplam Borç Tutarı", tutar: toplamBorc, bold: true, color: "blue", ...(masrafUnavailable || vekaletUcretiBilinmiyor || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 13. Son Borç
     const sonBorc = toplamBorc + pesinHarcHaricTahsilHarci;
-    satirlar.push({ key: "son_borc", label: "Son Borç Tutarı", tutar: sonBorc, bold: true, color: "green", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
+    satirlar.push({ key: "son_borc", label: "Son Borç Tutarı", tutar: sonBorc, bold: true, color: "green", ...(masrafUnavailable || vekaletUcretiBilinmiyor || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 14. Tahsil Oranları
+    // Harcın matrahı takip tutarıdır; masraf, vekâlet ücreti ve takipten sonra işleyen faiz girmez (492 s. Kanun m.20)
     const tahsilOranlari = [
       { oran: 0, label: "0" },
       { oran: 0.0227, label: "2,27" },
@@ -1223,8 +1231,8 @@ export function ProfessionalClaimItemForm({
       { oran: 0.1138, label: "11,38" },
     ];
     tahsilOranlari.forEach((t, index) => {
-      const borcTutari = toplamBorc * (1 + t.oran);
-      satirlar.push({ key: `tahsil_${index}`, label: `${t.label}`, tutar: borcTutari, color: "gray", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
+      const borcTutari = toplamBorc + takipTutari * t.oran;
+      satirlar.push({ key: `tahsil_${index}`, label: `${t.label}`, tutar: borcTutari, color: "gray", ...(masrafUnavailable || vekaletUcretiBilinmiyor || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
     });
 
     // Yeni girdiyle geçersizleşmiş (ya da sökülmüş editöre ait) hesap ekrana da yazılmaz: geç dönen eski hesap, yeni
@@ -1243,7 +1251,10 @@ export function ProfessionalClaimItemForm({
             kod: masrafResult.error?.code ?? 'SERVICE_UNAVAILABLE',
             mesaj: masrafResult.error?.message || 'Masraflar hesaplanamadı.',
           }
+        : vekaletUcretiBilinmiyor
+        ? { kod: 'ATTORNEY_FEE_UNAVAILABLE', mesaj: (ucretSonucu?.attorneyFee && !ucretSonucu.attorneyFee.hesaplandi && ucretSonucu.attorneyFee.neden) || 'Vekâlet ücreti hesaplanamadı.' }
         : null,
+      vekaletUcretiDayanagi: ucretSonucu?.attorneyFee?.hesaplandi ? ucretSonucu.attorneyFee : null,
       faizHesaplanamadi: takipOncesiUnavailable || takipSonrasiUnavailable
         ? { takipOncesi: takipOncesiUnavailable, mesaj: faizHatasi || 'Faiz hesaplanamadı.' }
         : null,
@@ -1277,7 +1288,7 @@ export function ProfessionalClaimItemForm({
     }, 500);
     
     return () => clearTimeout(timer);
-  }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
+  }, [kalem.bakiyeTutar, kalem.kambiyoKomisyonu, kalem.nafakaFaizBaslangici, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.ibrazDayanagi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
 
   // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et. Sonuç gelene kadar kalem denetlenmemiş sayılır.
   useEffect(() => {
@@ -1334,7 +1345,8 @@ export function ProfessionalClaimItemForm({
       takipOncesiFaiz: config.faizTuru,
       takipSonrasiFaiz: config.faizTuru,
       cekBilgileri: yeniTur === "CEK" ? {
-        ibrazTarihi: prev.vadeTarihi,
+        ibrazTarihi: "",
+        ibrazDayanagi: "",
         duzenlemeYeri: "",
         cekSeriNo: "",
         hesapNo: "",
@@ -1363,10 +1375,9 @@ export function ProfessionalClaimItemForm({
   const masrafaBagliHesaplanamadi = (satir: HesapOzetiSatir): boolean =>
     (faizHesaplanamadi !== null && ["takip_oncesi_faiz", "takip_sonrasi_faiz"].includes(satir.key) && satir.hesaplanamadi === true) ||
     (faizHesaplanamadi?.takipOncesi === true && FAIZ_MATRAHLI.includes(satir.key)) ||
-    masrafHesaplanamadi !== null &&
-    ["icra_masraflari", "pesin_harc_dahil_tahsil", "pesin_harc_haric_tahsil"].includes(satir.key) ||
-    // Vekalet ücreti yalnız sunucu hiç değer vermediyse (satır işaretli) "hesaplanamadı"; `partial` ile gelen değer yazılır
-    (masrafHesaplanamadi !== null && satir.key === "vekalet_ucreti" && satir.hesaplanamadi === true);
+    // Yalnız işaretli satır: masraf hesaplanamasa da `partial` vekâlet ücreti, vekâlet ücreti hesaplanamasa da masraf yazılır
+    (masrafHesaplanamadi !== null &&
+      ["icra_masraflari", "pesin_harc_dahil_tahsil", "pesin_harc_haric_tahsil", "vekalet_ucreti"].includes(satir.key) && satir.hesaplanamadi === true);
   const masrafaBagliToplam = (key: string): boolean =>
     ((masrafHesaplanamadi !== null || faizHesaplanamadi !== null) && (key === "toplam_borc" || key === "son_borc" || key.startsWith("tahsil_"))) ||
     (faizHesaplanamadi?.takipOncesi === true && key === "takip_tutari");
@@ -1831,6 +1842,12 @@ export function ProfessionalClaimItemForm({
               </div>
             </details>
           )}
+          {kalem.takipOncesiFaiz === "YOK" && kalem.faizsizGerekce === OFFICE_NO_INTEREST_REASON && (
+            <p data-testid="faiz-buro-tercihi" className="mt-1 text-[10px] text-gray-600">
+              {OFFICE_NO_INTEREST_NOTE}
+              {isAttorneyFeeKind(kalem.kalemTuru) && " Ücrete ilamda hükmedildiyse kaynağını seçin; o kalemin faizi ayrıca belirlenir."}
+            </p>
+          )}
           <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz]} currency={kalem.currency} />
           {hasSplitInterestSelection(kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz) && (
             <p role="alert" data-testid="faiz-secimi-farkli" className="mt-1 text-[10px] text-amber-800">{SPLIT_INTEREST_MESSAGE}</p>
@@ -1842,48 +1859,76 @@ export function ProfessionalClaimItemForm({
         </div>
 
         {/* Çek Bilgileri */}
+        {kalem.kalemTuru.startsWith("NAFAKA") && (kalem.nafakaAnahtari ? (
+          <label className="block text-sm">
+            {monthLabel(kalem.nafakaAnahtari.slice(-7))} nafakasının faiz başlangıcı
+            <input
+              type="date"
+              value={kalem.nafakaFaizBaslangici ?? ""}
+              onChange={(e) => setKalem(prev => ({ ...prev, nafakaFaizBaslangici: e.target.value || undefined }))}
+              className="mt-1 w-full rounded-lg border px-3 py-2 text-sm"
+            />
+          </label>
+        ) : (
+          <p role="note" className="text-sm text-amber-800">{NAFAKA_MONTHLY_REQUIRED}</p>
+        ))}
+
+        {(TAKIP_TIPI_CONFIG[kalem.kalemTuru]?.komisyonOrani ?? 0) > 0 && (
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={kalem.kambiyoKomisyonu ?? false}
+              onChange={(e) => setKalem(prev => ({ ...prev, kambiyoKomisyonu: e.target.checked }))}
+              className="mt-0.5"
+            />
+            <span>
+              Kambiyo komisyonu iste (bedelin binde üçü)
+              <span className="block text-xs text-gray-500">
+                Dayanak: TTK m.{kalem.kalemTuru === "CEK" ? "810" : "725"}. Binde üç üst sınırdır. İşaretlenirse dosyaya ayrı kalem olarak yazılır.
+              </span>
+            </span>
+          </label>
+        )}
+
         {kalem.kalemTuru === "CEK" && kalem.cekBilgileri && (
           <div className="border rounded p-2 bg-white">
             <h3 className="font-medium text-xs mb-1.5 flex items-center gap-1">
               <CreditCard className="h-3 w-3 text-green-600" />
               Çek Bilgileri
             </h3>
+            <p data-testid="cek-ibraz-notu" className={`mb-1 text-[10px] ${ibrazSorunu ? "text-red-700" : "text-gray-600"}`}>
+              {ibrazSorunu ?? (documentedPresentmentDay(kalem.cekBilgileri)
+                ? "Faiz ibraz gününden hesaplanır."
+                : PRESENTMENT_MISSING_NOTE)}
+            </p>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
               <div>
-                <label className="block text-[10px] text-gray-500 mb-0.5">İbraz Tarihi *</label>
+                <label htmlFor={`${ibrazId}-gun`} className="block text-[10px] text-gray-500 mb-0.5">İbraz günü (bilinmiyorsa boş bırakın)</label>
                 <input
+                  id={`${ibrazId}-gun`}
                   type="date"
                   value={kalem.cekBilgileri.ibrazTarihi}
-                  min={kalem.vadeTarihi} // İbraz tarihi vade tarihinden önce olamaz
-                  onChange={(e) => {
-                    const yeniIbrazTarihi = e.target.value;
-                    // Sadece geçerli bir tarih girildiğinde güncelle (YYYY-MM-DD formatı)
-                    if (yeniIbrazTarihi && yeniIbrazTarihi.length === 10) {
-                      setKalem(prev => ({
-                        ...prev,
-                        cekBilgileri: { ...prev.cekBilgileri!, ibrazTarihi: yeniIbrazTarihi }
-                      }));
-                    }
-                  }}
-                  onBlur={(e) => {
-                    // Blur'da validasyon yap - kullanıcı input'tan çıktığında
-                    const yeniIbrazTarihi = e.target.value;
-                    if (yeniIbrazTarihi && yeniIbrazTarihi < kalem.vadeTarihi) {
-                      alert("İbraz tarihi, keşide (vade) tarihinden önce olamaz!");
-                      // Vade tarihine geri döndür
-                      setKalem(prev => ({
-                        ...prev,
-                        cekBilgileri: { ...prev.cekBilgileri!, ibrazTarihi: prev.vadeTarihi }
-                      }));
-                    }
-                  }}
+                  onChange={(e) => setKalem(prev => ({
+                    ...prev,
+                    cekBilgileri: { ...prev.cekBilgileri!, ibrazTarihi: e.target.value }
+                  }))}
                   className="w-full border rounded px-1.5 py-0.5 text-xs bg-blue-50"
                 />
-                {kalem.cekBilgileri.ibrazTarihi !== kalem.vadeTarihi && (
-                  <p className="text-[8px] text-blue-600 mt-0.5">
-                    Faiz ibraz tarihinden hesaplanacak
-                  </p>
-                )}
+              </div>
+              <div>
+                <label htmlFor={`${ibrazId}-dayanak`} className="block text-[10px] text-gray-500 mb-0.5">İbraz gününün dayanağı</label>
+                <input
+                  id={`${ibrazId}-dayanak`}
+                  type="text"
+                  maxLength={300}
+                  value={kalem.cekBilgileri.ibrazDayanagi ?? ""}
+                  onChange={(e) => setKalem(prev => ({
+                    ...prev,
+                    cekBilgileri: { ...prev.cekBilgileri!, ibrazDayanagi: e.target.value }
+                  }))}
+                  placeholder={PRESENTMENT_SOURCE_EXAMPLE}
+                  className="w-full border rounded px-1.5 py-0.5 text-xs bg-blue-50"
+                />
               </div>
               <div>
                 <label className="block text-[10px] text-gray-500 mb-0.5">Düzenleme Yeri</label>
@@ -2330,6 +2375,13 @@ export function ProfessionalClaimItemForm({
               <div data-testid="kalem-hesap-faiz-hesaplanamadi" className="mb-1 p-1.5 bg-amber-50 border border-amber-200 rounded text-[9px] text-amber-800">
                 {faizHesaplanamadi.mesaj}
               </div>
+            )}
+            {ozetBaglami?.vekaletUcretiDayanagi && !paraBirimiKisitli && (
+              <p data-testid="kalem-hesap-vekalet-ucreti-dayanagi" className="mb-1 text-[9px] text-gray-500">
+                Vekâlet ücreti: {ozetBaglami.vekaletUcretiDayanagi.aciklama} Borçlu ödeme süresinde öderse{" "}
+                {formatCurrency(ozetBaglami.vekaletUcretiDayanagi.odemeSuresindeTutar)}.{" "}
+                <a href={ozetBaglami.vekaletUcretiDayanagi.tarife.kaynak} target="_blank" rel="noopener noreferrer" className="underline">Resmî Gazete</a>
+              </p>
             )}
             {/* Hesap Özeti Satırları */}
             <div className="flex-1 space-y-0 pr-1 text-[10px]">

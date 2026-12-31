@@ -11,7 +11,7 @@ const cekRaw = (over: any = {}) => ({
   bakiyeTutar: 1000,
   currency: 'TRY',
   vadeTarihi: '2026-01-10',
-  cekBilgileri: { cekSeriNo: 'CK-1', ibrazTarihi: '2026-02-01', bankaVeSube: 'Türkiye İş Bankası - Buca/İzmir Şubesi' },
+  cekBilgileri: { cekSeriNo: 'CK-1', ibrazTarihi: '2026-02-01', ibrazDayanagi: ' Sentetik şerh ', bankaVeSube: 'Türkiye İş Bankası - Buca/İzmir Şubesi' },
   ...over,
 });
 const senetRaw = (over: any = {}) => ({
@@ -31,7 +31,7 @@ const asilAlacakRaw = (over: any = {}) => ({
 });
 
 describe('claimDraftItemToManualInstrumentPayload (PR-2b-2 mapper)', () => {
-  it('CEK → payload (documentNo=cekSeriNo · issueDate=keşide · dueDate=ibrazTarihi · source=MANUAL)', () => {
+  it('CEK → payload (documentNo=cekSeriNo · issueDate=keşide · presentmentDate=dayanaklı ibrazTarihi · source=MANUAL)', () => {
     const p = claimDraftItemToManualInstrumentPayload(cekRaw());
     expect(p).not.toBeNull();
     expect(p!.type).toBe('CEK');
@@ -39,10 +39,17 @@ describe('claimDraftItemToManualInstrumentPayload (PR-2b-2 mapper)', () => {
     expect(p!.amount).toBe(1000);
     expect(p!.currency).toBe('TRY');
     expect(p!.issueDate).toBe('2026-01-10'); // vadeTarihi = keşide
-    expect(p!.dueDate).toBe('2026-02-01');   // ibrazTarihi → backend presentmentDate
+    expect([p!.dueDate, p!.presentmentDate, p!.presentmentSource]).toEqual([undefined, '2026-02-01', 'Sentetik şerh']);
     expect(p!.bankName).toBe('Türkiye İş Bankası');
     expect(p!.branchName).toBe('Buca/İzmir Şubesi');
     expect(p!.source).toBe('MANUAL');
+  });
+
+  it('S41: ibraz günü boşsa ya da dayanağı yoksa gönderilmez; keşide gününden kopyalanmaz', () => {
+    for (const ibraz of [{ ibrazTarihi: '' }, { ibrazTarihi: '2026-02-01' }, { ibrazTarihi: '2026-02-01', ibrazDayanagi: ' a ' }]) {
+      const p = claimDraftItemToManualInstrumentPayload(cekRaw({ cekBilgileri: { cekSeriNo: 'CK-1', ...ibraz } }))!;
+      expect([p.issueDate, p.dueDate, p.presentmentDate, p.presentmentSource]).toEqual(['2026-01-10', undefined, undefined, undefined]);
+    }
   });
 
   it('SENET → payload (documentNo=senetNo · issueDate=duzenlemeTarihi · dueDate=vadeTarihi · source=MANUAL)', () => {

@@ -2,12 +2,14 @@
  * Çek ve senet kaydına bağlı alacağın denetimi. SAF; tutar değiştirmez, düzeltilmesi gereken kaydı gösterip durdurur.
  *
  * - Çekte faiz ibraz gününden (TTK m.810/1-b), bono ve poliçede vadeden (TTK m.725/1-b, m.778) önce başlamaz. Çekte ibraz
- *   günü kayıtlı değilse başlangıç doğrulanamaz.
+ *   günü kayıtlı değilse ya da dayanağı yazılmamışsa (vadeden kopyalanmış eski gün) başlangıç doğrulanamaz (S41).
  * - Komisyon senet bedelinin binde üçünü (TTK m.725/1-d, m.810/1-d), çek tazminatı karşılıksız kalan bedelin yüzde onunu
  *   (TTK m.783/3) aşamaz. Karşılıksız kalan bedel, çeke bağlı asıl alacak tutarıdır.
  *
- * Komisyonun kendi kalem türü yoktur; masraf kaleminin adından tanınır. Adı boş, adında banka geçen ya da çek / senet kaydına
+ * Komisyonun türü kalemdeki dayanaktan (`commissionBasis`) okunur; dayanağı yazılmamış eski kayıtta adından tanınır. Adı boş, adında banka geçen ya da çek / senet kaydına
  * bağlı asıl alacağı bulunmayan komisyon ve tazminatta sınır ölçülemez: hesap sürer, "sınırı denetlenemedi" uyarısı verilir.
+ *
+ * Tazminat ve komisyonun faizi de dayandığı senetten önce başlatılamaz (S25): checkInstrumentFeeStarts().
  *
  * <remarks>
  * Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(); isInstrumentCommission(), isUnclearCommission() → CalculationRecordService.
@@ -17,6 +19,8 @@ import type { ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-buck
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { fromCents, toCents } from '../allocation/minor-unit';
 import type { ClaimBucket } from '../types/domain.types';
+import { CommissionBasis } from '../../claim-item/commission-basis';
+import { hasPresentmentSource } from '../../../common/presentment-day';
 import { feeLabel, type ComponentWarning } from './fee-buckets';
 
 export interface InstrumentRecord {
@@ -24,6 +28,8 @@ export interface InstrumentRecord {
   instrumentType: string;
   maturityDate: string | null;
   presentmentDate: string | null;
+  /** İbraz gününün dayanağı; boşsa gün faize esas alınmaz (S41). */
+  presentmentDateSource: string | null;
 }
 
 export type InstrumentStartStop = 'CHECK_PRESENTMENT_MISSING' | 'CHECK_START_BEFORE_PRESENTMENT' | 'NOTE_START_BEFORE_MATURITY';
@@ -43,18 +49,18 @@ const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 const trAmount = (value: number): string => value.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const amountOf = (item: ClaimItemInput): number => item.demandedAmount ?? item.amount;
 const totalOf = (items: readonly ClaimItemInput[]): bigint => items.reduce((sum, item) => sum + toCents(amountOf(item)), 0n);
-type NamedItem = Pick<ClaimItemInput, 'itemType' | 'description'>;
+type NamedItem = Pick<ClaimItemInput, 'itemType' | 'description' | 'commissionBasis'>;
 const COMMISSION = /kom[iıİI]syon/i;
 // "Kartal" yer adıdır, kart komisyonu değildir
 const TRANSFER = /havale|\beft\b|\bpos\b|kart(?!al)/i;
 const INSTRUMENT_NAME = /[çc]ek|senet|bono|pol[iıİI]çe|kamb[iıİI]yo/i;
 /** Banka, havale ve benzeri işlem komisyonu kambiyo komisyonu değildir. */
-export const isInstrumentCommission = ({ itemType, description }: NamedItem): boolean =>
-  itemType === 'EXPENSE' && COMMISSION.test(description ?? '') && !/banka/i.test(description ?? '') && !TRANSFER.test(description ?? '');
+export const isInstrumentCommission = ({ itemType, description, commissionBasis }: NamedItem): boolean =>
+  itemType === 'EXPENSE' && (commissionBasis ? commissionBasis === CommissionBasis.KAMBIYO_SENEDI : COMMISSION.test(description ?? '') && !/banka/i.test(description ?? '') && !TRANSFER.test(description ?? ''));
 /** Kambiyo komisyonu olup olmadığı adından anlaşılmayan masraf: adı boş ya da adında hem komisyon hem banka / çek geçiyor. */
 export const isUnclearCommission = (item: NamedItem): boolean => {
   const name = item.description?.trim() ?? '';
-  if (item.itemType !== 'EXPENSE' || isInstrumentCommission(item)) return false;
+  if (item.itemType !== 'EXPENSE' || item.commissionBasis || isInstrumentCommission(item)) return false;
   return name === '' || (COMMISSION.test(name) && (INSTRUMENT_NAME.test(name) || !TRANSFER.test(name)));
 };
 
@@ -79,7 +85,9 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
       warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code, message });
     };
     if (isCheck && !earliest) stop('CHECK_PRESENTMENT_MISSING', `Çekin ibraz günü kayıtlı değil; çekte faiz ibraz gününden başlar, ${start} başlangıcı doğrulanamıyor. İbraz gününü çek kaydına yazın.`);
-    else if (earliest && bucket.startDate < earliest) {
+    else if (isCheck && earliest && !hasPresentmentSource(instrument.presentmentDateSource)) {
+      stop('CHECK_PRESENTMENT_MISSING', `Çekin ibraz günü ${trDate(earliest)} yazılı ama dayanağı kayıtlı değil; dayanağı olmayan günle faiz hesaplanmaz. Çek kaydında ibraz gününün dayanağını yazın.`);
+    } else if (earliest && bucket.startDate < earliest) {
       if (isCheck) stop('CHECK_START_BEFORE_PRESENTMENT', `Faiz ${start} gününden başlatılmış ama çek ${trDate(earliest)} gününde ibraz edilmiş; çekte faiz ibraz gününden önce başlamaz. Başlangıcı düzeltin.`);
       else stop('NOTE_START_BEFORE_MATURITY', `Faiz ${start} gününden başlatılmış ama senedin vadesi ${trDate(earliest)}; faiz vadeden önce başlamaz. Başlangıcı düzeltin.`);
     }
@@ -122,7 +130,7 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
         'komisyonun binde üç sınırı denetlenemedi; çek ya da senet kaydına bağlı asıl alacak yok. Asıl alacağı çek / senet kaydına bağlayın ya da tutarı kendiniz kontrol edin.');
     } else if (totalOf(commissions) <= most && totalOf([...commissions, ...unclear]) > most) {
       notChecked(unclear, 'INSTRUMENT_COMMISSION_NOT_CHECKED',
-        `kalemin çek / senet komisyonu olup olmadığı adından anlaşılmıyor, binde üç sınırı denetlenemedi (komisyon ise en çok ${trAmount(fromCents(most))} ${currency}). Kaleme açık bir ad yazın.`);
+        `kalemin çek / senet komisyonu olup olmadığı adından anlaşılmıyor, binde üç sınırı denetlenemedi (komisyon ise en çok ${trAmount(fromCents(most))} ${currency}). Kalemin komisyon dayanağını seçin.`);
     }
     const checks = own.filter((item) => instrumentOf(item)?.instrumentType === 'CEK');
     const penalties = inCurrency.filter((item) => item.itemType === 'CHECK_PENALTY');
@@ -138,4 +146,50 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
     }
   }
   return { stops, confirmedStarts, overLimit, warnings };
+}
+
+/**
+ * Çek tazminatı ve kambiyo komisyonunun faiz başlangıcı (S25). Kalem bir çek / senet kaydına bağlıysa o kayda, değilse dosyadaki
+ * aynı para birimli senetlerin en erkenine bakılır. Dayanaklı ibraz günü (senette vade) yoksa ya da başlangıç ondan önceyse kalem
+ * hesabı durdurur. Kanunda bu iki kalemin faiz başlangıcı ayrıca yazılı değildir: gün kendiliğinden konmaz, kalemdeki kayıt denetlenir.
+ *
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance()</remarks>
+ */
+export function checkInstrumentFeeStarts(items: readonly ClaimItemInput[], feeBuckets: readonly ClaimBucket[], instruments: readonly InstrumentRecord[]): { stopped: PrincipalCarryItem[]; warnings: ComponentWarning[] } {
+  const stopped: PrincipalCarryItem[] = [];
+  const warnings: ComponentWarning[] = [];
+  const recordById = new Map(instruments.map((row) => [row.id, row] as [string, InstrumentRecord]));
+  const inputById = new Map(items.map((item) => [item.id, item] as [string, ClaimItemInput]));
+  for (const bucket of feeBuckets) {
+    const item = inputById.get(bucket.id);
+    if (!item || bucket.nonAccruing || !(item.itemType === 'CHECK_PENALTY' || isInstrumentCommission(item))) continue;
+    const own = item.instrumentId ? recordById.get(item.instrumentId) : undefined;
+    const linked = own ? [own] : [...new Set(items.filter((row) => row.itemType === 'PRINCIPAL' && !NOT_CLAIMED.has(row.status) && classifyCurrency(row.currency).currency === bucket.currency)
+      .flatMap((row) => (row.instrumentId ? [row.instrumentId] : [])))].flatMap((id) => recordById.get(id) ?? []);
+    const base = item.itemType === 'CHECK_PENALTY' ? linked.filter((row) => row.instrumentType === 'CEK') : linked;
+    if (base.length === 0) continue;
+    const isCheck = base.every((row) => row.instrumentType === 'CEK');
+    const days = base.flatMap((row) => {
+      const day = row.instrumentType !== 'CEK' ? row.maturityDate : hasPresentmentSource(row.presentmentDateSource) ? row.presentmentDate : null;
+      return day ? [day] : [];
+    }).sort();
+    const earliest = days[0];
+    const missing = days.length < base.length && isCheck;
+    if (!missing && (!earliest || bucket.startDate >= earliest)) continue;
+    const code: InstrumentStartStop = missing ? 'CHECK_PRESENTMENT_MISSING' : isCheck ? 'CHECK_START_BEFORE_PRESENTMENT' : 'NOTE_START_BEFORE_MATURITY';
+    stopped.push({ claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency, kind: 'UNRESOLVED', reasonCode: code });
+    warnings.push({
+      claimItemId: bucket.id, currency: bucket.currency, code,
+      message: `${feeLabel(item)}: faiz ${trDate(bucket.startDate)} gününden başlatılmış ama ${missing
+        ? 'çekin ibraz günü ve dayanağı kayıtlı değil. İbraz gününü dayanağıyla çek kaydına yazın.'
+        : `${isCheck ? 'çek' : 'senedin vadesi'} ${trDate(earliest)}${isCheck ? ' gününde ibraz edilmiş' : ''}; bu kalemin faizi daha önce başlamaz. Başlangıcı ve dayanağını düzeltin.`}`,
+    });
+  }
+  return { stopped, warnings };
+}
+
+/** Kayıtlı kambiyo komisyonlarının dosya para birimindeki toplamı. Çağrıldığı yerler: CaseService.getLegacyCalculationSummary(), ExpenseRequestService.createOpeningExpenseSet() */
+export function recordedCommission(items: ReadonlyArray<NamedItem & { status?: string | null; currency?: string | null; demandedAmount?: unknown; amount?: unknown }>, caseCurrency?: string | null): number {
+  const own = items.filter((item) => isInstrumentCommission(item) && !NOT_CLAIMED.has(String(item.status)) && (item.currency || 'TRY') === (caseCurrency || 'TRY'));
+  return fromCents(own.reduce((sum, item) => sum + toCents(Number(item.demandedAmount ?? item.amount ?? 0)), 0n));
 }

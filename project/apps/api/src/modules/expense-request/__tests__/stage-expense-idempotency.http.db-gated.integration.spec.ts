@@ -22,6 +22,9 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Aşama masraf seti — İSTEK ANAHTARI (idempotency). GERÇEK HTTP + disposable PostgreSQL.
@@ -212,8 +215,8 @@ describeWithDisposableDb('Aşama masraf seti istek anahtarı — tekrar, çakı�
       expect(first.body.idempotentReplay).toBe(false);
       expect(second.body.idempotentReplay).toBe(true);
       expect(second.body.id).toBe(first.body.id);
-      expect(second.body.totalAmount).toBe('4750');
-      expect(first.body.totalAmount).toBe('4750');
+      expect(second.body.totalAmount).toBe('2068.8');
+      expect(first.body.totalAmount).toBe('2068.8');
 
       const footprint = await stageFootprint(caseId);
       const mine = footprint.requests.filter((row) => row.idempotencyKey === key);

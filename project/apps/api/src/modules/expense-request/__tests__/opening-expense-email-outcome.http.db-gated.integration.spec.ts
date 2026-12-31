@@ -26,6 +26,9 @@ import { OPENING_EXPENSE_EMAIL_WAIT_MS } from '../opening-expense-email-outcome'
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
 import { approvedExpenseSendFixture } from './approved-expense-send.fixture';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Açılış masraf talebi — istenen masraf e-postası GÖNDERİLEMEDİĞİNDE sonuç. GERÇEK HTTP + disposable PostgreSQL + süreç
@@ -176,7 +179,7 @@ async function closedPort(): Promise<number> {
 
 const ACCOUNT = { bankName: 'Test Bankası', accountName: 'Test Hukuk Bürosu', iban: 'TR000000000000000000000001' };
 const NOT_RESENT = 'Bu e-posta kendiliğinden yeniden gönderilmez.';
-const OPENING_TOTAL = 1431.1;
+const OPENING_TOTAL = 1400.56; // peşin harç: (10.000 + takip öncesi faiz) x binde beş = 50,56
 
 type SmtpMode = 'sink' | 'none' | 'closed' | 'slow';
 
@@ -388,7 +391,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
       expect(state.requests[0].audit.map((log) => log.action)).toEqual(['CREATED', 'EMAIL_SENT']);
       expect(state.notifications).toEqual([{ status: 'SENT', errorMessage: null }]);
       expect(state.tasks.map((task) => task.title)).toEqual([`Masraf Takibi - ${run.fileNumber}`]);
-      expect(state.tasks[0].description).toContain('1.431,10 TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.');
+      expect(state.tasks[0].description).toContain('1.400,56 TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.');
       // F07 R03 PR-4 (§3.8): takip görevi talebe üretici anahtarıyla bağlıdır (önceki beklenti: anahtar yok).
       expect(state.tasks[0].dedupeKey).toBe(`EXPENSE_SENT_FOLLOWUP:${state.requests[0].id}`);
     });
@@ -566,7 +569,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
           createdById: null,
         },
       ]);
-      expect(state.tasks[0].description).toContain('1.431,10 TL tutarındaki açılış masraf talebi için müvekkile masraf e-postası istenmişti.');
+      expect(state.tasks[0].description).toContain('1.400,56 TL tutarındaki açılış masraf talebi için müvekkile masraf e-postası istenmişti.');
       expect(state.tasks[0].description).toContain(`Gereken bilgi: ${requiredInfo.join('; ')}`);
       expect(state.tasks[0].description).not.toMatch(/550|5\.1\.1/);
     });

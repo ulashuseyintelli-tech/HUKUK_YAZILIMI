@@ -1,3 +1,5 @@
+import { NAFAKA_PERIOD_KEY } from '../nafaka-period';
+import { CommissionBasis } from '../../claim-item/commission-basis';
 import {
   IsString,
   IsOptional,
@@ -358,6 +360,17 @@ export class DueDto {
   @IsOptional()
   attorneyFeeBasis?: AttorneyFeeBasis;
 
+  // S25: komisyonun hukuki dayanağı. Yalnız KOMISYON; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsEnum(CommissionBasis)
+  @IsOptional()
+  commissionBasis?: CommissionBasis;
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsString()
+  @Matches(NAFAKA_PERIOD_KEY, { message: 'Nafaka ayı ya da türü geçersiz' })
+  @IsOptional()
+  nafakaPeriodKey?: string;
+
   @IsNumber()
   @IsOptional()
   interestAmount?: number;
@@ -495,6 +508,17 @@ export class UpdateDueDto {
   @IsOptional()
   attorneyFeeBasis?: AttorneyFeeBasis;
 
+  // S25: komisyonun hukuki dayanağı. Yalnız KOMISYON; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsEnum(CommissionBasis)
+  @IsOptional()
+  commissionBasis?: CommissionBasis;
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsString()
+  @Matches(NAFAKA_PERIOD_KEY, { message: 'Nafaka ayı ya da türü geçersiz' })
+  @IsOptional()
+  nafakaPeriodKey?: string;
+
   @IsString()
   @IsOptional()
   sourceDocumentNo?: string;
@@ -575,7 +599,16 @@ export class CaseInstrumentInputDto {
 
   @IsDateString({ strict: true })
   @IsOptional()
-  dueDate?: string; // CEK→presentmentDate · SENET/BONO/POLICE→maturityDate (K2)
+  dueDate?: string; // SENET/BONO/POLICE→maturityDate. Çekte yazılmaz: ibraz günü vadeden türetilmez (S41)
+
+  // S41: çekin ibraz günü; yalnız dayanağıyla birlikte ve yalnız çekte (kural: caseInstrumentRejectionReason)
+  @IsDateString({ strict: true })
+  @IsOptional()
+  presentmentDate?: string;
+
+  @IsString()
+  @IsOptional()
+  presentmentSource?: string;
 
   @IsString()
   @IsOptional()

@@ -26,6 +26,9 @@ import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service
 import { UyapModule } from '../../uyap/uyap.module';
 import { StageTriggerModule } from '../stage-trigger.module';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Açılış masrafı şartı — tutarı BELİRLENEMEMİŞ açılış masrafı "sağlandı" sayılmaz. GERÇEK HTTP + disposable PostgreSQL.
@@ -330,18 +333,18 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     it('açılış talebi ödenmemişken: masraf kapısı bugünkü yanıtı verir — açılış masrafı alanı yok', async () => {
       expect(await gateStatus(caseId)).toEqual({
         isBlocked: true,
-        blockingExpenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1431.1, paidTotal: 0, remaining: 1431.1, status: 'PENDING' }],
-        totalPending: 1431.1,
-        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1431.10 TL',
+        blockingExpenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1400.56, paidTotal: 0, remaining: 1400.56, status: 'PENDING' }],
+        totalPending: 1400.56,
+        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1400.56 TL',
       });
       expect(await gateSummary(caseId)).toEqual({
         isBlocked: true,
-        totalPending: 1431.1,
+        totalPending: 1400.56,
         blockingCount: 1,
-        expenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1431.1, paidTotal: 0, remaining: 1431.1, status: 'PENDING' }],
+        expenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1400.56, paidTotal: 0, remaining: 1400.56, status: 'PENDING' }],
         canSubmitToUyap: false,
         canSendNotification: false,
-        message: 'Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1431.10 TL',
+        message: 'Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1400.56 TL',
       });
       expect(await canPerform(caseId, 'SUBMIT')).toEqual({ canPerform: false, actionType: 'SUBMIT' });
       expect(await canPerform(caseId, 'VIEW')).toEqual({ canPerform: true, actionType: 'VIEW' });
@@ -356,7 +359,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     });
 
     it('açılış talebi karşılanınca: masraf kapısı açılır (mevcut yanıt aynen)', async () => {
-      await payExpenseFixture(openingRequestId, 1431.1);
+      await payExpenseFixture(openingRequestId, 1400.56);
 
       expect(await gateStatus(caseId)).toEqual(GATE_READY);
       expect(await gateSummary(caseId)).toEqual(SUMMARY_READY);
@@ -557,7 +560,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
       it('talep KARŞILANINCA: engel kalkar — masraf kapısı açılır; hazırlık yanıtı karşılanmış TL dosyayla aynı', async () => {
         await payExpenseFixture(requestId, 2888.5);
-        await payExpenseFixture(tryCase.openingRequestId, 1431.1);
+        await payExpenseFixture(tryCase.openingRequestId, 1400.56);
 
         expect(await gateStatus(caseId)).toEqual(GATE_READY);
         expect(await gateSummary(caseId)).toEqual(SUMMARY_READY);
@@ -590,7 +593,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
           packageCode: 'OPENING',
           stageCode: 'OPENING',
           gateType: 'BLOCKING',
-          totalAmount: 1431.1,
+          totalAmount: 1400.56,
           status: 'PENDING',
           createdById: 'system',
           requestItems: { create: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 120, finalAmount: 120, sortOrder: 0 }] },
@@ -599,9 +602,9 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
       expect(await gateStatus(caseId)).toEqual({
         isBlocked: true,
-        blockingExpenses: [{ id: legacy.id, stageCode: 'OPENING', totalAmount: 1431.1, paidTotal: 0, remaining: 1431.1, status: 'PENDING' }],
-        totalPending: 1431.1,
-        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1431.10 TL',
+        blockingExpenses: [{ id: legacy.id, stageCode: 'OPENING', totalAmount: 1400.56, paidTotal: 0, remaining: 1400.56, status: 'PENDING' }],
+        totalPending: 1400.56,
+        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1400.56 TL',
       });
       expect(await prisma.expenseRequest.findUniqueOrThrow({ where: { id: legacy.id }, select: { status: true, totalAmount: true } })).toMatchObject({
         status: 'PENDING',

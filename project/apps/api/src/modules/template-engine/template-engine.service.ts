@@ -101,6 +101,7 @@ import type { TDocumentDefinitions } from 'pdfmake/interfaces';
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } from 'docx';
+import { documentedPresentmentDate } from '../../common/presentment-day';
 import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
@@ -726,7 +727,7 @@ export class TemplateEngineService {
         instrumentNo: instrument.serialNo, // kayıttaki tek numara alanı
         issueDate: instrument.issueDate?.toISOString().split('T')[0],
         dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
-        presentationDate: instrument.presentmentDate?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
+        presentationDate: documentedPresentmentDate(instrument)?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
         bankName: instrument.bankName,
         branchName: instrument.bankBranch || instrument.branchName,
         drawerName: instrument.drawerName,

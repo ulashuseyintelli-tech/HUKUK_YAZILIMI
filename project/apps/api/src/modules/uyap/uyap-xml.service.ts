@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
+import { documentedPresentmentDate } from '../../common/presentment-day';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
 import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
@@ -396,7 +397,7 @@ export class UyapXmlService {
       paraKodu: this.paraKoduOf(row.currency),
       duzenlemeTarihi: day(row.issueDate),
       vadeTarihi: day(row.maturityDate),
-      ibrazTarihi: day(row.presentmentDate),
+      ibrazTarihi: day(documentedPresentmentDate(row)),
       bankaAdi: row.bankName || undefined,
       subeAdi: row.bankBranch || undefined,
     };

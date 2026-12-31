@@ -625,7 +625,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
 
   it.each([['2026-02-02', true], [null, false]] as const)('çek numarası ve ibraz günü bütün biçimlerde çek kaydından okunur; kalemin vadesi ibraz günü diye basılmaz: %s', async (presentment, printed) => {
     const caseId = await mkCase('a', FILED, [{ noInterest: true, due: '2026-03-03' }, recorded('CHECK_PENALTY', 3_650)], { proceedingType: 'CAMBIO', type: 'CHECK' }); // çek metni tazminat kalemi ister
-    await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'SNT-77743', issueDate: day('2026-01-05'), presentmentDate: presentment && day(presentment), bankName: 'Sentetik Banka', amount: 36_500, currency: 'TRY' } as never });
+    await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'SNT-77743', issueDate: day('2026-01-05'), presentmentDate: presentment && day(presentment), presentmentDateSource: presentment && 'Sentetik banka şerhi', bankName: 'Sentetik Banka', amount: 36_500, currency: 'TRY' } as never });
     const out = await outputs(caseId);
     for (const [name, text] of Object.entries({ metin: out.text, word: out.word, pdf: out.pdf })) {
       const flat = stripWhitespace(text);

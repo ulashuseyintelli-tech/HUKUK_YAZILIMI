@@ -19,10 +19,11 @@ const stored = (currency = 'TRY') => ({
 });
 
 describe('hesap özetinin düz alanları motor hesabından', () => {
+  // Oran satırı: 1077 + takip tutarı 1114 x 0,1 (takip sonrası faiz harç matrahına girmez; 492 s. Kanun m.20)
   it('motor çalışıyorsa faiz, toplam ve kalan motorun satırıdır; eski tarife toplamı kalmaz', () => {
     expect(engineFieldsOf(stored(), account(row({})))).toEqual({
       asilAlacak: 1000, takipOncesiFaiz: 11, takipSonrasiFaiz: 22, takipTutari: 1114, toplamBorc: 1077, sonBorc: 1070, kalanBorc: 1070, kalanAnapara: 993,
-      tahsilOranlari: [{ oran: 0, label: '0', tutar: 1077 }, { oran: 0.1, label: '10', tutar: 1184.7 }], hesaplanamamaNedeni: null,
+      tahsilOranlari: [{ oran: 0, label: '0', tutar: 1077 }, { oran: 0.1, label: '10', tutar: 1188.4 }], hesaplanamamaNedeni: null,
     });
   });
 

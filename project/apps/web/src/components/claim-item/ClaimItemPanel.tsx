@@ -18,6 +18,7 @@ import {
 } from "@/lib/interest-type-resolver";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { trDay } from "@/lib/claim-rate-records";
+import { OFFICE_NO_INTEREST_REASON } from "@/lib/case-opening-claims";
 import { CheckPresentmentDays } from "./CheckPresentmentDays";
 import { FeeDayModal, issueDateSourceOf, JudgmentInterestModal, PaymentConversionModal, RateScheduleModal, Ttk1530Modal, type ClaimRecordItem } from "./ClaimRecordModals";
 import { InterestChoiceModal } from "./InterestChoiceModal";
@@ -25,6 +26,7 @@ import { MinimumRecoveryModal } from "./MinimumRecoveryModal";
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
+  COMMISSION_BASIS_LABELS,
   attorneyFeeBasisLabel,
   type AttorneyFeeBasis,
   CLAIM_ITEM_TYPE_LABELS,
@@ -72,21 +74,24 @@ interface ClaimItem extends ClaimRecordItem {
   sourceDocumentType?: string;
   /** Vekâlet ücretinin kayıtlı hukuki kaynağı (owner K1); yalnız ATTORNEY_FEE; null = bilinmiyor (çıkarım yok). */
   attorneyFeeBasis?: AttorneyFeeBasis | null;
+  /** Komisyonun hukuki dayanağı (S25); yalnız masraf türünde. */
+  commissionBasis?: "KAMBIYO_SENEDI" | "DIGER" | null;
   sortOrder?: number;
   /** Tahsilat bilgisi gizliyse null: takipte duran kalem (soru 61-A). */
   status: string | null;
   isCalculated: boolean;
   /** Faizsizliği teyit eden; null = teyit yok, durum tür varsayımıyla yazılmış. */
   noInterestConfirmedById?: string | null;
+  noInterestReason?: string | null;
 }
 
 /** Günü hesapta kullanılan kalemler: asıl alacak ve kayıtlı faiz dışındakiler (sunucu kuralı: `normalizeFeeDay`). */
 const hasFeeDay = (itemType: string) => !["PRINCIPAL", "INTEREST", "PRE_INTEREST", "POST_INTEREST"].includes(itemType);
 
-/** Teyitsiz "faiz işlemez": kimse seçmedi, tür varsayımı yazdı. Seçim yapılabilir; teyitli kayıt kilitlidir. */
+/** "Faiz işlemez" seçimle değil tür varsayımıyla ya da büro tercihiyle (S24) yazıldıysa değiştirilebilir; seçilmiş kayıt kilitlidir. */
 const UNCONFIRMED_NO_INTEREST = "NO_INTEREST_UNCONFIRMED";
 const formStatusOf = (item: ClaimItem) =>
-  item.interestAccrualStatus === "NO_INTEREST" && item.noInterestConfirmedById === null
+  item.interestAccrualStatus === "NO_INTEREST" && (item.noInterestConfirmedById === null || item.noInterestReason === OFFICE_NO_INTEREST_REASON)
     ? UNCONFIRMED_NO_INTEREST
     : item.interestAccrualStatus ?? "UNKNOWN";
 
@@ -626,6 +631,9 @@ export function ClaimItemPanel({
                           {attorneyFeeBasisLabel(item.attorneyFeeBasis)}
                         </span>
                       )}
+                      {item.commissionBasis && (
+                        <span className="px-2 py-0.5 text-xs rounded bg-purple-50 text-purple-700">{COMMISSION_BASIS_LABELS[item.commissionBasis]}</span>
+                      )}
                       {item.isCalculated && (
                         <span className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded">
                           Otomatik
@@ -686,6 +694,7 @@ export function ClaimItemPanel({
                         const status = item.interestAccrualStatus ?? "UNKNOWN";
                         const statusLabel = INTEREST_ACCRUAL_STATUS_LABELS[status as InterestAccrualStatusCode] ?? "Tanımsız durum";
                         const parts = [`Faiz: ${statusLabel}`];
+                        if (status === "NO_INTEREST" && item.noInterestReason) parts.push(item.noInterestReason);
                         if (status === "ACCRUES") {
                           if (item.interestStartDate) parts.push(`başlangıç ${new Date(item.interestStartDate).toLocaleDateString("tr-TR")}`);
                           const provenance = item.interestStartDateProvenance;
@@ -1198,6 +1207,7 @@ function EditMetadataModal({
     interestRate: item.interestRate != null ? String(item.interestRate) : "",
     sortOrder: item.sortOrder != null ? String(item.sortOrder) : "",
     attorneyFeeBasis: item.attorneyFeeBasis ?? "",
+    commissionBasis: item.commissionBasis ?? "",
     interestAccrualStatus: formStatusOf(item),
     interestType: formInterestTypeOf(item),
     interestStartDateProvenance: item.interestStartDateProvenance ?? "",
@@ -1207,6 +1217,7 @@ function EditMetadataModal({
   const initialAttorneyFeeBasis = item.attorneyFeeBasis ?? "";
   const initialStatus = formStatusOf(item);
   const unconfirmedNoInterest = initialStatus === UNCONFIRMED_NO_INTEREST;
+  const officeDefault = unconfirmedNoInterest && item.noInterestReason === OFFICE_NO_INTEREST_REASON;
   const { katalog, hata: katalogHatasi, yenile: kataloguYenile } = useInterestTypeCatalog();
   const typeChanged = form.interestAccrualStatus === "ACCRUES" && form.interestType !== formInterestTypeOf(item);
   const initialProvenance = item.interestStartDateProvenance ?? "";
@@ -1229,12 +1240,14 @@ function EditMetadataModal({
     interestRate: item.interestRate != null ? String(item.interestRate) : "",
   };
   const attorneyFeeBasisChanged = isAttorneyFee && form.attorneyFeeBasis !== initialAttorneyFeeBasis;
+  const commissionBasisChanged = item.itemType === "EXPENSE" && form.commissionBasis !== (item.commissionBasis ?? "");
   const hasHighImpactChanges =
     form.dueDate !== initialHighImpact.dueDate ||
     form.interestStartDate !== initialHighImpact.interestStartDate ||
     form.interestEndDate !== initialHighImpact.interestEndDate ||
     form.interestRate !== initialHighImpact.interestRate ||
     attorneyFeeBasisChanged ||
+    commissionBasisChanged ||
     statusChanged ||
     typeChanged ||
     provenanceChanged;
@@ -1302,6 +1315,7 @@ function EditMetadataModal({
       if (attorneyFeeBasisChanged) {
         payload.attorneyFeeBasis = form.attorneyFeeBasis === "" ? null : form.attorneyFeeBasis;
       }
+      if (commissionBasisChanged) payload.commissionBasis = form.commissionBasis || null;
       // Durum yalnız açık seçimde gönderilir. "Faiz işlemez" geçişi faiz alanlarını yukarıda açıkça boşaltır.
       if (statusChanged) payload.interestAccrualStatus = form.interestAccrualStatus;
       if (typeChanged) {
@@ -1411,6 +1425,23 @@ function EditMetadataModal({
             </div>
           )}
 
+          {item.itemType === "EXPENSE" && (
+            <div>
+              <label htmlFor="claim-item-commission-basis" className="block text-sm font-medium mb-1">Komisyonun dayanağı</label>
+              <select
+                id="claim-item-commission-basis"
+                value={form.commissionBasis}
+                onChange={(e) => setForm((p) => ({ ...p, commissionBasis: e.target.value as "" | "KAMBIYO_SENEDI" | "DIGER" }))}
+                className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
+              >
+                <option value="">Komisyon değil ya da belirtilmemiş</option>
+                <option value="KAMBIYO_SENEDI">{COMMISSION_BASIS_LABELS.KAMBIYO_SENEDI}</option>
+                <option value="DIGER">{COMMISSION_BASIS_LABELS.DIGER}</option>
+              </select>
+              <p className="text-[11px] text-muted-foreground mt-1">Yalnız komisyon kaleminde seçin. Değişiklik onaya gönderilir.</p>
+            </div>
+          )}
+
           {/* Düzenlenebilir metadata */}
           <div>
             <label className="block text-sm font-medium mb-1">Açıklama</label>
@@ -1469,7 +1500,7 @@ function EditMetadataModal({
               onChange={(e) => setForm((p) => ({ ...p, interestAccrualStatus: e.target.value }))}
               className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-gray-100"
             >
-              {unconfirmedNoInterest && <option value={UNCONFIRMED_NO_INTEREST}>Faiz işlemez (seçilmedi)</option>}
+              {unconfirmedNoInterest && <option value={UNCONFIRMED_NO_INTEREST}>{officeDefault ? "Faiz işlemez (büro tercihi)" : "Faiz işlemez (seçilmedi)"}</option>}
               {(statusLocked ? [initialStatus as InterestAccrualStatusCode] : EDITABLE_INTEREST_STATUSES).map((code) => (
                 <option key={code} value={code}>
                   {INTEREST_ACCRUAL_STATUS_LABELS[code] ?? "Tanımsız durum"}
@@ -1479,6 +1510,8 @@ function EditMetadataModal({
             <p className="text-[11px] text-muted-foreground mt-1">
               {statusLocked
                 ? "Faiz işlemeyen kalemin durumu bu pencereden değiştirilmez."
+                : officeDefault
+                ? "Büro tercihiyle faizsiz geldi; kanun hükmü değildir. Faiz istenecekse durumu değiştirin; değişiklik onaya gönderilir."
                 : unconfirmedNoInterest
                 ? "Bu durumu kimse seçmedi; kalemin türü nedeniyle kendiliğinden yazıldı. Belgeye göre seçebilirsiniz; değişiklik onaya gönderilir."
                 : "Belgeye göre seçin. \"Belirlenmedi\" kayıt siz değiştirmedikçe aynen kalır; değişiklik onaya gönderilir."}

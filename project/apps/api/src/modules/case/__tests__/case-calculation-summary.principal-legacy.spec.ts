@@ -18,17 +18,18 @@ const kalem = (over: Record<string, unknown>) => ({
   currency: 'TRY', description: null, interestAccrualStatus: 'UNKNOWN', attorneyFeeBasis: null, ...over,
 });
 
-function makePrisma(claimItems: any[]) {
+function makePrisma(claimItems: any[], caseRow: Record<string, unknown> = {}) {
   return {
     case: {
       findFirst: jest.fn().mockResolvedValue({
         id: 'case-1', type: 'GENERAL', currency: 'TRY', principalAmount: null,
         caseDate: new Date('2026-10-01T00:00:00.000Z'),
         dues: [{ id: 'due-1', type: 'PRINCIPAL', amount: 1000, currency: 'TRY' }],
-        collections: [], debtors: [], formType: null, claimItems: [], caseInstruments: [],
+        collections: [], debtors: [], formType: null, claimItems: [], caseInstruments: [], ...caseRow,
       }),
     },
     claimItem: { findMany: jest.fn().mockResolvedValue(claimItems) },
+    claimItemFormationIntent: { findMany: jest.fn().mockResolvedValue([]) },
     collectionAllocationHold: { findMany: jest.fn().mockResolvedValue([]) },
   };
 }
@@ -65,6 +66,15 @@ describe('K-1 — anaparalı dosya hesap özeti dökümü (servis)', () => {
     expect(r.hesaplanamamaNedeni).toContain('Faiz motoru yanıt vermedi');
     expect(r.anaparasizKalemDokumu).toBeUndefined();
     expect(prisma.claimItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { caseId: 'case-1', tenantId: 'tenant-1' } }));
+  });
+
+  it('[S25] çek dosyasında kayıtlı kalem yoksa komisyon eklenmez; kayıtlı kambiyo komisyonu bir kez okunur', async () => {
+    const sayi = async (claimItems: any[]) => (await service(makePrisma([], { type: 'CHECK', claimItems })).getCalculationSummary('tenant-1', 'case-1', '2026-11-21') as any).komisyon;
+    expect(await sayi([])).toBe(0);
+    expect(await sayi([
+      kalem({ id: 'k', itemType: 'EXPENSE', demandedAmount: '2.43', commissionBasis: 'KAMBIYO_SENEDI' }),
+      kalem({ id: 'p', itemType: 'EXPENSE', demandedAmount: '777.43', description: 'Posta gideri' }),
+    ])).toBe(2.43);
   });
 
   it('[2] yalnız faizi kayıtlı olarak işlemeyen asıl alacak: eski toplam güvenilir → döküm üretilmez (gerçek sıfır korunur)', async () => {

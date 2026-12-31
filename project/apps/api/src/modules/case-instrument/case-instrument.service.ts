@@ -1,10 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { CheckPresentmentDayDto } from './dto/check-presentment-day.dto';
+import { CHECK_PRESENTMENT_CHANGE_INTENT_VERSION, CLAIM_ITEM_CASE_TARGET_TYPE, CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE } from '../claim-item/claim-item-approval.constants';
+import { OfficeApprovalService } from '../office-approval/office-approval.service';
+import { PRESENTMENT_CHANGE_REQUESTED_MESSAGE, presentmentChangeDigest, presentmentChangeKey, readPresentmentChangeIntent, type PresentmentChangeIntent } from './presentment-change-approval';
 import { PrismaService } from '../../prisma/prisma.service';
 import { removeCaseRecord } from '../case/case-permanent-delete';
-import { InstrumentType, type Prisma } from '@prisma/client';
+import { InstrumentType, type OfficeApprovalRequest, type Prisma } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { InstrumentChain } from './instrument-chain.contract';
@@ -50,7 +53,7 @@ export interface UpdateInstrumentDto extends Partial<CreateInstrumentDto> {}
 
 @Injectable()
 export class CaseInstrumentService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private readonly officeApproval: OfficeApprovalService) {}
 
   async create(tenantId: string, userId: string, dto: CreateInstrumentDto) {
     // Case'in tenant'a ait olduğunu kontrol et
@@ -75,6 +78,7 @@ export class CaseInstrumentService {
         issueDate: new Date(dto.issueDate),
         maturityDate: dto.maturityDate ? new Date(dto.maturityDate) : null,
         presentmentDate: day,
+        presentmentDateSource: presentment?.sourceReference ?? null,
         amount: dto.amount,
         currency: dto.currency || 'TRY',
         bankName: dto.bankName,
@@ -121,16 +125,17 @@ export class CaseInstrumentService {
     return day;
   }
 
-  /** Eski ve yeni gün dayanağıyla denetim kaydına yazılır. Çağrıldığı yerler: create(), setPresentmentDay(). */
+  /** Eski ve yeni gün dayanağıyla denetim kaydına yazılır. Çağrıldığı yerler: create(), setPresentmentDay(), applyApprovedPresentmentChangeInTx(). */
   private async recordPresentmentDay(
     tx: Prisma.TransactionClient,
-    { tenantId, userId, id, caseId, before }: { tenantId: string; userId: string; id: string; caseId: string; before: Date | null },
-    dto: CheckPresentmentDayDto,
+    { tenantId, userId, id, caseId, before, beforeSource }: { tenantId: string; userId: string; id: string; caseId: string; before: Date | null; beforeSource?: string | null },
+    dto: Pick<CheckPresentmentDayDto, 'presentmentDate' | 'sourceReference'>,
+    approval: Record<string, string | null> = {},
   ): Promise<void> {
     await tx.auditLog.create({
       data: {
         tenantId, userId, action: 'CHECK_PRESENTMENT_DAY_SET', entityType: 'CaseInstrument', entityId: id, description: 'Çekin ibraz günü yazıldı',
-        metadata: { caseId, oncekiGun: before?.toISOString().slice(0, 10) ?? null, yeniGun: dto.presentmentDate, dayanak: dto.sourceReference },
+        metadata: { caseId, oncekiGun: before?.toISOString().slice(0, 10) ?? null, yeniGun: dto.presentmentDate, oncekiDayanak: beforeSource ?? null, dayanak: dto.sourceReference, ...approval },
       },
     });
   }
@@ -153,7 +158,11 @@ export class CaseInstrumentService {
   }
 
   async update(tenantId: string, id: string, dto: UpdateInstrumentDto) {
-    await this.findOne(tenantId, id);
+    const existing = await this.findOne(tenantId, id);
+    // S32: evrak türü değişince ibraz günü hesaptan düşer; yazılı günle bu yoldan yapılamaz
+    if (existing.presentmentDate && dto.instrumentType && dto.instrumentType !== existing.instrumentType) {
+      throw new BadRequestException({ code: 'IBRAZ_GUNU_YAZILI_CEK_TURU', message: 'İbraz günü yazılı çekin evrak türü değiştirilemez.' });
+    }
     // İbraz günü faizi etkiler: dayanağı, ileri gün denetimi, mali izni ve denetim kaydı ayrı uçtadır; burada sessizce yazılmaz.
     if (dto.presentmentDate !== undefined) {
       throw new BadRequestException({ code: 'IBRAZ_GUNU_AYRI_YAZILIR', message: 'Çekin ibraz günü bu işlemle değiştirilemez. Çek kaydındaki "İbraz günü" alanından, dayanağıyla birlikte yazın.' });
@@ -190,9 +199,9 @@ export class CaseInstrumentService {
   }
 
   /**
-   * Açılmış dosyada çekin ibraz gününü yazar; eski ve yeni gün dayanağıyla denetim kaydında kalır. Çekte faiz bu günden önce
-   * başlayamaz; kalemin faiz başlangıcı değişmez, o ayrıca onayla düzeltilir. Faiz hesabını etkilediği için dosyadaki bütün
-   * müvekkillerin mali izni aranır.
+   * Açılmış dosyada çekin ibraz günü. İlk yazım ve kayıtlı güne dayanak eklenmesi hemen uygulanır; yazılmış günün DEĞİŞİKLİĞİ
+   * gerekçe ister ve ikinci kişinin onayına gider (S32). Çekte faiz bu günden önce başlayamaz; kalemin faiz başlangıcı değişmez, o
+   * ayrıca onayla düzeltilir. Faiz hesabını etkilediği için dosyadaki bütün müvekkillerin mali izni aranır.
    *
    * <remarks>Çağrıldığı yerler: CaseInstrumentController.setPresentmentDay() → PUT /case-instruments/:id/presentment-day</remarks>
    */
@@ -200,18 +209,96 @@ export class CaseInstrumentService {
     const { caseId } = await this.findOne(tenantId, id);
     const day = await this.assertPresentmentDayWritable(tenantId, caseId, actorUserId, dto);
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "CaseInstrument" WHERE id = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
-      const before = await tx.caseInstrument.findFirst({ where: { id, tenantId }, select: { instrumentType: true, presentmentDate: true } });
-      if (!before) throw new NotFoundException('Kambiyo senedi bulunamadi');
-      if (before.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
-      const saved = await tx.caseInstrument.update({ where: { id }, data: { presentmentDate: day }, select: { id: true, presentmentDate: true } });
-      await this.recordPresentmentDay(tx, { tenantId, userId: actorUserId, id, caseId, before: before.presentmentDate }, dto);
-      return saved;
+      const before = await this.lockCheck(tx, tenantId, id);
+      const previous = before.presentmentDate?.toISOString().slice(0, 10) ?? null;
+      if (previous && previous !== dto.presentmentDate) {
+        return this.requestPresentmentChange(tx, { tenantId, caseId, id, actorUserId, serialNo: before.serialNo, previous, previousSource: before.presentmentDateSource }, dto);
+      }
+      const saved = await tx.caseInstrument.update({ where: { id }, data: { presentmentDate: day, presentmentDateSource: dto.sourceReference }, select: { id: true, presentmentDate: true, presentmentDateSource: true } });
+      await this.recordPresentmentDay(tx, { tenantId, userId: actorUserId, id, caseId, before: before.presentmentDate, beforeSource: before.presentmentDateSource }, dto);
+      return { applied: true as const, ...saved };
     });
   }
 
+  /** Çek satırını kilitleyip okur. Çağrıldığı yerler: setPresentmentDay(), applyApprovedPresentmentChangeInTx(). */
+  private async lockCheck(tx: Prisma.TransactionClient, tenantId: string, id: string) {
+    await tx.$queryRaw`SELECT id FROM "CaseInstrument" WHERE id = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+    const row = await tx.caseInstrument.findFirst({ where: { id, tenantId }, select: { caseId: true, serialNo: true, instrumentType: true, presentmentDate: true, presentmentDateSource: true } });
+    if (!row) throw new NotFoundException('Kambiyo senedi bulunamadi');
+    if (row.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
+    return row;
+  }
+
+  /** Yazılmış günün değişikliğini mevcut iki kişi onayına talep eder; çek kaydı değişmez. Çağrıldığı yerler: setPresentmentDay(). */
+  private async requestPresentmentChange(
+    tx: Prisma.TransactionClient,
+    c: { tenantId: string; caseId: string; id: string; actorUserId: string; serialNo: string; previous: string; previousSource: string | null },
+    dto: CheckPresentmentDayDto,
+  ) {
+    if (!dto.changeReason) {
+      throw new BadRequestException({ code: 'IBRAZ_GUNU_GEREKCE_GEREKLI', message: 'Yazılmış ibraz günü değişiyor. Değişikliğin gerekçesini yazın; değişiklik ikinci bir kişinin onayına gider.' });
+    }
+    const intent: PresentmentChangeIntent = {
+      version: CHECK_PRESENTMENT_CHANGE_INTENT_VERSION, caseId: c.caseId, instrumentId: c.id, serialNo: c.serialNo,
+      before: { presentmentDate: c.previous, sourceReference: c.previousSource },
+      after: { presentmentDate: dto.presentmentDate, sourceReference: dto.sourceReference },
+      reason: dto.changeReason,
+    };
+    const idempotencyKey = presentmentChangeKey(c.id);
+    const open = await tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId: c.tenantId, idempotencyKey } } });
+    if (open?.status === 'PENDING_APPROVAL' && presentmentChangeDigest(open.savedIntent as unknown as PresentmentChangeIntent) !== presentmentChangeDigest(intent)) {
+      throw new ConflictException({ code: 'IBRAZ_GUNU_BEKLEYEN_TALEP', message: 'Bu çekin ibraz günü için onay bekleyen başka bir değişiklik var. Önce o talep sonuçlansın ya da geri çekilsin.' });
+    }
+    const request = await this.officeApproval.createPendingRequestInTransaction({
+      tenantId: c.tenantId, actionCode: CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, targetType: CLAIM_ITEM_CASE_TARGET_TYPE, targetRef: c.caseId,
+      requesterUserId: c.actorUserId, savedIntent: intent, idempotencyKey, reason: intent.reason,
+    }, tx);
+    if (open?.id !== request.id) {
+      await tx.auditLog.create({
+        data: {
+          tenantId: c.tenantId, userId: c.actorUserId, action: 'CHECK_PRESENTMENT_DAY_CHANGE_REQUESTED', entityType: 'CaseInstrument', entityId: c.id,
+          description: 'Çekin ibraz günü değişikliği onaya gönderildi',
+          metadata: { caseId: c.caseId, oncekiGun: c.previous, yeniGun: dto.presentmentDate, dayanak: dto.sourceReference, gerekce: intent.reason, onayTalebi: request.id },
+        },
+      });
+    }
+    return { applied: false as const, approvalRequired: true as const, approvalRequestId: request.id, status: request.status, message: PRESENTMENT_CHANGE_REQUESTED_MESSAGE };
+  }
+
+  /**
+   * Onaylanan ibraz günü değişikliğini karar işlemi içinde yazar. Kayıt talepten sonra değiştiyse uygulanmaz ve karar da yazılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: CheckPresentmentApprovalHandlerService → OfficeApprovalDomainSyncService (CHECK_PRESENTMENT_DAY_V1)</remarks>
+   */
+  async applyApprovedPresentmentChangeInTx(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    const intent = readPresentmentChangeIntent(req);
+    await tx.$executeRaw`
+      /* COL-LOCK-001: canonical allocation lock */
+      SELECT pg_advisory_xact_lock(hashtextextended(${intent.caseId}, 0))
+    `;
+    const row = await this.lockCheck(tx, req.tenantId, intent.instrumentId);
+    if (row.caseId !== intent.caseId || row.presentmentDate?.toISOString().slice(0, 10) !== intent.before.presentmentDate || row.presentmentDateSource !== intent.before.sourceReference) {
+      throw new ConflictException({ code: 'IBRAZ_GUNU_DEGISMIS', message: 'Çekin ibraz günü ya da dayanağı talepten sonra değişmiş; onay uygulanmadı. Talebi reddedin ve değişikliği yeniden isteyin.' });
+    }
+    if (intent.after.presentmentDate > turkeyToday()) throw new BadRequestException('İbraz günü bugünden sonra olamaz.');
+    await tx.caseInstrument.update({
+      where: { id: intent.instrumentId },
+      data: { presentmentDate: new Date(`${intent.after.presentmentDate}T00:00:00.000Z`), presentmentDateSource: intent.after.sourceReference },
+    });
+    await this.recordPresentmentDay(
+      tx,
+      { tenantId: req.tenantId, userId: req.requesterUserId, id: intent.instrumentId, caseId: intent.caseId, before: row.presentmentDate, beforeSource: row.presentmentDateSource },
+      intent.after,
+      { gerekce: intent.reason, onayTalebi: req.id, onaylayan: req.approverUserId },
+    );
+  }
+
   async remove(tenantId: string, id: string, actorUserId?: string) {
-    const { caseId } = await this.findOne(tenantId, id);
+    const { caseId, presentmentDate } = await this.findOne(tenantId, id);
+    // S32: silip yeniden kaydetmek, ibraz gününü onaysız değiştirmenin yolu olamaz
+    if (presentmentDate && (await this.prisma.claimItem.count({ where: { tenantId, instrumentId: id, status: { not: 'CANCELLED' } } })) > 0) {
+      throw new ConflictException({ code: 'IBRAZ_GUNU_YAZILI_CEK_SILINEMEZ', message: 'Bu çekin ibraz günü yazılı ve alacak kalemi bu çeke bağlı; kayıt silinemez. Gün yanlışsa "İbraz günü" alanından düzeltin; değişiklik ikinci kişinin onayına gider.' });
+    }
     return removeCaseRecord(this.prisma, 'caseInstrument', { tenantId, id, caseId, actorUserId });
   }
 

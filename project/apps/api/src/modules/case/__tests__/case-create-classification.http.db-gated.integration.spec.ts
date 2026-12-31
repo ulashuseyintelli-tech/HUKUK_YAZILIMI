@@ -172,7 +172,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
   const faiziKalemeYaz = async (caseId: string) => {
     await prisma.case.update({ where: { id: caseId }, data: { startDate: new Date('2026-02-01'), caseDate: new Date('2026-02-01') } });
     await prisma.claimItem.updateMany({ where: { caseId }, data: { interestType: 'YASAL', interestRate: 24, interestStartDate: new Date('2026-02-01') } });
-    await prisma.caseInstrument.updateMany({ where: { caseId, instrumentType: 'CEK' }, data: { presentmentDate: new Date('2026-02-01') } });
+    await prisma.caseInstrument.updateMany({ where: { caseId, instrumentType: 'CEK' }, data: { presentmentDate: new Date('2026-02-01'), presentmentDateSource: 'Sentetik banka şerhi' } });
   };
   const getDoc = (userId: string, path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
 
@@ -259,7 +259,10 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     await grantClientFinance(prisma, f.tenantId, f.userId, row.clientId!);
     const eksik = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect([eksik.status, eksik.body.code, eksik.body.message]).toEqual([400, 'INTEREST_RATE_UNAVAILABLE', expect.stringContaining('çekin ibraz günü kayıtlı değil')]);
-    await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01') } });
+    // S41: dayanağı yazılmamış (vadeden kopyalanmış) gün de hesabı ve belgeyi durdurur
+    await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01'), presentmentDateSource: null } });
+    expect((await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`)).body.message).toContain('dayanağı yazılmamış');
+    await prisma.caseInstrument.updateMany({ where: { caseId: row.id }, data: { presentmentDate: new Date('2026-02-01'), presentmentDateSource: 'Sentetik banka şerhi' } });
     // Metin biçimi çek tazminatını sabit sözle ister: kalemi kayıtlı değilse çıkmaz
     const tazminatsiz = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect([tazminatsiz.status, tazminatsiz.body.code]).toEqual([400, 'CEK_TAZMINATI_KALEMI_YOK']);

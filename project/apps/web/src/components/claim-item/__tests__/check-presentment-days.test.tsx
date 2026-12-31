@@ -41,6 +41,35 @@ describe("CheckPresentmentDays", () => {
     expect(screen.getByRole("status").textContent).toContain("02.03.2026");
   });
 
+  it("S32: yazılmış gün değişirse gerekçe istenir ve onaya gider; kayıtlı gün ekranda değişmez, hesap yenilenmez", async () => {
+    const onSaved = goster([{ ...CEK, presentmentDate: "2026-03-02T00:00:00.000Z", presentmentDateSource: "Sentetik şerh" }]);
+    put.mockResolvedValue({ data: { applied: false, approvalRequired: true, message: "Onaya gönderildi." } } as never);
+    fireEvent.click(await screen.findByRole("button", { name: "S-1 numaralı çekin ibraz gününü düzelt" }));
+    expect(screen.queryByLabelText(/gerekçesi/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("İbraz günü"), { target: { value: "2026-03-05" } });
+    fireEvent.click(screen.getByRole("button", { name: "Onaya gönder" }));
+    expect(screen.getByRole("alert").textContent).toContain("gerekçesini yazın");
+    expect(put).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/gerekçesi/), { target: { value: " Sentetik gerekçe " } });
+    fireEvent.click(screen.getByRole("button", { name: "Onaya gönder" }));
+    expect((await screen.findByRole("status")).textContent).toBe("Onaya gönderildi.");
+    expect(put).toHaveBeenCalledWith("/case-instruments/i1/presentment-day", { presentmentDate: "2026-03-05", sourceReference: "Sentetik şerh", changeReason: "Sentetik gerekçe" });
+    expect(screen.getByTestId("cek-ibraz-gunleri").textContent).toContain("02.03.2026");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("S41: dayanağı yazılmamış eski gün görünür; aynı güne dayanak gerekçesiz eklenir", async () => {
+    const onSaved = goster([{ ...CEK, presentmentDate: "2026-03-02T00:00:00.000Z" }]);
+    put.mockResolvedValue({ data: { applied: true } } as never);
+    expect(await screen.findByText(/dayanağı yazılmamış; faiz hesaplanmaz/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "S-1 numaralı çekin ibraz gününü düzelt" }));
+    fireEvent.change(screen.getByLabelText(/Dayanak/), { target: { value: "Sentetik şerh" } });
+    fireEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(put).toHaveBeenCalledWith("/case-instruments/i1/presentment-day", { presentmentDate: "2026-03-02", sourceReference: "Sentetik şerh" });
+    expect(screen.queryByText(/dayanağı yazılmamış/)).toBeNull();
+  });
+
   it("çek yoksa bölüm görünmez; liste okunamazsa nedeni yazılır, ret girilen bilgiyi silmez", async () => {
     goster([]);
     await waitFor(() => expect(get).toHaveBeenCalled());

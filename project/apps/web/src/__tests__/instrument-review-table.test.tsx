@@ -181,17 +181,21 @@ describe('BUG-X — çek tarih/vade modeli (render)', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     const updated = onChange.mock.calls[0][0][0].instrument;
     expect(updated.issueDate).toBe('2025-12-30');
-    expect(updated.dueDate).toBe('2025-12-30'); // silinmez (backend presentmentDate)
+    expect(updated.dueDate).toBe('2025-12-30'); // silinmez
   });
 
-  it('çekin ibraz günü görünür, düzeltilir ve boşaltılır; senette bu alan yoktur', () => {
+  it('S41: ibraz günü taramadan dolmaz, dayanağıyla yazılır, sorunu görünür; senette bu alan yoktur', () => {
     const onChange = vi.fn();
-    render(<InstrumentReviewTable rows={[cek({ issueDate: '2026-01-10', dueDate: '2099-01-01' }), senet()]} onChange={onChange} />);
+    render(<InstrumentReviewTable rows={[cek({ issueDate: '2026-01-10', dueDate: '2026-01-12' }), senet(), cek({ issueDate: '2026-01-10', presentmentDate: '2026-01-15' })]} onChange={onChange} />);
     const alan = screen.getByLabelText('Satır 1 ibraz günü') as HTMLInputElement;
-    expect(alan.value).toBe('2099-01-01');
+    expect(alan.value).toBe('');
     fireEvent.change(alan, { target: { value: '2026-01-15' } });
-    fireEvent.change(alan, { target: { value: '' } });
-    expect(onChange.mock.calls.map(([rows]) => [rows[0].instrument.issueDate, rows[0].instrument.dueDate])).toEqual([['2026-01-10', '2026-01-15'], ['2026-01-10', undefined]]);
+    fireEvent.change(screen.getByLabelText('Satır 1 ibraz gününün dayanağı'), { target: { value: 'Sentetik şerh' } });
+    fireEvent.change(screen.getByLabelText('Satır 3 ibraz günü'), { target: { value: '' } });
+    expect(onChange.mock.calls.map(([rows]) => [rows[0].instrument.dueDate, rows[0].instrument.presentmentDate, rows[0].instrument.presentmentSource, rows[2].instrument.presentmentDate])).toEqual([
+      ['2026-01-12', '2026-01-15', undefined, '2026-01-15'], ['2026-01-12', undefined, 'Sentetik şerh', '2026-01-15'], ['2026-01-12', undefined, undefined, undefined],
+    ]);
+    expect(screen.getAllByRole('alert').map((e) => e.textContent)).toEqual([expect.stringContaining('dayanağı yazılmamış')]);
     expect(screen.queryByLabelText('Satır 2 ibraz günü')).toBeNull();
   });
 

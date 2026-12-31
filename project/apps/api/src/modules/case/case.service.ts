@@ -1,3 +1,6 @@
+import { assertNafakaMonthFree, assertNafakaPeriods, type NafakaPeriodInput } from './nafaka-period';
+import type { CommissionBasis } from '../claim-item/commission-basis';
+import { recordedCommission } from '../interest-engine/orchestration/negotiable-instrument-rules';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Inject, forwardRef, Optional } from "@nestjs/common";
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
@@ -118,6 +121,11 @@ import { interestRatesVerified, loadEngineAccount } from "../interest-engine/eng
 import { buildAnaparasizKalemDokumu } from "./case-calculation-summary.principal-free";
 import { ANAPARALI_DOKUM_KALEM_SELECT, buildAnaparaliKalemDokumu } from "./case-calculation-summary.principal-legacy";
 import { buildCalculationSummaryCurrencyStatus } from "./case-calculation-summary-currency";
+import { FeeEngineService, type EnforcementCosts } from '../fee-engine/fee-engine.service';
+import { TARIFF_ITEM_MISSING } from '../expense-request/expense-calculator.service';
+import { COLLECTION_FEE_RATES } from '../fee-engine/collection-fee';
+import { feeCaseTypeOfCase } from '../fee-engine/fee-case-type';
+import { withOfficeNoInterestDefault } from "../claim-item/interest-accrual-policy";
 import { engineFieldsOf } from "./case-calculation-summary.engine-fields";
 import { assertCaseClaimCurrency } from "../claim-item/case-claim-currency-policy";
 import { resolveInitialPolicy } from "../interest-engine/interest-strategy.config";
@@ -339,13 +347,13 @@ type CalculationSummaryCanonicalShadow = {
   canonicalPaymentSource: CalculationSummaryCanonicalShadowCanonicalPaymentSource;
   paymentSourceParity: CalculationSummaryCanonicalShadowPaymentSourceParity;
   paymentSourceParityReason: CalculationSummaryCanonicalShadowPaymentSourceParityReason;
-  legacyToplamBorc: number;
-  legacySonBorc: number;
+  legacyToplamBorc: number | null;
+  legacySonBorc: number | null;
   legacyToplamTahsilat: number;
   legacyKalanBorc: number | null;
-  legacyTahsilHarci: number;
-  legacyIcraMasraflari: number;
-  legacyVekaletUcreti: number;
+  legacyTahsilHarci: number | null;
+  legacyIcraMasraflari: number | null;
+  legacyVekaletUcreti: number | null;
   legacyCurrency: string;
   canonicalTotalDue?: number | null;
   canonicalProjectionCostsTotal?: number | null;
@@ -445,8 +453,8 @@ function paymentScopeAlignmentForLegacyField(
 
 function buildCanonicalShadowScopeComparisonMatrix(
   legacy: {
-    legacyToplamBorc: number;
-    legacySonBorc: number;
+    legacyToplamBorc: number | null;
+    legacySonBorc: number | null;
     legacyKalanBorc: number | null;
   },
   canonical: {
@@ -500,12 +508,13 @@ function buildCanonicalShadowScopeComparisonMatrix(
 function classifyCanonicalShadowDelta(
   legacyCurrency: string,
   currency: string,
-  legacySonBorc: number,
+  legacySonBorc: number | null,
   canonicalTotalDue: number | null,
   delta: number | null,
   deltaPercent: number | null,
 ): CalculationSummaryCanonicalShadowMatchStatus {
   if (currency !== legacyCurrency) return "CURRENCY_MISMATCH";
+  if (legacySonBorc === null) return "UNAVAILABLE"; // tarife eksik: karşılaştırılacak eski toplam yok
   if (legacySonBorc === 0) return "LEGACY_ZERO";
   if (canonicalTotalDue == null || delta == null) return "MAJOR_DELTA";
   if (Math.abs(delta) < CANONICAL_SHADOW_MATCH_EPSILON) return "MATCH";
@@ -513,6 +522,14 @@ function classifyCanonicalShadowDelta(
     return "MINOR_DELTA";
   }
   return "MAJOR_DELTA";
+}
+
+/** Hesap özetinin tarife okuması için dosya bilgisi (tutarlar ayrı verilir). */
+interface EnforcementCostInput {
+  readonly caseType: string;
+  readonly debtorCount: number;
+  readonly takipTarihi: string;
+  readonly hesapTarihi: string;
 }
 
 export type DueForClaimItemSync = {
@@ -550,6 +567,10 @@ export type DueForClaimItemSync = {
   kiraDonemBitis?: string | null;
   // Vekâlet ücretinin hukuki kaynağı (owner K1) — Due kolonu DEĞİL; istekten in-memory taşınır.
   attorneyFeeBasis?: AttorneyFeeBasis | null;
+  // Komisyonun hukuki dayanağı (S25) — Due kolonu değil; istekten taşınır.
+  commissionBasis?: CommissionBasis | null;
+  // Aylık nafaka anahtarı (S27) — Due kolonu değil; istekten taşınır.
+  nafakaPeriodKey?: string | null;
 };
 
 function normalizeDueInterestRate(value: unknown): number | null | undefined {
@@ -600,6 +621,8 @@ export function buildSyncDueDto(due: DueForClaimItemSync): DueDto {
     kiraDonemBaslangic: due.kiraDonemBaslangic ?? undefined,
     kiraDonemBitis: due.kiraDonemBitis ?? undefined,
     attorneyFeeBasis: due.attorneyFeeBasis ?? undefined,
+    commissionBasis: due.commissionBasis ?? undefined,
+    nafakaPeriodKey: due.nafakaPeriodKey ?? undefined,
   };
 }
 
@@ -744,6 +767,9 @@ export class CaseService {
     private openingClaimRequests?: CaseOpeningClaimRequestsService,
     @Optional()
     private workScope?: WorkScopePermissionService,
+    // S42: harç, masraf ve vekâlet ücreti yalnız tarifeden. Yoksa bu satırlar "hesaplanamadı"dır; sabit tutar yazılmaz.
+    @Optional()
+    private feeEngine?: FeeEngineService,
   ) {}
 
   /** Çağıranlar: findAll ve findOneVisible. Dosya erişimi bağlı görevleri görme izni vermez. */
@@ -1042,7 +1068,8 @@ export class CaseService {
     return this.openingClaimRequests.assertAdmissible(dto);
   }
 
-  private assertDueCreationAdmission(dues: ReadonlyArray<Pick<DueDto, "type" | "attorneyFeeBasis">>): void {
+  private assertDueCreationAdmission(dues: ReadonlyArray<Pick<DueDto, "type" | "attorneyFeeBasis" | "commissionBasis"> & NafakaPeriodInput>): void {
+    assertNafakaPeriods(dues);
     if (dues.some((due) => due.type === DueType.OTHER)) {
       throw new BadRequestException({
         code: "UNSUPPORTED_COMPONENT",
@@ -1053,6 +1080,9 @@ export class CaseService {
     for (const due of dues) {
       const itemType = due.attorneyFeeBasis == null ? null : mapDueTypeToClaimItemType(due.type as DueType);
       assertAttorneyFeeBasisMatchesItemType(itemType, due.attorneyFeeBasis);
+      if (due.commissionBasis != null && due.type !== DueType.KOMISYON) {
+        throw new BadRequestException({ code: "COMMISSION_BASIS_ITEM_TYPE_MISMATCH", message: "Komisyon dayanağı yalnız komisyon kaleminde yazılabilir." });
+      }
     }
   }
 
@@ -1107,6 +1137,21 @@ export class CaseService {
       const reason = caseInstrumentRejectionReason(input);
       return reason === null ? [] : [{ index, source: sourceOf(input), type: input.type, reason }];
     });
+    // S41: ibraz günü sorunu evrak eksikliği gibi anlatılmaz; kullanıcı hangi alanı düzelteceğini görür
+    const presentmentProblem: Partial<Record<string, string>> = {
+      PRESENTMENT_SOURCE_MISSING: "ibraz gününün dayanağı yazılmamış. Dayanağı yazın ya da ibraz gününü boş bırakın",
+      PRESENTMENT_DAY_MISSING: "ibraz günü dayanağı yazılmış ama günü boş. İbraz gününü yazın ya da dayanağı silin",
+      PRESENTMENT_DAY_INVALID: "ibraz günü geçerli bir gün değil. İbraz gününü düzeltin",
+      PRESENTMENT_ONLY_FOR_CHECK: "ibraz günü yazılmış ama evrak çek değil. İbraz gününü silin",
+    };
+    const presentment = unprocessable.find(({ reason }) => presentmentProblem[reason]);
+    if (presentment) {
+      throw new BadRequestException({
+        code: "CASE_INSTRUMENT_UNPROCESSABLE",
+        message: `${instruments[presentment.index].documentNo} numaralı evrakta ${presentmentProblem[presentment.reason]}; takip oluşturulmadı.`,
+        items: unprocessable,
+      });
+    }
     const future = unprocessable.filter(({ reason }) => reason === "PRESENTMENT_DAY_IN_FUTURE");
     if (future.length > 0 && future.length === unprocessable.length) {
       throw new BadRequestException({
@@ -2076,6 +2121,7 @@ export class CaseService {
         issueDate: true,
         maturityDate: true,
         presentmentDate: true,
+        presentmentDateSource: true,
         isBounced: true,
         bounceDate: true,
         bankName: true,
@@ -2554,6 +2600,16 @@ export class CaseService {
       const created = await tx.caseInstrument.create({
         data: buildCaseInstrumentData(tenantId, caseId, input, instrumentType),
       });
+      if (created.presentmentDate) {
+        // Sonradan yazılan ibraz günüyle aynı denetim kaydı (CaseInstrumentService.recordPresentmentDay)
+        await tx.auditLog.create({
+          data: {
+            tenantId, userId: initiatedByUserId, action: "CHECK_PRESENTMENT_DAY_SET", entityType: "CaseInstrument", entityId: created.id,
+            description: "Çekin ibraz günü dosya açılışında yazıldı",
+            metadata: { caseId, oncekiGun: null, yeniGun: new Date(created.presentmentDate).toISOString().slice(0, 10), dayanak: created.presentmentDateSource },
+          },
+        });
+      }
       if (created.instrumentType === 'CEK') {
         createdCekInstruments?.push({
           id: created.id,
@@ -2744,6 +2800,14 @@ export class CaseService {
           status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
           requiredInfo: ['Takip öncesi dönemin faiz oranı'],
           notCalculableItems: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }], caseCurrency: 'TRY', basisCurrencies: ['TRY'], tariffCurrency: 'TRY',
+          expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
+        };
+      }
+      if (code === TARIFF_ITEM_MISSING) {
+        return {
+          status: 'NOT_CREATED', reasonCode: code, message: err.getResponse().message,
+          requiredInfo: ['Takip gününü kapsayan harç ve masraf tarifesi'],
+          notCalculableItems: [], caseCurrency: 'TRY', basisCurrencies: ['TRY'], tariffCurrency: 'TRY',
           expenseEmailRequested: shouldSendEmail, expenseEmailSent: false,
         };
       }
@@ -3281,7 +3345,12 @@ export class CaseService {
         let openingClaimItemIds: Array<string | null> = [];
         if (dto.dues && dto.dues.length > 0) {
           const createdDues: DueForClaimItemSync[] = [];
-          for (const dueDto of dto.dues) {
+          const accrualDeclared = new Set(dto.openingClaimRequests?.interestAccruals?.map((accrual) => accrual.dueIndex));
+          for (const [dueIndex, rawDue] of dto.dues.entries()) {
+            // S24: faiz seçilmemiş masraf / harç / icra vekâlet ücreti büro tercihiyle faizsiz gelir; "faiz işler" beyanı üstündür
+            const dueDto = historicalImport || accrualDeclared.has(dueIndex)
+              ? rawDue
+              : withOfficeNoInterestDefault(rawDue, newCase.proceedingType === "JUDGMENT_ENFORCEMENT");
             const normalizedInterest = this.normalizeDueInterestForWrite(dueDto, userId);
             const due = await tx.due.create({
               data: {
@@ -3334,6 +3403,8 @@ export class CaseService {
               kiraDonemBitis: dueDto.kiraDonemBitis,
               // Vekâlet ücreti kaynağı (owner K1): Due kolonu değil → in-memory, yalnız açık girdi.
               attorneyFeeBasis: dueDto.attorneyFeeBasis,
+              commissionBasis: dueDto.commissionBasis,
+              nafakaPeriodKey: dueDto.nafakaPeriodKey,
             });
           }
 
@@ -5311,8 +5382,11 @@ export class CaseService {
       const currency = data.currency === undefined ? caseRow.currency : data.currency;
       assertCaseClaimCurrency(caseRow.currency, currency);
       await this.assertSingleMinimumRecoveryInTx(tx, tenantId, caseId, data.sourceDocumentNo, true);
+      await assertNafakaMonthFree(tx, tenantId, caseId, data.nafakaPeriodKey);
 
-      const intent = buildCaseDueCreateIntent(caseId, data, String(currency));
+      // S24: büro tercihi talebe yazılır; onaylayan gerekçeyi görür
+      const due = withOfficeNoInterestDefault(data, caseRow.proceedingType === "JUDGMENT_ENFORCEMENT");
+      const intent = buildCaseDueCreateIntent(caseId, due, String(currency));
       const request = await officeApproval.createPendingRequestInTransaction(
         {
           tenantId,
@@ -5411,6 +5485,7 @@ export class CaseService {
     const normalizedInterest = this.normalizeDueInterestForWrite(data, req.requesterUserId);
     assertCaseClaimCurrency(caseRow.currency, intent.due.currency);
     await this.assertSingleMinimumRecoveryInTx(tx, req.tenantId, intent.caseId, data.sourceDocumentNo, false);
+    await assertNafakaMonthFree(tx, req.tenantId, intent.caseId, data.nafakaPeriodKey);
 
     const created = await this.writeDueWithBridgeInTx(tx, req.tenantId, intent.caseId, data, intent.due.currency, normalizedInterest, req.requesterUserId);
     await this.auditService.logInTransaction(tx, {
@@ -5478,6 +5553,8 @@ export class CaseService {
       ...due,
       ...normalizedInterest.bridge,
       attorneyFeeBasis: data.attorneyFeeBasis ?? null,
+      commissionBasis: data.commissionBasis ?? null,
+      nafakaPeriodKey: data.nafakaPeriodKey ?? null,
     });
     if (!claimItemData) return { due, claimItemId: null };
 
@@ -6449,8 +6526,39 @@ export class CaseService {
    * @see ARCHITECTURE.md - Source of Truth Matrix
    */
   async getCalculationSummary(tenantId: string, caseId: string, calculationDate: string) {
-    const stored = await this.getLegacyCalculationSummary(tenantId, caseId, calculationDate);
-    return { ...stored, ...engineFieldsOf(stored, stored.motorHesabi) };
+    const { tarifeGirdisi, ...stored } = await this.getLegacyCalculationSummary(tenantId, caseId, calculationDate);
+    const engine = engineFieldsOf(stored, stored.motorHesabi);
+    // Orana bağlı harç ve vekâlet ücretinin matrahı motorun takip tutarıdır (işlemiş faiz dahil, takipten sonraki faiz hariç)
+    // Alacak TL değilse TL tarifesinin oranı uygulanmaz: o satırlar null kalır.
+    const takipMiktari = stored.paraBirimiDurumu.alanlar.pesinHarc.durum === 'GECERLI' ? engine.takipTutari : null;
+    const { tahsilHarci: _tahsilHarci, ...costs } = this.enforcementCostFields(tarifeGirdisi, takipMiktari, engine.asilAlacak);
+    return { ...stored, ...engine, ...costs };
+  }
+
+  /**
+   * Hesap özetinin tarife satırları. Hesaplanamayan satır null'dır; nedeni `tarifeDurumu.nedenler`dedir.
+   *
+   * <remarks>Çağrıldığı yerler: getCalculationSummary(), getLegacyCalculationSummary()</remarks>
+   */
+  private enforcementCostFields(input: EnforcementCostInput, takipMiktari: number | null, asilAlacak: number) {
+    const costs: EnforcementCosts = this.feeEngine?.enforcementCosts({ ...input, takipMiktari, asilAlacak }) ?? {
+      basvurmaHarci: null, vekaletHarci: null, pesinHarc: null, dosyaGideri: null, tebligatGideri: null, vekaletPulu: null,
+      icraMasraflari: null, vekaletUcreti: null, attorneyFee: null, tahsilHarci: null,
+      nedenler: ['Tarife okunamadı; harç, masraf ve vekâlet ücreti hesaplanamadı.'],
+    };
+    const { attorneyFee, nedenler, tahsilHarci, ...lines } = costs;
+    return {
+      ...lines,
+      pesinHarcDahilTahsilHarci: tahsilHarci?.tutar ?? null,
+      pesinHarcHaricTahsilHarci: tahsilHarci?.pesinHarcDusulmus ?? null,
+      tahsilHarci,
+      tarifeDurumu: {
+        nedenler,
+        vekaletUcreti: attorneyFee?.hesaplandi
+          ? { aciklama: attorneyFee.aciklama, kaynak: attorneyFee.tarife.kaynak, odemeSuresindeTutar: attorneyFee.odemeSuresindeTutar }
+          : null,
+      },
+    };
   }
 
   /**
@@ -6476,7 +6584,7 @@ export class CaseService {
         // K3-L: kesin çek tazminatı YALNIZ kalem kaydından; tahmin yalnız doğrulanmış çek kaydından.
         // K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz kalemleri aynı okumayla gelir (aşağıda türe göre ayrılır).
         claimItems: {
-          where: { itemType: { in: ['CHECK_PENALTY', ...INTEREST_CLAIM_ITEM_TYPES] }, status: { not: 'CANCELLED' } },
+          where: { itemType: { in: ['CHECK_PENALTY', 'EXPENSE', ...INTEREST_CLAIM_ITEM_TYPES] }, status: { not: 'CANCELLED' } },
         },
         caseInstruments: {
           where: { instrumentType: 'CEK' },
@@ -6543,32 +6651,21 @@ export class CaseService {
           : false,
     });
     const tazminat = tazminatDurumu.tutar;
-    const komisyon = isCek ? asilAlacak * 0.003 : 0;
+    // S25: komisyon yalnız kayıtlı kambiyo komisyonu kaleminden okunur; bedelin binde üçü üst sınırdır, kendiliğinden eklenmez.
+    const komisyon = recordedCommission((caseData as any).claimItems ?? [], caseData.currency);
 
     // 5. Takip tutarı
     const takipTutari = asilAlacak + tazminat + komisyon + takipOncesiFaiz;
 
-    // 6. Masraflar - fee-engine'den veya 2026 tarifesi
-    const debtorCount = caseData.debtors?.length || 1;
-    const basvurmaHarci = 738.50;
-    const vekaletHarci = 105.00;
-    const pesinHarc = Math.max(Math.round(takipTutari * 0.005 * 100) / 100, 120);
-    const dosyaGideri = 50.00;
-    const tebligatGideri = 252.00 * debtorCount;
-    const vekaletPulu = 165.60;
-    const icraMasraflari = basvurmaHarci + vekaletHarci + pesinHarc + dosyaGideri + tebligatGideri + vekaletPulu;
-
-    // 7. Tahsil harçları
-    const pesinHarcDahilTahsilHarci = Math.round((takipTutari + icraMasraflari) * 0.0455 * 100) / 100;
-    const pesinHarcHaricTahsilHarci = Math.round((takipTutari + icraMasraflari - pesinHarc) * 0.0455 * 100) / 100;
-
-    // 8. Vekalet ücreti - fee-engine'den
-    let vekaletUcreti = 9000; // Asgari
-    try {
-      vekaletUcreti = this.calculateAttorneyFee(takipTutari);
-    } catch (error) {
-      this.logger.warn(`Attorney fee calculation failed:`, error);
-    }
+    // 6–8. Harç, masraf, tahsil harcı ve vekâlet ücreti: tarifeden (S42); tarife yoksa null
+    const tarifeGirdisi: EnforcementCostInput = {
+      caseType: feeCaseTypeOfCase(caseData),
+      debtorCount: caseData.debtors?.length || 1,
+      takipTarihi,
+      hesapTarihi,
+    };
+    const { tahsilHarci, tarifeDurumu, ...tarifeSatirlari } = this.enforcementCostFields(tarifeGirdisi, takipTutari, asilAlacak);
+    const { icraMasraflari, vekaletUcreti, pesinHarcHaricTahsilHarci } = tarifeSatirlari;
 
     // 9. Tahsilatlar — K3-L: mahsubu bekletilen (borçlusu belirsiz) tahsilat borçtan DÜŞÜLMEZ, ayrı gösterilir.
     const heldAllocations = await findActiveCollectionAllocationHolds(this.prisma, tenantId, caseId);
@@ -6620,9 +6717,9 @@ export class CaseService {
       };
 
     // 10. Toplamlar
-    const toplamBorc = takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz;
-    const sonBorc = toplamBorc + pesinHarcHaricTahsilHarci;
-    const kalanBorc = sonBorc - toplamTahsilat;
+    const toplamBorc = icraMasraflari === null || vekaletUcreti === null ? null : takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz;
+    const sonBorc = toplamBorc === null || pesinHarcHaricTahsilHarci === null ? null : toplamBorc + pesinHarcHaricTahsilHarci;
+    const kalanBorc = sonBorc === null ? null : sonBorc - toplamTahsilat;
     const legacyCurrency = String(caseData.currency || "TRY");
 
     // Para birimi bağlamı (eklemeli): yukarıdaki tutarlar kalemin para birimine bakılmadan toplanır, harç / masraf /
@@ -6642,15 +6739,10 @@ export class CaseService {
     });
 
     // 11. Tahsil oranları
-    const tahsilOranlari = [
-      { oran: 0, label: "0" },
-      { oran: 0.0227, label: "2,27" },
-      { oran: 0.0455, label: "4,55" },
-      { oran: 0.0910, label: "9,10" },
-      { oran: 0.1138, label: "11,38" },
-    ].map(t => ({
+    // Harcın matrahı takip tutarıdır; takipten sonra işleyen faiz, masraf ve vekâlet ücreti girmez (492 s. Kanun m.20)
+    const tahsilOranlari = COLLECTION_FEE_RATES.map((t) => ({
       ...t,
-      tutar: Math.round(toplamBorc * (1 + t.oran) * 100) / 100,
+      tutar: toplamBorc === null ? null : Math.round((toplamBorc + takipTutari * t.oran) * 100) / 100,
     }));
 
     const legacySummary = {
@@ -6671,18 +6763,9 @@ export class CaseService {
       takipOncesiFaiz,
       takipTutari,
       
-      basvurmaHarci,
-      vekaletHarci,
-      pesinHarc,
-      dosyaGideri,
-      tebligatGideri,
-      vekaletPulu,
-      icraMasraflari,
-      
-      pesinHarcDahilTahsilHarci,
-      pesinHarcHaricTahsilHarci,
-      
-      vekaletUcreti,
+      // Harç, masraf, tahsil harcı ve takip vekâlet ücreti (tarifeden; null: hesaplanamadı)
+      ...tarifeSatirlari,
+      tarifeDurumu,
       takipSonrasiFaiz,
       
       toplamBorc,
@@ -6780,6 +6863,7 @@ export class CaseService {
 
     return {
       ...legacySummary,
+      tarifeGirdisi,
       tahsilatAyrimiDogrulandi,
       ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
       motorHesabi,
@@ -6948,13 +7032,13 @@ export class CaseService {
     caseId: string,
     calculationDate: string,
     legacy: {
-      legacyToplamBorc: number;
-      legacySonBorc: number;
+      legacyToplamBorc: number | null;
+      legacySonBorc: number | null;
       legacyToplamTahsilat: number;
       legacyKalanBorc: number | null;
-      legacyTahsilHarci: number;
-      legacyIcraMasraflari: number;
-      legacyVekaletUcreti: number;
+      legacyTahsilHarci: number | null;
+      legacyIcraMasraflari: number | null;
+      legacyVekaletUcreti: number | null;
       legacyCurrency: string;
     },
     resolved?: CalculationSummaryCanonicalBalanceResolution,
@@ -7018,7 +7102,7 @@ export class CaseService {
       const legacyCurrencyResult = balance.currencyResults.find((entry) => entry.currency === legacy.legacyCurrency);
       // Masraf ve fer'i aşağıda projeksiyondan ayrıca eklenir; motor toplamından düşülür (iki kez sayılmaz)
       const canonicalTotalDue = legacyCurrencyResult?.result ? claimRemainingOf(legacyCurrencyResult.result) : null;
-      const rawDelta = canonicalTotalDue != null ? round2(canonicalTotalDue - legacy.legacySonBorc) : null;
+      const rawDelta = canonicalTotalDue != null && legacy.legacySonBorc != null ? round2(canonicalTotalDue - legacy.legacySonBorc) : null;
       const canonicalClaimOnlyTotal = canonicalTotalDue;
       const canonicalProjectedWithCosts =
         canonicalTotalDue != null ? round2(canonicalTotalDue + canonicalProjectionCostsTotal) : null;
@@ -7072,9 +7156,9 @@ export class CaseService {
         currencyResults: balance.currencyResults.map((entry) => {
           const totalDue = entry.result ? claimRemainingOf(entry.result) : null;
           const canCompareCurrency = entry.currency === legacy.legacyCurrency;
-          const delta = canCompareCurrency && totalDue != null ? round2(totalDue - legacy.legacySonBorc) : null;
+          const delta = canCompareCurrency && totalDue != null && legacy.legacySonBorc != null ? round2(totalDue - legacy.legacySonBorc) : null;
           const deltaPercent =
-            delta != null && legacy.legacySonBorc !== 0
+            delta != null && legacy.legacySonBorc
               ? round2((delta / legacy.legacySonBorc) * 100)
               : null;
 
@@ -7152,41 +7236,5 @@ export class CaseService {
         errorCode: "CANONICAL_SHADOW_COMPUTE_FAILED",
       };
     }
-  }
-
-  /**
-   * Vekalet ücreti hesaplama (2025/2026 Tarifesi)
-   * @deprecated fee-engine'e taşınacak
-   */
-  private calculateAttorneyFee(takipTutari: number): number {
-    const MAKTU_ICRA_UCRETI = 9000;
-    
-    const dilimler = [
-      { limit: 600000, oran: 0.16 },
-      { limit: 1200000, oran: 0.15 },
-      { limit: 2400000, oran: 0.14 },
-      { limit: 3600000, oran: 0.13 },
-      { limit: 5400000, oran: 0.11 },
-      { limit: 7800000, oran: 0.08 },
-      { limit: 10800000, oran: 0.05 },
-      { limit: 14400000, oran: 0.03 },
-      { limit: 18600000, oran: 0.02 },
-      { limit: Infinity, oran: 0.01 },
-    ];
-    
-    let toplam = 0;
-    let kalanTutar = takipTutari;
-    let oncekiLimit = 0;
-    
-    for (const dilim of dilimler) {
-      if (kalanTutar <= 0) break;
-      const dilimGenisligi = dilim.limit - oncekiLimit;
-      const buDilimdekiTutar = Math.min(kalanTutar, dilimGenisligi);
-      toplam += buDilimdekiTutar * dilim.oran;
-      kalanTutar -= buDilimdekiTutar;
-      oncekiLimit = dilim.limit;
-    }
-    
-    return Math.max(Math.round(toplam * 100) / 100, MAKTU_ICRA_UCRETI);
   }
 }

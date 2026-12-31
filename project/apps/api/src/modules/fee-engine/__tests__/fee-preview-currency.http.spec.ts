@@ -49,7 +49,7 @@ const tariffRepository: ITariffRepository = {
 
 const allowGuard: CanActivate = { canActivate: () => true };
 
-const NUMERIC_KEYS = ['breakdown', 'estimatedAttorneyFee', 'estimatedFees', 'tariffYear'];
+const NUMERIC_KEYS = ['attorneyFee', 'breakdown', 'estimatedAttorneyFee', 'estimatedFees', 'tahsilHarci', 'tariffYear'];
 
 describe('POST /fee-engine/preview — para birimi bağlamı', () => {
   let app: INestApplication;
@@ -86,8 +86,8 @@ describe('POST /fee-engine/preview — para birimi bağlamı', () => {
     expect(Object.keys(res.body).sort()).toEqual(['cacheExpiry', 'cached', 'data', 'success']);
     expect(Object.keys(res.body.data).sort()).toEqual(NUMERIC_KEYS);
     expect(res.body.success).toBe(true);
-    // Sabit tarife: 700 + 100 + 150 + dosya gideri 50 + peşin harç max(10.000 × 0,005; 100) + tebligat 250
-    expect(res.body.data.estimatedFees).toBe(1350);
+    // Sabit tarife: 700 + 100 + 150 + dosya gideri 50 + peşin harç 10.000 × 0,005 (asgari yok) + tebligat 250
+    expect(res.body.data.estimatedFees).toBe(1300);
   });
 
   // Not: kalem türü (ASIL_ALACAK …) takip türü DEĞİLDİR; artık sessiz 0 değil "hesaplanamadı" döner

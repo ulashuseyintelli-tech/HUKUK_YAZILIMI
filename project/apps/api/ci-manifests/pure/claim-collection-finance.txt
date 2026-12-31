@@ -343,6 +343,7 @@ src/modules/case/__tests__/case-interest-type-source.kp2.spec.ts
 src/modules/case/__tests__/case-status-side-gate.spec.ts
 src/modules/case/__tests__/case-type-mapping.spec.ts
 src/modules/case/__tests__/due-to-claim-item.mapper.spec.ts
+src/modules/case/__tests__/nafaka-period.spec.ts
 src/modules/case/__tests__/due-type-transition.policy.spec.ts
 src/modules/case/__tests__/ocr-instrument-to-case-instrument.mapper.spec.ts
 src/modules/case/backfill/__tests__/due-to-claimitem-backfill.core.spec.ts
@@ -434,6 +435,8 @@ src/modules/fee-engine/__tests__/fee-preview-currency.http.spec.ts
 #   gercek 2026 tarife dosyasi; dosya hesap ozeti (gercek CaseService, sahte Prisma) ile masraf esitligi. Gercek 0 (ilamlida
 #   pesin harc) ile hesaplanamadi AYRI kilitli; dovizli kalemde para birimi kapilari korunur. Vekalet ucreti formulu
 #   SECILMEDI (hukuki karar): bu testler vekalet ucretini karsilastirmaz. Duzeltmesiz kodla DUSER (mutant 7/7 yakalandi).
+src/modules/fee-engine/__tests__/attorney-fee-tariff.spec.ts
+src/modules/fee-engine/__tests__/collection-fee.spec.ts
 src/modules/fee-engine/__tests__/fee-case-type.spec.ts
 src/modules/fee-engine/__tests__/fee-preview-hesaplanamadi.http.spec.ts
 src/modules/fee-engine/__tests__/fee-preview-case-summary-parity.spec.ts

@@ -77,7 +77,7 @@ describe('evaluateStageExpenseBasis', () => {
       });
       // Mesaj hangi set + hangi kalem + neden + sonraki adımı söyler; kur ya da tutar ÖNERMEZ
       expect(decision.message).toContain(`${templateName} talebi otomatik oluşturulmadı`);
-      expect(decision.message).toContain(`${label} TL tarifesindeki oranla hesaplanır`);
+      expect(decision.message).toContain(`${label} TL tarifesindedir; TL olmayan alacakta otomatik yazılması için kural sistemde tanımlı değildir`);
       expect(decision.message).toContain('sistemde tanımlı değildir');
       expect(decision.message).toContain('elle girilerek');
       expect(decision.message).not.toMatch(/\d/);

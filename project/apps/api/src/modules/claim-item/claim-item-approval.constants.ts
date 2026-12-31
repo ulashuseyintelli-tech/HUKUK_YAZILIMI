@@ -28,6 +28,8 @@ export const CLAIM_ITEM_HIGH_IMPACT_USER_FIELDS = [
   'interestStartDateProvenance',
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026): alacağın niteliğini değiştirir → onaylı yol.
   'attorneyFeeBasis',
+  // Komisyonun hukuki dayanağı (S25): binde üç sınırını ve faiz başlangıcı kuralını belirler → onaylı yol.
+  'commissionBasis',
   // Kaynağı yazılı oran çizelgesi ve farklı para birimindeki ödemenin kuru: faizi / bakiyeyi değiştirir → onaylı yol.
   'interestRateSchedule',
   'paymentConversions',
@@ -55,6 +57,8 @@ export type ClaimItemOperation = 'CREATE' | 'UPDATE' | 'DELETE';
  * Kayıtlı niyete yalnız yeni bir işlem türü eklenir. Tek kalemde hedef kalem (`CLAIM_ITEM`), toplu uygulamada hedef
  * dosyadır (`CLAIM_ITEM_CASE`) ve tek talep olarak onaylanır (ya hep ya hiç).
  */
+/** S32: yazılmış çek ibraz gününün değişikliği (hedef dosya; aynı işlem kodu, niyet sürümüyle ayrışır). */
+export const CHECK_PRESENTMENT_CHANGE_INTENT_VERSION = 'CHECK_PRESENTMENT_DAY_V1';
 export const CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION = 'CLAIM_ITEM_LIABILITY_SELECTION_V1';
 export const CLAIM_ITEM_LIABILITY_SELECTION_OPERATION = 'LIABILITY_SELECTION';
 

@@ -274,11 +274,31 @@ describeWithDisposableDb('Evrak kabul kapısı — POST /cases MANUAL + OCR fail
   it('İLERİ İBRAZ GÜNÜ: çekte bugünden sonraki ibraz günü → 400, ileti çeki söyler; hiçbir satır yazılmaz', async () => {
     setFlags({ manual: true, ocr: true });
     const f = await fixture('ibraz');
-    await expectRejectedNothingWritten(f, body(f.fileNumber, [ocrCek('CK-O-8'), { ...manualCek('CK-M-8'), dueDate: '2099-01-01' }]), {
+    await expectRejectedNothingWritten(f, body(f.fileNumber, [ocrCek('CK-O-8'), { ...manualCek('CK-M-8'), presentmentDate: '2099-01-01', presentmentSource: 'Sentetik banka şerhi' }]), {
       code: 'CASE_INSTRUMENT_UNPROCESSABLE',
       message: expect.stringContaining('CK-M-8 numaralı çekin ibraz günü bugünden sonra'),
       items: [{ index: 1, source: 'MANUAL', type: 'CEK', reason: 'PRESENTMENT_DAY_IN_FUTURE' }],
     });
+  });
+
+  it('S41: vade ibraz gününe kopyalanmaz; dayanaksız gün reddedilir, dayanaklı gün kayda, kaleme ve denetim kaydına geçer', async () => {
+    setFlags({ manual: true, ocr: true });
+    const red = await fixture('ibraz-dayanak');
+    await expectRejectedNothingWritten(red, body(red.fileNumber, [{ ...manualCek('CK-M-9'), presentmentDate: '2026-03-05' }]), {
+      code: 'CASE_INSTRUMENT_UNPROCESSABLE',
+      message: expect.stringContaining('CK-M-9 numaralı evrakta ibraz gününün dayanağı yazılmamış'),
+      items: [{ index: 0, source: 'MANUAL', type: 'CEK', reason: 'PRESENTMENT_SOURCE_MISSING' }],
+    });
+    const f = await fixture('ibraz-yazildi');
+    const dayanakli = { ...manualCek('CK-M-10', 777.43), presentmentDate: '2026-03-05', presentmentSource: ' Sentetik banka şerhi ' };
+    expect((await postCase(f.userId, body(f.fileNumber, [ocrCek('CK-O-10'), dayanakli]))).status).toBe(201);
+    const rows = await prisma.caseInstrument.findMany({ where: { tenantId: f.tenantId }, orderBy: { serialNo: 'asc' }, include: { claimItems: true } });
+    expect(rows.map((r) => [r.serialNo, r.presentmentDate, r.presentmentDateSource, r.maturityDate, r.claimItems[0].dueDate])).toEqual([
+      ['CK-M-10', new Date('2026-03-05'), 'Sentetik banka şerhi', null, new Date('2026-03-05')],
+      ['CK-O-10', null, null, null, null],
+    ]);
+    const kayitlar = await prisma.auditLog.findMany({ where: { tenantId: f.tenantId, action: 'CHECK_PRESENTMENT_DAY_SET' } });
+    expect(kayitlar.map((k) => [k.entityId, k.userId, (k.metadata as any).yeniGun, (k.metadata as any).dayanak])).toEqual([[rows[0].id, f.userId, '2026-03-05', 'Sentetik banka şerhi']]);
   });
 
   it('POZİTİF: bayraklar açık + karışık MANUAL + OCR → iki evrak, her birine bağlı doğru PRINCIPAL, principalAmount toplamı; Due yok', async () => {

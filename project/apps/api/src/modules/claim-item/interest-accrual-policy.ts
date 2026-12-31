@@ -41,6 +41,26 @@ export function defaultInterestAccrualStatusForItemType(itemType: string, attorn
   return NO_INTEREST_DEFAULT_ITEM_TYPES.has(itemType) ? 'NO_INTEREST' : 'UNKNOWN';
 }
 
+/** Kayıtta ve ekranda görünen gerekçe. Kanun hükmü değildir; bu üç kalemde faize dair açık kural bulunamadı. */
+export const OFFICE_NO_INTEREST_REASON = 'Büro tercihi: takip masrafı, icra vekâlet ücreti ve tahsil harcı varsayılan olarak faizsiz gelir.';
+
+const OFFICE_NO_INTEREST_DUE_TYPES: ReadonlySet<string> = new Set(['EXPENSE', 'HARC', 'VEKALET_UCRETI']);
+const INTEREST_CHOICE_FIELDS = ['interestAccrualStatus', 'noInterestReason', 'interestTypeCode', 'interestType', 'interestRate', 'interestStartDate'] as const;
+
+/**
+ * Faiz için hiçbir şey seçilmeden eklenen masraf, harç ve icra vekâlet ücretini büro tercihiyle faizsiz yapar (S24-A).
+ * İlamda hükmedilen vekâlet ücreti ayrı değerlendirilir: kaynağı ilamsa ya da ilam ihtimali varken seçilmemişse dokunulmaz.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.create() (dues), CaseService.createDue()</remarks>
+ */
+export function withOfficeNoInterestDefault<T extends object>(due: T, judgmentCase = false): T {
+  const input = due as Record<string, unknown>;
+  if (!OFFICE_NO_INTEREST_DUE_TYPES.has(String(input.type)) || INTEREST_CHOICE_FIELDS.some((field) => input[field] != null)) return due;
+  const mayBeJudgment = judgmentCase || input.sourceDocumentType === 'ILAM' || input.sourceDocumentType === 'KARAR';
+  if (input.type === 'VEKALET_UCRETI' && input.attorneyFeeBasis !== 'ENFORCEMENT_TARIFF' && (input.attorneyFeeBasis || mayBeJudgment)) return due;
+  return { ...due, interestAccrualStatus: 'NO_INTEREST', noInterestReason: OFFICE_NO_INTEREST_REASON };
+}
+
 export interface InterestAccrualEffectiveState {
   interestAccrualStatus: string;
   interestType?: string | null;

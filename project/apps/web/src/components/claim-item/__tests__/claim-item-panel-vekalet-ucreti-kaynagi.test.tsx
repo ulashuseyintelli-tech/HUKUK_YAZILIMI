@@ -48,10 +48,11 @@ const ITEMS = [
   kalem("yg", "YARGILAMA_GIDERI", 250, "Sentetik yargılama gideri"),
 ];
 
-async function duzenle(itemId: string) {
+async function duzenle(itemId: string, items = ITEMS) {
+  yanitla(items);
   render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
-  await screen.findByText("Alacak Kalemleri (3)");
-  const satir = screen.getByText(ITEMS.find((i) => i.id === itemId)!.description).closest("div.p-4") as HTMLElement;
+  await screen.findByText(`Alacak Kalemleri (${items.length})`);
+  const satir = screen.getByText(items.find((i) => i.id === itemId)!.description).closest("div.p-4") as HTMLElement;
   fireEvent.click(satir.querySelector("button[title^='Metadata']") as HTMLElement);
   await screen.findByText("Kalem Metadata Düzenle");
 }
@@ -97,6 +98,17 @@ describe("ClaimItemPanel — vekâlet ücreti kaynağı (attorneyFeeBasis)", () 
     fireEvent.click(screen.getByRole("button", { name: "Onaya Gönder" }));
     await waitFor(() => expect(apiPut).toHaveBeenCalledTimes(1));
     expect(apiPut.mock.calls[0][1]).toHaveProperty("attorneyFeeBasis", null);
+  });
+
+  it("masraf kaleminde komisyon dayanağı seçilir ve onaya gider (S25); vekâlet ücretinde sorulmaz", async () => {
+    await duzenle("kom", [kalem("kom", "EXPENSE", 7.43, "Sentetik kalem")]);
+    fireEvent.change(screen.getByLabelText("Komisyonun dayanağı"), { target: { value: "KAMBIYO_SENEDI" } });
+    fireEvent.click(screen.getByRole("button", { name: "Onaya Gönder" }));
+    await waitFor(() => expect(apiPut).toHaveBeenCalledTimes(1));
+    expect(apiPut.mock.calls[0][1]).toMatchObject({ commissionBasis: "KAMBIYO_SENEDI" });
+    cleanup();
+    await duzenle("vu-ilam");
+    expect(screen.queryByLabelText("Komisyonun dayanağı")).toBeNull();
   });
 
   it("kaynak değişmezse alan yükte YOK (yalnız düşük etkili alan → 'Kaydet')", async () => {

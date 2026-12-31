@@ -188,14 +188,14 @@ describe("forma yükleme", () => {
     expect(claimRawFromOcrDraft(draft(), "FATURA")).toMatchObject({ vadeTarihi: "", faturaBilgileri: { faturaTarihi: "" } });
   });
 
-  it("çek: tek tarih keşide sayılır; iki farklı tarihte ikincisi ibraz olarak önerilir", () => {
+  it("çek: tek tarih keşide sayılır; taramadaki ikinci tarih ibraz günü sayılmaz, gün boş gelir (S41)", () => {
     const single = claimRawFromOcrDraft(draft({ kind: "CEK", documentType: "CEK", documentNo: "CK-7", dueDate: "2026-03-01" }), "CEK");
     expect(single).toMatchObject({ vadeTarihi: "2026-03-01", cekBilgileri: { cekSeriNo: "CK-7", ibrazTarihi: "" } });
     const both = claimRawFromOcrDraft(
       draft({ kind: "CEK", documentType: "CEK", documentNo: "CK-7", issueDate: "2026-02-20", dueDate: "2026-03-01" }),
       "CEK",
     );
-    expect(both).toMatchObject({ vadeTarihi: "2026-02-20", cekBilgileri: { ibrazTarihi: "2026-03-01" } });
+    expect(both).toMatchObject({ vadeTarihi: "2026-02-20", cekBilgileri: { ibrazTarihi: "", ibrazDayanagi: "" } });
   });
 
   it("senet ve genel alacak", () => {

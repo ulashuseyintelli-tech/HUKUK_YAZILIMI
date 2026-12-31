@@ -65,6 +65,7 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
     instrumentId: ci.instrumentId ?? null,
     description: ci.description ?? null,
     attorneyFeeBasis: ci.attorneyFeeBasis ?? null,
+    commissionBasis: ci.commissionBasis ?? null,
     interestAccrualStatus: ci.interestAccrualStatus ?? null,
     interestStartDateProvenance: ci.interestStartDateProvenance ?? null,
     // K3-L TK-9: faizsizlik beyanı denetim alanları (PR-A0 A2) — satır zaten okunuyor, ek sorgu yok

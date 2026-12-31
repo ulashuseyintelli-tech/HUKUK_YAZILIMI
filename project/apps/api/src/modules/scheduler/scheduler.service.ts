@@ -170,6 +170,7 @@ export class SchedulerService {
               },
               include: {
                 dues: true,
+                claimItems: { where: { nafakaPeriodKey: { not: null }, status: { not: 'CANCELLED' } }, select: { nafakaPeriodKey: true } },
               },
               ...args,
             }),
@@ -198,6 +199,12 @@ export class SchedulerService {
   /// </remarks>
   private async addNafakaPeriod(caseData: any, period: string) {
     const description = `${period} Nafaka`;
+    // S27: ay alacak kalemi olarak kayıtlıysa takvim satırı yazılmaz; aynı ay iki kez istenmez
+    const month = new Date().toLocaleDateString('en-CA', { timeZone: SCHEDULER_TIMEZONE }).slice(0, 7);
+    if (caseData.claimItems?.some((item: any) => item.nafakaPeriodKey?.endsWith(`:${month}`))) {
+      this.logger.log(`⏭️ ${caseData.fileNumber} - ${period} nafakası alacak kalemi olarak kayıtlı`);
+      return;
+    }
     const existingPeriodDue = caseData.dues?.find((d: any) => d.description === description);
     if (existingPeriodDue) {
       this.logger.log(

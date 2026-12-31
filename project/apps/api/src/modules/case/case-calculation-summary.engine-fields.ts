@@ -6,7 +6,7 @@ export interface CalculationSummaryStoredFields {
   readonly asilAlacak: number;
   readonly tazminat: number;
   readonly komisyon: number;
-  readonly tahsilOranlari: ReadonlyArray<{ oran: number; label: string; tutar: number }>;
+  readonly tahsilOranlari: ReadonlyArray<{ oran: number; label: string; tutar: number | null }>;
   readonly paraBirimiDurumu: CalculationSummaryCurrencyStatus;
 }
 
@@ -45,17 +45,20 @@ export function engineFieldsOf(stored: CalculationSummaryStoredFields, account: 
   const toplamBorc = total?.toplamBorc ?? null;
   const kalanBorc = total?.kalanBorc ?? null;
 
+  const takipTutari = takipOncesiFaiz === null ? null : round2(asilAlacak + stored.tazminat + stored.komisyon + takipOncesiFaiz);
+
   const fields = {
     asilAlacak,
     takipOncesiFaiz,
     takipSonrasiFaiz: claim?.takipSonrasiFaiz ?? null,
-    takipTutari: takipOncesiFaiz === null ? null : round2(asilAlacak + stored.tazminat + stored.komisyon + takipOncesiFaiz),
+    takipTutari,
     toplamBorc,
     // Tahsil harcı borçlunun borcuna eklenmiş bir tutar değil, oran satırlarındaki tahmindir
     sonBorc: kalanBorc,
     kalanBorc,
     kalanAnapara: claim?.kalanAnapara ?? null,
-    tahsilOranlari: stored.tahsilOranlari.map((row) => ({ ...row, tutar: toplamBorc === null ? null : round2(toplamBorc * (1 + row.oran)) })),
+    // Harcın matrahı takip tutarıdır; takipten sonra işleyen faiz girmez (492 s. Kanun m.20)
+    tahsilOranlari: stored.tahsilOranlari.map((row) => ({ ...row, tutar: toplamBorc === null || takipTutari === null ? null : round2(toplamBorc + takipTutari * row.oran) })),
   };
   const missing = [fields.takipOncesiFaiz, fields.takipSonrasiFaiz, toplamBorc, kalanBorc, fields.kalanAnapara].some((value) => value === null);
   const reasons = [...account.gerekceler, ...(total ?? claim)?.gerekceler ?? []];

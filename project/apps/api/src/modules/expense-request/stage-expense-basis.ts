@@ -13,6 +13,9 @@
  * set OLUŞTURULMAZ; neden ve tamamlanması gereken bilgi bildirilir. Oranlı kalemi olmayan set (yeniden tebligat) her
  * para biriminde hesaplanabilir: tutarı matraha bağlı değildir.
  *
+ * S42: haciz ve satış harcı 2026 tarifesinde maktudur (Harçlar Kanunu (1) sayılı tarife); dövizli dosyada setin otomatik
+ * açılması ayrı karardır, o karara kadar ret sürer.
+ *
  * KAPSAM DIŞI (owner kararı): dövizli takipte oranlı kalemin hangi tutar ve kur üzerinden hesaplanacağı; iş akışı
  * yolunda (aşama değişimi → arka plan) oluşturulmayan setin kullanıcıya nasıl gösterileceği.
  *
@@ -115,8 +118,8 @@ export function evaluateStageExpenseBasis(template: StageExpenseTemplate, input:
     reasonCode: STAGE_EXPENSE_FX_BASIS_POLICY_MISSING,
     stageCode: template.code,
     message:
-      `${template.name} talebi otomatik oluşturulmadı: ${context}. ${labels} TL tarifesindeki oranla hesaplanır; alacağın TL ` +
-      `karşılığı için kullanılacak kur (tarih ve tür) sistemde tanımlı değildir. ${labels} hesaplanmadı, tutar çevrilmedi ` +
+      `${template.name} talebi otomatik oluşturulmadı: ${context}. ${labels} TL tarifesindedir; TL olmayan alacakta ` +
+      `otomatik yazılması için kural sistemde tanımlı değildir. ${labels} hesaplanmadı, tutar çevrilmedi ` +
       've eksik tutarla talep oluşturulmadı. Masraf talebi, kalemler elle girilerek oluşturulabilir.',
     requiredInfo: notCalculableItems.map((item) => `${item.label} tutarı (TL)`),
     notCalculableItems,

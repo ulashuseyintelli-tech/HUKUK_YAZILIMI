@@ -302,13 +302,12 @@ export function claimRawFromOcrDraft(draft: OcrClaimDraft, kalemTuru: string): R
   }
   if (kalemTuru === "CEK") {
     // Çekte vade yoktur: form alanı "Vade/Keşide" keşide tarihidir. Keşide okunmadıysa taramadaki tek tarih keşide
-    // sayılır (mevcut çek kuralı); iki tarih farklıysa ikincisi ibraz tarihi olarak önerilir, kullanıcı doğrular.
+    // sayılır (mevcut çek kuralı). Taramadaki ikinci tarih ibraz günü sayılmaz: gün boş gelir, dayanağıyla yazılır (S41).
     const kesinKeside = draft.issueDate ?? draft.dueDate ?? "";
-    const ibraz = draft.issueDate && draft.dueDate && draft.dueDate !== draft.issueDate ? draft.dueDate : "";
     return {
       ...base,
       vadeTarihi: kesinKeside,
-      cekBilgileri: { ibrazTarihi: ibraz, duzenlemeYeri: "", cekSeriNo: draft.documentNo, hesapNo: "", bankaVeSube: "", cekiImzalayanlar: "" },
+      cekBilgileri: { ibrazTarihi: "", ibrazDayanagi: "", duzenlemeYeri: "", cekSeriNo: draft.documentNo, hesapNo: "", bankaVeSube: "", cekiImzalayanlar: "" },
     };
   }
   if (kalemTuru === "SENET") {

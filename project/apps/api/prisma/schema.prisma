@@ -6539,6 +6539,12 @@ model ClaimItem {
   // toplu dönüştürülmez; değer yalnız açık girdiyle (yüksek etkili alan → onay kapısı) yazılır.
   attorneyFeeBasis AttorneyFeeBasis?
 
+  // S25: komisyonun hukuki dayanağı (KAMBIYO_SENEDI | DIGER). Yalnız EXPENSE (DB CHECK); NULL = bilinmiyor.
+  commissionBasis String?
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; iptal edilmemiş kalemlerde dosya başına tekil (DB kısmi dizini).
+  nafakaPeriodKey String?
+
   // NO_INTEREST manuel onayı için audit (yalnız PRINCIPAL kalem elle NO_INTEREST'e çevrilirse zorunlu;
   // itemType-bazlı otomatik NO_INTEREST varsayımında — COST/ANCILLARY/TAX/ATTORNEY_FEE — boş kalır,
   // çünkü bu yeni bir karar değil, mevcut davranışın (sabit tutar) açık hale getirilmesidir).
@@ -7125,6 +7131,7 @@ model CaseInstrument {
   issueDate       DateTime // Keşide tarihi
   maturityDate    DateTime? // Vade tarihi (senet için)
   presentmentDate DateTime? // İbraz tarihi (çek için)
+  presentmentDateSource String? // İbraz gününün dayanağı (S41); boşsa gün faize esas alınmaz
 
   // Çek Bilgileri
   bankName   String? // Banka adı

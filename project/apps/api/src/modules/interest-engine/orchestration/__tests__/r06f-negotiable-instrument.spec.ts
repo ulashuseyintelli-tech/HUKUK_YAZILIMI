@@ -1,8 +1,9 @@
 /** Çek ve senet kaydına bağlı alacak: faiz başlangıcı, komisyon ve çek tazminatı sınırı. 10.000 TL → günde 10 TL. */
 import { buildEngineAccount } from '../../engine-account/engine-account';
+import { recordedCommission } from '../negotiable-instrument-rules';
 import { balance, day, feri, interestFree, principal } from './r06f-balance.fixture';
 
-const cek = (extra: Record<string, unknown> = {}) => ({ id: 'k1', instrumentType: 'CEK', maturityDate: null, presentmentDate: day('2025-01-10'), ...extra });
+const cek = (extra: Record<string, unknown> = {}) => ({ id: 'k1', instrumentType: 'CEK', maturityDate: null, presentmentDate: day('2025-01-10'), presentmentDateSource: 'Sentetik banka şerhi', ...extra });
 const senet = (extra: Record<string, unknown> = {}) => ({ id: 'k1', instrumentType: 'SENET', maturityDate: day('2025-01-10'), presentmentDate: null, ...extra });
 const linked = { instrumentId: 'k1' };
 const run = (instrument: Record<string, unknown>, items: Array<Record<string, unknown>>) => balance({ items, tables: { caseInstrument: [instrument] } }, '2025-01-20');
@@ -18,6 +19,9 @@ describe('çek ve senette faiz başlangıcı', () => {
   it.each<[string, Record<string, unknown>, string]>([
     ['çek: ibrazdan önce', cek({ presentmentDate: day('2025-01-11') }), 'CHECK_START_BEFORE_PRESENTMENT'],
     ['çek: ibraz günü yazılmamış', cek({ presentmentDate: null }), 'CHECK_PRESENTMENT_MISSING'],
+    // S41: vadeden kopyalanmış, dayanağı yazılmamış gün ibraz günü sayılmaz
+    ['çek: ibraz günü dayanaksız', cek({ presentmentDateSource: null }), 'CHECK_PRESENTMENT_MISSING'],
+    ['çek: dayanak boşluktan ibaret', cek({ presentmentDateSource: '  ' }), 'CHECK_PRESENTMENT_MISSING'],
     ['senet: vadeden önce', senet({ maturityDate: day('2025-01-11') }), 'NOTE_START_BEFORE_MATURITY'],
   ])('%s → hesap durur', async (_ad, instrument, code) => {
     const raw = await run(instrument, [principal('a', 10000, '2025-01-10', linked)]);
@@ -71,6 +75,57 @@ describe('komisyon ve çek tazminatı sınırı', () => {
     const over = await run(cek(), penalties(400.01));
     expect(over.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
     expect(codes(over)).toEqual(['CHECK_PENALTY_LIMIT']);
+  });
+});
+
+describe('komisyonun dayanağı kalemden okunur (S25)', () => {
+  const alacak = principal('a', 10000, '2025-01-10', linked);
+  const expense = (amount: number, description: string | null, commissionBasis: string) => feri('k', 'EXPENSE', amount, { description, commissionBasis });
+  it.each<[string, Record<string, unknown>, string[]]>([
+    ['adı hiçbir şey söylemeyen kambiyo komisyonu sınırla ölçülür', expense(30.01, 'Sentetik kalem', 'KAMBIYO_SENEDI'), ['INSTRUMENT_COMMISSION_LIMIT']],
+    ['adında banka geçse de dayanağı kambiyo ise sınırla ölçülür', expense(777.43, 'Banka havale komisyonu', 'KAMBIYO_SENEDI'), ['INSTRUMENT_COMMISSION_LIMIT']],
+    ['adı "Çek komisyonu" olsa da dayanağı işlem komisyonu ise sınıra girmez', expense(777.43, 'Çek komisyonu', 'DIGER'), []],
+    ['adı boş ama dayanağı yazılı: denetlenemedi uyarısı çıkmaz', expense(777.43, null, 'DIGER'), []],
+  ])('%s', async (_ad, item, expected) => {
+    const raw = await run(cek(), [alacak, item]);
+    expect(codes(raw)).toEqual(expected);
+    expect(raw.currencyResults[0].result === null).toBe(expected.length > 0);
+  });
+
+  it('kayıtlı komisyon toplamı: iptal, vazgeçme, başka para birimi ve işlem komisyonu sayılmaz', () => {
+    const row = (demandedAmount: number, extra: Record<string, unknown> = {}) => ({ itemType: 'EXPENSE' as const, description: null, commissionBasis: 'KAMBIYO_SENEDI', status: 'ACTIVE', currency: 'TRY', demandedAmount, ...extra });
+    expect(recordedCommission([row(7.43), row(0.11), row(1, { status: 'CANCELLED' }), row(2, { status: 'WAIVED' }), row(4, { currency: 'USD' }), row(8, { commissionBasis: 'DIGER' })], 'TRY')).toBe(7.54);
+    expect(recordedCommission([], 'TRY')).toBe(0);
+  });
+});
+
+describe('çek tazminatı ve komisyonda faiz başlangıcı (S25)', () => {
+  const alacak = principal('a', 10000, '2025-01-12', linked);
+  const accruing = (itemType: string, start: string, extra: Record<string, unknown> = {}) => principal('f', itemType === 'CHECK_PENALTY' ? 1000 : 30, start, { itemType, ...extra });
+  const kambiyo = { commissionBasis: 'KAMBIYO_SENEDI' };
+  const ibraz = cek({ presentmentDate: day('2025-01-12') });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, string]>([
+    ['bağlı tazminat ibrazdan önce', ibraz, accruing('CHECK_PENALTY', '2025-01-11', linked), 'CHECK_START_BEFORE_PRESENTMENT'],
+    ['çeki yazılmamış tazminat ibrazdan önce', ibraz, accruing('CHECK_PENALTY', '2025-01-11'), 'CHECK_START_BEFORE_PRESENTMENT'],
+    ['kambiyo komisyonu ibrazdan önce', ibraz, accruing('EXPENSE', '2025-01-11', kambiyo), 'CHECK_START_BEFORE_PRESENTMENT'],
+    ['senet komisyonu vadeden önce', senet({ maturityDate: day('2025-01-12') }), accruing('EXPENSE', '2025-01-11', kambiyo), 'NOTE_START_BEFORE_MATURITY'],
+  ])('%s → hesap durur, neden yazılır', async (_ad, instrument, item, code) => {
+    const raw = await run(instrument, [alacak, item]);
+    expect(raw.currencyResults[0].result).toBeNull();
+    expect(codes(raw)).toEqual([code]);
+  });
+
+  it('ibraz günü dayanaksızsa tazminatın faizi de durur; faiz istenmeyen asıl alacak bunu gizlemez', async () => {
+    const raw = await run(cek({ presentmentDateSource: null }), [interestFree('a', 10000, linked), accruing('CHECK_PENALTY', '2025-01-15', linked)]);
+    expect(raw.currencyResults[0].result).toBeNull();
+    expect(codes(raw)).toEqual(['CHECK_PRESENTMENT_MISSING']);
+  });
+
+  it('ibraz gününden ya da sonradan başlatılan, faizsiz ve işlem komisyonu olan kalem durdurulmaz', async () => {
+    for (const item of [accruing('CHECK_PENALTY', '2025-01-12', linked), accruing('EXPENSE', '2025-01-13', kambiyo), accruing('EXPENSE', '2025-01-02', { commissionBasis: 'DIGER' }), feri('f', 'CHECK_PENALTY', 1000, linked)]) {
+      expect((await run(ibraz, [alacak, item])).currencyResults[0].result).not.toBeNull();
+    }
   });
 });
 

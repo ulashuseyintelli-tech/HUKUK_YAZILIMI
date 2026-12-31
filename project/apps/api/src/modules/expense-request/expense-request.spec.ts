@@ -171,15 +171,17 @@ const sharedTariff = {
     file_expense: { amount: 50.00 },
   },
   rateFees: {
-    ilamsiz_pesin_harc: { rate: 0.005, minAmount: 120 },
+    ilamsiz_pesin_harc: { rate: 0.005 },
+    kambiyo_pesin_harc: { rate: 0.005 },
   },
   postage: {
     NORMAL: { amount: 252.00 },
   },
+  seizureFees: { haciz_harci: { amount: 1718.80 }, haciz_yolluk: { amount: 350.00 } },
 };
 const mockTariffService = {
   getActiveSharedTariff: jest.fn().mockReturnValue(sharedTariff),
-  getActiveTariff: jest.fn().mockReturnValue(sharedTariff),
+  getTariff: jest.fn().mockReturnValue(sharedTariff),
 };
 
 // ExpenseRequestService yeni bağımlılık kazandı: ExpenseNotificationService (forwardRef, index [3]).
@@ -601,6 +603,41 @@ describe('ExpenseRequestService - Property Tests', () => {
       expectLastRecordedJournalDraft('new-exp-1', '1500');
     });
 
+    // S42: harç ve gider yalnız tarifeden; tutar koddan tamamlanmaz
+    describe('tarife', () => {
+      const principalCase = (extra: object) => ({
+        ...mockCase, currency: 'TRY', dues: [], debtors: [{ id: 'd1' }, { id: 'd2' }], claimItems: [{ itemType: 'PRINCIPAL', amount: new Decimal(777.43), currency: 'TRY' }], ...extra,
+      });
+      const written = () => mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: any) => [args.data.itemCode, args.data.suggestedAmount]);
+      beforeEach(() => {
+        mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
+        mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'tarife-1' });
+      });
+
+      it('altı kalem tarifeden; asgari peşin harç yok, tebligat borçlu başına', async () => {
+        mockPrismaService.case.findFirst.mockResolvedValue(principalCase({}));
+        await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1');
+        expect(written()).toEqual([['BASVURMA_HARCI', 738.5], ['PESIN_HARC', 3.89], ['VEKALET_HARCI', 105], ['TEBLIGAT_GIDERI', 504], ['DOSYA_GIDERI', 50], ['VEKALET_PULU', 165.6]]);
+        expect(mockPrismaService.expenseRequest.create.mock.calls[0][0].data.totalAmount).toBe(1566.99);
+      });
+
+      it('ilama dayanan takipte peşin harç kalemi yazılmaz', async () => {
+        mockPrismaService.case.findFirst.mockResolvedValue(principalCase({ proceedingType: 'JUDGMENT_ENFORCEMENT' }));
+        await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1');
+        expect(written().map(([code]: string[]) => code)).toEqual(['BASVURMA_HARCI', 'VEKALET_HARCI', 'TEBLIGAT_GIDERI', 'DOSYA_GIDERI', 'VEKALET_PULU']);
+      });
+
+      it('takip yılının tarifesi kayıtlı değilse 409 TARIFF_ITEM_MISSING; hiçbir kayıt yazılmaz', async () => {
+        mockTariffService.getTariff.mockReturnValueOnce(null);
+        mockPrismaService.case.findFirst.mockResolvedValue(principalCase({ caseDate: new Date('2019-03-04T00:00:00.000Z') }));
+        const error = await service.createOpeningExpenseSet('case-1', 'tenant-1', 'user-1').catch((caught) => caught);
+        expect([error.getStatus(), error.getResponse().code]).toEqual([409, 'TARIFF_ITEM_MISSING']);
+        expect(error.message).toContain('2019 yılı');
+        expect(mockTariffService.getTariff).toHaveBeenCalledWith(2019);
+        expect(mockPrismaService.expenseRequest.create).not.toHaveBeenCalled();
+      });
+    });
+
     // Owner 25.12.2026: sabit %40 / %24 kaldırıldı; oran hesap motorunun kaynağından, oran yoksa talep oluşmaz.
     describe('takip öncesi faiz', () => {
       const overdue = (type: string) => ({
@@ -608,12 +645,14 @@ describe('ExpenseRequestService - Property Tests', () => {
         dues: [{ type: 'PRINCIPAL', amount: new Decimal(100000), currency: 'TRY', dueDate: new Date('2026-07-01T00:00:00.000Z') }],
       });
 
-      it.each([['GENERAL_EXECUTION', 'LEGAL_3095'], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2'], ['BOND', 'COMMERCIAL_AVANS_3095_2_2']])(
-        '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle hesaplanır',
-        async (type, interestType) => {
+      // S25: çek tazminatı ve komisyon matraha yalnız kayıtlı kalemden girer
+      const kayitli = [{ itemType: 'CHECK_PENALTY', demandedAmount: 10000, currency: 'TRY' }, { itemType: 'EXPENSE', demandedAmount: 300, currency: 'TRY', commissionBasis: 'KAMBIYO_SENEDI' }];
+      it.each([['GENERAL_EXECUTION', 'LEGAL_3095', 0, []], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2', 0, []], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2', 10300, kayitli], ['BOND', 'COMMERCIAL_AVANS_3095_2_2', 0, []]] as Array<[string, string, number, object[]]>)(
+        '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle ve kayıtlı %d TL tazminat / komisyonla hesaplanır',
+        async (type, interestType, ek, kayitlar) => {
           // Kambiyo dosyasında tür açıkça seçilmiştir; seçilmemişse aşağıdaki sınamadaki gibi durulur (K-09)
           mockPrismaService.case.findFirst.mockResolvedValue({ ...overdue(type), ...(type === 'GENERAL_EXECUTION' ? {} : { interestType: 'TICARI' }) });
-          mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+          mockPrismaService.claimItem = { findMany: jest.fn(async ({ where }: any) => (where.itemType?.in?.includes('CHECK_PENALTY') ? kayitlar : [])) };
           mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
           mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'faiz-1' });
           mockInterestEngine.previewCalculation.mockResolvedValue({ success: true, data: { estimatedInterest: 2822 } });
@@ -624,7 +663,7 @@ describe('ExpenseRequestService - Property Tests', () => {
             tenantId: 'tenant-1', principalAmount: 100000, interestType,
             startDate: '2026-07-01T00:00:00.000Z', endDate: '2026-08-10T00:00:00.000Z',
           });
-          const base = type === 'CHECK' ? 100000 * 1.103 : 100000;
+          const base = 100000 + ek;
           const pesin = mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: any) => args.data).find((item: any) => /Peşin/.test(item.label));
           expect(Number(pesin.suggestedAmount)).toBeCloseTo((base + 2822) * 0.005, 2);
         },
@@ -884,23 +923,23 @@ describe('ExpenseRequestService - Property Tests', () => {
       expectNothingWritten();
     });
 
-    it('TL dosya: haciz seti bugünkü tutarlarla yazılır (davranış değişmez)', async () => {
+    it('TL dosya: haciz harcı maktudur, alacak tutarına bağlı değildir (S42)', async () => {
       mockPrismaService.case.findFirst.mockResolvedValue({ ...mockCase, currency: 'TRY', claimItems: [{ itemType: 'PRINCIPAL', amount: new Decimal(100000), currency: 'TRY' }] });
-      mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'stage-try-1', stageCode: 'SEIZURE', totalAmount: new Decimal(790) });
+      mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'stage-try-1', stageCode: 'SEIZURE', totalAmount: new Decimal(2068.80) });
 
       const result = await service.createStageExpenseSet('case-1', 'SEIZURE', 'tenant-1', 'user-1');
 
       expect(result.id).toBe('stage-try-1');
       expect(mockPrismaService.expenseRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ stageCode: 'SEIZURE', packageCode: 'SEIZURE', gateType: 'BLOCKING', status: 'PENDING', totalSuggested: 790, totalAmount: 790 }),
+          data: expect.objectContaining({ stageCode: 'SEIZURE', packageCode: 'SEIZURE', gateType: 'BLOCKING', status: 'PENDING', totalSuggested: 2068.8, totalAmount: 2068.8 }),
         }),
       );
       expect(mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: [any]) => [args.data.itemCode, args.data.finalAmount])).toEqual([
-        ['HACIZ_HARCI', 440],
+        ['HACIZ_HARCI', 1718.8],
         ['HACIZ_YOLLUK', 350],
       ]);
-      expectLastRecordedJournalDraft('stage-try-1', '790');
+      expectLastRecordedJournalDraft('stage-try-1', '2068.8');
     });
 
     it('yeniden tebligat seti dövizli dosyada da yazılır: oranlı kalemi yoktur (sabit TL gider)', async () => {
@@ -1033,7 +1072,7 @@ describe('ExpenseRequestService - Property Tests', () => {
       expect(reCheckOrder).toBeLessThan(createOrder);
       expect(mockPrismaService.expenseRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ idempotencyKey: 'key-new', requestFingerprint: fingerprintOf('case-1', 'SEIZURE'), stageCode: 'SEIZURE', totalAmount: 790 }),
+          data: expect.objectContaining({ idempotencyKey: 'key-new', requestFingerprint: fingerprintOf('case-1', 'SEIZURE'), stageCode: 'SEIZURE', totalAmount: 2068.8 }),
         }),
       );
     });

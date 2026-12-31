@@ -24,6 +24,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { ExpenseRequestService } from '../expense-request.service';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Otomatik açılış masraf talebi — dövizli dosyada peşin harç matrahı. GERÇEK HTTP + disposable PostgreSQL.
@@ -67,12 +70,12 @@ const ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulm
 
 /** TL dosyada 10.000 anapara + tek borçlu için bugünkü açılış seti (2026 tarifesi; değişmemeli). */
 const TL_OPENING_ITEMS = [
-  { itemCode: 'BASVURMA_HARCI', amount: 738.5 },
+  { itemCode: 'BASVURMA_HARCI', amount: 732 },
   { itemCode: 'DOSYA_GIDERI', amount: 50 },
-  { itemCode: 'PESIN_HARC', amount: 120 },
-  { itemCode: 'TEBLIGAT_GIDERI', amount: 252 },
-  { itemCode: 'VEKALET_HARCI', amount: 105 },
-  { itemCode: 'VEKALET_PULU', amount: 165.6 },
+  { itemCode: 'PESIN_HARC', amount: 50.56 },
+  { itemCode: 'TEBLIGAT_GIDERI', amount: 300 },
+  { itemCode: 'VEKALET_HARCI', amount: 104 },
+  { itemCode: 'VEKALET_PULU', amount: 164 },
 ];
 
 describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin harç matrahı (HTTP + disposable PostgreSQL)', () => {
@@ -225,7 +228,7 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
         status: 'PENDING',
         gateType: 'BLOCKING',
         currency: 'TRY',
-        totalAmount: 1431.1,
+        totalAmount: 1400.56,
         createdById: 'system',
         items: TL_OPENING_ITEMS,
         auditLogCount: 1,
@@ -252,6 +255,24 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
         automaticCalculation: { calculable: true },
       });
     });
+  });
+
+  it('ÇEK DOSYASI (S25): kayıtlı olmayan tazminat ve komisyon matraha girmez; kayıtlı kambiyo komisyonu girer', async () => {
+    const pesinHarc = async (label: string, dues: object[]) => {
+      const opened = await openCase(label, { type: 'CHECK', currency: 'TRY', ...withClient(), dues });
+      const created = await waitForOpeningRequest(opened.id);
+      const rows = await prisma.claimItem.findMany({ where: { tenantId, caseId: opened.id, itemType: 'EXPENSE' }, select: { commissionBasis: true, interestAccrualStatus: true } });
+      return { tutar: created.requests[0]?.items.find((item) => item.itemCode === 'PESIN_HARC')?.amount, rows };
+    };
+    const komisyon = (amount: number, commissionBasis: string) => ({ type: 'KOMISYON', description: 'Sentetik kalem', amount, dueDate: '2026-01-15', commissionBasis });
+    expect(await pesinHarc('cek-yok', [principal(10_000)])).toEqual({ tutar: 50.56, rows: [] });
+    expect(await pesinHarc('cek-kambiyo', [principal(10_000), komisyon(30, 'KAMBIYO_SENEDI')])).toEqual({ tutar: 50.71, rows: [{ commissionBasis: 'KAMBIYO_SENEDI', interestAccrualStatus: 'UNKNOWN' }] });
+    expect((await pesinHarc('cek-islem', [principal(10_000), komisyon(777.43, 'DIGER')])).tutar).toBe(50.56);
+  });
+
+  it('komisyon dayanağı başka türdeki kalemde kabul edilmez', async () => {
+    const res = await post('/cases', { fileNumber: `CI-OEFX-dayanak-${suffix}`, type: 'GENERAL_EXECUTION', interestType: 'YASAL', startDate: '2026-02-01', ...withClient(), dues: [{ ...principal(777.43), commissionBasis: 'DIGER' }] });
+    expect({ status: res.status, code: res.body?.code }).toEqual({ status: 400, code: 'COMMISSION_BASIS_ITEM_TYPE_MISMATCH' });
   });
 
   describe.each(['USD', 'EUR'])('%s dosya (10.000 anapara, müvekkilli)', (currency) => {
@@ -398,8 +419,8 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
         packageCode: 'OPENING',
         stageCode: 'OPENING',
         gateType: 'BLOCKING',
-        totalSuggested: 1431.1,
-        totalAmount: 1431.1,
+        totalSuggested: 1400.56,
+        totalAmount: 1400.56,
         status: 'PENDING',
         createdById: 'system',
         requestItems: {

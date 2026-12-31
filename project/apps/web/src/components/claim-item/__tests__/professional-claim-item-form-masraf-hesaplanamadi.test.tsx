@@ -21,6 +21,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ProfessionalClaimItemForm } from "../ProfessionalClaimItemForm";
 import { apiClient } from "@/lib/api/client";
 import { api } from "@/lib/api";
+import { OFFICE_NO_INTEREST_REASON, judgmentFeeInterestUnchosen, officeNoInterestApplies } from "@/lib/case-opening-claims";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: { get: vi.fn(), post: vi.fn() },
@@ -169,7 +170,7 @@ describe("Hesap Özeti masraf — takip türü kodu taşınır", () => {
       kalem: {
         ...KALEM(kalemTuru),
         ...(kalemTuru === "CEK"
-          ? { cekBilgileri: { ibrazTarihi: "2026-08-01", duzenlemeYeri: "", cekSeriNo: "CK-1", hesapNo: "", bankaVeSube: "Banka - Şube", cekiImzalayanlar: "" } }
+          ? { cekBilgileri: { ibrazTarihi: "2026-08-01", ibrazDayanagi: "Sentetik banka şerhi", duzenlemeYeri: "", cekSeriNo: "CK-1", hesapNo: "", bankaVeSube: "Banka - Şube", cekiImzalayanlar: "" } }
           : {}),
       },
     });
@@ -346,5 +347,80 @@ describe("Hesap Özeti masraf — taslak PDF / XML düğmeleri hesaplanamadıyke
     expect((screen.getByTestId("taslak-belge-pdf") as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByTestId("taslak-belge-xml") as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("taslak-belge-engel-notu")).toBeNull();
+  });
+});
+
+describe("Hesap Özeti — tarife dayanağı (S42)", () => {
+  const KAYNAK = "https://www.resmigazete.gov.tr/eskiler/2026/11/20261103-3.htm";
+  const UCRET = { hesaplandi: true, tutar: 7777.43, odemeSuresindeTutar: 5833.07, tarife: { yururluk: "2026-11-03", kaynak: KAYNAK }, aciklama: "03.11.2026 tarihli tarife." };
+
+  it("vekâlet ücreti ve tahsil harcı sunucudan yazılır; dayanağı ve Resmî Gazete bağlantısı görünür", async () => {
+    agiKur(() => {
+      const yanit = BASARILI(50, 1400);
+      return { ...yanit, data: { ...yanit.data, estimatedAttorneyFee: 7777.43, attorneyFee: UCRET, tahsilHarci: { oran: 0.0455, tutar: 455, pesinHarcDusulmus: 405 } } };
+    });
+    const { row } = await goster();
+
+    expect([row("Vekalet Ücreti"), row("Peşin Harç Dahil Tahsil Harcı"), row("Peşin Harç Hariç Tahsil Harcı")]).toEqual(["7.777,43 ₺", "455,00 ₺", "405,00 ₺"]);
+    const dayanak = screen.getByTestId("kalem-hesap-vekalet-ucreti-dayanagi");
+    expect(dayanak.textContent).toContain("03.11.2026 tarihli tarife. Borçlu ödeme süresinde öderse 5.833,07 ₺.");
+    expect(dayanak.querySelector("a")?.getAttribute("href")).toBe(KAYNAK);
+  });
+
+  it("vekâlet ücreti hesaplanamadıysa eski sabit tutar yazılmaz; toplamlar tam gibi gösterilmez", async () => {
+    agiKur(() => {
+      const yanit = BASARILI(50, 1400);
+      return { ...yanit, data: { ...yanit.data, estimatedAttorneyFee: null, attorneyFee: { hesaplandi: false, neden: "Tarife yok" }, tahsilHarci: { oran: 0.0455, tutar: 455, pesinHarcDusulmus: 405 } } };
+    });
+    const { row } = await goster();
+
+    expect(row("Vekalet Ücreti")).toBe("hesaplanamadı");
+    expect(row("İCRA MASRAFLARI")).toBe("1.400,00 ₺");
+    expect(row("TOPLAM BORÇ")).not.toMatch(TL_TUTAR);
+    expect(row("SON BORÇ")).not.toMatch(TL_TUTAR);
+    expect(screen.queryByTestId("kalem-hesap-vekalet-ucreti-dayanagi")).toBeNull();
+  });
+});
+
+describe("ProfessionalClaimItemForm — masraf, harç ve icra vekâlet ücreti faizsiz gelir (S24)", () => {
+  const faizTuru = () => screen.getByLabelText("Faizsiz takip gerekçesi") as HTMLInputElement;
+  const secim = (kalemTuru: string) => ({ ...KALEM(kalemTuru), takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL" });
+
+  beforeEach(() => {
+    masrafIstekleri = [];
+    agiKur(() => BASARILI(50, 1400));
+  });
+  afterEach(cleanup);
+
+  const turSec = async (hedef: string) => {
+    await goster({ kalem: secim("ASIL_ALACAK") });
+    const tur = Array.from(document.querySelectorAll("select")).find((s) => Array.from(s.options).some((o) => o.value === hedef))!;
+    fireEvent.change(tur, { target: { value: hedef } });
+    return tur;
+  };
+
+  it.each(["MASRAF", "HARC", "VEKALET_UCRETI"])("%s seçilince faizsiz gelir; gerekçe ve büro tercihi notu görünür", async (hedef) => {
+    await turSec(hedef);
+    expect(await screen.findByTestId("faiz-buro-tercihi")).toHaveTextContent("Kanun hükmü değildir");
+    expect(faizTuru().value).toBe(OFFICE_NO_INTEREST_REASON);
+  });
+
+  it("başka türe geçilince büro gerekçesi kalkar", async () => {
+    const tur = await turSec("MASRAF");
+    await screen.findByTestId("faiz-buro-tercihi");
+    fireEvent.change(tur, { target: { value: "ASIL_ALACAK" } });
+    await vi.waitFor(() => expect(screen.queryByTestId("faiz-buro-tercihi")).toBeNull());
+    expect(screen.queryByLabelText("Faizsiz takip gerekçesi")).toBeNull();
+  });
+
+  it("ilamda hükmedilen vekâlet ücretinde büro tercihi uygulanmaz ve kullanıcının seçimi sayılmaz", () => {
+    const ilam = { vekaletUcretiKaynagi: "JUDGMENT_AWARDED" };
+    expect(officeNoInterestApplies("VEKALET_UCRETI", ilam)).toBe(false);
+    expect(officeNoInterestApplies("VEKALET_UCRETI", { ilamKaynakli: true })).toBe(false);
+    expect(officeNoInterestApplies("ILAM_VEKALET_UCRETI", undefined)).toBe(false);
+    expect(officeNoInterestApplies("VEKALET_UCRETI", { vekaletUcretiKaynagi: "ENFORCEMENT_TARIFF" })).toBe(true);
+    const kalem = { kalemTuru: "VEKALET_UCRETI", takipOncesiFaiz: "YOK", acilisBeyani: ilam };
+    expect(judgmentFeeInterestUnchosen({ ...kalem, faizsizGerekce: OFFICE_NO_INTEREST_REASON })).toBe(true);
+    expect(judgmentFeeInterestUnchosen({ ...kalem, faizsizGerekce: "Müvekkil istemedi" })).toBe(false);
   });
 });

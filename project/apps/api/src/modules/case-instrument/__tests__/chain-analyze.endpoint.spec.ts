@@ -7,6 +7,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { CaseInstrumentController } from '../case-instrument.controller';
 import { CaseInstrumentService } from '../case-instrument.service';
+import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AnalyzeChainDto } from '../dto/analyze-chain.dto';
 
@@ -39,6 +40,7 @@ describe('CaseInstrumentController.analyzeChain (Faz 2b-A wiring)', () => {
       providers: [
         CaseInstrumentService,
         { provide: PrismaService, useValue: {} }, // analyze DB'ye dokunmaz → boş stub yeter
+        { provide: OfficeApprovalService, useValue: {} }, // yalnız ibraz günü değişikliğinde kullanılır
       ],
     }).compile();
 

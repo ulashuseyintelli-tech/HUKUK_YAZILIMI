@@ -217,7 +217,7 @@ describeWithDisposableDb('Hesap kaydı — HTTP + PostgreSQL', () => {
   it('hesabı etkileyen çek kaydı girdide durur; değişince fark "çek / senet kayıtları" altında görünür', async () => {
     const { caseId, itemId } = await openCase();
     const instrument = await prisma.caseInstrument.create({
-      data: { tenantId, caseId, instrumentType: 'CEK', serialNo: `S-${randomUUID().slice(0, 8)}`, amount: 1000, currency: 'TRY', issueDate: day('2025-12-01'), presentmentDate: day('2026-01-01') } as never,
+      data: { tenantId, caseId, instrumentType: 'CEK', serialNo: `S-${randomUUID().slice(0, 8)}`, amount: 1000, currency: 'TRY', issueDate: day('2025-12-01'), presentmentDate: day('2026-01-01'), presentmentDateSource: 'Sentetik banka şerhi' } as never,
     });
     await prisma.claimItem.update({ where: { id: itemId }, data: { instrumentId: instrument.id } });
     const saved = await save(caseId);

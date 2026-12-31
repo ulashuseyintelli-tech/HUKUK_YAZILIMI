@@ -1,3 +1,4 @@
+import { assertCommissionBasisMatchesItemType } from '../claim-item/commission-basis';
 import { ClaimItemType, InterestType as PrismaInterestType, Prisma } from '@prisma/client';
 import { DueType, DueDto } from './dto/case.dto';
 import { assertAttorneyFeeBasisMatchesItemType } from '../claim-item/attorney-fee-basis';
@@ -151,6 +152,7 @@ export function buildClaimItemData(
   const referenceNo = composeIlamReference(due.ilamEsasNo, due.ilamKararNo) ?? due.sourceDocumentNo;
   // Vekâlet ücreti kaynağı (owner K1): yalnız açık girdi, yalnız ATTORNEY_FEE; açıklamadan çıkarım YOK.
   assertAttorneyFeeBasisMatchesItemType(itemType, due.attorneyFeeBasis);
+  assertCommissionBasisMatchesItemType(itemType, due.commissionBasis);
   return {
     tenantId,
     caseId,
@@ -174,6 +176,8 @@ export function buildClaimItemData(
     ...(referenceNo ? { referenceNo } : {}),
     ...(due.sourceDocumentType ? { sourceDocumentType: due.sourceDocumentType } : {}),
     ...(due.attorneyFeeBasis ? { attorneyFeeBasis: due.attorneyFeeBasis } : {}),
+    ...(due.commissionBasis ? { commissionBasis: due.commissionBasis } : {}),
+    ...(due.nafakaPeriodKey ? { nafakaPeriodKey: due.nafakaPeriodKey } : {}),
     ...(hasMetadata ? { metadata: metadata as Prisma.InputJsonObject } : {}),
   };
 }

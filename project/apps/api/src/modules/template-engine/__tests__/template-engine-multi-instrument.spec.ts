@@ -93,6 +93,7 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
         currency: 'TRY',
         issueDate: new Date('2025-12-01T00:00:00.000Z'),
         presentmentDate: new Date('2026-01-02T00:00:00.000Z'),
+        presentmentDateSource: 'Sentetik banka şerhi',
         bankName: 'Birinci Banka',
         bankBranch: 'Merkez',
       },

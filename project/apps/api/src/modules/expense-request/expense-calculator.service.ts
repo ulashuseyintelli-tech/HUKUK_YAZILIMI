@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import { turkeyToday } from '@/common/turkey-calendar';
 import { TariffService } from '@/modules/tariff/tariff.service';
 import { Decimal } from '@prisma/client/runtime/library';
 import type { Tariff } from '@shared/types';
@@ -6,8 +7,10 @@ import type { Tariff } from '@shared/types';
 export interface CaseData {
   principalAmount: number;
   interestAmount?: number;
-  caseType: string; // ILAMSIZ, ILAMLI, KAMBIYO, KIRA, TAHLIYE
+  caseType: string; // ILAMSIZ, ILAMLI, KAMBIYO, KIRA, TAHLIYE, REHIN, IFLAS
   debtorCount?: number;
+  /** Takip günü (YYYY-MM-DD): açılış harçları bu günün yılının tarifesindendir. Verilmezse bugün. */
+  takipTarihi?: string;
   currency?: string;
 }
 
@@ -17,6 +20,9 @@ export interface ExpenseItemCalculation {
   suggestedAmount: number;
   calcParams?: Record<string, any>;
 }
+
+/** Tarifede olmayan kalem için ret kodu; hiçbir talep yazılmaz. */
+export const TARIFF_ITEM_MISSING = 'TARIFF_ITEM_MISSING';
 
 // Masraf Seti Şablonları
 export const EXPENSE_SET_TEMPLATES = {
@@ -61,6 +67,9 @@ export const EXPENSE_SET_TEMPLATES = {
   },
 } as const;
 
+/** Açılış masrafı hesaplanabilen takip türleri (`fee-profiles.yaml` ile aynı küme). */
+const OPENING_CASE_TYPES = ['ILAMSIZ', 'ILAMLI', 'KAMBIYO', 'KIRA', 'TAHLIYE', 'REHIN', 'IFLAS'];
+
 @Injectable()
 export class ExpenseCalculatorService {
   private readonly logger = new Logger(ExpenseCalculatorService.name);
@@ -68,113 +77,114 @@ export class ExpenseCalculatorService {
   constructor(private tariffService: TariffService) {}
 
   /**
-   * Başvurma Harcı hesapla (sabit tutar)
+   * Günün yılının tarifesi. Yoksa ret: başka yılın ya da koddaki sabit bir tutar yerine geçmez (S42).
+   *
+   * <remarks>Çağrıldığı yerler: bu sınıfın kalem hesapları (aşağıda)</remarks>
    */
-  calculateBasvurmaHarci(principalAmount: number): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const fee = tariff?.fixedFees?.application_fee?.amount || 738.50;
-    return new Decimal(fee);
+  private tariffOn(day: string): Tariff {
+    const year = Number(day.slice(0, 4));
+    const tariff = day.slice(0, 4) === turkeyToday().slice(0, 4) ? this.tariffService.getActiveSharedTariff() : this.tariffService.getTariff(year);
+    if (!tariff) throw this.missing(`${year} yılı harç ve masraf tarifesi kayıtlı değil`);
+    return tariff;
+  }
+
+  private missing(reason: string): ConflictException {
+    return new ConflictException({
+      code: TARIFF_ITEM_MISSING,
+      message: `${reason}; masraf hesaplanamadı ve talep oluşturulmadı. Yönetici tarifeyi tamamlamalı ya da masrafı elle girmelisiniz.`,
+    });
+  }
+
+  private amountOf(fee: { amount?: number | null } | undefined, label: string): Decimal {
+    if (typeof fee?.amount !== 'number') throw this.missing(`Tarifede "${label}" tutarı yok`);
+    return new Decimal(fee.amount);
   }
 
   /**
-   * Peşin Harç hesapla (binde 5)
+   * Başvurma Harcı hesapla (sabit tutar)
    */
-  calculatePesinHarc(principalAmount: number, interestAmount: number = 0): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const rateFee = tariff?.rateFees?.ilamsiz_pesin_harc;
-    const rate = rateFee?.rate || 0.005;
-    const minAmount = rateFee?.minAmount || 120;
+  calculateBasvurmaHarci(_principalAmount: number, day: string = turkeyToday()): Decimal {
+    return this.amountOf(this.tariffOn(day).fixedFees?.application_fee, 'Başvurma Harcı');
+  }
 
-    const base = principalAmount + interestAmount;
-    const calculated = base * rate;
-    
-    return new Decimal(Math.max(calculated, minAmount));
+  /**
+   * Peşin Harç hesapla (binde 5). Asgari tutarı yoktur; ilama dayanan takipte alınmaz (492 s. Kanun m.29).
+   */
+  calculatePesinHarc(principalAmount: number, interestAmount: number = 0, caseType: string = 'ILAMSIZ', day: string = turkeyToday()): Decimal {
+    if (caseType === 'ILAMLI') return new Decimal(0);
+    const rate = this.tariffOn(day).rateFees?.[caseType === 'KAMBIYO' ? 'kambiyo_pesin_harc' : 'ilamsiz_pesin_harc']?.rate;
+    if (typeof rate !== 'number') throw this.missing('Tarifede "Peşin Harç" oranı yok');
+    return new Decimal(principalAmount).plus(interestAmount).times(rate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   }
 
   /**
    * Vekalet Harcı hesapla (sabit tutar)
    */
-  calculateVekaletHarci(): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const fee = tariff?.fixedFees?.poa_copy_fee?.amount || 105.00;
-    return new Decimal(fee);
+  calculateVekaletHarci(day: string = turkeyToday()): Decimal {
+    return this.amountOf(this.tariffOn(day).fixedFees?.poa_copy_fee, 'Vekalet Harcı');
   }
 
   /**
-   * Tebligat Gideri hesapla (adet bazlı)
+   * Tebligat Gideri hesapla (adet bazlı). Tebligat henüz çıkarılmadığı için bugünün ücreti alınır.
    */
   calculateTebligatGideri(count: number = 1, type: 'NORMAL' | 'UETS' | 'FAST' = 'NORMAL'): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const postage = tariff?.postage?.[type];
-    const unitAmount = postage?.amount || 252.00;
-    return new Decimal(unitAmount * count);
+    const today = turkeyToday();
+    const postage = this.tariffOn(today).postage?.[type];
+    if (postage?.effectiveFrom && today < postage.effectiveFrom) throw this.missing('Bugün için tebligat ücreti kayıtlı değil');
+    return this.amountOf(postage, 'Tebligat Gideri').times(count);
   }
 
   /**
-   * Dosya Gideri hesapla (sabit tutar)
+   * Dosya Gideri hesapla (sabit tutar; büro tahmini)
    */
-  calculateDosyaGideri(): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const fee = tariff?.fixedFees?.file_expense?.amount || 50.00;
-    return new Decimal(fee);
+  calculateDosyaGideri(day: string = turkeyToday()): Decimal {
+    return this.amountOf(this.tariffOn(day).fixedFees?.file_expense, 'Dosya Gideri');
   }
 
   /**
    * Vekalet Pulu hesapla (sabit tutar)
    */
-  calculateVekaletPulu(): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const fee = tariff?.fixedFees?.bar_stamp_fee?.amount || 165.60;
-    return new Decimal(fee);
+  calculateVekaletPulu(day: string = turkeyToday()): Decimal {
+    return this.amountOf(this.tariffOn(day).fixedFees?.bar_stamp_fee, 'Vekalet Pulu');
   }
 
   /**
-   * Haciz Harcı hesapla (nispi)
+   * Haciz Harcı (maktu): daire dışında memur eliyle yapılan her işlem için; alacağın tutarına bağlı değildir.
    */
-  calculateHacizHarci(principalAmount: number): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const seizureFee = (tariff as any)?.seizure_fees?.haciz_harci;
-    const rate = seizureFee?.rate || 0.0044;
-    const minAmount = seizureFee?.min_amount || 100;
-
-    const calculated = principalAmount * rate;
-    return new Decimal(Math.max(calculated, minAmount));
+  calculateHacizHarci(): Decimal {
+    return this.amountOf(this.tariffOn(turkeyToday()).seizureFees?.haciz_harci, 'Haciz Harcı');
   }
 
   /**
-   * Haciz Yolluk hesapla (sabit tutar)
+   * Haciz Yolluk hesapla (sabit tutar; büro tahmini)
    */
   calculateHacizYolluk(): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const fee = (tariff as any)?.seizure_fees?.haciz_yolluk?.amount || 350.00;
-    return new Decimal(fee);
+    return this.amountOf(this.tariffOn(turkeyToday()).seizureFees?.haciz_yolluk, 'Haciz Yolluk');
   }
 
   /**
-   * İlan Gideri hesapla (sabit tutar - ortalama)
+   * İlan Gideri hesapla (sabit tutar; büro tahmini)
    */
   calculateIlanGideri(): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const fee = (tariff as any)?.sale_fees?.ilan_gideri?.amount || 2500.00;
-    return new Decimal(fee);
+    return this.amountOf(this.tariffOn(turkeyToday()).saleFees?.ilan_gideri, 'İlan Gideri');
   }
 
   /**
-   * Satış Harcı hesapla (nispi)
+   * Satış Harcı (maktu). Satış bedelinden alınan tahsil harcı ayrıdır; bu kaleme girmez.
    */
-  calculateSatisHarci(saleAmount: number): Decimal {
-    const tariff = this.tariffService.getActiveSharedTariff();
-    const saleFee = (tariff as any)?.sale_fees?.satis_harci;
-    const rate = saleFee?.rate || 0.0113;
-
-    return new Decimal(saleAmount * rate);
+  calculateSatisHarci(): Decimal {
+    return this.amountOf(this.tariffOn(turkeyToday()).saleFees?.satis_harci, 'Satış Harcı');
   }
 
   /**
-   * Açılış masrafları hesapla (6 kalem)
+   * Açılış masrafları hesapla (6 kalem; ilama dayanan takipte peşin harç yoktur, 5 kalem).
+   *
+   * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet(), POST /expense-requests/calculate-preview</remarks>
    */
   calculateOpeningExpenses(caseData: CaseData): ExpenseItemCalculation[] {
+    if (!OPENING_CASE_TYPES.includes(caseData.caseType)) throw this.missing('Bu takip türü için masraf profili tanımlı değil');
     const template = EXPENSE_SET_TEMPLATES.OPENING;
+    const day = caseData.takipTarihi ?? turkeyToday();
     const items: ExpenseItemCalculation[] = [];
 
     for (const item of template.items) {
@@ -183,30 +193,32 @@ export class ExpenseCalculatorService {
 
       switch (item.calculator) {
         case 'calculateBasvurmaHarci':
-          amount = this.calculateBasvurmaHarci(caseData.principalAmount);
+          amount = this.calculateBasvurmaHarci(caseData.principalAmount, day);
           calcParams = { principalAmount: caseData.principalAmount };
           break;
         case 'calculatePesinHarc':
-          amount = this.calculatePesinHarc(caseData.principalAmount, caseData.interestAmount || 0);
+          amount = this.calculatePesinHarc(caseData.principalAmount, caseData.interestAmount || 0, caseData.caseType, day);
           calcParams = { principalAmount: caseData.principalAmount, interestAmount: caseData.interestAmount || 0 };
           break;
         case 'calculateVekaletHarci':
-          amount = this.calculateVekaletHarci();
+          amount = this.calculateVekaletHarci(day);
           break;
         case 'calculateTebligatGideri':
-          const count = item.params?.count || caseData.debtorCount || 1;
+          const count = caseData.debtorCount || item.params?.count || 1;
           amount = this.calculateTebligatGideri(count);
           calcParams = { count };
           break;
         case 'calculateDosyaGideri':
-          amount = this.calculateDosyaGideri();
+          amount = this.calculateDosyaGideri(day);
           break;
         case 'calculateVekaletPulu':
-          amount = this.calculateVekaletPulu();
+          amount = this.calculateVekaletPulu(day);
           break;
         default:
           amount = new Decimal(0);
       }
+
+      if (item.code === 'PESIN_HARC' && caseData.caseType === 'ILAMLI') continue;
 
       items.push({
         itemCode: item.code,
@@ -242,8 +254,7 @@ export class ExpenseCalculatorService {
           calcParams = { count };
           break;
         case 'calculateHacizHarci':
-          amount = this.calculateHacizHarci(caseData.principalAmount);
-          calcParams = { principalAmount: caseData.principalAmount };
+          amount = this.calculateHacizHarci();
           break;
         case 'calculateHacizYolluk':
           amount = this.calculateHacizYolluk();
@@ -252,8 +263,7 @@ export class ExpenseCalculatorService {
           amount = this.calculateIlanGideri();
           break;
         case 'calculateSatisHarci':
-          amount = this.calculateSatisHarci(caseData.principalAmount);
-          calcParams = { principalAmount: caseData.principalAmount };
+          amount = this.calculateSatisHarci();
           break;
         default:
           amount = new Decimal(0);
@@ -274,7 +284,7 @@ export class ExpenseCalculatorService {
    * Toplam masraf hesapla
    */
   calculateTotal(items: ExpenseItemCalculation[]): number {
-    return items.reduce((sum, item) => sum + item.suggestedAmount, 0);
+    return items.reduce((sum, item) => sum.plus(item.suggestedAmount), new Decimal(0)).toNumber();
   }
 
   /**

@@ -1,4 +1,6 @@
 import { isPaymentRatePending } from '../collection/collection-allocation-hold';
+import { assertNafakaInterestStart } from '../case/nafaka-period';
+import { assertCommissionBasisMatchesItemType } from './commission-basis';
 import { Injectable, NotFoundException, BadRequestException, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
 import { OfficeApprovalStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -99,6 +101,7 @@ export class ClaimItemService {
   async create(tenantId: string, dto: CreateClaimItemDto, actorUserId?: string) {
     assertInvoiceClaimItemCreateAllowed(dto);
     assertAttorneyFeeBasisMatchesItemType(dto.itemType, dto.attorneyFeeBasis);
+    assertCommissionBasisMatchesItemType(dto.itemType, dto.commissionBasis);
 
     // Dosya kontrolü
     const caseExists = await this.prisma.case.findFirst({
@@ -152,6 +155,7 @@ export class ClaimItemService {
         interestAccrualStatus,
         interestStartDateProvenance: dto.interestStartDateProvenance ?? null,
         attorneyFeeBasis: dto.attorneyFeeBasis ?? null,
+        commissionBasis: dto.commissionBasis ?? null,
         noInterestReason: noInterestExplicitlyRequested ? normalizedPatch.noInterestReason : null,
         noInterestConfirmedById: noInterestExplicitlyRequested ? normalizedPatch.noInterestConfirmedById : null,
         noInterestConfirmedAt: noInterestExplicitlyRequested ? new Date() : null,
@@ -168,6 +172,7 @@ export class ClaimItemService {
     assertKurusAmount(dto.amount);
     assertInvoiceClaimItemCreateAllowed(dto);
     assertAttorneyFeeBasisMatchesItemType(dto.itemType, dto.attorneyFeeBasis);
+    assertCommissionBasisMatchesItemType(dto.itemType, dto.commissionBasis);
 
     const caseExists = await this.prisma.case.findFirst({
       where: { id: dto.caseId, tenantId },
@@ -252,6 +257,7 @@ export class ClaimItemService {
     if (Object.prototype.hasOwnProperty.call(dto, 'attorneyFeeBasis') && dto.attorneyFeeBasis !== undefined) {
       updateData.attorneyFeeBasis = dto.attorneyFeeBasis ?? null;
     }
+    if (dto.commissionBasis !== undefined) updateData.commissionBasis = dto.commissionBasis;
     if (normalizedPatch.interestAccrualStatus === 'NO_INTEREST') {
       updateData.noInterestReason = normalizedPatch.noInterestReason;
       updateData.noInterestConfirmedById = normalizedPatch.noInterestConfirmedById;
@@ -1345,6 +1351,8 @@ export class ClaimItemService {
       effectiveField(patch, existing, 'itemType'),
       effectiveField(patch, existing, 'attorneyFeeBasis'),
     );
+    assertCommissionBasisMatchesItemType(effectiveField(patch, existing, 'itemType'), effectiveField(patch, existing, 'commissionBasis'));
+    assertNafakaInterestStart(existing.nafakaPeriodKey, effectiveField(patch, existing, 'dueDate'), effectiveField(patch, existing, 'interestStartDate'));
   }
 
   /**
@@ -1514,6 +1522,7 @@ export class ClaimItemService {
       interestAccrualStatus: item.interestAccrualStatus ?? null,
       interestStartDateProvenance: item.interestStartDateProvenance ?? null,
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
+      commissionBasis: item.commissionBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
       // Yalnız doluysa: bu alan eklenmeden önce açılmış taleplerin görüntüsü aynı kalır

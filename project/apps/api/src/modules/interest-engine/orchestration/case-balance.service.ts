@@ -58,7 +58,7 @@ import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input'
 import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fee-buckets';
 import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
-import { checkInstrumentClaims } from './negotiable-instrument-rules';
+import { checkInstrumentClaims, checkInstrumentFeeStarts } from './negotiable-instrument-rules';
 import { judgmentFeeTypeUnconfirmed, judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
 import { checkPrincipalRecords } from './principal-record-check';
 import { splitRecordedInterest } from './recorded-interest';
@@ -748,11 +748,12 @@ export class CaseBalanceService {
     const instrumentIds = [...new Set(itemInputs.flatMap((item) => (item.instrumentId ? [item.instrumentId] : [])))];
     const instrumentRows = instrumentIds.length === 0 ? [] : await (readContext ?? this.prisma).caseInstrument.findMany({
       where: { id: { in: instrumentIds }, caseId, tenantId },
-      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true },
+      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true, presentmentDateSource: true },
     });
-    const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRows.map((row) => ({
-      id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate),
-    })));
+    const instrumentRecords = instrumentRows.map((row) => ({
+      id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate), presentmentDateSource: row.presentmentDateSource ?? null,
+    }));
+    const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRecords);
     // Oran çizelgesi kendi içinde çelişen alacak
     const recordCheck = checkPrincipalRecords(asm.buckets, asOfDate);
     const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings, ...recordCheck.warnings];
@@ -848,6 +849,9 @@ export class CaseBalanceService {
       componentBuckets.push(...fees.buckets);
       stoppedFees.push(...fees.undated);
       warnings.push(...fees.warnings);
+      const feeStarts = checkInstrumentFeeStarts(itemInputs, fees.buckets, instrumentRecords);
+      stoppedFees.push(...feeStarts.stopped);
+      warnings.push(...feeStarts.warnings);
       for (const bucket of fees.buckets) {
         const overlap = contractPeriodOverlap(bucket, asOfDate);
         if (overlap) {

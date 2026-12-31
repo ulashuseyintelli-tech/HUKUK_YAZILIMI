@@ -23,6 +23,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { CaseModule } from '../case.module';
+import { OFFICE_NO_INTEREST_REASON } from '../../claim-item/interest-accrual-policy';
 
 /**
  * Dosya açılışında alacak kalemi para birimi — GERÇEK HTTP + disposable PostgreSQL.
@@ -230,6 +231,30 @@ describeWithDisposableDb('Dosya açılışında alacak kalemi para birimi (HTTP 
     expect(row.case.currency).toBe('TRY');
     expect(row.dues.map((d) => d.currency)).toEqual(['TRY', 'TRY']);
     expect(row.claimItems.map((ci) => ci.currency)).toEqual(['TRY', 'TRY']);
+  });
+
+  it('S24: açılışta faiz seçilmemiş masraf, harç ve icra vekâlet ücreti büro tercihiyle faizsiz yazılır; ilam vekâlet ücreti ayrı', async () => {
+    const row = (type: string, description: string, extra: object = {}) => ({ type, description, amount: 777.43, dueDate: '2026-01-15', ...extra });
+    const res = await openCase('s24', {
+      dues: [
+        PRINCIPAL,
+        row('EXPENSE', 'masraf'),
+        row('HARC', 'harç'),
+        row('VEKALET_UCRETI', 'icra vekâlet'),
+        row('VEKALET_UCRETI', 'ilam vekâlet', { attorneyFeeBasis: 'JUDGMENT_AWARDED' }),
+        row('EXPENSE', 'seçilmiş', { interestTypeCode: 'LEGAL_3095', interestStartDate: '2026-01-16' }),
+      ],
+    });
+    expect(res.status).toBe(201);
+    const items = await prisma.claimItem.findMany({ where: { tenantId, caseId: res.body.id } });
+    const of = (description: string) => items.find((item) => item.description === description)!;
+    for (const description of ['masraf', 'harç', 'icra vekâlet']) {
+      expect(of(description)).toMatchObject({ interestAccrualStatus: 'NO_INTEREST', noInterestReason: OFFICE_NO_INTEREST_REASON, noInterestConfirmedById: adminId });
+      expect(of(description).noInterestConfirmedAt).not.toBeNull();
+    }
+    expect(of('ilam vekâlet')).toMatchObject({ interestAccrualStatus: 'UNKNOWN', noInterestReason: null });
+    expect(of('seçilmiş')).toMatchObject({ interestTypeCode: 'LEGAL_3095', noInterestReason: null });
+    expect(of('seçilmiş').interestAccrualStatus).not.toBe('NO_INTEREST');
   });
 
   it('evrak + kalem birlikte: USD dosyada senet anaparası ile masraf kalemi AYNI para birimindedir (istenmeden karma dosya oluşmaz)', async () => {
