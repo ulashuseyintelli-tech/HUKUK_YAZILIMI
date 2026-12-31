@@ -368,6 +368,21 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       await expectPerItem(caseId, '10.000,00 TL için YILLIK %31,00 (YASAL) değişen oranlarda; 5.000,00 TL için YILLIK %36,50 (SÖZLEŞME) sabit oranda', { xml: YAZILAMAYAN_KALEM, aktarim: undefined });
     });
 
+    it('oranı da günü de farklı, tutarları eşit kalemler: aynı cümleyi yazan ödeme ve icra emri de takip talebi gibi durur', async () => {
+      const items = [legal({ amount: 10_000 }), { amount: 10_000, code: 'CONTRACTUAL', rate: 36.5, start: '2026-09-01' }];
+      const [ilamsiz, ilamli] = [await mkCase('a', '2026-08-15', items), await mkCase('a', '2026-08-15', items, { proceedingType: 'JUDGMENT_ENFORCEMENT' })];
+      const paths = [
+        `/template-engine/takip-talebi/case/${ilamsiz}`, `/template-engine/odeme-emri/case/${ilamsiz}`, `/template-engine/case/${ilamsiz}/pdf?type=odeme-emri`, `/documents/case/${ilamsiz}/payment-order`,
+        `/template-engine/takip-talebi/case/${ilamli}`, `/template-engine/icra-emri/case/${ilamli}`, `/template-engine/case/${ilamli}/word?type=icra-emri`,
+      ];
+      const results = [];
+      for (const path of paths) {
+        const res = await get(path).responseType('blob');
+        results.push([path, res.status, res.status === 200 ? null : jsonOf(res).code]);
+      }
+      expect(results).toEqual(paths.map((path) => [path, 400, 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR']));
+    });
+
     it.each([
       ['başlangıç tarihi takip tarihinden farklı', { startDate: day('2026-08-15') }],
       ['başlangıç tarihi boş (önceden bugünün oranına düşüyordu)', { startDate: null }],

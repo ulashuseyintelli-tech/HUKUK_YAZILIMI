@@ -501,6 +501,18 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         expect(await records(caseId)).toHaveLength(0);
       });
 
+      it('icra emri de aynı nedenle durur; faiz takip gününden başlıyorsa Türk Lirası karşılığına ister', async () => {
+        const ILAMLI = { ...form, proceedingType: 'JUDGMENT_ENFORCEMENT' };
+        const [erken, takipten] = [await mkCase('a', FILED, [early()], ILAMLI), await mkCase('a', FILED, [early({ start: FILED })], ILAMLI)];
+        for (const path of [`/template-engine/icra-emri/case/${erken}`, `/template-engine/case/${erken}/word?type=icra-emri`, `/template-engine/case/${erken}/pdf?type=icra-emri`]) {
+          const res = await binary(path);
+          expect({ path, status: res.status, code: jsonOf(res).code }).toEqual({ path, status: 400, code: 'DOVIZ_TAKIP_ONCESI_FAIZ' });
+        }
+        const cikan = await get(`/template-engine/icra-emri/case/${takipten}`);
+        expect(cikan.status).toBe(200);
+        expect(String(cikan.body.content)).toContain('asıl alacağın Türk Lirası karşılığına işleyecek');
+      });
+
       it('belge gününe kadar tutar yazan, başlangıç günü de basan kayıtlı şablon aynı nedenle durur; gün basmayan şablon çıkar', async () => {
         const caseId = await mkCase('a', FILED, [early()], form);
         const sablon = async (key: string, templateContent: string) =>

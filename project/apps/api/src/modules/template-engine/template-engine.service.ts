@@ -148,6 +148,9 @@ export const INTEREST_CONTRADICTORY_MESSAGE =
 export const INTEREST_NOT_COMPARABLE_CODE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
 export const INTEREST_NOT_COMPARABLE_MESSAGE =
   'Dosyada alacak kalemlerine hem farklı faiz oranı hem farklı başlangıç günü isteniyor ve tutarlar kalemleri birbirinden ayırmıyor. Takip talebinin cümlesi hangi günün hangi orana ait olduğunu yazamadığı için takip talebi de UYAP dosyası da üretilmedi. Kalemleri ayrı tutarlarla yazın.';
+/** Aynı talep cümlesini yazan ödeme / icra emri de aynı nedenle durur. */
+const INTEREST_NOT_WRITABLE_MESSAGE =
+  'Dosyada alacak kalemlerine hem farklı faiz oranı hem farklı başlangıç günü isteniyor ve tutarlar kalemleri birbirinden ayırmıyor. Takip talebinin faiz cümlesi hangi günün hangi orana ait olduğunu yazamadığı için belge üretilmedi. Kalemleri ayrı tutarlarla yazın.';
 
 // pdfmake için dinamik import kullanacağız
 let PdfPrinter: any = null;
@@ -781,6 +784,8 @@ export class TemplateEngineService {
         assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
         // Soru 23-A: UYAP dosyasıyla fark varsa takip talebi de çıkmaz
         await this.dispute?.assertSettled(caseId, tenantId, this.interestClaimOf(caseRecord, { interestInfo, itemDemands, filingDate, totals }, interestDemanded));
+      } else if (interestDemanded && !itemDemandsWritable(interestInfo)) {
+        throw new BadRequestException({ code: INTEREST_NOT_COMPARABLE_CODE, message: INTEREST_NOT_WRITABLE_MESSAGE });
       }
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.

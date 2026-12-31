@@ -240,7 +240,7 @@ export function itemInterestDemands(
  * Talep cümlesi tutarları iki ayrı listede yazar: "A TL için gün" ve "B TL için oran". Oran da gün de kalemden kaleme değişiyorsa
  * okuyan hangi günün hangi orana ait olduğunu ancak her tutar tek kaleme aitse bilir; değilse cümle isteği doğru anlatmaz.
  */
-/// <remarks>Çağrıldığı yerler: TemplateEngineService.interestClaimOf().</remarks>
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.interestClaimOf(), getCaseData() (ödeme / icra emri).</remarks>
 export function itemDemandsWritable(info: TemplateInterestInfo): boolean {
   const starts = info.startDates ?? [];
   if ((info.components?.length ?? 0) < 2 || new Set(starts.map(({ date }) => date)).size < 2) return true;
