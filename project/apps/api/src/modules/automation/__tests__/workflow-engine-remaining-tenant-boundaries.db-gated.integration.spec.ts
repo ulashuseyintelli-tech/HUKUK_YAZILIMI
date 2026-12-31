@@ -116,6 +116,20 @@ describeWithDisposableDb(
       expect(lifecycleRows[0].stage).toBe('OBJECTION');
     });
 
+    it('S18 (EK-E23): kural sayacı aşama geçişiyle birlikte kalıcı olur; geçiş satırı yazılamazsa ikisi de geri alınır', async () => {
+      const { tenantId, caseId } = await buildScopedFixture('ucs-sayac', 'PAYMENT_ORDER');
+      const read = () => prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { workflowStage: true, autoActionsCount: true } });
+
+      // Geçersiz tetikleyici: geçiş satırı, aşama ve sayaç yazıldıktan SONRA düşer
+      await expect(engine.updateCaseStage(caseId, tenantId, 'OBJECTION' as any, 'x', 'YOK' as any, true)).rejects.toThrow();
+      expect(await read()).toEqual({ workflowStage: 'PAYMENT_ORDER', autoActionsCount: 0 });
+
+      expect(await engine.updateCaseStage(caseId, tenantId, 'OBJECTION' as any, 'x', undefined, true)).toBe(true);
+      expect(await read()).toEqual({ workflowStage: 'OBJECTION', autoActionsCount: 1 });
+      expect(await engine.updateCaseStage(caseId, tenantId, 'OBJECTION' as any, 'x', undefined, true)).toBe(false);
+      expect(await read()).toEqual({ workflowStage: 'OBJECTION', autoActionsCount: 1 });
+    });
+
     it('updateCaseStage: cross-tenant caseId → NotFoundException fırlatılır, hiçbir mutasyon yapılmaz', async () => {
       const { caseId } = await buildScopedFixture('ucs-victim', 'PAYMENT_ORDER');
       const { tenantId: attackerTenantId } = await buildScopedFixture('ucs-attacker', 'PAYMENT_ORDER');

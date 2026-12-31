@@ -75,6 +75,9 @@ export interface CreateEnforcementActionInput {
  * 
  * @see ARCHITECTURE.md
  */
+/** Dosyanın otomatik işlem sayacı. @remarks Çağrıldığı yerler: WorkflowEngine.executeRule(), updateCaseStage(). */
+const countedAutoAction = () => ({ autoActionsCount: { increment: 1 }, lastAutoActionAt: new Date() });
+
 @Injectable()
 export class WorkflowEngine {
   private readonly logger = new Logger(WorkflowEngine.name);
@@ -312,9 +315,9 @@ export class WorkflowEngine {
     });
 
     // Aşama değişikliği
-    if (rule.nextStage) {
-      await this.updateCaseStage(caseId, context.tenantId, rule.nextStage, rule.reason);
-    }
+    const counted = rule.nextStage
+      ? await this.updateCaseStage(caseId, context.tenantId, rule.nextStage, rule.reason, TriggerType.AUTO, true)
+      : false;
 
     // İcra işlemi oluştur
     if (rule.enforcementType) {
@@ -330,14 +333,10 @@ export class WorkflowEngine {
       });
     }
 
-    // Otomatik işlem sayacını güncelle
-    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
-      where: { id: caseId },
-      data: {
-        autoActionsCount: { increment: 1 },
-        lastAutoActionAt: new Date(),
-      },
-    }));
+    // Otomatik işlem sayacını güncelle (aşama değiştiyse sayaç geçişle aynı işlemde yazılmıştır)
+    if (!counted) {
+      await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({ where: { id: caseId }, data: countedAutoAction() }));
+    }
   }
 
   /**
@@ -488,13 +487,16 @@ export class WorkflowEngine {
 
   // Dosya aşamasını güncelle (tenant boundary: caseId yalnız verilen tenantId altında aranır,
   // cross-tenant erişim generic NotFoundException ile reddedilir — mutation gerçekleşmez).
+  // `countAutoAction`: otomatik işlem sayacı geçişle AYNI işlemde yazılır (R06i S18, EK-E23). Dönüş: aşama değişti mi.
+  /// <remarks>Çağrıldığı yerler: WorkflowEngine.executeRule(); testler.</remarks>
   async updateCaseStage(
     caseId: string,
     tenantId: string,
     newStage: WorkflowStage,
     reason: string,
-    triggerType: TriggerType = TriggerType.AUTO
-  ): Promise<void> {
+    triggerType: TriggerType = TriggerType.AUTO,
+    countAutoAction = false,
+  ): Promise<boolean> {
     if (needsObjectionReview(newStage)) throw new ConflictException(OBJECTION_REVIEW_STAGE_MESSAGE);
     // Get case data for tenant info
     const caseData = await this.prisma.case.findFirst({
@@ -519,6 +521,7 @@ export class WorkflowEngine {
       if (moved.count === 0) {
         return null;
       }
+      if (countAutoAction) await tx.case.update({ where: { id: caseId }, data: countedAutoAction() });
       return tx.caseLifecycle.create({
         data: {
           caseId,
@@ -532,7 +535,7 @@ export class WorkflowEngine {
     }, { maxWait: 10_000, timeout: 10_000 }); // toplu işlemede havuz beklemesi: önceki dizi biçimli işlemle aynı tolerans
     if (!lifecycle) {
       this.logger.log(`Case ${caseId} already at stage ${newStage}; no transition written`);
-      return;
+      return false;
     }
 
     this.logger.log(`Case ${caseId} stage updated to ${newStage}`);
@@ -554,6 +557,7 @@ export class WorkflowEngine {
           this.logger.warn(`Otomatik masraf seti oluşturulamadı (${expenseStageCode}): ${err.message}`);
         });
     }
+    return true;
   }
 
   // RFA-007: aynı caseId+type için AÇIK (terminal olmayan) sayılan statüler. Bunlardan biri varsa

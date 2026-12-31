@@ -204,7 +204,23 @@ describe('WorkflowEngine.executeRule → updateCaseStage tenant propagation', ()
     );
     expect(updateCaseStageCall).toBeDefined();
     expect(updateCaseStageCall![0].where).toEqual({ id: 'case1', tenantId: 'tenant1' });
-    // Aşama geçişi tek etkileşimli işlemdir; kural sayacı ayrıca kilitle birlikte (dizi biçimli) yazılır.
-    expect(prisma.$transaction.mock.calls.map(([work]: any[]) => typeof work)).toEqual(['function', 'object']);
+    // S18 (EK-E23): aşama geçişi, geçiş satırı ve kural sayacı TEK işlemdedir; sayaç ayrıca yazılmaz.
+    expect(prisma.$transaction.mock.calls.map(([work]: any[]) => typeof work)).toEqual(['function']);
+    expect(prisma.case.updateMany).toHaveBeenCalledWith({
+      where: { id: 'case1', tenantId: 'tenant1', workflowStage: { not: 'SEIZURE' } },
+      data: { workflowStage: 'SEIZURE' },
+    });
+    expect(prisma.case.update).toHaveBeenCalledTimes(1);
+    expect(prisma.case.update).toHaveBeenCalledWith({ where: { id: 'case1' }, data: { autoActionsCount: { increment: 1 }, lastAutoActionAt: expect.any(Date) } });
+  });
+
+  it('S18 (EK-E23): dosya zaten o aşamadaysa geçiş yazılmaz ama işlem sayacı bir kez yazılır', async () => {
+    const { svc, prisma } = buildEngine(validCaseRow);
+    prisma.case.updateMany.mockResolvedValue({ count: 0 });
+    prisma.decisionLog = { create: jest.fn().mockResolvedValue({}) };
+    await (svc as any).executeRule('case1', { action: 'UPDATE_STAGE', reason: 'x', nextStage: 'SEIZURE' }, { tenantId: 'tenant1' });
+    expect(prisma.caseLifecycle.create).not.toHaveBeenCalled();
+    expect(prisma.case.update).toHaveBeenCalledTimes(1);
+    expect(prisma.case.update.mock.calls[0][0].data.autoActionsCount).toEqual({ increment: 1 });
   });
 });
