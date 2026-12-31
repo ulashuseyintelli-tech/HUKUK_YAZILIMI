@@ -151,6 +151,7 @@ describe('CAD C3 — sendEmail attachment taşıma', () => {
 describe('CAD C3 — dispatcher zincirinden ek geçişi', () => {
   function makeDispatcher(options: { alreadySent?: boolean } = {}) {
     const prisma: any = {
+      user: { findFirst: jest.fn().mockResolvedValue({ id: USER }) }, // S34 (A): gönderen etkin avukattır
       clientNotification: {
         findFirst: jest.fn().mockResolvedValue(options.alreadySent ? { id: 'notif-existing' } : null),
       },
