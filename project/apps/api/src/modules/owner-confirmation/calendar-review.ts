@@ -33,7 +33,7 @@ export function calendarContent(year: number): ReviewContent | null {
     lines: calendar.map(({ day, name, half }) => ({ label: label(day), value: half ? `${name} (yarım gün, 13.00'ten sonra tatil)` : name })),
     warnings: [
       '28 Ekim ve arife yarım gün sayılır: güvenli işlem günü olarak gösterilmez; kanuni son gün bu güne rastlarsa süre kendiliğinden uzatılmaz, avukata sorulur.',
-      'Son günün cumartesiye rastlaması hâlinde sürenin uzayıp uzamadığı doğrulanmadı; program uzatmaz ve bunu yazar.',
+      'Cumartesi resmî tatil değildir ve listede yazmaz; son gün cumartesiye rastlarsa süre izleyen iş günü biter (Yargıtay 12. HD 2018/8945 E., 2018/5010 K.).',
       'İdari izin ve sonradan ilan edilen tatiller listede yoktur.',
     ],
     sources: ['2429 sayılı Kanun m.1-3', 'Diyanet İşleri Başkanlığı dinî günler listesi (vakithesaplama.diyanet.gov.tr)'],

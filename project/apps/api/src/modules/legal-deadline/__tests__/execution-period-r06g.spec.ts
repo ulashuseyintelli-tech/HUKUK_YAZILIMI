@@ -27,8 +27,29 @@ describe("Sürenin ilk ve son günü", () => {
     expect(result.note).toContain(last.split("-").reverse().join("."));
   });
 
-  it("cumartesi ve öğleden sonra başlayan tatil doğrulanmadı: gün uzatılmaz, avukata bırakıldığı söylenir", () => {
-    expect(period("2026-09-05")).toEqual({ first: "2026-09-06", last: "2026-09-12", note: expect.stringContaining("cumartesidir") });
+  // Yargıtay 12. HD 2018/8945 E., 2018/5010 K.; 2012/4986 E., 2012/21414 K.: cumartesiye rastlayan son gün izleyen iş gününe uzar.
+  it.each([
+    ["cumartesi", "2026-09-05", "2026-09-14"],
+    ["cumartesi, 89/1 örneği", "2026-12-19", "2026-12-28"],
+    ["cumartesi, ardından pazar ve bayram", "2027-05-08", "2027-05-20"],
+  ])("son gün %s gününe rastlarsa izleyen iş günü biter ve bu söylenir", (_name, service, last) => {
+    const result = period(service);
+    expect(result.last).toBe(last);
+    expect(result.note).toContain("cumartesiye rastlıyor");
+    expect(result.note).toContain(last.split("-").reverse().join("."));
+    expect(result.note).not.toContain("avukat belirlesin");
+  });
+
+  it("bir yıl boyunca hiçbir son gün cumartesi, pazar ya da tam gün resmî tatile düşmez", () => {
+    for (let at = day("2026-01-01"); at < day("2027-11-01"); at = new Date(at.getTime() + 86_400_000)) {
+      for (const days of [3, 5, 7, 10, 15, 30]) {
+        const { lastDay } = executionPeriod(at, days);
+        expect({ at, days, open: lastDay.getUTCDay() % 6 !== 0 && !officialHolidayOf(lastDay) }).toEqual({ at, days, open: true });
+      }
+    }
+  });
+
+  it("öğleden sonra başlayan tatilde gün uzatılmaz, avukata bırakıldığı söylenir", () => {
     expect(period("2026-10-21")).toEqual({ first: "2026-10-22", last: "2026-10-28", note: expect.stringContaining("13.00") });
   });
 
@@ -40,7 +61,7 @@ describe("Sürenin ilk ve son günü", () => {
   it.each([
     ["son gün iş günüyse aynı gündür", "2026-09-08", "2026-09-15", "2026-09-15"],
     ["pazara uzayan sürede önceki cuma", "2026-09-06", "2026-09-11", "2026-09-14"],
-    ["cumartesi biten sürede önceki cuma", "2026-09-05", "2026-09-11", "2026-09-12"],
+    ["cumartesi biten sürede önceki cuma", "2026-09-05", "2026-09-11", "2026-09-14"],
     ["28 Ekim yarım gündür, önceki tam gün", "2026-10-21", "2026-10-27", "2026-10-28"],
     ["29 Ekim'e rastlayınca 28 Ekim de atlanır", "2026-10-22", "2026-10-27", "2026-10-30"],
     ["arife atlanır: bayram ve öncesindeki yarım gün", "2026-03-13", "2026-03-18", "2026-03-23"],

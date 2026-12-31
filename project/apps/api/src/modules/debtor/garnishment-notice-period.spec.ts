@@ -43,6 +43,12 @@ describe('89 ihbarname süresi tebliğ gününden sayılır', () => {
     expect(durum(pazara, '2027-01-26T09:00:00Z')).toMatchObject({ nextAction: 'SEND_89_2' });
   });
 
+  it('son gün cumartesiye rastlarsa süre pazartesi biter: 89/2 pazar ya da pazartesi açılmaz (12. HD 2018/5010 K.)', () => {
+    const kayit = { ihbarname89_1_date: gun('2026-12-15'), ihbarname89_1_status: 'TEBLIG_EDILDI', ihbarname89_1_served_on: gun('2026-12-19') };
+    for (const simdi of ['2026-12-27T09:00:00Z', '2026-12-28T09:00:00Z']) expect(durum(kayit, simdi)).toMatchObject({ nextAction: 'WAIT_RESPONSE', canProceed: false, message: expect.stringContaining('cumartesiye rastlıyor') });
+    expect(durum(kayit, '2026-12-29T09:00:00Z')).toMatchObject({ nextAction: 'SEND_89_2', canProceed: true });
+  });
+
   it('89/3 süresi on beş gündür; önceki ihbarnamelerin tebliğ günü eksikse 89/3 açılmaz', () => {
     const iki = { ...BIR, ihbarname89_1_served_on: gun('2027-01-11'), ihbarname89_2_date: gun('2027-01-20'), ihbarname89_2_served_on: gun('2027-01-25') };
     expect(durum(iki, '2027-02-02T09:00:00Z')).toMatchObject({ nextAction: 'SEND_89_3', canProceed: true });
