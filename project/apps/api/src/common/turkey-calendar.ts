@@ -72,3 +72,21 @@ export function toTurkeyCalendarDay(value: string): string | null {
 export function turkeyTodayAsUtcMidnight(now: Date = new Date()): Date {
   return new Date(`${turkeyToday(now)}T00:00:00.000Z`);
 }
+
+/**
+ * Bugünden verilen güne kadar kaç Türkiye takvim günü kaldığı; aynı gün 0, geçmiş gün eksi. Saat farkı günü artırmaz.
+ *
+ * <remarks>Çağrıldığı yerler: AutomationService.updateDaysLeft().</remarks>
+ */
+export function turkeyDaysUntil(instant: Date, now: Date = new Date()): number {
+  return Math.round((Date.parse(turkeyCalendarDate(instant)) - Date.parse(turkeyToday(now))) / 86_400_000);
+}
+
+/**
+ * Bugünün Türkiye saatiyle 00.00 anı; günüyle kayıtlı (UTC gece yarısı) bugünkü kayıtlar bundan sonradır.
+ *
+ * <remarks>Çağrıldığı yerler: CalendarService.getUpcomingEvents().</remarks>
+ */
+export function turkeyDayStart(now: Date = new Date()): Date {
+  return new Date(`${turkeyToday(now)}T00:00:00.000+03:00`);
+}
