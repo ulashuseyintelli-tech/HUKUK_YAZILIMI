@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import type { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { lockCaseOrderForChange } from '../../common/case-task-order';
 import { expenseCaseLinkWhere, expenseFlagScopeWhere, type ExpenseViewScopeResolver } from '../expense-request/expense-view-scope';
 import { isClientFinanceHidden, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
@@ -136,14 +136,53 @@ export async function assertCaseRecordRemovable(tx: Tx, input: { tenantId: strin
 type RecordModel = 'caseInstrument' | 'caseJudgment' | 'caseLease' | 'caseCollateral';
 const RECORD_LABEL: Record<RecordModel, string> = { caseInstrument: 'Çek / senet', caseJudgment: 'İlam', caseLease: 'Kira sözleşmesi', caseCollateral: 'Teminat' };
 
-/** Dosya kaydını (çek / senet, ilam, kira, teminat) kapıdan geçirip aynı işlemde siler. Çağıranlar: dört servisin remove() yöntemi. */
+/**
+ * Silme izinin türü, eylemi ve değeri yazılan alanlar: tür, tutar, oran, gün ve belge numarası. Kişi, kimlik, adres, açıklama ve not yazılmaz
+ * (bu dosyada adı geçmeyen alan ize girmez).
+ */
+const RECORD_TRACE: Record<RecordModel, { entityType: string; action: string; fields: readonly string[] }> = {
+  caseInstrument: {
+    entityType: 'CaseInstrument', action: 'CASE_INSTRUMENT_DELETED',
+    fields: ['instrumentType', 'serialNo', 'amount', 'currency', 'issueDate', 'maturityDate', 'presentmentDate', 'isProtested', 'protestDate', 'isBounced', 'bounceDate', 'documentId'],
+  },
+  caseJudgment: {
+    entityType: 'CaseJudgment', action: 'CASE_JUDGMENT_DELETED',
+    fields: ['caseNo', 'decisionNo', 'decisionDate', 'judgmentAmount', 'currency', 'interestType', 'interestRate', 'interestStartDate', 'isFinalized', 'finalizationDate',
+      'nafakaType', 'monthlyNafaka', 'nafakaStartDate', 'documentId'],
+  },
+  caseLease: {
+    entityType: 'CaseLease', action: 'CASE_LEASE_DELETED',
+    fields: ['contractDate', 'startDate', 'endDate', 'monthlyRent', 'currency', 'paymentDay', 'propertyType', 'evictionReason', 'evictionCommitmentDate', 'evictionNoticeDate', 'documentId'],
+  },
+  caseCollateral: {
+    entityType: 'CaseCollateral', action: 'CASE_COLLATERAL_DELETED',
+    fields: ['collateralType', 'collateralAmount', 'currency', 'accountStatementServedAt', 'registrationDate', 'registrationNo', 'rank', 'documentId'],
+  },
+};
+const traceValue = (value: unknown): Prisma.InputJsonValue | null => {
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (Prisma.Decimal.isDecimal(value)) return value.toFixed(2);
+  return (value ?? null) as Prisma.InputJsonValue | null;
+};
+
+/** Dosya kaydını (çek / senet, ilam, kira, teminat) kapıdan geçirip siler ve silinen değerleri aynı işlemde ize yazar; iz yazılamazsa kayıt silinmez. Çağıranlar: dört servisin remove() yöntemi. */
 export async function removeCaseRecord<T>(prisma: PrismaClient, model: RecordModel, input: { tenantId: string; id: string; caseId: string; actorUserId?: string }): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await assertCaseRecordRemovable(tx, { ...input, actorUserId: input.actorUserId, instead: 'Kayıt yanlışsa düzenleyip doğru bilgiyi yazın; geçersizse not alanında nedenini belirtin.' });
     const table = (tx as unknown as Record<RecordModel, { deleteMany(args: object): Promise<{ count: number }>; findFirst(args: object): Promise<T | null> }>)[model];
     const where = { id: input.id, tenantId: input.tenantId };
+    const { entityType, action, fields } = RECORD_TRACE[model];
+    // Eşzamanlı düzeltme satırı kilitler; kilit alındıktan sonra okunan değer silinen değerdir.
+    await tx.$queryRaw`SELECT "id" FROM ${Prisma.raw(`"${entityType}"`)} WHERE "id" = ${input.id} AND "tenantId" = ${input.tenantId} FOR UPDATE`;
     const row = await table.findFirst({ where });
     if (!row || !(await table.deleteMany({ where })).count) throw new NotFoundException(`${RECORD_LABEL[model]} kaydı bulunamadı`);
+    const values = row as Record<string, unknown>;
+    await tx.auditLog.create({
+      data: {
+        tenantId: input.tenantId, userId: input.actorUserId, action, entityType, entityId: input.id, description: `${RECORD_LABEL[model]} kaydı silindi`,
+        oldValues: Object.fromEntries(fields.map((key) => [key, traceValue(values[key])])) as Prisma.InputJsonObject, metadata: { caseId: input.caseId },
+      },
+    });
     return row;
   });
 }

@@ -8,6 +8,7 @@ import * as request from 'supertest';
 import { buildScopeApp, createScopeWorld, ScopeWorld } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditModule } from '../../audit/audit.module';
+import { removeCaseRecord } from '../../case/case-permanent-delete';
 import { CaseInstrumentModule } from '../case-instrument.module';
 
 const url = resolveTestDatabaseUrl(process.env);
@@ -81,12 +82,46 @@ describeDb('çek / senet yazımı: denetim ve iz (gerçek HTTP + PostgreSQL)', (
     expect(await trail()).toHaveLength(2);
   });
 
+  it('silme kim, hangi dosya ve silinen tür, tutar, para birimi, gün ile iz bırakır; kişi bilgisi ize yazılmaz', async () => {
+    const created = await send('post', '', { ...base(), drawerName: 'Sentetik Keşideci', drawerIdentity: '10000000146', notes: 'Sentetik not' });
+    const removed = await request(app.getHttpServer()).delete(`/case-instruments/${created.body.id}`).set('x-test-user-id', w.u.admin);
+    expect(removed.status).toBe(200);
+    expect(await rows()).toEqual([]);
+    expect((await trail())[1]).toMatchObject({
+      action: 'CASE_INSTRUMENT_DELETED', userId: w.u.admin, entityId: created.body.id, newValues: null, metadata: { caseId: w.c.c4 },
+      oldValues: { serialNo: 'SENTETIK-1', instrumentType: 'CEK', amount: '777.43', currency: 'TRY', issueDate: '2026-01-15', maturityDate: null },
+    });
+    expect(await trail()).toHaveLength(2);
+    expect(JSON.stringify(await trail())).not.toMatch(/Keşideci|10000000146|Sentetik not/);
+    // Olmayan kaydın silinmesi iz bırakmaz.
+    expect((await request(app.getHttpServer()).delete(`/case-instruments/${created.body.id}`).set('x-test-user-id', w.u.admin)).status).toBe(404);
+    expect(await trail()).toHaveLength(2);
+  });
+
+  it('ilam, kira ve teminat silmesi de aynı izi bırakır', async () => {
+    const day = new Date('2026-01-15');
+    const key = { tenantId: w.tA, caseId: w.c.c4 };
+    const cases = [
+      ['caseJudgment', 'CaseJudgment', 'CASE_JUDGMENT_DELETED', (await db.caseJudgment.create({ data: { ...key, courtName: 'Sentetik Mahkeme', decisionDate: day, judgmentAmount: 777.43, notes: 'Gizli not' } })).id, { judgmentAmount: '777.43', decisionDate: '2026-01-15' }],
+      ['caseLease', 'CaseLease', 'CASE_LEASE_DELETED', (await db.caseLease.create({ data: { ...key, startDate: day, monthlyRent: 777.43, propertyAddress: 'Gizli adres', landlordName: 'Gizli kişi' } })).id, { monthlyRent: '777.43', startDate: '2026-01-15' }],
+      ['caseCollateral', 'CaseCollateral', 'CASE_COLLATERAL_DELETED', (await db.caseCollateral.create({ data: { ...key, collateralType: 'IPOTEK', description: 'Gizli açıklama', collateralAmount: 777.43, pledgorName: 'Gizli kişi' } })).id, { collateralType: 'IPOTEK', collateralAmount: '777.43' }],
+    ] as const;
+    for (const [model, entityType, action, id, oldValues] of cases) {
+      await removeCaseRecord(db, model, { ...key, id, actorUserId: w.u.admin });
+      const found = await db.auditLog.findMany({ where: { tenantId: w.tA, entityType, entityId: id } });
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({ action, userId: w.u.admin, oldValues, metadata: { caseId: w.c.c4 } });
+      expect(JSON.stringify(found)).not.toContain('Gizli');
+    }
+  });
+
   it('iz yazılamazsa kayıt değişmez', async () => {
     const stored = await db.caseInstrument.create({ data: { ...base(), tenantId: w.tA, issueDate: new Date('2026-01-15') } as never });
     await db.$executeRawUnsafe(`ALTER TABLE "AuditLog" ADD CONSTRAINT "sentetik_senet_izi" CHECK ("action" NOT LIKE 'CASE_INSTRUMENT_%') NOT VALID`);
     try {
       expect((await send('put', `/${stored.id}`, { amount: 888.44 })).status).toBe(500);
       expect((await send('post', '', { ...base(), serialNo: 'SENTETIK-2' })).status).toBe(500);
+      expect((await request(app.getHttpServer()).delete(`/case-instruments/${stored.id}`).set('x-test-user-id', w.u.admin)).status).toBe(500);
     } finally {
       await db.$executeRawUnsafe('ALTER TABLE "AuditLog" DROP CONSTRAINT "sentetik_senet_izi"');
     }
