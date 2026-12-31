@@ -10,6 +10,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { caseTaskEscalationStatus } from '../escalation/case-task-escalation-status';
 import { isAwaitingReview } from '../task/task-review';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { isStaffSecondFinanceApprover, STAFF_SECOND_APPROVER_ACTIONS } from '../work-scope-permission/second-finance-approver';
 import { resolveWorkTaskScope } from './work-distribution';
 
 type DigestTask = {
@@ -149,6 +150,9 @@ export class WorkManagementService {
     const visible: Prisma.OfficeApprovalRequestWhereInput[] = [{ requesterUserId: actor }];
     if (direct) visible.push({ actionCode: { not: ActionCode.CLIENT_PAYOUT_POST } });
     if (payout) visible.push({ actionCode: ActionCode.CLIENT_PAYOUT_POST });
+    // S2: ikinci mali yetkili personel, onay kutusunda gördüğü para işlemlerini burada da görür.
+    const staffApprover = !direct && !payout && await isStaffSecondFinanceApprover(db, tenantId, actor);
+    if (staffApprover) visible.push({ actionCode: { in: [...STAFF_SECOND_APPROVER_ACTIONS] } });
     const pending = await db.officeApprovalRequest.findMany({
       where: { tenantId, status: 'PENDING_APPROVAL', AND: [
         { OR: visible }, { OR: [{ expiresAt: null }, { expiresAt: { gt: asOf } }] },
@@ -166,6 +170,6 @@ export class WorkManagementService {
     for (const row of pending) if (row.requesterUserId !== actor && await access.isFinanceHidden(actor, row.id)) hidden.add(row.id);
     const requests = pending.filter(row => stuck(row.id) && !hidden.has(row.id))
       .map(({ id, createdAt, actionCode }) => ({ id, actionCode, createdAt: createdAt.toISOString() }));
-    return { count: requests.length, scope: direct || payout ? 'OWN_AND_INBOX' : 'OWN', requests };
+    return { count: requests.length, scope: direct || payout || staffApprover ? 'OWN_AND_INBOX' : 'OWN', requests };
   }
 }

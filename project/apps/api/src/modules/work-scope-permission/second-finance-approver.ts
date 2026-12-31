@@ -191,7 +191,7 @@ export async function assertFinanceDecisionInTx(tx: Db, tenantId: string, approv
  * para işlemlerini onaylar. Müvekkile giden mali ileti (masraf e-postası, mali bildirim) avukat onayı ister (S34-A), dosya durumu hukuki
  * karardır: ikisi de burada yoktur. Listede olmayan tür kapalıdır. Yürütme (kesinleştirme, muhasebeye kayıt) da avukatta kalır.
  */
-const STAFF_SECOND_APPROVER_ACTIONS: ReadonlySet<string> = new Set([
+export const STAFF_SECOND_APPROVER_ACTIONS: ReadonlySet<string> = new Set([
   'CLIENT_PAYOUT_POST', 'COLLECTION_DISPOSITION_POST', 'COLLECTION_VOID', 'FINANCIAL_CASE_CLOSE', 'CLAIM_ITEM_HIGH_IMPACT_CHANGE',
   'EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'UNOWNED_EXPENSE_RECORD',
 ]);

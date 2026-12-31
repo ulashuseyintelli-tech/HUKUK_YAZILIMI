@@ -28,6 +28,7 @@ jest.mock(
   '@prisma/client',
   () => ({
     DueType: { PRINCIPAL: 'PRINCIPAL', NAFAKA: 'NAFAKA' },
+    WorkflowStage: { ENFORCEMENT: 'ENFORCEMENT' },
   }),
   { virtual: true },
 );

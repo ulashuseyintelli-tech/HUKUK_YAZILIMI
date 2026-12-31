@@ -18,6 +18,8 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG,
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
+import { AuditService } from '../../audit/audit.service';
+import { reopenSupersededFinanceApprovalsInTx } from '../../work-scope-permission/finance-authority-change';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
@@ -246,6 +248,39 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   beforeEach(async () => {
     providerCalls.length = 0;
     await appointApprovers(uM, uP2);
+  });
+
+  it('S2 yetkisi biten kişinin onayı: ofis onayı geçersizse bildirim ofis onayına, yalnız içerik onayı geçersizse içerik onayına döner; gönderilmiş bildirime dokunulmaz', async () => {
+    await withHttp(async (ctx) => {
+      const [content, office, sent] = [await advance(ctx, 's2a', 'CONTENT_APPROVED'), await advance(ctx, 's2b', 'OFFICE_APPROVED'), await advance(ctx, 's2c', 'PUBLISHED')];
+      const audit = ctx.module.get(AuditService, { strict: false });
+      const reopen = () => prisma.$transaction((tx) => reopenSupersededFinanceApprovalsInTx(tx, audit, tA, uM));
+      const published = await persisted(sent);
+      expect(await reopen()).toBe(0);
+      // İçeriği onaylayan kişi (uP2) değişir: metin ve alıcı aynı kalır.
+      await appointApprovers(uM, uP1);
+      expect(await reopen()).toBe(1);
+      const sealed = await versionRow(content);
+      expect(sealed).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', officeApprovedById: uM, contentApprovedById: null, contentApprovedAt: null, approvedRecipientEmail: recipient('s2a') });
+      expect((await versionRow(office)).status).toBe('OFFICE_APPROVED');
+      await post(ctx.http, content, 'complete-content-approval', uP1).expect(201);
+      // Ofis onayını veren kişi (uM) değişir: iki sürüm de ofis onayına, talepleriyle birlikte döner.
+      await appointApprovers(uP2, uP1);
+      expect(await reopen()).toBe(2);
+      for (const id of [content, office]) {
+        const { version, requests, audits: rows } = await persisted(id);
+        expect(version).toMatchObject({ status: 'OFFICE_APPROVAL_PENDING', officeApprovedById: null, officeApprovedAt: null, contentApprovedById: null, notificationContent: null, notificationContentHash: null, approvedRecipientEmail: null });
+        expect(requests).toEqual([expect.objectContaining({ status: 'PENDING_APPROVAL', approverUserId: null, decidedAt: null, decisionNote: expect.stringMatching(/Yeniden onay gerekir/) })]);
+        expect(rows.some((row) => row.action === 'CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_REOPENED' && row.reasonCode === 'FINANCE_AUTHORITY_ENDED')).toBe(true);
+      }
+      expect(await persisted(sent)).toEqual(published);
+      expect(await reopen()).toBe(0);
+      // Zincir yeni yetkililerle baştan tamamlanır.
+      await post(ctx.http, content, 'complete-office-approval', uP2, {}).expect(201);
+      await post(ctx.http, content, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('s2a') }).expect(201);
+      await post(ctx.http, content, 'complete-content-approval', uP1).expect(201);
+      expect((await versionRow(content)).status).toBe('CONTENT_APPROVED');
+    });
   });
 
   // ── MANAGER onaycı ofis onayını FD ucundan tamamlar (ölçüm c) ─────────────────────────────────────────────

@@ -11,6 +11,7 @@ import { PrismaClient } from '@prisma/client';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { OfficeApprovalExecutorCronService } from '../../office-approval/office-approval-executor-cron.service';
 import { SECOND_FINANCE_APPROVER_KEY } from '../second-finance-approver';
 import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
 
@@ -202,6 +203,27 @@ dbDescribe('S1–S2 — ikinci mali yetkilinin yaşam döngüsü (gerçek AppMod
     expect((await history(w.admin)).items[0]).toMatchObject({ action: 'REMOVED', reason: 'Kişinin hesabı kapatıldı.', reopenedApprovals: 1 });
   });
 
+  it('süresi kendiliğinden dolan yetki: yürütme hemen kapanır; zamanlanmış iş onayı yeniden onaya döndürür ve bitişi bir kez geçmişe yazar', async () => {
+    await assign(w.admin, L(w.partner), { validUntil: new Date(Date.now() + 3_600_000).toISOString() });
+    const [mine, his] = [await payout(), await payout()];
+    expect(await decide(w.partner, his.id)).toEqual([201, undefined]);
+    expect(await decide(w.admin, mine.id)).toEqual([201, undefined]);
+    const cron = w.app.get(OfficeApprovalExecutorCronService, { strict: false });
+    await cron.handleCron();
+    expect((await approvalOf(his.id)).status).toBe('APPROVED'); // süre sürüyor
+    const ended = new Date();
+    await db.permissionGrant.updateMany({ where: { tenantId: w.tenantId, permissionKey: SECOND_FINANCE_APPROVER_KEY, validUntil: { gt: ended } }, data: { validUntil: ended } });
+    expect((await finalize(his.id, his.body))[0]).toBe(409);
+    await cron.handleCron();
+    expect(await approvalOf(his.id)).toMatchObject({ status: 'PENDING_APPROVAL', approverUserId: null, decidedAt: null });
+    expect(await approvalOf(mine.id)).toMatchObject({ status: 'APPROVED', approverUserId: w.admin.userId });
+    const { items } = await history(w.admin);
+    expect(items[0]).toMatchObject({ action: 'REMOVED', personName: 'Sentetik ortak', reason: 'Yetkinin süresi doldu; bitiş tarihi atamada belirlenmişti.', reopenedApprovals: 1 });
+    await cron.handleCron();
+    expect((await history(w.admin)).items).toEqual(items);
+    expect(await db.auditLog.findFirstOrThrow({ where: { tenantId: w.tenantId, action: 'OFFICE_APPROVAL_REOPENED', entityId: his.id } })).toMatchObject({ userId: null });
+  });
+
   it('muhasebe personeli ikinci yetkili olabilir: ödeme, dağıtım ve masrafı onaylar; mali iletiyi onaylayamaz; rolü değişmez', async () => {
     const pay = await payout();
     const share = await disposition();
@@ -218,6 +240,10 @@ dbDescribe('S1–S2 — ikinci mali yetkilinin yaşam döngüsü (gerçek AppMod
     expect(inbox.status).toBe(200);
     const rows = new Map(inbox.body.data.map((row: { id: string; canDecide: boolean }) => [row.id, row.canDecide]));
     expect([rows.get(pay.id), rows.get(share.approvalId), rows.has(legal), rows.has(mail)]).toEqual([true, true, false, false]);
+    // "Karara bağlanamayan talepler" kutusu personel yetkiliye de onay kutusunun kapsamını gösterir.
+    await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: clerk.userId, permissionKey: 'office.tasks.view_all', scope: 'GLOBAL', effect: 'ALLOW' } }); // raporu açma izni
+    const { withoutApprover } = (await w.get(clerk, '/reports/work-management')).body.data;
+    expect([withoutApprover.scope, withoutApprover.requests.some((entry: { id: string }) => [legal, mail].includes(entry.id))]).toEqual(['OWN_AND_INBOX', false]);
     const detail = await w.get(clerk, `/office-approvals/${pay.id}`);
     expect([detail.status, detail.body.data?.canDecide, detail.body.data?.blockedReason]).toEqual([200, true, undefined]);
     for (const id of [legal, mail]) {
