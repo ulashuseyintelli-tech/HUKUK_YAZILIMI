@@ -99,7 +99,7 @@ export function ClientFinancePermissions({
 
   const save = () => run(async () => {
     const chosen = (found ?? []).filter((client) => picked.includes(client.clientId));
-    const options = { ...(until ? { validUntil: endOfDay(until) } : {}), ...(reason.trim() ? { reason: reason.trim() } : {}) };
+    const options = { ...(until ? { validUntil: endOfDay(until) } : {}), reason: reason.trim() };
     let done = 0;
     try {
       for (const client of chosen) {
@@ -122,7 +122,8 @@ export function ClientFinancePermissions({
   }, "İzin kaydedilemedi.");
 
   const revoke = (row: Row) => run(async () => {
-    await api.revokeWorkScopePermission({ personType, personId, key: financeKey(row.clientId) });
+    await api.revokeWorkScopePermission({ personType, personId, key: financeKey(row.clientId), reason: reason.trim() });
+    setReason(""); // önceki gerekçe yeni işleme taşınmaz
     await onChanged();
   }, "İzin geri alınamadı.");
 
@@ -140,6 +141,12 @@ export function ClientFinancePermissions({
       </p>
       {lockedReason && <p className="mt-1 text-[11px] text-amber-700" role="note">{lockedReason}</p>}
       {error && <p className="mt-1 text-xs text-red-600" role="alert">{error}</p>}
+      {!lockedReason && (
+        <label className="mt-1 flex items-center gap-2 text-[11px]">
+          Neden (zorunlu)
+          <input className={`${INPUT} flex-1`} aria-label="Neden" placeholder="İzni vermek ya da geri almak için yazın" maxLength={1000} value={reason} disabled={off} onChange={(e) => setReason(e.target.value)} />
+        </label>
+      )}
       {rows.length === 0 ? (
         <p className="mt-1 text-[11px] text-amber-700">Hiçbir müvekkil için izin verilmemiş; bu kişi müvekkillerin mali bilgilerini göremez.</p>
       ) : (
@@ -152,7 +159,7 @@ export function ClientFinancePermissions({
                 {row.validUntil && <span className="ml-2 text-[10px] text-muted-foreground">Bitiş: {new Date(row.validUntil).toLocaleDateString("tr-TR")}</span>}
               </span>
               {!lockedReason && (
-                <button type="button" className="text-[11px] underline disabled:opacity-50" disabled={off} onClick={() => void revoke(row)} aria-label={`${labelOf(row.clientId)} iznini geri al`}>
+                <button type="button" className="text-[11px] underline disabled:opacity-50" disabled={off || !reason.trim()} onClick={() => void revoke(row)} aria-label={`${labelOf(row.clientId)} iznini geri al`}>
                   Geri al
                 </button>
               )}
@@ -210,8 +217,7 @@ export function ClientFinancePermissions({
             <option value="DENY">{EFFECT_LABEL.DENY}</option>
           </select>
           <label className="text-[11px]">Bitiş (isteğe bağlı) <input type="date" className={INPUT} value={until} disabled={off} onChange={(e) => setUntil(e.target.value)} /></label>
-          <input className={INPUT} aria-label="Neden" placeholder="Neden (isteğe bağlı)" value={reason} disabled={off} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" className={INPUT} disabled={off || picked.length === 0} onClick={() => void save()}>
+          <button type="button" className={INPUT} disabled={off || picked.length === 0 || !reason.trim()} onClick={() => void save()}>
             {picked.length > 1 ? `${picked.length} müvekkil için izni kaydet` : "İzni kaydet"}
           </button>
           {progress && <span className="text-[11px]" role="status">{progress}</span>}

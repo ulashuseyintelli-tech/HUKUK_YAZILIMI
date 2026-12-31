@@ -56,10 +56,25 @@ dbDescribe('Soru 17 / 48 — müvekkil mali görme izni (gerçek AppModule + HTT
   });
 
   const grant = (who: Person, card: Person, clientId: string, effect: 'ALLOW' | 'DENY' = 'ALLOW', extra: object = {}) =>
-    w.post(who, '/office/view-all-permissions', { personType: 'lawyer', personId: card.lawyerId, key: FINANCE_KEY(clientId), effect, ...extra });
+    w.post(who, '/office/view-all-permissions', { personType: 'lawyer', personId: card.lawyerId, key: FINANCE_KEY(clientId), effect, reason: 'Sentetik gerekçe', ...extra });
   const revoke = (card: Person, clientId: string) =>
     w.post(w.admin, '/office/view-all-permissions/revoke', { personType: 'lawyer', personId: card.lawyerId, key: FINANCE_KEY(clientId), reason: 'Sentetik geri alma' });
   const sees = async (who: Person, caseId: string) => (await w.get(who, `/expense-requests/case/${caseId}/summary`)).status === 200;
+
+  it('S17: müvekkil mali izni gerekçesiz verilemez ve geri alınamaz; izin olduğu gibi kalır', async () => {
+    await w.appoint(w.admin);
+    const refused = [400, 'FINANCE_AUTHORITY_REASON_REQUIRED'];
+    const card = { personType: 'lawyer', personId: w.partner.lawyerId, key: FINANCE_KEY(w.a) };
+    for (const reason of [undefined, null, '', '   ']) {
+      const res = await grant(w.admin, w.partner, w.a, 'ALLOW', { reason });
+      expect([res.status, res.body.code]).toEqual(refused);
+    }
+    expect(await sees(w.partner, w.ka)).toBe(false);
+    expect((await grant(w.admin, w.partner, w.a)).status).toBe(201);
+    const res = await w.post(w.admin, '/office/view-all-permissions/revoke', card);
+    expect([res.status, res.body.code]).toEqual(refused);
+    expect(await sees(w.partner, w.ka)).toBe(true);
+  });
 
   it('izni yalnız mali yetki sahibi verir ve geri alır; müvekkil müvekkil işler, açık ret üstündür, süre dolunca kapanır, denetim izi kalır', async () => {
     await w.appoint(w.admin);

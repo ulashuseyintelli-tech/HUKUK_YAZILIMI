@@ -95,7 +95,7 @@ dbDescribe('Soru 51 (B) — altı hak, 6x6 matris (gerçek AppModule + HTTP + Po
   it('mali izin yönetimi genel yetki yönetiminden de ayrıdır: altı hakkın hepsi mali izin verdirmez, geri aldırmaz', async () => {
     await give(RIGHTS);
     for (const [path, extra] of [['', { effect: 'ALLOW' }], ['/revoke', {}]] as const) {
-      const res = await w.post(x, `/office/view-all-permissions${path}`, { personType: 'lawyer', personId: x.lawyerId, key: FINANCE_KEY(w.b), ...extra });
+      const res = await w.post(x, `/office/view-all-permissions${path}`, { personType: 'lawyer', personId: x.lawyerId, key: FINANCE_KEY(w.b), reason: 'Sentetik gerekçe', ...extra });
       expect(res.status).toBe(403);
     }
   });

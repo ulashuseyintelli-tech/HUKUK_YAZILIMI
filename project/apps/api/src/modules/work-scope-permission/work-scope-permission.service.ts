@@ -276,7 +276,7 @@ export class WorkScopePermissionService {
     const effect = this.effect(input.effect);
     if (key === SECOND_FINANCE_APPROVER_KEY && effect !== 'ALLOW') throw new BadRequestException('İkinci mali yetkili yalnız belirlenir ya da geri alınır');
     const second = key === SECOND_FINANCE_APPROVER_KEY;
-    const reason = second ? this.requiredReason(input.reason) : this.reason(input.reason);
+    const reason = this.reasonFor(key, input.reason);
     if (input.replaceExisting !== undefined && (!second || typeof input.replaceExisting !== 'boolean')) throw new BadRequestException('İzin girdisi geçersiz');
     // Girdi doğrulaması transaction AÇILMADAN önce (geçersiz girdi hiçbir kilit/sorgu üretmez).
     const validUntil = input.validUntil === undefined || input.validUntil === null ? null : this.date(input.validUntil, 'validUntil');
@@ -318,7 +318,7 @@ export class WorkScopePermissionService {
     const person = this.personRef(input);
     const key = this.key(input.key);
     const second = key === SECOND_FINANCE_APPROVER_KEY;
-    const reason = second ? this.requiredReason(input.reason) : this.reason(input.reason);
+    const reason = this.reasonFor(key, input.reason);
     return this.prisma.$transaction(async (tx) => {
       // Pasif hesabın izni de geri alınabilir (granting=false).
       const subjectUserId = await this.lockAndResolve(tx, tenantId, actorUserId, person, false, key);
@@ -504,10 +504,15 @@ export class WorkScopePermissionService {
     return value;
   }
 
-  /** İkinci mali yetkilinin atanması ve görevden alınması gerekçesiz olmaz (S2). */
-  private requiredReason(value: unknown): string {
+  /** Mali yetki gerekçesiz değişmez: ikinci mali yetkili (S2) ve müvekkil mali izni (S17). Öteki izinlerde gerekçe isteğe bağlıdır. */
+  private reasonFor(key: WorkScopeViewAllKey, value: unknown): string | null {
+    const second = key === SECOND_FINANCE_APPROVER_KEY;
+    if (!second && !clientIdOfFinanceKey(key)) return this.reason(value);
     const reason = this.reason(value)?.trim();
-    if (!reason) throw new BadRequestException({ code: 'FINANCE_AUTHORITY_REASON_REQUIRED', message: 'İkinci mali yetkiliyi belirlemek, değiştirmek ya da görevden almak için gerekçe yazın.' });
+    if (!reason) throw new BadRequestException({
+      code: 'FINANCE_AUTHORITY_REASON_REQUIRED',
+      message: second ? 'İkinci mali yetkiliyi belirlemek, değiştirmek ya da görevden almak için gerekçe yazın.' : 'Müvekkil mali iznini vermek, değiştirmek ya da geri almak için gerekçe yazın.',
+    });
     if (reason.length > 1000) throw new BadRequestException({ code: 'FINANCE_AUTHORITY_REASON_TOO_LONG', message: 'Gerekçe en çok 1000 karakter olabilir.' });
     return reason;
   }

@@ -65,8 +65,15 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Örnek' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     expect(await box.findByRole('button', { name: 'İzni kaydet' })).toBeDisabled();
+    fireEvent.click(await box.findByLabelText('Örnek Müvekkil A (şu an: Mali bilgileri görür)'));
+    // Gerekçe yazılmadan ne kaydedilir ne geri alınır.
+    for (const name of ['İzni kaydet', 'Örnek Müvekkil A iznini geri al', 'Örnek Müvekkil B iznini geri al']) expect(box.getByRole('button', { name })).toBeDisabled();
+    fireEvent.change(box.getByLabelText('Neden'), { target: { value: '   ' } });
+    expect(box.getByRole('button', { name: 'Örnek Müvekkil A iznini geri al' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(box.getByRole('button', { name: 'Örnek Müvekkil A iznini geri al' }));
-    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.client_finance.view:c1' }));
+    await waitFor(() => expect(mocked.revokeWorkScopePermission).toHaveBeenCalledWith({ ...PERSON, key: 'office.client_finance.view:c1', reason: 'Sentetik neden' }));
+    await waitFor(() => expect(box.getByLabelText('Neden')).toHaveValue(''));
     expect(mocked.setWorkScopePermission).not.toHaveBeenCalled();
   });
 
@@ -80,9 +87,10 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.click(await box.findByLabelText('Görünen müvekkilleri seç (2)'));
     expect(box.getByLabelText(/Örnek Müvekkil C \(şu an/)).not.toBeChecked();
     expect(box.getByText(/sonradan eklenen müvekkilleri kapsamaz/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(box.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
     await waitFor(() => expect(mocked.setWorkScopePermission).toHaveBeenCalledTimes(2));
-    expect(mocked.setWorkScopePermission.mock.calls.map(([body]) => body)).toEqual(['c1', 'c2'].map((id) => ({ ...PERSON, key: `office.client_finance.view:${id}`, effect: 'ALLOW' })));
+    expect(mocked.setWorkScopePermission.mock.calls.map(([body]) => body)).toEqual(['c1', 'c2'].map((id) => ({ ...PERSON, key: `office.client_finance.view:${id}`, effect: 'ALLOW', reason: 'Sentetik neden' })));
   });
 
   it('toplu kayıtta ilk redde durur; kaçının kaydedildiğini yazar, kalanlar işaretli kalır', async () => {
@@ -94,6 +102,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.click(box().getByRole('button', { name: 'Ara' }));
     fireEvent.click(await screen.findByLabelText('Görünen müvekkilleri seç (2)'));
     mocked.getWorkScopePermissions.mockResolvedValue(state([{ clientId: 'c1', clientName: 'Örnek Müvekkil A', effect: 'ALLOW', validUntil: null }]));
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(screen.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/2 müvekkilden 1 tanesinin izni kaydedildi.*Örnek Müvekkil B.*Müvekkil bulunamadı/);
     expect(mocked.setWorkScopePermission).toHaveBeenCalledTimes(2);
@@ -108,6 +117,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.change(box.getByLabelText('Müvekkil ara'), { target: { value: 'Örnek' } });
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     fireEvent.click(await box.findByLabelText('Örnek Müvekkil A'));
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(box.getByRole('button', { name: 'İzni kaydet' }));
     expect(await box.findByRole('alert')).toHaveTextContent('Bu işlem için yönetici hesabı gerekir.');
     expect(box.getByText(/Hiçbir müvekkil için izin verilmemiş/)).toBeInTheDocument();
@@ -152,6 +162,7 @@ describe('Soru 17 — müvekkil bazında mali görme izni', () => {
     fireEvent.click(box.getByRole('button', { name: 'Ara' }));
     fireEvent.click(await screen.findByLabelText('Görünen müvekkilleri seç (2)'));
     mocked.getWorkScopePermissions.mockRejectedValue(down);
+    fireEvent.change(screen.getByLabelText('Neden'), { target: { value: 'Sentetik neden' } });
     fireEvent.click(screen.getByRole('button', { name: '2 müvekkil için izni kaydet' }));
     expect(await screen.findByText(/2 müvekkilden 1 tanesinin izni kaydedildi/)).toBeInTheDocument();
     expect(screen.getByLabelText('Örnek Müvekkil B')).toBeChecked();
