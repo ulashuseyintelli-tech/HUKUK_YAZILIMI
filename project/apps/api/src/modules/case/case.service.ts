@@ -36,7 +36,7 @@ import { loadCaseClaimSummaries } from "./case-claim-total";
 import { canChangeCaseClientVisibility, lockCaseClientVisibilityActor } from "./case-client-visibility";
 import { CreateCaseDto, CreateDueDto, UpdateCaseDto, UpdateDueDto, CaseSubCategory, Currency, DueDto, DueType, InterestType, CaseInstrumentInputDto, CaseInstrumentSource, CaseStaffInputDto } from "./dto/case.dto";
 import { Prisma, LegalCaseStatus, InterestType as PrismaInterestType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode, type OfficeApprovalRequest } from "@prisma/client";
-import { buildMinimumRecoveryDue, isMinimumRecoveryReference } from "./minimum-recovery-claim";
+import { assertMinimumRecoveryUnchanged, buildMinimumRecoveryDue, isMinimumRecoveryReference, minimumRecoveryRequestOf } from "./minimum-recovery-claim";
 import { MINIMUM_RECOVERY_KIND, PROPOSAL_STATUS } from "../interest-engine/rates/rate-candidates";
 import { mapDueTypeToClaimItemType, buildClaimItemData } from "./due-to-claim-item.mapper";
 import { AttorneyFeeBasis, assertAttorneyFeeBasisMatchesItemType } from "../claim-item/attorney-fee-basis";
@@ -5382,6 +5382,7 @@ export class CaseService {
       const currency = data.currency === undefined ? caseRow.currency : data.currency;
       assertCaseClaimCurrency(caseRow.currency, currency);
       await this.assertSingleMinimumRecoveryInTx(tx, tenantId, caseId, data.sourceDocumentNo, true);
+      await this.assertMinimumRecoveryCurrentInTx(tx, tenantId, caseId, data);
       await assertNafakaMonthFree(tx, tenantId, caseId, data.nafakaPeriodKey);
 
       // S24: büro tercihi talebe yazılır; onaylayan gerekçeyi görür
@@ -5418,18 +5419,38 @@ export class CaseService {
   async requestMinimumRecovery(tenantId: string, caseId: string, input: { claimItemId: string; year: number }, actorUserId: string): Promise<CaseDueCreateRequestResult> {
     // Yetkisiz hesap, alacağın durumunu ret iletisinden öğrenmesin
     await this.prisma.$transaction((tx) => this.assertDueWriteAuthorityInTx(tx, tenantId, caseId, actorUserId));
-    const claim = await this.prisma.claimItem.findFirst({
+    return this.createDue(tenantId, caseId, await this.currentMinimumRecoveryDue(this.prisma, tenantId, caseId, input), actorUserId);
+  }
+
+  /**
+   * Asgari giderim kalemini alacağın ve onaylı ilanın o andaki kaydından kurar; koşul sağlanmıyorsa reddeder.
+   *
+   * <remarks>Çağrıldığı yerler: CaseService.requestMinimumRecovery(), CaseService.assertMinimumRecoveryCurrentInTx()</remarks>
+   */
+  private async currentMinimumRecoveryDue(db: Prisma.TransactionClient, tenantId: string, caseId: string, input: { claimItemId: string; year: number }): Promise<CreateDueDto> {
+    const claim = await db.claimItem.findFirst({
       where: { id: input.claimItemId, caseId, tenantId },
       select: { id: true, status: true, itemType: true, currency: true, interestTypeCode: true, interestStartDate: true, ttk1530Terms: true },
     });
     if (!claim) throw new NotFoundException("Alacak kalemi bulunamadı");
-    const office = await this.prisma.office.findUnique({ where: { tenantId }, select: { id: true } });
-    const approved = office && await this.prisma.rateProposal.findFirst({
+    const office = await db.office.findUnique({ where: { tenantId }, select: { id: true } });
+    const approved = office && await db.rateProposal.findFirst({
       where: { tenantId: office.id, kind: MINIMUM_RECOVERY_KIND, status: PROPOSAL_STATUS.APPROVED, validFrom: new Date(Date.UTC(input.year, 0, 1)) },
       orderBy: { decidedAt: "desc" },
       select: { amount: true, sourceRef: true },
     });
-    return this.createDue(tenantId, caseId, buildMinimumRecoveryDue(claim, input.year, approved, turkeyToday()), actorUserId);
+    return buildMinimumRecoveryDue(claim, input.year, approved, turkeyToday());
+  }
+
+  /**
+   * Giderim kalemi yalnız alacağın ve ilanın bugünkü kaydıyla aynıysa istenir ve uygulanır: talepten sonra alacağın türü,
+   * koşulu, durumu ya da yılın tutarı değiştiyse onay borca kalem eklemez. Yürütmede dosya kilidi alınmış olmalıdır.
+   *
+   * <remarks>Çağrıldığı yerler: CaseService.createDue(), CaseService.applyApprovedDueCreateInTx()</remarks>
+   */
+  private async assertMinimumRecoveryCurrentInTx(tx: Prisma.TransactionClient, tenantId: string, caseId: string, due: CreateDueDto): Promise<void> {
+    const request = minimumRecoveryRequestOf(due);
+    if (request) assertMinimumRecoveryUnchanged(due, await this.currentMinimumRecoveryDue(tx, tenantId, caseId, request));
   }
 
   /** Aynı alacak için ikinci asgari giderim istenmez; talepte bekleyen onaya da bakılır. */
@@ -5485,6 +5506,7 @@ export class CaseService {
     const normalizedInterest = this.normalizeDueInterestForWrite(data, req.requesterUserId);
     assertCaseClaimCurrency(caseRow.currency, intent.due.currency);
     await this.assertSingleMinimumRecoveryInTx(tx, req.tenantId, intent.caseId, data.sourceDocumentNo, false);
+    await this.assertMinimumRecoveryCurrentInTx(tx, req.tenantId, intent.caseId, data);
     await assertNafakaMonthFree(tx, req.tenantId, intent.caseId, data.nafakaPeriodKey);
 
     const created = await this.writeDueWithBridgeInTx(tx, req.tenantId, intent.caseId, data, intent.due.currency, normalizedInterest, req.requesterUserId);
