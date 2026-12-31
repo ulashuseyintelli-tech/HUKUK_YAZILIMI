@@ -218,6 +218,8 @@ const KAYIT_DUGMESI = "px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-
 
 interface Props {
   caseId: string;
+  /** Dosyanın döviz talep biçimi; alacak Türk Lirasına çevrildiyse ödeme kuru penceresi TL ödemeye kur istemez. */
+  fxClaimForm?: string | null;
   /** PR-5a: salt görüntüleme — tüm mutation aksiyonları (ekle/sil/yeniden-hesapla) gizlenir. */
   readOnly?: boolean;
   /** PR-5c: per-item metadata-only düzenleme (amount/itemType kilitli; readOnly ile kompoze edilir). */
@@ -227,6 +229,7 @@ interface Props {
 
 export function ClaimItemPanel({
   caseId,
+  fxClaimForm,
   readOnly = false,
   metadataEdit = false,
   onMetadataEditSuccess,
@@ -957,7 +960,7 @@ export function ClaimItemPanel({
         if (recordTarget.tur === "GIDERIM") return <MinimumRecoveryModal {...ortak} caseId={caseId} />;
         if (recordTarget.tur === "ILAM") return <JudgmentInterestModal {...ortak} />;
         if (recordTarget.tur === "TTK1530") return <Ttk1530Modal {...ortak} />;
-        if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} />;
+        if (recordTarget.tur === "KUR") return <PaymentConversionModal {...ortak} caseId={caseId} fxClaimForm={fxClaimForm} />;
         return <FeeDayModal {...ortak} />;
       })()}
 

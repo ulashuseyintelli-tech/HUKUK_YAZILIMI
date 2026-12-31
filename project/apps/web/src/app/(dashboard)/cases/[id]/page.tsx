@@ -3455,6 +3455,7 @@ export default function CaseDetailPage() {
                 <div className="mt-2">
                   <ClaimItemPanel
                     caseId={caseData.id}
+                    fxClaimForm={caseData.fxClaimForm}
                     readOnly
                     metadataEdit
                     onMetadataEditSuccess={refreshClaimItemMetadataDependentViews}
