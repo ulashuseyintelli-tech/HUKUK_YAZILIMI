@@ -82,6 +82,7 @@ export function executionStatusLabel(executionStatus: string, actionCode = ""): 
  */
 const FIXED_REASON_LABELS: Record<string, string> = {
   "ClaimItem high-impact update requires K4 four-eyes approval.": "Yüksek etkili alacak kalemi değişikliği; iki kişi onayı gerekir.",
+  "Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.": "Onaylı tahsilatın iptali; iki kişi onayı gerekir.",
   "ClaimItem delete/cancel requires K4 four-eyes approval.": "Alacak kalemi iptali; iki kişi onayı gerekir.",
 };
 

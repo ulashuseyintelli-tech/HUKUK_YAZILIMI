@@ -226,7 +226,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
                 title="Talep edilen değişiklik (talep anındaki kayıt)"
                 actionCode={detail.actionCode}
                 savedIntent={detail.savedIntent}
-                context={{ financeVisibility: detail.financeVisibility }}
+                context={{ financeVisibility: detail.financeVisibility, displayContext: detail.displayContext }}
                 copyAriaLabel="savedIntent kopyala"
               />
             </div>
@@ -236,7 +236,7 @@ export function OfficeApprovalDetailDrawer({ requestId, onClose, onDecided }: Pr
                 title="Onaylayanın değiştirdiği niyet (değişiklikle onay)"
                 actionCode={detail.actionCode}
                 savedIntent={detail.replacementSavedIntent}
-                context={{ financeVisibility: detail.financeVisibility }}
+                context={{ financeVisibility: detail.financeVisibility, displayContext: detail.displayContext }}
                 copyAriaLabel="replacementSavedIntent kopyala"
               />
             )}

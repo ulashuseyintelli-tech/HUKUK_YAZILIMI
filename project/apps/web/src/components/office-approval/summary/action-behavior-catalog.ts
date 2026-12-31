@@ -59,6 +59,11 @@ export const ACTION_BEHAVIOR_CATALOG: Record<string, string[]> = {
     "Onay sonrası dağıtım post edilmeye hazır hale gelir.",
     "Post aşamasında müvekkil/caseClient payable, kesinti, masraf/mahsup satırları kesinleşir.",
   ],
+  COLLECTION_VOID: [
+    "Tahsilat iptal edilir ve ters kaydı yazılır; tutar dosyanın borcundan düşülmüş sayılmaz. Bankadan para iadesi yapılmaz.",
+    "Onay verilene kadar tahsilat ve dosyanın borcu değişmez.",
+    "Dosya bu arada kapandıysa ya da tahsilat değiştiyse iptal uygulanmaz.",
+  ],
   FINANCIAL_CASE_CLOSE: [
     "Dosya finansal kapanış statüsüne geçirilir.",
     "Onay verilene kadar dosya statüsü değişmez.",
