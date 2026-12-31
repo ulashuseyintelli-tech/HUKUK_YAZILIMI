@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { IsNumber, IsOptional, IsString } from 'class-validator';
 import { ClaimEngineService, ClassificationResult, RoutingResult, GeneratedClaimItem, ValidationResult } from './claim-engine.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -28,8 +29,14 @@ export class ValidateCaseDto {
 }
 
 export class CalculatePenaltyDto {
+  @IsString()
   calculatorName: string;
+
+  @IsNumber()
   principalAmount: number;
+
+  @IsOptional()
+  @IsNumber()
   customRate?: number;
 }
 
@@ -120,7 +127,7 @@ export class ClaimEngineController {
     return this.claimEngineService.getCommunicationSuggestions(caseType);
   }
 
-  // Ceza/tazminat hesapla
+  // Ceza/tazminat hesapla. Gövde alanları doğrulanır: süsleme yokken üretim doğrulaması dolu gövdeyi reddediyordu.
   @AllowViewerReadOnlyPost() // saf: ceza hesabı — DB yazma / denetim izi / dış çağrı yok (servis kaynağı yan etki haritası)
   @Post('calculate-penalty')
   calculatePenalty(@Body() dto: CalculatePenaltyDto): { amount: number } {

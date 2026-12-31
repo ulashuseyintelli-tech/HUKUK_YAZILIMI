@@ -7,6 +7,7 @@ import { postageAmountOn } from '../tariff/postage-on';
 import { enforcementAttorneyFee, type EnforcementAttorneyFee } from './attorney-fee-tariff';
 import { collectionFeeEstimate, type CollectionFeeEstimate } from './collection-fee';
 import { FEE_PROFILE_CASE_TYPE_BY_TAKIP_TURU } from './fee-case-type';
+import { penaltyAmount, type PenaltyAmount } from './penalty-amount';
 import type {
   ITariffRepository,
   Tariff,
@@ -346,14 +347,30 @@ export class FeeEngineService implements OnModuleInit {
     return null;
   }
 
+  /** Yılın tarifesi; yoksa 422. Tutar yerine 0 verilmez. Callers: getPostageAmount(), calculatePenaltyDetailed(). */
+  private requireTariff(tariffYear?: number): Tariff {
+    const tariff = this.getTariff(tariffYear);
+    if (tariff) return tariff;
+    throw new UnprocessableEntityException({
+      code: 'TARIFF_NOT_FOUND',
+      message: `${tariffYear ?? this.getCurrentTariffYear()} yılı harç ve masraf tarifesi kayıtlı değil; tutar hesaplanamadı. Büronun mali yetkilisi yılın tarifesini onaylamalıdır.`,
+    });
+  }
+
+  private tariffItemMissing(label: string): UnprocessableEntityException {
+    return new UnprocessableEntityException({ code: 'TARIFF_ITEM_MISSING', message: `Yılın tarifesinde ${label} kayıtlı değil; tutar hesaplanamadı.` });
+  }
+
   /**
-   * Tebligat ücretini getir
+   * Tebligat ücretini getir; tarifede tutar yoksa hata verir, 0 dönmez.
+   *
+   * <remarks>Çağrıldığı yerler: ürün kodunda çağıran yok (yalnız birim sınaması)</remarks>
    */
   getPostageAmount(postageType: string, tariffYear?: number): number {
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return 0;
-    
-    return postageAmountOn(tariff.postage[postageType], this.postageDayOf(tariff.year)) || 0;
+    const tariff = this.requireTariff(tariffYear);
+    const amount = postageAmountOn(tariff.postage[postageType], this.postageDayOf(tariff.year));
+    if (amount == null) throw this.tariffItemMissing('bu tebligat türünün ücreti');
+    return amount;
   }
 
   /** Gün verilmeyen soruda ücretin günü: içinde bulunulan yılda bugün, geçmiş yılda yılın son günü. Caller: tebligat ücreti okuyan yollar. */
@@ -362,7 +379,9 @@ export class FeeEngineService implements OnModuleInit {
   }
 
   /**
-   * Ceza/tazminat hesapla
+   * Ceza/tazminat tutarı; tarife, ceza kalemi ya da oran yoksa hata verir, 0 dönmez.
+   *
+   * <remarks>Çağrıldığı yerler: ürün kodunda çağıran yok (yalnız birim sınaması); uç calculatePenaltyDetailed() kullanır</remarks>
    */
   calculatePenalty(
     penaltyType: string,
@@ -370,16 +389,18 @@ export class FeeEngineService implements OnModuleInit {
     customRate?: number,
     tariffYear?: number,
   ): number {
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return 0;
-    
-    const penalty = tariff.penalties[penaltyType];
-    if (!penalty) return 0;
-    
-    const rate = customRate ?? penalty.defaultRate;
-    const effectiveRate = penalty.maxRate ? Math.min(rate, penalty.maxRate) : rate;
-    
-    return Math.round(principalAmount * effectiveRate * 100) / 100;
+    return this.calculatePenaltyDetailed(penaltyType, principalAmount, customRate, tariffYear).amount;
+  }
+
+  /**
+   * Ceza/tazminat tutarı ve gerçekten uygulanan oran.
+   *
+   * <remarks>Çağrıldığı yerler: FeeEngineController.calculatePenalty() → POST /fee-engine/calculate-penalty; calculatePenalty()</remarks>
+   */
+  calculatePenaltyDetailed(penaltyType: string, principalAmount: number, customRate?: number, tariffYear?: number): PenaltyAmount {
+    const penalty = this.requireTariff(tariffYear).penalties?.[penaltyType];
+    if (!penalty) throw this.tariffItemMissing('bu ceza türü');
+    return penaltyAmount(principalAmount, customRate, penalty, () => this.tariffItemMissing('bu ceza türünün oranı'));
   }
 
   /**
