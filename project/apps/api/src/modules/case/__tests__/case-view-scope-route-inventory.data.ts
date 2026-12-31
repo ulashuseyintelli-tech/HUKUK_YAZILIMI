@@ -25,6 +25,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /accounting-journal/financial-statements", "KAPILI", ""],
   ],
   "accounting-journal/accounting-journal-manual-adjustment.controller.ts": [
+    ["GET /accounting-journal/cases/:caseId/manual-adjustments", "KAPILI", ""],
     ["POST /accounting-journal/entries/manual-adjustments", "KAPILI_ICERDE", "accounting-journal/accounting-journal-manual-adjustment.service.ts::createManualAdjustment"],
   ],
   "accounting-journal/accounting-journal-reversal.controller.ts": [

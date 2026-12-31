@@ -148,7 +148,7 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
       [setB, (value) => `/client-statement-sets/${value}/monthly-delivery/reopen`, {}],
       [id('block:KB'), (value) => `/expense-block-reasons/${value}/resolve`, {}],
       [id('block:KB'), (value) => `/expense-block-reasons/${value}/cancel`, {}],
-      [id('journal-CLIENT_PAYOUT_RECORDED:KB'), (value) => `/accounting-journal/entries/${value}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi' }],
+      [id('journal-CLIENT_PAYOUT_RECORDED:KB'), (value) => `/accounting-journal/entries/${value}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi', caseId: MISSING, evidenceRef: MISSING }],
     ];
     const go = (who: Person, path: string, body: object | null) => (body ? w.post(who, path, body) : w.get(who, path));
     const differs: string[] = [];
@@ -180,7 +180,7 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
       lines: { create: [1, 2].map((lineNo) => ({ tenantId: w.tenantId, lineNo, accountCode: lineNo === 1 ? 'CLIENT_PAYABLE' as const : 'CASH_CLEARING' as const, direction: lineNo === 1 ? 'DEBIT' as const : 'CREDIT' as const, amount: 5, caseId: far, clientId: w.a })) },
     } })).id;
     const targets: Array<[string[], (value: string) => string, object | null]> = [
-      [[id('journal-CLIENT_PAYOUT_RECORDED:KB'), farJournal], (value) => `/accounting-journal/entries/${value}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi' }],
+      [[id('journal-CLIENT_PAYOUT_RECORDED:KB'), farJournal], (value) => `/accounting-journal/entries/${value}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi', caseId: MISSING, evidenceRef: MISSING }],
       [[id('statement:KB'), farStatement], (value) => `/client-statements/${value}`, null],
       [[id('statement:KB'), farStatement], (value) => `/client-statements/${value}/void`, { note: 'Sentetik' }],
       [[id('block:KB'), farBlock], (value) => `/expense-block-reasons/${value}/resolve`, {}],

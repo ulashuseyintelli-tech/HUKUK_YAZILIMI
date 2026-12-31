@@ -531,7 +531,7 @@ describe('buildAccountingLedgerDryRunReport', () => {
   });
 
   it('S16-A: kasayı borçlandırmış eski dağıtım fişi fark sayılmaz; yeni fişin beklenen borç bacağı ara hesaptır', () => {
-    const sources = { tenantId: 'tenant-1', dispositionLines: [dispositionLine({ id: 'dl-old', amount: D('777.43') })], clientPayouts: [], clientOffsets: [], balanceLedgerRows: [] };
+    const sources = { tenantId: 'tenant-1', dispositionLines: [dispositionLine({ id: 'dl-old', amount: D(777.43) })], clientPayouts: [], clientOffsets: [], balanceLedgerRows: [] };
     const [expected] = buildAccountingLedgerDryRunReport(sources).entries;
     expect(expected.lines.map((line) => line.accountCode)).toEqual(['CASE_COLLECTION_CLEARING', 'CLIENT_PAYABLE']);
     const legacy = persistedJournalEntryFromDryRun(expected, {

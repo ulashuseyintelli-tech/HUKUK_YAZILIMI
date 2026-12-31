@@ -1,7 +1,7 @@
 import { OfficeApprovalRequest } from '@prisma/client';
 import { OfficeApprovalDetailDto, toDetailDto } from './dto/office-approval.dto';
 import { CLIENT_FINANCE_HIDDEN_NOTICE } from '../work-scope-permission/client-finance-scope';
-import { hiddenLedgerIntent } from './ledger-correction-visibility';
+import { hiddenLedgerIntent, ledgerEffectHiddenNotice } from './ledger-correction-visibility';
 import type { OfficeApprovalDisplayContextDto } from './office-approval-display-context.service';
 
 type JsonRecord = Record<string, unknown>;
@@ -56,7 +56,7 @@ export function toDetailDtoForViewer(
   if (context.ledgerEffectHidden || context.clientFinanceHidden) {
     return {
       ...dto,
-      savedIntent: hiddenLedgerIntent(dto.savedIntent, context.clientFinanceHidden ? CLIENT_FINANCE_HIDDEN_NOTICE : undefined),
+      savedIntent: hiddenLedgerIntent(dto.savedIntent, context.clientFinanceHidden ? CLIENT_FINANCE_HIDDEN_NOTICE : ledgerEffectHiddenNotice(request)),
       replacementSavedIntent: null,
       // Özet, bilinen alanlarla tutarı deneyerek buldurur; karar notu serbest metindir ve tutar taşıyabilir.
       payloadHash: null,

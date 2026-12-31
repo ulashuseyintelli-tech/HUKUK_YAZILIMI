@@ -12,10 +12,12 @@ import { AccountingJournalReversalService } from './accounting-journal-reversal.
 import { AccountingJournalTrialBalanceController } from './accounting-journal-trial-balance.controller';
 import { AccountingJournalTrialBalanceService } from './accounting-journal-trial-balance.service';
 import { AccountingJournalWriterService } from './accounting-journal.writer';
+import { AuditModule } from '../audit/audit.module';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
+import { OfficeApprovalModule } from '../office-approval/office-approval.module';
 
 @Module({
-  imports: [CaseViewScopeModule, PrismaModule],
+  imports: [AuditModule, CaseViewScopeModule, OfficeApprovalModule, PrismaModule],
   controllers: [
     AccountingJournalTrialBalanceController,
     AccountingJournalCutoverReadinessController,

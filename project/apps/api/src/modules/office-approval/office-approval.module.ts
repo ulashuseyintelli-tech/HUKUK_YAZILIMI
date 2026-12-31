@@ -13,7 +13,7 @@ import { PayoutApprovalPolicy } from './client-payout-approval.policy';
 import { ClientFinancialDisclosureApprovalPolicy } from './client-financial-disclosure-approval.policy';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { DomainEventIngestModule } from '../icrabot/domain-event-ingest';
-import { AccountingJournalWriterService } from '../accounting-journal';
+import { AccountingJournalWriterService } from '../accounting-journal/accounting-journal.writer';
 import { AuditModule } from '../audit/audit.module';
 import { OfficeF01AuthorizationGuard } from './office-f01-authorization.guard';
 import { OfficeApprovalDisplayContextService } from './office-approval-display-context.service';

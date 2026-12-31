@@ -23,6 +23,11 @@ export const ADVANCE_OFFSET_SPLIT_ACTION_CODE = 'ADVANCE_OFFSET_SPLIT';
 /** Soru 14 (A): müvekkili kalmamış dosyanın gideri. Hedef dosyadır; ilgilisi büronun BÜTÜN müvekkilleridir. */
 export const UNOWNED_EXPENSE_ACTION_CODE = 'UNOWNED_EXPENSE_RECORD';
 export const UNOWNED_EXPENSE_TARGET_TYPE = 'UNOWNED_EXPENSE_CASE';
+/** Owner kararı S16-A (31.12.2026): elle yevmiye fişi (hedef, talebin yineleme anahtarı) ve elle fişin ters kaydı (hedef, fiş). */
+export const MANUAL_JOURNAL_ENTRY_ACTION_CODE = 'MANUAL_JOURNAL_ENTRY';
+export const MANUAL_JOURNAL_ENTRY_TARGET_TYPE = 'MANUAL_JOURNAL_ENTRY_DRAFT';
+export const JOURNAL_ENTRY_REVERSAL_ACTION_CODE = 'JOURNAL_ENTRY_REVERSAL';
+export const JOURNAL_ENTRY_REVERSAL_TARGET_TYPE = 'ACCOUNTING_JOURNAL_ENTRY';
 
 const LEDGER_CORRECTIONS: Readonly<Record<string, string>> = {
   [EXPENSE_PAYMENT_CORRECTION_ACTION_CODE]: EXPENSE_PAYMENT_CORRECTION_TARGET_TYPE,
@@ -30,7 +35,11 @@ const LEDGER_CORRECTIONS: Readonly<Record<string, string>> = {
   [ADVANCE_DIFFERENCE_ACTION_CODE]: ADVANCE_DIFFERENCE_TARGET_TYPE,
   [ADVANCE_OFFSET_SPLIT_ACTION_CODE]: BALANCE_LEDGER_OWNER_TARGET_TYPE,
   [UNOWNED_EXPENSE_ACTION_CODE]: UNOWNED_EXPENSE_TARGET_TYPE,
+  [MANUAL_JOURNAL_ENTRY_ACTION_CODE]: MANUAL_JOURNAL_ENTRY_TARGET_TYPE,
+  [JOURNAL_ENTRY_REVERSAL_ACTION_CODE]: JOURNAL_ENTRY_REVERSAL_TARGET_TYPE,
 };
+export const isJournalCorrection = (req: Pick<OfficeApprovalRequest, 'actionCode'>): boolean =>
+  req.actionCode === MANUAL_JOURNAL_ENTRY_ACTION_CODE || req.actionCode === JOURNAL_ENTRY_REVERSAL_ACTION_CODE;
 export const isLedgerCorrection = (req: Pick<OfficeApprovalRequest, 'actionCode'>): boolean =>
   Object.prototype.hasOwnProperty.call(LEDGER_CORRECTIONS, req.actionCode);
 export const hasLedgerCorrectionTarget = (req: Pick<OfficeApprovalRequest, 'actionCode' | 'targetType'>): boolean =>

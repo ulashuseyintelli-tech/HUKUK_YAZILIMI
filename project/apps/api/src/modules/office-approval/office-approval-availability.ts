@@ -6,6 +6,7 @@ import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
+import { isJournalCorrection } from './ledger-correction-approval';
 import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
 import { isClientFinanceApproval, readApprovalCaseAccess } from './office-approval-case-scope';
@@ -116,7 +117,8 @@ export async function readApprovalAvailability(
           continue;
         }
         if (await ledgerEffectHiddenFrom(db, scope, req, user.id)) {
-          withoutExpenseAccess = true;
+          if (isJournalCorrection(req)) withoutFinanceAccess = true;
+          else withoutExpenseAccess = true;
           continue;
         }
         if (user.id === actorId && !authorized) viaDelegation = true;

@@ -18,6 +18,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /accounting-journal/financial-statements": "ICERDE",
   },
   "accounting-journal/accounting-journal-manual-adjustment.controller.ts": {
+    "GET /accounting-journal/cases/:caseId/manual-adjustments": "DEKORATOR",
     "POST /accounting-journal/entries/manual-adjustments": "accounting-journal/accounting-journal-manual-adjustment.service.ts::createManualAdjustment",
   },
   "accounting-journal/accounting-journal-reversal.controller.ts": {

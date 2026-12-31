@@ -917,7 +917,7 @@ export class OfficeApprovalService {
     // Y-8: dosya görme kapsamı aktör satırları kilitliyken, öteki kurallardan ve ilk yazmadan ÖNCE yeniden okunur.
     await this.assertCaseVisible(req, approverUserId, tx);
     // R06b: etkisini göremediği avans düzeltmesine kimse karar veremez (ekrandaki `canDecide` ile aynı kural).
-    if (await ledgerEffectHiddenFrom(tx, this.caseScope, req, approverUserId)) throw ledgerEffectHiddenRefusal();
+    if (await ledgerEffectHiddenFrom(tx, this.caseScope, req, approverUserId)) throw ledgerEffectHiddenRefusal(req);
     // Görme denetiminden sonra: gizli talebin varlığı bu retle öğrenilemez.
     if (financeGrant) await assertFinanceDecisionInTx(tx, req.tenantId, approverUserId);
     // B03-b: karar okumaya hizalıdır — talep eden ve karar veren TEK kanıtlı kişi olmalıdır (ekrandaki `canDecide` ile aynı

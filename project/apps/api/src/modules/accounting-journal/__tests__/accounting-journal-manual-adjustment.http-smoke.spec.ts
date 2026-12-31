@@ -64,6 +64,7 @@ function validBody(overrides: Record<string, unknown> = {}) {
     idempotencyKey: 'manual-adjustment-1',
     sourceName: 'ops-correction',
     reason: 'Correct opening client balance error',
+    caseId: 'case-1',
     evidenceRef: 'EV-1',
     amount: '10.00',
     currency: 'TRY',
@@ -75,14 +76,8 @@ function validBody(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function successResult(status: 'CREATED' | 'REPLAYED' = 'CREATED') {
-  return {
-    status,
-    journalEntryId: 'journal-manual-1',
-    idempotencyKey: 'acct-journal:v1:tenant-auth:ACCOUNTING_JOURNAL_ENTRY:manual-adjustment-1:manual-adjustment:v1',
-    sourceVersion: 'manual-adjustment:v1',
-    lineCount: 2,
-  };
+function successResult() {
+  return { status: 'PENDING_APPROVAL', officeApprovalRequestId: 'approval-1', message: 'Onay talebi oluşturuldu.' };
 }
 
 function classGuards(): any[] {
@@ -201,19 +196,17 @@ describe('AccountingJournalManualAdjustmentController HTTP smoke', () => {
       .send(validBody())
       .expect(201);
 
-    expect(response.body).toEqual(successResult('CREATED'));
+    expect(response.body).toEqual(successResult());
   });
 
-  it('replay response service contract temel alanlarini tasir', async () => {
-    service.createManualAdjustment.mockResolvedValueOnce(successResult('REPLAYED'));
-
-    const response = await request(app.getHttpServer())
+  it.each([['evidenceRef', undefined], ['evidenceRef', '  '], ['caseId', undefined]])('S16-A: %s verilmezse (%s) 400 doner ve service cagrilmaz', async (field, value) => {
+    await request(app.getHttpServer())
       .post('/accounting-journal/entries/manual-adjustments')
       .set('Authorization', `Bearer ${partnerToken}`)
-      .send(validBody())
-      .expect(201);
+      .send(validBody({ [field]: value }))
+      .expect(400);
 
-    expect(response.body).toEqual(successResult('REPLAYED'));
+    expect(service.createManualAdjustment).not.toHaveBeenCalled();
   });
 
   it('missing required reason 400 doner ve manual adjustment service cagrilmaz', async () => {
