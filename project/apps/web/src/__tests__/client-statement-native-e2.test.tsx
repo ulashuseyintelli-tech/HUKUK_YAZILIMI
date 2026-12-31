@@ -93,14 +93,17 @@ describe('E2 set UI and canonical client context', () => {
     expect(screen.queryByText('Aylık teslimin kayıtlı sonucu doğrulandı.')).not.toBeInTheDocument();
   });
 
-  it('gönderim anahtarı kapalıyken olağan tekrar nedeni yazar, başarı ya da genel hata göstermez (Y-72)', async () => {
+  it('S34 (A): hiç gönderilmemiş set avukat onayı ister; kutu işaretlenmeden istek çıkmaz, gönderim kapalıysa neden yazılır (Y-72)', async () => {
     api.list.mockResolvedValue([{ ...fixture, artifactOutcome: 'COMPLETE', deliveries: [{ status: 'FAILED', attempts: 0, nextRetryAt: '2026-11-01T01:00:00Z', sentAt: null }] }]);
-    api.retry.mockResolvedValue({ enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED' } });
-    mount(); await screen.findByText(/Aylık teslim: Gönderim kapalıyken bekletildi, hiç denenmedi/);
+    api.reopen.mockResolvedValue({ enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED' } });
+    mount(); await screen.findByText(/Aylık teslim: Avukat onayı bekliyor, hiç gönderilmedi/);
     expect(screen.queryByText(/Başarısız/)).not.toBeInTheDocument();
-    // Alıcı adresi sonradan değişmişse olağan tekrar gönderemez; tek yol yeniden açmadır, düğme bu yüzden kalır.
-    expect(screen.getByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    expect(screen.queryByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'İncele ve onayla' }));
+    const send = screen.getByRole('button', { name: 'Onayla ve gönder' }); fireEvent.click(send); expect(api.reopen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(send);
+    await waitFor(() => expect(api.reopen).toHaveBeenCalledTimes(1)); expect(api.reopen).toHaveBeenCalledWith('set1', true);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi'));
   });
 
@@ -138,14 +141,11 @@ describe('E2 set UI and canonical client context', () => {
   it('hiç denenmemiş (bekletilen) sette aynı neden, setin yenilenebileceğini söyler', async () => {
     api.list.mockResolvedValue([{ ...fixture, deliveries: [{ status: 'FAILED', attempts: 0, nextRetryAt: null, sentAt: null }] }]);
     const target = { outcome: 'RECONCILIATION_REQUIRED', reason: 'statement-renewal-required' };
-    api.retry.mockResolvedValue({ enabled: true, target }); api.reopen.mockResolvedValue({ enabled: true, target });
-    mount(); fireEvent.click(await screen.findByRole('button', { name: 'Kayıtlı aylık teslimi uzlaştır / tekrar dene' }));
+    api.reopen.mockResolvedValue({ enabled: true, target });
+    mount(); fireEvent.click(await screen.findByRole('button', { name: 'İncele ve onayla' }));
+    fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: 'Onayla ve gönder' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/e-posta gönderilmedi: .*hiç denenmediği için.*yenileyin/));
-    expect(screen.getByRole('status')).not.toHaveTextContent('yenilenemez');
-    fireEvent.click(screen.getByRole('button', { name: 'Kapanan teslimi yeniden aç ve gönder' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
-    await waitFor(() => expect(api.reopen).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/hiç denenmediği için.*yenileyin/));
+    expect(screen.getByRole('status')).not.toHaveTextContent('yenilenemez'); expect(api.reopen).toHaveBeenCalledTimes(1);
   });
 
   it('gönderimi denenmiş set yenilenmek ya da geçersiz kılınmak istenince nedeni yazar', async () => {

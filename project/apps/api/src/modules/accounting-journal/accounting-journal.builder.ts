@@ -251,7 +251,7 @@ function buildCollectionDispositionLineJournal(source: CollectionDispositionLine
     metadata,
     reversalOf: null,
     lines: [
-      collectionDispositionLine(source, 1, 'CASH_CLEARING', 'DEBIT'),
+      collectionDispositionLine(source, 1, source.payload.debitAccountCode, 'DEBIT'),
       collectionDispositionLine(source, 2, source.payload.creditAccountCode, 'CREDIT'),
     ],
   };

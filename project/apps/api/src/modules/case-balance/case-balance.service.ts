@@ -5,9 +5,8 @@ import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-
 import { PrismaService } from '@/prisma/prisma.service';
 import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
-import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
-import { assertAdvanceActor, clientSelectionRequired, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
+import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
 import { readCaseAdvance } from './case-advance-reader';
 import { claimsUnverifiedRecord, isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
@@ -97,9 +96,7 @@ export interface PostExpenseActualResult {
   ledgerId: string;
   newBalance: number;
   notification:
-    | { outcome: 'QUEUED_AND_DISPATCHED'; notificationId: string; dispatchStatus: string }
-    | { outcome: 'QUEUED'; notificationId: string }
-    /** Ortak dosya: seçilen müvekkile hazırlandı, kendiliğinden gönderilmedi (S12). */
+    /** Müvekkile hazırlandı; sorumlu avukatın onayını bekler, kendiliğinden gönderilmez (S12, S34-A). */
     | { outcome: 'PREPARED_NOT_SENT'; notificationId: string }
     /** Masraf yazıldı; masrafın müvekkili pasif ya da e-posta adresi yok (S12). */
     | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' }
@@ -144,7 +141,6 @@ export class CaseBalanceService {
     // @Optional: mevcut unit testler `new CaseBalanceService(prisma)` ile kurulabilir kalır;
     // postExpenseActual bu bağımlılıklar olmadan çağrılırsa açıkça reddeder (fail-closed).
     @Optional() private readonly clientNotification?: ClientNotificationService,
-    @Optional() private readonly notificationDispatcher?: NotificationDispatcherService,
   ) {}
 
   /**
@@ -577,12 +573,9 @@ export class CaseBalanceService {
    * - Ledger satırı yazım anında DURABLE + TYPED sınıflandırılır (entryKind=EXPENSE_ACTUAL);
    *   haciz/operasyon/manuel/reversal DEBIT'leri bu değeri ASLA almaz.
    * - Posting idempotency: (tenantId, postingKey) advisory lock + DB unique → EN FAZLA 1 ledger satırı.
-   * - Finansal kayıt + QUEUED notification delivery-intent AYNI transaction'da kalıcılaşır (outcome-4);
-   *   provider çağrısı COMMIT SONRASI yapılır (outcome-5); mail başarısızlığı POSTED kaydı
-   *   rollback ETMEZ (outcome-6) — dispatch best-effort'tur ve asla throw ile yayılmaz.
-   * - Alıcı: dosyanın KESİN TEK creditor müvekkili (CaseClient ∪ Case.clientId aday kümesi tam 1
-   *   farklı müvekkile inerse); belirsizse GÖNDERİM YOK (broadcast yasak) — posting yine POSTED olur.
-   *   Çok müvekkilli dosyada masrafın seçilen müvekkiline (K2-A) bildirim gönderilmesi ayrı karardır; burada başlatılmaz.
+   * - Finansal kayıt + QUEUED notification delivery-intent AYNI transaction'da kalıcılaşır (outcome-4); buradan hiçbir ileti gönderilmez.
+   * - İleti masrafın deftere yazılan müvekkiline hazırlanır ve tek müvekkilli dosyada da sorumlu avukatın onayını bekler
+   *   (HeldClientMessageService; soru 15-A, S34-A).
    * - ExpenseRequest RECEIVED/PAID bu komuta DÖNÜŞTÜRÜLMEZ (onlar müvekkil ödemesi = CREDIT).
    *
    * <remarks>
@@ -596,7 +589,7 @@ export class CaseBalanceService {
     dto: PostExpenseActualDto,
     userId: string,
   ): Promise<PostExpenseActualResult> {
-    if (!this.clientNotification || !this.notificationDispatcher) {
+    if (!this.clientNotification) {
       throw new ConflictException('postExpenseActual: notification bağımlılıkları yapılandırılmamış');
     }
     if (!Number.isFinite(dto.amount) || dto.amount <= 0) {
@@ -647,7 +640,7 @@ export class CaseBalanceService {
         // DOKUNULMAZ (QUEUED ise drain işler; PENDING/SENT/FAILED durumları korunur).
         return { alreadyPosted: true as const, ledgerId: existing.id, intentId: null, newBalance: Number(balance.balance) };
       }
-      const { ownership, owner, floor } = await this.assertSpendable(tx, tenantId, caseId, balance, dto);
+      const { owner, floor } = await this.assertSpendable(tx, tenantId, caseId, balance, dto);
 
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -689,7 +682,6 @@ export class CaseBalanceService {
         select: { displayName: true, name: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
       });
       const notPrepared = client.isActive === false ? ('CLIENT_INACTIVE' as const) : clientEmailRecipient(client) ? null : ('RECIPIENT_MISSING' as const);
-      const shared = !ownership || clientSelectionRequired(ownership);
       let intentId: string | null = null;
       if (!notPrepared) {
         // Bildirim token'ları (POL-4: yalnız insan-okur alanlar; raw iç ID YOK; tr-TR biçim).
@@ -711,15 +703,14 @@ export class CaseBalanceService {
           dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${ledger.id}:1`,
           templateCode: 'EXPENSE_ACTUAL_POSTED',
           tokens,
-          ...(shared ? { manualSendOnly: true } : {}),
+          manualSendOnly: true, // S34 (A): tek müvekkilli dosyada da avukat onayı bekler
         });
         intentId = intent.notificationId;
       }
 
-      return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, notPrepared, shared, newBalance: Number(updatedBalance.balance) };
+      return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, notPrepared, newBalance: Number(updatedBalance.balance) };
     });
 
-    // COMMIT SONRASI best-effort teslim (outcome-5/6): başarısızlık POSTED kaydı ETKİLEMEZ.
     if (txResult.alreadyPosted) {
       return {
         success: true,
@@ -739,34 +730,13 @@ export class CaseBalanceService {
         notification: { outcome: 'NOT_PREPARED', reason: txResult.notPrepared ?? 'RECIPIENT_MISSING' },
       };
     }
-    if (txResult.shared) {
-      return {
-        success: true,
-        alreadyPosted: false,
-        ledgerId: txResult.ledgerId,
-        newBalance: txResult.newBalance,
-        notification: { outcome: 'PREPARED_NOT_SENT', notificationId: txResult.intentId },
-      };
-    }
-    try {
-      const dispatch = await this.notificationDispatcher!.dispatchQueuedIntent(tenantId, userId, txResult.intentId);
-      return {
-        success: true,
-        alreadyPosted: false,
-        ledgerId: txResult.ledgerId,
-        newBalance: txResult.newBalance,
-        notification: { outcome: 'QUEUED_AND_DISPATCHED', notificationId: txResult.intentId, dispatchStatus: dispatch.status },
-      };
-    } catch {
-      // dispatchQueuedIntent zaten throw etmez; bu guard salt savunmadır. Intent QUEUED/PENDING kalır.
-      return {
-        success: true,
-        alreadyPosted: false,
-        ledgerId: txResult.ledgerId,
-        newBalance: txResult.newBalance,
-        notification: { outcome: 'QUEUED', notificationId: txResult.intentId },
-      };
-    }
+    return {
+      success: true,
+      alreadyPosted: false,
+      ledgerId: txResult.ledgerId,
+      newBalance: txResult.newBalance,
+      notification: { outcome: 'PREPARED_NOT_SENT', notificationId: txResult.intentId },
+    };
   }
 
   /// <remarks>

@@ -67,16 +67,13 @@ function buildHarness(options: {
   const clientNotification = {
     enqueueEmailIntentInTransaction: jest.fn().mockResolvedValue({ notificationId: 'intent-1', created: true }),
   };
-  const dispatcher = {
-    dispatchQueuedIntent: jest.fn().mockResolvedValue({ status: 'sent', notificationId: 'intent-1', dedupeKey: 'x' }),
-  };
   Object.assign(tx, { user:{findFirst:jest.fn().mockResolvedValue({lawyer:{tenantId:'tenant-1',isActive:true,lawyerRank:'PARTNER'},staffMember:null})}, case: prisma.case });
   Object.assign(tx.caseBalance,{updateMany:jest.fn().mockResolvedValue({count:1}),findUniqueOrThrow:jest.fn().mockResolvedValue({balance:D(960),lowThreshold:D(500)})});
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
   withOwnerReads(tx);
   withFakeFinance(tx, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'], 'user-2': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
-  const service = new CaseBalanceService(prisma as never, journalWriter as never, clientNotification as never, dispatcher as never);
-  return { balance, tx, prisma, journalWriter, clientNotification, dispatcher, service };
+  const service = new CaseBalanceService(prisma as never, journalWriter as never, clientNotification as never);
+  return { balance, tx, prisma, journalWriter, clientNotification, service };
 }
 
 const dto = { currency: 'TRY', amount: 250, postingKey: 'pk-1', description: 'Bilirkişi ücreti' };
@@ -88,8 +85,8 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     expect(tx.balanceLedger.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ currency: 'USD', amount: -250 }) }));
     expect(clientNotification.enqueueEmailIntentInTransaction).toHaveBeenCalledWith(tx, 'tenant-1', 'user-1', expect.objectContaining({ tokens: expect.objectContaining({ currency: 'USD' }) }));
   });
-  it('happy path: ledger TYPED (entryKind+postingKey+source prefix) + intent AYNI tx + dispatch commit SONRASI', async () => {
-    const { tx, clientNotification, dispatcher, journalWriter, service } = buildHarness();
+  it('happy path: ledger TYPED (entryKind+postingKey+source prefix) + intent AYNI tx, avukat onayı bekler (S34-A)', async () => {
+    const { tx, clientNotification, journalWriter, service } = buildHarness();
 
     const result = await service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1');
 
@@ -114,15 +111,14 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
         type: 'MASRAF_GERCEKLESEN',
         templateCode: 'EXPENSE_ACTUAL_POSTED',
         dedupeKey: 'EXPENSE_ACTUAL_POSTED:BalanceLedger:bl-actual-1:1',
+        manualSendOnly: true,
       }),
     );
-    // Dispatch commit sonrası (outcome-5) — intent id ile
-    expect(dispatcher.dispatchQueuedIntent).toHaveBeenCalledWith('tenant-1', 'user-1', 'intent-1');
     expect(result).toEqual(expect.objectContaining({
       success: true,
       alreadyPosted: false,
       ledgerId: 'bl-actual-1',
-      notification: expect.objectContaining({ outcome: 'QUEUED_AND_DISPATCHED', dispatchStatus: 'sent' }),
+      notification: { outcome: 'PREPARED_NOT_SENT', notificationId: 'intent-1' },
     }));
   });
 
@@ -140,7 +136,7 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
   });
 
   it('S12: ortak dosyada yalnız seçilen müvekkile hazırlanır, gönderim denenmez (broadcast yasak)', async () => {
-    const { tx, clientNotification, dispatcher, service } = buildHarness({
+    const { tx, clientNotification, service } = buildHarness({
       caseClients: [{ clientId: 'client-A' }, { clientId: 'client-B' }],
       caseClientId: null,
     });
@@ -156,7 +152,6 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
     const result = await service.postExpenseActual('tenant-1', 'case-1', { ...dto, clientId: 'client-A' }, 'user-1');
     expect(tx.balanceLedger.create).toHaveBeenCalledTimes(1); // finansal kayıt POSTED
     expect(clientNotification.enqueueEmailIntentInTransaction.mock.calls.map((call: any[]) => call[3].clientId)).toEqual(['client-A']);
-    expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
     expect(result.notification).toEqual({ outcome: 'PREPARED_NOT_SENT', notificationId: 'intent-1' });
   });
 
@@ -171,32 +166,22 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
 
   it.each([['tutar', { amount: D(-251) }], ['açıklama', { description: 'Başka' }], ['dosya', { caseBalanceId: 'baska' }], ['para birimi', { currency: 'USD' }], ['tür', { entryKind: null }]])(
     'aynı postingKey farklı %s → 409; yeni ledger/intent/mail YOK', async (_ad, over) => {
-      const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: { ...POSTED, ...over } });
+      const { tx, clientNotification, service } = buildHarness({ existingPosting: { ...POSTED, ...over } });
       await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ status: 409, response: { code: 'EXPENSE_ACTUAL_KEY_CONFLICT' } });
       expect(tx.balanceLedger.create).not.toHaveBeenCalled();
       expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
-      expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
     });
 
   it('aynı postingKey replay → alreadyPosted; yeni ledger/intent/mail YOK', async () => {
-    const { tx, clientNotification, dispatcher, service } = buildHarness({ existingPosting: POSTED });
+    const { tx, clientNotification, service } = buildHarness({ existingPosting: POSTED });
     const result = await service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1');
     expect(tx.balanceLedger.create).not.toHaveBeenCalled();
     expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
-    expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
     expect(result).toEqual(expect.objectContaining({
       alreadyPosted: true,
       ledgerId: 'bl-existing',
       notification: { outcome: 'ALREADY_POSTED_NO_NEW_INTENT' },
     }));
-  });
-
-  it('dispatch fırlatsa bile POSTED sonuç sağlam döner (outcome-6; mail finansal kaydı bozamaz)', async () => {
-    const { dispatcher, service } = buildHarness();
-    dispatcher.dispatchQueuedIntent.mockRejectedValue(new Error('provider infra down'));
-    const result = await service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1');
-    expect(result.success).toBe(true);
-    expect(result.notification).toEqual({ outcome: 'QUEUED', notificationId: 'intent-1' });
   });
 
   it('geçersiz tutar / postingKey → reddedilir, tx AÇILMAZ', async () => {
@@ -228,14 +213,13 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
   });
 
   it('F07 PR-8: okuma sonrası bakiye düştüyse (koşullu yazım 0 satır) → 400; yevmiye, niyet ve dağıtım YOK', async () => {
-    const { tx, service, journalWriter, clientNotification, dispatcher } = buildHarness();
+    const { tx, service, journalWriter, clientNotification } = buildHarness();
     (tx.caseBalance as any).updateMany.mockResolvedValue({ count: 0 });
     await expect(service.postExpenseActual('tenant-1', 'case-1', dto, 'user-1')).rejects.toMatchObject({ status: 400, message: expect.stringContaining('Yetersiz bakiye') });
     expect(tx.caseBalance.update).not.toHaveBeenCalled();
     expect((tx.caseBalance as any).findUniqueOrThrow).not.toHaveBeenCalled();
     expect(journalWriter.write).not.toHaveBeenCalled();
     expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
-    expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
   });
 
   it('notification bağımlılıkları yoksa açık red (fail-closed) — sessiz intent kaybı YOK', async () => {
@@ -247,7 +231,7 @@ describe('C1-B05-B postExpenseActual — typed posting + QUEUED intent', () => {
 
 describe('C1-B05-B — generic yollar TYPED sınıflandırma/intent ÜRETMEZ (owner kabul: generic DEBIT → mail yok)', () => {
   it('generic debit(): entryKind/postingKey YOK, notification intenti YOK', async () => {
-    const { tx, clientNotification, dispatcher, service } = buildHarness();
+    const { tx, clientNotification, service } = buildHarness();
     tx.balanceLedger.create.mockResolvedValue({
       id: 'bl-generic', tenantId: 'tenant-1', caseBalanceId: 'case-balance-1', type: 'DEBIT',
       amount: D(-40), currency: 'TRY', source: 'operation:haciz', sourceId: 'op-1', createdById: 'u', createdAt: CREATED_AT,
@@ -258,7 +242,6 @@ describe('C1-B05-B — generic yollar TYPED sınıflandırma/intent ÜRETMEZ (ow
     expect(data.entryKind).toBeUndefined();
     expect(data.postingKey).toBeUndefined();
     expect(clientNotification.enqueueEmailIntentInTransaction).not.toHaveBeenCalled();
-    expect(dispatcher.dispatchQueuedIntent).not.toHaveBeenCalled();
   });
 
   it('reversal (reverseExpensePaymentCreditInTransaction): DEBIT ama typed DEĞİL, intent YOK → ikinci gerçekleşen-masraf maili imkânsız', async () => {

@@ -104,10 +104,52 @@ describe('sahibi bekleyen gider (soru 14-A)', () => {
   });
 });
 
+describe('büro zararı ve gider aktarımı (S33-A)', () => {
+  const values = (code: string, intent: object) => Object.fromEntries(getApprovalSummary(code, intent).fields.map((field) => [field.label, field.value]));
+  it('büro zararı: tutar, kalan fark, belge ve gerekçe görünür; müvekkile yazılmadığı söylenir', () => {
+    const loss = { version: 'OFFICE_LOSS_V1', caseId: 'd', amount: '277.43', currency: 'TRY', differenceBefore: '-300.00', differenceAfter: '-22.57', reason: 'Sentetik neden', documentId: 'e', display: { documentTitle: 'Sentetik tutanak' } };
+    expect(values('OFFICE_LOSS_RECORD', loss)).toMatchObject({ 'Büronun üstleneceği tutar': '277,43 TRY', 'Dosyadaki fark': '-300,00 TRY → -22,57 TRY', 'Dayanak evrak': 'Sentetik tutanak', 'Gerekçe': 'Sentetik neden' });
+    expect(getApprovalSummary('OFFICE_LOSS_RECORD', loss).impactNotes?.join(' ')).toContain('hiçbir müvekkile hareket');
+    expect(actionLabel('OFFICE_LOSS_RECORD')).toBe('Büro zararı kaydı');
+    for (const change of [{ version: 'V9' }, { display: {} }, { differenceAfter: undefined }]) expect(getApprovalSummary('OFFICE_LOSS_RECORD', { ...loss, ...change }).kind).toBe('unsafe');
+  });
+  it('gider aktarımı: kime aktarıldığı açıkça yazılır; hedefi eksik niyet özetlenmez', () => {
+    const transfer = { version: 'UNOWNED_EXPENSE_TRANSFER_V1', caseId: 'd', unownedExpenseId: 'g', target: 'CLIENT', clientId: 'm', amount: '777.43', currency: 'TRY', expenseDate: '2026-02-20', description: 'Posta makbuzu', reason: 'Sahibi belli oldu', documentId: 'e', display: { documentTitle: 'Sentetik yazı', clientName: 'Sentetik Müvekkil' } };
+    expect(values('UNOWNED_EXPENSE_TRANSFER', transfer)).toMatchObject({ Kime: 'Sentetik Müvekkil', Gider: 'Posta makbuzu', Tutar: '777,43 TRY', 'Belgedeki tarih': '20.02.2026' });
+    expect(values('UNOWNED_EXPENSE_TRANSFER', { ...transfer, target: 'OFFICE', clientId: null, display: { documentTitle: 'Sentetik yazı', clientName: null } })).toMatchObject({ Kime: 'Büro' });
+    expect([actionLabel('UNOWNED_EXPENSE_TRANSFER'), targetTypeLabel('UNOWNED_EXPENSE')]).toEqual(['Sahibi bekleyen giderin aktarımı', 'Sahibi bekleyen gider']);
+    for (const change of [{ version: 'V9' }, { target: 'X' }, { display: { documentTitle: 'x', clientName: null } }]) expect(getApprovalSummary('UNOWNED_EXPENSE_TRANSFER', { ...transfer, ...change }).kind).toBe('unsafe');
+  });
+});
+
+describe('elle muhasebe fişi ve ters kaydı (S16-A)', () => {
+  const lines = [
+    { accountCode: 'CASH_CLEARING', direction: 'DEBIT', amount: '777.43', caseId: 'd', clientId: 'm', caseClientId: null },
+    { accountCode: 'CLIENT_PAYABLE', direction: 'CREDIT', amount: '777.43', caseId: null, clientId: null, caseClientId: null },
+  ];
+  const entry = { version: 'MANUAL_JOURNAL_ENTRY_V1', caseId: 'd', amount: '777.43', currency: 'TRY', reason: 'Sentetik gerekçe', documentId: 'e', lines, display: { documentTitle: 'Sentetik dekont', line1: 'Dosya 2026/1 · Sentetik Müvekkil', line2: null } };
+
+  it('onaycı bütün satırları, hesapların adını, belgeyi ve gerekçeyi görür', () => {
+    for (const [code, version, operation] of [['MANUAL_JOURNAL_ENTRY', 'MANUAL_JOURNAL_ENTRY_V1', 'Yeni muhasebe fişi'], ['JOURNAL_ENTRY_REVERSAL', 'JOURNAL_ENTRY_REVERSAL_V1', 'Elle yazılmış fişin tam ters kaydı']]) {
+      const result = getApprovalSummary(code, { ...entry, version });
+      expect(Object.fromEntries(result.fields.map((field) => [field.label, field.value]))).toEqual({
+        'İşlem': operation, Tutar: '777,43 TRY', '1. satır (borç)': 'Kasa / banka · 777,43 TRY · Dosya 2026/1 · Sentetik Müvekkil',
+        '2. satır (alacak)': 'Müvekkile borç · 777,43 TRY · dosya ya da müvekkil yazılmamış', 'Dayanak evrak': 'Sentetik dekont', 'Gerekçe': 'Sentetik gerekçe',
+      });
+      expect(result.impactNotes?.length).toBeGreaterThan(0);
+    }
+    expect([actionLabel('MANUAL_JOURNAL_ENTRY'), actionLabel('JOURNAL_ENTRY_REVERSAL'), targetTypeLabel('ACCOUNTING_JOURNAL_ENTRY')]).toEqual(['Elle muhasebe fişi', 'Elle muhasebe fişinin ters kaydı', 'Muhasebe fişi']);
+  });
+
+  it('eksik belge, tek satır ya da tanınmayan hesap özetlenmez', () => {
+    for (const change of [{ version: 'V9' }, { display: {} }, { lines: [lines[0]] }, { lines: [lines[0], { ...lines[1], accountCode: 'YENI' }] }]) expect(getApprovalSummary('MANUAL_JOURNAL_ENTRY', { ...entry, ...change }).kind).toBe('unsafe');
+  });
+});
+
 describe('tutarları gizlenen düzeltme (Y-76)', () => {
   it('iki işlemde de sunucunun nedeni özet olarak yazar; ham veriye düşmez', () => {
     const hidden = { version: 'V1', caseId: 'd', amountsHidden: true, notice: 'Sentetik neden.' };
-    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'UNOWNED_EXPENSE_RECORD']) {
+    for (const code of ['EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'UNOWNED_EXPENSE_RECORD', 'OFFICE_LOSS_RECORD', 'UNOWNED_EXPENSE_TRANSFER', 'MANUAL_JOURNAL_ENTRY', 'JOURNAL_ENTRY_REVERSAL']) {
       expect(getApprovalSummary(code, hidden)).toMatchObject({ kind: 'summary', fields: [{ label: 'Tutarlar', value: 'Sentetik neden.' }] });
     }
   });

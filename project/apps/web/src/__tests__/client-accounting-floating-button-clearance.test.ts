@@ -19,9 +19,10 @@ describe('muhasebe sayfası ve kayan düğme', () => {
     ['components/client-accounting/AdvanceMovementsSection.tsx', 2, 2],
     ['components/client-accounting/CaseReceiptsSection.tsx', 2, 2], // yükleme + geçersiz işaretleme (soru 63-A)
     ['components/client-accounting/HeldClientMessagesSection.tsx', 0, 1], // önizleme (soru 15-A); form değildir
-    ['components/client-accounting/BalanceDifferenceNotice.tsx', 1, 1],
+    ['components/client-accounting/BalanceDifferenceNotice.tsx', 2, 2], // müvekkile yazma + büro zararı (S33-A)
     ['components/client-accounting/OffsetSplitForm.tsx', 1, 1],
-    ['components/client-accounting/UnownedExpenseSection.tsx', 1, 1],
+    ['components/client-accounting/UnownedExpenseSection.tsx', 2, 2], // kayıt + aktarım (S33-A)
+    ['components/client-accounting/ManualJournalSection.tsx', 2, 2], // yeni fiş + ters kayıt (S16-A)
   ])('%s: form düğmeleri sola yaslıdır, dar ekranda alt alta durur', (path, forms, rows) => {
     const code = source(path);
     expect(code.match(/<form /g) ?? []).toHaveLength(forms);

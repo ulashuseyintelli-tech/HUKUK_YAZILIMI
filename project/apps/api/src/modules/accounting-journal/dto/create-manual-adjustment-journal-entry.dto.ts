@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
@@ -10,6 +10,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import type { AccountingAccountCode, AccountingJournalDirection } from '../accounting-journal.types';
+
+const trimmed = Transform(({ value }) => (typeof value === 'string' ? value.trim() : value));
 
 /**
  * Whitelisted account codes accepted on a manual adjustment line.
@@ -81,10 +83,17 @@ export class CreateManualAdjustmentJournalEntryDto {
   @MinLength(10, { message: 'Manual adjustment reason must be at least 10 characters.' })
   reason: string;
 
-  @IsOptional()
+  /** Dayanak evrakın dosyası; satırlarda dosya varsa onlardan biri. */
+  @trimmed
   @IsString()
-  @MinLength(1)
-  evidenceRef?: string;
+  @MinLength(1, { message: 'Dayanak evrakın dosyası seçilmelidir.' })
+  caseId: string;
+
+  /** Bu dosyada kayıtlı evrakın kimliği (owner kararı S16-A: belgesiz fiş yazılmaz). */
+  @trimmed
+  @IsString({ message: 'Dayanak evrak seçilmelidir.' })
+  @MinLength(1, { message: 'Dayanak evrak seçilmelidir.' })
+  evidenceRef: string;
 
   @IsString()
   @Matches(MONEY_PATTERN, { message: 'Manual adjustment amount must be a positive money value with up to 2 decimals.' })

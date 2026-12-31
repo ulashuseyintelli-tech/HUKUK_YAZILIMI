@@ -368,7 +368,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   // Sıra DENETLENİR (ayrı bağlantılar + gerçek satır kilidi / pg_blocking_pids); rastgele bekleme yoktur. Veri sentetiktir.
   // Rota AdminGuard ister, düzenek aktörü USER'dır: servis doğrudan çağrılır; ters kayıt gerçek HTTP ile işlenir.
   describe('F07 PR-8: typed expense-actual posting against the real 3c correction', () => {
-    let posting: CaseBalanceService, notifications: ClientNotificationService, dispatchQueuedIntent: jest.Mock;
+    let posting: CaseBalanceService, notifications: ClientNotificationService;
     const actual = (postingKey: string, amount: number) => posting.postExpenseActual(tenantId, caseId, { amount, currency: 'TRY', postingKey }, actorId);
     const balanceNow = async () => (await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toFixed(2);
     const actualRows = (postingKey?: string) => db.balanceLedger.findMany({ where: { tenantId, entryKind: 'EXPENSE_ACTUAL', ...(postingKey ? { postingKey } : {}) } });
@@ -376,9 +376,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     const intents = () => db.clientNotification.findMany({ where: { tenantId } });
     beforeEach(async () => {
       await db.client.updateMany({ where: { tenantId }, data: { email: 'client@example.test' } }); // adressiz müvekkile bildirim hazırlanmaz (S12)
-      dispatchQueuedIntent = jest.fn(async () => ({ status: 'sent' }));
       notifications = new ClientNotificationService(db as any, {} as any);
-      posting = new CaseBalanceService(db, new AccountingJournalWriterService(db), notifications, { dispatchQueuedIntent } as any);
+      posting = new CaseBalanceService(db, new AccountingJournalWriterService(db), notifications);
     });
     // Dıştaki temizlikten ÖNCE koşar: gönderim niyeti satırı müvekkil / dosya silinmeden kaldırılır.
     afterEach(async () => { await db.clientNotification.deleteMany({ where: { tenantId } }); });
@@ -407,7 +406,6 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
         expect(await db.balanceLedger.count({ where: { tenantId, postingKey } })).toBe(0);
         expect(await ledgerJournals()).toBe(journalsAfterCorrection);
         expect(await intents()).toHaveLength(0);
-        expect(dispatchQueuedIntent).not.toHaveBeenCalled();
       } finally { spy.mockRestore(); }
 
       // Reddedilen işlem anahtarı TÜKETMEZ: aynı anahtar, karşılanabilir tutarla ilk kez işlenir.
@@ -418,11 +416,11 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
       expect(await ledgerJournals()).toBe(journalsAfterCorrection + 1);
       const queued = await intents(); expect(queued).toHaveLength(1);
       expect(queued[0]).toMatchObject({ status: 'QUEUED', dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${saved[0].id}:1` });
-      expect(dispatchQueuedIntent).toHaveBeenCalledTimes(1);
+      expect(retry).toMatchObject({ notification: { outcome: 'PREPARED_NOT_SENT', notificationId: queued[0].id } }); // S34 (A): avukat onayı bekler
       // İşlenmiş anahtarın tekrarı ikinci defter satırı, yevmiye ya da niyet üretmez.
       expect(await actual(postingKey, 200)).toMatchObject({ success: true, alreadyPosted: true, ledgerId: saved[0].id });
       expect(await actualRows()).toHaveLength(1); expect(await intents()).toHaveLength(1); expect(await balanceNow()).toBe('0.00');
-      expect(dispatchQueuedIntent).toHaveBeenCalledTimes(1);
+      expect(await intents()).toMatchObject([{ status: 'QUEUED', sentAt: null }]);
     });
 
     it('a correction that waits on the posting row lock re-reads the reduced balance and is rejected; the posting stays whole', async () => {
@@ -458,7 +456,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
       expect((results.find(row => row.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ status: 400 });
       expect(await balanceNow()).toBe('300.00');
       expect(await actualRows()).toHaveLength(1); expect(await ledgerJournals()).toBe(journalsBefore + 1);
-      expect(await intents()).toHaveLength(1); expect(dispatchQueuedIntent).toHaveBeenCalledTimes(1);
+      expect(await intents()).toMatchObject([{ status: 'QUEUED', sentAt: null }]); // S34 (A): tek bildirim, avukat onayı bekler
     });
   });
 

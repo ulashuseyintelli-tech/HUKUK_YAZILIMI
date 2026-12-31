@@ -6,7 +6,7 @@ import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CpeRequired } from '../policy-engine/decorators/cpe-required.decorator';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
-import { AccountingJournalReversalService, AccountingJournalReversalResult } from './accounting-journal-reversal.service';
+import { AccountingJournalReversalService, type JournalApprovalRequestedResult } from './accounting-journal-reversal.service';
 import { ReverseAccountingJournalEntryDto } from './dto/reverse-accounting-journal-entry.dto';
 
 // F02-D-2 dilim 1 (owner devam talimatı 30.10.2026): rol kapısı RÜTBEDEN ÖNCE gelir (AK-1a). Servis kapısı (assertOfficeAdmin)
@@ -20,7 +20,7 @@ export class AccountingJournalReversalController {
   /// <remarks>
   /// Cagrildigi yerler:
   /// - AccountingJournalReversalController.reverseEntry() -> POST /accounting-journal/entries/:entryId/reverse (JWT-only HTTP boundary; service enforces PARTNER/MANAGER office-admin gate).
-  /// - AccountingJournalReversalService.reverseEntry() -> tenant-scoped generic AccountingJournalEntry reversal writer + audit transaction.
+  /// - AccountingJournalReversalService.reverseEntry() -> S16-A: yalniz elle yazilmis fis icin ters kayit TALEBI; fisi ikinci kisinin onayi yazar.
   /// </remarks>
   @Post('entries/:entryId/reverse')
   @ClientFinanceScoped('accountingJournalEntry', 'entryId')
@@ -30,9 +30,10 @@ export class AccountingJournalReversalController {
     @CurrentUser('id') actorUserId: string,
     @Param('entryId') entryId: string,
     @Body() dto: ReverseAccountingJournalEntryDto,
-  ): Promise<AccountingJournalReversalResult> {
+  ): Promise<JournalApprovalRequestedResult> {
     return this.reversalService.reverseEntry(tenantId, actorUserId, entryId, {
       reason: dto.reason,
+      caseId: dto.caseId,
       evidenceRef: dto.evidenceRef,
     });
   }

@@ -100,6 +100,7 @@ export class AccountingJournalTrialBalanceService {
     const sourceEvidence = await this.sourceEvidenceFromGroups(normalizedFilters.tenantId, sourceAggregateGroups);
     const entryCount = uniqueEntryCount(sourceAggregateGroups);
     const lineCount = lineCountFromGroups(accountAggregateGroups);
+    const legacyDoubles = await this.legacyDistributionCashDoubles(normalizedFilters.tenantId, uniqueEntryIds(sourceAggregateGroups));
     const reportDiagnostics = diagnostics(normalizedFilters, totals, lineCount, entryCount, new Date().toISOString());
 
     return {
@@ -109,8 +110,40 @@ export class AccountingJournalTrialBalanceService {
       totals,
       sourceBreakdown: sourceEvidence.sourceBreakdown,
       diagnostics: reportDiagnostics,
-      reconciliation: reconciliationEvidence(reportDiagnostics, sourceEvidence),
+      reconciliation: reconciliationEvidence(reportDiagnostics, sourceEvidence, legacyDoubles),
     };
+  }
+
+  /**
+   * S16-A (31.12.2026) öncesinde dağıtım fişi, tahsilat fişinin borçlandırdığı kasayı ikinci kez borçlandırıyordu. Eski fişler
+   * DEĞİŞTİRİLMEZ; rapor kapsamındaki terslenmemiş olanların sayısı söylenir. Tahsilat fişi olmayan eski kayıt mükerrer değildir.
+   */
+  private async legacyDistributionCashDoubles(tenantId: string, entryIds: string[]): Promise<number> {
+    if (entryIds.length === 0) return 0;
+    const lines = await this.prisma.accountingJournalLine.findMany({
+      where: {
+        tenantId,
+        journalEntryId: { in: entryIds },
+        accountCode: 'CASH_CLEARING',
+        direction: 'DEBIT',
+        collectionId: { not: null },
+        journalEntry: { sourceType: 'COLLECTION_DISPOSITION_LINE', reversedByEntry: { is: null } },
+      },
+      select: { collectionId: true },
+    });
+    if (lines.length === 0) return 0;
+    const received = await this.prisma.accountingJournalEntry.findMany({
+      where: {
+        tenantId,
+        sourceType: 'COLLECTION',
+        sourceAction: 'recorded',
+        sourceId: { in: lines.map((line) => line.collectionId as string) },
+        reversedByEntry: { is: null },
+      },
+      select: { sourceId: true },
+    });
+    const receivedIds = new Set(received.map((entry) => entry.sourceId));
+    return lines.filter((line) => receivedIds.has(line.collectionId as string)).length;
   }
 
   private buildWhere(filters: AccountingJournalTrialBalanceFilters): Prisma.AccountingJournalLineWhereInput {
@@ -399,6 +432,7 @@ function diagnostics(
 function reconciliationEvidence(
   reportDiagnostics: AccountingJournalTrialBalanceDiagnostics,
   sourceEvidence: SourceEvidenceResult,
+  legacyDoubles: number,
 ): AccountingJournalTrialBalanceReconciliationEvidence {
   return {
     evidenceSource: 'PERSISTED_ACCOUNTING_JOURNAL',
@@ -415,13 +449,14 @@ function reconciliationEvidence(
     currencyCount: reportDiagnostics.currencyCount,
     sourceCount: sourceEvidence.sourceCoverage.length,
     sourceCoverage: sourceEvidence.sourceCoverage,
-    warnings: reconciliationWarnings(reportDiagnostics, sourceEvidence),
+    warnings: reconciliationWarnings(reportDiagnostics, sourceEvidence, legacyDoubles),
   };
 }
 
 function reconciliationWarnings(
   reportDiagnostics: AccountingJournalTrialBalanceDiagnostics,
   sourceEvidence: SourceEvidenceResult,
+  legacyDoubles: number,
 ): AccountingJournalTrialBalanceReconciliationWarning[] {
   const warnings: AccountingJournalTrialBalanceReconciliationWarning[] = reportDiagnostics.warningCodes.map((code) => ({
     code,
@@ -439,6 +474,13 @@ function reconciliationWarnings(
     warnings.push({
       code: 'SOURCE_BREAKDOWN_IMBALANCE',
       message: 'At least one journal source bucket is not balanced within the returned evidence scope.',
+    });
+  }
+
+  if (legacyDoubles > 0) {
+    warnings.push({
+      code: 'LEGACY_DISTRIBUTION_CASH_DOUBLE',
+      message: `${legacyDoubles} eski dağıtım fişi kasayı tahsilat fişinden sonra ikinci kez borçlandırıyor; kasa bakiyesi bu tutar kadar fazla görünür. Eski fişler değiştirilmez.`,
     });
   }
 

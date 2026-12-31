@@ -14,7 +14,7 @@ const MODELS = [
   'caseCollateral', 'precautionaryOrder', 'precautionaryCost', 'expenseRequest', 'expenseRequestItem', 'expensePayment', 'expensePaymentReversal', 'collection',
   'collectionDisposition', 'collectionDispositionLine', 'ledgerEntry', 'ledgerAllocation', 'caseBalance', 'balanceLedger', 'balanceLedgerOwner', 'clientOffset',
   'clientPayout', 'clientPayoutManualReversal', 'accountingJournalEntry', 'accountingJournalLine', 'bankTransaction', 'clientStatement', 'clientStatementLine',
-  'caseFeeAgreement', 'officeApprovalRequest', 'clientFinancialDisclosure', 'unownedExpense', 'advanceOffsetSplit', 'externalCase',
+  'caseFeeAgreement', 'officeApprovalRequest', 'clientFinancialDisclosure', 'unownedExpense', 'unownedExpenseTransfer', 'officeLoss', 'advanceOffsetSplit', 'externalCase',
 ];
 const DELETE = new RegExp(`\\.(${MODELS.join('|')})\\s*\\.\\s*(delete|deleteMany)\\s*\\(`, 'g');
 const RAW = /DELETE\s+FROM\s+(?:public\.)?"(\w+)"/gi;

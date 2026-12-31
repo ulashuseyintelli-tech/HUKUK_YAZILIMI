@@ -8,11 +8,12 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 import { lockCaseOwnership } from '../client-statement/client-statement-case-ownership';
 import {
   assertLedgerCorrectionCurrent, ledgerCorrectionKey, ledgerCorrectionUnavailable, requireRequesterAuthority, UNOWNED_EXPENSE_ACTION_CODE,
-  UNOWNED_EXPENSE_TARGET_TYPE, type LedgerCorrectionIntent,
+  UNOWNED_EXPENSE_TARGET_TYPE, UNOWNED_EXPENSE_TRANSFER_ACTION_CODE, type LedgerCorrectionIntent,
 } from '../office-approval/ledger-correction-approval';
 import { approvalRequestedMessage } from '../office-approval/office-approval-blocked-reason';
 import { OfficeApprovalDomainSyncService } from '../office-approval/office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
+import { loadExpenseTargetStatus } from '../expense-request/expense-target';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { listAdvanceEvidence, requireAdvanceEvidence } from './advance-evidence';
@@ -37,7 +38,7 @@ const istanbulToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe
  * "Sahibi bekleyen gider" (owner kararı 27.12.2026, soru 14-A): müvekkili kalmamış dosyada sonradan bulunan makbuz unutulmasın diye
  * belgeli, gerekçeli ve iki kişi onaylı kayıt. Kimseye borç yazmaz: masraf talebi, avans hareketi, yevmiye ve bildirim doğurmaz, hiçbir
  * toplama girmez. Görmek, talep etmek ve onaylamak büronun BÜTÜN müvekkillerine mali izin ister; izni eksik kişiye kayıt olsa da olmasa
- * da aynı ret döner. Değiştirme, silme ve müvekkile aktarma yolu yoktur.
+ * da aynı ret döner. Değiştirme ve silme yolu yoktur; sahibi belli olunca `UnownedExpenseTransferService` (S33-A) aktarır.
  */
 @Injectable()
 export class UnownedExpenseService implements OnModuleInit {
@@ -58,17 +59,29 @@ export class UnownedExpenseService implements OnModuleInit {
     if (limited) throw readOnlyRefusal();
     await assertClientFinanceVisible(this.prisma, tenantId, userId, { office: true });
     const clientless = await this.isClientless(this.prisma, tenantId, caseId);
-    const rows = await this.prisma.unownedExpense.findMany({ where: { tenantId, caseId }, orderBy: [{ expenseDate: 'desc' }, { id: 'asc' }] });
-    const canRecord = clientless && await isAdvanceActor(this.prisma, tenantId, userId);
+    const rows = await this.prisma.unownedExpense.findMany({ where: { tenantId, caseId }, orderBy: [{ expenseDate: 'desc' }, { id: 'asc' }], include: { transfer: { include: { expenseRequest: { select: { client: { select: { displayName: true, name: true } } } } } } } });
+    const actor = await isAdvanceActor(this.prisma, tenantId, userId);
+    const canRecord = clientless && actor;
+    const canTransfer = actor && rows.some((row) => !row.transfer);
+    const waiting = new Set((rows.length === 0 ? [] : await this.prisma.officeApprovalRequest.findMany({
+      where: { tenantId, actionCode: UNOWNED_EXPENSE_TRANSFER_ACTION_CODE, targetRef: { in: rows.map((row) => row.id) }, status: 'PENDING_APPROVAL' }, select: { targetRef: true },
+    })).map((request) => request.targetRef));
     const documents = clientless || rows.length ? await listAdvanceEvidence(this.prisma, { tenantId, caseId, userId }) : [];
     const titles = new Map(documents.map((row) => [row.id, row.title]));
     return {
-      clientless, canRecord,
+      clientless, canRecord, canTransfer,
+      /** Aktarımda seçilebilecek, bugün dosyaya bağlı alacaklılar. */
+      ...(canTransfer ? { clients: (await loadExpenseTargetStatus(this.prisma, caseId, tenantId)).candidates.map(({ clientId, name }) => ({ id: clientId, name })) } : {}),
       pending: await this.prisma.officeApprovalRequest.count({ where: { tenantId, actionCode: UNOWNED_EXPENSE_ACTION_CODE, targetRef: caseId, status: 'PENDING_APPROVAL' } }),
-      ...(canRecord ? { documents: documents.map(({ id, title, createdAt }) => ({ id, title, createdAt })) } : {}),
+      ...(canRecord || canTransfer ? { documents: documents.map(({ id, title, createdAt }) => ({ id, title, createdAt })) } : {}),
       rows: rows.map((row) => ({
         id: row.id, amount: row.amount.toFixed(2), currency: row.currency, expenseDate: row.expenseDate.toISOString().slice(0, 10), description: row.description,
         reason: row.reason, documentRef: titles.get(row.documentRef) ?? 'Evrak artık görüntülenemiyor', createdAt: row.createdAt,
+        transferPending: !row.transfer && waiting.has(row.id),
+        ...(row.transfer ? { transfer: {
+          target: row.transfer.target, reason: row.transfer.reason, createdAt: row.transfer.createdAt, documentRef: titles.get(row.transfer.documentRef) ?? 'Evrak artık görüntülenemiyor',
+          clientName: row.transfer.expenseRequest ? row.transfer.expenseRequest.client.displayName || row.transfer.expenseRequest.client.name || 'Müvekkil' : null,
+        } } : {}),
       })),
     };
   }

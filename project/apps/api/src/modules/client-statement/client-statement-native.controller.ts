@@ -103,17 +103,17 @@ export class ClientStatementNativeController {
   /** Caller: nativeStatementApi.retry -> POST /client-statement-sets/:id/monthly-delivery/retry. */
   @Post(':id/monthly-delivery/retry')
   @ClientFinanceScoped('clientStatementNativeSet', 'id')
-  async retry(@Req() req: NativeRequest, @Param('id') id: string) {
+  async retry(@Req() req: NativeRequest, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) {
     await this.assertSetExpensesVisible(req, id);
-    return this.monthly.retry(req.user.tenantId, id, this.actor(req));
+    return this.monthly.retry(req.user.tenantId, id, this.actor(req), confirmed === true);
   }
 
   /** F07 K14 — Caller: nativeStatementApi.reopen -> POST /client-statement-sets/:id/monthly-delivery/reopen. */
   @Post(':id/monthly-delivery/reopen')
   @ClientFinanceScoped('clientStatementNativeSet', 'id')
-  async reopen(@Req() req: NativeRequest, @Param('id') id: string) {
+  async reopen(@Req() req: NativeRequest, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) {
     await this.assertSetExpensesVisible(req, id);
-    return this.monthly.reopen(req.user.tenantId, id, this.actor(req));
+    return this.monthly.reopen(req.user.tenantId, id, this.actor(req), confirmed === true);
   }
 
   private actor(req: NativeRequest) { return { userId: req.user.id, role: req.user.role }; }

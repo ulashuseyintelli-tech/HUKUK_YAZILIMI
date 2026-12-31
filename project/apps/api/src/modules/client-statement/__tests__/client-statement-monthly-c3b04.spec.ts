@@ -16,6 +16,7 @@ import {
   type MonthlyDeliveryRunResult,
 } from '../client-statement-monthly-delivery.service';
 import { CLIENT_STATEMENT_RENDER_FORBIDDEN_FIELDS } from '../client-statement-render.contract';
+import { runApprovedMonthlyDelivery } from './approved-monthly-run';
 import type { ClientStatementDeliveryMessage } from '../client-statement-delivery.contract';
 
 /**
@@ -244,7 +245,7 @@ describe('CAD C3-B04 — üretim ve teslim akışı', () => {
     h.statements.findOne.mockResolvedValue(makeStatement({ id: 'stmt-existing' }));
     h.statements.resolveCurrencySkipTasks.mockResolvedValue({ outcome: 'RESOLVED', completed: 1 });
     h.port.send.mockResolvedValue({ success: false, errorCode: 'SYNTHETIC_MAIL_FAILURE' } as any);
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
     expect(result.targets[0]).toMatchObject({ outcome: 'FAILED', statementSource: 'REUSED', skipResolution: { outcome: 'RESOLVED', completed: 1 } });
     expect(h.statements.resolveCurrencySkipTasks).toHaveBeenCalledWith(TENANT, 'stmt-existing');
     expect(h.statements.createClientLevel).not.toHaveBeenCalled();
@@ -381,10 +382,20 @@ describe('CAD C3-B04 — üretim ve teslim akışı', () => {
     expect(h.office.getOfficeIdentity).not.toHaveBeenCalled();
   });
 
+  it('S34 (A) — port bağlı olsa da onaysız koşu PDF kurmaz ve göndermez', async () => {
+    const h = makeHarness({ withPort: true });
+    const result = await h.service.runMonthlyDelivery(NOW);
+
+    expect(result.targets[0].outcome).toBe('SKIPPED_AWAITING_APPROVAL');
+    expect(result.delivered).toBe(0);
+    expect(h.port.send).not.toHaveBeenCalled();
+    expect(h.office.getOfficeIdentity).not.toHaveBeenCalled();
+  });
+
   it('[B04-15] port bağlıysa müvekkil başına TEK mail ve TEK PDF eki üretilir', async () => {
     const h = makeHarness({ withPort: true });
 
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(result.targets[0].outcome).toBe('DELIVERED');
     expect(result.delivered).toBe(1);
@@ -400,7 +411,7 @@ describe('CAD C3-B04 — üretim ve teslim akışı', () => {
 
   it('[B04-16] teslim mesajında iç ID sızmaz (POL-4)', async () => {
     const h = makeHarness({ withPort: true });
-    await h.service.runMonthlyDelivery(NOW);
+    await runApprovedMonthlyDelivery(h.service, NOW);
 
     const message: ClientStatementDeliveryMessage = h.port.send.mock.calls[0][0];
     const serialized = `${message.subject}\n${message.text}\n${message.html}\n${message.attachments[0].filename}`;
@@ -417,7 +428,7 @@ describe('CAD C3-B04 — üretim ve teslim akışı', () => {
     const h = makeHarness({ withPort: true });
     h.port.send.mockResolvedValue({ success: false, errorCode: 'SMTP_REFUSED' });
 
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(result.targets[0].outcome).toBe('FAILED');
     expect(result.targets[0].reason).toBe('SMTP_REFUSED');

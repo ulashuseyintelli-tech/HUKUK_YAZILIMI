@@ -116,7 +116,7 @@ describeAdvanceDb('R06b A1 / soru 80 — ödeme düzeltmesi her durumda belge ve
       const entry = await t.db.accountingJournalEntry.findFirstOrThrow({ where: { tenantId: t.w.tenantId, sourceType: 'EXPENSE_PAYMENT', sourceId: paymentId } });
       const before = await t.snapshot();
       const service = new AccountingJournalReversalService(t.db as never, new AuditService(t.db as never), new AccountingJournalWriterService(t.db as never));
-      await expect(service.reverseEntry(t.w.tenantId, t.w.adminId, entry.id, { reason: 'Sentetik düzeltme gerekçesi' }))
+      await expect(service.reverseEntry(t.w.tenantId, t.w.adminId, entry.id, { reason: 'Sentetik düzeltme gerekçesi', caseId: t.w.caseId, evidenceRef: await t.evidence() }))
         .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT' } });
       expect(await t.snapshot()).toEqual(before);
     });

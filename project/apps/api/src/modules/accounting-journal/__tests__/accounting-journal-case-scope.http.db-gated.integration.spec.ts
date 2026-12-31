@@ -21,6 +21,7 @@ import { AccountingJournalTrialBalanceModule } from "../accounting-journal-trial
  * yetkilendirilmiş, toplulaştırılmış görünümde kalır. Yevmiye uçları — gerçek HTTP (modül + ValidationPipe) + tek
  * kullanımlık PostgreSQL; JWT yerine DB kimliği.
  *
+ *  - Owner kararı S16-A (31.12.2026): iki yazım da yalnız belgeli ONAY TALEBİ açar; fişin yazılması `manual-journal-approval` testindedir.
  *  - Manuel düzeltme ve ters kayıt: satırlardan biri bile görünmeyen dosyaya dayanıyorsa yanıt var olmayan kimlikle
  *    AYNIDIR; hiçbir yevmiye / denetim satırı oluşmaz. PARTNER / MANAGER kapısı aynen ve önce uygulanır.
  *  - Mizan ve geçiş hazırlığı (owner S1, 09.11.2026) yönetici için büro düzeyi TOPLAM olarak kalır; tek dosyaya ya da
@@ -51,6 +52,8 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
   const client = { one: "", both: "", hidden: "", free: "", rest: "", foreign: "" };
   const link = { one: "", bothC1: "", bothC6: "", hidden: "", foreign: "" };
   const legal = {} as Record<"c1" | "c6", string>;
+  /** Dosya → kayıtlı evrakı. */
+  const evidence: Record<string, string> = {};
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -95,6 +98,8 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
     for (const userId of [x.chief, x.adminAll, x.adminResp, w.u.admin, w.u.resp, w.u.link, w.u.deny, w.u.allow]) await grantClientFinance(db, w.tA, userId, ...Object.values(own));
     await grantClientFinance(db, w.tB, x.chiefB, client.foreign);
 
+    for (const caseId of Object.values(w.c)) evidence[caseId] = (await db.caseDocument.create({ data: { caseId, documentType: "OTHER", title: "Sentetik dayanak" } })).id;
+
     // Geçiş hazırlığı imza listesine giren hukuki defter satırları (kaynağı MANUEL): biri c1'de, biri c6'da.
     for (const k of ["c1", "c6"] as const) {
       legal[k] = (await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c[k], entryType: "PAYMENT", amount: k === "c1" ? 111 : 666, currency: "TRY", sourceType: "MANUEL", sourceId: `elle-${k}-${w.suffix}` } })).id;
@@ -109,6 +114,8 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
       for (const tenantId of tenants) {
         await db.accountingJournalEntry.updateMany({ where: { tenantId }, data: { reversalOfEntryId: null } }).catch(() => undefined);
         await db.accountingJournalEntry.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.officeApprovalRequest.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.caseDocument.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
         await db.ledgerEntry.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.expenseRequest.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.caseClient.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
@@ -118,10 +125,14 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
     await db?.$disconnect();
   });
 
+  /** Satırın dosyası; dayanaksız satırda c1 (evrak yine bir dosyanındır). */
+  const caseOf = (refs: Refs): string => refs.caseId ?? ({ [link.one]: w.c.c1, [link.bothC1]: w.c.c1, [link.bothC6]: w.c.c6, [link.hidden]: w.c.c6, [link.foreign]: w.c.b1 } as Record<string, string>)[refs.caseClientId ?? ""] ?? w.c.c1;
+  const proof = (caseId: string) => ({ caseId, evidenceRef: evidence[caseId] ?? w.missing });
   const adjustment = (debit: Refs, credit: Refs = debit, idempotencyKey = `kek09-${randomUUID()}`) => ({
     idempotencyKey,
     sourceName: "kek09-test",
     reason: "Sentetik düzeltme gerekçesi",
+    ...proof(caseOf(debit)),
     amount: "10.00",
     currency: "TRY",
     lines: [
@@ -130,31 +141,43 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
     ],
   });
   const adjust = (actor: string, body: object) => http.post(actor, "/accounting-journal/entries/manual-adjustments", body);
-  const reverse = (actor: string, entryId: string) => http.post(actor, `/accounting-journal/entries/${entryId}/reverse`, { reason: "Sentetik ters kayıt gerekçesi" });
-  /** Ters çevrilecek kayıt: büro geneli yetkili ortak ürün yolundan yazar. */
+  const reverse = (actor: string, entryId: string, caseId = w.c.c1) => http.post(actor, `/accounting-journal/entries/${entryId}/reverse`, { reason: "Sentetik ters kayıt gerekçesi", ...proof(caseId) });
+  /** Ters çevrilecek elle fiş: S16-A öncesi yazılmış kayıt gibi doğrudan kurulur. */
   const post = async (debit: Refs, credit: Refs = debit, actor = x.chief): Promise<string> => {
-    const res = await adjust(actor, adjustment(debit, credit));
-    expect([res.status, res.body.status]).toEqual([201, "CREATED"]);
-    return res.body.journalEntryId as string;
+    const tenantId = actor === x.chiefB ? w.tB : w.tA;
+    const key = randomUUID();
+    const { id } = await db.accountingJournalEntry.create({
+      data: {
+        tenantId, currency: "TRY", entryType: "ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT", sourceType: "ACCOUNTING_JOURNAL_ENTRY", sourceId: key, sourceAction: "manual-adjustment",
+        idempotencyKey: `kek09-${key}`, postedById: actor, caseId: debit.caseId ?? null,
+        lines: { create: [
+          { tenantId, lineNo: 1, accountCode: "CASH_CLEARING", direction: "DEBIT", amount: 10, currency: "TRY", ...debit },
+          { tenantId, lineNo: 2, accountCode: "CLIENT_PAYABLE", direction: "CREDIT", amount: 10, currency: "TRY", ...credit },
+        ] },
+      } as never,
+    });
+    return id;
   };
-  /** İki büronun bütün yevmiye ve yevmiye denetim satırları: reddedilen istek hiçbirini değiştirmez. */
+  const PENDING = "PENDING_APPROVAL";
+  /** İki büronun bütün yevmiye, yevmiye denetim ve onay talebi satırları: reddedilen istek hiçbirini değiştirmez. */
   const traces = async () => {
     const tenantId = { in: [w.tA, w.tB] };
     return {
       entries: await db.accountingJournalEntry.count({ where: { tenantId } }),
       lines: await db.accountingJournalLine.count({ where: { tenantId } }),
       audits: await db.auditLog.count({ where: { tenantId, entityType: "AccountingJournalEntry" } }),
+      requests: await db.officeApprovalRequest.count({ where: { tenantId } }),
     };
   };
 
   describe("bayrak KAPALI (varsayılan) — bugünkü davranış (karakterizasyon)", () => {
     beforeAll(() => flag.off());
 
-    it("ilişkisi olmayan ortak görünmeyecek dosyaya manuel düzeltme yazar ve onu ters çevirir", async () => {
+    it("ilişkisi olmayan ortak görünmeyecek dosyaya manuel düzeltme ve ters kayıt talebi açar", async () => {
       const created = await adjust(w.u.resp, adjustment({ caseId: w.c.c6, clientId: client.hidden, caseClientId: link.hidden }));
-      expect([created.status, created.body.status]).toEqual([201, "CREATED"]);
-      const reversed = await reverse(w.u.resp, created.body.journalEntryId);
-      expect([reversed.status, reversed.body.status]).toEqual([201, "CREATED"]);
+      expect([created.status, created.body.status]).toEqual([201, PENDING]);
+      const reversed = await reverse(w.u.resp, await post({ caseId: w.c.c6, clientId: client.hidden, caseClientId: link.hidden }), w.c.c6);
+      expect([reversed.status, reversed.body.status]).toEqual([201, PENDING]);
     });
 
     it("yönetici raporları her dosya / müvekkil süzgeciyle yanıt verir; imza listesi bütün kimlikli satırları taşır", async () => {
@@ -209,7 +232,7 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
       }
     });
 
-    it("görünen dosyanın tarafı, bütün dosyaları görünen müvekkil, dosyasız müvekkil ve dayanaksız büro satırı bugünkü gibi yazılır", async () => {
+    it("görünen dosyanın tarafı, bütün dosyaları görünen müvekkil, dosyasız müvekkil ve dayanaksız büro satırı için talep açılır; yevmiye yazılmaz", async () => {
       const refs: Array<[string, Refs]> = [
         ["dosya + taraf", { caseId: w.c.c1, clientId: client.one, caseClientId: link.one }],
         ["dosya + başka dosyası gizli taraf (satır görünen dosyaya yazılıyor)", { caseId: w.c.c1, clientId: client.both, caseClientId: link.bothC1 }],
@@ -221,8 +244,8 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
       for (const [label, ref] of refs) {
         const before = await traces();
         const res = await adjust(w.u.resp, adjustment(ref));
-        expect([label, res.status, res.body.status]).toEqual([label, 201, "CREATED"]);
-        expect(await traces()).toEqual({ entries: before.entries + 1, lines: before.lines + 2, audits: before.audits + 1 });
+        expect([label, res.status, res.body.status]).toEqual([label, 201, PENDING]);
+        expect(await traces()).toEqual({ ...before, requests: before.requests + 1 });
       }
     });
 
@@ -241,14 +264,14 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
       expect(await traces()).toEqual(before);
     });
 
-    it("başkasının gizli dosyaya yazdığı düzeltmenin anahtarı yinelenince kayıt kimliği sızmaz", async () => {
+    it("başkasının gizli dosyaya yazdığı düzeltmenin anahtarı yinelenince talep kimliği sızmaz", async () => {
       const body = adjustment({ caseId: w.c.c6 });
       const original = await adjust(x.chief, body);
       expect(original.status).toBe(201);
       const replay = await adjust(w.u.resp, body);
       expect([replay.status, replay.body]).toEqual([404, NO_CASE]);
       const own = await adjust(x.chief, body);
-      expect([own.body.status, own.body.journalEntryId]).toEqual(["REPLAYED", original.body.journalEntryId]);
+      expect([own.body.status, own.body.officeApprovalRequestId]).toEqual([PENDING, original.body.officeApprovalRequestId]);
     });
 
     it("iki büro: öteki büronun dosyası ve müvekkili kapalıdır; ilişki–dosya uyuşmazlığı yetki üretmez", async () => {
@@ -291,24 +314,24 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
 
     it("gizli kayıt daha önce ters çevrilmişse ya da kendisi ters kayıtsa da yanıt aynı 404'tür (durumu söylenmez)", async () => {
       const entryId = await post({ caseId: w.c.c6 });
-      const done = await reverse(x.chief, entryId);
-      expect([done.status, done.body.status]).toEqual([201, "CREATED"]);
-      const reversalId = done.body.reversalJournalEntryId as string;
-      expect((await reverse(x.chief, reversalId)).body.code).toBe("ACCOUNTING_JOURNAL_REVERSAL_ORIGINAL_NOT_REVERSIBLE");
+      const reversalId = await post({ caseId: w.c.c6 });
+      await db.accountingJournalEntry.update({ where: { id: reversalId }, data: { reversalOfEntryId: entryId, entryType: "ACCOUNTING_JOURNAL_REVERSAL", sourceAction: "reversal" } });
+      expect((await reverse(x.chief, entryId, w.c.c6)).body.code).toBe("ACCOUNTING_JOURNAL_REVERSAL_ALREADY_REVERSED");
+      expect((await reverse(x.chief, reversalId, w.c.c6)).body.code).toBe("ACCOUNTING_JOURNAL_REVERSAL_ORIGINAL_NOT_REVERSIBLE");
       for (const id of [entryId, reversalId]) {
         const res = await reverse(w.u.resp, id);
         expect([res.status, res.body]).toEqual([404, NO_ENTRY]);
       }
     });
 
-    it("bütün dayanakları görünen kaydı ortak ters çevirir; tek ters kayıt ve tek denetim satırı oluşur", async () => {
+    it("bütün dayanakları görünen kaydın ters kaydını ortak ister; tek talep açılır, yevmiye yazılmaz", async () => {
       for (const refs of [{ caseId: w.c.c1, clientId: client.both, caseClientId: link.bothC1 }, { clientId: client.one }, {}] as Refs[]) {
         const entryId = await post(refs);
         const before = await traces();
         const res = await reverse(w.u.resp, entryId);
-        expect([res.status, res.body.status]).toEqual([201, "CREATED"]);
-        expect(await traces()).toEqual({ entries: before.entries + 1, lines: before.lines + 2, audits: before.audits + 1 });
-        expect((await db.accountingJournalEntry.findUniqueOrThrow({ where: { id: res.body.reversalJournalEntryId } })).reversalOfEntryId).toBe(entryId);
+        expect([res.status, res.body.status]).toEqual([201, PENDING]);
+        expect(await traces()).toEqual({ ...before, requests: before.requests + 1 });
+        expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: res.body.officeApprovalRequestId } })).targetRef).toBe(entryId);
       }
     });
 
@@ -379,7 +402,7 @@ describeDb("K-EK-09 — yevmiye uçları dosya görünüm kapsamı (gerçek HTTP
       flag.on();
       const after = (await get(w.u.admin, "trial-balance")).body;
       const stable = (report: { diagnostics: object }) => ({ ...report, diagnostics: { ...report.diagnostics, generatedAt: null } });
-      expect(before.rows.length).toBeGreaterThan(0);
+      expect(before.rows.length).toBeGreaterThan(0); // onay bekleyen talepler değil, yazılmış fişler
       expect(stable(after)).toEqual(stable(before));
       for (const report of ["trial-balance", "cutover-readiness"] as const) {
         for (const actor of [x.chief, w.u.allow, w.u.resp]) expect((await get(actor, report, `caseId=${w.c.c6}`)).status).toBe(403);

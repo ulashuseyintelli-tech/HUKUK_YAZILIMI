@@ -252,8 +252,9 @@ dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + ye
   });
 
   it('kuyrukta bekleyen otomatik bildirim pasif müvekkile gitmez; kayıt nedenle başarısız olur ve yeniden denenmez', async () => {
+    // S34 (A): ödeme bildirimi avukat onayı bekler, kuyruktan gitmez; kuyruğun kendisi mali olmayan türle ölçülür.
     const queue = (clientId: string) => db.clientNotification.create({ data: {
-      tenantId, clientId, caseId, channel: 'EMAIL', type: 'PAYMENT_INFO', subject: 'Kuyrukta', body: 'Kuyrukta', status: 'QUEUED', sentById: actorId,
+      tenantId, clientId, caseId, channel: 'EMAIL', type: 'CLIENT_INFO', subject: 'Kuyrukta', body: 'Kuyrukta', status: 'QUEUED', sentById: actorId,
       dedupeKey: `K20_GENEL:Client:${clientId}:kuyruk`, metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'K20_GENEL', tokens: {} },
     } });
     await queue(passiveId);

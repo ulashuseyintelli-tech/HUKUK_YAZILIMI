@@ -22,7 +22,7 @@ import { Badge, Spinner, Button } from '@hukuk/ui';
 import { FileText, Plus, AlertCircle, X, Info, ChevronDown, ChevronUp } from 'lucide-react';
 import { InternalInterest } from './InternalInterest';
 import { formatMoneyString } from '@/lib/api/client-accounting';
-import { readRefusalText } from './read-refusal';
+import { actionRefusalText, readRefusalText } from './read-refusal';
 import {
   clientStatementApi,
   addDaysInput,
@@ -31,6 +31,7 @@ import {
   type ClientStatement,
 } from '@/lib/api/client-statement';
 import { AccountingPanel } from './AccountingPanel';
+import { reopenOutcomeText, StatementApprovalConfirm } from './monthly-delivery-reopen';
 import { AccountingTable } from './AccountingTable';
 import { NativeClientStatementSection } from './NativeClientStatementSection';
 
@@ -50,7 +51,8 @@ export function ClientLevelStatementSection({ clientId, currency, cases, classNa
   const [modal, setModal] = useState<ModalState>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [nativeOpen, setNativeOpen] = useState(false);
-  useEffect(() => { setModal(null); setDetailId(null); setNativeOpen(false); }, [clientId]);
+  const [notice, setNotice] = useState('');
+  useEffect(() => { setModal(null); setDetailId(null); setNativeOpen(false); setNotice(''); }, [clientId]);
 
   const caseNo = useMemo(() => {
     const m = new Map<string, string>();
@@ -100,6 +102,7 @@ export function ClientLevelStatementSection({ clientId, currency, cases, classNa
           </p>
         }
       >
+        {notice && <p role="status" className="px-4 py-2 text-sm">{notice}</p>}
         {statementsQ.isError ? (
           <div className="flex items-center gap-2 px-4 py-4 text-sm text-red-600">
             <AlertCircle className="h-4 w-4" />
@@ -129,6 +132,7 @@ export function ClientLevelStatementSection({ clientId, currency, cases, classNa
                 expanded={detailId === s.id}
                 onToggle={() => setDetailId(detailId === s.id ? null : s.id)}
                 onRenew={() => setModal({ mode: 'supersede', target: s })}
+                onSent={(text) => { setNotice(text); void queryClient.invalidateQueries({ queryKey: ['client-level-statements', clientId] }); }}
               />
             ))}
           </AccountingTable>
@@ -160,6 +164,7 @@ function StatementRow({
   expanded,
   onToggle,
   onRenew,
+  onSent,
 }: {
   statement: ClientStatement;
   currency: string;
@@ -167,6 +172,7 @@ function StatementRow({
   expanded: boolean;
   onToggle: () => void;
   onRenew: () => void;
+  onSent: (text: string) => void;
 }) {
   const detailQ = useQuery({
     queryKey: ['client-statement', statement.id],
@@ -184,6 +190,7 @@ function StatementRow({
         </td>
         <td className="px-3 py-2">
           <Badge variant="secondary">{STATEMENT_STATUS_LABELS[statement.status] ?? statement.status}</Badge>
+          {statement.awaitingApproval && <p className="text-xs text-amber-800">Avukat onayı bekliyor, gönderilmedi</p>}
         </td>
         <td className="px-3 py-2">
           <div className="flex justify-end gap-2">
@@ -208,13 +215,25 @@ function StatementRow({
                 <AlertCircle className="w-4 h-4" /> {readRefusalText(detailQ.error, 'Ekstre detayı yüklenemedi.')}
               </div>
             ) : (
-              <StatementDetail statement={detailQ.data!} currency={currency} caseNo={caseNo} />
+              <>
+                <StatementDetail statement={detailQ.data!} currency={currency} caseNo={caseNo} />
+                {statement.awaitingApproval && <MonthlyApproval statementId={statement.id} period={period} onClose={onToggle} onSent={onSent} />}
+              </>
             )}
           </td>
         </tr>
       )}
     </>
   );
+}
+
+/** S34 (A) — görüntülenen aylık ekstrenin avukat onayı ve gönderimi; yetkiyi ve müvekkil kapsamını sunucu denetler. */
+function MonthlyApproval({ statementId, period, onClose, onSent }: { statementId: string; period: string; onClose: () => void; onSent: (text: string) => void }) {
+  const send = useMutation({ mutationFn: () => clientStatementApi.reopenMonthlyDelivery(statementId, true), onSuccess: (result) => onSent(reopenOutcomeText(result)) });
+  return <>
+    <StatementApprovalConfirm subject={`${period} ekstresi`} busy={send.isPending || send.isSuccess} onConfirm={() => { if (!send.isPending) send.mutate(); }} onCancel={onClose} />
+    {send.isError && <p role="alert" className="mt-1 text-xs text-red-600">{actionRefusalText(send.error, 'Ekstre gönderilemedi.')}</p>}
+  </>;
 }
 
 function StatementDetail({ statement, currency, caseNo }: { statement: ClientStatement; currency: string; caseNo: Map<string, string> }) {

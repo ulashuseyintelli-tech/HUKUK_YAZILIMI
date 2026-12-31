@@ -94,10 +94,10 @@ export class RemainingMoneyWrites {
   private expense(extra: Row = {}): Row {
     return { caseId: this.c.caseId, clientId: this.c.b, items: [{ type: 'TEBLIGAT_GIDERI', description: 'Sentetik gider', amount: 91.17 }], idempotencyKey: `masraf-${randomUUID()}`, ...extra };
   }
-  private journal(): Row {
+  private journal(evidenceRef: string): Row {
     const ref = { caseId: this.c.caseId, clientId: this.c.b, caseClientId: this.c.linkB };
     return {
-      idempotencyKey: `yevmiye-${randomUUID()}`, sourceName: 'sentetik', reason: 'Sentetik düzeltme gerekçesi', amount: '66.71', currency: 'TRY',
+      idempotencyKey: `yevmiye-${randomUUID()}`, sourceName: 'sentetik', reason: 'Sentetik düzeltme gerekçesi', caseId: this.c.caseId, evidenceRef, amount: '66.71', currency: 'TRY',
       lines: [{ accountCode: 'CASH_CLEARING', direction: 'DEBIT', amount: '66.71', ...ref }, { accountCode: 'CLIENT_PAYABLE', direction: 'CREDIT', amount: '66.71', ...ref }],
     };
   }
@@ -238,12 +238,19 @@ export class RemainingMoneyWrites {
         });
       },
     },
-    'elle yevmiye': { table: 'AccountingJournalEntry', refused: 403, prepare: async () => this.send('post', '/accounting-journal/entries/manual-adjustments', this.journal()) },
+    // Owner kararı S16-A: ikisi de yalnız onay talebi açar; fişi ikinci kişinin onayı yazar.
+    'elle yevmiye': { table: 'OfficeApprovalRequest', refused: 403, prepare: async () => this.send('post', '/accounting-journal/entries/manual-adjustments', this.journal(await this.evidence())) },
     'yevmiye ters kaydı': {
-      table: 'AccountingJournalEntry', refused: 403,
+      table: 'OfficeApprovalRequest', refused: 403,
       prepare: async () => {
-        const { journalEntryId } = await this.done(this.send('post', '/accounting-journal/entries/manual-adjustments', this.journal()));
-        return this.send('post', `/accounting-journal/entries/${journalEntryId}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi' });
+        const { tenantId } = this.w;
+        const ref = { tenantId, amount: '66.71', caseId: this.c.caseId, clientId: this.c.b, caseClientId: this.c.linkB };
+        const key = `yevmiye-${randomUUID()}`;
+        const { id } = await this.db.accountingJournalEntry.create({ data: {
+          tenantId, caseId: this.c.caseId, entryType: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT', sourceType: 'ACCOUNTING_JOURNAL_ENTRY', sourceId: key, sourceAction: 'manual-adjustment', idempotencyKey: key, postedById: this.doer.userId,
+          lines: { create: [{ ...ref, lineNo: 1, accountCode: 'CASH_CLEARING', direction: 'DEBIT' }, { ...ref, lineNo: 2, accountCode: 'CLIENT_PAYABLE', direction: 'CREDIT' }] },
+        } });
+        return this.send('post', `/accounting-journal/entries/${id}/reverse`, { reason: 'Sentetik ters kayıt gerekçesi', caseId: this.c.caseId, evidenceRef: await this.evidence() });
       },
     },
   };

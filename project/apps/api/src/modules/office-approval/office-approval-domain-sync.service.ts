@@ -9,7 +9,7 @@ import {
 import { buildCanonicalWriteEnvelopeV1 } from '../../common/canonical-write-envelope';
 import { assertStoredCaseClaimCurrency } from '../claim-item/case-claim-currency-policy';
 import { issueDateSourceOf } from '../claim-item/claim-item-fee-day';
-import { AccountingJournalWriterService } from '../accounting-journal';
+import { AccountingJournalWriterService } from '../accounting-journal/accounting-journal.writer';
 import { DomainEventIngestService } from '../icrabot/domain-event-ingest';
 import {
   COLLECTION_VOID_ACTION_CODE,
@@ -238,7 +238,7 @@ export class OfficeApprovalDomainSyncService {
   /** Onay → düzeltme karar işleminde yazılır. Ret, revizyon ve geri çekme kayıt yazmaz. Değiştirerek onay yoktur; işleyici yoksa kapalı hata. */
   private async syncLedgerCorrection(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
     if (req.status === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
-      throw approvalRefusal(400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Avans düzeltmesi değiştirilerek onaylanamaz; revizyon isteyin ya da reddedin.');
+      throw approvalRefusal(400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Bu düzeltme değiştirilerek onaylanamaz; revizyon isteyin ya da reddedin.');
     }
     if (req.status !== OfficeApprovalStatus.APPROVED) return;
     const handler = this.ledgerCorrectionHandlers.get(req.actionCode);

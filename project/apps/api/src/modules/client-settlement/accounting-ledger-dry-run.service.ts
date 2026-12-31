@@ -509,6 +509,10 @@ export function buildAccountingLedgerDryRunReport(sources: AccountingLedgerDryRu
     entries.push(entry);
   };
 
+  // S16-A öncesi dağıtım fişi kasayı borçlandırırdı; eski fiş değişmediği için beklenen bacak yazılmış fişten okunur, fiş yoksa ara hesaptır.
+  const cashDebitedKeys = new Set((sources.persistedJournalEntries ?? [])
+    .filter((entry) => entry.sourceType === 'COLLECTION_DISPOSITION_LINE' && entry.lines.some((leg) => leg.accountCode === 'CASH_CLEARING' && leg.direction === 'DEBIT'))
+    .map((entry) => entry.idempotencyKey));
   for (const line of sources.dispositionLines) {
     if (line.disposition.manualReversalRequiredAt) {
       manualReversalDispositionLines.push({
@@ -562,8 +566,9 @@ export function buildAccountingLedgerDryRunReport(sources: AccountingLedgerDryRu
     const creditAccount = dispositionCreditAccount(line.type);
     if (!creditAccount) continue;
 
+    const idempotencyKey = accountingDryRunIdempotencyKey('COLLECTION_DISPOSITION_LINE', sources.tenantId, line.id, 'posted', accountingDryRunSourceVersion(line.id, line.disposition.postedAt));
     pushEntry({
-      idempotencyKey: accountingDryRunIdempotencyKey('COLLECTION_DISPOSITION_LINE', sources.tenantId, line.id, 'posted', accountingDryRunSourceVersion(line.id, line.disposition.postedAt)),
+      idempotencyKey,
       sourceType: 'COLLECTION_DISPOSITION_LINE',
       sourceId: line.id,
       tenantId: sources.tenantId,
@@ -571,7 +576,7 @@ export function buildAccountingLedgerDryRunReport(sources: AccountingLedgerDryRu
       currency: line.disposition.currency,
       effectiveAt: line.disposition.postedAt?.toISOString() ?? null,
       lines: [
-        dryRunLine('CASH_CLEARING', 'DEBIT', line.amount, sources.tenantId, line.disposition.caseId, line.disposition.currency, {
+        dryRunLine(cashDebitedKeys.has(idempotencyKey) ? 'CASH_CLEARING' : 'CASE_COLLECTION_CLEARING', 'DEBIT', line.amount, sources.tenantId, line.disposition.caseId, line.disposition.currency, {
           collectionId: line.disposition.collectionId,
           dispositionLineId: line.id,
           caseClientId: line.caseClientId,

@@ -558,7 +558,7 @@ describe('Masraf avansı hareketleri', () => {
     await openForm();
     set('Hareket türü', 'expense-actual');
     expect(screen.queryByLabelText('Hareketin müvekkili')).not.toBeInTheDocument();
-    expect(screen.getByText(/bildirim e-postası gönderebilir/)).toBeInTheDocument();
+    expect(screen.getByText(/kendiliğinden gönderilmez, dosyanın sorumlu avukatı onaylayarak gönderir/)).toBeInTheDocument();
     for (const [bad, message] of [['', 'Tutar girin'], ['0', 'sıfırdan büyük'], ['1.250,50', 'Binlik ayraç kullanmadan'], ['-5', 'Geçerli bir tutar'], ['1,234', 'Binlik ayraç kullanmadan']]) {
       set(/Tutar/, bad);
       save();
@@ -584,7 +584,7 @@ describe('Masraf avansı hareketleri', () => {
       cleanup();
       return text;
     };
-    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.');
+    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı, gönderilmedi: mali ileti avukat onayı olmadan çıkmaz. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.');
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'CLIENT_INACTIVE' })).toBe('Hareket kaydedildi. Müvekkil pasif olduğu için bildirim hazırlanmadı.');
     expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
   });
@@ -619,6 +619,34 @@ describe('Masraf avansı hareketleri', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/Onay talebi oluşturuldu.*Onaylanana kadar hiçbir kayıt değişmez/);
     expect(posts()).toEqual([expect.objectContaining({ path: '/cases/case-1/balance/difference', body: { clientId: 'a', amount: '120.50', reason: 'Sentetik neden', documentRef: 'SENT-9' } })]);
     expect(request.mock.calls.map(([path]) => path)).toContain('/cases/case-1/balance/difference/preview?clientId=a&amount=120.50');
+  });
+
+  it('S33 (A): eksik, belge ve gerekçeyle büro zararı talebine gider; müvekkil seçilmez', async () => {
+    data = { ...OWNERSHIP, balanceDifference: '-300.00' };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Büro zararı olarak yaz' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Gerekçe ve dayanak evrak zorunludur');
+    expect(screen.getByText(/hiçbir müvekkile hareket ya da ekstre satırı yazılmaz/)).toBeInTheDocument();
+    set(/Büronun üstlendiği tutar/, '277,43');
+    set('Eksiği neden büro üstleniyor', 'Sentetik neden');
+    set('Dayanak evrak', 'SENT-9');
+    expect(posts()).toEqual([]);
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent(/Onaylanana kadar hiçbir kayıt değişmez/);
+    expect(posts()).toEqual([expect.objectContaining({ path: '/cases/case-1/balance/office-loss', body: { amount: '277.43', reason: 'Sentetik neden', documentRef: 'SENT-9' } })]);
+  });
+
+  it('S33 (A): yazılmış büro zararı ve bekleyen talep, fark kapansa da görünür; fazla bakiyede düğme yoktur', async () => {
+    data = { ...OWNERSHIP, officeLossPending: 1, officeLosses: [{ id: 'z', amount: '277.43', currency: 'TRY', reason: 'Sentetik neden', documentRef: 'Sentetik tutanak', createdAt: '2026-12-31T10:00:00.000Z' }] };
+    show();
+    expect(await screen.findByRole('group', { name: 'Büro zararı kayıtları' })).toHaveTextContent(/bekleyen büro zararı talebi: 1.*277,43.*Sentetik neden.*Sentetik tutanak/);
+    cleanup();
+    data = { ...OWNERSHIP, balanceDifference: '250.00' };
+    show();
+    await screen.findByText(/250,00.* yüksek/);
+    expect(screen.queryByRole('button', { name: 'Büro zararı olarak yaz' })).toBeNull();
   });
 
   it('soru 64 (A): fazla fark hiçbir müvekkile yazdırılmaz; fark yoksa hiçbir şey yazmaz', async () => {

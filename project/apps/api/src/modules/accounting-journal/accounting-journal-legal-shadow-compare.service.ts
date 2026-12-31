@@ -369,8 +369,12 @@ export class AccountingJournalLegalShadowCompareService {
     const diagnostics: AccountingJournalLegalShadowIssue[] = [];
 
     for (const line of journalLines) contributions.push(journalLineContribution(line));
+    // S16-A öncesi dağıtım fişi kasayı borçlandırırdı; eski fiş değişmediği için beklenen bacak yazılmış fişten okunur, fiş yoksa ara hesaptır.
+    const cashDebited = new Set(journalLines
+      .filter((line) => line.journalEntry.sourceType === 'COLLECTION_DISPOSITION_LINE' && line.accountCode === 'CASH_CLEARING' && line.direction === 'DEBIT')
+      .map((line) => line.journalEntry.sourceId));
     for (const line of dispositionLines) {
-      contributions.push(...dispositionLineContributions(filters.tenantId, line));
+      contributions.push(...dispositionLineContributions(filters.tenantId, line, cashDebited.has(line.id) ? 'CASH_CLEARING' : 'CASE_COLLECTION_CLEARING'));
     }
     for (const payout of clientPayouts) {
       contributions.push(...clientPayoutContributions(payout));
@@ -608,6 +612,7 @@ function journalLineContribution(line: JournalLineRow): Contribution {
 function dispositionLineContributions(
   tenantId: string,
   line: CollectionDispositionLineRow,
+  debitAccount: 'CASH_CLEARING' | 'CASE_COLLECTION_CLEARING',
 ): Contribution[] {
   if (line.disposition.manualReversalRequiredAt) {
     return [summaryOnlyBlocked({
@@ -648,7 +653,7 @@ function dispositionLineContributions(
       sourceType: 'COLLECTION_DISPOSITION_LINE',
       sourceAction: 'posted',
       sourceId: line.id,
-      accountCode: 'CASH_CLEARING',
+      accountCode: debitAccount,
       direction: 'DEBIT',
       amount: line.amount,
       currency: line.disposition.currency,

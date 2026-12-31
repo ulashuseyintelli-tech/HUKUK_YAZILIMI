@@ -105,22 +105,22 @@ export class ClientStatementController {
   /** Existing monthly execution authority, further bounded to a persisted delivery and canonical Client relation. */
   @Post(':id/monthly-delivery/retry')
   @ClientFinanceScoped('clientStatement', 'id')
-  async retryMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
+  async retryMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     await this.assertStatementWritable(req, id);
-    return this.monthlyDelivery.retryDeliveryForActor(req.user.tenantId, req.user.id, id);
+    return this.monthlyDelivery.retryDeliveryForActor(req.user.tenantId, req.user.id, id, confirmed === true);
   }
 
   /**
    * F07 K14 — kapanan aylık teslimi yetkili elle yeniden açar (tek deneme) — POST /client-statements/:id/monthly-delivery/reopen
-   * Yetki ve müvekkil kapsamı "güvenli tekrar" ile AYNI. Gövde okunmaz: alıcı daima müvekkilin kayıtlı adresidir.
+   * Yetki ve müvekkil kapsamı "güvenli tekrar" ile AYNI. Gövde yalnız avukat onayı beyanını (`confirmed`, S34-A) taşır: alıcı daima müvekkilin kayıtlı adresidir.
    */
   @Post(':id/monthly-delivery/reopen')
   @ClientFinanceScoped('clientStatement', 'id')
-  async reopenMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
+  async reopenMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     await this.assertStatementWritable(req, id);
-    return this.monthlyDelivery.reopenDeliveryForActor(req.user.tenantId, req.user.id, id);
+    return this.monthlyDelivery.reopenDeliveryForActor(req.user.tenantId, req.user.id, id, confirmed === true);
   }
 
   /**

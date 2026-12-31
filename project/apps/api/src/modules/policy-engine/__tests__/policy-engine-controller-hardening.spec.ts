@@ -83,12 +83,11 @@ describe("B1 — PolicyEngineController tenant-ownership (case-scoped endpoints)
     expect(decisionLogger.getDecisionHistory).not.toHaveBeenCalled();
   });
 
-  it("onActionExecuted (B1 asıl exploit yolu): case tenant'a ait → state mutation çağrılır", async () => {
+  it("onActionExecuted (S16-A): case tenant'a ait olsa da istemci beyanı kayda geçmez → 409, state mutation ÇAĞRILMAZ", async () => {
     const { controller, cpe } = mk({ id: "c1" });
     const dto = { actionCode: ActionCode.UYAP_SEND, result: { success: true }, executionId: "exec-1" } as never;
-    const res = await controller.onActionExecuted("t1", "c1", dto);
-    expect(cpe.onActionExecuted).toHaveBeenCalledWith("t1", "c1", ActionCode.UYAP_SEND, undefined, { success: true }, "exec-1");
-    expect(res).toEqual({ success: true, data: { success: true, stateVersion: 2 } });
+    await expect(controller.onActionExecuted("t1", "c1", dto)).rejects.toMatchObject({ status: 409, response: { code: "CPE_ACTION_EXECUTION_UNVERIFIED" } });
+    expect(cpe.onActionExecuted).not.toHaveBeenCalled();
   });
 
   it("onActionExecuted (B1 asıl exploit yolu): cross-tenant/yok → NotFoundException, state mutation ÇAĞRILMAZ", async () => {
@@ -192,11 +191,11 @@ describe("B1 — action-executed HTTP binding (decorator/guard runtime)", () => 
     const res = await request(app.getHttpServer())
       .post("/policy-engine/cases/c1/action-executed")
       .send({ actionCode: ActionCode.UYAP_SEND, result: { success: true }, executionId: "exec-1" })
-      .expect(200);
+      .expect(409);
     // tenantId↔caseId decorator swap olsaydı bu lookup ("c1","tenant-1") bozulurdu
     expect(prisma.case.findFirst).toHaveBeenCalledWith({ where: { id: "c1", tenantId: "tenant-1" }, select: { id: true } });
-    // DEBTOR-CPE-TENANT-HARDENING-P1-I01: ayni principal tenant CPE'ye ILK argüman olarak taşınır.
-    expect(cpe.onActionExecuted).toHaveBeenCalledWith("tenant-1", "c1", ActionCode.UYAP_SEND, undefined, { success: true }, "exec-1");
-    expect(res.body).toEqual({ success: true, data: { success: true, stateVersion: 2 } });
+    // S16-A: istemcinin "başarılı" beyanı motora ulaşmaz.
+    expect(cpe.onActionExecuted).not.toHaveBeenCalled();
+    expect(res.body).toMatchObject({ code: "CPE_ACTION_EXECUTION_UNVERIFIED" });
   });
 });

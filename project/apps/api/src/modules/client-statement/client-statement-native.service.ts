@@ -16,7 +16,7 @@ import { ClientStatementPdfService } from './client-statement-pdf.service';
 import { buildClientStatementRender } from './client-statement-render.mapper';
 import { resolveClientSafeFileReferences } from './client-statement-file-reference';
 import { identifyMonthlyStatementPeriod } from './client-statement-monthly-period';
-import { HELD_DELIVERY } from './client-statement-delivery-ledger.contract';
+import { HELD_DELIVERY, HELD_DELIVERY_REASONS } from './client-statement-delivery-ledger.contract';
 import { maskEmail } from '../../common/pii-mask.util';
 import { buildMonthlyStatementSkipDedupeKey } from './client-statement-monthly-skip-trace';
 import { EMPTY_RENEWAL_REFUSAL, hydrateNativeRender, isEmptyPeriodRefusal, nativeStatementHash, nativeStatementMembership, nativeMonthlyLockKey } from './client-statement-native.contract';
@@ -25,11 +25,11 @@ export const SET_NOT_FOUND = 'Belge seti bulunamadı';
 export interface NativeStatementActor { userId: string; role: string }
 const includeDocuments = { documents: { orderBy: { currency: 'asc' as const }, include: { artifact: { select: { sha256: true } } } },
   deliveries: { select: { status: true, attempts: true, nextRetryAt: true, sentAt: true }, orderBy: { createdAt: 'desc' as const } } };
-/** Gönderim anahtarı kapalıyken bekletilmiş teslim: hiçbir belge denenmemiştir, seti bağlamaz. */
-const NEVER_ATTEMPTED: Prisma.ClientStatementNativeDeliveryWhereInput = { ...HELD_DELIVERY };
+/** Avukat onayı bekleyen ya da gönderim anahtarı kapalıyken bekletilmiş teslim: hiçbir belge denenmemiştir, seti bağlamaz. */
+const NEVER_ATTEMPTED: Prisma.ClientStatementNativeDeliveryWhereInput = { ...HELD_DELIVERY, lastError: { in: HELD_DELIVERY_REASONS } };
 /** Tümleyeni: seti bağlayan teslim. `NOT` boş `lastError` satırını düşürürdü; nedeni yazılmamış kayıt da bağlar. */
 const ATTEMPTED: Prisma.ClientStatementNativeDeliveryWhereInput = {
-  OR: [{ status: { not: HELD_DELIVERY.status } }, { attempts: { not: HELD_DELIVERY.attempts } }, { lastError: null }, { lastError: { not: HELD_DELIVERY.lastError } }] };
+  OR: [{ status: { not: HELD_DELIVERY.status } }, { attempts: { not: HELD_DELIVERY.attempts } }, { lastError: null }, { lastError: { notIn: HELD_DELIVERY_REASONS } }] };
 type NativeSet = Prisma.ClientStatementNativeSetGetPayload<{ include: typeof includeDocuments }>;
 
 /** E2 native documents are projections of existing accounting sources, never a replacement ledger. */

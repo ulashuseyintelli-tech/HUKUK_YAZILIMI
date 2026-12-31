@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalManualAdjustmentService } from '../accounting-journal-manual-adjustment.service';
 import { withFakeFinance } from '../../../../test/finance-access-tx';
+import { fakeJournalApproval, withJournalEvidence } from './journal-approval.fake';
 
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
 const MANAGER = { id: 'user-1', lawyer: null, staffMember: { staffType: 'MANAGER' } };
@@ -67,11 +68,23 @@ function buildDb(opts: any = {}) {
     }),
   };
 
-  return { prisma, tx, audit, writer };
+  withJournalEvidence(tx);
+  tx.accountingJournalEntry = { findFirst: jest.fn().mockResolvedValue(opts.recorded ? { id: 'journal-manual-1' } : null) };
+  return { prisma, tx, audit, writer, approval: fakeJournalApproval(tx) };
 }
 
 function svc(db: any) {
-  return new AccountingJournalManualAdjustmentService(db.prisma, db.audit, db.writer);
+  const service = new AccountingJournalManualAdjustmentService(db.prisma, db.audit, db.writer, undefined, db.approval.officeApproval, db.approval.domainSync);
+  service.onModuleInit();
+  return service;
+}
+
+/** Talep + ikinci kişinin onayı. */
+async function requestAndApprove(db: any, body: any = input()) {
+  const result = await svc(db).createManualAdjustment('tenant-1', 'user-1', body);
+  expect(db.writer.write).not.toHaveBeenCalled(); // onaya kadar yevmiye yazılmaz
+  await db.approval.approve();
+  return result;
 }
 
 function input(overrides: any = {}) {
@@ -79,6 +92,7 @@ function input(overrides: any = {}) {
     idempotencyKey: 'manual-adjustment-1',
     sourceName: 'ops-correction',
     reason: 'Correct opening client balance error',
+    caseId: 'case-1',
     evidenceRef: 'EV-1',
     amount: '10.00',
     currency: 'TRY',
@@ -94,7 +108,7 @@ describe('AccountingJournalManualAdjustmentService', () => {
   it('creates a balanced manual adjustment draft and audits in the same transaction', async () => {
     const db = buildDb();
 
-    const result = await svc(db).createManualAdjustment('tenant-1', 'user-1', input());
+    const result = await requestAndApprove(db);
 
     expect(db.prisma.user.findFirst).toHaveBeenCalledWith({
       where: { id: 'user-1', tenantId: 'tenant-1', isActive: true },
@@ -122,7 +136,10 @@ describe('AccountingJournalManualAdjustmentService', () => {
       postedById: 'user-1',
       reversalOf: null,
       metadata: expect.objectContaining({
-        authorizationMode: 'DIRECT_OFFICE_ADMIN_CAPABILITY',
+        authorizationMode: 'OFFICE_APPROVAL_SECOND_PERSON',
+        officeApprovalRequestId: 'approval-1',
+        approvedById: 'user-2',
+        evidenceCaseId: 'case-1',
         sourceName: 'ops-correction',
         adjustmentAmount: '10.00',
         reason: input().reason,
@@ -145,7 +162,8 @@ describe('AccountingJournalManualAdjustmentService', () => {
         entityId: 'journal-manual-1',
         metadata: expect.objectContaining({
           journalEntryId: 'journal-manual-1',
-          authorizationMode: 'DIRECT_OFFICE_ADMIN_CAPABILITY',
+          authorizationMode: 'OFFICE_APPROVAL_SECOND_PERSON',
+          officeApprovalRequestId: 'approval-1',
           sourceName: 'ops-correction',
         }),
       }),
@@ -153,20 +171,18 @@ describe('AccountingJournalManualAdjustmentService', () => {
     // writer runs before audit inside the transaction
     expect(db.writer.write.mock.invocationCallOrder[0]).toBeLessThan(db.audit.logInTransaction.mock.invocationCallOrder[0]);
 
-    expect(result).toEqual({
-      status: 'CREATED',
-      journalEntryId: 'journal-manual-1',
-      idempotencyKey: draft.idempotencyKey,
-      sourceVersion: 'manual-adjustment:v1',
-      lineCount: 2,
+    expect(db.approval.create.mock.calls[0][0]).toMatchObject({
+      tenantId: 'tenant-1', actionCode: 'MANUAL_JOURNAL_ENTRY', targetType: 'MANUAL_JOURNAL_ENTRY_DRAFT', targetRef: 'manual-adjustment-1', requesterUserId: 'user-1',
+      savedIntent: { caseId: 'case-1', amount: '10.00', documentId: 'EV-1', display: { documentTitle: 'Sentetik dekont' } },
     });
+    expect(result).toEqual({ status: 'PENDING_APPROVAL', officeApprovalRequestId: 'approval-1', message: expect.any(String) });
   });
 
   it('allows MANAGER office-admin capacity', async () => {
     const db = buildDb({ user: MANAGER });
 
     await expect(svc(db).createManualAdjustment('tenant-1', 'user-1', input())).resolves.toMatchObject({
-      status: 'CREATED',
+      status: 'PENDING_APPROVAL',
     });
   });
 
@@ -191,7 +207,7 @@ describe('AccountingJournalManualAdjustmentService', () => {
     const db = buildDb({ ownedCaseIds: ['case-1'], ownedClientIds: ['client-1'], ownedCaseClientIds: ['cc-1'] });
 
     await expect(svc(db).createManualAdjustment('tenant-1', 'user-1', input())).resolves.toMatchObject({
-      status: 'CREATED',
+      status: 'PENDING_APPROVAL',
     });
   });
 
@@ -222,7 +238,7 @@ describe('AccountingJournalManualAdjustmentService', () => {
           { accountCode: 'CLIENT_PAYABLE', direction: 'CREDIT', amount: '10.00', caseId: null, clientId: null, caseClientId: null },
         ],
       })),
-    ).resolves.toMatchObject({ status: 'CREATED' });
+    ).resolves.toMatchObject({ status: 'PENDING_APPROVAL' });
     expect(db.prisma.case.findMany).not.toHaveBeenCalled();
     expect(db.prisma.client.findMany).not.toHaveBeenCalled();
     expect(db.prisma.caseClient.findMany).not.toHaveBeenCalled();
@@ -262,14 +278,34 @@ describe('AccountingJournalManualAdjustmentService', () => {
     expect(db.audit.logInTransaction).not.toHaveBeenCalled();
   });
 
-  it('skips duplicate audit on idempotent replay', async () => {
-    const db = buildDb({ writerStatus: 'REPLAYED' });
+  // Owner kararı S16-A: belgesiz fiş, kaydedilmiş fişin yinelenmesi ve onaysız yazım yoktur.
+  it.each([[undefined, 'case-1'], ['EV-1', undefined], ['EV-9', 'case-1'], ['EV-1', 'case-9']])('refuses missing or foreign evidence (%s, %s)', async (evidenceRef, caseId) => {
+    const db = buildDb();
 
-    const result = await svc(db).createManualAdjustment('tenant-1', 'user-1', input());
+    await expect(svc(db).createManualAdjustment('tenant-1', 'user-1', input({ evidenceRef, caseId }))).rejects.toMatchObject({ status: 400 });
+    expect(db.approval.create).not.toHaveBeenCalled();
+  });
 
-    expect(db.writer.write).toHaveBeenCalledTimes(1);
-    expect(db.audit.logInTransaction).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ status: 'REPLAYED', journalEntryId: 'journal-manual-1' });
+  it('refuses an already recorded entry at request time and a concurrent duplicate at approval time', async () => {
+    const code = 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT_ALREADY_RECORDED';
+    const recorded = buildDb({ recorded: true });
+    await expect(svc(recorded).createManualAdjustment('tenant-1', 'user-1', input())).rejects.toMatchObject({ status: 409, response: { code } });
+    expect(recorded.approval.create).not.toHaveBeenCalled();
+
+    const raced = buildDb({ writerStatus: 'REPLAYED' });
+    await expect(requestAndApprove(raced)).rejects.toMatchObject({ status: 409, response: { code } });
+    expect(raced.audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('stays closed when the approval engine is not wired; a changed intent or a demoted requester is refused at approval', async () => {
+    const db = buildDb();
+    await expect(new AccountingJournalManualAdjustmentService(db.prisma, db.audit, db.writer).createManualAdjustment('tenant-1', 'user-1', input()))
+      .rejects.toMatchObject({ status: 409, response: { code: 'LEDGER_CORRECTION_APPROVAL_UNAVAILABLE' } });
+    await svc(db).createManualAdjustment('tenant-1', 'user-1', input());
+    await expect(db.approval.approve({ payloadHash: 'baska' })).rejects.toMatchObject({ response: { code: 'OFFICE_APPROVAL_REQUEST_STALE' } });
+    db.tx.user.findFirst.mockResolvedValue(PLAIN_LAWYER);
+    await expect(db.approval.approve()).rejects.toMatchObject({ response: { code: 'OFFICE_APPROVAL_REQUESTER_NOT_AUTHORIZED' } });
+    expect(db.writer.write).not.toHaveBeenCalled();
   });
 
   it('fails closed when the writer rejects a same-key/different-payload hash mismatch (409)', async () => {
@@ -286,16 +322,15 @@ describe('AccountingJournalManualAdjustmentService', () => {
       },
     });
 
-    await expect(svc(db).createManualAdjustment('tenant-1', 'user-1', input())).rejects.toBeInstanceOf(ConflictException);
+    await expect(requestAndApprove(db)).rejects.toBeInstanceOf(ConflictException);
     expect(db.audit.logInTransaction).not.toHaveBeenCalled();
   });
 
   it('uses deterministic sourceVersion, idempotency key and sourceHash for the same input across calls', async () => {
     const db = buildDb();
-    const service = svc(db);
 
-    await service.createManualAdjustment('tenant-1', 'user-1', input());
-    await service.createManualAdjustment('tenant-1', 'user-1', input());
+    await requestAndApprove(db);
+    await db.approval.approve();
 
     const firstDraft = db.writer.write.mock.calls[0][0].draft;
     const secondDraft = db.writer.write.mock.calls[1][0].draft;
@@ -308,7 +343,7 @@ describe('AccountingJournalManualAdjustmentService', () => {
     const auditError = new Error('audit write failed');
     const db = buildDb({ auditReject: auditError });
 
-    await expect(svc(db).createManualAdjustment('tenant-1', 'user-1', input())).rejects.toBe(auditError);
+    await expect(requestAndApprove(db)).rejects.toBe(auditError);
     // writer ran, but the rejected audit propagates out of $transaction → real tx would roll back the write
     expect(db.writer.write).toHaveBeenCalledTimes(1);
   });

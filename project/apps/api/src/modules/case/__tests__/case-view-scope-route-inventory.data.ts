@@ -25,6 +25,7 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /accounting-journal/financial-statements", "KAPILI", ""],
   ],
   "accounting-journal/accounting-journal-manual-adjustment.controller.ts": [
+    ["GET /accounting-journal/cases/:caseId/manual-adjustments", "KAPILI", ""],
     ["POST /accounting-journal/entries/manual-adjustments", "KAPILI_ICERDE", "accounting-journal/accounting-journal-manual-adjustment.service.ts::createManualAdjustment"],
   ],
   "accounting-journal/accounting-journal-reversal.controller.ts": [
@@ -155,8 +156,12 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["GET /cases/:caseId/unowned-expenses", "KAPILI", ""],
     ["POST /cases/:caseId/unowned-expenses", "KAPILI", ""],
   ],
+  "expense-request/unowned-expense-transfer.controller.ts": [
+    ["POST /cases/:caseId/unowned-expenses/:expenseId/transfer", "KAPILI", ""],
+  ],
   "case-balance/case-balance.controller.ts": [
     ["GET /cases/:caseId/balance", "KAPILI", ""],
+    ["POST /cases/:caseId/balance/office-loss", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ledger", "KAPILI", ""],
     ["GET /cases/:caseId/balance/expense-actual-summary", "KAPILI", ""],
     ["GET /cases/:caseId/balance/ownership", "KAPILI", ""],

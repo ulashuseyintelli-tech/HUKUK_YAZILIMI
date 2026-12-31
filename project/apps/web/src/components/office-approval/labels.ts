@@ -16,6 +16,10 @@ const ACTION_LABELS: Record<string, string> = {
   ADVANCE_BALANCE_DIFFERENCE: "Avans bakiyesi farkının düzeltilmesi",
   ADVANCE_OFFSET_SPLIT: "Avans mahsubunun ayrılması",
   UNOWNED_EXPENSE_RECORD: "Sahibi bekleyen gider kaydı",
+  OFFICE_LOSS_RECORD: "Büro zararı kaydı",
+  UNOWNED_EXPENSE_TRANSFER: "Sahibi bekleyen giderin aktarımı",
+  MANUAL_JOURNAL_ENTRY: "Elle muhasebe fişi",
+  JOURNAL_ENTRY_REVERSAL: "Elle muhasebe fişinin ters kaydı",
 };
 
 /** Aynı eylem kodu altında kayıtlı niyetin işlem türüne göre daha dar ad (yalnız tanınan sürüm). */
@@ -38,6 +42,9 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   BALANCE_LEDGER: "Masraf avansı hareketi",
   CASE_BALANCE: "Dosyanın masraf avansı hesabı",
   UNOWNED_EXPENSE_CASE: "Müvekkili kalmamış dosya",
+  UNOWNED_EXPENSE: "Sahibi bekleyen gider",
+  MANUAL_JOURNAL_ENTRY_DRAFT: "Yeni muhasebe fişi",
+  ACCOUNTING_JOURNAL_ENTRY: "Muhasebe fişi",
 };
 
 const EXECUTION_STATUS_LABELS: Record<string, string> = {

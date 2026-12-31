@@ -69,7 +69,7 @@ dbDescribe('Soru 51 (B) — ikinci mali yetkili (gerçek AppModule + HTTP + Post
     for (const targetType of [...types, 'SonradanEklenenTur']) expect(isFinancialApproval({ actionCode: 'CHANGE_STATUS', targetType })).toBe(true);
     expect(isFinancialApproval({ actionCode: 'SONRADAN_EKLENEN', targetType: 'LegalCase' })).toBe(true);
     // Avans düzeltmesi, mahsup ayrımı, sahip ataması ve sahibi bekleyen gider (soru 12, 14, 64) aynı kapıdadır.
-    for (const actionCode of ['ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'UNOWNED_EXPENSE_RECORD']) {
+    for (const actionCode of ['ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'UNOWNED_EXPENSE_RECORD', 'OFFICE_LOSS_RECORD', 'UNOWNED_EXPENSE_TRANSFER']) {
       expect(isFinancialApproval({ actionCode, targetType: 'LegalCase' })).toBe(true);
     }
   });

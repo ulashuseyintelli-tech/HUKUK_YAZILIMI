@@ -261,6 +261,7 @@ src/modules/client-settlement/__tests__/f04-posting-reversal-race.db-gated.integ
 #   FINAL R01 D05-1 (FINAL R03 paket G): cok alacakli dosyada buro masraf iadesi satirinda alacakli zorunlu (gercek HTTP + PostgreSQL;
 #     sentetik): oneride ve kesinlestirmede kodlu 400, iz yok; alacakli secilince eslesme aranir; tek alacakli dosyada davranis ayni.
 src/modules/client-settlement/__tests__/disposition-firm-reimbursement-creditor.http.db-gated.integration.spec.ts
+src/modules/client-settlement/__tests__/distribution-cash-once.http.db-gated.integration.spec.ts
 #   B10-EXECUTION-AUTHORITY-REVOCATION-RACE-R01: yurutme yetkisi (Lawyer->User FOR SHARE) ile gercek
 #     LawyerService.update/delete iptallerinin gercek PostgreSQL'de serilesmesi; kilitsiz mutasyon 3 testi kirar.
 src/modules/office-approval/__tests__/execution-authority-revocation-race.db-gated.integration.spec.ts
@@ -588,6 +589,8 @@ src/modules/case-balance/__tests__/advance-offset-in-review.http.db-gated.integr
 src/modules/case-balance/__tests__/advance-balance-difference.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/advance-offset-split.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/unowned-expense.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/office-loss.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/unowned-expense-transfer.http.db-gated.integration.spec.ts
 # R06b S41 / K-8: ortak dosyada bakiye, defter, sahiplik listesi ve yeni bakiye dosya toplamini / oteki muvekkili vermez; secilen muvekkilin kendi avansi doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 5'i duser.
 src/modules/case-balance/__tests__/advance-shared-case-view.http.db-gated.integration.spec.ts
@@ -596,6 +599,7 @@ src/modules/client-settlement/__tests__/client-accounting-shared-advance.http.db
 # R06b S12: gerceklesen masraf bildiriminin alicisi masrafin muvekkilidir; ortak dosyada hazirlanir, kendiliginden gonderilmez; pasif / adressiz muvekkilde nedeni doner.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 5 testin 3'u duser.
 src/modules/case-balance/__tests__/expense-actual-notification.http.db-gated.integration.spec.ts
+src/modules/case-balance/__tests__/finance-message-lawyer-approval.http.db-gated.integration.spec.ts
 src/modules/case-balance/__tests__/held-client-message.http.db-gated.integration.spec.ts
 # R06b A3: UYAP hazirligi odeyen muvekkil belirsizse (ortak dosya, muvekkilsiz dosya) ya da avans TL degilse hazir demez, nedenini yazar; gonderim yapmaz.
 #   GERCEK HTTP + disposable PostgreSQL. Duzeltmesiz kodla 6 testin 6'si duser.
@@ -611,6 +615,7 @@ src/modules/stage-trigger/__tests__/uyap-prepare-payer.http.db-gated.integration
 src/modules/accounting-journal/__tests__/accounting-journal-financial-statement.opening-carry.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): yevmiye uclari dosya gorunum kapsami (manuel duzeltme, ters kayit, mizan / gecis hazirligi suzgecleri ve kimlikli satirlari; 17 test) - gercek HTTP + disposable PostgreSQL.
 src/modules/accounting-journal/__tests__/accounting-journal-case-scope.http.db-gated.integration.spec.ts
+src/modules/accounting-journal/__tests__/manual-journal-approval.http.db-gated.integration.spec.ts
 # Masraf/avans bakiyesi (owner GO 2026-10-05, karar 5): VIEWER avans yazamaz + okuma isteği bakiye satırı oluşturmaz (açık yokluk `exists:false`).
 #   GERÇEK HTTP + disposable PostgreSQL; düzeltmesiz main'de 13 testin 8'i düşer (VIEWER 201 yazar; GET /balance ve /ledger satır oluşturur).
 src/modules/case-balance/__tests__/case-balance-write-safety.http.db-gated.integration.spec.ts
@@ -718,6 +723,7 @@ src/modules/client/__tests__/client-type-change-identity-r03.http.db-gated.integ
 src/modules/client/__tests__/client-bank-account-h13a.http.db-gated.integration.spec.ts
 src/modules/portal/__tests__/portal-email-uniqueness-a.http.db-gated.integration.spec.ts
 src/modules/client-statement/__tests__/client-statement-retry-clr07.http.db-gated.integration.spec.ts
+src/modules/client-statement/__tests__/client-statement-lawyer-approval.http.db-gated.integration.spec.ts
 # FINAL R05 S120 #14 / owner karari 3: pasif muvekkilin ilk aylik ekstresi — ayni kosuda aktif karsi ornek; uretim ile gonderim arasinda
 #     pasiflesme ve yeniden etkinlesme (gercek HTTP + PostgreSQL, sahte SMTP). TL ve dovizli set ayri ayri; taban kodla 17 testin 8'i DUSER.
 src/modules/client-statement/__tests__/client-statement-monthly-passive-client.http.db-gated.integration.spec.ts

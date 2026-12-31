@@ -1,5 +1,5 @@
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import { isFinanceNotification } from '../work-scope-permission/notification-finance-scope';
+import { assertFinanceMessageLawyer, isFinanceNotification, isLawyerApprovedMessage } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
 import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
@@ -43,6 +43,8 @@ export interface DispatchResult {
   error?: string;
   approval?: ExpenseSendApprovalOutcome;
   existingStatus?: 'PENDING' | 'SENT' | 'FAILED' | 'MISSING';
+  /** S34 (A): ileti gönderilmedi; dosyanın sorumlu avukatının onayını bekliyor (`status: 'skipped'`). */
+  awaitingApproval?: true;
   /**
    * F07 R03 PR-7: yalnız `failed` sonuçta ve yalnız özgün şablonda karşılığı olmayan alan varsa
    * dolar (eksik şablon ve taşıyıcı hatası bu kodu ALMAZ). Gönderim / claim oluşmamıştır.
@@ -97,6 +99,13 @@ export class NotificationDispatcherService {
     let approvalPhaseFailed = false;
 
     try {
+      // S34 (A): bu iletiler buradan gönderilmez. Metin sabittir ve onay ekranında kurulur; tutar ve dosya alanları kayda da yazılmaz.
+      if (isLawyerApprovedMessage(input.type, input.templateCode)) {
+        const { notificationId } = await this.prisma.$transaction((tx) => this.clientNotification.enqueueEmailIntentInTransaction(tx, tenantId, userId, {
+          clientId: input.clientId, caseId: input.caseId, type: input.type, dedupeKey, templateCode: input.templateCode, tokens: {}, manualSendOnly: true,
+        }));
+        return { status: 'skipped', notificationId, dedupeKey, awaitingApproval: true };
+      }
       // 1) Şablonu bul + render et (fail-closed: çözülmemiş {{token}} → throw → aşağıda 'failed').
       //    Render CLAIM'den ÖNCE: kalıcı claim satırına güvenli subject/body yazılabilsin, hatalı
       //    şablon için orphan claim oluşmasın.
@@ -235,10 +244,17 @@ export class NotificationDispatcherService {
       input.templateCode.startsWith('STATEMENT_MONTHLY')) {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
     }
+    // S34 (A): masraf ve ödeme bildirimi yalnız dosyanın bekleyen iletilerinden, sorumlu avukatın onayıyla gider.
+    if (isLawyerApprovedMessage(input.type, input.templateCode)) {
+      throw new ForbiddenException({
+        code: 'FINANCE_MESSAGE_APPROVAL_REQUIRED', message: 'Bu mali ileti buradan gönderilmez. Dosyanın sorumlu avukatı, dosyadaki bekleyen iletilerden önizleyip onaylayarak gönderir.',
+      });
+    }
     await assertClientObjectScope(this.prisma, tenantId, userId, input.clientId, input.caseId ?? undefined);
     // Soru 17 (B): yanıt (gönderilmiş / bekliyor) mali bildirimin varlığını açar.
     if (isFinanceNotification(input.type, input.templateCode)) {
       await assertClientFinanceVisible(this.prisma, tenantId, userId, { clientIds: [input.clientId] });
+      await assertFinanceMessageLawyer(this.prisma, tenantId, userId); // S34 (A)
     }
     assertCaseStatusNotificationComplete(input.templateCode, input.caseId, input.tokens as Record<string, unknown>);
     // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
@@ -269,7 +285,6 @@ export class NotificationDispatcherService {
    *
    * <remarks>
    * Çağrıldığı yerler:
-   * - CaseBalanceService.postExpenseActual() → posting tx COMMIT sonrası best-effort teslim
    * - NotificationDispatcherService.drainQueuedNotifications() → crash sonrası QUEUED kurtarma
    * </remarks>
    */
@@ -293,6 +308,8 @@ export class NotificationDispatcherService {
       if (row.type === 'MASRAF_ISTEK' || ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(meta.templateCode ?? '')) {
         return { status: 'failed', notificationId: row.id, dedupeKey, error: 'expense-send-domain-required' };
       }
+      // S34 (A): işareti olsun olmasın onay bekleyen ileti buradan gönderilmez.
+      if (isLawyerApprovedMessage(row.type, meta.templateCode)) return { status: 'skipped', notificationId: row.id, dedupeKey, awaitingApproval: true };
       if (!meta.templateCode || !meta.tokens) {
         await this.markQueuedIntentFailed(tenantId, row.id, 'intent-metadata-missing');
         return { status: 'failed', notificationId: row.id, dedupeKey, error: 'intent-metadata-missing' };
@@ -351,8 +368,8 @@ export class NotificationDispatcherService {
   /**
    * C1-B05-B — crash kurtarma: commit sonrası claim öncesi düşen QUEUED intent'ler güvenle
    * yeniden işlenir (yalnız QUEUED; PENDING/SENT/FAILED bu taramada DOKUNULMAZ). Ortak dosyada hazırlanıp bekletilen bildirim
-   * (`metadata.manualSendOnly`, S12) atlanır ve sınırı doldurmaz; işaret bu yüzden veritabanı süzgecinde değil burada okunur
-   * (JSON alanında "değil" süzgeci işaretsiz satırı da düşürür).
+   * (`metadata.manualSendOnly`, S12) ve türü avukat onayı isteyen bildirim (S34-A; kuraldan önce yazılmış işaretsiz satır dahil) atlanır ve
+   * sınırı doldurmaz; işaret bu yüzden veritabanı süzgecinde değil burada okunur (JSON alanında "değil" süzgeci işaretsiz satırı da düşürür).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -372,9 +389,12 @@ export class NotificationDispatcherService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take,
         ...(after ? { cursor: { id: after }, skip: 1 } : {}),
-        select: { id: true, metadata: true },
+        select: { id: true, type: true, metadata: true },
       });
-      rows.push(...page.filter((row) => (row.metadata as { manualSendOnly?: boolean } | null)?.manualSendOnly !== true));
+      rows.push(...page.filter((row) => {
+        const meta = row.metadata as { manualSendOnly?: boolean; templateCode?: string } | null;
+        return meta?.manualSendOnly !== true && !isLawyerApprovedMessage(row.type, meta?.templateCode);
+      }));
       if (page.length < take || rows.length >= take) break;
       after = page[page.length - 1].id;
     }

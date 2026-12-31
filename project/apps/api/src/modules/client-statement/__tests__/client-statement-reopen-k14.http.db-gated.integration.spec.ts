@@ -20,6 +20,7 @@ import { ClientStatementService } from '../client-statement.service';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
+import { runAndApprove } from './approved-monthly-run';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { grantClientFinance } from '../../../../test/finance-access';
@@ -138,10 +139,11 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
   type Fixture = Awaited<ReturnType<typeof seed>>;
 
   const send = (action: 'retry' | 'reopen', id: string, userId: string, body: object) =>
-    request(app.getHttpServer()).post(`/client-statements/${id}/monthly-delivery/${action}`).set('x-test-user-id', userId).send(body);
+    request(app.getHttpServer()).post(`/client-statements/${id}/monthly-delivery/${action}`).set('x-test-user-id', userId).send({ confirmed: true, ...body }); // S34 (A): avukatın açık onayı
   const reopen = (f: Fixture, userId = tenant.userId, body: object = {}) => send('reopen', f.statementId, userId, body);
   const retry = (f: Fixture) => send('retry', f.statementId, tenant.userId, {});
-  const run = async (f: Fixture, now = new Date()) => (await monthly.runMonthlyDelivery(now, { tenantId: tenant.tenantId, clientId: f.clientId })).targets[0];
+  /** S34 (A): koşu göndermez; onaya bıraktığı teslimi yetkili avukat onaylar (`run` ikisini birlikte yapar). */
+  const run = async (f: Fixture, now = new Date()) => (await runAndApprove({ db, monthly, ...tenant }, f.clientId, now))[0];
   /** Zaman ilerletilmez: yalnız atılabilir kayıttaki "sıradaki deneme" anı geçmişe alınır. */
   const makeDue = (f: Fixture) => db.clientStatementDeliveryLedger.updateMany({ where: { dedupeKey: f.key, nextRetryAt: { not: null } }, data: { nextRetryAt: new Date(0) } });
   const rejectOnce = () => mail.mockRejectedValueOnce(Object.assign(new Error('kesin ret'), { responseCode: 550 }));
@@ -449,8 +451,8 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
   });
 
   /**
-   * K-EK-23 açık noktası (Z1-21): gönderim anahtarı kapalıyken aylık ekstre deneme hakkını tüketmez; anahtar açılınca o dönemin
-   * iletisi BİR kez denenir. Koşu ayda birdir ve yalnız önceki aya bakar: açılıştan sonraki ilk koşu bekleyen dönemi de gönderir.
+   * K-EK-23 açık noktası (Z1-21) + S34 (A): gönderim anahtarı kapalıyken aylık ekstre deneme hakkını tüketmez; anahtar açılınca o dönemin
+   * iletisi avukat onayıyla BİR kez denenir. Hiçbir koşu (aynı ya da sonraki ay) bekleyen dönemi kendiliğinden göndermez.
    */
   describe('gönderim anahtarı kapalıyken', () => {
     const nextMonth = new Date(period.periodEnd.getTime() + 45 * 86_400_000);
@@ -478,7 +480,7 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       expect(mail).not.toHaveBeenCalled();
     });
 
-    it('anahtar açılınca aynı dönem koşusu iletiyi bir kez gönderir', async () => {
+    it('anahtar açılınca aynı dönem koşusu ve avukat onayı iletiyi bir kez gönderir', async () => {
       const f = await held();
       switchOn();
       expect(await run(f)).toMatchObject({ outcome: 'DELIVERED' });
@@ -487,11 +489,13 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       expect(await ledgerOf(f)).toMatchObject({ status: 'SENT', attempts: 1, lastError: null });
     });
 
-    it('anahtar sonraki ay açılırsa ilk koşu bekleyen dönemi de bir kez gönderir; sonraki koşular göndermez', async () => {
+    it('anahtar sonraki ay açılırsa koşu bekleyen dönemi göndermez; avukat onayı bir kez gönderir, sonraki koşular göndermez', async () => {
       const f = await held();
       switchOn();
-      expect(await runAll(f, nextMonth)).toContain('DELIVERED');
+      await runAll(f, nextMonth);
       const toPeriod = () => mail.mock.calls.filter(([message]) => message.to === f.email);
+      expect(toPeriod()).toHaveLength(0);
+      expect((await retry(f)).body.target.outcome).toBe('DELIVERED');
       expect(toPeriod()).toHaveLength(1);
       expect(await ledgerOf(f)).toMatchObject({ status: 'SENT', attempts: 1, periodKey: period.periodKey });
       await runAll(f, nextMonth);
@@ -502,7 +506,7 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       const f = await held();
       switchOn();
       rejectOnce();
-      expect(await runAll(f, nextMonth)).toContain('FAILED');
+      expect((await retry(f)).body.target.outcome).toBe('FAILED');
       await makeDue(f);
       await runAll(f, new Date(nextMonth.getTime() + 86_400_000));
       expect(mail).toHaveBeenCalledTimes(1);
@@ -513,7 +517,7 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       const f = await held();
       switchOn();
       mail.mockRejectedValueOnce(Object.assign(new Error('yanıt yok'), { code: 'ETIMEDOUT' }));
-      expect(await runAll(f, nextMonth)).toContain('RECONCILIATION_REQUIRED');
+      expect((await retry(f)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
       expect(await notificationsOf(f)).toMatchObject([{ status: 'PENDING' }]);
       await runAll(f, new Date(nextMonth.getTime() + 86_400_000));
       expect(mail).toHaveBeenCalledTimes(1);
@@ -562,16 +566,14 @@ describeDb('F07 K14 — kapanan aylık ekstre teslimini yetkili yeniden açar (g
       expect(mail).not.toHaveBeenCalled();
     });
 
-    it('zamanlanmış koşu askıdaki büronun bekleyen teslimine dokunmaz; bekleme denetim kaydına yazılır', async () => {
+    it('zamanlanmış koşu bekleyen teslime dokunmaz; bekleme denetim kaydına yazılır', async () => {
       const f = await held();
       expect((await state(f)).audits).toMatchObject([{ newValues: { deliveryOutcome: 'HELD_OUTBOUND_DISABLED', attempts: 0, periodKey: period.periodKey } }]);
       switchOn();
-      const ledger = app.get(ClientStatementPrismaDeliveryLedgerAdapter);
-      const waiting = async () => (await ledger.findHeldDeliveries({}, 'baska-donem')).map(row => row.statementId);
-      expect(await waiting()).toContain(f.statementId);
-      await db.tenant.update({ where: { id: tenant.tenantId }, data: { lifecycle: 'SUSPENDED' } });
-      try { expect(await waiting()).not.toContain(f.statementId); }
-      finally { await db.tenant.update({ where: { id: tenant.tenantId }, data: { lifecycle: 'ACTIVE' } }); }
+      const before = await state(f);
+      await monthly.handleMonthlyCron();
+      expect(await state(f)).toEqual(before);
+      expect(mail).not.toHaveBeenCalled();
     });
   });
 

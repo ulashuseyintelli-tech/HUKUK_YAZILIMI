@@ -26,6 +26,7 @@ function source(overrides: Partial<CollectionDispositionLineJournalSource> & { p
     clientId: 'client-1',
     collectionId: 'collection-1',
     dispositionLineId: sourceId,
+    debitAccountCode: 'CASE_COLLECTION_CLEARING',
     creditAccountCode: 'CLIENT_PAYABLE',
     manualReversalRequiredAt: null,
     ...(overrides.payload ?? {}),
@@ -798,6 +799,25 @@ describe('AccountingJournalWriterService generic reversal contract', () => {
     const result = await writer.write({ draft: accountingJournalReversalDraft() }, db);
 
     expect(result).toEqual({ ok: false, errors: [expect.objectContaining({ code: 'REVERSAL_ORIGINAL_NOT_FOUND' })] });
+    expect(db.accountingJournalEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('S16-A: aslı daha önce terslenmiş kaynağın iptal fişi ikinci kez yazılmaz; var olan ters fiş döner', async () => {
+    const built = buildAccountingJournal({
+      tenantId: 'tenant-1', sourceType: 'COLLECTION', sourceId: 'collection-1', sourceVersion: 'iptal-1', sourceAction: 'cancel',
+      occurredAt: '2026-06-30T08:00:00.000Z', effectiveDate: '2026-06-30', actorId: 'user-1', currency: 'TRY', sourceHash: null, metadata: {},
+      payload: { kind: 'CANCEL', amount: '777.43', caseId: 'case-1', collectionId: 'collection-1', collectionStatus: 'CANCELLED', debtorId: null, originalRecordedSourceVersion: 'kayit-1' },
+    });
+    if (!built.ok) throw new Error(JSON.stringify(built.errors));
+    const validated = validateJournalDraft(built.draft);
+    if (!validated.ok) throw new Error(JSON.stringify(validated.errors));
+    const db = dbMock();
+    db.accountingJournalEntry.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ reversedByEntry: { id: 'ters-1', _count: { lines: 2 } } });
+
+    const result = await new AccountingJournalWriterService({} as any).write({ draft: validated.draft }, db);
+
+    expect(result).toEqual({ ok: true, output: expect.objectContaining({ status: 'REPLAYED', journalEntryId: 'ters-1' }) });
     expect(db.accountingJournalEntry.create).not.toHaveBeenCalled();
   });
 

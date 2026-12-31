@@ -117,6 +117,8 @@ export type CollectionJournalSource = JournalSourceBase<
   CollectionJournalSourceAction,
   CollectionCashJournalSourcePayload
 >;
+export type DistributionDebitAccountCode = 'CASE_COLLECTION_CLEARING' | 'CASH_CLEARING';
+
 export interface CollectionDispositionLinePostedPayload {
   lineType:
     | 'CLIENT_PAYABLE'
@@ -132,6 +134,8 @@ export interface CollectionDispositionLinePostedPayload {
   clientId: string | null;
   collectionId: string;
   dispositionLineId: string;
+  /** Kaynak bacağı: tahsilat fişinin alacaklandırdığı ara hesap; tahsilat fişi hiç yoksa kasa (S16-A, 31.12.2026). */
+  debitAccountCode: DistributionDebitAccountCode;
   creditAccountCode: AccountingAccountCode;
   manualReversalRequiredAt: string | null;
 }

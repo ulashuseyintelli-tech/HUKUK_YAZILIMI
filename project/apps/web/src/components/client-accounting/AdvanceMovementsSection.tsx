@@ -25,7 +25,7 @@ const dateTime = (value: string | number) => new Date(value).toLocaleString('tr-
 
 /** Masrafın müvekkile bildirimi: gönderilmediyse neden (S12). */
 function notificationText(notification: ExpenseActualNotification | undefined) {
-  if (notification?.outcome === 'PREPARED_NOT_SENT') return ' Müvekkile bildirim hazırlandı; dosyada birden çok müvekkil olduğu için gönderilmedi. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.';
+  if (notification?.outcome === 'PREPARED_NOT_SENT') return ' Müvekkile bildirim hazırlandı, gönderilmedi: mali ileti avukat onayı olmadan çıkmaz. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.';
   if (notification?.outcome !== 'NOT_PREPARED') return '';
   return notification.reason === 'CLIENT_INACTIVE' ? ' Müvekkil pasif olduğu için bildirim hazırlanmadı.' : ' Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.';
 }
@@ -265,9 +265,7 @@ function MovementForm({ caseId, fixedCurrency, caseCurrency, data, scope, busy, 
       </div>
       {kind === 'expense-actual' && (
         <p className="text-xs text-amber-800 sm:col-span-2">
-          {data.selectionRequired
-            ? 'Seçilen müvekkile “gerçekleşen masraf” bildirimi hazırlanır; dosyada birden çok müvekkil olduğu için kendiliğinden gönderilmez, sorumlu avukat onaylayarak gönderir. İletide tutar ve dosya numarası yazmaz.'
-            : 'Bu kayıt müvekkile “gerçekleşen masraf” bildirim e-postası gönderebilir.'}
+          {data.selectionRequired ? 'Seçilen müvekkile' : 'Müvekkile'} “gerçekleşen masraf” bildirimi hazırlanır; kendiliğinden gönderilmez, dosyanın sorumlu avukatı onaylayarak gönderir. İletide tutar ve dosya numarası yazmaz.
         </p>
       )}
       {error && <p role="alert" className="text-sm text-red-600 sm:col-span-2">{error}</p>}

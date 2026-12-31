@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MonthlyStatementDeliveryRecovery, type MonthlyDeliveryRow } from '@/components/client-accounting/MonthlyStatementDeliveryRecovery';
 
-const mocks = vi.hoisted(() => ({ recover: vi.fn(), reopen: vi.fn() }));
-vi.mock('@/lib/api/client-statement', () => ({ clientStatementApi: { recoverMonthlyDelivery: mocks.recover, reopenMonthlyDelivery: mocks.reopen } }));
+const mocks = vi.hoisted(() => ({ recover: vi.fn(), reopen: vi.fn(), get: vi.fn() }));
+vi.mock('@/lib/api/client-statement', async (original) => ({ ...await original<typeof import('@/lib/api/client-statement')>(),
+  clientStatementApi: { recoverMonthlyDelivery: mocks.recover, reopenMonthlyDelivery: mocks.reopen, get: mocks.get } }));
 const row: MonthlyDeliveryRow = { statementId: 'statement-1', periodKey: '2026-10', attempts: 1, nextRetryAt: null, state: 'RETRY_ELIGIBLE', canRecover: true };
 
 describe('CL-R07 monthly delivery operator boundary', () => {
@@ -157,8 +158,8 @@ describe('F07 K14 — kapanan aylık teslimi yetkili yeniden açar', () => {
   });
 });
 
-describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () => {
-  beforeEach(() => { mocks.recover.mockReset(); mocks.reopen.mockReset(); });
+describe('S34 (A) / Y-61 — avukat onayı bekleyen, hiç gönderilmemiş aylık teslim', () => {
+  beforeEach(() => { mocks.recover.mockReset(); mocks.reopen.mockReset(); mocks.get.mockReset().mockReturnValue(new Promise(() => {})); });
   afterEach(cleanup);
   const result = { enabled: true, target: { outcome: 'SKIPPED_OUTBOUND_DISABLED', reason: 'outbound-disabled' } };
   const waiting = 'Gönderim kapalı; e-posta gönderilmedi, deneme hakkı düşmedi ve teslim bekliyor. Sistem yöneticisi gönderimi açtıktan sonra yeniden deneyin.';
@@ -172,31 +173,33 @@ describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () =
   ])('%s: gönderimin kapalı olduğu söylenir; yalnız hiç denenmemiş teslim için "bekliyor" denir; istek yinelenmez', async (_label, target, reopen, text) => {
     (reopen ? mocks.reopen : mocks.recover).mockResolvedValue(result);
     render(<MonthlyStatementDeliveryRecovery rows={[target]} onRefresh={async () => {}} />);
-    fireEvent.click(screen.getByRole('button', { name: reopen ? 'Yeniden aç ve gönder' : 'Güvenli tekrar' }));
-    if (reopen) fireEvent.click(screen.getByRole('button', { name: 'Göndermeyi onayla' }));
+    fireEvent.click(screen.getByRole('button', { name: !reopen ? 'Güvenli tekrar' : target.attempts ? 'Yeniden aç ve gönder' : 'İncele ve onayla' }));
+    if (reopen && !target.attempts) fireEvent.click(screen.getByRole('checkbox'));
+    if (reopen) fireEvent.click(screen.getByRole('button', { name: target.attempts ? 'Göndermeyi onayla' : 'Onayla ve gönder' }));
     expect((await screen.findByRole('status')).textContent).toBe(text);
     expect(screen.queryByText(/İşlem yapılmadı|Sağlayıcı kabulü kaydedildi/)).toBeNull();
     expect(mocks.recover.mock.calls.length + mocks.reopen.mock.calls.length).toBe(1);
   });
 
   it.each([
-    ['yeniden açabilen', true, /hiç denenmedi; sonraki aylık koşuda bir kez denenir ya da şimdi gönderebilirsiniz ·/],
-    ['yetkisi olmayan', false, /hiç denenmedi; sonraki aylık koşuda bir kez denenir ·/],
-  ])('gönderim yeniden açıldıysa satır "kapalı" demez, bundan sonra ne olacağını yazar (%s)', (_label, canReopen, text) => {
+    ['onaylayabilen', true, /hiç gönderilmedi; inceleyip onaylayabilirsiniz ·/],
+    ['yetkisi olmayan', false, /hiç gönderilmedi ·/],
+  ])('gönderim açıkken satır avukat onayı beklediğini yazar; kendiliğinden gönderileceğini söylemez (%s)', (_label, canReopen, text) => {
     render(<MonthlyStatementDeliveryRecovery rows={[{ ...held, canReopen }]} outboundDisabled={false} onRefresh={async () => {}} />);
-    expect(screen.getByText(/Gönderim kapalıyken bekletildi/).textContent).toMatch(text);
-    expect(screen.queryByText(/Gönderim kapalı, bekliyor/)).toBeNull();
+    expect(screen.getByText(/Avukat onayı bekliyor/).textContent).toMatch(text);
+    expect(screen.queryByText(/şu an kapalı|sonraki aylık koşu/)).toBeNull();
+    expect(screen.queryAllByRole('button')).toHaveLength(canReopen ? 1 : 0);
   });
 
   it('gönderimin şu anki durumu bilinmiyorsa satır kapalı ya da açık olduğunu iddia etmez', () => {
     render(<MonthlyStatementDeliveryRecovery rows={[held]} onRefresh={async () => {}} />);
-    expect(screen.getByText(/2026-10/).textContent).toContain('Gönderim kapalıyken bekletildi, hiç denenmedi ·');
-    expect(screen.queryByText(/Gönderim kapalı, bekliyor|sonraki aylık koşuda|şimdi gönderebilirsiniz/)).toBeNull();
+    expect(screen.getByText(/2026-10/).textContent).toContain('Avukat onayı bekliyor — hiç gönderilmedi;');
+    expect(screen.queryByText(/şu an kapalı|sonraki aylık koşu/)).toBeNull();
   });
 
-  it('gönderim kapalıyken hiç denenmemiş satır "Gönderim kapalı, bekliyor" der; durmuş (kapalı) teslim gibi yazılmaz', () => {
+  it('gönderim kapalıyken hiç denenmemiş satır hem onay beklediğini hem gönderimin kapalı olduğunu yazar; durmuş (kapalı) teslim gibi yazılmaz', () => {
     render(<MonthlyStatementDeliveryRecovery rows={[held]} outboundDisabled onRefresh={async () => {}} />);
-    expect(document.body.contains(screen.getByText(/Gönderim kapalı, bekliyor — hiç denenmedi; gönderim açılınca bir kez denenir/))).toBe(true);
+    expect(document.body.contains(screen.getByText(/Avukat onayı bekliyor — hiç gönderilmedi; gönderim şu an kapalı, açılınca onaylanabilir/))).toBe(true);
     expect(screen.queryByText(/teslim kapalı/)).toBeNull();
   });
 
@@ -204,6 +207,21 @@ describe('Y-61 — gönderim kapalıyken bekleyen aylık teslim (K-EK-23)', () =
     render(<MonthlyStatementDeliveryRecovery rows={[{ ...held, attempts: 1 }, { ...held, statementId: 'b', state: 'RECIPIENT_MISSING', canReopen: false }]} onRefresh={async () => {}} />);
     expect(document.body.contains(screen.getByText(/Gönderim başlamadan durdu — teslim kapalı/))).toBe(true);
     expect(document.body.contains(screen.getByText(/e-posta adresi yok — teslim kapalı/))).toBe(true);
-    expect(screen.queryByText(/bekliyor|bekletildi/)).toBeNull();
+    expect(screen.queryByText(/bekliyor/)).toBeNull();
+  });
+
+  it('ekstre içeriği gösterilir; kutu işaretlenmeden istek çıkmaz, işaretlenince onay beyanıyla tek istek gider', async () => {
+    mocks.get.mockResolvedValue({ id: 'statement-1', periodStart: '2026-09-30T21:00:00.000Z', periodEnd: '2026-10-31T20:59:59.999Z', openingBalance: '0', closingBalance: '777.43', currency: 'TRY', lines: [
+      { id: 'l1', lineDate: '2026-10-05T09:00:00.000Z', lineType: 'CLIENT_PAYMENT', refType: 'ExpensePayment', refId: 'p1', debit: '0', credit: '777.43' }] });
+    mocks.reopen.mockResolvedValue({ enabled: true, target: { outcome: 'DELIVERED' } });
+    render(<MonthlyStatementDeliveryRecovery rows={[held]} onRefresh={async () => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'İncele ve onayla' }));
+    const panel = screen.getByRole('group', { name: 'Avukat onayı' });
+    expect((await within(panel).findByRole('region', { name: 'Ekstre içeriği' })).textContent).toMatch(/777,43[\s\S]*Masraf Tahsil Edildi/);
+    const send = within(panel).getByRole('button', { name: 'Onayla ve gönder' });
+    fireEvent.click(send); expect(mocks.reopen).not.toHaveBeenCalled();
+    fireEvent.click(within(panel).getByRole('checkbox')); fireEvent.click(send); fireEvent.click(send);
+    expect((await screen.findByRole('status')).textContent).toBe('Sağlayıcı kabulü kaydedildi.');
+    expect(mocks.reopen).toHaveBeenCalledTimes(1); expect(mocks.reopen).toHaveBeenCalledWith('statement-1', true);
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  DistributionDebitAccountCode,
   JournalEntryDraft,
   JournalLineDraft,
   JournalMetadata,
@@ -280,6 +281,9 @@ function validateCollectionLine(
     }));
   }
 }
+
+const DISTRIBUTION_DEBIT_ACCOUNTS: ReadonlySet<string> = new Set<DistributionDebitAccountCode>(['CASE_COLLECTION_CLEARING', 'CASH_CLEARING']);
+
 function validateCollectionDispositionLineBusiness(draft: JournalEntryDraft): JournalValidationResult {
   const errors: JournalValidationError[] = [];
 
@@ -307,8 +311,14 @@ function validateCollectionDispositionLineBusiness(draft: JournalEntryDraft): Jo
     }));
   }
 
-  const cashLine = findSingleLine(errors, draft.lines, 'CASH_CLEARING', 'CollectionDispositionLine cash leg');
-  const creditLine = draft.lines.find((line) => line.direction === 'CREDIT' && line.accountCode !== 'CASH_CLEARING') ?? null;
+  // S16-A (31.12.2026): para kasaya tahsilat fişiyle girer; dağıtım fişi ara hesabı kapatır. Kasa yalnız tahsilat fişi olmayan eski kayıtta borçlanır.
+  const cashLine = findSingleLine(
+    errors,
+    draft.lines,
+    draft.lines.some((line) => line.accountCode === 'CASH_CLEARING') ? 'CASH_CLEARING' : 'CASE_COLLECTION_CLEARING',
+    'CollectionDispositionLine cash or clearing leg',
+  );
+  const creditLine = draft.lines.find((line) => line.direction === 'CREDIT' && !DISTRIBUTION_DEBIT_ACCOUNTS.has(line.accountCode)) ?? null;
 
   if (draft.lines.length !== 2) {
     errors.push(validationError('INVALID_LINE_SHAPE', 'CollectionDispositionLine journal must contain exactly cash and credit legs.', 'lines', {

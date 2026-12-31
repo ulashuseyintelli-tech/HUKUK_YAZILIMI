@@ -83,6 +83,7 @@ export interface AccountingJournalTrialBalanceDiagnostics {
 export type AccountingJournalTrialBalanceReconciliationWarningCode =
   | AccountingJournalTrialBalanceWarningCode
   | 'DIMENSION_SCOPED_EVIDENCE'
+  | 'LEGACY_DISTRIBUTION_CASH_DOUBLE'
   | 'MISSING_SOURCE_METADATA'
   | 'SOURCE_BREAKDOWN_IMBALANCE';
 

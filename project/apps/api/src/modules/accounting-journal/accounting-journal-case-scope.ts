@@ -1,5 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
-import type { PrismaService } from '../../prisma/prisma.service';
+import type { Prisma } from '@prisma/client';
 import { assertClientFinanceVisible, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import type { AccountingJournalCutoverReadinessReport } from './accounting-journal-cutover-readiness.types';
@@ -26,7 +26,7 @@ export interface HiddenJournalReferences {
  * satır onun tarafı olduğu GÖRÜNEN bir dosyaya yazılıyorsa ayrıca aranmaz; aksi hâlde satır müvekkilin hesabınadır (S3).
  */
 export async function hiddenJournalReferences(
-  prisma: PrismaService,
+  prisma: Prisma.TransactionClient,
   scope: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string,
@@ -68,7 +68,7 @@ export function journalFinanceSubject(lines: ReadonlyArray<JournalCaseReference>
 
 /** Soru 17: elle yevmiye ya da ters kayıt, satırlarının dosya ve müvekkillerinin mali iznini ister; dayanağı olmayan büro kaydına uygulanmaz. */
 export async function assertJournalFinanceVisible(
-  prisma: PrismaService, tenantId: string, actorUserId: string, lines: ReadonlyArray<JournalCaseReference>,
+  prisma: Prisma.TransactionClient, tenantId: string, actorUserId: string, lines: ReadonlyArray<JournalCaseReference>,
 ): Promise<void> {
   await assertClientFinanceVisible(prisma, tenantId, actorUserId, journalFinanceSubject(lines));
 }

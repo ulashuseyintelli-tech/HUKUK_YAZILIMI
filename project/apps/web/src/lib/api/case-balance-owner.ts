@@ -61,6 +61,9 @@ export interface AdvanceOwnership {
    * Eksi fark belgeli düzeltmeyle kapatılır (soru 64-A).
    */
   balanceDifference?: string;
+  /** Büronun üstlendiği avans eksikleri (S33-A) ve onay bekleyen talep sayısı; kayıt yoksa gelmez. */
+  officeLosses?: { id: string; amount: string; currency: string; reason: string; documentRef: string | null; createdAt: string }[];
+  officeLossPending?: number;
   /** Hesap rolü ADMIN mi: gerçekleşen masraf ucu ayrıca bunu ister. */
   canPostActualExpense: boolean;
   /**
@@ -80,7 +83,7 @@ export interface AdvanceOwnership {
 
 /** Gerçekleşen masrafın müvekkile bildirimi (S12); masraf her durumda yazılmıştır. */
 export type ExpenseActualNotification =
-  | { outcome: 'QUEUED_AND_DISPATCHED' | 'QUEUED' | 'PREPARED_NOT_SENT' | 'ALREADY_POSTED_NO_NEW_INTENT' }
+  | { outcome: 'PREPARED_NOT_SENT' | 'ALREADY_POSTED_NO_NEW_INTENT' }
   | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' };
 
 const base = (caseId: string) => `/cases/${encodeURIComponent(caseId)}/balance`;
@@ -113,6 +116,10 @@ export const caseBalanceOwnerApi = {
   /** Bakiye farkının düzeltme talebi: satır ancak ikinci kişi onaylayınca yazılır. */
   async requestDifference(caseId: string, input: { clientId: string; amount: string; reason: string; documentRef: string }) {
     return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/difference`, input)).data;
+  },
+  /** Eksiğin büroca üstlenilmesi talebi (S33-A): müvekkile hareket yazılmaz; ikinci kişi onaylayınca bakiyeye eklenir. */
+  async requestOfficeLoss(caseId: string, input: { amount: string; reason: string; documentRef: string }) {
+    return (await apiClient.post<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`${base(caseId)}/office-loss`, input)).data;
   },
   /** Aynı anahtar + aynı içerik tek kayıttır; gerçekleşen masrafta anahtar gövdede (`postingKey`), ötekilerde başlıktadır. */
   async write(

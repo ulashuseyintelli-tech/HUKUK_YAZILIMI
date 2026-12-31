@@ -3,7 +3,7 @@ import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import { CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION } from '../claim-item/claim-item-approval.constants';
 import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
-import { UNOWNED_EXPENSE_TARGET_TYPE } from './ledger-correction-approval';
+import { JOURNAL_ENTRY_REVERSAL_TARGET_TYPE, MANUAL_JOURNAL_ENTRY_TARGET_TYPE, isOfficeWideTarget, UNOWNED_EXPENSE_TARGET_TYPE, UNOWNED_EXPENSE_TRANSFER_TARGET_TYPE } from './ledger-correction-approval';
 
 /**
  * FINAL R03 / Y-8 — genel onay motorunda DOSYA KAPSAMI. Yalnız `OFFICE_CASE_VIEW_SCOPE_ENABLED` açıkken çalışır; kapalıyken
@@ -38,6 +38,10 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
   BALANCE_LEDGER: 'INTENT',
   CASE_BALANCE: 'INTENT',
   [UNOWNED_EXPENSE_TARGET_TYPE]: 'INTENT',
+  [UNOWNED_EXPENSE_TRANSFER_TARGET_TYPE]: 'INTENT',
+  // S16-A: dayanak evrakın dosyası; satırların öteki dosyaları `ledgerEffectHiddenFrom` içinde aranır.
+  [MANUAL_JOURNAL_ENTRY_TARGET_TYPE]: 'INTENT',
+  [JOURNAL_ENTRY_REVERSAL_TARGET_TYPE]: 'INTENT',
   ExpenseRequest: (db, tenantId, ids) => db.expenseRequest.findMany({ where: { tenantId, id: { in: ids } }, select }),
   // Kısıtlı profilin rolü mali bildirim sürümünü okuyamaz: talep kapalı kalır, kutunun geri kalanı açılır.
   ClientFinancialDisclosureVersion: async (db, tenantId, ids) => limited ? [] : (await db.clientFinancialDisclosureVersion.findMany({
@@ -65,6 +69,9 @@ export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE
   BALANCE_LEDGER: true,
   CASE_BALANCE: true,
   [UNOWNED_EXPENSE_TARGET_TYPE]: true,
+  [UNOWNED_EXPENSE_TRANSFER_TARGET_TYPE]: true,
+  [MANUAL_JOURNAL_ENTRY_TARGET_TYPE]: true,
+  [JOURNAL_ENTRY_REVERSAL_TARGET_TYPE]: true,
   ExpenseRequest: true,
   ClientFinancialDisclosureVersion: true,
 };
@@ -134,7 +141,7 @@ export async function readApprovalCaseAccess(
       if (req && !isClientFinanceApproval(req)) return false;
       const caseId = cases.get(requestId);
       if (!req || !caseId) return true;
-      const office = req.targetType === UNOWNED_EXPENSE_TARGET_TYPE;
+      const office = isOfficeWideTarget(req.targetType);
       const key = JSON.stringify([userId, office ? 'OFFICE' : req.targetType === 'ExpenseRequest' ? req.targetRef : caseId]);
       let hidden = finance.get(key);
       if (hidden === undefined) {

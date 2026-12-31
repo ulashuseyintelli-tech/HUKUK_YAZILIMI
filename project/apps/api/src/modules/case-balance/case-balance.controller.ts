@@ -3,7 +3,7 @@ import { F03ReadGuard } from '../../common/f03-read.guard';
 import { BalanceLedgerOwnerService } from './balance-ledger-owner.service';
 import { AssignBalanceLedgerOwnerDto } from './balance-ledger-owner.dto';
 import { AdvanceCorrectionService } from './advance-correction.service';
-import { RecordBalanceDifferenceDto, SplitAdvanceOffsetDto } from './advance-correction.dto';
+import { RecordBalanceDifferenceDto, RecordOfficeLossDto, SplitAdvanceOffsetDto } from './advance-correction.dto';
 import { AdvanceLedgerCurrencyException } from './advance-sufficiency';
 import { CaseBalanceService, CreditBalanceDto, DebitBalanceDto, InsufficientAdvanceException, PostExpenseActualDto } from './case-balance.service';
 import { AuthGuard } from '@nestjs/passport';
@@ -202,6 +202,17 @@ export class CaseBalanceController {
   async requestDifference(@Param('caseId') caseId: string, @Body() dto: RecordBalanceDifferenceDto, @Req() req: AuthRequest) {
     await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
     return this.requireCorrections().requestDifference(req.user.tenantId, caseId, dto, req.user.id);
+  }
+
+  /**
+   * S33 (A) — açıklanamayan eksiği büronun üstlenme TALEBİ; ikinci kişi onaylayınca yazılır, hiçbir müvekkilin hareketi değişmez
+   * POST /cases/:caseId/balance/office-loss
+   */
+  @CaseViewScoped()
+  @Post('office-loss')
+  async requestOfficeLoss(@Param('caseId') caseId: string, @Body() dto: RecordOfficeLossDto, @Req() req: AuthRequest) {
+    await assertCaseBalanceExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, caseId); // Y-76
+    return this.requireCorrections().requestOfficeLoss(req.user.tenantId, caseId, dto, req.user.id);
   }
 
   /** Yalnız EXPENSE_ACTUAL satırlarını toplar; öteki okuma uçlarıyla aynı masraf kapsamı aranır (tutar ve adet yerine neden döner). */
