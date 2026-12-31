@@ -17,6 +17,9 @@ import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-t
 import { correctExpensePayment } from "./expense-correction.fixture";
 import { ExpenseRequestService } from "../expense-request.service";
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from "../../../../test/finance-access";
+import { useTariff2026 } from "../../tariff/__tests__/tariff-2026.fixture";
+
+useTariff2026();
 
 /**
  * FINAL R03 — K-EK-01 (= F06R03-S9-168) ve K-EK-08: masrafın BÜTÜN yazma uçları, okuma uçlarıyla aynı masraf görünüm kapsamını
@@ -57,7 +60,7 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
 
   const key = (label: string) => `kek01-${label}-${randomUUID().slice(0, 12)}`;
   const items = [{ type: "TEBLIGAT", description: "Sentetik tebligat gideri", amount: 120 }];
-  const packageItems = [{ itemCode: "TEBLIGAT", label: "Sentetik tebligat", suggestedAmount: 120, finalAmount: 120 }];
+  const packageItems = [{ itemCode: "TEBLIGAT", label: "Sentetik tebligat", suggestedAmount: 300, finalAmount: 120 }];
 
   type RequestTarget = { id: string; paymentId: string };
   /** Tek talebe yazan bütün uçlar (kontrolörün POST / PUT rotaları). */

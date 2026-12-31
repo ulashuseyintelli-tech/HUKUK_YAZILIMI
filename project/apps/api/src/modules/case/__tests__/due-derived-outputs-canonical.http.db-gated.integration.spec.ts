@@ -338,7 +338,9 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     expect(out.belge).toMatchObject({ principal: 0, expenses: 500 });
     expect(out.sablon.principal).toBe(tl(0));
     expect(out.portal[f.asilDueId]).toBeUndefined();
-    expect(await pesinHarc(f)).toBe(0); // matrah 0; asgari peşin harç yok (S42)
+    // Asıl alacak kalmadı: peşin harç 0 yazılmaz, set nedeniyle reddedilir ve kayıt oluşmaz
+    await expect(pesinHarc(f)).rejects.toMatchObject({ status: 409, response: { code: 'OPENING_EXPENSE_PRINCIPAL_MISSING' } });
+    expect(await prisma.expenseRequest.count({ where: { caseId: f.caseId } })).toBe(0);
   });
 
   /**

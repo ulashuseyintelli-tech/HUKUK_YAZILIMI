@@ -10,6 +10,7 @@
  * - LienRankCalculator: Haciz sırası hesaplama
  * - AssetValuation: Varlık değerleme
  */
+import { turkeyToday } from '../../../common/turkey-calendar';
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 
@@ -153,7 +154,7 @@ export class ComputeRegistryService {
           // Araç değerleme
           const year = assetDetails?.year || 2020;
           const basePrice = assetDetails?.basePrice || 500000;
-          const depreciation = (new Date().getFullYear() - year) * 0.1;
+          const depreciation = (Number(turkeyToday().slice(0, 4)) - year) * 0.1;
           estimatedValue = Math.floor(basePrice * (1 - Math.min(depreciation, 0.7)));
           confidence = 'medium';
           method = 'depreciation_model';

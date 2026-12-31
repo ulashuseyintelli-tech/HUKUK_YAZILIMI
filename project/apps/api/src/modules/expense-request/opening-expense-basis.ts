@@ -25,6 +25,9 @@ export const OPENING_EXPENSE_TARIFF_CURRENCY = 'TRY' as const;
 
 export const OPENING_EXPENSE_FX_BASIS_POLICY_MISSING = 'OPENING_EXPENSE_FX_BASIS_POLICY_MISSING' as const;
 
+/** Dosyada asıl alacak kaydı yok: oranlı harç 0 matrahla hesaplanmaz. */
+export const OPENING_EXPENSE_PRINCIPAL_MISSING = 'OPENING_EXPENSE_PRINCIPAL_MISSING' as const;
+
 /** Tarife ORANININ matraha uygulanmasıyla bulunan açılış kalemleri (sabit tutarlı kalemler burada yer almaz). */
 const RATE_BASED_OPENING_ITEMS = [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }] as const;
 
@@ -46,7 +49,7 @@ export interface OpeningExpenseBasisCalculable {
 
 export interface OpeningExpenseBasisNotCalculable {
   readonly calculable: false;
-  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | 'TARIFF_ITEM_MISSING';
+  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | typeof OPENING_EXPENSE_PRINCIPAL_MISSING | 'TARIFF_ITEM_MISSING';
   /** Kullanıcıya gösterilecek neden. */
   readonly message: string;
   /** Talebin oluşturulabilmesi için tamamlanması gereken bilgi. */
@@ -180,6 +183,26 @@ export function evaluateOpeningExpenseBasis(input: OpeningExpenseBasisInput): Op
     notCalculableItems: RATE_BASED_OPENING_ITEMS,
     caseCurrency,
     basisCurrencies,
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+  };
+}
+
+/**
+ * Asıl alacağı kayıtlı olmayan TL dosyanın kararı: peşin harç 0 sayılmaz, talep yazılmaz.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase()</remarks>
+ */
+export function openingPrincipalMissing(): OpeningExpenseBasisNotCalculable {
+  return {
+    calculable: false,
+    reasonCode: OPENING_EXPENSE_PRINCIPAL_MISSING,
+    message:
+      'Açılış masraf talebi oluşturulmadı: dosyada asıl alacak tutarı kayıtlı değil. Peşin harç asıl alacağa oran uygulanarak hesaplanır; ' +
+      'eksik tutar 0 sayılmadı. Asıl alacak kaydedildikten sonra set oluşturulabilir; beklemeden masraf talebi, kalemler elle girilerek oluşturulabilir.',
+    requiredInfo: ['Asıl alacak tutarı (TL)'],
+    notCalculableItems: RATE_BASED_OPENING_ITEMS,
+    caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],
     tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
   };
 }

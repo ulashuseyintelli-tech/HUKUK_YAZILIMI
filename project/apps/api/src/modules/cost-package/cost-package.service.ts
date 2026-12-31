@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ExpenseCalculatorService } from '@/modules/expense-request/expense-calculator.service';
+import { packagePrincipalOf } from '@/modules/expense-request/case-principal';
 import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
 import { Decimal } from '@prisma/client/runtime/library';
 import {
@@ -8,7 +9,7 @@ import {
   incompleteSuggestionConflictBody,
   loadIncompleteSuggestion,
 } from './cost-package-basis';
-import { applicablePackageItems, isOfficialRateItem, isOfficialTariffItem, officialItemAmount, withoutStoredOfficialAmounts } from './cost-package-official-items';
+import { applicablePackageItems, isOfficialRateItem, isOfficialTariffItem, officialItemAmount, packageNotices, withoutStoredOfficialAmounts, type CostPackageNotice } from './cost-package-official-items';
 
 export interface ComputedExpenseItem {
   itemCode: string;
@@ -103,6 +104,8 @@ export class CostPackageService {
    * Matraha bağlı (oranlı) kalemin önerisi yalnız matrah TL iken hesaplanır (bkz. cost-package-basis.ts). Dövizli / karma
    * dosyada bu kalemler için tutar ÜRETİLMEZ (0 da yazılmaz): `items` ve `totalSuggested` yalnız hesaplanabilen kalemleri
    * taşır, eksik kalan `incompleteSuggestion` ile bildirilir. Bu alan yalnız eksik öneride vardır; TL dosyada yanıt aynen.
+   * Dosyada asıl alacak kayıtlı değilse oranlı kalem yine hesaplanmaz (COST_PACKAGE_PRINCIPAL_MISSING). `notices`: yıl
+   * tarifesinden gelmeyen tutar ve satış paketinde olmayan satış harcı gibi, kullanıcıya söylenecek sınırlar.
    *
    * Cagrildigi yerler:
    * - CostPackageController.computeExpenseRequest() -> POST /cost-packages/compute (masraf talebi penceresi, paket modu)
@@ -116,6 +119,7 @@ export class CostPackageService {
     totalSuggested: number;
     messageTemplateCode: string | null;
     incompleteSuggestion?: CostPackageIncompleteSuggestion;
+    notices?: CostPackageNotice[];
   }> {
     const { caseId, packageCode, debtorCount, tebligatCount, principalAmount } = params;
 
@@ -147,12 +151,12 @@ export class CostPackageService {
     const calcContext = {
       debtorCount: debtorCount ?? caseData.debtors.length,
       tebligatCount: tebligatCount ?? caseData.debtors.length, // Varsayılan: borçlu sayısı kadar
-      principalAmount: principalAmount ?? Number(caseData.principalAmount || 0),
+      principalAmount: await packagePrincipalOf(this.prisma, caseData, principalAmount),
     };
 
     // Matraha bağlı (oranlı) kalemin önerisi yalnız matrah TL iken hesaplanır. Eksik öneri, onu işleyebildiğini beyan
     // etmeyen çağırana verilmez: eksik toplam paket toplamı gibi kullanılamasın diye gerekçesiyle reddedilir.
-    const incompleteSuggestion = await loadIncompleteSuggestion(this.prisma, caseData, pkg, this.expenseCalculator);
+    const incompleteSuggestion = await loadIncompleteSuggestion(this.prisma, caseData, pkg, this.expenseCalculator, calcContext.principalAmount);
     if (incompleteSuggestion && params.acceptIncomplete !== true) {
       throw new ConflictException(incompleteSuggestionConflictBody(incompleteSuggestion));
     }
@@ -221,6 +225,8 @@ export class CostPackageService {
       });
     }
 
+    const notices = packageNotices(pkg.code, items);
+
     return {
       packageCode: pkg.code,
       packageName: pkg.name,
@@ -228,6 +234,7 @@ export class CostPackageService {
       totalSuggested: Math.round(totalSuggested * 100) / 100,
       messageTemplateCode: pkg.messageTemplateCode,
       ...(incompleteSuggestion ? { incompleteSuggestion } : {}),
+      ...(notices.length > 0 ? { notices } : {}),
     };
   }
 

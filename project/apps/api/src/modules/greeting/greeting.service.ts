@@ -5,6 +5,7 @@ import { ClientNotificationService } from "../client-notification/client-notific
 import { CLIENT_INACTIVE, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from "../client-notification/inactive-client";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
+import { turkeyCalendarDate, turkeyToday } from "../../common/turkey-calendar";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
@@ -118,9 +119,9 @@ export class GreetingService {
 
   // Bugünkü tebrik edilecekleri bul
   async findTodayGreetings(tenantId: string) {
-    const today = new Date();
-    const month = today.getMonth() + 1;
-    const day = today.getDate();
+    // Gün ve ay Türkiye takvimindedir: süreç saati UTC iken 00:00–03:00 arası dünün kutlaması gönderilmez
+    const [, month, day] = turkeyToday().split("-").map(Number);
+    const isToday = (value: Date | string) => turkeyCalendarDate(new Date(value)).slice(5) === turkeyToday().slice(5);
 
     // Doğum günleri (şahıslar)
     const birthdays = await (this.prisma as any).client.findMany({
@@ -133,8 +134,7 @@ export class GreetingService {
     });
     const birthdayClients = birthdays.filter((c: any) => {
       if (!c.birthDate) return false;
-      const bd = new Date(c.birthDate);
-      return bd.getMonth() + 1 === month && bd.getDate() === day;
+      return isToday(c.birthDate);
     });
 
     // Kuruluş yıldönümleri (şirketler)
@@ -149,8 +149,7 @@ export class GreetingService {
     });
     const foundingClients = foundingAnniversaries.filter((c: any) => {
       if (!c.foundingDate) return false;
-      const fd = new Date(c.foundingDate);
-      return fd.getMonth() + 1 === month && fd.getDate() === day;
+      return isToday(c.foundingDate);
     });
 
     // Vekalet yıldönümleri
@@ -164,8 +163,7 @@ export class GreetingService {
     });
     const poaClients = poaAnniversaries.filter((c: any) => {
       if (!c.poaStartDate) return false;
-      const pd = new Date(c.poaStartDate);
-      return pd.getMonth() + 1 === month && pd.getDate() === day;
+      return isToday(c.poaStartDate);
     });
 
     // Bugünkü özel günler
@@ -203,8 +201,7 @@ export class GreetingService {
   // Tebrik mesajı oluştur
   private createGreetingMessage(type: string, client: any, specialDay?: any): { subject: string; message: string; smsMessage: string } {
     const clientName = client.displayName || client.companyName || `${client.firstName || ""} ${client.lastName || ""}`.trim();
-    const today = new Date();
-    const year = today.getFullYear();
+    const year = Number(turkeyToday().slice(0, 4));
 
     switch (type) {
       case "BIRTHDAY": {

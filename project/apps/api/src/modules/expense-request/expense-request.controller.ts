@@ -509,6 +509,12 @@ export class ExpenseRequestController {
       caseType: body.caseType || 'ILAMSIZ',
     };
 
+    if (!Number.isFinite(body.principalAmount) || body.principalAmount < 0) {
+      throw new BadRequestException('Asıl alacak tutarı belirtilmemiş ya da geçersiz; masraf hesaplanamadı');
+    }
+    if (body.stageCode && !this.calculatorService.getTemplate(body.stageCode)) {
+      throw new BadRequestException(`Bilinmeyen masraf aşaması: ${String(body.stageCode)}`);
+    }
     if (body.stageCode && body.stageCode !== 'OPENING') {
       const items = this.calculatorService.calculateStageExpenses(body.stageCode, caseData);
       const total = this.calculatorService.calculateTotal(items);

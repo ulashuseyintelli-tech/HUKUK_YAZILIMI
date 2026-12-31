@@ -28,6 +28,16 @@ export interface CostPackageIncompleteSuggestion {
   tariffReason?: string;
 }
 
+/** Önerinin kullanıcıya söylenen sınırı (ör. tutarın hangi yıla ait olduğu bilinmiyor); metin sunucudandır, tutarı değiştirmez. */
+export interface CostPackageNotice {
+  code: string;
+  message: string;
+  itemCodes: string[];
+}
+
+/** Paket talebinin reddi: gönderilen öneri bugünkü tarifeyle aynı değil; pencere öneriyi yeniden alır. */
+export const COST_PACKAGE_SUGGESTION_STALE = "COST_PACKAGE_SUGGESTION_STALE";
+
 /** Hesaplanamayan kalemlerin adları ("Peşin Harç" ya da "Peşin Harç, Tahsil Harcı"); eksik öneri yoksa boş. */
 export function notCalculableLabels(incomplete: CostPackageIncompleteSuggestion | null | undefined): string {
   return (incomplete?.notCalculableItems ?? []).map((item) => item.label).join(", ");

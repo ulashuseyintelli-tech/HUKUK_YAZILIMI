@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Optional } from "@nestjs/common";
+import { turkeyToday } from "../../common/turkey-calendar";
 import { CalendarService } from "./calendar.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
@@ -27,8 +28,9 @@ export class CalendarController {
     @Query("month") month: string,
     @CurrentUser("id") actorUserId?: string
   ) {
-    const y = parseInt(year) || new Date().getFullYear();
-    const m = parseInt(month) || new Date().getMonth() + 1;
+    const [currentYear, currentMonth] = turkeyToday().split("-").map(Number); // Türkiye takvimi
+    const y = parseInt(year) || currentYear;
+    const m = parseInt(month) || currentMonth;
     // S7: dosyalı takvim kayıtları yalnız görünen dosyalarla; dosyasız kayıtlar mevcut yetkisinde kalır.
     return this.service.getEvents(tenantId, y, m, this.caseVisibility(tenantId, actorUserId));
   }

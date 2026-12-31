@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { FeeEngineService, type FeePreviewAttorneyFee } from './fee-engine.service';
 import type { CollectionFeeEstimate } from './collection-fee';
@@ -6,7 +6,14 @@ import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { buildFeePreviewCurrencyStatus, type FeePreviewCurrencyStatus } from './fee-preview-currency';
 import type { GeneratedFeeItem } from '@shared/types';
 
+/** Verilmeyen ya da geçersiz tutar 0 sayılmaz. <remarks>Çağrıldığı yerler: FeeEngineController.calculateOpeningFees() / calculate()</remarks> */
+const requirePrincipal = (value: unknown): number => {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  throw new BadRequestException({ code: 'INVALID_INPUT', message: 'Asıl alacak tutarı belirtilmemiş ya da geçersiz; masraflar hesaplanamadı.' });
+};
+
 interface CalculateFeesDto {
+  /** Masraf profili kodu (ILAMSIZ …) ya da takip türü kodu (ILAMSIZ_GENEL …); yoksa ya da profili yoksa 422. */
   caseType: string;
   principalAmount: number;
   accruedInterest?: number;
@@ -206,8 +213,8 @@ export class FeeEngineController {
     tariffYear: number;
   } {
     const items = this.feeEngineService.calculateOpeningFees(
-      dto.caseType,
-      dto.principalAmount,
+      this.feeEngineService.feeCaseTypeFrom(dto.caseType),
+      requirePrincipal(dto.principalAmount),
       dto.accruedInterest || 0,
       dto.debtorCount || 1,
       dto.postageType || 'NORMAL',
@@ -284,8 +291,8 @@ export class FeeEngineController {
     profile: string;
   } {
     const items = this.feeEngineService.calculateOpeningFees(
-      dto.caseType || 'ILAMSIZ_GENEL',
-      dto.principal,
+      this.feeEngineService.feeCaseTypeFrom(dto.caseType),
+      requirePrincipal(dto.principal),
       0,
       1,
       'NORMAL',

@@ -211,9 +211,9 @@ describe('FeeEngineService Integration', () => {
     });
 
     describe('Bilinmeyen takip türü', () => {
-      it('boş dizi dönmeli', () => {
-        const items = service.calculateOpeningFees('UNKNOWN_TYPE', 100_000, 0, 1, 'NORMAL');
-        expect(items).toEqual([]);
+      it('reddedilir: boş liste "masraf yok" (0) gibi verilmez', () => {
+        expect(() => service.calculateOpeningFees('UNKNOWN_TYPE', 100_000, 0, 1, 'NORMAL'))
+          .toThrow(expect.objectContaining({ status: 422 }));
       });
     });
   });

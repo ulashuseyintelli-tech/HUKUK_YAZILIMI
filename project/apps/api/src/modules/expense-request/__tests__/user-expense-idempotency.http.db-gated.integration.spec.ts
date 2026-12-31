@@ -158,7 +158,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     clientId,
     packageCode: `UEIK-SENTETIK-${suffix}`,
     items: [
-      { itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 100, finalAmount: 110 },
+      { itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 300, finalAmount: 110 },
       { itemCode: 'DIGER', label: 'Sentetik diğer', suggestedAmount: 40, finalAmount: 40 },
     ],
     dueDate: '2026-03-01',
@@ -414,7 +414,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
 
       const attempts = await Promise.all([
         fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, packageCode: `UEIK-BASKA-${suffix}` })),
-        fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 100, finalAmount: 111 }, { itemCode: 'DIGER', label: 'Sentetik diğer', suggestedAmount: 40, finalAmount: 40 }] })),
+        fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 300, finalAmount: 111 }, { itemCode: 'DIGER', label: 'Sentetik diğer', suggestedAmount: 40, finalAmount: 40 }] })),
         fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, clientId: secondClientId })),
         manual(manualBody({ caseId: twoCreditorCaseId, idempotencyKey: key })),
       ]);

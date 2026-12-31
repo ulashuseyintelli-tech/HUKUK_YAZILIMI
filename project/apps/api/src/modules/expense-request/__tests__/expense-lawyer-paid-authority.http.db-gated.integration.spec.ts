@@ -16,6 +16,9 @@ import {
   cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, INELIGIBLE_ACTORS, OfficeActor, officeFootprint,
 } from "./expense-office-world.fixture";
 import { grantClientFinance } from "../../../../test/finance-access";
+import { useTariff2026 } from "../../tariff/__tests__/tariff-2026.fixture";
+
+useTariff2026();
 
 /**
  * FINAL R03 — F07 K5 (b), yalnız İLK ADIM: "avukat karşıladı" işaretli masraf talebi müvekkil avansına kredi yazar; bu ilk
@@ -47,7 +50,7 @@ describeDb("FINAL R03 F07 K5 — avukatın karşıladığı masrafın ilk kredis
   });
   const fromPackage = (actorId: string, extra: object = {}) => post(actorId, "/expense-requests/from-package", {
     caseId, packageCode: "F07-K5-SENTETIK", idempotencyKey: newKey(), paidByLawyer: true,
-    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 150, finalAmount: 150 }], ...extra,
+    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 300, finalAmount: 150 }], ...extra,
   });
   const ROUTES = { "elle talep": manual, "paket talebi": fromPackage };
   const footprint = () => officeFootprint(db, tenantId);

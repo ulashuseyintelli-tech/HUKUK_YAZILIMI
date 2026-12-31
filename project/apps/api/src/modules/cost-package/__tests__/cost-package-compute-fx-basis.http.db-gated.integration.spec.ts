@@ -91,6 +91,9 @@ const fixedOpeningItems = (debtorCount = 1) => [
   { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 164, finalAmount: 164, isEditable: false, calcParams: FROM_TARIFF, sortOrder: 6 },
 ];
 
+/** Pakette kayıtlı büro tahmini yıl tarifesinden gelmez: hangi yıla ait olduğu bilinmediği söylenir. */
+const DOSYA_GIDERI_NOTICES = { notices: [{ code: 'AMOUNT_YEAR_UNKNOWN', itemCodes: ['DOSYA_GIDERI'], message: 'Dosya Gideri: tutar yılın tarifesinden değil, paketteki kayıttan gelir; hangi yıla ait olduğu bilinmiyor. Kaydetmeden önce denetleyin.' }] };
+
 const pesinHarcItem = (baseValue: number, amount: number) => ({
   itemCode: 'PESIN_HARC',
   label: 'Peşin Harç',
@@ -127,6 +130,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     items: bySortOrder([...fixedOpeningItems(debtorCount), pesinHarcItem(pesinBase, pesinAmount)]),
     totalSuggested: Math.round((1002 + 300 * debtorCount + pesinAmount) * 100) / 100,
     messageTemplateCode: 'TPL_UYAP_PRE',
+    ...DOSYA_GIDERI_NOTICES,
   });
 
   const incompleteOf = (caseCurrency: string, basisCurrencies: string[]) => ({
@@ -147,6 +151,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     totalSuggested: Math.round((1002 + 300 * debtorCount) * 100) / 100,
     messageTemplateCode: 'TPL_UYAP_PRE',
     incompleteSuggestion: incompleteOf(caseCurrency, basisCurrencies),
+    ...DOSYA_GIDERI_NOTICES,
   });
 
   beforeAll(async () => {
@@ -169,6 +174,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     tenantId = `test-ci-cpfx-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI CPFX', slug: tenantId } });
     adminId = (await prisma.user.create({ data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'CPFX', role: 'ADMIN' } })).id;
+    await prisma.lawyer.create({ data: { tenantId, userId: adminId, name: 'admin', surname: 'CPFX', lawyerRank: 'PARTNER' } }); // 'avukat karşıladı' yetkisi: ret yalnız paketten doğsun
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'CPFX müvekkil', displayName: 'CPFX müvekkil' } })).id;
     // Soru 17 (B): dosyayı açan müvekkili görür. Soru 51 (B): karma dosya fikstürünün alacak kalemini ikinci kişi onaylar.
     const approverId = await ensureDueApprover(prisma, tenantId, adminId);
@@ -310,10 +316,15 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect((await computeLegacy(caseId, OPENING, { debtorCount: 3 })).body).toEqual(tlOpeningResponse(1_000_000, 5_000, 3));
     });
 
-    it('anaparasız TL dosya: peşin harç sıfırdır; pakette kayıtlı 100 TL alt sınır uygulanmaz', async () => {
+    it('anaparasız TL dosya: peşin harç 0 ya da pakette kayıtlı 100 TL alt sınır yazılmaz; öneri eksik sayılır, beyansız istek reddedilir', async () => {
       const noPrincipal = await openCase('try-anaparasiz', { ...inCurrency('TRY') });
 
-      expect((await computeLegacy(noPrincipal, OPENING)).body).toEqual(tlOpeningResponse(0, 0));
+      expect((await compute(noPrincipal, OPENING)).body).toEqual({
+        ...incompleteOpeningResponse('TRY', ['TRY']),
+        incompleteSuggestion: { ...incompleteOf('TRY', ['TRY']), reasonCode: 'COST_PACKAGE_PRINCIPAL_MISSING', requiredInfo: ['Asıl alacak tutarı (TL)'] },
+      });
+      const legacy = await computeLegacy(noPrincipal, OPENING);
+      expect({ status: legacy.status, code: legacy.body.code }).toEqual({ status: 409, code: 'COST_PACKAGE_PRINCIPAL_MISSING' });
     });
 
     it('anapara DIŞI kalemin para birimi matrahı etkilemez: dövizli masraf kalemi eklenen TL dosyada yanıt aynen', async () => {
@@ -690,8 +701,8 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
 
       it('AÇIKÇA girilmiş 0 bugünkü kuralla işlenir: kalem 0 yazılır, toplam diğer kalemlerindir', async () => {
         const res = await fromPackage(caseId, [
-          { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4 },
-          { itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 0, finalAmount: 0 },
+          { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 732, finalAmount: 615.4 },
+          { itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 50, finalAmount: 0 },
         ]);
 
         expect({ status: res.status, totalAmount: Number(res.body?.totalAmount) }).toEqual({ status: 201, totalAmount: 615.4 });

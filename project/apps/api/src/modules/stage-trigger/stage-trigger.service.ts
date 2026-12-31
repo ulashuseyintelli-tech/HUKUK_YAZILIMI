@@ -6,7 +6,7 @@ import { readCaseAdvance } from '../case-balance/case-advance-reader';
 import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CostPackageService } from '@/modules/cost-package/cost-package.service';
-import { COST_PACKAGE_TARIFF_MISSING } from '@/modules/cost-package/cost-package-basis';
+import { COST_PACKAGE_PRINCIPAL_MISSING, COST_PACKAGE_TARIFF_MISSING } from '@/modules/cost-package/cost-package-basis';
 import { ExpenseGateService } from '@/modules/expense-request/expense-gate.service';
 import type { OpeningExpenseNotDetermined, OpeningExpenseRequirement } from '@/modules/expense-request/opening-expense-requirement';
 import { CasePolicyEngine } from '@/modules/policy-engine/case-policy-engine.service';
@@ -396,9 +396,16 @@ export class StageTriggerService {
       tebligatCount: eventParams?.tebligatCount || caseData.debtors?.length || 1,
     }).catch((error: unknown) => {
       const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; tariffReason?: string }) : null;
+      if (body?.code === COST_PACKAGE_PRINCIPAL_MISSING) return { principalMissing: true as const };
       if (body?.code !== COST_PACKAGE_TARIFF_MISSING) throw error;
       return { tariffReason: body.tariffReason };
     });
+    if ('principalMissing' in computed) {
+      return this.notReady(
+        'Asıl alacak tutarı eksik',
+        "UYAP'a gönderim hazırlığı yapılamaz: dosyada asıl alacak tutarı kayıtlı değil. Peşin harç hesaplanamadığı için avans yeterli sayılmadı. Önce asıl alacak tutarını kaydedin.",
+      );
+    }
     if ('tariffReason' in computed) {
       return this.notReady(
         'Masraf tarifesi eksik',
