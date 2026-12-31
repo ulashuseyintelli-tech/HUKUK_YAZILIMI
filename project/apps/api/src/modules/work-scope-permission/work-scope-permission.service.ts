@@ -505,7 +505,7 @@ export class WorkScopePermissionService {
   }
 
   /** Mali yetki gerekçesiz değişmez: ikinci mali yetkili (S2) ve müvekkil mali izni (S17). Öteki izinlerde gerekçe isteğe bağlıdır. */
-  private reasonFor(key: WorkScopeViewAllKey, value: unknown): string | null {
+  private reasonFor(key: ManagedPermissionKey, value: unknown): string | null {
     const second = key === SECOND_FINANCE_APPROVER_KEY;
     if (!second && !clientIdOfFinanceKey(key)) return this.reason(value);
     const reason = this.reason(value)?.trim();
