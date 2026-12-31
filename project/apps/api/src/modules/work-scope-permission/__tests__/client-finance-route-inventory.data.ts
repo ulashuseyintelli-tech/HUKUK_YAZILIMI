@@ -684,6 +684,10 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "tebrik",
     "GET /greetings/special-days", "GET /greetings/today",
   ],
+  "owner-confirmation/owner-confirmation.controller.ts": [
+    "tatil takvimi onayı ve hukukçu incelemesi",
+    "GET /owner-confirmations",
+  ],
   "group/group.controller.ts": [
     "dosya grubu",
     "GET /groups", "GET /groups/:id", "GET /cases/:caseId/groups",

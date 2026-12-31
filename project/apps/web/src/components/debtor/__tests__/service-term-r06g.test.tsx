@@ -52,6 +52,12 @@ describe("borçlu kartı", () => {
     expect(box.queryByText(/Kesinleşti(?!r)|Kesinleşme:/)).toBeNull();
   });
 
+  it("takvim onaylanmamışsa süre görünür, onay beklendiği yanında yazar (S35-A)", async () => {
+    const box = await open({ serviceTerm: { ...TERM, calendarNote: "2026 tatil takvimi henüz onaylanmadı." } });
+    expect(box.getByText("2026 tatil takvimi henüz onaylanmadı.")).toBeInTheDocument();
+    expect(box.getByText("Kanuni son güne 3 gün kaldı")).toBeInTheDocument();
+  });
+
   it("itiraz süresinde son günün itiraz için olduğu yazar (T7)", async () => {
     expect((await open({ serviceTerm: { ...TERM, objection: true } })).getByText(/İlk hesap günü 15\.12\.2026, itiraz için kanuni son gün 21\.12\.2026/)).toBeInTheDocument();
     cleanup();

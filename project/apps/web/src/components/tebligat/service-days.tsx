@@ -444,6 +444,7 @@ export function ServiceTermBox({ term }: { term: ServiceTermDTO }) {
         </p>
       )}
       {term.holidayNote && <p>{term.holidayNote}</p>}
+      {term.calendarNote && <p>{term.calendarNote}</p>}
       <p className="text-gray-500">Süre evrakın tebliğ gününden hesaplanır; dolması kesinleşme değildir.</p>
     </div>
   );

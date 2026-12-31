@@ -15,6 +15,7 @@ import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
+import { approvedOfficeHolidays } from "../owner-confirmation/calendar-review";
 import { businessHolidayQuery } from "../greeting/business-calendar";
 import { fullBusinessDaysBetween, type HolidayRow } from "../greeting/turkey-business-days";
 import { systemTaskHistoryRow } from "../task/task-history";
@@ -266,7 +267,7 @@ export class CaseTaskEscalationService {
       try {
         let days = holidays.get(tenantId);
         if (!days) {
-          days = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
+          ({ rows: days } = await approvedOfficeHolidays(this.prisma, tenantId, await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId))));
           holidays.set(tenantId, days);
         }
         if (fullBusinessDaysBetween(reviewSubmittedAt, now, days) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;

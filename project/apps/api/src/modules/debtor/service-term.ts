@@ -28,6 +28,8 @@ export interface ServiceTerm {
   lastDay: string | null;
   /** Yalnız OK iken: büro içi güvenli işlem günü (S35-A). Belirlenemiyorsa null. */
   safeDay?: string | null;
+  /** Süre hesaplandı ama kullanılan tatil takvimini yetkili kişi henüz onaylamadı (S35-A). */
+  calendarNote?: string | null;
   /** Son gün itiraz süresinindir; kuralında itiraz olmayan takipte (ilamlı) kuralın öteki süresidir. */
   objection: boolean;
   holidayNote: string | null;
@@ -152,6 +154,7 @@ export async function noticeTerm(db: TermDb, periods: Periods, tenantId: string,
   const safe = term.safeDay ? `Büro içi güvenli işlem günü ${showDay(term.safeDay)}.` : "Büro içi güvenli işlem günü belirlenemedi; işlemi son güne bırakmayın.";
   return {
     status: "OK", serviceDay, firstDay: iso(term.firstDay), lastDay: iso(term.lastDay), safeDay: term.safeDay ? iso(term.safeDay) : null, objection, holidayNote: term.holidayNote, tebligatId: row.id,
+    ...(term.calendarNote && { calendarNote: term.calendarNote }),
     text: [days, term.holidayNote, safe].filter(Boolean).join(" "),
   };
 }

@@ -39,6 +39,7 @@ import { OfficeApprovalExecutorModule } from "./modules/office-approval/office-a
 import { StaffModule } from "./modules/staff/staff.module";
 import { ClientNotificationModule } from "./modules/client-notification/client-notification.module";
 import { WorkScopePermissionModule } from "./modules/work-scope-permission/work-scope-permission.module"; // F02-B-1: görev/masraf büro geneli görünüm izinleri (PermissionGrant)
+import { OwnerConfirmationModule } from "./modules/owner-confirmation/owner-confirmation.module";
 import { GreetingModule } from "./modules/greeting/greeting.module";
 import { EscalationModule } from "./modules/escalation/escalation.module";
 import { ExportImportModule } from "./modules/export-import/export-import.module";
@@ -210,6 +211,7 @@ function getConditionalImports(): Type<unknown>[] {
     ClientNotificationModule,
     WorkScopePermissionModule, // F02-B-1 (owner 29–30.10.2026): grant/revoke ürün yolu; liste kapsamını genişletmez (ayrı dilim)
     GreetingModule,
+    OwnerConfirmationModule, // S35-A / S36: takvim onayı ve hukukçu incelemesi
     EscalationModule,
     ExportImportModule,
     PoaModule,

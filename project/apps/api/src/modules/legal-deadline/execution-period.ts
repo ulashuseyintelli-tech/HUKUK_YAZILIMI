@@ -63,6 +63,26 @@ export function officialHolidayOf(day: Date): string | null {
   return afterFriday && `${afterFriday} sonrasındaki cumartesi`;
 }
 
+/** Dinî bayram günleri kayıtlı yıllar; onaya yalnız bunlar sunulur. */
+export const OFFICIAL_CALENDAR_YEARS: readonly number[] = [...KNOWN_YEARS].map(Number).sort((a, b) => a - b);
+
+/**
+ * Yılın hesapta kullanılan resmî listesi (pazarlar hariç), gün sırasıyla; yıl kayıtlı değilse null.
+ *
+ * <remarks>Çağrıldığı yerler: calendarContent ve officeCalendarContent (takvim onayı ekranı).</remarks>
+ */
+export function officialCalendarOf(year: number): { day: string; name: string; half: boolean; religious: boolean }[] | null {
+  if (!KNOWN_YEARS.has(String(year))) return null;
+  const days: { day: string; name: string; half: boolean; religious: boolean }[] = [];
+  for (let day = at(`${year}-01-01`); day.getUTCFullYear() === year; day = addCalendarDays(day, 1)) {
+    const religious = RELIGIOUS_HOLIDAYS.some(({ first, days: length }) => iso(day) >= first && iso(day) < iso(addCalendarDays(at(first), length)));
+    const holiday = day.getUTCDay() === SUNDAY ? bayramOf(day) : officialHolidayOf(day);
+    if (holiday) days.push({ day: iso(day), name: holiday, half: false, religious });
+    else if (startsAtNoon(day)) days.push({ day: iso(day), name: iso(day).slice(5) === "10-28" ? "Cumhuriyet Bayramı başlangıcı" : "bayram arifesi", half: true, religious: false });
+  }
+  return days;
+}
+
 const startsAtNoon = (day: Date) => iso(day).slice(5) === "10-28" || RELIGIOUS_HOLIDAYS.some(({ first }) => iso(addCalendarDays(day, 1)) === first);
 
 export const showDay = (day: Date): string => iso(day).split("-").reverse().join(".");

@@ -41,6 +41,10 @@ it('R06 / S28: takvim eksikse uyarı yine görünür ve eksik yıl yazılır; ya
   view.rerender(<DashboardLayout>içerik</DashboardLayout>);
   await waitFor(() => expect(box).toHaveTextContent('Tatil takvimi okunamadı'));
   expect(box).not.toHaveTextContent('takvimi eksik');
+  meta({ calendarMissingYears: [], calendarUnapprovedYears: [2026] });
+  nav.path = '/clients';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(box).toHaveTextContent('Büronun 2026 tatil takvimi henüz onaylanmadı'));
   meta({ calendarMissingYears: [] });
   nav.path = '/cases';
   view.rerender(<DashboardLayout>içerik</DashboardLayout>);

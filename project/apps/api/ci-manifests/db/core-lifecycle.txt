@@ -525,6 +525,7 @@ src/modules/debtor/__tests__/address-rules-r04.http.db-gated.integration.spec.ts
 src/modules/debtor/__tests__/address-rules-r06b.http.db-gated.integration.spec.ts
 src/modules/debtor/__tests__/company-tk212-closed-r06g.http.db-gated.integration.spec.ts
 src/modules/address-discovery/__tests__/registry-evidence-r06g.http.db-gated.integration.spec.ts
+src/modules/owner-confirmation/__tests__/owner-confirmation-r06i.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3 ikinci tur: adres kökeni kalıcı, seçim kaynağı ayrı, silinen adres geçmişi, çıktı uyarısı - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/address-selection-origin-r04.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): kullanicinin yazdigi kaynak etiketi adresi dogrulamaz; duzenleme dogrulama durumunu degistirmez

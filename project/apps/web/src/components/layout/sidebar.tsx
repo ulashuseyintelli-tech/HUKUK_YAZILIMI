@@ -65,6 +65,7 @@ const navigation: NavItem[] = [
   { name: "Hata Logları", href: "/settings/error-logs", icon: AlertTriangle, disabled: false, adminOnly: true },
   { name: "Atama Havuzları", href: "/settings/assignment-pools", icon: Users, disabled: false },
   { name: "Onay Yetkisi Devri", href: "/settings/approval-delegations", icon: ClipboardCheck, disabled: false },
+  { name: "Takvim ve Hukuk İncelemesi", href: "/settings/owner-review", icon: ClipboardCheck, disabled: false },
   { name: "Raporlama Hiyerarşisi", href: "/settings/reporting-lines", icon: Users, disabled: false, adminOnly: true },
   { name: "Bildirim Merkezi", href: "/settings/notifications", icon: Bell, disabled: false },
   { name: "Faiz Oranları", href: "/settings/interest-rates", icon: Percent, disabled: false },
