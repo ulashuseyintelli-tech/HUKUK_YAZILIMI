@@ -201,7 +201,7 @@ export class CalculationRecordService {
     });
     const cekSenetKayitlari = await db.caseInstrument.findMany({
       where: { caseId, tenantId, id: { in: items.flatMap((item) => (item.instrumentId ? [item.instrumentId] : [])) } },
-      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true },
+      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true, presentmentDateSource: true },
       orderBy: { id: 'asc' },
     });
     const politikaBekletmeleri = [...(await readPolicyHoldClaimItemIds(db, tenantId, caseId))].sort();

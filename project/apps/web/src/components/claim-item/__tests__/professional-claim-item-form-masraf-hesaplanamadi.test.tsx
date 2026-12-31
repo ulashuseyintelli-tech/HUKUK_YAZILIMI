@@ -170,7 +170,7 @@ describe("Hesap Özeti masraf — takip türü kodu taşınır", () => {
       kalem: {
         ...KALEM(kalemTuru),
         ...(kalemTuru === "CEK"
-          ? { cekBilgileri: { ibrazTarihi: "2026-08-01", duzenlemeYeri: "", cekSeriNo: "CK-1", hesapNo: "", bankaVeSube: "Banka - Şube", cekiImzalayanlar: "" } }
+          ? { cekBilgileri: { ibrazTarihi: "2026-08-01", ibrazDayanagi: "Sentetik banka şerhi", duzenlemeYeri: "", cekSeriNo: "CK-1", hesapNo: "", bankaVeSube: "Banka - Şube", cekiImzalayanlar: "" } }
           : {}),
       },
     });

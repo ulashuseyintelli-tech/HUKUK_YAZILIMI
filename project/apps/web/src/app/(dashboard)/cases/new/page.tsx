@@ -30,7 +30,8 @@ import { runMutation } from "@/lib/mutation-outcome";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
-import { assertPresentmentDayNotFuture, ClaimPresentmentDayError, buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
+import { documentedPresentmentDay, withoutCopiedPresentmentDay } from "@/lib/presentment-day";
+import { assertPresentmentDay, ClaimPresentmentDayError, buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
 import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
@@ -301,7 +302,7 @@ function claimItemKalemLabel(kalemTuru?: string): string {
 // Tek bir alacak kalemini (form çıktısı) DueItem[]'a çevirir — MEVCUT KÖPRÜ.
 // (Eski onItemsChange mantığının BİREBİR aynısı; tek-kalem → çok-kalem refactor'unda
 // tekrar kullanılabilir saf fonksiyona çıkarıldı.) Çek kimliği persist EDİLMEZ (PR-2a kapsamı:
-// yalnız ibrazTarihi → interestStartDate, eskisiyle aynı). startDate = caseData.startDate.
+// yalnız dayanaklı ibrazTarihi → interestStartDate). startDate = caseData.startDate.
 // `openingDebtorIds`: dosyanın o anki borçluları (kişi kimliği) — açılış sorumluluk seçimindeki taraflar bununla süzülür.
 function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: readonly string[] = []): DueItem[] {
   const newDues: DueItem[] = [];
@@ -310,7 +311,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   // (type/amount/description/dueDate/interest), normal köprü mantığına girmeden.
   if (item.__legacyDue) return [item.__legacyDue as DueItem];
   const kalemTuru = item.kalemTuru as string;
-  assertPresentmentDayNotFuture(item);
+  assertPresentmentDay(item);
 
   // 1. Ana Alacak Kalemi
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
@@ -340,8 +341,9 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
       interestAmount: 0,
       interestStartDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" // faizsiz kaleme faiz tarihi yazılmaz
         ? undefined
-        : kalemTuru === 'CEK' && item.cekBilgileri?.ibrazTarihi
-          ? item.cekBilgileri.ibrazTarihi
+        // S41: çekte başlangıç yalnız dayanaklı ibraz günüdür; yoksa boş kalır ve faiz hesaplanmaz
+        : kalemTuru === 'CEK'
+          ? documentedPresentmentDay(item.cekBilgileri)
           : item.vadeTarihi,
       interestEndDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" ? undefined : startDate,
       // PR-2c-2: belge-özel alanlar (FATURA/İLAM/KİRA) → PRINCIPAL due (kambiyo-dışı; CEK/SENET → {})
@@ -812,7 +814,7 @@ export default function NewCasePage() {
       if (savedState.claimDraftItems?.length > 0) {
         // PR-i3: eski draft'taki nested ilamYanAlacaklar'ı AYRI fer'i kalemlere düzleştir (göç; kayıp yok).
         setClaimDraftItems(
-          flattenNestedYanAlacaklarRaws(savedState.claimDraftItems.map((i: any) => i.raw))
+          flattenNestedYanAlacaklarRaws(savedState.claimDraftItems.map((i: any) => withoutCopiedPresentmentDay(i.raw)))
             .map((raw: any) => ({ id: genClaimDraftItemId(), raw })),
         );
       } else if (savedState.dues?.length > 0) {

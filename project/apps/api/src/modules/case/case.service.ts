@@ -1114,6 +1114,21 @@ export class CaseService {
       const reason = caseInstrumentRejectionReason(input);
       return reason === null ? [] : [{ index, source: sourceOf(input), type: input.type, reason }];
     });
+    // S41: ibraz günü sorunu evrak eksikliği gibi anlatılmaz; kullanıcı hangi alanı düzelteceğini görür
+    const presentmentProblem: Partial<Record<string, string>> = {
+      PRESENTMENT_SOURCE_MISSING: "ibraz gününün dayanağı yazılmamış. Dayanağı yazın ya da ibraz gününü boş bırakın",
+      PRESENTMENT_DAY_MISSING: "ibraz günü dayanağı yazılmış ama günü boş. İbraz gününü yazın ya da dayanağı silin",
+      PRESENTMENT_DAY_INVALID: "ibraz günü geçerli bir gün değil. İbraz gününü düzeltin",
+      PRESENTMENT_ONLY_FOR_CHECK: "ibraz günü yazılmış ama evrak çek değil. İbraz gününü silin",
+    };
+    const presentment = unprocessable.find(({ reason }) => presentmentProblem[reason]);
+    if (presentment) {
+      throw new BadRequestException({
+        code: "CASE_INSTRUMENT_UNPROCESSABLE",
+        message: `${instruments[presentment.index].documentNo} numaralı evrakta ${presentmentProblem[presentment.reason]}; takip oluşturulmadı.`,
+        items: unprocessable,
+      });
+    }
     const future = unprocessable.filter(({ reason }) => reason === "PRESENTMENT_DAY_IN_FUTURE");
     if (future.length > 0 && future.length === unprocessable.length) {
       throw new BadRequestException({
@@ -2079,6 +2094,7 @@ export class CaseService {
         issueDate: true,
         maturityDate: true,
         presentmentDate: true,
+        presentmentDateSource: true,
         isBounced: true,
         bounceDate: true,
         bankName: true,
@@ -2557,6 +2573,16 @@ export class CaseService {
       const created = await tx.caseInstrument.create({
         data: buildCaseInstrumentData(tenantId, caseId, input, instrumentType),
       });
+      if (created.presentmentDate) {
+        // Sonradan yazılan ibraz günüyle aynı denetim kaydı (CaseInstrumentService.recordPresentmentDay)
+        await tx.auditLog.create({
+          data: {
+            tenantId, userId: initiatedByUserId, action: "CHECK_PRESENTMENT_DAY_SET", entityType: "CaseInstrument", entityId: created.id,
+            description: "Çekin ibraz günü dosya açılışında yazıldı",
+            metadata: { caseId, oncekiGun: null, yeniGun: new Date(created.presentmentDate).toISOString().slice(0, 10), dayanak: created.presentmentDateSource },
+          },
+        });
+      }
       if (created.instrumentType === 'CEK') {
         createdCekInstruments?.push({
           id: created.id,

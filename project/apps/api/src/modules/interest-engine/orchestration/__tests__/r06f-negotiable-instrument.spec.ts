@@ -2,7 +2,7 @@
 import { buildEngineAccount } from '../../engine-account/engine-account';
 import { balance, day, feri, interestFree, principal } from './r06f-balance.fixture';
 
-const cek = (extra: Record<string, unknown> = {}) => ({ id: 'k1', instrumentType: 'CEK', maturityDate: null, presentmentDate: day('2025-01-10'), ...extra });
+const cek = (extra: Record<string, unknown> = {}) => ({ id: 'k1', instrumentType: 'CEK', maturityDate: null, presentmentDate: day('2025-01-10'), presentmentDateSource: 'Sentetik banka şerhi', ...extra });
 const senet = (extra: Record<string, unknown> = {}) => ({ id: 'k1', instrumentType: 'SENET', maturityDate: day('2025-01-10'), presentmentDate: null, ...extra });
 const linked = { instrumentId: 'k1' };
 const run = (instrument: Record<string, unknown>, items: Array<Record<string, unknown>>) => balance({ items, tables: { caseInstrument: [instrument] } }, '2025-01-20');
@@ -18,6 +18,9 @@ describe('çek ve senette faiz başlangıcı', () => {
   it.each<[string, Record<string, unknown>, string]>([
     ['çek: ibrazdan önce', cek({ presentmentDate: day('2025-01-11') }), 'CHECK_START_BEFORE_PRESENTMENT'],
     ['çek: ibraz günü yazılmamış', cek({ presentmentDate: null }), 'CHECK_PRESENTMENT_MISSING'],
+    // S41: vadeden kopyalanmış, dayanağı yazılmamış gün ibraz günü sayılmaz
+    ['çek: ibraz günü dayanaksız', cek({ presentmentDateSource: null }), 'CHECK_PRESENTMENT_MISSING'],
+    ['çek: dayanak boşluktan ibaret', cek({ presentmentDateSource: '  ' }), 'CHECK_PRESENTMENT_MISSING'],
     ['senet: vadeden önce', senet({ maturityDate: day('2025-01-11') }), 'NOTE_START_BEFORE_MATURITY'],
   ])('%s → hesap durur', async (_ad, instrument, code) => {
     const raw = await run(instrument, [principal('a', 10000, '2025-01-10', linked)]);

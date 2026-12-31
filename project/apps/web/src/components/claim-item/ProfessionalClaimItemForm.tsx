@@ -13,7 +13,7 @@ import {
   type OpeningInterestDisposition,
 } from "@/lib/case-opening-claims";
 import { isPrincipalClaimKalemTuru, mapClaimKalemTuruToDueType } from "@/lib/case-due-payload";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useId, useRef } from "react";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import {
   Calculator,
@@ -32,6 +32,7 @@ import {
 import { api, TemplateData } from "@/lib/api";
 import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
 import { parseRateRows, scheduleSegments, trDay, type RateRowForm } from "@/lib/claim-rate-records";
+import { claimPresentmentProblem, documentedPresentmentDay, PRESENTMENT_MISSING_NOTE, PRESENTMENT_SOURCE_EXAMPLE, withoutCopiedPresentmentDay } from "@/lib/presentment-day";
 import { RateScheduleRows } from "./RateScheduleRows";
 import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
@@ -344,6 +345,8 @@ interface AlacakKalemi {
   // Çek bilgileri
   cekBilgileri?: {
     ibrazTarihi: string;
+    /** İbraz gününün dayanağı (S41); yoksa gün faize esas alınmaz. */
+    ibrazDayanagi?: string;
     duzenlemeYeri: string;
     cekSeriNo: string;
     hesapNo: string;
@@ -747,7 +750,8 @@ const createEmptyKalem = (kalemTuru: string, currency = "TRY"): AlacakKalemi => 
     hesaplanmisFaiz: false,
     aciklama: "",
     cekBilgileri: kalemTuru === "CEK" ? {
-      ibrazTarihi: today,
+      ibrazTarihi: "",
+      ibrazDayanagi: "",
       duzenlemeYeri: "",
       cekSeriNo: "",
       hesapNo: "",
@@ -842,9 +846,11 @@ export function ProfessionalClaimItemForm({
       ? // K3-L KP-8: boş kalem, yüklenen kalemin KENDİ türüne göre kurulur. Taramadan incelenmek üzere yüklenen kayıt
         // faiz / çek alanlarını taşımaz; dosyanın varsayılan türünün alanları başka türdeki kaleme sızmasın (ör. çek
         // dosyasında fatura kaydına çek bilgisi ve çek faiz varsayılanı). Tam kalem (düzenleme) aynen korunur.
-        ({ ...createEmptyKalem(initialItems[0].kalemTuru || getDefaultKalemTuru(), currency), ...initialItems[0] } as AlacakKalemi)
+        ({ ...createEmptyKalem(initialItems[0].kalemTuru || getDefaultKalemTuru(), currency), ...withoutCopiedPresentmentDay(initialItems[0]) } as AlacakKalemi)
       : createEmptyKalem(getDefaultKalemTuru(), currency),
   );
+  const ibrazId = useId();
+  const ibrazSorunu = claimPresentmentProblem(kalem);
   const [hesapOzeti, setHesapOzeti] = useState<HesapOzetiSatir[]>([]);
   const [isCalculated, setIsCalculated] = useState(false);
   // Hesap özetinin para birimi bağlamı: sunucunun kararı ve özetin hangi kalem / dosya para birimiyle hesaplandığı.
@@ -958,7 +964,8 @@ export function ProfessionalClaimItemForm({
         takipOncesiFaiz: config.faizTuru,
         takipSonrasiFaiz: config.faizTuru,
         cekBilgileri: yeniKalemTuru === "CEK" ? {
-          ibrazTarihi: prev.vadeTarihi,
+          ibrazTarihi: "",
+          ibrazDayanagi: "",
           duzenlemeYeri: "",
           cekSeriNo: "",
           hesapNo: "",
@@ -980,10 +987,6 @@ export function ProfessionalClaimItemForm({
     }
   }, [takipTuruCode, documentSource]);
 
-  // ÇEK: Vade tarihi değiştiğinde ibraz tarihini güncelle
-  // Mantık: Vade tarihi değiştiğinde ibraz tarihini de vade tarihine eşitle
-  // (Kullanıcı daha sonra manuel olarak değiştirebilir)
-  const prevVadeTarihiRef = useRef(kalem.vadeTarihi);
   const calcGenerationRef = useRef(0);
   const mountedRef = useRef(true);
   const previewCacheRef = useRef(new Map<string, Awaited<ReturnType<typeof api.previewCekFormation>>>());
@@ -993,32 +996,6 @@ export function ProfessionalClaimItemForm({
       mountedRef.current = false;
     };
   }, []);
-  useEffect(() => {
-    if (kalem.kalemTuru === "CEK" && kalem.cekBilgileri && kalem.vadeTarihi) {
-      const vadeTarihi = kalem.vadeTarihi;
-      const ibrazTarihi = kalem.cekBilgileri.ibrazTarihi;
-      const prevVadeTarihi = prevVadeTarihiRef.current;
-      
-      // Vade tarihi değiştiyse ibraz tarihini de güncelle
-      // VEYA ibraz tarihi yoksa/vade tarihinden küçükse güncelle
-      const vadeTarihiDegisti = prevVadeTarihi !== vadeTarihi;
-      const ibrazGecersiz = !ibrazTarihi || ibrazTarihi < vadeTarihi;
-      
-      if (vadeTarihiDegisti || ibrazGecersiz) {
-        setKalem(prev => ({
-          ...prev,
-          cekBilgileri: {
-            ...prev.cekBilgileri!,
-            ibrazTarihi: vadeTarihi
-          }
-        }));
-      }
-      
-      // Ref'i güncelle
-      prevVadeTarihiRef.current = vadeTarihi;
-    }
-  }, [kalem.vadeTarihi, kalem.kalemTuru]);
-
   // Zorunlu alan kontrolü
   const checkZorunluAlanlar = useCallback((): { valid: boolean; eksikAlanlar: string[] } => {
     const eksikAlanlar: string[] = [];
@@ -1109,14 +1086,17 @@ export function ProfessionalClaimItemForm({
       : "HESAPLANIR";
     const faizKapsamDisi = faizHukmu === "HESAPLANIR" ? null : OPENING_INTEREST_DISPOSITION_NOTES[faizHukmu];
 
+    // S41: çekte dayanaklı ibraz günü yoksa faiz vadeden başlatılmaz; hesap durur ve nedeni yazılır
+    const ibrazBekliyor = kalem.kalemTuru === "CEK" && !documentedPresentmentDay(kalem.cekBilgileri);
     if (isIlamsizTakip && faizBaslangicTercih === "TAKIP") {
       // Takip tarihinden başlat - takip öncesi faiz yok
       takipOncesiFaiz = 0;
+    } else if (kalem.takipOncesiFaiz !== "YOK" && !faizKapsamDisi && ibrazBekliyor) {
+      takipOncesiUnavailable = true;
+      faizHatasi = PRESENTMENT_MISSING_NOTE;
     } else if (kalem.takipOncesiFaiz !== "YOK" && !faizKapsamDisi) {
       // Backend API'den faiz hesapla
-      const faizBaslangic = kalem.kalemTuru === "CEK" && kalem.cekBilgileri?.ibrazTarihi 
-        ? kalem.cekBilgileri.ibrazTarihi 
-        : kalem.vadeTarihi;
+      const faizBaslangic = documentedPresentmentDay(kalem.kalemTuru === "CEK" ? kalem.cekBilgileri : null) ?? kalem.vadeTarihi;
       
       const result = await onIzlemeFaizi(kalem, kalem.takipOncesiFaiz, faizBaslangic, takipTarihi);
       
@@ -1197,7 +1177,10 @@ export function ProfessionalClaimItemForm({
     let takipSonrasiFaiz = 0;
     let takipSonrasiUnavailable = false;
     
-    if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi) {
+    if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi && ibrazBekliyor) {
+      takipSonrasiUnavailable = true;
+      faizHatasi ??= PRESENTMENT_MISSING_NOTE;
+    } else if (kalem.takipSonrasiFaiz !== "YOK" && !faizKapsamDisi) {
       const result = await onIzlemeFaizi(kalem, kalem.takipSonrasiFaiz, takipTarihi, hesapTarihi);
       
       if (result.success && result.data) {
@@ -1293,7 +1276,7 @@ export function ProfessionalClaimItemForm({
     }, 500);
     
     return () => clearTimeout(timer);
-  }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
+  }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.ibrazDayanagi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
 
   // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et. Sonuç gelene kadar kalem denetlenmemiş sayılır.
   useEffect(() => {
@@ -1350,7 +1333,8 @@ export function ProfessionalClaimItemForm({
       takipOncesiFaiz: config.faizTuru,
       takipSonrasiFaiz: config.faizTuru,
       cekBilgileri: yeniTur === "CEK" ? {
-        ibrazTarihi: prev.vadeTarihi,
+        ibrazTarihi: "",
+        ibrazDayanagi: "",
         duzenlemeYeri: "",
         cekSeriNo: "",
         hesapNo: "",
@@ -1860,42 +1844,39 @@ export function ProfessionalClaimItemForm({
               <CreditCard className="h-3 w-3 text-green-600" />
               Çek Bilgileri
             </h3>
+            <p data-testid="cek-ibraz-notu" className={`mb-1 text-[10px] ${ibrazSorunu ? "text-red-700" : "text-gray-600"}`}>
+              {ibrazSorunu ?? (documentedPresentmentDay(kalem.cekBilgileri)
+                ? "Faiz ibraz gününden hesaplanır."
+                : PRESENTMENT_MISSING_NOTE)}
+            </p>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5">
               <div>
-                <label className="block text-[10px] text-gray-500 mb-0.5">İbraz Tarihi *</label>
+                <label htmlFor={`${ibrazId}-gun`} className="block text-[10px] text-gray-500 mb-0.5">İbraz günü (bilinmiyorsa boş bırakın)</label>
                 <input
+                  id={`${ibrazId}-gun`}
                   type="date"
                   value={kalem.cekBilgileri.ibrazTarihi}
-                  min={kalem.vadeTarihi} // İbraz tarihi vade tarihinden önce olamaz
-                  onChange={(e) => {
-                    const yeniIbrazTarihi = e.target.value;
-                    // Sadece geçerli bir tarih girildiğinde güncelle (YYYY-MM-DD formatı)
-                    if (yeniIbrazTarihi && yeniIbrazTarihi.length === 10) {
-                      setKalem(prev => ({
-                        ...prev,
-                        cekBilgileri: { ...prev.cekBilgileri!, ibrazTarihi: yeniIbrazTarihi }
-                      }));
-                    }
-                  }}
-                  onBlur={(e) => {
-                    // Blur'da validasyon yap - kullanıcı input'tan çıktığında
-                    const yeniIbrazTarihi = e.target.value;
-                    if (yeniIbrazTarihi && yeniIbrazTarihi < kalem.vadeTarihi) {
-                      alert("İbraz tarihi, keşide (vade) tarihinden önce olamaz!");
-                      // Vade tarihine geri döndür
-                      setKalem(prev => ({
-                        ...prev,
-                        cekBilgileri: { ...prev.cekBilgileri!, ibrazTarihi: prev.vadeTarihi }
-                      }));
-                    }
-                  }}
+                  onChange={(e) => setKalem(prev => ({
+                    ...prev,
+                    cekBilgileri: { ...prev.cekBilgileri!, ibrazTarihi: e.target.value }
+                  }))}
                   className="w-full border rounded px-1.5 py-0.5 text-xs bg-blue-50"
                 />
-                {kalem.cekBilgileri.ibrazTarihi !== kalem.vadeTarihi && (
-                  <p className="text-[8px] text-blue-600 mt-0.5">
-                    Faiz ibraz tarihinden hesaplanacak
-                  </p>
-                )}
+              </div>
+              <div>
+                <label htmlFor={`${ibrazId}-dayanak`} className="block text-[10px] text-gray-500 mb-0.5">İbraz gününün dayanağı</label>
+                <input
+                  id={`${ibrazId}-dayanak`}
+                  type="text"
+                  maxLength={300}
+                  value={kalem.cekBilgileri.ibrazDayanagi ?? ""}
+                  onChange={(e) => setKalem(prev => ({
+                    ...prev,
+                    cekBilgileri: { ...prev.cekBilgileri!, ibrazDayanagi: e.target.value }
+                  }))}
+                  placeholder={PRESENTMENT_SOURCE_EXAMPLE}
+                  className="w-full border rounded px-1.5 py-0.5 text-xs bg-blue-50"
+                />
               </div>
               <div>
                 <label className="block text-[10px] text-gray-500 mb-0.5">Düzenleme Yeri</label>

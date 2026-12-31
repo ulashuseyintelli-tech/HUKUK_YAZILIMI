@@ -48,6 +48,8 @@ async function govdeler(kalemTuru: string, caseType: string) {
   const kalemler = [{
     id: "kalem-1", kalemTuru, toplamTutar: 1000, bakiyeTutar: 1000, currency: "TRY", vadeTarihi: "2026-08-05",
     takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL", faizOrani: null, faizsizGerekce: "", hesaplanmisFaiz: false, aciklama: "",
+    // S41: dayanaklı ibraz günü yazılmamış çekte faiz ve taslak belge durur
+    ...(kalemTuru === "CEK" ? { cekBilgileri: { ibrazTarihi: "2026-08-05", ibrazDayanagi: "Sentetik banka şerhi", cekSeriNo: "CK-1" } } : {}),
   }];
   render(
     <ProfessionalClaimItemForm caseType={caseType} currency="TRY" takipTuruCode="ILAMSIZ_GENEL" takipTarihi="2026-08-15"

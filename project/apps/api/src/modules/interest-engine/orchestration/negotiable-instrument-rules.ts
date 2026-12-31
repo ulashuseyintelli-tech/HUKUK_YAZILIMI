@@ -2,7 +2,7 @@
  * Çek ve senet kaydına bağlı alacağın denetimi. SAF; tutar değiştirmez, düzeltilmesi gereken kaydı gösterip durdurur.
  *
  * - Çekte faiz ibraz gününden (TTK m.810/1-b), bono ve poliçede vadeden (TTK m.725/1-b, m.778) önce başlamaz. Çekte ibraz
- *   günü kayıtlı değilse başlangıç doğrulanamaz.
+ *   günü kayıtlı değilse ya da dayanağı yazılmamışsa (vadeden kopyalanmış eski gün) başlangıç doğrulanamaz (S41).
  * - Komisyon senet bedelinin binde üçünü (TTK m.725/1-d, m.810/1-d), çek tazminatı karşılıksız kalan bedelin yüzde onunu
  *   (TTK m.783/3) aşamaz. Karşılıksız kalan bedel, çeke bağlı asıl alacak tutarıdır.
  *
@@ -17,6 +17,7 @@ import type { ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-buck
 import { classifyCurrency } from '../calc-prep/currency-grouper';
 import { fromCents, toCents } from '../allocation/minor-unit';
 import type { ClaimBucket } from '../types/domain.types';
+import { hasPresentmentSource } from '../../../common/presentment-day';
 import { feeLabel, type ComponentWarning } from './fee-buckets';
 
 export interface InstrumentRecord {
@@ -24,6 +25,8 @@ export interface InstrumentRecord {
   instrumentType: string;
   maturityDate: string | null;
   presentmentDate: string | null;
+  /** İbraz gününün dayanağı; boşsa gün faize esas alınmaz (S41). */
+  presentmentDateSource: string | null;
 }
 
 export type InstrumentStartStop = 'CHECK_PRESENTMENT_MISSING' | 'CHECK_START_BEFORE_PRESENTMENT' | 'NOTE_START_BEFORE_MATURITY';
@@ -75,7 +78,9 @@ export function checkInstrumentClaims(items: readonly ClaimItemInput[], buckets:
       warnings.push({ claimItemId: bucket.id, currency: bucket.currency, code, message });
     };
     if (isCheck && !earliest) stop('CHECK_PRESENTMENT_MISSING', `Çekin ibraz günü kayıtlı değil; çekte faiz ibraz gününden başlar, ${start} başlangıcı doğrulanamıyor. İbraz gününü çek kaydına yazın.`);
-    else if (earliest && bucket.startDate < earliest) {
+    else if (isCheck && earliest && !hasPresentmentSource(instrument.presentmentDateSource)) {
+      stop('CHECK_PRESENTMENT_MISSING', `Çekin ibraz günü ${trDate(earliest)} yazılı ama dayanağı kayıtlı değil; dayanağı olmayan günle faiz hesaplanmaz. Çek kaydında ibraz gününün dayanağını yazın.`);
+    } else if (earliest && bucket.startDate < earliest) {
       if (isCheck) stop('CHECK_START_BEFORE_PRESENTMENT', `Faiz ${start} gününden başlatılmış ama çek ${trDate(earliest)} gününde ibraz edilmiş; çekte faiz ibraz gününden önce başlamaz. Başlangıcı düzeltin.`);
       else stop('NOTE_START_BEFORE_MATURITY', `Faiz ${start} gününden başlatılmış ama senedin vadesi ${trDate(earliest)}; faiz vadeden önce başlamaz. Başlangıcı düzeltin.`);
     }

@@ -75,6 +75,7 @@ export class CaseInstrumentService {
         issueDate: new Date(dto.issueDate),
         maturityDate: dto.maturityDate ? new Date(dto.maturityDate) : null,
         presentmentDate: day,
+        presentmentDateSource: presentment?.sourceReference ?? null,
         amount: dto.amount,
         currency: dto.currency || 'TRY',
         bankName: dto.bankName,
@@ -204,7 +205,7 @@ export class CaseInstrumentService {
       const before = await tx.caseInstrument.findFirst({ where: { id, tenantId }, select: { instrumentType: true, presentmentDate: true } });
       if (!before) throw new NotFoundException('Kambiyo senedi bulunamadi');
       if (before.instrumentType !== 'CEK') throw new BadRequestException('İbraz günü yalnız çek kaydına yazılır.');
-      const saved = await tx.caseInstrument.update({ where: { id }, data: { presentmentDate: day }, select: { id: true, presentmentDate: true } });
+      const saved = await tx.caseInstrument.update({ where: { id }, data: { presentmentDate: day, presentmentDateSource: dto.sourceReference }, select: { id: true, presentmentDate: true, presentmentDateSource: true } });
       await this.recordPresentmentDay(tx, { tenantId, userId: actorUserId, id, caseId, before: before.presentmentDate }, dto);
       return saved;
     });

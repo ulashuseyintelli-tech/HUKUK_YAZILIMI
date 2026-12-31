@@ -67,7 +67,9 @@ const faizIstekleri = () => vi.mocked(apiClient.post).mock.calls.filter(([url]) 
 
 describe("çek / senet: avans yalnız öneridir (H-10)", () => {
   it.each(["CEK", "SENET"])("%s kaleminde yasal faiz seçilir ve seçim kalır", async (kalemTuru) => {
-    await goster({ kalemTuru, takipOncesiFaiz: "TICARI_DEGISEN", takipSonrasiFaiz: "TICARI_DEGISEN" });
+    // S41: çekte faiz yalnız dayanaklı ibraz gününden istenir
+    const cek = kalemTuru === "CEK" ? { cekBilgileri: { ibrazTarihi: "2026-08-05", ibrazDayanagi: "Sentetik banka şerhi", cekSeriNo: "CK-1" } } : {};
+    await goster({ kalemTuru, takipOncesiFaiz: "TICARI_DEGISEN", takipSonrasiFaiz: "TICARI_DEGISEN", ...cek });
     const secim = () => (screen.getAllByRole("combobox") as HTMLSelectElement[]).find((s) => Array.from(s.options).some((o) => o.value === "AKDI"))!;
     await waitFor(() => expect(Array.from(secim().options).find((o) => o.value === "YASAL")?.disabled).toBe(false));
     expect(secim().value).toBe("TICARI_DEGISEN");

@@ -164,6 +164,7 @@ const CEK_KALEMI = (currency: string) => ({
   takipSonrasiFaiz: "TICARI_DEGISEN",
   cekBilgileri: {
     ibrazTarihi: "2026-08-01",
+    ibrazDayanagi: "Sentetik banka şerhi",
     duzenlemeYeri: "",
     cekSeriNo: "CK-1",
     hesapNo: "",

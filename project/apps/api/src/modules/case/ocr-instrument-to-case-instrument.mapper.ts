@@ -6,6 +6,7 @@ import {
   ChainProvenance,
 } from '../case-instrument/instrument-chain.contract';
 import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
+import { hasPresentmentSource } from '../../common/presentment-day';
 import { inferPartyType, isValidVkn, isValidTckn } from '../../common/identity-validation.util';
 
 /**
@@ -59,6 +60,9 @@ export type CaseInstrumentRejectionReason =
   | 'AMOUNT_NOT_POSITIVE'
   | 'CURRENCY_MISSING'
   | 'ISSUE_DATE_MISSING'
+  | 'PRESENTMENT_ONLY_FOR_CHECK'
+  | 'PRESENTMENT_DAY_MISSING'
+  | 'PRESENTMENT_SOURCE_MISSING'
   | 'PRESENTMENT_DAY_INVALID'
   | 'PRESENTMENT_DAY_IN_FUTURE';
 
@@ -81,9 +85,12 @@ export function caseInstrumentRejectionReason(
   if (input.amount == null || input.amount <= 0) return 'AMOUNT_NOT_POSITIVE'; // amount şart (>0)
   if (!input.currency) return 'CURRENCY_MISSING'; // currency şart (sessiz TRY yok)
   if (!input.issueDate) return 'ISSUE_DATE_MISSING'; // issueDate şart (şema-zorunlu)
-  // Çekte dueDate ibraz günü olarak yazılır (K2) ve faizi başlatır: gelecekteki gün ibraz olamaz (PUT /presentment-day ile aynı kural)
-  if (input.type === OcrInstrumentInputType.CEK && input.dueDate) {
-    const day = toTurkeyCalendarDay(input.dueDate);
+  // İbraz günü faizi başlatır: yalnız çekte, yalnız dayanağıyla ve bugüne kadar olan gün (PUT /presentment-day ile aynı kural)
+  if (input.presentmentDate || input.presentmentSource?.trim()) {
+    if (input.type !== OcrInstrumentInputType.CEK) return 'PRESENTMENT_ONLY_FOR_CHECK';
+    if (!input.presentmentDate) return 'PRESENTMENT_DAY_MISSING';
+    if (!hasPresentmentSource(input.presentmentSource)) return 'PRESENTMENT_SOURCE_MISSING';
+    const day = toTurkeyCalendarDay(input.presentmentDate);
     if (day === null) return 'PRESENTMENT_DAY_INVALID';
     if (day > today) return 'PRESENTMENT_DAY_IN_FUTURE';
   }
@@ -164,7 +171,8 @@ export function buildEndorsersJson(
 
 /**
  * OCR enstrüman girişinden CaseInstrument create-data kurar (tx-aware caller tx.caseInstrument.create'e verir).
- * Tarih eşleme (K2): issueDate→issueDate; CEK→presentmentDate, SENET/BONO/POLICE→maturityDate.
+ * Tarih eşleme (K2 + S41): issueDate→issueDate; SENET/BONO/POLICE dueDate→maturityDate. Çekte dueDate YAZILMAZ;
+ * ibraz günü yalnız presentmentDate + presentmentSource ile gelir, yoksa boş kalır.
  * Currency KORUNUR (Corollary-2): input.currency ?? 'TRY'.
  * Faz 1: ciranta varsa endorsers JSON (buildEndorsersJson) eklenir; yoksa alan YAZILMAZ (davranış-nötr).
  *
@@ -192,6 +200,12 @@ export function resolveBounceFields(
   return { isBounced: true, bounceDate: date };
 }
 
+/** Dayanaklı ibraz günü; denetlenen gün yazılır (saatli girdi Türkiye takvimindeki güne indirilir). Çağrıldığı yerler: bu dosyadaki iki kurucu. */
+function presentmentDateOf(input: CaseInstrumentInputDto): Date | null {
+  const day = input.presentmentDate && hasPresentmentSource(input.presentmentSource) ? toTurkeyCalendarDay(input.presentmentDate) : null;
+  return day ? new Date(day) : null;
+}
+
 export function buildCaseInstrumentData(
   tenantId: string,
   caseId: string,
@@ -199,8 +213,7 @@ export function buildCaseInstrumentData(
   instrumentType: InstrumentType,
 ): Prisma.CaseInstrumentUncheckedCreateInput {
   const isCek = instrumentType === InstrumentType.CEK;
-  // Çekte denetlenen gün yazılır: saatli girdi Türkiye takvimindeki güne indirilir
-  const due = input.dueDate ? new Date((isCek && toTurkeyCalendarDay(input.dueDate)) || input.dueDate) : null;
+  const presentmentDate = isCek ? presentmentDateOf(input) : null;
   const endorsers = buildEndorsersJson(input); // Faz 1: ciranta varsa InstrumentChain JSON; yoksa undefined
   return {
     tenantId,
@@ -210,8 +223,9 @@ export function buildCaseInstrumentData(
     amount: input.amount,
     currency: input.currency, // KORUNUR (Corollary-2; sessiz TRY-default YOK)
     issueDate: new Date(input.issueDate),
-    maturityDate: isCek ? null : due,
-    presentmentDate: isCek ? due : null,
+    maturityDate: !isCek && input.dueDate ? new Date(input.dueDate) : null,
+    presentmentDate,
+    presentmentDateSource: presentmentDate ? input.presentmentSource!.trim() : null,
     bankName: input.bankName ?? null,
     bankBranch: input.branchName ?? null,
     drawerName: input.drawerName ?? null,
@@ -250,6 +264,7 @@ export function buildInstrumentPrincipalClaimItemData(
     currency: input.currency, // KORUNUR (Corollary-2; sessiz TRY-default YOK — genel hardcode AYRI=N3b)
     instrumentId,
     description: `${input.documentNo} numaralı kambiyo (asıl alacak)`,
-    dueDate: input.dueDate ? new Date(input.dueDate) : null,
+    // Çekte ödeme günü ibraz günüdür; dayanaklı gün yoksa boş kalır (S41)
+    dueDate: input.type === OcrInstrumentInputType.CEK ? presentmentDateOf(input) : input.dueDate ? new Date(input.dueDate) : null,
   };
 }

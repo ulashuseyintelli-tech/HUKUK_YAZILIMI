@@ -36,6 +36,7 @@ import {
   DueType,
   Lawyer,
 } from '@prisma/client';
+import { documentedPresentmentDate } from '../../common/presentment-day';
 import { resolveClientAddress } from '../client/client-address-resolver';
 
 // ClaimItem tipi (schema'da varsa)
@@ -47,6 +48,7 @@ interface ClaimItemWithInstrument {
   branchName?: string | null;
   issueDate?: Date | null;
   presentmentDate?: Date | null;
+  presentmentDateSource?: string | null;
   maturityDate?: Date | null;
   issuePlace?: string | null;
   paymentPlace?: string | null;
@@ -541,7 +543,7 @@ export class UyapCaseMapperService {
       bankaAdi: inst.bankName || '',
       subeAdi: inst.branchName || undefined,
       kesideTarihi: inst.issueDate?.toISOString().split('T')[0] || '',
-      ibrazTarihi: inst.presentmentDate?.toISOString().split('T')[0],
+      ibrazTarihi: documentedPresentmentDate(inst)?.toISOString().split('T')[0],
       tutar: Number(inst.amount),
       paraBirimi: this.mapCurrency(inst.currency),
       alacakKalemleri,

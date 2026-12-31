@@ -708,10 +708,10 @@ export class CaseBalanceService {
     const instrumentIds = [...new Set(itemInputs.flatMap((item) => (item.instrumentId ? [item.instrumentId] : [])))];
     const instrumentRows = instrumentIds.length === 0 ? [] : await (readContext ?? this.prisma).caseInstrument.findMany({
       where: { id: { in: instrumentIds }, caseId, tenantId },
-      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true },
+      select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true, presentmentDateSource: true },
     });
     const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRows.map((row) => ({
-      id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate),
+      id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate), presentmentDateSource: row.presentmentDateSource ?? null,
     })));
     const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings];
 

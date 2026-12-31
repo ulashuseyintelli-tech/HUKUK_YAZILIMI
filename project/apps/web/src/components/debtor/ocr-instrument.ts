@@ -2,6 +2,8 @@
 // Backend debt-instrument.types.ts ile AYNI şekil (ileride @hukuk/types'a taşınabilir).
 // PR-3a: yalnız tip + mapping. UI tablo/wiring PR-3b'de.
 
+import { documentedPresentmentDay, presentmentDayProblem } from "@/lib/presentment-day";
+
 export type InstrumentType = "CEK" | "SENET" | "POLICE" | "FATURA" | "DIGER";
 export type Currency = "TRY" | "USD" | "EUR" | "GBP" | "CHF";
 export type GroupingMethod =
@@ -19,6 +21,9 @@ export interface Instrument {
   currency: Currency;
   issueDate?: string;
   dueDate?: string;
+  /** S41: kullanıcının yazdığı ibraz günü ve dayanağı (yalnız çek). Taramadan gelmez. */
+  presentmentDate?: string;
+  presentmentSource?: string;
   bankName?: string;
   branchName?: string;
   iban?: string;
@@ -139,6 +144,9 @@ export interface CaseInstrumentPayload {
   documentNo: string;
   currency: Currency;
   dueDate?: string;
+  /** S41: çekin ibraz günü; yalnız dayanağıyla birlikte gönderilir. */
+  presentmentDate?: string;
+  presentmentSource?: string;
   bankName?: string;
   branchName?: string;
   drawerName?: string;
@@ -155,8 +163,7 @@ export interface CaseInstrumentPayload {
 
 // ── BUG-X: Çek tip-farkındalı tarih modeli (saf helper'lar) ──
 // Hukuk: çekte VADE yoktur (TTK; görüldüğünde ödenir). OCR ikinci tarihi yanlışlıkla dueDate'e
-// koymuş olabilir. Backend zaten çek-farkında (dueDate→presentmentDate, maturityDate=null); bu
-// katman yalnız FRONTEND'i düzeltir: UI'da Vade gösterme + keşide fallback + uyarı. Backend'e dokunulmaz.
+// koymuş olabilir. Bu tarih ibraz günü sayılmaz (S41): ibraz günü ayrı alandan, dayanağıyla yazılır.
 
 /**
  * BUG-X — Çek için EFEKTİF keşide tarihi.
@@ -216,7 +223,9 @@ export function instrumentToCaseInstrumentPayload(i: Instrument): CaseInstrument
     issueDate: effectiveIssueDate(i) as string, // BUG-X: çek için issueDate ?? dueDate (swap yok)
     documentNo: i.documentNo as string,
     currency: i.currency,
-    dueDate: i.dueDate, // değişmez — çekte backend bunu presentmentDate'e yazar; otomatik silinmez
+    // S41: çekte vade yoktur; taramadaki ikinci tarih ibraz günü diye gönderilmez
+    dueDate: i.type === "CEK" ? undefined : i.dueDate,
+    ...(i.type === "CEK" && i.presentmentDate ? { presentmentDate: i.presentmentDate, presentmentSource: i.presentmentSource?.trim() } : {}),
     bankName: i.bankName,
     branchName: i.branchName,
     drawerName: i.drawerName,
@@ -228,7 +237,7 @@ export function instrumentToCaseInstrumentPayload(i: Instrument): CaseInstrument
 
 /** Seçili enstrümanlardan herhangi biri eksikse true (accept butonu disabled için). */
 export function hasIncompleteSelected(selected: Instrument[]): boolean {
-  return selected.some((i) => !isInstrumentComplete(i));
+  return selected.some((i) => !isInstrumentComplete(i) || (i.type === "CEK" && presentmentDayProblem(i.presentmentDate, i.presentmentSource) !== null));
 }
 
 /**
@@ -242,7 +251,7 @@ export function selectedInstrumentsToPayload(instruments: Instrument[]): CaseIns
 
 // ── PR-2b-2: Manuel kambiyo claim item (CEK/SENET) → CaseInstrumentPayload (source:"MANUAL") ──
 // Wizard ProfessionalClaimItemForm çıktısı (claimDraftItem.raw) → CaseInstrument adayı.
-//   CEK:   cekBilgileri.cekSeriNo → documentNo · ibrazTarihi → dueDate (backend presentmentDate)
+//   CEK:   cekBilgileri.cekSeriNo → documentNo · ibrazTarihi + ibrazDayanagi → presentmentDate + presentmentSource (S41)
 //   SENET: senetBilgileri.senetNo → documentNo · vadeTarihi → dueDate (backend maturityDate)
 //   POLICE / kambiyo-dışı → null (manuel form seçeneği yok). Eksik zorunlu alan → null (gönderilmez).
 
@@ -276,7 +285,7 @@ export function claimDraftItemToManualInstrumentPayload(raw: any): CaseInstrumen
       amount,
       currency,
       issueDate: raw.vadeTarihi || "", // keşide (form: Vade/Keşide Tarihi)
-      dueDate: cek.ibrazTarihi || undefined, // backend: çek → presentmentDate
+      ...(documentedPresentmentDay(cek) ? { presentmentDate: documentedPresentmentDay(cek), presentmentSource: String(cek.ibrazDayanagi).trim() } : {}),
       bankName,
       branchName,
       source: "MANUAL",

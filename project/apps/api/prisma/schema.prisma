@@ -7061,6 +7061,7 @@ model CaseInstrument {
   issueDate       DateTime // Keşide tarihi
   maturityDate    DateTime? // Vade tarihi (senet için)
   presentmentDate DateTime? // İbraz tarihi (çek için)
+  presentmentDateSource String? // İbraz gününün dayanağı (S41); boşsa gün faize esas alınmaz
 
   // Çek Bilgileri
   bankName   String? // Banka adı

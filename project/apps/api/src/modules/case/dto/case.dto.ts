@@ -566,7 +566,16 @@ export class CaseInstrumentInputDto {
 
   @IsDateString({ strict: true })
   @IsOptional()
-  dueDate?: string; // CEK→presentmentDate · SENET/BONO/POLICE→maturityDate (K2)
+  dueDate?: string; // SENET/BONO/POLICE→maturityDate. Çekte yazılmaz: ibraz günü vadeden türetilmez (S41)
+
+  // S41: çekin ibraz günü; yalnız dayanağıyla birlikte ve yalnız çekte (kural: caseInstrumentRejectionReason)
+  @IsDateString({ strict: true })
+  @IsOptional()
+  presentmentDate?: string;
+
+  @IsString()
+  @IsOptional()
+  presentmentSource?: string;
 
   @IsString()
   @IsOptional()
