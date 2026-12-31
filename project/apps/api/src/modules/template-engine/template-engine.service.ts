@@ -56,7 +56,7 @@ import {
 } from './interest-rate-gate';
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
-import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
+import { mixedInterestPendingError, mixedInterestPendingMessage, mixedInterestUyapStop, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { printableText, structuredClaimOf, withPrintableText } from './structured-output';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
@@ -828,7 +828,8 @@ export class TemplateEngineService {
       // Soru 53-A: faizli ve faizsiz kalem ayrı cümle ister; metni onaylanana kadar belge bekler. XML / UDF tek faiz bölümü taşır.
       // Fark kapısından SONRA: UYAP ile fark, karma dosyada da kaydedilir ve önce o giderilir.
       if (interestSplit && !texts.has('FAIZ_KARMA') && !texts.has('FAIZ_KALEM_KALEM')) {
-        throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), isUyapFileFormat(document!.format) ? {} : pendingTexts(['FAIZ_KARMA']));
+        if (isUyapFileFormat(document!.format)) throw new BadRequestException(mixedInterestUyapStop(demandItems, approved));
+        throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), pendingTexts(['FAIZ_KARMA']));
       }
       if (interestDemanded !== (interestInfo.accrual === 'ACCRUES')) {
         throw new BadRequestException({ code: INTEREST_CONTRADICTORY_CODE, message: INTEREST_CONTRADICTORY_MESSAGE });
@@ -1045,7 +1046,7 @@ export class TemplateEngineService {
       undecided,
       ...(data.interestOutsideItems ? { outsideItems: true } : {}),
       ...(data.unwrittenClaim ? { unwrittenClaim: data.unwrittenClaim } : {}),
-      ...(data.interestSplit ? { awaitsSplitSentence: mixedInterestPendingMessage(filingRows(recorded).map(demandItemOf)) } : {}),
+      ...(data.interestSplit ? { awaitsSplitSentence: mixedInterestUyapStop(filingRows(recorded).map(demandItemOf), await readApprovedTexts(this.prisma, tenantId)) } : {}),
       ...(data.interestInfo.rateStop ? { rateStop: data.interestInfo.rateStop } : {}),
       unverifiedCodes: this.unverifiedCodesOf(demanded, data.interestInfo, filingRows(recorded).map(demandItemOf)),
       ...(data.outputStop ? { belgeEngeli: data.outputStop } : {}),

@@ -244,7 +244,7 @@ export class UyapExportService {
       else if (unverifiedCodes.length > 0) errors.push(interestCodeUnverifiedMessage(unverifiedCodes));
       if (farklar.length > 0) errors.push(interestDifferenceMessage(farklar));
       else if (dispute?.engel) errors.push(dispute.engel.message);
-      else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(claim.awaitsSplitSentence); // soru 53-A
+      else if (claim.awaitsSplitSentence && errors.length === 0) errors.push(claim.awaitsSplitSentence.message); // soru 53-A
       if (claim.unwrittenClaim) errors.push(unwrittenClaimMessage(claim.unwrittenClaim)); // eksik alacakla dosya hazırlanmaz
     }
 

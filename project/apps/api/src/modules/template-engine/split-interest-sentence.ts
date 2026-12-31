@@ -21,7 +21,7 @@ export const SIDE_INTEREST_PENDING_MESSAGE =
 /** Karma dosyanın bekleme nedeni; faizsiz kalem yoksa varmış gibi söylenmez. */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - TemplateEngineService.getCaseData(), getTakipTalebiInterestClaim() → UYAP çıktıları
+/// - TemplateEngineService.getCaseData(), mixedInterestUyapStop()
 /// </remarks>
 export function mixedInterestPendingMessage(items: readonly InterestDemandItem[]): string {
   return items.some((item) => !itemDemandsInterest(item) && !isInterestClaimType(item.type)) ? MIXED_INTEREST_PENDING_MESSAGE : SIDE_INTEREST_PENDING_MESSAGE;
@@ -29,6 +29,22 @@ export function mixedInterestPendingMessage(items: readonly InterestDemandItem[]
 
 export function mixedInterestPendingError(message: string = MIXED_INTEREST_PENDING_MESSAGE, extra: object = {}): BadRequestException {
   return new BadRequestException({ code: MIXED_INTEREST_PENDING_CODE, message, ...extra });
+}
+
+/** Ayrı cümlenin metni onaylı; UYAP biçimi yine de iki isteği ayrı yazamaz. */
+export const MIXED_INTEREST_UYAP_CODE = 'KARMA_FAIZ_UYAP_BICIMI';
+export const MIXED_INTEREST_UYAP_MESSAGE =
+  'Bu dosyada alacak kalemlerinin faiz isteği birbirinden ayrı yazılmalı; UYAP biçimi (XML ve UDF) tek faiz bölümü taşıdığından bu ayrımı yazamıyor. Dosya, faiz isteği yanlış yazılmasın diye üretilmedi. Takip talebini ve ödeme emrini metin, Word ya da PDF olarak alabilirsiniz.';
+
+/** Karma dosyanın UYAP biçimlerindeki durma nedeni: metin onaysızsa onay, onaylıysa biçimin kendisi. */
+/// <remarks>
+/// Çağrıldığı yerler:
+/// - TemplateEngineService.getCaseData() → XML ve UDF; getTakipTalebiInterestClaim() → UYAP çıktıları
+/// </remarks>
+export function mixedInterestUyapStop(items: readonly InterestDemandItem[], approved: ReadonlySet<string>): { code: string; message: string } {
+  return approved.has('FAIZ_KARMA') || approved.has('FAIZ_KALEM_KALEM')
+    ? { code: MIXED_INTEREST_UYAP_CODE, message: MIXED_INTEREST_UYAP_MESSAGE }
+    : { code: MIXED_INTEREST_PENDING_CODE, message: mixedInterestPendingMessage(items) };
 }
 
 export interface SplitInterestPart {

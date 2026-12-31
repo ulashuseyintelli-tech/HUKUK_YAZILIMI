@@ -8,7 +8,6 @@ import { assertInterestCodesVerified } from '../template-engine/interest-code-ga
 import { withScheduleRates } from '../template-engine/uyap-line-rates';
 import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, isAccruedInterestPeriod, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
-import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
 import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -340,7 +339,7 @@ export class UyapXmlService {
       throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all), farklar: all });
     }
     if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
-    if (claim.awaitsSplitSentence) throw mixedInterestPendingError(claim.awaitsSplitSentence); // soru 53-A
+    if (claim.awaitsSplitSentence) throw new BadRequestException({ ...claim.awaitsSplitSentence }); // soru 53-A
     assertClaimFullyWritten(claim.unwrittenClaim);
   }
 
