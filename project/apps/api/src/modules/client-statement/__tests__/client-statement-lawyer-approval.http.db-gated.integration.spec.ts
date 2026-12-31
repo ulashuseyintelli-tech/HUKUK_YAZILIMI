@@ -25,7 +25,7 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
-import { grantClientFinance } from '../../../../test/finance-access';
+import { grantClientFinance, revokeClientFinance } from '../../../../test/finance-access';
 
 /**
  * S34 (A) — ekstre de avukat onayı olmadan çıkmaz. Aylık koşu (zamanlanmış ya da elle) ekstreyi üretir ve bekletir; ileti ancak yetkili avukat
@@ -178,6 +178,31 @@ describeDb('S34 (A) — ekstre avukat onayı olmadan çıkmaz (gerçek HTTP / at
     const { statementId } = await ledgerOf(f);
     expect((await post(`/client-statements/${statementId}/monthly-delivery/reopen`, { confirmed: true }, clerk.id)).status).toBe(403);
     expect([mailsTo(f), await ledgerOf(f)]).toMatchObject([0, AWAITING]);
+  });
+
+  it('mali izni ya da avukat yetkisi kalkan kişi gönderemez; onaylanıp gidemeyen ekstre yeniden onay ister', async () => {
+    const f = await seed(), usd = await seed(true);
+    await run(f); await run(usd);
+    const paths = [`/client-statements/${(await ledgerOf(f)).statementId}/monthly-delivery/reopen`, `/client-statement-sets/${(await nativeOf(usd)).setId}/monthly-delivery/retry`];
+    const refusedAll = async () => {
+      for (const path of paths) expect([403, 404]).toContain((await post(path, { confirmed: true })).status);
+      expect([mailsTo(f), mailsTo(usd), await ledgerOf(f), await nativeOf(usd)]).toMatchObject([0, 0, AWAITING, AWAITING]);
+    };
+    const clientIds = [f.clientId, usd.clientId];
+    await revokeClientFinance(db, tenant.tenantId, tenant.userId, ...clientIds);
+    await refusedAll();
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, ...clientIds);
+    await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: false } });
+    try { await refusedAll(); } finally { await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: true } }); }
+
+    // Onaylandı ama posta sunucusu reddetti: zamanlanmış koşu eski onayla yeniden göndermez.
+    mail.mockRejectedValueOnce(Object.assign(new Error('sentetik kesin ret'), { responseCode: 550 }));
+    await post(paths[0], { confirmed: true });
+    const tried = mailsTo(f);
+    expect((await ledgerOf(f)).status).toBe('FAILED');
+    await db.clientStatementDeliveryLedger.updateMany({ where: { clientId: f.clientId }, data: { nextRetryAt: new Date(0) } });
+    await run(f); await run(f, nextMonth); await monthly.handleMonthlyCron();
+    expect(mailsTo(f)).toBe(tried);
   });
 
   it('kuraldan önce denenip başarısız kalmış ya da gönderim kapalıyken bekletilmiş teslim de kendiliğinden gitmez', async () => {
