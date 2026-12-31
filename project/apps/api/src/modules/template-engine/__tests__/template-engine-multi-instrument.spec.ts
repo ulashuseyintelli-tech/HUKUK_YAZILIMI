@@ -154,8 +154,8 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
     ];
     const data = makeTemplateData(instrumentInfos[0], instrumentInfos);
 
-    const pdfText = (service as any).formatTakipTalebiInstrumentText(data, 'pdf');
-    const wordText = (service as any).formatTakipTalebiInstrumentText(data, 'word');
+    const pdfText = (service as any).formatTakipTalebiInstrumentText(data);
+    const wordText = (service as any).formatTakipTalebiInstrumentText(data);
 
     expect(pdfText).toBe(
       '1.250,00 TL ÇEK ALACAĞI\n' +
@@ -182,16 +182,16 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
     };
     const data = makeTemplateData(instrumentInfo);
 
-    expect((service as any).formatTakipTalebiInstrumentText(data, 'pdf')).toBe(
+    expect((service as any).formatTakipTalebiInstrumentText(data)).toBe(
       '2.500,00 TL ÇEK ALACAĞI\n' +
       'Çek No: CEK-1\n' +
       'Banka: Banka Şube\n' +
       'İbraz Tarihi: 05.01.2026',
     );
-    expect((service as any).formatTakipTalebiInstrumentText(data, 'word')).toBe(
+    expect((service as any).formatTakipTalebiInstrumentText(data)).toBe(
       '2.500,00 TL ÇEK ALACAĞI\n' +
       'Çek No: CEK-1\n' +
-      'Banka: Banka\n' +
+      'Banka: Banka Şube\n' +
       'İbraz Tarihi: 05.01.2026',
     );
 

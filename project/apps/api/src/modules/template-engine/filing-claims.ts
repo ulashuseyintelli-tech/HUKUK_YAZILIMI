@@ -137,7 +137,7 @@ export async function readFilingSelection(prisma: PrismaService, caseRecord: any
   // Kambiyo senedi kayıtları (madde 8 metni) takip yolundan BAĞIMSIZ yüklenir: senet ilamsız takipte de
   // "borcun sebebi"dir. Yükleme, takip yolu seçimi DEĞİLDİR.
   const readsInstruments =
-    isKambiyoKind(selection.kind) || ['CHECK', 'BOND'].includes(caseRecord.type) || ['CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET'].includes(caseRecord.subCategory);
+    isKambiyoKind(selection.kind) || (caseRecord.proceedingType === 'BANKRUPTCY' && caseRecord.bankruptcyType === 'CAMBIO') || ['CHECK', 'BOND'].includes(caseRecord.type) || ['CEK', 'SENET', 'KAMBIYO_CEK', 'KAMBIYO_SENET'].includes(caseRecord.subCategory);
   if (!readsInstruments) return { selection, instruments: [] };
   const instruments = await prisma.caseInstrument.findMany({
     where: { caseId: caseRecord.id },

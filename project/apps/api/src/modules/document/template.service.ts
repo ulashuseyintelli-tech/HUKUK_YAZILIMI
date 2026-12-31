@@ -191,7 +191,7 @@ export class TemplateService {
     switch (targetType) {
       case "BANK":
         recipientText = targetDetails.bankName;
-        targetText = `Borçlu ${data.debtor.name}'ın bankanızdaki tüm hesaplarına haciz konulması`;
+        targetText = `Borçlu ${data.debtor.name} adına bankanızda bulunan tüm hesaplara haciz konulması`;
         break;
       case "VEHICLE":
         recipientText = "TRAFİK TESCİL ŞUBE MÜDÜRLÜĞÜ";
@@ -203,7 +203,7 @@ export class TemplateService {
         break;
       case "SALARY":
         recipientText = targetDetails.employer;
-        targetText = `Borçlu ${data.debtor.name}'ın maaşının 1/4'üne haciz konulması`;
+        targetText = `Borçlu ${data.debtor.name} adına ödenen maaşın 1/4'üne haciz konulması`;
         break;
     }
 
@@ -303,7 +303,7 @@ export class TemplateService {
         { text: "\n\n" },
 
         {
-          text: `Dairenizin yukarıda numarası yazılı dosyasından alacaklı vekili olarak, borçlu ${data.debtor.name}'a ait aşağıda belirtilen hacizli malların satışını talep ediyorum.`,
+          text: `Dairenizin yukarıda numarası yazılı dosyasından alacaklı vekili olarak, borçlu ${data.debtor.name} hakkında haczedilen ve aşağıda belirtilen malların satışını talep ediyorum.`,
         },
         { text: "\n\n" },
 
@@ -699,13 +699,13 @@ export class TemplateService {
           text: [
             `Borçlumuz `,
             { text: data.debtor.name, bold: true },
-            `'ın, dairenizin `,
+            ` hakkında, dairenizin `,
             { text: externalCaseDetails.externalCaseNo, bold: true },
             ` sayılı dosyasında `,
             { text: "ALACAKLI", bold: true },
             ` sıfatıyla kayıtlı olduğu ve `,
             { text: externalCaseDetails.counterpartyName, bold: true },
-            `'dan `,
+            ` tarafından ödenecek `,
             { text: this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency), bold: true },
             ` tutarında alacağı bulunduğu tespit edilmiştir.`,
           ],
@@ -761,7 +761,7 @@ export class TemplateService {
               widths: ["30%", "70%"],
               body: [
                 ["İcra Dairesi:", data.executionOffice || "-"],
-                ["Dosya No:", data.fileNumber],
+                ["Dosya No:", data.executionFileNumber || BLANK_EXECUTION_NUMBER],
                 ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
                 ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
               ],
@@ -771,13 +771,13 @@ export class TemplateService {
         ] as Content[] : []),
         { text: "\n\n" },
 
-        { text: "Gereğini saygılarımla arz ederim.", margin: [0, 10, 0, 0] },
-        { text: "\n\n" },
-
-        // İmza (sayfa sonunda bölünmez)
+        // Son cümle ve imza aynı sayfadadır
         {
           unbreakable: true,
-          stack: [{
+          stack: [
+          { text: "Gereğini saygılarımla arz ederim.", margin: [0, 10, 0, 0] },
+          { text: "\n\n" },
+          {
           columns: [
             { text: "" },
             {

@@ -418,4 +418,68 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect({ son, ihtar: pages.map((sayfa) => sayfa.includes('ihtarolunur')) }).toEqual({ son: pages.length - 1, ihtar: pages.map((_, sayfa) => sayfa === pages.length - 1) });
     }
   });
+
+  it('takip talebinin Word ve PDF çıktısı aynı metni taşır: kalem sırası, günler, çek şubesi, senedin düzenleme günü, borçlular', async () => {
+    const senetler = [{ instrumentType: 'CEK', bankName: 'Sentetik Banka', bankBranch: 'Çiğli Şubesi' }, { instrumentType: 'SENET', maturityDate: day('2026-01-05') }];
+    for (const senet of senetler) {
+      const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 1000.43 }, { itemType: 'EXPENSE', amount: 61.17, ad: 'Protesto masrafı' }, { itemType: 'PRINCIPAL', amount: 200.05, ad: 'İkinci alacak' }], { borclu: ['b1', 'b2'], senet });
+      const { pdf, word } = await bicimler(id, 'takip-talebi');
+      expect([pdf.status, word.status]).toEqual([200, 200]);
+      expect(duz(word.metin)).toBe(duz(pdf.metin));
+      expect(icerir(word.metin, '61,17 TL Protesto masrafı (05.01.2026)', senet.instrumentType === 'CEK' ? 'Sentetik Banka Çiğli Şubesi' : 'Düzenleme Tarihi: 05.12.2025')).toEqual([]);
+    }
+  });
+
+  it('nafaka icra emrindeki istek, takip talebindeki gibi devam eden ayları da anar; faiz istenmese de yazılır', async () => {
+    const { id } = await dosya({ proceedingType: 'JUDGMENT_ENFORCEMENT', judgmentExecutionType: 'MONEY_OR_SECURITY', subCategory: 'NAFAKA' }, [{ amount: 777.43, ad: 'Birikmiş nafaka' }], { ilam: {} });
+    for (const [bicim, { status, metin }] of Object.entries(await bicimler(id, 'icra-emri'))) {
+      expect({ bicim, status, eksik: icerir(metin, 'Alacaklının takip talebindeki isteği: 777,43 TL tutarındaki birikmiş nafaka alacağının', 'devam eden aylık nafaka bedellerinin tahsili') }).toEqual({ bicim, status: 200, eksik: [] });
+    }
+  });
+
+  it('kambiyo ödeme emrinde numarası kayıtlı olmayan borçlu için boş numara satırı basılmaz', async () => {
+    const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 1000.43 }], { borclu: ['b1', 'kisi'], senet: { instrumentType: 'SENET', maturityDate: day('2026-01-05') } });
+    for (const [bicim, { status, metin }] of Object.entries(await bicimler(id, 'odeme-emri'))) {
+      expect({ bicim, status, numara: duz(metin).match(/T\.C\.\/VergiNo:\d*/g) }).toEqual({ bicim, status: 200, numara: ['T.C./VergiNo:1112223334'] });
+    }
+  });
+
+  it('kambiyo iflas yolunda takip talebinin 8. maddesi senedi vade ve düzenleme günüyle yazar', async () => {
+    const { id } = await dosya({ proceedingType: 'BANKRUPTCY', bankruptcyType: 'CAMBIO' }, [{ amount: 1000.43 }], { senet: { instrumentType: 'SENET', maturityDate: day('2026-01-05') } });
+    const { pdf, word } = await bicimler(id, 'takip-talebi');
+    for (const { status, metin } of [pdf, word]) expect([status, icerir(metin, 'SENET/BONO ALACAĞI', 'Vade Tarihi: 05.01.2026', 'Düzenleme Tarihi: 05.12.2025')]).toEqual([200, []]);
+  });
+
+  it('alacak haczi talebinde paranın gönderileceği hesapta icra dosya numarası yazılır, büro numarası yazılmaz; imza dilekçenin sonundan ayrılmaz', async () => {
+    const { id: executionOfficeId } = await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 4. İcra Müdürlüğü', city: 'İzmir', bankName: 'Sentetik Kamu Bankası', iban: 'TR00 0000 0000 0000 0000 0000 00' } as never });
+    const { id } = await dosya({ executionOfficeId }, [{ amount: 777.43 }]);
+    const res = await post(`/documents/case/${id}/alacak-haczi-talebi`, { externalOffice: 'Sentetik 9. İcra Müdürlüğü', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Lojistik A.Ş.', claimAmount: 88777.43 }).responseType('blob');
+    const metin = readableDocumentText(res.body as Buffer);
+    const { executionFileNumber } = await db.case.findUniqueOrThrow({ where: { id } });
+    expect({ buro: metin.includes('BURO-'), eksik: icerir(metin, 'PARANIN GÖNDERİLECEĞİ HESAP:'), kez: duz(metin).split(`DosyaNo:${executionFileNumber}`).length - 1 }).toEqual({ buro: false, eksik: [], kez: 2 });
+    const { pages } = extractPdfText(res.body as Buffer);
+    expect(pages.findIndex((sayfa) => sayfa.includes('BaroSicilNo'))).toBe(pages.findIndex((sayfa) => sayfa.includes('arzederim')));
+  });
+
+  it('haciz, satış ve alacak haczi belgelerinde borçlunun adına ek getirilmez (şirket unvanında kesme eki yanlış okunur)', async () => {
+    const { id } = await dosya({}, [{ amount: 777.43 }]);
+    const uclar: Array<[string, object]> = [
+      ['seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }], ['seizure-notice', { targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşveren' } }], ['sale-request', { assetDetails: { items: ['Sentetik mal'] } }],
+      ['alacak-haczi-talebi', { externalOffice: 'Sentetik 9. İcra', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Lojistik A.Ş.', claimAmount: 10 }],
+    ];
+    for (const [uc, govde] of uclar) {
+      const { status, metin } = await oku(post(`/documents/case/${id}/${uc}`, govde));
+      expect({ uc, status, ad: duz(metin).includes(duz('BİRİNCİ Borçlu Ltd. Şti.')), ek: duz(metin).match(/Şti?\.'[^\s,]{0,8}/g) }).toEqual({ uc, status: 201, ad: true, ek: null });
+    }
+  });
+
+  it('ödeme emrinin son sayfasında imza yeri ihtar metniyle birliktedir', async () => {
+    const ayri: number[] = [];
+    for (let kalem = 1; kalem <= 12; kalem += 1) {
+      const { id } = await dosya({}, Array.from({ length: kalem }, (_, i) => ({ amount: 100.01 + i, ad: `Fatura No SNT2026${i}` })), { borclu: ['b1', 'b2'] });
+      const { pages } = extractPdfText((await get(`${T}/case/${id}/pdf?type=odeme-emri`).responseType('blob')).body as Buffer);
+      if (!pages[pages.length - 1].includes('ihtarolunur') || !pages[pages.length - 1].includes('İmza-Mühür')) ayri.push(kalem);
+    }
+    expect(ayri).toEqual([]);
+  });
 });

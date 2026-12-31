@@ -431,8 +431,13 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       if (text.split(present).length !== 2) throw new Error(`Faiz cümlesi bir kez bulunmalı: ${present}`);
       return text.replace(present, () => `(${previous}) faizi ile tahsili talebidir.`);
     };
+    /** Word takip talebi artık PDF ile aynı satırları basar: borçlu numarasız, masrafın günü yazılı (01.01.2027); eski yazıma çevrilir. */
+    const previousRows = (text: string): string => {
+      for (const row of ['>Borçlu Ticaret A.Ş.', ' Masraf (15.01.2026)<']) if (text.split(row).length !== 2) throw new Error(`Word satırı bir kez bulunmalı: ${row}`);
+      return text.replace('>Borçlu Ticaret A.Ş.', '>1-Borçlu Ticaret A.Ş.').replace(' Masraf (15.01.2026)<', ' Masraf<');
+    };
     const wordBody = (kind: string, text: string, yearly: number): string =>
-      kind === 'takip-talebi' ? sentence(once(text, FX_STATEMENT), `YILLIK %${yearly},00 (YASAL) değişen oranlarda`) : text;
+      kind === 'takip-talebi' ? previousRows(sentence(once(text, FX_STATEMENT), `YILLIK %${yearly},00 (YASAL) değişen oranlarda`)) : text;
     const withoutFxClaim = ({ fxClaim, ...data }: Record<string, any>) => {
       expect(fxClaim?.tlEquivalent).toBe(code === 'TRY' ? undefined : 410_000);
       // Düzeneğe sonradan yazılan başlangıç günü kalem satırına da girer; eski değerde yoktu
