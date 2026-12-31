@@ -221,7 +221,7 @@ describe('K-26: oran uyarıları tutarı değiştirmez', () => {
 
   it('TTK 1530: niteliği doğrulama uyarısı her zaman; avansın altına düştüğü ilk gün ayrıca', async () => {
     const run = (avans: number) => balance({
-      items: [principal('p1', 1000, '2025-01-01', { interestTypeCode: 'TTK_1530', ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'HIZMET', basis: 'ODEME_SURESI', basisDate: '2024-12-31', sourceReference: 'Sentetik sözleşme m.3' } })],
+      items: [principal('p1', 1000, '2025-01-01', { interestTypeCode: 'TTK_1530', ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: 'HIZMET', basis: 'ODEME_SURESI', basisDate: '2024-12-31', termCountedFrom: '2024-12-01', sourceReference: 'Sentetik sözleşme m.3' } })],
       rates: [rate('t', '2024-01-01', null, 36.5, 'TTK_1530'), rate('a1', '2024-01-01', '2025-01-05', 30, 'COMMERCIAL_AVANS_3095_2_2'), rate('a2', '2025-01-06', null, avans, 'COMMERCIAL_AVANS_3095_2_2')],
     }, '2025-01-11');
     const lower = await run(40);

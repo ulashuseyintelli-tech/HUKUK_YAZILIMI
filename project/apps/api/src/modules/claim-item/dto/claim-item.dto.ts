@@ -246,6 +246,15 @@ export class Ttk1530TermsDto {
 
   @IsString()
   sourceReference: string;
+
+  /** Yalnız ODEME_SURESI: sürenin sayıldığı fatura, teslim ya da kabul günü (TTK m.1530/5). */
+  @IsOptional()
+  @IsDateString({ strict: true })
+  termCountedFrom?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  longerTermConfirmed?: boolean;
 }
 
 // İki faiz hesabı arasındaki gerekçeli seçim (S23). Tür / oran alanlarını sunucu türetir; istemci tutar gönderemez.

@@ -18,6 +18,7 @@ import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
 import { midYearRateChange } from './claim-rate-records';
 import { contractRates, writtenRateDeclared } from './interest-choice';
+import { MAX_PAYMENT_TERM_DAYS, paymentTermDays } from './ttk1530-terms';
 import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
 import { accrualPeriodOf, buildRateLine, closedContractPeriod } from './rate-coverage';
@@ -26,7 +27,7 @@ export interface RateWarning {
   claimItemId: string;
   currency: string;
   code: 'CONTRACT_RATE_ABOVE_LIMIT' | 'CONTRACT_RATE_LIMIT_NOT_CHECKED' | 'TTK_1530_BELOW_AVANS' | 'TTK_1530_NATURE_UNCONFIRMED' | 'BANK_RATE_CHANGED_MID_YEAR'
-    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION' | 'INTEREST_CHOICE_RECORDED';
+    | 'CONTRACT_DEFAULT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_NOT_APPLIED' | 'CONTRACT_RATE_FLOOR_AFTER_PERIOD' | 'CONTRACT_RATE_BELOW_LEGAL' | 'FX_TYPE_NAME_MISMATCH' | 'LEGAL_RATE_TRANSITION' | 'TTK_1530_LONG_TERM' | 'INTEREST_CHOICE_RECORDED';
   message: string;
 }
 
@@ -179,6 +180,12 @@ export function rateWarnings(
 
     if (bucket.interestType === InterestTypeCode.TTK_1530) {
       if (bucket.ttk1530?.subject !== 'MAL') add('TTK_1530_NATURE_UNCONFIRMED', 'TTK m.1530 temerrüt faizi seçildi; alacağın bu maddeye giren mal ya da hizmet tedarikinden doğduğunu doğrulayın (hizmet ve eser sözleşmesinde uygulanması tartışmalıdır).');
+      const terms = bucket.ttk1530;
+      if (terms?.basis === 'ODEME_SURESI') {
+        const term = paymentTermDays(terms);
+        if (term === null) add('TTK_1530_LONG_TERM', 'Ödeme süresinin sayıldığı gün kayıtlı değil; altmış günlük sınır (TTK m.1530/5) denetlenemedi. TTK 1530 koşullarına fatura, teslim ya da kabul gününü yazın.');
+        else if (term > MAX_PAYMENT_TERM_DAYS) add('TTK_1530_LONG_TERM', `Ödeme süresi ${term} gün; altmış günü aşan süre, TTK m.1530/5 istisnasının koşulları beyan edildiği için uygulandı.`);
+      }
       const avans = comparison.filter((rate) => rate.interestType === InterestTypeCode.COMMERCIAL_AVANS_3095_2_2);
       const cuts = [...new Set([...pieces.map((piece) => piece.from), ...avans.map((row) => row.validFrom).filter((from) => from > start && from < end)])].sort();
       const lower = cuts.find((day) => {

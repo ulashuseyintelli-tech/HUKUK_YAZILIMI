@@ -94,7 +94,8 @@ function ttk1530Text(value: unknown): string {
   const subject = TTK1530_SUBJECT_LABELS[String(value.subject)];
   const basis = TTK1530_BASIS_LABELS[String(value.basis)];
   if (!subject || !basis || typeof value.sourceReference !== "string" || !value.sourceReference.trim()) throw new UnknownValue();
-  return `İki taraf da ticari işletme; alacaklı borcunu yerine getirdi; konu: ${subject}; ${basis}: ${trDay(value.basisDate)} (${value.sourceReference})`;
+  const sayim = isEmpty(value.termCountedFrom) ? "" : `; sürenin sayıldığı gün: ${trDay(String(value.termCountedFrom))}${value.longerTermConfirmed === true ? ", altmış günü aşan sürenin istisna koşulları beyan edildi" : ""}`;
+  return `İki taraf da ticari işletme; alacaklı borcunu yerine getirdi; konu: ${subject}; ${basis}: ${trDay(value.basisDate)}${sayim} (${value.sourceReference})`;
 }
 
 /** Avukatın faiz seçimi; onaylayan karşılaştırılan tutarları, beyanı, gerekçeyi ve dayanağı görür. Beklenmeyen biçim → unsafe. */

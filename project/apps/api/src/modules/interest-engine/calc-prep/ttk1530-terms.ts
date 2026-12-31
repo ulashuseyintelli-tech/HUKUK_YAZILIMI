@@ -6,6 +6,7 @@
  * - ODEME_SURESI: sözleşmedeki ödeme gününü izleyen gün (m.1530/3).
  * - FATURA / TESLIM / KABUL: süre yazılmamışsa ya da m.1530/5'e aykırıysa, o günü izleyen otuz günlük sürenin sonundan
  *   sonraki gün (m.1530/4 a–d).
+ * Sözleşmedeki süre altmış günü aşıyorsa kayıt, istisnanın bütün koşulları beyan edilmeden alınmaz (m.1530/5).
  * Hizmet ve eser sözleşmesinde uygulanması tartışmalıdır; konu kaydedilir, uyarısı sürer.
  *
  * <remarks>
@@ -15,7 +16,7 @@
  * - checkPrincipalRecords() / CaseBalanceService.computeCaseBalance() → durma nedeni
  * </remarks>
  */
-import { addDays } from '../segments/day-count-calculator';
+import { addDays, calculateDays } from '../segments/day-count-calculator';
 import { type ClaimBucket, InterestTypeCode } from '../types/domain.types';
 import { ClaimRateRecordError, day, record, reference } from './claim-rate-records';
 
@@ -32,7 +33,15 @@ export interface Ttk1530Terms {
   /** YYYY-AA-GG: ödeme süresinin son günü ya da fatura / teslim / kabul günü. */
   basisDate: string;
   sourceReference: string;
+  /** Yalnız ODEME_SURESI: sürenin sayıldığı gün (fatura, teslim ya da kabul). Eski kayıtta yoktur. */
+  termCountedFrom?: string;
+  /** Altmış günü aşan sürede: açık anlaşma var, ağır haksızlık yok, alacaklı KOBİ ya da üretici ve borçlu büyük ölçekli değil. */
+  longerTermConfirmed?: true;
 }
+
+export const MAX_PAYMENT_TERM_DAYS = 60;
+export const paymentTermDays = (terms: Pick<Ttk1530Terms, 'basisDate' | 'termCountedFrom'>): number | null =>
+  terms.termCountedFrom ? calculateDays(terms.termCountedFrom, terms.basisDate) : null;
 
 export type Ttk1530StopCode = 'TTK1530_TERMS_MISSING' | 'TTK1530_START_TOO_EARLY';
 
@@ -50,7 +59,19 @@ export function parseTtk1530Terms(value: unknown): Ttk1530Terms | null {
   if (!TTK1530_SUBJECTS.includes(subject)) throw new ClaimRateRecordError('Tedarikin konusu mal, hizmet ya da eser olmalı.');
   const basis = raw.basis as Ttk1530Terms['basis'];
   if (!TTK1530_BASES.includes(basis)) throw new ClaimRateRecordError('Faiz başlangıcının dayandığı gün seçilmeli.');
-  return { commercialEnterprises: true, creditorPerformed: true, subject, basis, basisDate: day(raw.basisDate, 'Dayanak gün'), sourceReference: reference(raw.sourceReference) };
+  const terms: Ttk1530Terms = { commercialEnterprises: true, creditorPerformed: true, subject, basis, basisDate: day(raw.basisDate, 'Dayanak gün'), sourceReference: reference(raw.sourceReference) };
+  if (basis !== 'ODEME_SURESI' || raw.termCountedFrom == null) return terms;
+  terms.termCountedFrom = day(raw.termCountedFrom, 'Sürenin sayıldığı gün');
+  const days = paymentTermDays(terms)!;
+  if (days < 0) throw new ClaimRateRecordError('Sürenin sayıldığı gün, ödeme süresinin son gününden sonra olamaz.');
+  if (days <= MAX_PAYMENT_TERM_DAYS) return terms;
+  if (raw.longerTermConfirmed !== true) {
+    throw new ClaimRateRecordError(
+      `Ödeme süresi ${days} gün; TTK m.1530/5 altmış günü aşan süreyi yalnız açık anlaşma varsa, alacaklı aleyhine ağır haksızlık yoksa, alacaklı KOBİ ya da üretici ve borçlu büyük ölçekli işletme değilse kabul eder. ` +
+        'Bunu onaylayın ya da dayanak olarak fatura, teslim veya kabul gününü seçin.',
+    );
+  }
+  return { ...terms, longerTermConfirmed: true };
 }
 
 /** Kanunun faizi başlattığı ilk gün. */

@@ -47,4 +47,22 @@ describe('TTK m.1530 koşul kaydı', () => {
   ])('eksik koşul kaydedilmez: %j', (patch, text) => {
     expect(() => parseTtk1530Terms({ ...TERMS, ...patch })).toThrow(text);
   });
+
+  // m.1530/5: sözleşmedeki süre kural olarak en çok altmış gündür
+  it('altmış günü aşan ödeme süresi istisna koşulları beyan edilmeden kaydedilmez', () => {
+    const term = (termCountedFrom: string, extra = {}) => parseTtk1530Terms({ ...TERMS, basis: 'ODEME_SURESI', basisDate: '2025-03-01', termCountedFrom, ...extra });
+    expect(term('2024-12-31')).toMatchObject({ termCountedFrom: '2024-12-31' });
+    expect(() => term('2024-12-30')).toThrow('Ödeme süresi 61 gün');
+    expect(term('2024-12-30', { longerTermConfirmed: true })).toMatchObject({ longerTermConfirmed: true });
+    expect(term('2024-12-31', { longerTermConfirmed: true })).not.toHaveProperty('longerTermConfirmed');
+    expect(() => term('2025-03-02')).toThrow('sonra olamaz');
+    expect(parseTtk1530Terms({ ...TERMS, termCountedFrom: '2020-01-01' })).not.toHaveProperty('termCountedFrom');
+  });
+
+  it('sürenin sayıldığı gün yazılmamışsa ya da istisna uygulanmışsa uyarır; altmış gün içinde uyarmaz', async () => {
+    const warned = async (extra: object) => (await run('2025-03-02', { ...TERMS, basis: 'ODEME_SURESI', basisDate: '2025-03-01', ...extra })).currencyResults[0].result!.policyWarnings.map((w) => w.message).join();
+    expect(await warned({})).toContain('altmış günlük sınır (TTK m.1530/5) denetlenemedi');
+    expect(await warned({ termCountedFrom: '2024-12-30', longerTermConfirmed: true })).toContain('Ödeme süresi 61 gün');
+    expect(await warned({ termCountedFrom: '2024-12-31' })).toBe('');
+  });
 });

@@ -118,6 +118,29 @@ describe("TTK 1530 koşulları", () => {
       ttk1530Terms: { commercialEnterprises: true, creditorPerformed: true, subject: "HIZMET", basis: "FATURA", basisDate: "2025-01-05", sourceReference: "Sentetik fatura 7" },
     }));
   });
+
+  it("altmış günü aşan ödeme süresi onaylanmadan gönderilmez (m.1530/5)", async () => {
+    await ac("ttk", "TTK 1530 koşulları");
+    fireEvent.click(screen.getByLabelText(/Alacaklı ve borçlu ticari işletme/));
+    fireEvent.click(screen.getByLabelText("Alacaklı kendi borcunu yerine getirdi"));
+    yaz("Tedarikin konusu", "MAL");
+    yaz("Faiz başlangıcının dayandığı gün", "ODEME_SURESI");
+    yaz("Dayanak gün", "2025-03-01");
+    yaz(/^Kaynak/, "Sentetik sözleşme m.4");
+    gonder();
+    await hata("Ödeme süresinin sayıldığı");
+    yaz(/^Sürenin sayıldığı gün/, "2024-12-30");
+    gonder();
+    await hata("Ödeme süresi 61 gün");
+    fireEvent.click(screen.getByLabelText(/^Süre 61 gün/));
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/ttk", {
+      ttk1530Terms: {
+        commercialEnterprises: true, creditorPerformed: true, subject: "MAL", basis: "ODEME_SURESI", basisDate: "2025-03-01", sourceReference: "Sentetik sözleşme m.4",
+        termCountedFrom: "2024-12-30", longerTermConfirmed: true,
+      },
+    }));
+  });
 });
 
 describe("faiz karşılaştırması (S23)", () => {
