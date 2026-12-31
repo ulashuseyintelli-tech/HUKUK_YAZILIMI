@@ -106,4 +106,33 @@ dbDescribe('onay kimliğini karta bağlama ve gelen kutusu (gerçek AppModule + 
     await w.revokeAll();
     expect((await link(actor, { userId: account.id, lawyerId: card.id })).status).toBe(201);
   });
+
+  it('kimliği değişen tarafın talebi gelen kutusunda onaylanabilir görünmez ve nedeni yazılır', async () => {
+    const requester = actor;
+    const inbox = async (who: Person, id: string) => {
+      const res = await request(w.server).get('/api/office-approvals/inbox').set('Authorization', `Bearer ${who.token}`);
+      return ((res.body.data ?? res.body) as { id: string }[]).find((row) => row.id === id);
+    };
+    const [stale, other] = [await ask(requester), await ask(w.admin)];
+    expect(await inbox(w.second, stale.id)).toMatchObject({ canDecide: true });
+    expect((await put(w.admin, `/lawyers/${requester.lawyerId}`, { tckn: '90000000032' })).status).toBe(200);
+    for (const who of [w.second, w.admin]) {
+      expect(await inbox(who, stale.id)).toMatchObject({ canDecide: false, independentApproverCount: null, blockedReason: 'APPROVAL_IDENTITY_CHANGED' });
+    }
+    // Değişiklikten sonra açılan talep ve başkasının talebi etkilenmez.
+    const fresh = await ask(requester);
+    for (const id of [fresh.id, other.id]) {
+      const row = await inbox(w.second, id);
+      expect(row).toMatchObject({ canDecide: true });
+      expect(row).not.toHaveProperty('blockedReason');
+    }
+    // Tek uygun onaycının kimliği değişirse de onay 409 verir; ekran aynı nedeni gösterir.
+    expect((await put(w.admin, `/lawyers/${w.second.lawyerId}`, { tckn: '40000000082' })).status).toBe(200);
+    try {
+      expect(await inbox(w.second, other.id)).toMatchObject({ canDecide: false, independentApproverCount: 0, blockedReason: 'APPROVAL_IDENTITY_CHANGED' });
+      expect(outcome(await approve(w.second, other.id))).toEqual([409, 'OFFICE_APPROVAL_IDENTITY_CHANGED']);
+    } finally {
+      await db.lawyer.update({ where: { id: w.second.lawyerId }, data: { tckn: SECOND_TCKN } });
+    }
+  });
 });

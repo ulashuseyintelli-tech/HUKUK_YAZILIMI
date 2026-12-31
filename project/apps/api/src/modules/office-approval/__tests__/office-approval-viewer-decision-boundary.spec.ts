@@ -100,7 +100,7 @@ function officeHarness(users: Record<string, UserRow>, requests: Row[]) {
         };
       }),
     },
-    auditLog: { findFirst: jest.fn(async () => null) }, // talepten sonra kimlik değişikliği izi yok
+    auditLog: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) }, // talepten sonra kimlik değişikliği izi yok
     officeApprovalRequest: {
       findUnique: jest.fn(async ({ where }: { where: { id: string } }) =>
         store.has(where.id) ? { ...store.get(where.id) } : null,
@@ -279,7 +279,7 @@ function fdHarness(opts: { version: Row; request: Row; actor: UserRow }) {
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
     // Soru 51-B: kararı veren kişi mali yetki sahibidir; ikinci mali yetkili ayrı bir kişidir.
-    auditLog: { findFirst: jest.fn(async () => null) }, // talepten sonra kimlik değişikliği izi yok
+    auditLog: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) }, // talepten sonra kimlik değişikliği izi yok
     permissionGrant: fakeFinanceGrants({ tenantId: TENANT, manager: opts.actor.id, second: 'second-approver' }),
     user: {
       findFirst: jest.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),

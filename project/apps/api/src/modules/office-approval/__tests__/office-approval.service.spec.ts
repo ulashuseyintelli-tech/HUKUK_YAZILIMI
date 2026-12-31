@@ -71,7 +71,7 @@ const make = (opts: {
     approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
     // Soru 51-B: mali onayı yalnız iki kişi verebilir; burada karar veren ve talep eden bu iki kişidir. Rütbe ve öz-onay kuralları ayrıca aranır.
     // Soru 17-B: ikisinin de dosyanın tek müvekkilinde mali görme izni vardır.
-    auditLog: { findFirst: jest.fn(async () => null) }, // talepten sonra kimlik değişikliği izi yok
+    auditLog: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) }, // talepten sonra kimlik değişikliği izi yok
     permissionGrant: fakeFinanceGrants({ tenantId: TENANT, views: { [APPROVER]: ['client-1'], [REQUESTER]: ['client-1'] }, manager: APPROVER, second: REQUESTER }),
     case: { count: jest.fn(caseCount) },
     ...Object.fromEntries(['collectionDisposition', 'collection', 'claimItem'].map((table) =>
@@ -210,6 +210,7 @@ describe('P4-1 OfficeApprovalService — createPendingRequest', () => {
       },
       $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
       approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+      auditLog: { findMany: jest.fn().mockResolvedValue([]) }, // kimlik değişikliği izi yok
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -651,6 +652,7 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
       officeApprovalRequest: { findUnique, create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
       $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
       approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+      auditLog: { findMany: jest.fn().mockResolvedValue([]) }, // kimlik değişikliği izi yok
       permissionGrant: fakeFinanceGrants({ tenantId: TENANT }),
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
@@ -667,6 +669,7 @@ describe('P4-1A OfficeApprovalService — idempotency P2002 race', () => {
       officeApprovalRequest: { findUnique: jest.fn(), create: jest.fn().mockRejectedValue(p2002), updateMany: jest.fn() },
       $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('clock_timestamp()') ? [{ at: new Date() }] : []),
       approvalDelegation: { findMany: jest.fn().mockResolvedValue([]) },
+      auditLog: { findMany: jest.fn().mockResolvedValue([]) }, // kimlik değişikliği izi yok
       permissionGrant: fakeFinanceGrants({ tenantId: TENANT }),
       user: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };

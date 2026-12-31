@@ -139,7 +139,7 @@ export class OfficeApprovalService {
 
     // Gösterge ve hash, dış transaction yokken de ilk yazmadan (terminal anahtar CAS'ı dahil) önce hazırdır.
     const payloadHash = stableJsonHash(input.savedIntent);
-    const state = (await readApprovalAvailability(db, [{ ...input, payloadHash, id: 'pending' }], input.requesterUserId, this.caseScope)).get('pending')!;
+    const state = (await readApprovalAvailability(db, [{ ...input, payloadHash, id: 'pending', createdAt: new Date() }], input.requesterUserId, this.caseScope)).get('pending')!;
     if (existing && input.idempotencyKey) {
       await db.officeApprovalRequest.updateMany({
         where: { id: existing.id, idempotencyKey: input.idempotencyKey },

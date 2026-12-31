@@ -102,6 +102,22 @@ export async function hasReplacedApprovalIdentity(
   }));
 }
 
+/**
+ * Toplu okuma: hesapların kanıtlı kimliğinin son değiştiği an. `hasReplacedApprovalIdentity` ile aynı izi ve sınırı (>=) kullanır.
+ *
+ * <remarks>Çağrıldığı yer: readApprovalAvailability (onay kutusu; yalnız bilgi, karar kendi işleminde yeniden bakar).</remarks>
+ */
+export async function readReplacedApprovalIdentities(
+  db: Pick<Prisma.TransactionClient, 'auditLog'>, tenantId: string, since: Date,
+): Promise<(userId: string, requestedAt: Date) => boolean> {
+  const rows = await db.auditLog.findMany({
+    where: { tenantId, action: APPROVAL_IDENTITY_REPLACED, entityType: 'USER', createdAt: { gte: since } },
+    select: { entityId: true, createdAt: true }, orderBy: { createdAt: 'asc' },
+  });
+  const last = new Map(rows.map((row) => [row.entityId, row.createdAt]));
+  return (userId, requestedAt) => (last.get(userId)?.getTime() ?? -Infinity) >= requestedAt.getTime();
+}
+
 /** Aynı hesap ya da aynı tenant'ta geçerli TCKN kesişimi → aynı kişi. */
 export async function isSameApprovalIdentity(
   db: ApprovalIdentityDb,
