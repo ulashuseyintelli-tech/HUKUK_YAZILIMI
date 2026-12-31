@@ -1,3 +1,7 @@
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { isInterestClaimType } from './template-case-classification';
+import type { TemplateInterestInfo } from './template-interest-info';
+
 /** XML 1.0'da yeri olmayan karakterler (sekme, satır sonu ve satır başı dışındaki kontrol karakterleri, eşsiz vekil kod birimi). */
 // eslint-disable-next-line no-control-regex
 const NOT_XML = /[\u0000-\u0008\u000e-\u001f\ufffe\uffff\ud800-\udfff]/gu;
@@ -16,4 +20,26 @@ export function withPrintableText<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => withPrintableText(item)) as T;
   if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withPrintableText(item)])) as T;
+}
+
+interface StructuredClaim<Item> {
+  readonly filingDate: string;
+  readonly claimItems: Item[];
+  readonly interestInfo: TemplateInterestInfo & { demanded?: boolean };
+}
+
+/**
+ * XML ve UDF'ye yazılacak kalemler ile faizin tek başlangıç günü. Cümlesi "takip tarihinden" diyen belgede takipten önceki dönem ayrı
+ * satırdır (soru 13-A): kalemde kayıttaki eski gün kalırsa okuyan aynı dönemi iki kez hesaplar. İşlemiş faiz satırının kendi günü,
+ * tutarın ait olduğu dönemdir; değişmez. Takipten önceki günden istenen faizde (`VADE` ya da erken gün) kalem olduğu gibi kalır.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.createXmlDocument(), createUdfDocument().</remarks>
+export function structuredClaimOf<Item extends { type: string; interestStartDate?: string }>({ filingDate, claimItems, interestInfo }: StructuredClaim<Item>): { claimItems: Item[]; startDate?: string } {
+  const day = toTurkeyCalendarDay(String(filingDate ?? ''));
+  const { accrual, demanded, startsFrom, startDates = [] } = interestInfo;
+  if (!day || demanded === false || accrual !== 'ACCRUES' || startsFrom === 'VADE' || startDates.some(({ date }) => date < day)) return { claimItems };
+  return {
+    claimItems: claimItems.map((item) => (item.interestStartDate && item.interestStartDate < day && !isInterestClaimType(item.type) ? { ...item, interestStartDate: day } : item)),
+    ...(startsFrom ? {} : { startDate: day }),
+  };
 }

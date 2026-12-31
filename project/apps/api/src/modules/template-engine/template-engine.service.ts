@@ -57,7 +57,7 @@ import {
 import { disputeMessage, TakipUyapDisputeService } from './takip-uyap-dispute.service';
 import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes } from './interest-code-gate';
 import { mixedInterestPendingError, mixedInterestPendingMessage, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
-import { printableText, withPrintableText } from './structured-output';
+import { printableText, structuredClaimOf, withPrintableText } from './structured-output';
 import { assertCheckPenaltyRecorded, hasCheckPenaltyItem, withoutFixedCheckPenalty } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
@@ -2685,6 +2685,7 @@ Borclu: ............................    Yediemin: ..............................
   ${data.draftIdentityNotice ? `<!--${xmlCommentText(escapeXml(data.draftIdentityNotice))}-->` : ''}
   <ExecutionOffice>
     <Name>${escapeXml(data.executionOffice.name)}</Name>
+    const { claimItems, startDate } = structuredClaimOf(data);
     <City>${escapeXml(data.executionOffice.city)}</City>
     <UyapCode>${escapeXml(data.executionOffice.uyapCode)}</UyapCode>
   </ExecutionOffice>
@@ -2742,7 +2743,7 @@ Borclu: ............................    Yediemin: ..............................
   
   <ClaimItems>`;
 
-    for (const item of data.claimItems) {
+    for (const item of claimItems) {
       xml += `
     <ClaimItem>
       <Type>${escapeXml(item.type)}</Type>
@@ -2750,7 +2751,8 @@ Borclu: ............................    Yediemin: ..............................
       <Amount>${escapeXml(String(item.amount))}</Amount>
       <Currency>${escapeXml(item.currency)}</Currency>
       <DueDate>${escapeXml(item.dueDate)}</DueDate>
-      <InterestType>${escapeXml(item.interestType)}</InterestType>
+      <InterestType>${escapeXml(item.interestType)}</InterestType>${item.interestStartDate && data.interestInfo.demanded !== false && !isInterestClaimType(item.type) ? `
+      <InterestStartDate>${escapeXml(item.interestStartDate)}</InterestStartDate>` : ''}
     </ClaimItem>`;
     }
 
@@ -2785,7 +2787,8 @@ Borclu: ............................    Yediemin: ..............................
     <RateDate>${escapeXml(data.interestInfo.rateDate)}</RateDate>` : ''}
     <Description>${escapeXml(data.interestInfo.description)}</Description>${data.interestInfo.statement?.trim() ? `
     <Statement>${escapeXml(data.interestInfo.statement.trim())}</Statement>` : ''}${data.interestInfo.startsFrom ? `
-    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${(data.interestInfo.startDates ?? []).map((s, _i, all) => `
+    <StartsFrom>${escapeXml(data.interestInfo.startsFrom)}</StartsFrom>` : ''}${startDate ? `
+    <StartDate>${escapeXml(startDate)}</StartDate>` : ''}${(data.interestInfo.startDates ?? []).map((s, _i, all) => `
     <StartDate${all.some(({ date }) => date !== all[0].date) ? ` amount="${s.amount.toFixed(2)}" currency="${escapeXml(s.currency)}"` : ''}>${escapeXml(s.date)}</StartDate>`).join('')}
     <VariableRate>${escapeXml(String(data.interestInfo.variableRate))}</VariableRate>${(data.interestInfo.components ?? []).map((c) => `
     <Component>
@@ -3507,6 +3510,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
         ...(data.draftIdentityNotice ? { identityNotice: data.draftIdentityNotice } : {}),
       },
       content: {
+    const { claimItems, startDate } = structuredClaimOf(data);
         sections: [
           {
             type: 'HEADER',
@@ -3544,7 +3548,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
             type: 'CLAIMS',
             title: 'Alacak Kalemleri',
             data: {
-              claimItems: data.claimItems,
+              claimItems,
               totals: data.totals,
               ...(data.fxClaim ? { fxClaim: data.fxClaim } : {})
             }
@@ -3553,7 +3557,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
             type: 'INTEREST',
             title: 'Faiz Bilgileri',
             data: {
-              interestInfo: data.interestInfo
+              interestInfo: { ...data.interestInfo, ...(startDate ? { startDate } : {}) }
             }
           }]),
           ...(instrumentInfos.length > 0 ? [{
