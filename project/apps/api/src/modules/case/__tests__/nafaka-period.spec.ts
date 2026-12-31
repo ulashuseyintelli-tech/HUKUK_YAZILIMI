@@ -1,6 +1,6 @@
 /** S27: nafakanın her ayı ayrı kalemdir; faiz o ayın vadesinden önce başlamaz, faizsizliğin gerekçesi yazılır. Değerler sentetiktir. */
 import { buildClaimItemData } from '../due-to-claim-item.mapper';
-import { assertNafakaInterestStart, assertNafakaPeriods } from '../nafaka-period';
+import { assertNafakaClaimChange, assertNafakaInterestStart, assertNafakaMonthUnchanged, assertNafakaPeriods } from '../nafaka-period';
 import { balance, payment, principal } from '../../interest-engine/orchestration/__tests__/r06f-balance.fixture';
 
 const ay = (extra: Record<string, unknown> = {}) => ({
@@ -32,6 +32,27 @@ describe('aylık nafaka kabul kuralları', () => {
     ['on üçüncü ay', [ay({ nafakaPeriodKey: 'ISTIRAK::2026-13' })], 'NAFAKA_AYI_GECERSIZ'],
   ])('%s', (_ad, dues, code) => {
     expect(codeOf(dues)).toBe(code);
+  });
+
+  it.each<[string, Record<string, unknown>, string | null]>([
+    ['aynı kalem', {}, null],
+    ['tür', { itemType: 'EXPENSE' }, 'türü değiştirilemez'],
+    ['para birimi', { currency: 'USD' }, 'yalnız Türk Lirası'],
+    ['vade aydan önce', { dueDate: '2025-12-31' }, 'o aydan önce olamaz'],
+    ['faiz vadeden önce', { interestStartDate: new Date('2026-01-04') }, 'vadesinden önce'],
+  ])('kayıtlı nafaka kaleminde değişiklik: %s', (_ad, change, reason) => {
+    const run = (key: string | null) => () => assertNafakaClaimChange(key, { itemType: 'PRINCIPAL', currency: 'TRY', dueDate: new Date('2026-01-05'), interestStartDate: '2026-01-05', ...change });
+    if (reason) expect(run('ISTIRAK::2026-01')).toThrow(reason);
+    else expect(run('ISTIRAK::2026-01')).not.toThrow();
+    expect(run(null)).not.toThrow();
+  });
+
+  it('kayıtlı ay değiştirilemez; gönderilmeyen ya da aynı ay kabul edilir', () => {
+    expect(() => assertNafakaMonthUnchanged('ISTIRAK::2026-01', undefined)).not.toThrow();
+    expect(() => assertNafakaMonthUnchanged('ISTIRAK::2026-01', 'ISTIRAK::2026-01')).not.toThrow();
+    expect(() => assertNafakaMonthUnchanged(undefined, null)).not.toThrow();
+    for (const key of ['ISTIRAK::2026-02', null]) expect(() => assertNafakaMonthUnchanged('ISTIRAK::2026-01', key)).toThrow('değiştirilemez');
+    expect(() => assertNafakaMonthUnchanged(null, 'ISTIRAK::2026-01')).toThrow('değiştirilemez');
   });
 
   it('kalem değişikliğinde de faiz vadeden önceye alınamaz; nafaka olmayan kaleme karışılmaz', () => {

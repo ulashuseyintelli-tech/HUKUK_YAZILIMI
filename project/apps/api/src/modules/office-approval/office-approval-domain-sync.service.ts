@@ -1,4 +1,5 @@
 import { assertCommissionBasisMatchesItemType } from '../claim-item/commission-basis';
+import { assertNafakaClaimChange } from '../case/nafaka-period';
 import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import {
   CollectionDispositionStatus,
@@ -1010,6 +1011,10 @@ export class OfficeApprovalDomainSyncService {
         effectiveField(approvedPatch, current as Record<string, unknown>, 'itemType'),
         effectiveField(approvedPatch, current as Record<string, unknown>, 'attorneyFeeBasis'),
       );
+      // Komisyon dayanağı ve aylık nafaka da kısıtla aynı kuralı burada uygular: uymayan eski talep 500 değil, nedenini söyleyerek durur.
+      const next = (field: string) => effectiveField(approvedPatch, current as Record<string, unknown>, field);
+      assertCommissionBasisMatchesItemType(next('itemType'), next('commissionBasis'));
+      assertNafakaClaimChange(current.nafakaPeriodKey, { itemType: next('itemType'), currency: next('currency'), dueDate: next('dueDate'), interestStartDate: next('interestStartDate') });
     }
     const data = intent.operation === 'DELETE'
       ? { status: 'CANCELLED' }

@@ -372,6 +372,47 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       await expect(prisma.claimItem.create({ data: kopya as never })).resolves.toMatchObject({ nafakaPeriodKey: 'ISTIRAK:1. çocuk:2025-01' });
     });
 
+    it('kayıtlı nafaka kaleminin türü, vadesi ve ayı sessizce ya da onayda çökerek değişmez: istek anında nedeniyle durur', async () => {
+      const f = await fixture('nafaka-degisiklik');
+      const nafaka = { type: 'PRINCIPAL', description: 'Nafaka 2025-01', amount: 777.43, dueDate: '2025-01-05', nafakaPeriodKey: 'ISTIRAK:1. çocuk:2025-01', interestTypeCode: 'LEGAL_3095', interestStartDate: '2025-01-05' };
+      const onayla = (id: string) => post(`/office-approvals/${id}/approve`, f.onayci.userId, {});
+      expect((await onayla(await requestId(await post(f.duesPath, f.yetkili.userId, nafaka)))).status).toBe(201);
+      const before = await rows(f);
+      const kalem = `/claim-items/${before.claims[0].id}`;
+      for (const [body, code] of [[{ itemType: 'EXPENSE' }, 'NAFAKA_KALEM_TURU'], [{ dueDate: '2024-12-31' }, 'NAFAKA_VADESI_AYDAN_ONCE']] as const) {
+        const res = await http().put(kalem).set('x-test-user-id', f.yetkili.userId).send(body);
+        expect([res.status, res.body.code]).toEqual([400, code]);
+      }
+      const due = `${f.duesPath}/${before.dues[0].id}`;
+      for (const nafakaPeriodKey of ['ISTIRAK:1. çocuk:2025-02', 'TEDBIR:1. çocuk:2025-01', null]) {
+        const res = await patch(due, f.yetkili.userId, { nafakaPeriodKey, description: 'değişmemeli' });
+        expect([res.status, res.body.code]).toEqual([409, 'NAFAKA_AYI_DEGISTIRILEMEZ']);
+      }
+      expect(await rows(f)).toEqual(before);
+      expect((await patch(due, f.yetkili.userId, { nafakaPeriodKey: nafaka.nafakaPeriodKey, description: 'Ocak nafakası' })).status).toBe(200);
+
+      // Kural eklenmeden önce açılmış talep onayda 500 vermez: nedenini söyler, kalem değişmez, talep reddedilebilir kalır
+      expect((await http().put(kalem).set('x-test-user-id', f.yetkili.userId).send({ dueDate: '2025-01-04', interestStartDate: '2025-01-05' })).status).toBe(200);
+      const eski = await prisma.officeApprovalRequest.findFirstOrThrow({ where: { tenantId: f.tenantId, status: OfficeApprovalStatus.PENDING_APPROVAL } });
+      const intent = eski.savedIntent as { proposedPatch: Record<string, unknown> };
+      await prisma.officeApprovalRequest.update({ where: { id: eski.id }, data: { savedIntent: { ...intent, proposedPatch: { itemType: 'EXPENSE' } } as never } });
+      const onay = await onayla(eski.id);
+      expect([onay.status, onay.body.code]).toEqual([400, 'NAFAKA_KALEM_TURU']);
+      expect((await prisma.claimItem.findUniqueOrThrow({ where: { id: before.claims[0].id } })).itemType).toBe('PRINCIPAL');
+      expect((await approvals.reject(eski.id, f.onayci.userId, 'Sentetik ret')).status).toBe(OfficeApprovalStatus.REJECTED);
+    });
+
+    it('vekâlet ücreti ve komisyon dayanağı dosya kaleminden sessizce yok sayılmaz', async () => {
+      const f = await fixture('dayanak');
+      const id = await requestId(await post(f.duesPath, f.yetkili.userId, { type: 'KOMISYON', description: 'Sentetik komisyon', amount: 77.43, dueDate: '2025-01-15', commissionBasis: 'KAMBIYO_SENEDI', interestAccrualStatus: 'UNKNOWN' }));
+      expect((await post(`/office-approvals/${id}/approve`, f.onayci.userId, {})).status).toBe(201);
+      const { dues, claims } = await rows(f);
+      expect(claims[0].commissionBasis).toBe('KAMBIYO_SENEDI');
+      const res = await patch(`${f.duesPath}/${dues[0].id}`, f.yetkili.userId, { commissionBasis: 'DIGER' });
+      expect([res.status, res.body.code, res.body.fields]).toEqual([409, 'DUE_CHANGE_REQUIRES_CLAIM_ITEM_APPROVAL', ['commissionBasis']]);
+      expect((await patch(`${f.duesPath}/${dues[0].id}`, f.yetkili.userId, { commissionBasis: 'KAMBIYO_SENEDI', description: 'Komisyon' })).status).toBe(200);
+    });
+
     it('ret ve iptal hiçbir kayıt oluşturmaz; sonuçlanan talepten sonra aynı kalem yeniden istenebilir', async () => {
       const f = await fixture('ret');
       const rejected = await requestId(await post(f.duesPath, f.yetkili.userId, ASIL_ALACAK));

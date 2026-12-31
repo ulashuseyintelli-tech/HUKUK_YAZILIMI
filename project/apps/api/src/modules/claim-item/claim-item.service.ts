@@ -1,5 +1,5 @@
 import { isPaymentRatePending } from '../collection/collection-allocation-hold';
-import { assertNafakaInterestStart } from '../case/nafaka-period';
+import { assertNafakaClaimChange } from '../case/nafaka-period';
 import { assertCommissionBasisMatchesItemType } from './commission-basis';
 import { Injectable, NotFoundException, BadRequestException, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
 import { OfficeApprovalStatus, type Prisma } from '@prisma/client';
@@ -1352,7 +1352,10 @@ export class ClaimItemService {
       effectiveField(patch, existing, 'attorneyFeeBasis'),
     );
     assertCommissionBasisMatchesItemType(effectiveField(patch, existing, 'itemType'), effectiveField(patch, existing, 'commissionBasis'));
-    assertNafakaInterestStart(existing.nafakaPeriodKey, effectiveField(patch, existing, 'dueDate'), effectiveField(patch, existing, 'interestStartDate'));
+    assertNafakaClaimChange(existing.nafakaPeriodKey, {
+      itemType: effectiveField(patch, existing, 'itemType'), currency: effectiveField(patch, existing, 'currency'),
+      dueDate: effectiveField(patch, existing, 'dueDate'), interestStartDate: effectiveField(patch, existing, 'interestStartDate'),
+    });
   }
 
   /**

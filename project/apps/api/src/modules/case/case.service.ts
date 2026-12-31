@@ -1,4 +1,4 @@
-import { assertNafakaMonthFree, assertNafakaPeriods, type NafakaPeriodInput } from './nafaka-period';
+import { assertNafakaMonthFree, assertNafakaMonthUnchanged, assertNafakaPeriods, type NafakaPeriodInput } from './nafaka-period';
 import type { CommissionBasis } from '../claim-item/commission-basis';
 import { recordedCommission } from '../interest-engine/orchestration/negotiable-instrument-rules';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Inject, forwardRef, Optional } from "@nestjs/common";
@@ -5722,6 +5722,7 @@ export class CaseService {
       }
 
       // Bütün retler ilk yazımdan ÖNCE verilir.
+      assertNafakaMonthUnchanged(claimItem?.nafakaPeriodKey, data.nafakaPeriodKey);
       const plan = planDueCanonicalUpdate({
         due,
         claimItem,
