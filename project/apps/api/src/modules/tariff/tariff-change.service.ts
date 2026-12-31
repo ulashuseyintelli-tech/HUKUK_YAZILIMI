@@ -61,19 +61,19 @@ export class TariffChangeService {
   }
 
   /**
-   * Eksik tarife yazılmaz: bölümü olmayan tarife okunamaz, tutarı olmayan harç kalemi için hesap koddaki sabit tutara sessizce geçer.
+   * Eksik tarife yazılmaz: bölümü olmayan tarife okunamaz, tutarı olmayan harç kalemi hesaplanamaz ve masraf talebi reddedilir.
    * Bu yüzden yürürlükteki tarifede bulunan bir kalem de yeni metinden düşürülemez.
    */
   private assertComplete(year: number, data: TariffData): void {
     if (!this.tariffs.isComplete(year, data)) throw refuse.data();
     const current = this.tariffs.getTariffData(year);
-    const dropped = (['fixed_fees', 'rate_fees', 'postage'] as const).some((section) => Object.keys(current?.[section] ?? {}).some((code) => !(code in data[section])));
+    const dropped = (['fixed_fees', 'rate_fees', 'postage', 'seizure_fees', 'sale_fees'] as const).some((section) => Object.keys(current?.[section] ?? {}).some((code) => !(code in (data[section] ?? {}))));
     if (dropped) throw refuse.data();
   }
 
   /**
    * Geri çekme: metin saklanır, yalnız etkin dosya kalkar. Yalnız gelecek yılın tarifesi geri çekilebilir: geçmiş ya da içinde bulunulan
-   * yılın tarifesi kalkarsa hesap başka yılın tarifesine sessizce geçerdi.
+   * yılın tarifesi kalkarsa o yılın harç ve masrafları hesaplanamaz.
    */
   async retire(actor: TariffChangeActor, year: number, basis: unknown): Promise<void> {
     const reason = await this.admit(actor, year, basis);

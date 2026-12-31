@@ -79,7 +79,8 @@ export interface InterestPreviewData {
 
 export interface FeePreviewData {
   estimatedFees: number;
-  estimatedAttorneyFee: number;
+  /** null: hesaplanamadı (sıfır değildir) */
+  estimatedAttorneyFee: number | null;
   tariffYear: number;
   breakdown: {
     basvurmaHarci: number;

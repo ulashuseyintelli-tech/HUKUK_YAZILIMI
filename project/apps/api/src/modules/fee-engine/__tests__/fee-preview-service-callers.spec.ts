@@ -11,7 +11,7 @@ import { FeeEngineService } from '../fee-engine.service';
  *  - `caseType` verilmezse eski varsayılan (ILAMSIZ) sürer;
  *  - `caseType` bir masraf profili koduysa (ILAMSIZ, KIRA …) hesap yapılır;
  *  - profil dışı `caseType` (eskiden sessiz success + 0; örn. ILAMSIZ_GENEL, GENERAL_EXECUTION) artık `CASE_TYPE_UNRESOLVED` döner;
- *  - toplam dosya gideri kadar artar (satırlarla tutar): ILAMSIZ 10.000 TL → 1.431,10 (eskiden 1.381,10).
+ *  - toplam dosya gideri kadar artar (satırlarla tutar): ILAMSIZ 10.000 TL → 1.400,00.
  */
 describe('previewCalculation — calc-preview çağrı biçimi (gerçek 2026 tarifesi)', () => {
   let service: FeeEngineService;
@@ -24,17 +24,17 @@ describe('previewCalculation — calc-preview çağrı biçimi (gerçek 2026 tar
   });
 
   const calcPreviewGibi = (caseType?: string) =>
-    service.previewCalculation({ principalAmount: 10_000, accruedInterest: 0, caseType, debtorCount: 1, tariffYear: 2026 });
+    service.previewCalculation({ principalAmount: 10_000, accruedInterest: 0, caseType, debtorCount: 1, tariffYear: 2026, hesapTarihi: '2026-12-15' });
 
   it('caseType verilmezse eski varsayılan (ILAMSIZ) sürer; toplam dosya gideri dahil', () => {
     const res = calcPreviewGibi(undefined);
     expect(res.success).toBe(true);
-    expect(res.data!.estimatedFees).toBe(1431.1);
+    expect(res.data!.estimatedFees).toBe(1400);
     expect(res.data!.breakdown.dosyaGideri).toBe(50);
   });
 
   it('masraf profili kodu (ILAMSIZ) çalışır', () => {
-    expect(calcPreviewGibi('ILAMSIZ').data!.estimatedFees).toBe(1431.1);
+    expect(calcPreviewGibi('ILAMSIZ').data!.estimatedFees).toBe(1400);
   });
 
   it.each(['ILAMSIZ_GENEL', 'GENERAL_EXECUTION', 'ASIL_ALACAK'])(
@@ -44,7 +44,7 @@ describe('previewCalculation — calc-preview çağrı biçimi (gerçek 2026 tar
       expect(res.success).toBe(false);
       expect(res.error?.code).toBe('CASE_TYPE_UNRESOLVED');
       expect(res.data).toBeUndefined();
-      expect(res.partial).toEqual({ estimatedAttorneyFee: 11000 });
+      expect(res.partial).toMatchObject({ estimatedAttorneyFee: 10_000 });
     },
   );
 });

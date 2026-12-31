@@ -540,3 +540,30 @@ describe("Hesap Özeti — açılış masraf e-postası gönderilemedi uyarısı
     expect(screen.queryByTestId("acilis-masraf-talebi-uyari")).toBeNull();
   });
 });
+
+describe("Hesap Özeti — tarife dayanağı (S42)", () => {
+  const KAYNAK = "https://www.resmigazete.gov.tr/eskiler/2026/11/20261103-3.htm";
+
+  it("vekâlet ücretinin hangi tarifeden geldiği, ödeme süresindeki tutar ve Resmî Gazete bağlantısı görünür", async () => {
+    await goster({
+      vekaletUcreti: 7777.43,
+      tarifeDurumu: { nedenler: [], vekaletUcreti: { aciklama: "03.11.2026 tarihli tarife.", kaynak: KAYNAK, odemeSuresindeTutar: 5833.07 } },
+    });
+    const dayanak = screen.getByTestId("hesap-tarife-dayanagi");
+    expect(dayanak.textContent).toContain("03.11.2026 tarihli tarife. Borçlu ödeme süresinde öderse 5.833,07 ₺.");
+    expect(dayanak.querySelector("a")?.getAttribute("href")).toBe(KAYNAK);
+  });
+
+  it("yılın tarifesi yoksa harç satırları 0,00 değil 'hesaplanamadı'; neden yazılır", async () => {
+    const neden = "2027 yılı harç tarifesi kayıtlı değil; harç ve masraflar hesaplanamadı.";
+    const yok = ["basvurmaHarci", "vekaletHarci", "pesinHarc", "dosyaGideri", "tebligatGideri", "vekaletPulu", "icraMasraflari", "pesinHarcDahilTahsilHarci", "pesinHarcHaricTahsilHarci"];
+    const { rows, text } = await goster({
+      ...Object.fromEntries(yok.map((ad) => [ad, null])),
+      paraBirimiDurumu: { ...tlDurumu, alanlar: { ...tlDurumu.alanlar, ...doldur(yok, HESAPLANAMADI) } },
+      tarifeDurumu: { nedenler: [neden], vekaletUcreti: null },
+    });
+    expect([rows["Başvurma Harcı"], rows["Peşin Harç"]]).toEqual(["hesaplanamadı", "hesaplanamadı"]);
+    expect(screen.getByTestId("hesap-tarife-dayanagi").textContent).toBe(neden);
+    expect(text).not.toContain("NaN");
+  });
+});

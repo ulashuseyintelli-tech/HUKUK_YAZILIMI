@@ -32,6 +32,15 @@ export interface TariffPostage {
   label: string;
   description: string;
   formula?: string;
+  /** Yıl içinde değişen ücretin yürürlük günü (YYYY-MM-DD); bu günden önceki işlem için tutar bilinmiyor sayılır. */
+  effectiveFrom?: string;
+}
+
+/** Aşama gideri / harcı (haciz, satış). `amount` yoksa hesaplanamaz. */
+export interface TariffStageFee {
+  amount?: number;
+  label: string;
+  itemType: string;
 }
 
 export interface TariffPenalty {
@@ -48,6 +57,8 @@ export interface Tariff {
   rateFees: Record<string, TariffRateFee>;
   postage: Record<string, TariffPostage>;
   penalties: Record<string, TariffPenalty>;
+  seizureFees?: Record<string, TariffStageFee>;
+  saleFees?: Record<string, TariffStageFee>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

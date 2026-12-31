@@ -348,12 +348,14 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
     });
   });
 
+  // S42: harç takip gününün, vekâlet ücreti hesap gününün tarifesinden; ücret tavanı asıl alacağa göre
+  const TARIFE_GUNLERI = { asilAlacak: 10000, takipTarihi: "2026-09-01", hesapTarihi: "2026-10-01" };
   it("önizleme istekleri kalemin ve dosyanın para birimini taşır (faiz isteği dövizli kalem için TRY göndermez)", async () => {
     await goster({ dosya: "USD", kalem: "USD" });
 
     expect(masrafIstekleri.length).toBeGreaterThan(0);
     for (const istek of masrafIstekleri) {
-      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "USD", caseCurrency: "USD" });
+      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "USD", caseCurrency: "USD", ...TARIFE_GUNLERI });
     }
     expect(faizIstekleri.length).toBeGreaterThan(0);
     for (const istek of faizIstekleri) expect(istek).toMatchObject({ principalAmount: 10000, currency: "USD" });
@@ -363,7 +365,7 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
     await goster({ dosya: "TRY", kalem: "TRY" });
 
     for (const istek of masrafIstekleri) {
-      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "TRY", caseCurrency: "TRY" });
+      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "TRY", caseCurrency: "TRY", ...TARIFE_GUNLERI });
     }
     for (const istek of faizIstekleri) {
       expect(istek).toMatchObject({ principalAmount: 10000, currency: "TRY", interestType: "LEGAL_3095", startDate: "2026-09-01", endDate: "2026-10-01" });

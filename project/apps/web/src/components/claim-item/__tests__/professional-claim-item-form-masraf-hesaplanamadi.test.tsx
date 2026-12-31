@@ -348,3 +348,35 @@ describe("Hesap Özeti masraf — taslak PDF / XML düğmeleri hesaplanamadıyke
     expect(screen.queryByTestId("taslak-belge-engel-notu")).toBeNull();
   });
 });
+
+describe("Hesap Özeti — tarife dayanağı (S42)", () => {
+  const KAYNAK = "https://www.resmigazete.gov.tr/eskiler/2026/11/20261103-3.htm";
+  const UCRET = { hesaplandi: true, tutar: 7777.43, odemeSuresindeTutar: 5833.07, tarife: { yururluk: "2026-11-03", kaynak: KAYNAK }, aciklama: "03.11.2026 tarihli tarife." };
+
+  it("vekâlet ücreti ve tahsil harcı sunucudan yazılır; dayanağı ve Resmî Gazete bağlantısı görünür", async () => {
+    agiKur(() => {
+      const yanit = BASARILI(50, 1400);
+      return { ...yanit, data: { ...yanit.data, estimatedAttorneyFee: 7777.43, attorneyFee: UCRET, tahsilHarci: { oran: 0.0455, tutar: 455, pesinHarcDusulmus: 405 } } };
+    });
+    const { row } = await goster();
+
+    expect([row("Vekalet Ücreti"), row("Peşin Harç Dahil Tahsil Harcı"), row("Peşin Harç Hariç Tahsil Harcı")]).toEqual(["7.777,43 ₺", "455,00 ₺", "405,00 ₺"]);
+    const dayanak = screen.getByTestId("kalem-hesap-vekalet-ucreti-dayanagi");
+    expect(dayanak.textContent).toContain("03.11.2026 tarihli tarife. Borçlu ödeme süresinde öderse 5.833,07 ₺.");
+    expect(dayanak.querySelector("a")?.getAttribute("href")).toBe(KAYNAK);
+  });
+
+  it("vekâlet ücreti hesaplanamadıysa eski sabit tutar yazılmaz; toplamlar tam gibi gösterilmez", async () => {
+    agiKur(() => {
+      const yanit = BASARILI(50, 1400);
+      return { ...yanit, data: { ...yanit.data, estimatedAttorneyFee: null, attorneyFee: { hesaplandi: false, neden: "Tarife yok" }, tahsilHarci: { oran: 0.0455, tutar: 455, pesinHarcDusulmus: 405 } } };
+    });
+    const { row } = await goster();
+
+    expect(row("Vekalet Ücreti")).toBe("hesaplanamadı");
+    expect(row("İCRA MASRAFLARI")).toBe("1.400,00 ₺");
+    expect(row("TOPLAM BORÇ")).not.toMatch(TL_TUTAR);
+    expect(row("SON BORÇ")).not.toMatch(TL_TUTAR);
+    expect(screen.queryByTestId("kalem-hesap-vekalet-ucreti-dayanagi")).toBeNull();
+  });
+});

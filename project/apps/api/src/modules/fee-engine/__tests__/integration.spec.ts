@@ -59,13 +59,11 @@ class MockTariffRepository implements ITariffRepository {
   ]);
 
   getTariff(year: number): Tariff | null {
-    return this.tariffs.get(year) || null;
+    return this.tariffs.get(Math.min(year, 2026)) || null; // sınama yeni yılda da 2026 verisiyle koşar
   }
 
   getActiveTariff(): Tariff | null {
-    // Mevcut yıl 2026 olduğu için 2026 tarifesini döndür
-    const currentYear = new Date().getFullYear();
-    return this.tariffs.get(currentYear) || MOCK_TARIFF_2025;
+    return MOCK_TARIFF_2026;
   }
 
   getAvailableYears(): number[] {
@@ -136,15 +134,13 @@ describe('FeeEngineService Integration', () => {
         expect(pesinHarc!.amount).toBe(525);
       });
 
-      it('nispi harç minimum tutarı uygulamalı', () => {
-        // Çok düşük anapara - minimum 100 TL uygulanmalı
+      it('nispi harçta asgari tutar uygulanmaz (492 s. Kanun m.29)', () => {
         const items = service.calculateOpeningFees('ILAMSIZ', 1_000, 0, 1, 'NORMAL');
 
         const pesinHarc = items.find(i => i.tariffCode === 'ilamsiz_pesin_harc');
         expect(pesinHarc).toBeDefined();
         
-        // 1000 * 0.005 = 5 TL < 100 TL minimum
-        expect(pesinHarc!.amount).toBe(100);
+        expect(pesinHarc!.amount).toBe(5);
       });
 
       it('tebligat giderini borçlu sayısına göre hesaplamalı', () => {
@@ -390,24 +386,17 @@ describe('FeeEngineService Fallback Behavior', () => {
     await service.onModuleInit();
   });
 
-  it('TariffRepository olmadan fallback tarife kullanmalı', () => {
-    const items = service.calculateOpeningFees('ILAMSIZ', 100_000, 0, 1, 'NORMAL');
-    
-    // Fallback tarife ile hesaplama yapabilmeli
-    expect(items.length).toBeGreaterThan(0);
-    
-    const appFee = items.find(i => i.tariffCode === 'application_fee');
-    expect(appFee).toBeDefined();
-    expect(appFee!.amount).toBe(615.40); // Fallback değer
+  it('tarife deposu yoksa hesap reddedilir; koddaki eski tutar kullanılmaz (S42)', () => {
+    expect(() => service.calculateOpeningFees('ILAMSIZ', 100_000, 0, 1, 'NORMAL')).toThrow('hesaplanamadı');
   });
 
-  it('getPostageAmount() fallback ile çalışmalı', () => {
-    expect(service.getPostageAmount('NORMAL')).toBe(210);
+  it('getPostageAmount() yedek tutar vermez', () => {
+    expect(service.getPostageAmount('NORMAL')).toBe(0);
   });
 
-  it('calculatePenalty() fallback ile çalışmalı', () => {
+  it('calculatePenalty() yedek oran vermez', () => {
     const penalty = service.calculatePenalty('bad_check_compensation', 100_000);
-    expect(penalty).toBe(10_000);
+    expect(penalty).toBe(0);
   });
 });
 
@@ -439,9 +428,8 @@ describe('FeeEngineService Edge Cases', () => {
     // Sabit harçlar yine de eklenmeli
     expect(items.find(i => i.tariffCode === 'application_fee')).toBeDefined();
     
-    // Nispi harç minimum değer olmalı
     const pesinHarc = items.find(i => i.tariffCode === 'ilamsiz_pesin_harc');
-    expect(pesinHarc!.amount).toBe(100); // minimum
+    expect(pesinHarc!.amount).toBe(0);
   });
 
   it('negatif değerler için güvenli davranmalı', () => {

@@ -115,7 +115,7 @@ export interface InterestPreviewData {
  */
 export interface FeePreviewData {
   estimatedFees: number;
-  estimatedAttorneyFee: number;
+  estimatedAttorneyFee: number | null;
   tariffYear: number;
   breakdown: {
     basvurmaHarci: number;

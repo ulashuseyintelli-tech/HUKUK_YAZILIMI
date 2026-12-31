@@ -51,6 +51,8 @@ import {
 } from '@/modules/accounting-journal';
 
 import { findExpenseCatalogEntry } from './expense-item-catalog';
+import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
+import { turkeyCalendarDate } from '@/common/turkey-calendar';
 import { InterestEngineService } from '@/modules/interest-engine/interest-engine.service';
 import { casePrincipalInterest, dueToClaimItemInput, unresolvedInterestError } from '@/modules/interest-engine/orchestration/case-principal-interest';
 import { toClaimItemInput } from '@/modules/interest-engine/orchestration/claim-item-input';
@@ -1660,33 +1662,21 @@ export class ExpenseRequestService {
     // Borçlu sayısı
     const debtorCount = caseItem.debtors?.length || 1;
 
-    // ============================================
-    // İCRA MASRAFLARI - Frontend ile birebir aynı formül (2026 Tarifesi)
-    // ============================================
-    const basvurmaHarci = 738.50;
-    const vekaletHarci = 105.00;
-    const pesinHarc = Math.max(Math.round(takipTutari * 0.005 * 100) / 100, 120); // min 120 TL
-    const dosyaGideri = 50.00;
-    const tebligatGideri = 252.00 * debtorCount; // Normal tebligat
-    const vekaletPulu = 165.60;
-    const totalAmount = basvurmaHarci + vekaletHarci + pesinHarc + dosyaGideri + tebligatGideri + vekaletPulu;
-
-    // Masraf kalemleri listesi
+    // Harç, pul ve tebligat tarifeden okunur (S42); tarifede olmayan kalem talebi gerekçesiyle durdurur.
+    const suggested = this.expenseCalculator.calculateOpeningExpenses({
+      principalAmount: takipTutari,
+      caseType: feeCaseTypeOfCase(caseItem),
+      debtorCount,
+      takipTarihi: caseItem.caseDate ? turkeyCalendarDate(caseItem.caseDate) : undefined,
+    });
+    const totalAmount = this.expenseCalculator.calculateTotal(suggested);
     // W4 D1: otomatik kalemler kanonik katalogtan varsayılan client-safe açıklama alır.
-    const withDesc = (itemCode: string, label: string, suggestedAmount: number) => ({
+    const calculatedItems = suggested.map(({ itemCode, label, suggestedAmount }) => ({
       itemCode,
       label,
       suggestedAmount,
       description: findExpenseCatalogEntry(itemCode)?.defaultClientDescription ?? label,
-    });
-    const calculatedItems = [
-      withDesc('BASVURMA_HARCI', 'Başvurma Harcı', basvurmaHarci),
-      withDesc('PESIN_HARC', 'Peşin Harç', pesinHarc),
-      withDesc('VEKALET_HARCI', 'Vekalet Harcı', vekaletHarci),
-      withDesc('TEBLIGAT_GIDERI', 'Tebligat Gideri', tebligatGideri),
-      withDesc('DOSYA_GIDERI', 'Dosya Gideri', dosyaGideri),
-      withDesc('VEKALET_PULU', 'Vekalet Pulu', vekaletPulu),
-    ];
+    }));
 
     // Default due date: 5 iş günü sonra
     const dueDate = new Date();

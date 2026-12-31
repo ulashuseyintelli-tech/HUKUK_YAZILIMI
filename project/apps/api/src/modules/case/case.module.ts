@@ -20,6 +20,7 @@ import { CasePaymentPreviewService } from "./case-payment-preview.service";
 // WP-4d-1: warn-only diagnostic audit (PERMISSION_WOULD_DENY) için.
 import { PermissionDiagnosticsModule } from "../permission-diagnostics/permission-diagnostics.module";
 import { ClaimItemModule } from "../claim-item/claim-item.module";
+import { FeeEngineModule } from "../fee-engine/fee-engine.module";
 // Ödeme önizlemesi: kayıt yolundaki dağıtım planı (SummaryEngineService.planPaymentAllocation; salt okuma).
 import { SummaryEngineModule } from "../summary-engine/summary-engine.module";
 import { OfficeApprovalModule } from "../office-approval/office-approval.module";
@@ -49,6 +50,7 @@ import { CaseDueApprovalHandlerService } from "./case-due-approval-handler.servi
     LawyerModule,
     DebtorModule,
     ClaimItemModule,
+    FeeEngineModule,
     SummaryEngineModule,
     // K2: dosya avukatı/personel yetki verme kapısı (F01 yazma kuralı) — OfficeApprovalService.
     OfficeApprovalModule,

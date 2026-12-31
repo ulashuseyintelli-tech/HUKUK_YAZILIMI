@@ -26,6 +26,9 @@ import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fi
 import { PortalService } from '../../portal/portal.service';
 import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
 import { CaseModule } from '../case.module';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Due satırından OKUYAN çıktılar onaylı değeri bağlı kanonik kalemden okur — owner talimatı 19.11.2026.
@@ -240,7 +243,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     };
   }
 
-  /** Açılış masraf setinin peşin harcı (asıl alacak matrahından; en az 120). Yazım yapar: test başına bir kez. */
+  /** Açılış masraf setinin peşin harcı (asıl alacak matrahından; asgari tutar yok). Yazım yapar: test başına bir kez. */
   async function pesinHarc(f: Fixture): Promise<number> {
     const created = await expenseRequests.createOpeningExpenseSet(f.caseId, f.tenantId, f.onayci.userId);
     const item = await prisma.expenseRequestItem.findFirstOrThrow({ where: { expenseRequestId: created.id, itemCode: 'PESIN_HARC' } });
@@ -334,7 +337,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     expect(out.belge).toMatchObject({ principal: 0, expenses: 500 });
     expect(out.sablon.principal).toBe(tl(0));
     expect(out.portal[f.asilDueId]).toBeUndefined();
-    expect(await pesinHarc(f)).toBe(120); // matrah 0 → en az tutar
+    expect(await pesinHarc(f)).toBe(0); // matrah 0; asgari peşin harç yok (S42)
   });
 
   /**

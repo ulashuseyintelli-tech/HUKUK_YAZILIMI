@@ -1,6 +1,14 @@
 # ============================================
 # 2026 YILI TARİFE TABLOSU
 # İcra Takibi Harç ve Masrafları
+#
+# Kaynak (okuma 31.12.2026):
+# - Harçlar: Harçlar Kanunu Genel Tebliği Seri No 98, (1) sayılı tarife
+#   https://www.resmigazete.gov.tr/eskiler/2025/12/20251231M5-28.pdf
+# - Vekâlet pulu: TBB Duyuru 2025/71 https://www.barobirlik.org.tr/Haberler/duyuru-202571-86184
+# - Tebligat: PTT Posta ve Telgraf Ücret Tarifesi 01.10.2026 (100 grama kadar), UETS Ücret Tarifesi 15.06.2026
+#   https://www.ptt.gov.tr/tarifeler (daha önceki 2026 ücretlerinin resmî belgesi açılamadı: önceki günler hesaplanmaz)
+# - Dosya gideri, yolluk, muhafaza ve ilan gideri resmî tarife değildir; büro tahminidir.
 # ============================================
 
 version: 1
@@ -13,21 +21,21 @@ effective_date: "2026-01-01"
 fixed_fees:
   # Başvurma Harcı (tüm takiplerde)
   application_fee:
-    amount: 738.50
+    amount: 732.00
     label: "Başvurma Harcı"
     item_type: FEE
     applies_to: ["ILAMSIZ", "ILAMLI", "KAMBIYO", "KIRA", "TAHLIYE", "REHIN", "IFLAS"]
     
   # Vekalet Suret Harcı
   poa_copy_fee:
-    amount: 105.00
+    amount: 104.00
     label: "Vekalet Suret Harcı"
     item_type: FEE
     applies_to: ["ILAMSIZ", "ILAMLI", "KAMBIYO", "KIRA", "TAHLIYE", "REHIN", "IFLAS"]
     
   # Vekalet Pulu / Baro Pulu
   bar_stamp_fee:
-    amount: 165.60
+    amount: 164.00
     label: "Vekalet Pulu"
     item_type: STAMP
     applies_to: ["ILAMSIZ", "ILAMLI", "KAMBIYO", "KIRA", "TAHLIYE", "REHIN", "IFLAS"]
@@ -43,15 +51,13 @@ fixed_fees:
 # NİSPİ HARÇLAR
 # --------------------------------------------
 rate_fees:
-  # İlamsız Peşin Harç (binde 5)
+  # Peşin harç: ilama dayanmayan takiplerde alacak miktarının binde beşi (492 s. Kanun m.29). Asgari tutarı yoktur.
   ilamsiz_pesin_harc:
     rate: 0.005
     label: "Peşin Harç"
     item_type: FEE
     base: "principal_plus_interest"
-    applies_to: ["ILAMSIZ", "KIRA"]
-    min_amount: 120.00
-    max_amount: null
+    applies_to: ["ILAMSIZ", "KIRA", "TAHLIYE", "REHIN", "IFLAS"]
     
   # Kambiyo Peşin Harç (binde 5)
   kambiyo_pesin_harc:
@@ -60,25 +66,26 @@ rate_fees:
     item_type: FEE
     base: "principal_plus_interest"
     applies_to: ["KAMBIYO"]
-    min_amount: 120.00
-    max_amount: null
 
 # --------------------------------------------
 # TEBLİGAT ÜCRETLERİ
 # --------------------------------------------
 postage:
   UETS:
-    amount: 18.00
+    amount: 20.00
+    effective_from: "2026-06-15"
     label: "UETS Tebligat"
     description: "Elektronik tebligat (KEP/UETS)"
     
   NORMAL:
-    amount: 252.00
+    amount: 300.00
+    effective_from: "2026-10-01"
     label: "Normal Tebligat"
     description: "PTT normal tebligat"
     
   FAST:
-    amount: 504.00
+    amount: 600.00
+    effective_from: "2026-10-01"
     label: "Hızlı Tebligat"
     description: "PTT hızlı tebligat"
     
@@ -92,12 +99,11 @@ postage:
 # HACİZ MASRAFLARI
 # --------------------------------------------
 seizure_fees:
+  # Haciz, teslim ve satış harcı: daire dışında memur eliyle yapılan her işlem için maktudur ((1) sayılı tarife B/III)
   haciz_harci:
-    rate: 0.0044
+    amount: 1718.80
     label: "Haciz Harcı"
     item_type: FEE
-    base: "principal"
-    min_amount: 100.00
     
   haciz_yolluk:
     amount: 350.00
@@ -114,10 +120,9 @@ seizure_fees:
 # --------------------------------------------
 sale_fees:
   satis_harci:
-    rate: 0.0113
+    amount: 1718.80
     label: "Satış Harcı"
     item_type: FEE
-    base: "sale_amount"
     
   ilan_gideri:
     amount: 2500.00
@@ -147,36 +152,4 @@ penalties:
     label: "Cezai Şart"
     base: "principal"
 
-# --------------------------------------------
-# AVUKATLIK ASGARİ ÜCRET TARİFESİ 2026
-# İcra ve İflas Takipleri
-# --------------------------------------------
-attorney_fees:
-  icra_takip:
-    tiers:
-      - min: 0
-        max: 66000
-        fixed: 13200
-        rate: 0
-      - min: 66000
-        max: 156000
-        fixed: 13200
-        rate: 0.14
-      - min: 156000
-        max: 468000
-        fixed: 25800
-        rate: 0.12
-      - min: 468000
-        max: 936000
-        fixed: 63240
-        rate: 0.08
-      - min: 936000
-        max: 2340000
-        fixed: 100680
-        rate: 0.04
-      - min: 2340000
-        max: null
-        fixed: 156840
-        rate: 0.01
-    minimum: 13200
-    description: "2026 Avukatlık Asgari Ücret Tarifesi - İcra Takipleri"
+# Avukatlık Asgari Ücret Tarifesi burada tutulmaz: yıl içinde yürürlüğe girer. Tek kaynak: modules/fee-engine/attorney-fee-tariff.ts

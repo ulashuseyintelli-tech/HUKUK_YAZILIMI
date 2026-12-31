@@ -4,7 +4,7 @@ import { TariffService } from '@/modules/tariff/tariff.service';
 
 // Mock TariffService.
 // NOT: ExpenseCalculatorService artık getActiveSharedTariff() çağırıp camelCase okuyor
-// (fixedFees/rateFees/minAmount); seizure_fees/sale_fees ise snake_case (servis `as any` ile okur).
+// (fixedFees/rateFees/seizureFees/saleFees).
 // Eski getActiveTariff mock'u (snake_case) servisin camelCase okumalarıyla eşleşmiyordu → eklendi.
 const sharedTariff = {
   fixedFees: {
@@ -14,20 +14,20 @@ const sharedTariff = {
     file_expense: { amount: 50.00 },
   },
   rateFees: {
-    ilamsiz_pesin_harc: { rate: 0.005, minAmount: 120 },
+    ilamsiz_pesin_harc: { rate: 0.005, minAmount: 120 }, // eski metindeki asgari tutar uygulanmaz (S42)
   },
   postage: {
     NORMAL: { amount: 252.00 },
     UETS: { amount: 18.00 },
     FAST: { amount: 504.00 },
   },
-  seizure_fees: {
-    haciz_harci: { rate: 0.0044, min_amount: 100 },
+  seizureFees: {
+    haciz_harci: { amount: 1718.80 },
     haciz_yolluk: { amount: 350.00 },
   },
-  sale_fees: {
+  saleFees: {
     ilan_gideri: { amount: 2500.00 },
-    satis_harci: { rate: 0.0113 },
+    satis_harci: { amount: 1718.80 },
   },
 };
 const mockTariffService = {
@@ -65,15 +65,13 @@ describe('ExpenseCalculatorService', () => {
 
     /**
      * Property: For any principal amount, the calculated Peşin Harç 
-     * should be max(principal * 0.005, minAmount).
+     * should be principal * 0.005 (no statutory minimum; 492 s. Kanun m.29).
      */
-    it('should calculate Peşin Harç correctly with minimum threshold', () => {
-      // Below minimum threshold
-      const smallAmount = service.calculatePesinHarc(10000); // 10000 * 0.005 = 50 < 120
-      expect(smallAmount.toNumber()).toBe(120); // Should be minimum
+    it('should calculate Peşin Harç without a minimum threshold', () => {
+      const smallAmount = service.calculatePesinHarc(10000); // 10000 * 0.005
+      expect(smallAmount.toNumber()).toBe(50);
 
-      // Above minimum threshold
-      const largeAmount = service.calculatePesinHarc(100000); // 100000 * 0.005 = 500 > 120
+      const largeAmount = service.calculatePesinHarc(100000); // 100000 * 0.005 = 500
       expect(largeAmount.toNumber()).toBe(500);
 
       // With interest
@@ -82,16 +80,16 @@ describe('ExpenseCalculatorService', () => {
     });
 
     /**
-     * Property: Peşin Harç should never be less than minimum amount.
+     * Property: Peşin Harç is exactly five per mille, rounded to kuruş; zero for judgment enforcement.
      */
-    it('should never return Peşin Harç below minimum', () => {
+    it('should return exactly five per mille', () => {
       const testAmounts = [0, 100, 1000, 5000, 10000, 20000];
-      const minAmount = 120;
 
       for (const amount of testAmounts) {
-        const result = service.calculatePesinHarc(amount);
-        expect(result.toNumber()).toBeGreaterThanOrEqual(minAmount);
+        expect(service.calculatePesinHarc(amount).toNumber()).toBe(amount * 0.005);
       }
+      expect(service.calculatePesinHarc(777.43).toNumber()).toBe(3.89);
+      expect(service.calculatePesinHarc(100000, 0, 'ILAMLI').toNumber()).toBe(0);
     });
 
     /**
@@ -118,29 +116,34 @@ describe('ExpenseCalculatorService', () => {
     });
 
     /**
-     * Property: Haciz Harcı should be max(principal * rate, minAmount).
+     * Property: Haciz Harcı is a fixed fee per act ((1) sayılı tarife B/III), independent of the claim.
      */
-    it('should calculate Haciz Harcı with minimum threshold', () => {
-      // Below minimum: 10000 * 0.0044 = 44 < 100
-      const small = service.calculateHacizHarci(10000);
-      expect(small.toNumber()).toBe(100);
-
-      // Above minimum: 100000 * 0.0044 = 440 > 100
-      const large = service.calculateHacizHarci(100000);
-      expect(large.toNumber()).toBe(440);
+    it('should return the fixed Haciz Harcı', () => {
+      expect(service.calculateHacizHarci().toNumber()).toBe(1718.8);
     });
 
     /**
-     * Property: Satış Harcı should be proportional to sale amount.
+     * Property: Satış Harcı is a fixed fee; the collection fee on the sale price is separate.
      */
-    it('should calculate Satış Harcı proportionally', () => {
-      const rate = 0.0113;
-      const testAmounts = [100000, 500000, 1000000];
+    it('should return the fixed Satış Harcı', () => {
+      expect(service.calculateSatisHarci().toNumber()).toBe(1718.8);
+    });
 
-      for (const amount of testAmounts) {
-        const result = service.calculateSatisHarci(amount);
-        expect(result.toNumber()).toBeCloseTo(amount * rate, 2);
-      }
+    it.each([
+      ['tarife yok', null],
+      ['eski metin: haciz harcı oranlı, tutarsız', { ...sharedTariff, seizureFees: { haciz_harci: {}, haciz_yolluk: { amount: 350 } } }],
+    ])('%s: haciz seti reddedilir, koddan tutar konmaz', (_ad, tariff) => {
+      mockTariffService.getActiveSharedTariff.mockReturnValueOnce(tariff);
+      expect(() => service.calculateStageExpenses('SEIZURE', { principalAmount: 1000, caseType: 'ILAMSIZ' })).toThrow('hesaplanamadı');
+    });
+
+    it('bugün yürürlükte olmayan tebligat ücreti kullanılmaz', () => {
+      mockTariffService.getActiveSharedTariff.mockReturnValueOnce({ ...sharedTariff, postage: { NORMAL: { amount: 300, effectiveFrom: '9999-01-01' } } });
+      expect(() => service.calculateTebligatGideri(1)).toThrow('tebligat ücreti kayıtlı değil');
+    });
+
+    it('masraf profili olmayan takip türü hesaplanmaz', () => {
+      expect(() => service.calculateOpeningExpenses({ principalAmount: 1000, caseType: 'KAMU_ALACAGI' })).toThrow('profili tanımlı değil');
     });
   });
 

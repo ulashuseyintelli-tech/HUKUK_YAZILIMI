@@ -26,6 +26,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from '../automatic-stage-expense-set';
 import { ExpenseRequestService } from '../expense-request.service';
 import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Otomatik aşama masraf seti — aşama geçişine bağlı istek anahtarı ve Finans bölümü görünürlüğü (F06 R03 PR-2).

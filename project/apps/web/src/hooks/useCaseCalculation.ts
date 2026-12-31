@@ -87,21 +87,23 @@ export interface CaseCalculationResult {
   takipOncesiFaiz: number | null;
   takipTutari: number | null;
   
-  // Masraflar
-  basvurmaHarci: number;
-  vekaletHarci: number;
-  pesinHarc: number;
-  dosyaGideri: number;
-  tebligatGideri: number;
-  vekaletPulu: number;
-  icraMasraflari: number;
-  
-  // Harçlar
-  pesinHarcDahilTahsilHarci: number;
-  pesinHarcHaricTahsilHarci: number;
-  
-  // Vekalet ve faiz
-  vekaletUcreti: number;
+  // Harç, masraf ve takip vekâlet ücreti (tarifeden). null: hesaplanamadı; neden `tarifeDurumu.nedenler`de.
+  basvurmaHarci: number | null;
+  vekaletHarci: number | null;
+  pesinHarc: number | null;
+  dosyaGideri: number | null;
+  tebligatGideri: number | null;
+  vekaletPulu: number | null;
+  icraMasraflari: number | null;
+  pesinHarcDahilTahsilHarci: number | null;
+  pesinHarcHaricTahsilHarci: number | null;
+  vekaletUcreti: number | null;
+  /** Eski sunucu yanıtında bulunmaz. */
+  tarifeDurumu?: {
+    nedenler: string[];
+    vekaletUcreti: { aciklama: string; kaynak: string; odemeSuresindeTutar: number } | null;
+  };
+
   takipSonrasiFaiz: number | null;
   
   // Toplamlar

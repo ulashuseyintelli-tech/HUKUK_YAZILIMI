@@ -660,7 +660,9 @@ const hesaplaMasrafFromBackend = async (
   debtorCount: number,
   // Kalemin ve dosyanın para birimi: sunucu tutarların para birimi kararını (`paraBirimiDurumu`) buna göre bildirir
   currency: string,
-  caseCurrency: string
+  caseCurrency: string,
+  // Tarife günleri ve asıl alacak: harç takip gününün, vekâlet ücreti hesap gününün tarifesinden okunur
+  tarife: { takipTarihi?: string; hesapTarihi?: string; asilAlacak: number }
 ): Promise<FeePreviewResponse> => {
   if (!principalAmount || principalAmount <= 0) {
     return { success: false, error: { code: 'INVALID_INPUT', message: 'Invalid principal amount' }, cached: false };
@@ -672,6 +674,7 @@ const hesaplaMasrafFromBackend = async (
     debtorCount,
     currency,
     caseCurrency,
+    ...tarife,
   });
 };
 
@@ -849,6 +852,8 @@ export function ProfessionalClaimItemForm({
     // Masraf önizlemesi alınamadıysa (takip türü yok / eşleşmedi, tarife yok / eksik, sunucuya ulaşılamadı) nedeni: ilgili
     // satırlar "hesaplanamadı", masrafa bağlı toplamlar "gösterilemez" yazılır; 0,00 gerçek sıfır gibi sunulmaz.
     masrafHesaplanamadi: { kod: string; mesaj: string } | null;
+    /** Vekâlet ücretinin dayandığı tarife (sunucu metni). */
+    vekaletUcretiDayanagi: { aciklama: string; odemeSuresindeTutar: number; tarife: { kaynak: string } } | null;
     /** Faiz oranı bulunamadı / okunamadı; `takipOncesi`: takip tutarı ve ona bağlı satırlar da bilinmiyor. */
     faizHesaplanamadi: { takipOncesi: boolean; mesaj: string } | null;
   } | null>(null);
@@ -1136,7 +1141,8 @@ export function ProfessionalClaimItemForm({
       takipTuruCode,
       borcluSayisi,
       kalem.currency,
-      currency
+      currency,
+      { takipTarihi: takipTarihi || undefined, hesapTarihi: hesapTarihi || undefined, asilAlacak: kalem.bakiyeTutar }
     );
     
     if (masrafResult.success && masrafResult.data) {
@@ -1157,21 +1163,18 @@ export function ProfessionalClaimItemForm({
     }
 
     // 9. Tahsil Harçları
-    const pesinHarc = masrafResult.success && masrafResult.data ? masrafResult.data.breakdown.pesinHarc : 0;
-    const pesinHarcDahilTahsilHarci = (takipTutari + icraMasraflari) * 0.0455;
-    const pesinHarcHaricTahsilHarci = (takipTutari + icraMasraflari - pesinHarc) * 0.0455;
+    const tahsilHarci = masrafResult.success ? masrafResult.data?.tahsilHarci : undefined;
+    const pesinHarcDahilTahsilHarci = tahsilHarci?.tutar ?? 0;
+    const pesinHarcHaricTahsilHarci = tahsilHarci?.pesinHarcDusulmus ?? 0;
     satirlar.push({ key: "pesin_harc_dahil_tahsil", label: "Peşin Harç Dahil Tahsil Harcı", tutar: pesinHarcDahilTahsilHarci, ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
     satirlar.push({ key: "pesin_harc_haric_tahsil", label: "Peşin Harç Hariç Tahsil Harcı", tutar: pesinHarcHaricTahsilHarci, ...(masrafUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 10. Vekalet Ücreti - BACKEND API KULLANIMI
-    let vekaletUcreti = 0;
-    if (masrafResult.success && masrafResult.data) {
-      vekaletUcreti = masrafResult.data.estimatedAttorneyFee;
-      satirlar.push({ key: "vekalet_ucreti", label: "Vekalet Ücreti", tutar: vekaletUcreti, bold: true });
-    } else if (masrafResult.partial && Number.isFinite(masrafResult.partial.estimatedAttorneyFee)) {
-      // Masraf hesaplanamadı (takip türü / tarife / profil) ama vekalet ücreti masrafa bağlı değil: tabandaki gibi hesaplanır.
-      // Toplamlar yine eksik kalemle (masraf) TAM gösterilmez.
-      vekaletUcreti = masrafResult.partial.estimatedAttorneyFee;
+    // Masraf hesaplanamasa da vekâlet ücreti hesaplanabilir (ayrı tarife); toplamlar eksik kalemle TAM gösterilmez.
+    const ucretSonucu = masrafResult.success ? masrafResult.data : masrafResult.partial;
+    const vekaletUcretiBilinmiyor = !Number.isFinite(ucretSonucu?.estimatedAttorneyFee ?? NaN);
+    const vekaletUcreti = vekaletUcretiBilinmiyor ? 0 : Number(ucretSonucu?.estimatedAttorneyFee);
+    if (!vekaletUcretiBilinmiyor) {
       satirlar.push({ key: "vekalet_ucreti", label: "Vekalet Ücreti", tutar: vekaletUcreti, bold: true });
     } else {
       satirlar.push({ key: "vekalet_ucreti", label: "Vekalet Ücreti (Hesaplanamadı)", tutar: 0, color: "red", bold: true, hesaplanamadi: true });
@@ -1204,13 +1207,14 @@ export function ProfessionalClaimItemForm({
     
     // 12. Toplam Borç
     const toplamBorc = takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz;
-    satirlar.push({ key: "toplam_borc", label: "Toplam Borç Tutarı", tutar: toplamBorc, bold: true, color: "blue", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
+    satirlar.push({ key: "toplam_borc", label: "Toplam Borç Tutarı", tutar: toplamBorc, bold: true, color: "blue", ...(masrafUnavailable || vekaletUcretiBilinmiyor || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 13. Son Borç
     const sonBorc = toplamBorc + pesinHarcHaricTahsilHarci;
-    satirlar.push({ key: "son_borc", label: "Son Borç Tutarı", tutar: sonBorc, bold: true, color: "green", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
+    satirlar.push({ key: "son_borc", label: "Son Borç Tutarı", tutar: sonBorc, bold: true, color: "green", ...(masrafUnavailable || vekaletUcretiBilinmiyor || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
 
     // 14. Tahsil Oranları
+    // Harcın matrahı takip tutarıdır; masraf, vekâlet ücreti ve takipten sonra işleyen faiz girmez (492 s. Kanun m.20)
     const tahsilOranlari = [
       { oran: 0, label: "0" },
       { oran: 0.0227, label: "2,27" },
@@ -1219,8 +1223,8 @@ export function ProfessionalClaimItemForm({
       { oran: 0.1138, label: "11,38" },
     ];
     tahsilOranlari.forEach((t, index) => {
-      const borcTutari = toplamBorc * (1 + t.oran);
-      satirlar.push({ key: `tahsil_${index}`, label: `${t.label}`, tutar: borcTutari, color: "gray", ...(masrafUnavailable || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
+      const borcTutari = toplamBorc + takipTutari * t.oran;
+      satirlar.push({ key: `tahsil_${index}`, label: `${t.label}`, tutar: borcTutari, color: "gray", ...(masrafUnavailable || vekaletUcretiBilinmiyor || takipOncesiUnavailable || takipSonrasiUnavailable ? { hesaplanamadi: true } : {}) });
     });
 
     // Yeni girdiyle geçersizleşmiş (ya da sökülmüş editöre ait) hesap ekrana da yazılmaz: geç dönen eski hesap, yeni
@@ -1239,7 +1243,10 @@ export function ProfessionalClaimItemForm({
             kod: masrafResult.error?.code ?? 'SERVICE_UNAVAILABLE',
             mesaj: masrafResult.error?.message || 'Masraflar hesaplanamadı.',
           }
+        : vekaletUcretiBilinmiyor
+        ? { kod: 'ATTORNEY_FEE_UNAVAILABLE', mesaj: (ucretSonucu?.attorneyFee && !ucretSonucu.attorneyFee.hesaplandi && ucretSonucu.attorneyFee.neden) || 'Vekâlet ücreti hesaplanamadı.' }
         : null,
+      vekaletUcretiDayanagi: ucretSonucu?.attorneyFee?.hesaplandi ? ucretSonucu.attorneyFee : null,
       faizHesaplanamadi: takipOncesiUnavailable || takipSonrasiUnavailable
         ? { takipOncesi: takipOncesiUnavailable, mesaj: faizHatasi || 'Faiz hesaplanamadı.' }
         : null,
@@ -1359,10 +1366,9 @@ export function ProfessionalClaimItemForm({
   const masrafaBagliHesaplanamadi = (satir: HesapOzetiSatir): boolean =>
     (faizHesaplanamadi !== null && ["takip_oncesi_faiz", "takip_sonrasi_faiz"].includes(satir.key) && satir.hesaplanamadi === true) ||
     (faizHesaplanamadi?.takipOncesi === true && FAIZ_MATRAHLI.includes(satir.key)) ||
-    masrafHesaplanamadi !== null &&
-    ["icra_masraflari", "pesin_harc_dahil_tahsil", "pesin_harc_haric_tahsil"].includes(satir.key) ||
-    // Vekalet ücreti yalnız sunucu hiç değer vermediyse (satır işaretli) "hesaplanamadı"; `partial` ile gelen değer yazılır
-    (masrafHesaplanamadi !== null && satir.key === "vekalet_ucreti" && satir.hesaplanamadi === true);
+    // Yalnız işaretli satır: masraf hesaplanamasa da `partial` vekâlet ücreti, vekâlet ücreti hesaplanamasa da masraf yazılır
+    (masrafHesaplanamadi !== null &&
+      ["icra_masraflari", "pesin_harc_dahil_tahsil", "pesin_harc_haric_tahsil", "vekalet_ucreti"].includes(satir.key) && satir.hesaplanamadi === true);
   const masrafaBagliToplam = (key: string): boolean =>
     ((masrafHesaplanamadi !== null || faizHesaplanamadi !== null) && (key === "toplam_borc" || key === "son_borc" || key.startsWith("tahsil_"))) ||
     (faizHesaplanamadi?.takipOncesi === true && key === "takip_tutari");
@@ -2316,6 +2322,13 @@ export function ProfessionalClaimItemForm({
               <div data-testid="kalem-hesap-faiz-hesaplanamadi" className="mb-1 p-1.5 bg-amber-50 border border-amber-200 rounded text-[9px] text-amber-800">
                 {faizHesaplanamadi.mesaj}
               </div>
+            )}
+            {ozetBaglami?.vekaletUcretiDayanagi && !paraBirimiKisitli && (
+              <p data-testid="kalem-hesap-vekalet-ucreti-dayanagi" className="mb-1 text-[9px] text-gray-500">
+                Vekâlet ücreti: {ozetBaglami.vekaletUcretiDayanagi.aciklama} Borçlu ödeme süresinde öderse{" "}
+                {formatCurrency(ozetBaglami.vekaletUcretiDayanagi.odemeSuresindeTutar)}.{" "}
+                <a href={ozetBaglami.vekaletUcretiDayanagi.tarife.kaynak} target="_blank" rel="noopener noreferrer" className="underline">Resmî Gazete</a>
+              </p>
             )}
             {/* Hesap Özeti Satırları */}
             <div className="flex-1 space-y-0 pr-1 text-[10px]">

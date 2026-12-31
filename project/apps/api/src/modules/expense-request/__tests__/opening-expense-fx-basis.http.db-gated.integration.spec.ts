@@ -24,6 +24,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { ExpenseRequestService } from '../expense-request.service';
 import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Otomatik açılış masraf talebi — dövizli dosyada peşin harç matrahı. GERÇEK HTTP + disposable PostgreSQL.
@@ -67,12 +70,12 @@ const ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulm
 
 /** TL dosyada 10.000 anapara + tek borçlu için bugünkü açılış seti (2026 tarifesi; değişmemeli). */
 const TL_OPENING_ITEMS = [
-  { itemCode: 'BASVURMA_HARCI', amount: 738.5 },
+  { itemCode: 'BASVURMA_HARCI', amount: 732 },
   { itemCode: 'DOSYA_GIDERI', amount: 50 },
-  { itemCode: 'PESIN_HARC', amount: 120 },
-  { itemCode: 'TEBLIGAT_GIDERI', amount: 252 },
-  { itemCode: 'VEKALET_HARCI', amount: 105 },
-  { itemCode: 'VEKALET_PULU', amount: 165.6 },
+  { itemCode: 'PESIN_HARC', amount: 50.56 },
+  { itemCode: 'TEBLIGAT_GIDERI', amount: 300 },
+  { itemCode: 'VEKALET_HARCI', amount: 104 },
+  { itemCode: 'VEKALET_PULU', amount: 164 },
 ];
 
 describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin harç matrahı (HTTP + disposable PostgreSQL)', () => {
@@ -225,7 +228,7 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
         status: 'PENDING',
         gateType: 'BLOCKING',
         currency: 'TRY',
-        totalAmount: 1431.1,
+        totalAmount: 1400.56,
         createdById: 'system',
         items: TL_OPENING_ITEMS,
         auditLogCount: 1,
@@ -398,8 +401,8 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
         packageCode: 'OPENING',
         stageCode: 'OPENING',
         gateType: 'BLOCKING',
-        totalSuggested: 1431.1,
-        totalAmount: 1431.1,
+        totalSuggested: 1400.56,
+        totalAmount: 1400.56,
         status: 'PENDING',
         createdById: 'system',
         requestItems: {

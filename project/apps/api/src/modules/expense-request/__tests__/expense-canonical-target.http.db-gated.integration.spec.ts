@@ -10,6 +10,7 @@ import { CpeRequiredGuard } from '../../policy-engine';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { TariffService } from '../../tariff/tariff.service';
 import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
@@ -24,13 +25,15 @@ const dbDescribe = url ? describe : describe.skip;
 /** Real HTTP + production controllers, role guard, Prisma transactions and journal.
  * No transport is connected. No live DB or fixture outside the disposable DB.
  */
+const TARIFF = new TariffService().getTariff(2026);
+
 dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
   jest.setTimeout(90_000);
   let db: PrismaClient, app: INestApplication, service: ExpenseRequestService;
   let tenantId: string, foreignTenant: string, userId: string, viewerId: string, adminId: string, foreignId: string;
   let a: string, b: string, outsider: string, foreignClient: string;
   const suffix = randomUUID().slice(0, 8);
-  const calculator = new ExpenseCalculatorService({ getActiveSharedTariff: () => undefined } as never);
+  const calculator = new ExpenseCalculatorService({ getActiveSharedTariff: () => TARIFF, getTariff: () => TARIFF } as never);
   const transport = { dispatch: jest.fn(), sendEmail: jest.fn() };
   const send = (actor: string, path: string, body: object) => request(app.getHttpServer()).post(path).set('x-user', actor).send(body);
   const paths = ['manual', 'package', 'opening', 'stage'] as const;

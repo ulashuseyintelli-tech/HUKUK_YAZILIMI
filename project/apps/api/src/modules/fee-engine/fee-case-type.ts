@@ -8,10 +8,9 @@
  * kataloğundaki 11 takip türü kodunun HİÇBİRİ profil kodu değildi: kodu doğru taşımak tek başına yetmez, eşleme gerekir.
  *
  * DİKKAT — bu eşleme bir SEÇİMDİR: tabanda takip türü kodundan masraf profiline giden hiçbir eşleme YOKTU (önizleme gelen `caseType`'ı
- * olduğu gibi motora veriyordu). Aşağıdaki 10 eşleme ad / mahiyet eşleştirmesidir; profilin kendisi (kalemler, tutarlar, oranlar,
- * "ilamlıda / rehinde / iflasta peşin harç yok" dahil) `fee-profiles.yaml` + tarife dosyasındadır ve DEĞİŞMEDİ. Eşlemenin sonucu
- * görünür: tahliye / ilamlı / rehin / iflasta peşin harç 0 yazılır (masraf yapılandırmasına göre), dosya hesap özeti ise bu
- * türlerde de binde 5 yazar — hangisinin hukuken doğru olduğu KARAR MADDESİ'ndedir (satır 14, ikinci hukuki soru).
+ * olduğu gibi motora veriyordu). Aşağıdaki 10 eşleme ad / mahiyet eşleştirmesidir; profilin kendisi (kalemler, tutarlar, oranlar)
+ * `fee-profiles.yaml` + tarife dosyasındadır. Peşin harç ilama dayanmayan her takipte binde beştir, ilamlıda alınmaz (492 s.
+ * Kanun m.29); dosya hesap özeti ve açılış masrafı aynı kuralı kullanır (S42).
  *
  * Dayanak (kod → profil): [A] = katalogdaki takip türü adı profil adıyla aynı; [M] = katalogda AYNI ADLI mahiyet kodu da var
  * (`lookup-catalog.ts` `TAKIP_TURU_DEFAULTS`: KIRA, TAHLIYE, CEK, SENET, REHIN); [Ö] = yalnız ad öneki (başka dayanak bulunamadı).
@@ -19,8 +18,6 @@
  *   ILAMLI → ILAMLI [A; mahiyet TAZMINAT]      KAMBIYO_CEK / KAMBIYO_SENET → KAMBIYO [A, M: CEK / SENET]
  *   REHIN_TASINIR → REHIN [A, M: REHIN]       REHIN_TASINMAZ → REHIN [Ö; mahiyet IPOTEK]
  *   IFLAS_ADI → IFLAS [Ö]                     IFLAS_KAMBIYO → IFLAS [Ö; kambiyo profili DEĞİL, iflas profili]
- * Tabanda form tahliyeyi kalem türü KIRA ile yolluyordu (KIRA profiline düşüyordu: peşin harç dahil); bu eşleme tahliyeyi
- * TAHLIYE profiline bağlar (peşin harçsız): 10.000 TL'de toplam 1.381,10 → 1.311,10 düşer.
  *
  * Profili OLMAYAN takip türü (`NAFAKA`) AÇIKÇA işaretlenir: sessiz 0 değil, "hesaplanamadı". Bu takip türünün masraf
  * profili ürün / hukuk kararıdır; bu dosya bir profil SEÇMEZ.
@@ -45,6 +42,23 @@ export const FEE_PROFILE_CASE_TYPE_BY_TAKIP_TURU: Readonly<Record<string, string
   IFLAS_ADI: 'IFLAS',
   IFLAS_KAMBIYO: 'IFLAS',
 };
+
+/**
+ * Dosya kaydından masraf profili. Kanonik takip türü (`proceedingType`) varsa o esastır; yoksa dosya türüne bakılır.
+ * Kayıtta ilama dayandığı görünmeyen takip ilamsız sayılır (peşin harç yazılır); kamu alacağının profili yoktur.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.enforcementCostFields(), ExpenseRequestService.createOpeningExpenseSet()</remarks>
+ */
+export function feeCaseTypeOfCase(row: { proceedingType?: string | null; type?: string | null }): string {
+  const byProceeding: Record<string, string> = {
+    GENERAL_EXECUTION: 'ILAMSIZ', CAMBIO: 'KAMBIYO', RENT: 'KIRA', EVICTION: 'TAHLIYE', PLEDGE: 'REHIN', MORTGAGE: 'REHIN',
+    BANKRUPTCY: 'IFLAS', JUDGMENT_ENFORCEMENT: 'ILAMLI', PUBLIC_RECEIVABLE: 'KAMU_ALACAGI',
+  };
+  const byType: Record<string, string> = {
+    CHECK: 'KAMBIYO', BOND: 'KAMBIYO', RENTAL: 'KIRA', PLEDGE: 'REHIN', MORTGAGE: 'REHIN', BANKRUPTCY: 'IFLAS',
+  };
+  return row.proceedingType ? byProceeding[row.proceedingType] ?? 'ILAMSIZ' : byType[String(row.type ?? '')] ?? 'ILAMSIZ';
+}
 
 /** Katalogda var, masraf profili YOK (ürün kararı bekliyor): masraf "hesaplanamadı" döner, 0 DEĞİL. */
 export const TAKIP_TURU_CODES_WITHOUT_FEE_PROFILE: readonly string[] = ['NAFAKA'];

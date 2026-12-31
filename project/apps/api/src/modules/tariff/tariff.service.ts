@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { RuntimeStoragePaths, runtimeStoragePaths } from '../../common/storage/runtime-storage-paths';
-import type { ITariffRepository, Tariff as SharedTariff } from '@shared/types';
+import { turkeyToday } from '../../common/turkey-calendar';
+import type { ITariffRepository, Tariff as SharedTariff, TariffStageFee } from '@shared/types';
 
 /**
  * Tariff Service
@@ -36,10 +37,12 @@ export interface TariffData {
   version: number;
   year: number;
   effective_date: string;
-  fixed_fees: Record<string, { amount: number; label: string; item_type: string; applies_to: string[] }>;
+  fixed_fees: Record<string, { amount: number | null; label: string; item_type: string; applies_to: string[] }>;
   rate_fees: Record<string, { rate: number; label: string; item_type: string; base: string; applies_to: string[]; min_amount?: number }>;
-  postage: Record<string, { amount: number | null; label: string; description: string }>;
+  postage: Record<string, { amount: number | null; label: string; description: string; effective_from?: string }>;
   penalties: Record<string, { default_rate: number; max_rate?: number; label: string }>;
+  seizure_fees?: Record<string, { amount?: number; label: string; item_type: string }>;
+  sale_fees?: Record<string, { amount?: number; label: string; item_type: string }>;
 }
 
 /**
@@ -101,13 +104,19 @@ export class TariffService implements ITariffRepository {
       }
     }
 
+    const stageFees = (section: TariffData['seizure_fees']): Record<string, TariffStageFee> =>
+      Object.fromEntries(Object.entries(section ?? {}).map(([k, v]) => [k, { amount: v.amount, label: v.label, itemType: v.item_type }]));
+
     return {
       version: data.version,
       year: data.year,
       effectiveDate: data.effective_date,
+      seizureFees: stageFees(data.seizure_fees),
+      saleFees: stageFees(data.sale_fees),
       fixedFees: Object.fromEntries(
-        Object.entries(data.fixed_fees).map(([k, v]) => [k, {
-          amount: v.amount,
+        // Tutarı girilmemiş harç tarifede yok sayılır: hesap "hesaplanamadı" der, sıfır ya da eski yılın tutarını kullanmaz
+        Object.entries(data.fixed_fees).filter(([, v]) => v.amount != null).map(([k, v]) => [k, {
+          amount: v.amount as number,
           label: v.label,
           itemType: v.item_type,
           appliesTo: v.applies_to,
@@ -128,6 +137,7 @@ export class TariffService implements ITariffRepository {
           amount: v.amount,
           label: v.label,
           description: v.description,
+          ...(v.effective_from ? { effectiveFrom: v.effective_from } : {}),
         }])
       ),
       penalties: Object.fromEntries(
@@ -144,7 +154,7 @@ export class TariffService implements ITariffRepository {
    * ITariffRepository: Get tariff by year (returns SharedTariff for interface compliance)
    */
   getTariff(year: number): SharedTariff | null {
-    const data = this.tariffs.get(year);
+    const data = this.getTariffData(year);
     return data ? this.toSharedFormat(data) : null;
   }
 
@@ -163,11 +173,11 @@ export class TariffService implements ITariffRepository {
   }
 
   /**
-   * ITariffRepository: Get active tariff (returns SharedTariff for interface compliance)
+   * Türkiye takvimine göre içinde bulunulan yılın tarifesi. Yılın tarifesi girilmemişse null: önceki yılın harcı yürürlükten
+   * kalktığı için yerine geçmez (S42).
    */
   getActiveTariff(): SharedTariff | null {
-    const currentYear = new Date().getFullYear();
-    const data = this.tariffs.get(currentYear) || this.tariffs.get(currentYear - 1);
+    const data = this.getActiveTariffData();
     return data ? this.toSharedFormat(data) : null;
   }
 
@@ -175,8 +185,7 @@ export class TariffService implements ITariffRepository {
    * Get active raw tariff data (internal use)
    */
   getActiveTariffData(): TariffData | null {
-    const currentYear = new Date().getFullYear();
-    return this.tariffs.get(currentYear) || this.tariffs.get(currentYear - 1) || null;
+    return this.tariffs.get(Number(turkeyToday().slice(0, 4))) ?? null;
   }
 
   /**
@@ -214,7 +223,7 @@ export class TariffService implements ITariffRepository {
 
   // Tum tarifelerin ozetini getir
   getAllTariffs(): TariffSummary[] {
-    const currentYear = new Date().getFullYear();
+    const currentYear = Number(turkeyToday().slice(0, 4));
     return Array.from(this.tariffs.entries()).map(([year, tariff]) => ({
       year,
       effectiveDate: tariff.effective_date,
@@ -389,14 +398,21 @@ export class TariffService implements ITariffRepository {
     }
   }
 
-  // Bos tarife sablonu olustur
+  /**
+   * Yeni yılın şablonu. Harç, pul ve tebligat tutarları her yıl değiştiği için önceki yıldan taşınmaz; boş gelir ve girilene
+   * kadar o kalem hesaplanmaz. Nispi oranlar ve kalem adları taşınır. Caller: TariffChangeService.create().
+   */
   createEmptyTariff(year: number): TariffData {
     const prevYear = this.tariffs.get(year - 1);
     
     // Onceki yildan kopyala veya bos olustur
     if (prevYear) {
+      const copy = JSON.parse(JSON.stringify(prevYear)) as TariffData;
+      for (const fee of [...Object.values(copy.fixed_fees), ...Object.values(copy.postage)]) fee.amount = null;
+      for (const fee of Object.values(copy.postage)) delete fee.effective_from;
+      for (const fee of [...Object.values(copy.seizure_fees ?? {}), ...Object.values(copy.sale_fees ?? {})]) delete fee.amount;
       return {
-        ...JSON.parse(JSON.stringify(prevYear)),
+        ...copy,
         year,
         version: 1,
         effective_date: `${year}-01-01`,
@@ -408,17 +424,17 @@ export class TariffService implements ITariffRepository {
       year,
       effective_date: `${year}-01-01`,
       fixed_fees: {
-        application_fee: { amount: 0, label: 'Basvurma Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-        poa_copy_fee: { amount: 0, label: 'Vekalet Suret Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-        bar_stamp_fee: { amount: 0, label: 'Vekalet Pulu', item_type: 'STAMP', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
+        application_fee: { amount: null, label: 'Basvurma Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
+        poa_copy_fee: { amount: null, label: 'Vekalet Suret Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
+        bar_stamp_fee: { amount: null, label: 'Vekalet Pulu', item_type: 'STAMP', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
       },
       rate_fees: {
-        ilamsiz_pesin_harc: { rate: 0.005, label: 'Pesin Harc', item_type: 'FEE', base: 'principal_plus_interest', applies_to: ['ILAMSIZ', 'KIRA'], min_amount: 100 },
+        ilamsiz_pesin_harc: { rate: 0.005, label: 'Pesin Harc', item_type: 'FEE', base: 'principal_plus_interest', applies_to: ['ILAMSIZ', 'KIRA', 'TAHLIYE', 'REHIN', 'IFLAS'] },
       },
       postage: {
-        UETS: { amount: 0, label: 'UETS Tebligat', description: 'Elektronik tebligat' },
-        NORMAL: { amount: 0, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
-        FAST: { amount: 0, label: 'Hizli Tebligat', description: 'PTT hizli tebligat' },
+        UETS: { amount: null, label: 'UETS Tebligat', description: 'Elektronik tebligat' },
+        NORMAL: { amount: null, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
+        FAST: { amount: null, label: 'Hizli Tebligat', description: 'PTT hizli tebligat' },
       },
       penalties: {
         bad_check_compensation: { default_rate: 0.10, max_rate: 0.20, label: 'Karsiliksiz Cek Tazminati' },
@@ -434,6 +450,8 @@ export class TariffService implements ITariffRepository {
     const [fixed, rates, postage] = [data.fixed_fees, data.rate_fees, data.postage].map((section) => Object.values(section as Record<string, any>));
     if (!fixed.length || !postage.length) return false;
     if (!fixed.every((fee) => isAmount(fee?.amount)) || !rates.every((fee) => isAmount(fee?.rate))) return false;
+    const stage = [data.seizure_fees, data.sale_fees].filter((section) => section !== undefined);
+    if (!stage.every(isObject) || !stage.flatMap((section) => Object.values(section as Record<string, any>)).every((fee) => isObject(fee) && (fee.amount === undefined || isAmount(fee.amount)))) return false;
     if (!postage.every((fee) => isObject(fee) && (fee.amount === null || isAmount(fee.amount)))) return false;
     // Tarifedeki eski faiz bölümü hesaba girmez (oran kaynağı `rate_schedule`); gelirse yine okunabilir olmalıdır, bozuk metin yazılmaz.
     const interest = (data as TariffData & { interest_rates?: unknown }).interest_rates;
@@ -456,6 +474,8 @@ export class TariffService implements ITariffRepository {
       fixed_fees: jsonData.fixed_fees,
       rate_fees: jsonData.rate_fees,
       postage: jsonData.postage,
+      ...(jsonData.seizure_fees === undefined ? {} : { seizure_fees: jsonData.seizure_fees }),
+      ...(jsonData.sale_fees === undefined ? {} : { sale_fees: jsonData.sale_fees }),
       ...(jsonData.interest_rates === undefined ? {} : { interest_rates: jsonData.interest_rates }), // hesaba girmez; isComplete denetler
       penalties: jsonData.penalties,
     };
