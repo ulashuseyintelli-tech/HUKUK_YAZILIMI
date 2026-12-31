@@ -15,6 +15,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import * as request from 'supertest';
 import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -258,6 +259,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'TPLTOT', role: 'ADMIN' },
     });
     adminId = admin.id;
+    await metinOnayla(prisma, tenantId, adminId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Borçlu Ticaret A.Ş.' } as never })).id;
     executionOfficeId = (
       await prisma.executionOffice.create({ data: { tenantId, name: 'İstanbul 5. İcra Dairesi', city: 'İstanbul', uyapCode: '1055' } })

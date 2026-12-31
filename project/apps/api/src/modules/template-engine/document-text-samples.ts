@@ -2,7 +2,8 @@
  * Onay ekranında ve karar kaydında gösterilen örnek. Belgeyi basan işlevlerle, sentetik tutarlarla kurulur: gösterilen metin belgeye
  * girecek metnin kendisidir, ayrıca yazılmış bir kopyası değildir.
  */
-import { DOCUMENT_TEXTS, fillText, type DocumentTextKey } from './document-text-registry';
+import { DOCUMENT_TEXTS, fillText, isOfficialTextKey, type DocumentTextKey, type WrittenTextKey } from './document-text-registry';
+import { officialText } from './official-notice-texts';
 import { InterestTypeCode } from '../interest-engine/types/domain.types';
 import { planInterestText, type InterestLine, type InterestTextInput } from './interest-text-plan';
 import { withSplitInterestSentence } from './split-interest-sentence';
@@ -17,7 +18,7 @@ const contract = (over: Partial<InterestLine>) => line({ interestTypeCode: Inter
 const INPUT: InterestTextInput = { info: INFO, lines: [line({})], filingDate: FILING, split: null, withoutInterest: [], accrued: [], fxAccrued: [] };
 
 const SPLIT = { withInterest: { amount: 777.43, labels: ['Asıl Alacak'] }, withoutInterest: { amount: 61.17, labels: ['Masraf'] } };
-const SAMPLES: Readonly<Record<DocumentTextKey, InterestTextInput>> = {
+const SAMPLES: Readonly<Record<Exclude<WrittenTextKey, 'ISLEMIS_FAIZ' | 'TASLAK_ISLEMIS_FAIZ'>, InterestTextInput>> = {
   FAIZ_KARMA: { ...INPUT, split: SPLIT, withoutInterest: [{ amount: 61.17, currency: 'TRY', label: 'Masraf' }] },
   FAIZ_VADELERI_FARKLI: {
     ...INPUT, info: { ...INFO, startsFrom: 'DATES', startDates: [{ amount: 777.43, currency: 'TRY', date: '2026-04-01' }, { amount: 61.17, currency: 'TRY', date: '2026-05-05' }] },
@@ -34,6 +35,9 @@ const SAMPLES: Readonly<Record<DocumentTextKey, InterestTextInput>> = {
 
 /// <remarks>Çağrıldığı yerler: DocumentTextApprovalService.list(), decide().</remarks>
 export function documentTextSample(key: DocumentTextKey): string {
+  if (isOfficialTextKey(key)) return officialText(key);
+  if (key === 'ISLEMIS_FAIZ') return `[Alacak kalemi satırı: ${fillText(DOCUMENT_TEXTS.ISLEMIS_FAIZ.parts.row, { baslangic: '10.01.2026', bitis: '10.03.2026' })}]`;
+  if (key === 'TASLAK_ISLEMIS_FAIZ') return DOCUMENT_TEXTS.TASLAK_ISLEMIS_FAIZ.parts.note;
   const sample = SAMPLES[key];
   const { info } = planInterestText(sample, new Set(Object.keys(DOCUMENT_TEXTS) as DocumentTextKey[]));
   const sentence = `icra gideri, vek.ücr.${interestClause(info)} ile tahsili talebidir.`;

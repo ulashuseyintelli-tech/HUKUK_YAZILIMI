@@ -116,11 +116,12 @@ describe('S44: metin sürümü', () => {
     expect(anahtarlar.map((key) => [key, officialTextDigest(key)])).toEqual(anahtarlar.map((key) => [key, OFFICIAL_TEXT_VERSIONS[key].digest]));
   });
 
-  it('hiçbir metin onaylı görünmez; ekrana sürümü ve onay beklediğini söyler', () => {
+  it('depoda hiçbir metin onaylı değildir; ekran büronun onayına göre konuşur', () => {
     expect(anahtarlar).toHaveLength(13);
     for (const key of anahtarlar) {
       expect(OFFICIAL_TEXT_VERSIONS[key].approval).toBe('ONAY_BEKLIYOR');
-      expect(officialTextNotice(key)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(new RegExp(`sürüm ${OFFICIAL_TEXT_VERSIONS[key].version.replace('.', '\\.')}\\).*avukat onayını bekliyor`)) });
+      expect(officialTextNotice(key, false)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(new RegExp(`sürüm ${OFFICIAL_TEXT_VERSIONS[key].version.replace('.', '\\.')}\\).*onay bekliyor`)) });
+      expect(officialTextNotice(key, true)).toMatchObject({ approval: 'ONAYLI', message: expect.not.stringContaining('bekliyor') });
     }
   });
 });

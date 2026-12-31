@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, sentetikOranSatirlari, sentetikOranSil, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
@@ -48,6 +49,7 @@ describeDb('takip belgeleri birlikte çıkar, birlikte durur (HTTP + DB)', () =>
     for (const [key, role] of [['yonetici', 'ADMIN'], ['avukat', 'ADMIN'], ['izinsiz', 'ADMIN']] as const) {
       users[key] = (await db.user.create({ data: { tenantId, email: `bb-${key}-${suffix}@example.test`, name: 'Sentetik', surname: key, role } })).id;
     }
+    await metinOnayla(db, tenantId, users.yonetici, 'ODEME_EMRI_ILAMSIZ', 'ISLEMIS_FAIZ'); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     await db.lawyer.create({ data: { tenantId, userId: users.avukat, name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never });
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;

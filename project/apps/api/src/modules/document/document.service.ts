@@ -15,6 +15,7 @@ import { effectiveClientIdentityNo } from "../client/client-effective-identity";
 import { uyapFileNotAvailableError } from "../uyap/uyap-file-gate";
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
+import { assertTextsApproved } from "../template-engine/document-text-approval";
 import { fxClaimLines } from "../template-engine/fx-claim-output";
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from "../template-engine/template-pdf-fonts";
 import { CalculationRecordService } from "../interest-engine/calculation-record/calculation-record.service";
@@ -464,6 +465,7 @@ export class DocumentService {
   ): Promise<Buffer> {
     assertThirdPartyName(thirdPartyDetails);
     const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId, undefined, actorUserId);
+    await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_1"]);
     const docDefinition = this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -487,6 +489,7 @@ export class DocumentService {
     assertThirdPartyName(thirdPartyDetails);
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate);
     const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId);
+    await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_2"]);
     const docDefinition = this.templateService.getIhbarname89_2Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }
@@ -512,6 +515,7 @@ export class DocumentService {
     assertThirdPartyName(thirdPartyDetails);
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate, { value: thirdPartyDetails.secondIhbarnameDate });
     const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId, undefined, actorUserId);
+    await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_3"]);
     const docDefinition = this.templateService.getIhbarname89_3Template(data, thirdPartyDetails);
     return this.generatePdf(docDefinition);
   }

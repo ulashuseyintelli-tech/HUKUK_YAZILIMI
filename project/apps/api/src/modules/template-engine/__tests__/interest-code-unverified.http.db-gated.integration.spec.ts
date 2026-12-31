@@ -23,7 +23,7 @@ import { PdfModule } from '../../pdf/pdf.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { TemplateEngineModule } from '../template-engine.module';
-import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { DEGISKEN_METINLER, SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
@@ -53,6 +53,7 @@ describeDb('22-A / 10-B — kodu doğrulanmamış faizde UYAP dosyası yok, Word
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI FAIZKOD', slug: tenantId } });
     await sentetikOranSatirlari(prisma, tenantId, { LEGAL_3095: 24, COMMERCIAL_AVANS_3095_2_2: 40, TTK_1530: 41 }); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     adminId = (await prisma.user.create({ data: { tenantId, email: `faizkod-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
+    await metinOnayla(prisma, tenantId, adminId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
     debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
     const identity: CanActivate = {
@@ -200,16 +201,15 @@ describeDb('22-A / 10-B — kodu doğrulanmamış faizde UYAP dosyası yok, Word
 
   it('farklı türlü iki kalem (yasal + avans): her tutar kendi oranıyla yazılır, iki belge aynıdır (GO-06H, 2)', async () => {
     const id = await seedCase({}, [FAIZLI('YASAL', 'LEGAL_3095'), { ...FAIZLI('TICARI', 'COMMERCIAL_AVANS_3095_2_2'), amount: 61.17 }]);
-    // Kalem kalem yazılan cümle metin onayı bekler (soru 19-A); UYAP dosyası cümle basmaz, tür ve oran orada zaten kalem kalemdir
-    const bekleyen = Object.fromEntries(Object.keys(hepsi(talepYollari(id), '')).map((ad) => [ad, /XML|UDF/.test(ad) ? 'ÜRETİLDİ' : 'FAIZ_METNI_ONAY_BEKLIYOR']));
-    expect(await sonuc(talepYollari(id))).toEqual(bekleyen);
+    // Kalem kalem yazılan cümle metin onayı bekler (soru 19-A); onay beklerken UYAP dosyası da durur (K-METIN 2, 31.12.2026)
+    expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'FAIZ_METNI_ONAY_BEKLIYOR'));
     await metinOnayla(prisma, tenantId, adminId, 'FAIZ_KALEM_KALEM');
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'ÜRETİLDİ'));
     const { content } = json(await send(talepYollari(id)[0]));
     for (const part of ['1) 777,43 TL (', 'YILLIK %24,00 (YASAL) değişen oranlarda faiz; 2) 61,17 TL (', 'YILLIK %40,00 (TİCARİ) değişen oranlarda faiz.']) expect(content).toContain(part);
     await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'PRINCIPAL', interestType: 'YASAL' }, data: { interestRate: 40 } });
     expect(await sonuc(talepYollari(id))).toEqual(hepsi(talepYollari(id), 'TAKIP_UYAP_FARKI'));
-    await metinOnayiniGeriAl(prisma, tenantId, adminId);
+    await metinOnayiniGeriAl(prisma, tenantId, adminId, ...DEGISKEN_METINLER);
   });
 
   it('yalnız yan alacakta ticari faiz: kod kapısı değil, karma dosyanın onay bekleyen cümlesi durdurur (soru 53-A)', async () => {

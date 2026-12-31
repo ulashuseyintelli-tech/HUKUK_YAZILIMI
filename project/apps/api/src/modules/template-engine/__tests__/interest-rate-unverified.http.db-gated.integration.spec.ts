@@ -13,6 +13,7 @@ import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -104,6 +105,7 @@ describeWithDisposableDb('Doğrulanmamış faiz oranı belgeye basılmaz (HTTP +
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `oran-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
+    await metinOnayla(prisma, tenantId, adminId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     clientId = (
       await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
     ).id;

@@ -12,6 +12,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -58,6 +59,7 @@ describeDb('23-A — takip talebi / UYAP farkı (HTTP + DB)', () => {
       (await prisma.user.create({ data: { tenantId: tenant, email: `fark-${ad}-${suffix}@example.test`, name: 'Sentetik', surname: ad, role: role as never } })).id;
     users.yonetici = await user('Yonetici', 'ADMIN');
     users.avukat = await user('Avukat', 'ADMIN');
+    await metinOnayla(prisma, tenantId, users.yonetici, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     users.pasifAvukat = await user('Pasif', 'ADMIN');
     users.izleyici = await user('Izleyici', 'VIEWER');
     users.yabanci = await user('Yabanci', 'ADMIN', yabanciTenant);

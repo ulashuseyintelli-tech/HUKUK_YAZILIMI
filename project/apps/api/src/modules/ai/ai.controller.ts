@@ -7,6 +7,7 @@ import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CLIENT_FINANCE_SCOPE_DENIED, financeVisibleCaseIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { readApprovedTexts } from '../template-engine/document-text-approval';
 import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
@@ -127,6 +128,7 @@ export class AiController {
   // Şablon bazlı doküman oluştur
   @Post('document/template/:templateCode')
   async generateFromTemplate(
+    @Request() req: any,
     @Param('templateCode') templateCode: string,
     @Body() body: { variables: Record<string, string> },
     @Res() res: Response,
@@ -134,6 +136,7 @@ export class AiController {
     const document = await this.aiDocumentService.generateFromTemplate(
       templateCode,
       body.variables,
+      this.prisma ? await readApprovedTexts(this.prisma, req.user.tenantId) : new Set(),
     );
 
     if (document.buffer) {

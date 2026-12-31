@@ -29,6 +29,7 @@ import {
   type TemplateTotalsCurrencyItem,
   type TemplateTotalsLabel,
 } from '../template-totals-currency';
+import { onayliMetinler } from '../../../../test/belge-metni-onayi';
 import { sentetikOran } from './sentetik-oran';
 
 // Soru 6-A: bu dosyanın konusu faiz oranı değildir; doğrulanmış oran satırı sentetik kaynaktan gelir. Kapalı durum: interest-rate-unverified spec'i.
@@ -322,6 +323,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       caseLease: { findFirst: jest.fn(async () => null) },
       formType: { findUnique: jest.fn(async () => null) },
       documentArtifact: artifact,
+      documentTextApproval: onayliMetinler, // burada sınanan toplam denetimidir; onaysız metin belge-metni-onayi testindedir
     };
     const rateProvider = sentetikOran();
     const service = new TemplateEngineService(prisma, rateProvider, audit as any);

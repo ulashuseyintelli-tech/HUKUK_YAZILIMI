@@ -67,7 +67,7 @@ export default function DocumentTextsPage() {
               <span className={`rounded px-2 py-0.5 text-xs ${STATUS[row.durum].className}`}>{STATUS[row.durum].label}</span>
             </div>
             <p className="mt-1 text-gray-600">{row.neZaman}. {row.onaysizkenBelgeDurur ? "Onaylanana kadar bu durumdaki belge çıkmaz." : "Onaylanana kadar belge bu açıklama olmadan çıkar."}</p>
-            <blockquote className="mt-2 border-l-4 border-gray-300 bg-gray-50 p-3">{row.ornek}</blockquote>
+            <blockquote className="mt-2 border-l-4 border-gray-300 bg-gray-50 p-3 whitespace-pre-line">{row.ornek}</blockquote>
             <p className="mt-1 text-xs text-gray-500">{`Dayanak: ${row.dayanak}. Sürüm: ${row.surum}`}</p>
             {list.kararVerebilir && (
               <div className="mt-2 flex flex-wrap items-center gap-2">

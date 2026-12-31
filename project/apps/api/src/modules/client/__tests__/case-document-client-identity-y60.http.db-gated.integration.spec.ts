@@ -13,6 +13,7 @@ import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp, scopeFlag } from '../../../../test/p3-scope-world';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditModule } from '../../audit/audit.module';
@@ -123,6 +124,7 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
     for (const [key, role] of [['assigned', 'USER'], ['unassigned', 'USER'], ['admin', 'ADMIN'], ['viewer', 'VIEWER']] as const) {
       users[key] = (await prisma.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'Y60', role } })).id;
     }
+    await metinOnayla(prisma, tenantId, users.admin); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     newClient = async (data: object) => (await prisma.client.create({ data: { tenantId, ...data } as never })).id;
     person = await newClient({ type: 'INDIVIDUAL', name: 'Sentetik Kişi', displayName: 'Sentetik Kişi', firstName: 'Sentetik', lastName: 'Kişi', tckn: TCKN, identityNo: TCKN });
     // Türü şirkete dönmüş kayıt: kolonda kalan eski TCKN hiçbir belgeye yazılmaz (K-EK-20).

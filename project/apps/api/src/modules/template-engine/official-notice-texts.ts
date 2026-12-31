@@ -121,7 +121,10 @@ export interface OfficialTextVersion {
 
 const pending = (version: string, digest: string, basis: string): OfficialTextVersion => Object.freeze({ version, digest, approval: 'ONAY_BEKLIYOR', basis });
 
-/** Resmî ihtar metinlerinin sürüm kaydı. Hiçbiri henüz owner onayı almadı (S44-A: "Nihai metinler onayıma sunulsun"). */
+/**
+ * Resmî ihtar metinlerinin sürüm kaydı. Depoda hiçbiri onaylı değildir (S44-A: "Nihai metinler onayıma sunulsun"); onay büro başına
+ * `DocumentTextApproval` kaydıdır ve onay yokken metin hiçbir yoldan basılmaz.
+ */
 export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTextVersion>> = Object.freeze({
   ODEME_EMRI_ILAMSIZ: pending('2026-12-31.1', 'b3e97aa706d95b4a', 'İİK m. 60, 62, 74, 76; Yönetmelik Örnek 7'),
   ODEME_EMRI_KAMBIYO: pending('2026-12-31.2', '2478d03c5a290007', 'İİK m. 74, 75, 76, 168; Yönetmelik Örnek 10'),
@@ -158,19 +161,40 @@ export function officialText(key: OfficialTextKey): string {
 /** Metnin özeti: sürüm artırılmadan metin değiştirilirse kayıtla uyuşmaz. */
 export const officialTextDigest = (key: OfficialTextKey): string => createHash('sha256').update(officialText(key), 'utf8').digest('hex').slice(0, 16);
 
+const TITLES: Readonly<Record<OfficialTextKey, string>> = Object.freeze({
+  ODEME_EMRI_ILAMSIZ: 'Ödeme emri ihtarı: ilamsız takip (Örnek 7)',
+  ODEME_EMRI_KAMBIYO: 'Ödeme emri ihtarı: kambiyo takibi (Örnek 10)',
+  ODEME_EMRI_TASINIR_REHNI: 'Ödeme emri ihtarı: taşınır rehni (Örnek 8)',
+  ODEME_EMRI_IPOTEK: 'Ödeme emri ihtarı: ipotek (Örnek 9)',
+  ODEME_EMRI_IFLAS_ADI: 'Ödeme emri ihtarı: iflas yolu (Örnek 11)',
+  ODEME_EMRI_IFLAS_KAMBIYO: 'Ödeme emri ihtarı: kambiyoda iflas yolu (Örnek 12)',
+  ICRA_EMRI_PARA: 'İcra emri ihtarı: para alacağı (Örnek 4-5)',
+  ICRA_EMRI_NAFAKA: 'İcra emri ihtarı: nafaka (Örnek 4-5)',
+  ICRA_EMRI_IPOTEK: 'İcra emri ihtarı: ipotek (Örnek 6)',
+  ICRA_EMRI_TASINIR_REHNI: 'İcra emri ihtarı: taşınır rehni (Örnek 44)',
+  IHBARNAME_89_1: '89/1 haciz ihbarnamesi ihtarı (Örnek 20)',
+  IHBARNAME_89_2: '89/2 haciz ihbarnamesi ihtarı (Örnek 21)',
+  IHBARNAME_89_3: '89/3 haciz ihbarnamesi ihtarı (Örnek 21/a)',
+});
+
+/// <remarks>Çağrıldığı yerler: documentText() → Ayarlar > Belge Metinleri ve onay bekleyen metin uyarıları.</remarks>
+export const officialTextTitle = (key: OfficialTextKey): string => TITLES[key];
+
 export interface OfficialTextNotice {
   readonly key: OfficialTextKey;
   readonly version: string;
-  readonly approval: OfficialTextVersion['approval'];
+  readonly approval: 'ONAYLI' | OfficialTextVersion['approval'];
   readonly message: string;
 }
 
-/** Belgeyle birlikte ekrana giden sürüm bilgisi. */
+/** Ekrana giden sürüm ve onay bilgisi. `approved`: büronun bu sürüme verdiği geçerli onay (`readApprovedTexts`). */
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - DocumentTemplateService.findOfficialTextNotice(), ThirdPartyService.getThirdPartiesWithStatus()
 /// </remarks>
-export function officialTextNotice(key: OfficialTextKey): OfficialTextNotice {
-  const { version, approval } = OFFICIAL_TEXT_VERSIONS[key];
-  return { key, version, approval, message: `Bu belgedeki yasal ihtar metni (sürüm ${version}) avukat onayını bekliyor. Onaylanmadan borçluya gönderilecek belge olarak kullanmayın.` };
+export function officialTextNotice(key: OfficialTextKey, approved: boolean): OfficialTextNotice {
+  const { version } = OFFICIAL_TEXT_VERSIONS[key];
+  return approved
+    ? { key, version, approval: 'ONAYLI', message: `Bu belgedeki yasal ihtar metni (sürüm ${version}) onaylı.` }
+    : { key, version, approval: 'ONAY_BEKLIYOR', message: `Bu belge alınamıyor: yasal ihtar metni (sürüm ${version}) onay bekliyor. Metni büronun mali yetki sahibi Belge Metinleri ekranından onaylayabilir.` };
 }

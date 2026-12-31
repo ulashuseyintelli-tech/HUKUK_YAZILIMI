@@ -28,13 +28,24 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
   });
 
   it("belgedeki yasal metin onay bekliyorsa nedeni belge düğmesinin yanında yazar (S44)", async () => {
-    const message = "Bu belgedeki yasal ihtar metni (sürüm sentetik) avukat onayını bekliyor.";
-    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_1" }, noticeText: { message } };
+    const message = "Bu belge alınamıyor: yasal ihtar metni (sürüm sentetik) onay bekliyor.";
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_1" }, noticeText: { approval: "ONAY_BEKLIYOR", message } };
     vi.mocked(api.get).mockImplementation((endpoint: string) =>
       Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [tp] : [] }) as never,
     );
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /89_1 Belgesi/ })).toBeDisabled();
+  });
+
+  it("metin onaylıysa düğme açıktır, uyarı yazmaz (S44)", async () => {
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", ihbarname89_1_date: "2026-02-01T00:00:00.000Z", ihbarnameStatus: { currentStage: "89_1" }, noticeText: { approval: "ONAYLI", message: "Bu belgedeki yasal ihtar metni (sürüm sentetik) onaylı." } };
+    vi.mocked(api.get).mockImplementation((endpoint: string) =>
+      Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [tp] : [] }) as never,
+    );
+    render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
+    expect(await screen.findByRole("button", { name: /89_1 Belgesi/ })).toBeEnabled();
+    expect(screen.queryByRole("note")).toBeNull();
   });
 
   it("önceki ihbarnamenin tarihi yoksa düğme kapalıdır ve hangisinin eksik olduğu yazar (69-A)", async () => {

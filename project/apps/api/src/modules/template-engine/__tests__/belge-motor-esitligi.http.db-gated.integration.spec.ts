@@ -17,6 +17,7 @@ import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -190,6 +191,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
       if (k !== 'c') office[k] = (await db.office.create({ data: { tenantId, name: `BMOTOR ofis ${k}` } })).id;
       admin[k] = (await db.user.create({ data: { tenantId, email: `bmotor-${k}-${suffix}@example.test`, name: 'BMOTOR', surname: k, role: 'ADMIN' } })).id;
+      await metinOnayla(db, tenantId, admin[k], ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
       parties[k] = {
         debtorId: (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu A.Ş.' } as never })).id,
         clientId: (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik Alacaklı', firstName: 'Sentetik', lastName: 'Alacaklı' } as never })).id,

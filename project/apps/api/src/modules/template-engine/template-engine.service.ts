@@ -35,7 +35,7 @@ import {
   type CourtInfo,
   draftPaymentOrderSource,
 } from './case-document-requirements';
-import { executionOrderNoticeText, pledgeExecutionOrderNoticeText } from './official-notice-texts';
+import { executionOrderNoticeText, pledgeExecutionOrderNoticeText, type OfficialTextKey } from './official-notice-texts';
 import { mortgageDeedNature, readPledgeRows, type PledgeInfo } from '../case-collateral/pledge-record';
 import { executionPathLabel, filingExecutionPath, isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNoticeText, pledgePathOf, resolveExecutionOrderPath, resolvePaymentOrderPath, SPECIAL_PATH_TITLES, type ExecutionOrderPath, type PaymentOrderPath, type SpecialPaymentOrderPath } from './payment-order-notice';
 import { hasPendingInterestDeclaration } from './case-output-boundary';
@@ -68,9 +68,9 @@ import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filingInterestOf, readFilingSelection, type FilingInterestLine } from './filing-claims';
 import type { PrintedClaimAmounts } from './payment-order-parity';
 import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE } from './accrued-interest';
-import { previewWordHeader, withPdfPreviewMark, withWordWatermark } from './approval-preview';
-import { DOCUMENT_TEXT_KEYS, type DocumentTextKey } from './document-text-registry';
-import { readApprovedTexts } from './document-text-approval';
+import { PREVIEW_NOTICE, previewWordHeader, withPdfPreviewMark, withWordWatermark } from './approval-preview';
+import { DOCUMENT_TEXT_KEYS, documentTextDigest, type DocumentTextKey } from './document-text-registry';
+import { printedUnderApproval, readApprovedTexts } from './document-text-approval';
 import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
 import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertNoTlInterestInUyapFile, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from './filing-output-gates';
@@ -305,6 +305,8 @@ export interface TemplateData {
   interestSplit?: SplitInterestDemand;
   /** Onay bekleyen taslak ön izlemesi: belgede geçen, onayı aranan metinler. */
   previewTexts?: DocumentTextKey[];
+  /** Belgede basılan resmî ihtarın sürüm kaydı; üretim anahtarına özeti girer. */
+  officialTextKey?: OfficialTextKey;
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -492,7 +494,7 @@ export class TemplateEngineService {
       this.logger.warn(`Sablon bulunamadi: ${templateCode}`);
       return { ...this.generateDefaultTakipTalebi(data), selection };
     }
-    return { title: 'TAKIP TALEBI (ORNEK 1)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
+    return this.markedDraft({ title: 'TAKIP TALEBI (ORNEK 1)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
   }
 
   generateOdemeEmri(data: TemplateData): GeneratedDocument {
@@ -504,7 +506,7 @@ export class TemplateEngineService {
     const templateCode = path === 'KAMBIYO' ? 'ORNEK_7_KAMBIYO' : path === 'ILAMSIZ' ? 'ORNEK_7_ILAMSIZ' : `ODEME_EMRI_${path}`;
     const template = this.templates.get(templateCode);
     const title = path === 'KAMBIYO' ? 'ODEME EMRI (ORNEK 10)' : path === 'ILAMSIZ' ? 'ODEME EMRI (ORNEK 7)' : `ODEME EMRI (ORNEK ${PAYMENT_ORDER_FORM_NUMBERS[path]}, ${asciiUpper(SPECIAL_PATH_TITLES[path])})`;
-    return { title, content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
+    return this.markedDraft({ title, content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
   }
 
   generateIcraEmri(data: TemplateData): GeneratedDocument {
@@ -517,7 +519,7 @@ export class TemplateEngineService {
     const isNafaka = selection.kind === 'NAFAKA';
     const templateCode = isNafaka ? 'ORNEK_5_NAFAKA' : 'ORNEK_4_ILAMLI';
     const template = this.templates.get(templateCode);
-    return { title: isNafaka ? 'NAFAKA ICRA EMRI (ORNEK 4-5)' : 'ICRA EMRI (ORNEK 4-5)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection };
+    return this.markedDraft({ title: isNafaka ? 'NAFAKA ICRA EMRI (ORNEK 4-5)' : 'ICRA EMRI (ORNEK 4-5)', content: this.renderTemplate(template, data), format: 'text', templateCode, selection }, data);
   }
 
   generateHacizTutanagi(data: TemplateData): GeneratedDocument {
@@ -755,6 +757,9 @@ export class TemplateEngineService {
     if (executionOrderPath && executionOrderPath !== 'PARA' && ['XML', 'UDF'].includes(document!.format)) {
       throw new BadRequestException({ code: 'ICRA_EMRI_BELGE_KODU_YOK', message: 'Rehin ve ipotek yolundaki icra emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
     }
+    const officialTextKey: OfficialTextKey | undefined = paymentOrderPath
+      ? `ODEME_EMRI_${paymentOrderPath}`
+      : executionOrderPath && (executionOrderPath === 'PARA' && selection.kind === 'NAFAKA' ? 'ICRA_EMRI_NAFAKA' : `ICRA_EMRI_${executionOrderPath}`);
     // Akit tablosuna dayanan ipotekte ilam yoktur: takip talebinin ilam bölümü boş mahkeme / esas satırıyla basılmaz
     const printedSelection: ProceedingSelection =
       documentType === 'takip-talebi' && selection.kind === 'ILAMLI' && !courtInfo && mortgageDeedNature(pledges) ? { ...selection, kind: 'ILAMSIZ' } : selection;
@@ -778,6 +783,8 @@ export class TemplateEngineService {
     let principalLines: FilingInterestLine[] | undefined;
     const filedRows = rows.map((record) => ({ record, demand: demandItemOf(record) }));
     let texts: ReadonlySet<DocumentTextKey> = new Set();
+    // Büronun geçerli metin onayları. `texts` UYAP biçiminde boş kalır: o biçim onaylı cümleyi zaten taşıyamaz
+    const approved: ReadonlySet<DocumentTextKey> = document?.preview ? new Set(DOCUMENT_TEXT_KEYS) : document || purpose === 'CASE' ? await readApprovedTexts(this.prisma, tenantId) : new Set();
     let previewTexts: DocumentTextKey[] | undefined;
     // Hesap motorunun takip günü sonucu: oran motorun satırından yazılır, motor duruyorsa belge de durur (T-04, T-07)
     let engine: Awaited<ReturnType<typeof readFilingEngine>> = null;
@@ -811,7 +818,7 @@ export class TemplateEngineService {
       // Soru 10-B: UYAP kodu eksikse yalnız UYAP'a yüklenen biçim durur; metin, Word ve PDF öteki bütün kapılardan geçer
       if (interestDemanded) assertNoInterestOnInterest(caseRecord);
       // Onaylı belge metinleri yalnız metin, PDF ve Word'de basılır; UYAP biçimi bu ayrımı taşımaz, onaydan sonra da durur
-      if (interestDemanded && !isUyapFileFormat(document!.format)) texts = document!.preview ? new Set(DOCUMENT_TEXT_KEYS) : await readApprovedTexts(this.prisma, tenantId);
+      if (interestDemanded && !isUyapFileFormat(document!.format)) texts = approved;
       if (interestDemanded) assertNoFxInterestBeforeFiling(interestInfo, texts);
       if (isUyapFileFormat(document!.format)) assertInterestCodesVerified(this.unverifiedCodesOf(interestDemanded, interestInfo, demandItems));
       // Soru 23-A ve 12-A: UYAP dosyasıyla fark varsa takip talebi de, aynı alacağı yazan ödeme / icra emri de çıkmaz
@@ -830,9 +837,9 @@ export class TemplateEngineService {
     if (documentType || purpose === 'PETITION') assertClaimFullyWritten(unwrittenClaim);
     // Soru 13-A: takip öncesi faiz ayrı satır olur, cümle takip gününden başlar. UYAP karşılaştırması ('CASE') kayıttaki ham günü okur.
     let filed = { claims, interestInfo };
-    const interestLines = printsInterest && interestDemanded && !engine?.stop && !isUyapFileFormat(document!.format)
-      ? await interestLinesOf(this.rateProvider, tenantId, caseRecord, filedRows, principalLines ?? (await filingInterestLines(this.prisma, tenantId, caseRecord, claims, selection.kind, { ...interestInfo, itemDemands })), engine, filingDate)
-      : [];
+    const readInterestLines = async () =>
+      interestLinesOf(this.rateProvider, tenantId, caseRecord, filedRows, principalLines ?? (await filingInterestLines(this.prisma, tenantId, caseRecord, claims, selection.kind, { ...interestInfo, itemDemands })), engine, filingDate);
+    const interestLines = printsInterest && interestDemanded && !engine?.stop && !isUyapFileFormat(document!.format) ? await readInterestLines() : [];
     const outputGates = (prints: boolean) => {
       if (collectionStop) throw engineStopError(collectionStop);
       if (interestDemanded) {
@@ -846,22 +853,40 @@ export class TemplateEngineService {
       if (document) filed = written;
       return fx;
     };
+    // Takip talebinin metni onay bekliyorsa aynı alacağı taşıyan UYAP dosyası da durur
+    const assertUyapTextsApproved = async () => {
+      if (!interestDemanded || engine?.stop) return;
+      if (interestSplit && !approved.has('FAIZ_KARMA') && !approved.has('FAIZ_KALEM_KALEM')) throw mixedInterestPendingError(mixedInterestPendingMessage(demandItems), pendingTexts(['FAIZ_KARMA']));
+      const lines = await readInterestLines();
+      const raw = { claims, interestInfo };
+      const plan = filedInterestText({ filed: withFiledInterest(raw, lines, engine, interestSplit), raw, lines, rows: filedRows, engine, split: interestSplit }, approved);
+      const missing = plan.required.filter((key) => !approved.has(key));
+      if (missing.length > 0) throw textPendingError(missing);
+    };
+    const officialPending = officialTextKey && (document!.preview || !approved.has(officialTextKey)) ? [officialTextKey] : [];
     let fxClaim = document ? outputGates(printsInterest) : null;
     let writtenSplit = interestSplit;
     if (interestLines.length > 0) {
       const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
-      const pending = [...new Set([...plan.required, ...plan.explanations])].filter((key) => document!.preview || !texts.has(key));
+      const pending = [...officialPending, ...new Set([...plan.required, ...plan.explanations])];
       if (document!.preview && pending.length === 0) throw noPendingTextError();
-      const missing = plan.required.filter((key) => !texts.has(key));
+      const missing = document!.preview ? [] : [...officialPending, ...plan.required.filter((key) => !texts.has(key))];
       if (missing.length > 0) throw textPendingError(missing);
       filed = { ...filed, interestInfo: plan.info };
       writtenSplit = plan.info.written?.clause ? null : plan.split;
       if (document!.preview) previewTexts = pending;
-    } else if (document?.preview) throw noPendingTextError();
+    } else if (document?.preview) {
+      if (officialPending.length === 0) throw noPendingTextError();
+      previewTexts = officialPending;
+    } else {
+      if (printsInterest && isUyapFileFormat(document!.format)) await assertUyapTextsApproved();
+      if (officialPending.length > 0) throw textPendingError(officialPending);
+    }
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {
       try {
         fxClaim = outputGates(true);
+        await assertUyapTextsApproved();
       } catch (error) {
         if (!(error instanceof BadRequestException)) throw error;
         const { code, message } = error.getResponse() as { code?: string; message?: string };
@@ -974,6 +999,7 @@ export class TemplateEngineService {
       ...(undecidedInterest.length > 0 ? { undecidedInterest } : {}),
       ...(writtenSplit ? { interestSplit: writtenSplit } : {}),
       ...(previewTexts ? { previewTexts } : {}),
+      ...(officialTextKey ? { officialTextKey } : {}),
       ...(interestOutsideItems ? { interestOutsideItems } : {}),
       ...(unwrittenClaim ? { unwrittenClaim } : {}),
       caseType: caseRecord.type || 'ILAMSIZ', 
@@ -1309,8 +1335,33 @@ export class TemplateEngineService {
     // Soru 10-B: UYAP kodu doğrulanmamış faizi isteyen taslağın yalnız XML / UDF biçimi durur
     if (isUyapFileFormat(format)) assertInterestCodesVerified(this.unverifiedCodesOf(demanded, interestInfo, []));
     if (documentType === 'takip-talebi' && format === 'TEXT' && proceedingSelection!.kind === 'KAMBIYO_CEK') assertCheckPenaltyRecorded(claimItems, draft.draftPenaltyNotice);
-    if (documentType !== 'takip-talebi') return { ...draft, interestInfo };
-    return { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) };
+    const resolved: TemplateData = documentType === 'takip-talebi' ? { ...draft, interestInfo, executionPath: filingExecutionPath(draftPaymentOrderSource(data)) } : { ...draft, interestInfo };
+    const texts = this.draftTextsOf(resolved, documentType);
+    if (texts.length === 0) return resolved;
+    const approved = await readApprovedTexts(this.prisma, tenantId);
+    const pending = texts.filter((key) => !approved.has(key));
+    if (pending.length === 0) return resolved;
+    if (isUyapFileFormat(format)) throw textPendingError(pending);
+    return { ...resolved, previewTexts: pending };
+  }
+
+  /** Taslağın basacağı, onaya bağlı metinler; onaysız olan varsa taslak "ONAY BEKLEYEN TASLAK" ibaresiyle çıkar. */
+  /// <remarks>Çağrıldığı yerler: TemplateEngineService.resolveDraftInterest().</remarks>
+  private draftTextsOf(data: TemplateData, documentType: CaseDocumentType): DocumentTextKey[] {
+    const selection = this.resolveSelection(data);
+    const { startsFrom, startDates = [] } = data.interestInfo ?? {};
+    return [
+      ...(documentType === 'odeme-emri' ? [`ODEME_EMRI_${resolvePaymentOrderPath(draftPaymentOrderSource(data), selection)}` as const] : []),
+      ...(documentType === 'icra-emri' ? [selection.kind === 'NAFAKA' ? ('ICRA_EMRI_NAFAKA' as const) : ('ICRA_EMRI_PARA' as const)] : []),
+      ...(startsFrom === 'VADE' ? (['TASLAK_ISLEMIS_FAIZ'] as const) : []),
+      ...(startsFrom === 'DATES' && new Set(startDates.map(({ date }) => date)).size > 1 ? (['FAIZ_VADELERI_FARKLI'] as const) : []),
+    ];
+  }
+
+  /** Kaydedilmemiş taslağın metnine onay ibaresini ekler; dosya belgesinde metin onaysızsa buraya hiç gelinmez. */
+  /// <remarks>Çağrıldığı yerler: generateTakipTalebi(), generateOdemeEmri(), generateIcraEmri().</remarks>
+  private markedDraft(document: GeneratedDocument, data: TemplateData): GeneratedDocument {
+    return data.isDraft && data.previewTexts ? { ...document, content: `${PREVIEW_NOTICE}\n\n${document.content}` } : document;
   }
 
   /** Toplamın altına yazılan döviz satırları ve taslak notları; TL dosyanın belgesinde ve dilekçede boştur. */
@@ -2412,7 +2463,8 @@ Borclu: ............................    Yediemin: ..............................
    */
   async generateTakipTalebiWord(data: TemplateData): Promise<Buffer> {
     // K3-L Faz 2: istemci verisi → normalize (tip takma adları, unvan, toplamlar sunucuda) + TASLAK işareti
-    return this.generateTakipTalebiWordFormatted(this.asDraft(data));
+    const word = await this.generateTakipTalebiWordFormatted(this.asDraft(data));
+    return data.previewTexts ? withWordWatermark(word) : word;
   }
 
   /**
@@ -4232,6 +4284,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       ...(data.executionOrderPath ? { executionOrderPath: data.executionOrderPath } : {}),
       interestInfo: data.interestInfo,
       ...(data.fxClaim ? { fxClaim: data.fxClaim } : {}),
+      ...(data.officialTextKey ? { officialText: documentTextDigest(data.officialTextKey) } : {}),
       instrumentInfos: data.instrumentInfos ?? null,
       courtInfo: data.courtInfo ?? null,
       leaseInfo: data.leaseInfo ?? null,
@@ -4271,6 +4324,17 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     return items.length === 0 || items.some((item) => isInterestClaimType(item.itemType) || item.interestAccrualStatus !== 'NO_INTEREST');
   }
 
+  /// <remarks>Çağrıldığı yerler: TemplateEngineService.downloadArtifact().</remarks>
+  private async storedTextsApproved(artifact: { documentType: string; caseId: string; createdAt: Date }, tenantId: string): Promise<boolean> {
+    const type = String(artifact.documentType);
+    if (type === 'TAKIP_TALEBI') {
+      const accrues = await this.prisma.claimItem.count({ where: { caseId: artifact.caseId, tenantId, interestAccrualStatus: 'ACCRUES' } });
+      return accrues === 0 || printedUnderApproval(this.prisma, tenantId, ['ISLEMIS_FAIZ'], artifact.createdAt);
+    }
+    const official = /ODEME_EMRI|ICRA_EMRI|IHBARNAME/.exec(type)?.[0];
+    return !official || printedUnderApproval(this.prisma, tenantId, DOCUMENT_TEXT_KEYS.filter((key) => key.startsWith(official)), artifact.createdAt);
+  }
+
   /**
    * Artifact'ı indir
    */
@@ -4288,6 +4352,13 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       return null;
     }
     const interestUnverified = await this.mayCarryUnverifiedInterest(artifact.caseId, tenantId);
+    // Metin onayından önce basılmış dosyadaki ihtar ya da işlemiş faiz satırı onaylı sayılmaz
+    if (!(await this.storedTextsApproved(artifact, tenantId))) {
+      throw new BadRequestException({
+        code: 'ESKI_BELGE_METNI_ONAYSIZ',
+        message: 'Bu belge, içindeki metnin bugünkü onayından önce üretilmiş; metnin onaylı olup olmadığı bilinmediği için indirilemiyor. Belgeyi dosya sayfasından yeniden alın.',
+      });
+    }
     
     try {
       const fs = await import('fs/promises');

@@ -53,7 +53,11 @@ export function SavedCaseDocuments({ caseId }: { caseId: string }) {
     setMessage(null);
     try {
       const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/documents/${document_.id}/download`, { headers: headers() });
-      if (!response.ok) throw new Error(String(response.status));
+      if (!response.ok) {
+        const reason = await response.json().catch(() => null);
+        setMessage(reason?.code === "ESKI_BELGE_METNI_ONAYSIZ" ? reason.message : "Kayıtlı belge indirilemedi.");
+        return;
+      }
       const warned = response.headers.get("X-Faiz-Uyari") === UNVERIFIED_INTEREST_CODE;
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");

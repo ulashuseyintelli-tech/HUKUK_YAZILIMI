@@ -5,8 +5,10 @@
  * Metni değiştiren `version`'ı da artırır; eski sürüm onay geçmişinde kalır. Onayın kendisi veritabanındadır (`DocumentTextApproval`).
  */
 import { createHash } from 'node:crypto';
+import { OFFICIAL_TEXT_VERSIONS, officialText, officialTextTitle, type OfficialTextKey } from './official-notice-texts';
 
-export const DOCUMENT_TEXT_KEYS = [
+/** Faiz ve alacak cümleleri; parçaları aşağıdadır. */
+const WRITTEN_TEXT_KEYS = [
   'FAIZ_KARMA',
   'FAIZ_VADELERI_FARKLI',
   'FAIZ_KALEM_KALEM',
@@ -14,10 +16,17 @@ export const DOCUMENT_TEXT_KEYS = [
   'FAIZ_DONEMLI_ORAN',
   'FAIZ_ORAN_DONEMLERI',
   'DOVIZ_TL_IKI_DONEM',
+  'ISLEMIS_FAIZ',
+  'TASLAK_ISLEMIS_FAIZ',
 ] as const;
-export type DocumentTextKey = (typeof DOCUMENT_TEXT_KEYS)[number];
+export type WrittenTextKey = (typeof WRITTEN_TEXT_KEYS)[number];
+export type DocumentTextKey = WrittenTextKey | OfficialTextKey;
 
-interface DocumentTextDefinition {
+/** Onay isteyen bütün metinler: yukarıdaki cümleler ile ödeme emri, icra emri ve 89 ihbarnamelerinin yasal ihtarları (S44-A). */
+export const DOCUMENT_TEXT_KEYS: readonly DocumentTextKey[] = [...WRITTEN_TEXT_KEYS, ...(Object.keys(OFFICIAL_TEXT_VERSIONS) as OfficialTextKey[])];
+export const isOfficialTextKey = (key: DocumentTextKey): key is OfficialTextKey => key in OFFICIAL_TEXT_VERSIONS;
+
+interface ApprovableText {
   readonly version: string;
   readonly title: string;
   /** Metnin ne zaman basıldığı; onay ekranında gösterilir. */
@@ -25,10 +34,12 @@ interface DocumentTextDefinition {
   readonly basis: string;
   /** Metin onaysızken belge onsuz da doğruysa belge durmaz; yalnız bu açıklama yazılmaz. */
   readonly explanationOnly?: true;
+}
+interface DocumentTextDefinition extends ApprovableText {
   readonly parts: Readonly<Record<string, string>>;
 }
 
-const define = <T extends Record<DocumentTextKey, DocumentTextDefinition>>(texts: T): T => texts;
+const define = <T extends Record<WrittenTextKey, DocumentTextDefinition>>(texts: T): T => texts;
 
 export const DOCUMENT_TEXTS = define({
   FAIZ_KARMA: {
@@ -112,12 +123,33 @@ export const DOCUMENT_TEXTS = define({
       itemSeparator: '; ',
     },
   },
+  ISLEMIS_FAIZ: {
+    version: '2026-12-31.1',
+    title: 'İşlemiş faiz satırı',
+    usedWhen: 'Faiz takip gününden önce başlıyorsa, takip gününe kadar işlemiş faiz ayrı alacak satırı olarak yazılır',
+    basis: 'Soru 13-A',
+    parts: { row: 'İşlemiş faiz ({baslangic} - {bitis})' },
+  },
+  TASLAK_ISLEMIS_FAIZ: {
+    version: '2026-12-31.1',
+    title: 'Taslakta işlemiş faiz notu',
+    usedWhen: 'Kaydedilmemiş takip talebi taslağında faiz vadeden isteniyorsa',
+    basis: 'Soru 13-A',
+    parts: { note: 'Taslakta vadeden takip gününe kadar işlemiş faizin tutarı yoktur; dosya kaydedilince belgeye ayrı alacak kalemi olarak yazılır.' },
+  },
 });
 
-export const documentText = (key: DocumentTextKey): DocumentTextDefinition => DOCUMENT_TEXTS[key];
+/// <remarks>Çağrıldığı yerler: isTextApproved(), DocumentTextApprovalService (liste ve karar), textPendingError(), pendingTexts().</remarks>
+export function documentText(key: DocumentTextKey): ApprovableText {
+  if (!isOfficialTextKey(key)) return DOCUMENT_TEXTS[key];
+  const { version, basis } = OFFICIAL_TEXT_VERSIONS[key];
+  return { version, basis, title: officialTextTitle(key), usedWhen: 'Bu belgenin borçluya ya da üçüncü kişiye bildirdiği yasal süre ve sonuçlar; belge bu metin onaylanmadan hiçbir biçimde alınamaz' };
+}
 
 /** Metnin değişmez kimliği: parçaların adı ve harfi harfine içeriği. */
+/// <remarks>Çağrıldığı yerler: isTextApproved(), DocumentTextApprovalService, TemplateEngineService.generateDataHash().</remarks>
 export function documentTextDigest(key: DocumentTextKey): string {
+  if (isOfficialTextKey(key)) return createHash('sha256').update(JSON.stringify([key, officialText(key)])).digest('hex');
   const parts = Object.entries(DOCUMENT_TEXTS[key].parts).sort(([a], [b]) => (a < b ? -1 : 1));
   return createHash('sha256').update(JSON.stringify([key, parts])).digest('hex');
 }

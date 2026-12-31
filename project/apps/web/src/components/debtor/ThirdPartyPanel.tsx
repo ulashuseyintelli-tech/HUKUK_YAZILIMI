@@ -71,7 +71,7 @@ interface ThirdParty {
   responseContent?: string;
   ihbarnameStatus?: IhbarnameStatus;
   /** S44: bu aşamanın belgesindeki yasal metnin sürümü ve onay durumu. */
-  noticeText?: { message: string } | null;
+  noticeText?: { approval: "ONAYLI" | "ONAY_BEKLIYOR"; message: string } | null;
 }
 
 // DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2: 5 kanonik statü (bkz.
@@ -122,6 +122,9 @@ const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
   ...((stage === "89_2" || stage === "89_3") && !tp.ihbarname89_1_date ? ["89/1"] : []),
   ...(stage === "89_3" && !tp.ihbarname89_2_date ? ["89/2"] : []),
 ];
+
+/** S44: yasal metni onaysız ihbarname üretilmez; sunucu da durdurur. */
+const isTextPending = (tp: ThirdParty): boolean => Boolean(tp.noticeText && tp.noticeText.approval !== "ONAYLI");
 
 interface ThirdPartyPanelProps {
   caseDebtorId: string;
@@ -601,11 +604,11 @@ interface OcrExternalCaseResult {
                         {status.currentStage.replace("_", "/")} belgesi oluşturulamıyor: {missingNoticeDates(tp, status.currentStage).join(" ve ")} ihbarnamesinin tarihi girilmemiş.
                       </p>
                     )}
-                    {tp.noticeText && <p role="note" className="text-xs text-amber-700">{tp.noticeText.message}</p>}
+                    {isTextPending(tp) && <p role="note" className="text-xs text-amber-700">{tp.noticeText?.message}</p>}
                     {status.currentStage !== "NONE" && (
                       <button
                         type="button"
-                        disabled={missingNoticeDates(tp, status.currentStage).length > 0}
+                        disabled={missingNoticeDates(tp, status.currentStage).length > 0 || isTextPending(tp)}
                         onClick={() => handleGenerateIhbarname(tp, status.currentStage)}
                         className="px-3 py-1.5 bg-purple-500 text-white text-xs rounded-lg hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1"
                       >

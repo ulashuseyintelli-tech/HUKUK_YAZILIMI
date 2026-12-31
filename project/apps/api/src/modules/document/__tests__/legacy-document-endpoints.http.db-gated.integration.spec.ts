@@ -14,6 +14,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { paymentOrderNoticeText } from '../../template-engine/payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { extractPdfText, readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -100,6 +102,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     adminId = (
       await prisma.user.create({ data: { tenantId, email: `eskibelge-${suffix}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })
     ).id;
+    await metinOnayla(prisma, tenantId, adminId); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     clientId = (
       await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
     ).id;
@@ -270,8 +273,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   it('rehin, ipotek ve iflas dosyasında ödeme emri o yolun süresini yazar; türü belirsizse, icra emrinde ve süresi uymayan kayıtlı şablonda belge durur', async () => {
     const emir = (caseId: string) => ({ pdf: () => get(`/documents/case/${caseId}/payment-order`), metin: () => get(`/template-engine/odeme-emri/case/${caseId}`), xml: () => get(`/template-engine/case/${caseId}/xml?type=odeme-emri`) });
     const sablon = await template('ODEME_EMRI_SURE', 'ODEME_EMRI', 'İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde ödeyin.');
-    const yerTutuculu = await template('ODEME_EMRI_YER_TUTUCU', 'ODEME_EMRI', '{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
-    const rehinAlanli = await template('ODEME_EMRI_REHIN_ALANI', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
+    const yerTutuculu = await template('ODEME_EMRI_YER_TUTUCU', 'ODEME_EMRI', '{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin. {{paymentOrderNotice}}');
+    const rehinAlanli = await template('ODEME_EMRI_REHIN_ALANI', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin. {{paymentOrderNotice}}');
     for (const [data, gunler] of [
       [{ proceedingType: 'MORTGAGE' }, [30, 7]], [{ executionPath: 'IPOTEK' }, [30, 7]], [{ executionPath: 'IFLAS' }, [7]],
       [{ proceedingType: 'BANKRUPTCY', bankruptcyType: 'CAMBIO', executionPath: 'IFLAS' }, [5]],
@@ -288,7 +291,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await codes({ sablon: () => get(`/documents/case/${caseId}/generate/${sablon}`) })).toEqual({ sablon: 'SABLON_SURESI_UYUSMUYOR' });
       if (ipotek) expect(await codes({ sablon: () => get(`/documents/case/${caseId}/generate/${yerTutuculu}`) })).toEqual({ sablon: 'SABLONDA_REHIN_BILGISI_YOK' });
       const dolan = (await get(`/documents/case/${caseId}/generate/${ipotek ? rehinAlanli : yerTutuculu}`).expect(200)).body.content;
-      expect(dolan).toBe(`${ipotek ? '\nREHİN BİLGİSİ:\nRehnedilen: Sentetik taşınmaz\nİpotek belgesi: 05.01.2025\n\n' : ''}${gunler[0]} GÜN içinde ödeyin; ${gunler[1] ?? gunler[0]} GÜN içinde itiraz edin.`);
+      expect(dolan).toBe(`${ipotek ? '\nREHİN BİLGİSİ:\nRehnedilen: Sentetik taşınmaz\nİpotek belgesi: 05.01.2025\n\n' : ''}${gunler[0]} GÜN içinde ödeyin; ${gunler[1] ?? gunler[0]} GÜN içinde itiraz edin. ${paymentOrderNoticeText(ipotek ? 'IPOTEK' : gunler[0] === 5 ? 'IFLAS_KAMBIYO' : 'IFLAS_ADI')}`);
 
       // Takip talebinin 9. maddesi aynı kayıttan: rehin / ipotek / iflas dosyasında "HACİZ" yazmaz
       const yol = gunler[0] === 30 ? 'İPOTEK' : 'İFLAS';
@@ -328,7 +331,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     expect((await post('/template-engine/odeme-emri', taslak)).status).toBe(400);
   });
 
-  it('S46: hazır ihtar alanı dosyanın kendi yolunun paragrafını basar; ekrana metnin sürümü ve onay beklediği gider', async () => {
+  it('S46: hazır ihtar alanı dosyanın kendi yolunun paragrafını basar; ekrana metnin sürümü ve onaylı olduğu gider; elle yazılmış ihtar çıkmaz', async () => {
     const hazir = await template('ODEME_EMRI_HAZIR', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentOrderNotice}}');
     const elle = await template('ODEME_EMRI_ALANLI', 'ODEME_EMRI', '{{pledgeInfo}}\n{{paymentDays}} GÜN içinde ödeyin; {{objectionDays}} GÜN içinde itiraz edin.');
     for (const [data, extra, key, metin] of [
@@ -339,8 +342,8 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       if (data.proceedingType === 'MORTGAGE') await seedMortgage(caseId);
       const { body } = await get(`/documents/case/${caseId}/generate/${hazir}`).expect(200);
       expect(body.content).toMatch(metin);
-      expect(body.officialText).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringContaining('avukat onayını bekliyor') });
-      expect((await get(`/documents/case/${caseId}/generate/${elle}`).expect(200)).body).not.toHaveProperty('officialText');
+      expect(body.officialText).toMatchObject({ key, approval: 'ONAYLI', message: expect.stringMatching(/sürüm .*onaylı/) });
+      expect(await codes({ elle: () => get(`/documents/case/${caseId}/generate/${elle}`) })).toEqual({ elle: 'SABLON_IHTARI_ONAYSIZ' });
     }
   });
 
@@ -497,7 +500,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const kurulum = await template('TAKIP_TALEBI_KURULUM2', 'TAKIP_TALEBI', kurulumMetni());
       const sessiz = await template('TAKIP_TALEBI_SESSIZ', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');
       const digerTur = await template('SENTETIK_DILEKCE', 'DIGER', 'Alacağın 01.02.2026 tarihinden itibaren işleyecek yasal faizi ile birlikte tahsili');
-      const emir = await template('ODEME_EMRI_SESSIZ', 'ODEME_EMRI', 'Asıl Alacak: {{principal}} TL\nİşlemiş Faiz: {{interest}} TL');
+      const emir = await template('ODEME_EMRI_SESSIZ', 'ODEME_EMRI', 'Asıl Alacak: {{principal}} TL\nİşlemiş Faiz: {{interest}} TL\n{{paymentOrderNotice}}');
       // Durumu yazılmamış asıl alacakta talep faizli, UYAP satırı faizsizdir: takip talebi ve ödeme emri şablonu önce farkla durur (soru 23-A, 12-A)
       for (const [data, items, talep] of [[{}, [FAIZLI], KAPALI], [{}, [BELIRSIZ], 'TAKIP_UYAP_FARKI'], [{ principalAmount: 1000 }, [], KAPALI]] as Array<[object, object[], string]>) {
         const caseId = await seedCase({ ...data }, items as Array<Record<string, unknown>>);
@@ -517,7 +520,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     const KOD_UYARI = 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
 
     it('ilamsız seçilmiş ilam kayıtlı dosyada eksik uçlar da uyarır; ilamsız dosyada uyarı yok', async () => {
-      const code = await template('ODEME_EMRI_SENTETIK', 'ODEME_EMRI', 'Tutar: {{principal}} TL');
+      const code = await template('ODEME_EMRI_SENTETIK', 'ODEME_EMRI', 'Tutar: {{principal}} TL {{paymentOrderNotice}}');
       const uyarilar = async (caseId: string) => ({
         emir: (await get(`/documents/case/${caseId}/payment-order`)).headers['x-takip-yolu-uyari'],
         xml: (await get(`/documents/case/${caseId}/uyap-xml`)).headers['x-takip-yolu-uyari'],

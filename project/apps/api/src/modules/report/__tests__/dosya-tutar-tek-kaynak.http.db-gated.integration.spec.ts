@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as request from 'supertest';
+import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
@@ -105,6 +106,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik büro' } })).id;
     userId = (await db.user.create({ data: { tenantId, email: `${ek}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
+    await metinOnayla(db, tenantId, userId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never })).id;
     lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id;
     await db.rateSchedule.create({ data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: ek } });

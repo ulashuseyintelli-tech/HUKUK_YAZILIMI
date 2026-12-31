@@ -32,6 +32,7 @@ import {
 import { ExternalCaseStatusAuthorityService } from "./external-case-status-authority.service";
 import { EXTERNAL_CASE_HAS_FINANCIAL_MOVEMENT, externalCaseReceiptsWhere } from "./external-case-receipts";
 import { GARNISHMENT_NOTICE_PERIODS } from "../legal-deadline/legal-period-rule-matrix"; // 89 süreleri tek tablodan
+import { readApprovedTexts } from "../template-engine/document-text-approval";
 import { officialTextNotice } from "../template-engine/official-notice-texts";
 
 export interface ExternalCaseReceiptInput {
@@ -400,12 +401,13 @@ export class ThirdPartyService {
    */
   async getThirdPartiesWithStatus(tenantId: string, caseDebtorId: string) {
     const thirdParties = await this.getThirdPartiesForCaseDebtor(tenantId, caseDebtorId);
-    
+    const approved = await readApprovedTexts(this.prisma, tenantId);
+
     return thirdParties.map(tp => {
       const ihbarnameStatus = this.getIhbarnameStatus(tp);
       const { currentStage: stage } = ihbarnameStatus;
       // S44: bu aşamanın belgesindeki yasal metnin sürümü ve onay durumu
-      return { ...tp, ihbarnameStatus, noticeText: stage === "NONE" || stage === "COMPLETED" ? null : officialTextNotice(`IHBARNAME_${stage}`) };
+      return { ...tp, ihbarnameStatus, noticeText: stage === "NONE" || stage === "COMPLETED" ? null : officialTextNotice(`IHBARNAME_${stage}`, approved.has(`IHBARNAME_${stage}`)) };
     });
   }
 

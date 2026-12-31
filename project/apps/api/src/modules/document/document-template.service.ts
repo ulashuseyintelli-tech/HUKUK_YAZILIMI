@@ -1,4 +1,5 @@
 import { assertStoredPeriodsMatch, paymentOrderPeriodVariables, PERIOD_PLACEHOLDER } from '../template-engine/payment-order-notice';
+import { assertTextsApproved } from '../template-engine/document-text-approval';
 import { officialTextNotice, type OfficialTextNotice } from '../template-engine/official-notice-texts';
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath, readPaymentOrderPledge } from '../template-engine/case-output-boundary';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
@@ -97,6 +98,16 @@ interface StoredTemplate {
   readonly category: unknown;
   readonly templateContent: string;
 }
+
+const PRINTS_OFFICIAL_NOTICE = /\{\{\s*paymentOrderNotice\s*\}\}/;
+
+/** Kayıtlı ödeme / icra emri şablonunda elle yazılmış ihtar: metni onay kaydında yoktur, onaylı sayılamaz. */
+/// <remarks>Çağrıldığı yerler: DocumentTemplateService.generateDocument().</remarks>
+const storedNoticeUnapprovedError = (): BadRequestException =>
+  new BadRequestException({
+    code: 'SABLON_IHTARI_ONAYSIZ',
+    message: 'Belge üretilmedi: kayıtlı şablonun yasal ihtarı elle yazılmış; bu metin onaylı belge metinleri arasında değil. Belgeyi dosya sayfasından alın ya da ödeme emri şablonunda elle yazılmış ihtarın yerine {{paymentOrderNotice}} alanını kullanın.',
+  });
 
 const printsAmounts = (content: string): boolean => /\{\{(?:principal|interest|expenses|total)\b/.test(content);
 
@@ -475,9 +486,9 @@ export class DocumentTemplateService {
   /// - DocumentController.generateFromTemplate()
   /// </remarks>
   async findOfficialTextNotice(caseId: string, tenantId: string, template: { templateContent: string }): Promise<OfficialTextNotice | null> {
-    if (!/\{\{\s*paymentOrderNotice\s*\}\}/.test(template.templateContent)) return null;
+    if (!PRINTS_OFFICIAL_NOTICE.test(template.templateContent)) return null;
     const path = await readPaymentOrderPath(this.prisma, caseId, tenantId);
-    return path && officialTextNotice(`ODEME_EMRI_${path}`);
+    return path && officialTextNotice(`ODEME_EMRI_${path}`, true); // belge üretildi: onay generateDocument() içinde arandı
   }
 
   // Belge üret
@@ -492,6 +503,7 @@ export class DocumentTemplateService {
     const isProceeding = isCaseProceedingTemplate(template);
     let outputStop: { code: string; message: string } | null = null;
     let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays' | 'paymentOrderNotice' | 'pledgeInfo'> | undefined;
+    let officialText: Parameters<typeof assertTextsApproved>[2] = [];
     if (isProceeding) {
       await assertCaseOutputAllowed(this.prisma, caseId, tenantId);
       if (String(template.category) === 'ODEME_EMRI' || template.code.includes('ODEME_EMRI')) {
@@ -499,6 +511,7 @@ export class DocumentTemplateService {
         if (path) {
           assertStoredPeriodsMatch(template.templateContent, path);
           periods = paymentOrderPeriodVariables(path);
+          officialText = [`ODEME_EMRI_${path}`];
           const pledge = await readPaymentOrderPledge(this.prisma, caseId, tenantId);
           if (pledge) {
             if (!/\{\{\s*pledgeInfo\s*\}\}/.test(template.templateContent)) {
@@ -515,6 +528,10 @@ export class DocumentTemplateService {
       }
     }
     if (!periods && PERIOD_PLACEHOLDER.test(template.templateContent)) throw templateNotSuitable('ödeme ve itiraz süresi alanları yalnız ödeme emri şablonunda kullanılabilir.');
+    if (isProceeding && !isTakipTalebiTemplate(template)) {
+      if (!PRINTS_OFFICIAL_NOTICE.test(template.templateContent)) throw storedNoticeUnapprovedError();
+      await assertTextsApproved(this.prisma, tenantId, officialText);
+    }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
     const variables: TemplateVariables = {
       ...(await this.prepareVariablesFromCase(
