@@ -21,8 +21,10 @@ const OWN_KEY = [
   'modules/client/client.service.ts', 'modules/debtor/debtor.service.ts', 'modules/expense-request/expense-task-assignee.ts',
   'modules/task/operational-task-reopen.ts', 'modules/tebligat/tk212-review-task.ts',
 ];
-/** Durum yazmaz: yükseltme düzeyi / son bildirim alanları; zamanlayıcı yalnız kendi eski hatırlatmasının `dedupeKey`'ini. */
-const NO_STATUS = ['modules/escalation/case-task-escalation.service.ts', 'modules/escalation/operational-escalation.service.ts', 'modules/scheduler/scheduler.service.ts'];
+/** Yalnız yükseltme düzeyi / son bildirim alanlarını yazar. */
+const NO_STATUS = ['modules/escalation/case-task-escalation.service.ts', 'modules/escalation/operational-escalation.service.ts'];
+/** Yalnız kaynağı boş eski hatırlatmanın `dedupeKey`'ini yazar; zamanaşımı görevinin anahtarı dolu olduğundan ona erişemez. */
+const KEY_ONLY = ['modules/scheduler/scheduler.service.ts'];
 /** Herhangi bir görevi yazabilir; şartı kendisi arar (atama servisi TaskService.update'in yazım adımıdır). */
 const GENERIC = ['modules/expense-request/expense-task-link.ts', 'modules/task/task-assignment.service.ts', 'modules/task/task.service.ts'];
 
@@ -30,11 +32,20 @@ describe('zamanaşımı görevini kapatabilen yollar', () => {
   const writers = files(SRC).filter((path) => WRITES.test(read(path)));
 
   it('görev satırına yazan dosyaların listesi değişmedi', () => {
-    expect(writers.map(name).filter((path) => !path.startsWith('scripts/')).sort()).toEqual([...OWN_KEY, ...NO_STATUS, ...GENERIC].sort());
+    expect(writers.map(name).filter((path) => !path.startsWith('scripts/')).sort()).toEqual([...OWN_KEY, ...NO_STATUS, ...KEY_ONLY, ...GENERIC].sort());
   });
 
-  it('yükseltme motorları ve zamanlayıcı görev durumu yazmaz', () => {
+  it('yükseltme motorları görev durumu yazmaz', () => {
     for (const path of NO_STATUS) expect(read(join(SRC, path))).not.toMatch(/\.task\.update\(\{[^}]*data: \{[^}]*status:/);
+  });
+
+  it('hatırlatma zamanlayıcısı yalnız kaynağı boş görevin kaynağını yazar', () => {
+    for (const path of KEY_ONLY) {
+      const source = read(join(SRC, path));
+      expect(source.match(new RegExp(WRITES.source, 'g'))).toHaveLength(1);
+      expect(source).toMatch(/const legacy = await this\.db\.task\.findFirst\(\{\s*where: \{ \.\.\.open, dedupeKey: null, /);
+      expect(source).toContain('this.db.task.update({ where: { id: legacy.id }, data: { dedupeKey: newTaskKey(source) } })');
+    }
   });
 
   it('kullanıcının üç kapatma yolu (tamamlama, kontrol onayı, iptal) ve masraf otomatiği şartı arar', () => {
