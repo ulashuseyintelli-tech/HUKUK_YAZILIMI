@@ -144,6 +144,14 @@ describe('buildCaseInstrumentData', () => {
     expect(at(OcrInstrumentInputType.SENET, '2026-03-02')).toBeNull();
   });
 
+  it('ibraz günü saatli ya da olağan dışı yazılsa da Türkiye takvimindeki gün denetlenir ve o gün yazılır', () => {
+    const cek = (dueDate: string) => input({ type: OcrInstrumentInputType.CEK, dueDate });
+    for (const ileri of ['2026-03-01T23:30:00-05:00', '2026-03-01T22:30:00.000Z', '+2099-01-01']) expect([ileri, caseInstrumentRejectionReason(cek(ileri), '2026-03-01')]).toEqual([ileri, 'PRESENTMENT_DAY_IN_FUTURE']);
+    expect(caseInstrumentRejectionReason(cek('2026-02-30'), '2026-03-01')).toBe('PRESENTMENT_DAY_INVALID');
+    expect(caseInstrumentRejectionReason(cek('2026-02-28T22:30:00.000Z'), '2026-03-01')).toBeNull();
+    expect(buildCaseInstrumentData('t1', 'c1', cek('2026-02-28T22:30:00.000Z'), InstrumentType.CEK).presentmentDate).toEqual(new Date('2026-03-01'));
+  });
+
   it('K2 tarih: SENET → maturityDate (presentmentDate null)', () => {
     const data = buildCaseInstrumentData('t1', 'c1', input({ type: OcrInstrumentInputType.SENET, dueDate: '2026-03-01' }), InstrumentType.SENET);
     expect(data.maturityDate).toEqual(new Date('2026-03-01'));

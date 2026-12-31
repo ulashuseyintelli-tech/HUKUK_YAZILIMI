@@ -80,9 +80,11 @@ async function hasUnledgeredForeignPayment(db: Prisma.TransactionClient, scope: 
   const caseCurrency = (await db.case.findFirst({ where: { id: scope.caseId, tenantId: scope.tenantId }, select: { currency: true } }))?.currency || 'TRY';
   const foreign = collections.filter((row) => (row.currency || caseCurrency) !== caseCurrency);
   if (foreign.length === 0) return false;
-  const ledger = await db.ledgerEntry.findMany({ where: { ...scope, ...LIVE_LEDGER_PAYMENT }, select: { collectionId: true } });
-  const posted = new Set(ledger.map((row) => row.collectionId));
-  return ledger.length > 0 && foreign.some((row) => !posted.has(row.id));
+  // Motorla aynı kaynak seçimi: iptal edilmiş ödeme ya da ters kayıt da dosyayı defterden okutur
+  const usesLedger = await db.ledgerEntry.count({ where: { ...scope, status: 'CONFIRMED', entryType: { in: ['PAYMENT', 'REVERSAL'] } } });
+  if (usesLedger === 0) return false;
+  const posted = new Set((await db.ledgerEntry.findMany({ where: { ...scope, ...LIVE_LEDGER_PAYMENT }, select: { collectionId: true } })).map((row) => row.collectionId));
+  return foreign.some((row) => !posted.has(row.id));
 }
 
 /**
@@ -93,6 +95,8 @@ async function hasUnledgeredForeignPayment(db: Prisma.TransactionClient, scope: 
  * Çağrıldığı yerler:
  * - SummaryEngineService.caseAllocationVerified() → dosya borç raporu, kapak hesabı, borçlu bakiyesi, özet motoru
  * - CasePaymentPreviewService.readCurrentOutstanding() → ödeme ön izlemesi
+ * - readCaseDocumentAmounts() → belgelerdeki kalan borç
+ * - ClientStatementService.loadAccruedInterest() → ekstredeki ödenmemiş faiz bilgisi
  * </remarks>
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }): Promise<boolean> {

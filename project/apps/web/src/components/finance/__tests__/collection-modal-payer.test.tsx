@@ -140,7 +140,7 @@ describe("CollectionModal hesabına ödeme yapılan borçlu (K3-L)", () => {
     render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
     fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
-    await waitFor(() => expect(document.body.textContent).toMatch(/ödeme günündeki kur.*yazılana kadar kalan borç gösterilmez/));
+    await waitFor(() => expect(document.body.textContent).toMatch(/kuru bu dosyada henüz yazılamıyor.*kalan borç hesaplanamaz.*Ödeme iptal edilirse hesap geri gelir/));
     expect(document.body.textContent).not.toMatch(/PAYMENT_DAY_RATE/);
   });
 

@@ -104,7 +104,7 @@ describe('exportedClaims', () => {
     expect(satirlar([due('d1', 100, asil), due('d2', 7, { type: 'INTEREST', interestStartDate: donem.interestStartDate })], [])[1]).toMatchObject(faizsiz);
     expect(xml({})).toMatchObject(faizsiz);
     expect(xml({ interestAccrualStatus: 'NO_INTEREST' })).toMatchObject(faizsiz);
-    for (const istek of [{ interestType: 'YASAL' }, { interestRate: 9 }, { interestAccrualStatus: 'ACCRUES' }]) {
+    for (const istek of [{ interestType: 'YASAL' }, { interestRate: 9 }, { interestAccrualStatus: 'ACCRUES' }, { interestRateSchedule: [{ kind: 'TEMERRUT', annualRatePercent: 40 }] }, { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' }]) {
       expect(xml(istek).interestStartDate).toBe('2026-06-01');
       expect(satirlar([], [item('asil', 100, asil), item('x', 7, { itemType: 'INTEREST', ...donem, ...istek })])[1].interestStartDate).not.toBeNull();
     }

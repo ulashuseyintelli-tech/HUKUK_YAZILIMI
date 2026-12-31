@@ -41,6 +41,24 @@ export function sumConfirmedCollections<T extends CollectionStatusLike & { amoun
 }
 
 /**
+ * Onaylı tahsilatın dosya borcuna oranında kullanılacak toplam. Başka para biriminden onaylı tahsilat varsa null: tutarlar
+ * çevrilmeden toplanmaz, oran bilinmiyor sayılır.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - RiskService.calculateCollectionScore()
+///  - AutomationService.calculateRiskScore()
+/// </remarks>
+export function sumConfirmedInCaseCurrency<T extends CollectionStatusLike & { amount: unknown; currency?: string | null }>(
+  collections: readonly T[] | null | undefined,
+  caseCurrency: string | null | undefined,
+): number | null {
+  const own = caseCurrency || 'TRY';
+  if (filterConfirmedCollections(collections).some((c) => (c.currency || own) !== own)) return null;
+  return sumConfirmedCollections(collections);
+}
+
+/**
  * K3-L — mahsubu BEKLETİLEN tahsilat (CollectionAllocationHold HELD). İlişki YÜKLENMEDİYSE false (çağıran
  * `allocationHold: { select: { status: true } }` ile yüklemelidir).
  *

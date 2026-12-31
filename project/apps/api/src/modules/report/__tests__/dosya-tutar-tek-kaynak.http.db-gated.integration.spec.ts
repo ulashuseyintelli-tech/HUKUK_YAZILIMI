@@ -20,8 +20,10 @@ import { BalanceDisplayShadowDiffModule } from '../../balance-display-shadow-dif
 import { CaseModule } from '../../case/case.module';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ClientModule } from '../../client/client.module';
+import { ClientStatementService } from '../../client-statement/client-statement.service';
 import { CollectionModule } from '../../collection/collection.module';
 import { DocumentModule } from '../../document/document.module';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { InterestEngineModule } from '../../interest-engine/interest-engine.module';
 import { FactStoreService } from '../../policy-engine/fact-store';
 import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
@@ -322,10 +324,12 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     const { caseId } = await dosyaKur({ ad: 'kapanan', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: tamOdeme, hesaplanir: true }, 100);
     expect((await kuralMotoru(caseId)).kapat).toBe(true);
     const sonuc: Array<[string, boolean]> = [];
+    expect((await govde(`/collections/check-completion/${caseId}`)).canClose).toBe(true);
     for (const caseStatus of ['HITAM', 'INFAZ', 'FERAGAT', 'SULH']) {
       await db.case.update({ where: { id: caseId }, data: { caseStatus } as never });
       app.get(FactStoreService, { strict: false }).invalidateCache(caseId);
       sonuc.push([caseStatus, (await kuralMotoru(caseId)).kapat]);
+      expect(await govde(`/collections/check-completion/${caseId}`)).toMatchObject({ canClose: false, remainingDebt: 0, message: 'Dosya zaten kapalı.' });
     }
     expect(sonuc).toEqual([['HITAM', false], ['INFAZ', false], ['FERAGAT', false], ['SULH', false]]);
   });
@@ -358,6 +362,41 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     expect((await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`)).balance.remainingDebt).toBeNull();
   });
 
+  /** Müvekkil ekstresinde bu dosya için yazılacak ödenmemiş faiz satırı sayısı. */
+  const ekstreFaizi = async (caseId: string, currency: string): Promise<number> =>
+    (await (new ClientStatementService(db as never, {} as never, app.get(CaseBalanceService, { strict: false })) as any).loadAccruedInterest(tenantId, [caseId], gun(bugun), undefined, currency)).length;
+
+  it('tek defterli ödemesi iptal edilmiş dosyada da deftere girmemiş Türk Lirası ödeme varken kalan borç ve 89/1 çıkmaz', async () => {
+    const { caseId, paraBirimi } = await dosyaKur({ ad: 'iptalli karışık', paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 4_321, paraBirimi: 'USD', ek: usd }], odeme: { tutar: 321, gun: TAKIP, mahsup: true }, hesaplanir: true }, 104);
+    const odeme = await db.ledgerEntry.findFirstOrThrow({ where: { tenantId, caseId, entryType: 'PAYMENT' } });
+    const { id: _id, createdAt: _c, updatedAt: _u, ...alanlar } = odeme as any;
+    await db.ledgerEntry.create({ data: { ...alanlar, collectionId: null, entryType: 'REVERSAL', reversesLedgerEntryId: odeme.id, amount: odeme.amount.negated(), metadata: undefined } as never });
+    await db.collection.updateMany({ where: { tenantId, caseId }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    const kalan = async () => (await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`)).balance.remainingDebt;
+    expect(await kalan()).toBeGreaterThan(4_321); // iptal tek başına hesabı durdurmaz
+    expect(await ekstreFaizi(caseId, 'USD')).toBe(1);
+    await db.collection.create({ data: { tenantId, caseId, amount: 8_000, currency: 'TRY', date: gun(TAKIP), status: 'CONFIRMED', type: 'BANK_TRANSFER', channel: 'BANKA', idempotencyKey: `eski-${randomUUID()}` } as never });
+    expect(await kalan()).toBeNull();
+    expect(await ekstreFaizi(caseId, 'USD')).toBe(0);
+    const { satirlar } = await tutarlar(caseId, paraBirimi);
+    expect(satirlar.filter(([, , tutar]) => typeof tutar === 'number').map(([uc]) => uc)).toEqual([]);
+    const bildirim = await gonder(`/documents/case/${caseId}/ihbarname-89-1`, { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres' });
+    expect([bildirim.status, bildirim.body.message]).toEqual([400, expect.stringMatching(/ayrımı doğrulanamadı/)]);
+  });
+
+  it('grup raporu iptal edilmiş tahsilatı saymaz; farklı para birimlerini tek sayıda toplamaz', async () => {
+    const { caseId } = await dosyaKur({ ad: 'gruplu', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 5_000, gun: TAKIP, mahsup: true }, hesaplanir: true }, 105);
+    const groupId = (await db.groupDefinition.create({ data: { tenantId, name: `Sentetik ${ek}` } as never })).id;
+    await db.caseGroup.create({ data: { groupId, caseId } as never });
+    const ozet = async () => { const r = await govde(`/reports/group/${groupId}`); return [r.totalAmount, r.totalCollection, r.collectionRate]; };
+    expect(await ozet()).toEqual([36_500, 5_000, 14]);
+    await db.collection.updateMany({ where: { tenantId, caseId }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    expect(await ozet()).toEqual([36_500, 0, 0]);
+    const doviz = (await dosyaKur({ ad: 'gruplu döviz', paraBirimi: 'USD', dosya: { fxClaimForm: 'FIILI_ODEME_KURU' }, kalemler: [{ tutar: 10_000, paraBirimi: 'USD', ek: usd }], hesaplanir: true }, 106)).caseId;
+    await db.caseGroup.create({ data: { groupId, caseId: doviz } as never });
+    expect(await ozet()).toEqual([null, null, null]);
+  });
+
   const tlyeCevrilen = { fxClaimForm: 'TAKIP_TARIHI_KURU', exchangeDate: gun(TAKIP), fxRate: 40, fxRateType: 'EFEKTIF_SATIS', fxRateSource: 'Sentetik kur' };
   it("Türk Lirasına çevrilen döviz alacağında raporlar 'asıl alacak kayıtlı değil' demez; çevrildiğini ve tutarın yerini yazar", async () => {
     const { caseId } = await dosyaKur({ ad: 'çevrilen', paraBirimi: 'USD', dosya: tlyeCevrilen, kalemler: [{ tutar: 777.43, paraBirimi: 'USD', ek: yasal }], hesaplanir: false }, 91);
@@ -380,6 +419,10 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
     expect(rapor.claimDetails.interestUnavailableReason).toMatch(/Türk Lirasına çevrildi/);
     expect(rapor.claimDetails.interestUnavailableReason).not.toMatch(/asıl alacak kalemi kayıtlı değil/);
+    // Bu dosyada kur kaydı yazılamadığı için neden, yapılamayan bir işi istemez
+    const motor = await govde(`/interest-engine/case/${caseId}/balance?asOfDate=${bugun}`);
+    expect(JSON.stringify(motor.diagnostics)).toMatch(/ödemenin kuru henüz yazılamıyor/);
+    expect(JSON.stringify(motor.diagnostics)).not.toMatch(/Kuru kaynağıyla alacak kalemine yazın/);
     // Ödemenin günündeki kur kayıtlı değil: kalan borç hiçbir para biriminde yazılmaz
     expect([rapor.balance.remainingDebt, ...rapor.otherCurrencies.map((x: { remainingDebt: number | null }) => x.remainingDebt)].filter((x) => x !== null)).toEqual([]);
   });
@@ -394,11 +437,14 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
 
   it('tahsilatın anapara / faiz ayrımı doğrulanamıyorsa hiçbir uç kalan borç yazmaz ve nedenini söyler (soru 19-A)', async () => {
     const { caseId, paraBirimi } = await dosyaKur({ ad: 'ayrımı bozulan', kalemler: [{ tutar: 36_500, ek: yasal }], odeme: { tutar: 5_000, gun: TAKIP, mahsup: true }, hesaplanir: true }, 90);
+    // Müvekkil ekstresindeki ödenmemiş faiz satırı da aynı kurala uyar
+    expect(await ekstreFaizi(caseId, 'TRY')).toBe(1);
     // Faiz başlangıcı sonradan öne alındı: kayıtlı mahsup o günkü işlemiş faizi karşılamamış olur
     await db.claimItem.updateMany({ where: { tenantId, caseId, itemType: 'PRINCIPAL' }, data: { interestStartDate: gun('2026-07-01') } });
 
     const rapor = await govde(`/reports/case-debt/${caseId}?calculationDate=${bugun}`);
     expect(rapor.claimDetails.totalClaim).toBeGreaterThan(36_500); // hesap durmadı; yalnız ayrım doğrulanmıyor
+    expect(await ekstreFaizi(caseId, 'TRY')).toBe(0);
     expect([rapor.collectionDetails.allocationVerified, rapor.balance.remainingDebt]).toEqual([false, null]);
     const { etki, satirlar } = await tutarlar(caseId, paraBirimi);
     expect(satirlar.map(([uc, , kalan]) => [uc, kalan])).toEqual(satirlar.map(([uc]) => [uc, null]));

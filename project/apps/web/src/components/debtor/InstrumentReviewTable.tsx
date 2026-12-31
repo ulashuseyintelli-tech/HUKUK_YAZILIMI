@@ -94,6 +94,7 @@ export function InstrumentReviewTable({ rows, onChange, clientMatches }: Instrum
             const noMissing = !inst.documentNo || inst.documentNo.trim() === "";
             const issueMissing = !effectiveIssueDate(inst); // BUG-X: çek için dueDate fallback dahil
             const warnCek = shouldWarnCekDates(inst);
+            const isCek = inst.type === "CEK";
             const amountMissing = inst.amount == null || inst.amount <= 0;
             return (
               <React.Fragment key={index}>
@@ -198,10 +199,22 @@ export function InstrumentReviewTable({ rows, onChange, clientMatches }: Instrum
                   <td className="px-2 py-1">{pageLabel(inst)}</td>
                   <td className="px-2 py-1">{confidenceLabel(inst)}</td>
                 </tr>
-                {(warnCek || inst.evidenceText || (review && inst.duplicateCandidateReason)) && (
+                {(isCek || inst.evidenceText || (review && inst.duplicateCandidateReason)) && (
                   <tr className={review ? "bg-amber-50" : ""}>
                     <td />
                     <td colSpan={anyVade ? 10 : 9} className="px-2 pb-1 text-[10px] text-slate-500">
+                      {isCek && (
+                        <label className="flex flex-wrap items-center gap-1">
+                          İbraz günü (faiz bu günden başlar; bilinmiyorsa boş bırakın)
+                          <input
+                            type="date"
+                            value={inst.dueDate ?? ""}
+                            onChange={(e) => editDueDate(index, e.target.value)}
+                            className="border rounded px-1 py-0.5 text-xs"
+                            aria-label={`Satır ${index + 1} ibraz günü`}
+                          />
+                        </label>
+                      )}
                       {warnCek && (
                         <div className="text-amber-700" data-testid={`cek-date-warn-detail-${index}`}>
                           ⚠ Çekte vade olmaz. OCR ikinci bir tarih buldu:{" "}

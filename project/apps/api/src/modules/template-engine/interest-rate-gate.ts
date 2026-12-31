@@ -36,6 +36,8 @@ export interface InterestDemandItem {
   readonly accruesInterest?: boolean | null;
   readonly interestRate?: unknown;
   readonly interestStartDate?: unknown;
+  readonly interestStartDateProvenance?: string | null;
+  readonly interestRateSchedule?: unknown;
 }
 
 /** Satır "faiz işlemez" kayıtlı ve faiz bilgisi taşımıyor. Tür, oran ya da başlangıç yazılıysa kayıt çelişiktir: faiz istenmemiş sayılmaz. */
@@ -57,8 +59,8 @@ export function itemDemandsInterest(item: InterestDemandItem): boolean {
 }
 
 /**
- * İşlemiş faiz satırında yazılı gün, tutarın ait olduğu dönemdir; o tutara yeniden faiz istendiği anlamına gelmez. Tür, oran ya da
- * "faiz işler" kaydı varsa ne istendiği belirsizdir: satır faizsiz sayılmaz.
+ * İşlemiş faiz satırında yazılı gün, tutarın ait olduğu dönemdir; o tutara yeniden faiz istendiği anlamına gelmez. Tür, oran, oran
+ * çizelgesi, takip gününden başlangıç ya da "faiz işler" kaydı varsa ne istendiği belirsizdir: satır faizsiz sayılmaz.
  */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -67,7 +69,8 @@ export function itemDemandsInterest(item: InterestDemandItem): boolean {
 ///  - UyapXmlService.projectClaimItemInterest()
 /// </remarks>
 export const isAccruedInterestPeriod = (item: InterestDemandItem): boolean =>
-  isInterestClaimType(item.type) && item.interestRate == null && !itemDemandsInterest(item);
+  isInterestClaimType(item.type) && item.interestRate == null && !(Array.isArray(item.interestRateSchedule) && item.interestRateSchedule.length > 0) &&
+  item.interestStartDateProvenance !== 'ENFORCEMENT_PROCEEDING_DATE' && !itemDemandsInterest(item);
 
 export function isInterestDemanded(items: readonly InterestDemandItem[]): boolean {
   return items.some(itemDemandsInterest);

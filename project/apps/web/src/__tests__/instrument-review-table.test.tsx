@@ -184,6 +184,17 @@ describe('BUG-X — çek tarih/vade modeli (render)', () => {
     expect(updated.dueDate).toBe('2025-12-30'); // silinmez (backend presentmentDate)
   });
 
+  it('çekin ibraz günü görünür, düzeltilir ve boşaltılır; senette bu alan yoktur', () => {
+    const onChange = vi.fn();
+    render(<InstrumentReviewTable rows={[cek({ issueDate: '2026-01-10', dueDate: '2099-01-01' }), senet()]} onChange={onChange} />);
+    const alan = screen.getByLabelText('Satır 1 ibraz günü') as HTMLInputElement;
+    expect(alan.value).toBe('2099-01-01');
+    fireEvent.change(alan, { target: { value: '2026-01-15' } });
+    fireEvent.change(alan, { target: { value: '' } });
+    expect(onChange.mock.calls.map(([rows]) => [rows[0].instrument.issueDate, rows[0].instrument.dueDate])).toEqual([['2026-01-10', '2026-01-15'], ['2026-01-10', undefined]]);
+    expect(screen.queryByLabelText('Satır 2 ibraz günü')).toBeNull();
+  });
+
   it('HOTFIX: issueDate === dueDate → uyarı detayı + ikon GÖSTERİLMEZ', () => {
     render(<InstrumentReviewTable rows={[cek({ issueDate: '2025-12-30', dueDate: '2025-12-30' })]} onChange={() => {}} />);
     expect(screen.queryByTestId('cek-date-warn-detail-0')).toBeNull();

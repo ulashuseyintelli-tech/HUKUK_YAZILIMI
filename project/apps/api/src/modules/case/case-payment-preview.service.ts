@@ -185,9 +185,6 @@ export class CasePaymentPreviewService {
       };
     }
 
-    // Alacağı Türk Lirasına çevrilen dosyada dövizle alınan ödeme ancak ödeme günü kuru yazılınca borçtan düşülür; o ana kadar hesap durur
-    if (isForeignCurrency(currency) && isConvertingForm(caseRow.fxClaimForm)) warnings.push("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
-
     // K3-L (owner kararı 2026-09-28): yalnız bazı borçlulara bağlı kalem varsa ödeyen borçlu zorunlu; kalan borç
     // yalnız o borçlunun sorumlu olduğu kalemlerden (faiz hariç — borçlu bazlı kanonik bakiye ayrı iş).
     const payerScope = await this.resolvePayerScope(tenantId, caseId, currency, input.caseDebtorId);
@@ -244,6 +241,9 @@ export class CasePaymentPreviewService {
       interestHeld ||
       liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" ||
       remainder?.handling === "ALLOCATION_HELD";
+
+    // Alacağı Türk Lirasına çevrilen dosyada dövizle alınan ödeme borca sayılamaz ve kaydedilince hesap durur; bekletilen ödeme hesabı durdurmaz
+    if (!allocationHeld && isForeignCurrency(currency) && isConvertingForm(caseRow.fxClaimForm)) warnings.push("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
 
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
       payerScope.status === "SCOPED"

@@ -9,6 +9,8 @@ import {
   OCR_CASE_INSTRUMENTS_DISABLED,
   formatCaseCreateAdmissionError,
   formatCaseDueValidationError,
+  assertPresentmentDayNotFuture,
+  ClaimPresentmentDayError,
 } from '../lib/case-due-payload';
 
 /**
@@ -66,6 +68,19 @@ describe('formatCaseCreateAdmissionError — evrak kabul reddi (MANUAL + OCR)', 
     expect(msg).toContain('2. evrak (Fatura): kambiyo senedi (çek/senet/poliçe) değil');
     expect(msg).toContain('3. evrak (Çek): belge/seri numarası eksik');
     expect(msg).toContain('alacak kalemi olarak girilmelidir');
+  });
+
+  it.each([['PRESENTMENT_DAY_IN_FUTURE', 'ibraz günü bugünden sonra yazılmış; ibraz gününü düzeltin'], ['PRESENTMENT_DAY_INVALID', 'ibraz günü geçerli bir tarih değil']])('%s → nedeni yazar, çeki alacak kalemine yönlendirmez', (reason, neden) => {
+    const msg = formatCaseCreateAdmissionError(apiError({ code: CASE_INSTRUMENT_UNPROCESSABLE, message: 'x', items: [{ index: 0, source: 'MANUAL', type: 'CEK', reason }] }));
+    expect(msg).toContain(`1. evrak (Çek): ${neden}`);
+    expect(msg).not.toContain('alacak kalemi olarak girilmelidir');
+    expect(msg).toContain('Diğer bilgileriniz silinmedi');
+  });
+
+  it('alacak kalemi olarak giden çekte de gelecekteki ibraz günü durur', () => {
+    const cek = (ibrazTarihi?: string, kalemTuru = 'CEK') => () => assertPresentmentDayNotFuture({ kalemTuru, cekBilgileri: { ibrazTarihi } }, '2026-03-01');
+    expect(cek('2026-03-02')).toThrow(ClaimPresentmentDayError);
+    for (const gecerli of [cek('2026-03-01'), cek(), cek('2026-03-02', 'SENET')]) expect(gecerli).not.toThrow();
   });
 
   it.each([undefined, 0, -1, 1.5, '2', null])('geçersiz/eksik sayı (%s) → genel ifade, yine okunur mesaj', (count) => {

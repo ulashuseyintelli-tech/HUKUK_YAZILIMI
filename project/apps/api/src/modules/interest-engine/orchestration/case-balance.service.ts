@@ -671,6 +671,7 @@ export class CaseBalanceService {
         .filter((item) => item.status !== 'CANCELLED' && item.status !== 'WAIVED')
         // Türk Lirasına çevrilen alacağa TL ödeme doğrudan sayılır; alacak dövizdeyken yazılmış ödeme kuru uygulanmaz
         .flatMap((item) => (item.paymentConversions ?? []).filter((row) => !(converts(item.id) && row.paymentCurrency === 'TRY')).map((row) => ({ row, claimItemId: item.id, currency: item.currency }))),
+      claimsConverted: asm.buckets.some((row) => converts(row.id)),
       principalCurrencies: [...asm.buckets.map((row) => (converts(row.id) ? 'TRY' : row.currency)), ...asm.principalCarry.map((row) => row.currency)],
       components: asm.projectionItems.flatMap((source) => {
         const input = inputById.get(source.sourceItemId);

@@ -49,7 +49,7 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
   ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED:
     "Tahsilat kaydedilecek; ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadığı için tahsilatın tamamı mahsup bekletilecek.",
   PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING:
-    "Bu dosyada döviz alacağı Türk Lirasına çevrildi. Ödeme kaydedildikten sonra ödeme günündeki kur ve kaynağı alacak kalemine yazılana kadar kalan borç gösterilmez.",
+    "Bu dosyada döviz alacağı Türk Lirasına çevrildi. Dövizle alınan ödemenin kuru bu dosyada henüz yazılamıyor: ödeme kaydedilirse kalan borç hesaplanamaz ve borç yazan belgeler çıkmaz. Ödeme iptal edilirse hesap geri gelir.",
   ALLOCATION_PLAN_UNAVAILABLE:
     "Mahsup planı önizlemede kurulamadı; kayıt anında sunucu aynı denetimi yeniden yapar.",
 };

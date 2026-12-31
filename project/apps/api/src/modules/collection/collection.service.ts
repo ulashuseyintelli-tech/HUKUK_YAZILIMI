@@ -1,3 +1,4 @@
+import { CLOSING_CASE_STATUSES } from "../policy-engine/fact-store";
 import {
   Injectable,
   NotFoundException,
@@ -2453,6 +2454,8 @@ export class CollectionService {
     const open = cover.otherCurrencies.filter((row) => row.remainingDebt !== 0);
     if (remainingDebt <= 0 && open.length === 0) {
       if (await hasPendingCollectionVoid(this.prisma, tenantId, caseId)) return { canClose: false, remainingDebt, message: PENDING_VOID_REASON };
+      const row = await this.prisma.case.findFirst({ where: { id: caseId, tenantId }, select: { caseStatus: true } });
+      if (row && CLOSING_CASE_STATUSES.includes(row.caseStatus)) return { canClose: false, remainingDebt, message: "Dosya zaten kapalı." };
       return {
         canClose: true,
         remainingDebt,

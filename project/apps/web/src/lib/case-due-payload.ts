@@ -1,3 +1,4 @@
+import { turkeyToday } from '@/lib/turkey-calendar';
 import { INSTRUMENT_TYPE_LABELS, type InstrumentType } from '@/components/debtor/ocr-instrument';
 
 export interface CreateCaseDueInput {
@@ -137,6 +138,8 @@ const INSTRUMENT_REJECTION_REASON_LABELS: Record<string, string> = {
   AMOUNT_NOT_POSITIVE: 'tutar sıfır veya negatif',
   CURRENCY_MISSING: 'para birimi eksik',
   ISSUE_DATE_MISSING: 'düzenleme/keşide tarihi eksik',
+  PRESENTMENT_DAY_INVALID: 'ibraz günü geçerli bir tarih değil; ibraz gününü düzeltin',
+  PRESENTMENT_DAY_IN_FUTURE: 'ibraz günü bugünden sonra yazılmış; ibraz gününü düzeltin',
 };
 
 const positiveInt = (value: unknown): number | null =>
@@ -190,8 +193,7 @@ export function formatCaseCreateAdmissionError(error: unknown): string | null {
       return (
         `Takip oluşturulmadı: ${items.length > 0 ? `${items.length} evrak kaydı` : 'Bazı evrak kayıtları'} dosyaya işlenemiyor` +
         `${detail ? ` — ${detail}` : ''}. Anapara eksik kalmasın diye işlem durduruldu. ` +
-        'Kambiyo senedi olmayan belgeler (fatura vb.) evrak olarak değil alacak kalemi olarak girilmelidir; ' +
-        'diğer bilgileriniz silinmedi.'
+        `${items.length === 0 || items.some((i) => !i.reason || i.reason === 'NOT_KAMBIYO') ? 'Kambiyo senedi olmayan belgeler (fatura vb.) evrak olarak değil alacak kalemi olarak girilmelidir; diğer' : 'Diğer'} bilgileriniz silinmedi.`
       );
     }
     default:
@@ -370,6 +372,22 @@ export function claimKalemTuruLabel(kalemTuru?: unknown): string {
 export function claimDescriptionOrUndefined(description?: string | null): string | undefined {
   const text = description?.trim().replace(/\.$/, '');
   return !text || text === CLAIM_KALEM_TURU_VALIDATION_MESSAGE.slice(0, -1) ? undefined : (description as string);
+}
+
+/** Çekin ibraz günü faizi başlatır: gelecekteki gün ibraz olamaz (sunucudaki evrak kuralıyla aynı). */
+export class ClaimPresentmentDayError extends Error {
+  constructor() {
+    super('Çekin ibraz günü bugünden sonra yazılmış. Faiz ibraz gününden başladığı için kalem eklenmedi; ibraz gününü düzeltin.');
+    this.name = 'ClaimPresentmentDayError';
+  }
+}
+
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - buildDuesFromClaimItem() → takip açılış sihirbazı (kalem ekleme ve gönderim)
+/// </remarks>
+export function assertPresentmentDayNotFuture(item: { kalemTuru?: string; cekBilgileri?: { ibrazTarihi?: string } | null }, today: string = turkeyToday()): void {
+  if (item.kalemTuru === 'CEK' && item.cekBilgileri?.ibrazTarihi && item.cekBilgileri.ibrazTarihi.slice(0, 10) > today) throw new ClaimPresentmentDayError();
 }
 
 export class ClaimKalemTuruValidationError extends Error {

@@ -197,6 +197,15 @@ describe("CasePaymentPreviewService", () => {
     expect(result.acceptance.warnings.includes("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING")).toBe(uyarir);
   });
 
+  it("mahsubu bekletilecek ödemede kur uyarısı verilmez: bekletilen ödeme hesabı durdurmaz", async () => {
+    const prisma = makePrisma({ case: { ...modelWithCount(1), findFirst: jest.fn(async () => ({ id: "case-1", currency: "USD", caseStatus: "DERDEST", fxClaimForm: "TAKIP_TARIHI_KURU" })) } });
+    const service = new CasePaymentPreviewService(prisma as any, balanceOf([computedRow("USD", 1500)]) as any);
+    jest.spyOn(service as any, "isHeldForAccruedInterest").mockResolvedValue(true);
+    const { warnings } = (await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency: "USD" } })).acceptance;
+    expect(warnings).toContain("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
+    expect(warnings).not.toContain("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
+  });
+
   it("multi-client preview requires selection and does not create auto line", async () => {
     const prisma = makePrisma({
       caseClient: {

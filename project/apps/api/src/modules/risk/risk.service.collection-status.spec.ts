@@ -29,6 +29,15 @@ describe("RiskService — collection status filtresi", () => {
     };
   }
 
+  it("başka para biriminden tahsilat dosya borcuna oranlanmaz: oran bilinmiyor sayılır", async () => {
+    const skor = async (currency: string) => {
+      const prisma = makePrisma();
+      prisma.case.findFirst.mockResolvedValue({ ...makeCaseData([{ amount: 90000, status: "CONFIRMED", currency } as never]), currency: "USD" });
+      return ((await new RiskService(prisma).analyzeCase("tenant-A", "case-1")) as any).factors.collectionHistoryScore;
+    };
+    expect([await skor("USD"), await skor("TRY")]).toEqual([0, 12]);
+  });
+
   it("REGRESYON: yalnız PENDING/CANCELLED/REFUNDED varsa hiç tahsilat yok sayılır (collectionScore 25, behavior -3 uygulanmaz)", async () => {
     const prisma = makePrisma();
     prisma.case.findFirst.mockResolvedValue(

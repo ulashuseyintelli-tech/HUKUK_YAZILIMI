@@ -147,11 +147,14 @@ export async function readCaseDocumentAmounts(
     if (!interest.available) return unknown(interestUnavailable(interest.reason));
     await assertStartIsClaimed(interest.total - interest.sinceFiling);
 
+    // Motorun hesaba katmadığı (deftere girmemiş) ödeme de aranır: hesapta ödeme görünmemesi ödeme olmadığını göstermez
+    const splitVerified = () => caseAllocationVerified(deps.prisma, caseBalance, { tenantId, caseId: caseRecord.id });
     const calculation = { hesapGunu: today, currency: printed };
     const engine = 'totals' in interest ? interest.totals : undefined;
     if (!engine) {
       // Faiz istenmiyor ya da henüz başlamadı: motor bakiye çıkarmaz; ödeme yoksa borç talebin kendisidir
       if (paid || printed !== currency) return unknown(interestUnavailable('Kalan borç yazılamadı: dosyada tahsilat var; hesap motoru bu dosyanın kalan borcunu hesaplamıyor.'));
+      if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
       // Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz
       const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
       return { ...known(recordedInterest - postRecorded + interest.total), calculation: { ...calculation, remainingDebt: null } };
@@ -164,9 +167,7 @@ export async function readCaseDocumentAmounts(
     if (printed === currency && Math.abs(round2(totalClaim - interest.total) - round2(principal + expenses)) > 0.01) {
       return unknown(interestUnavailable('Kalan borç yazılamadı: dosyanın alacak kalemleri ile hesap motorunun toplamı uyuşmuyor. Alacak kalemlerini kontrol edin.'));
     }
-    if (paid && !(await caseAllocationVerified(deps.prisma, caseBalance, { tenantId, caseId: caseRecord.id }))) {
-      return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
-    }
+    if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
     return {
       ...base, currency: printed, principal: remainingPrincipal, interest: remainingInterest, expenses: round2(remainingDebt - remainingPrincipal - remainingInterest),
       total: remainingDebt, calculation: { ...calculation, remainingDebt },

@@ -234,7 +234,7 @@ const WORD = `(?:${Object.keys(NUMBER_WORDS).sort((a, b) => b.length - a.length)
 const NUMBER = String.raw`(?:[\d§¤][\d§¤.,/-]*|(?<!\p{L})${WORD}(?:\s*${WORD})*(?!\p{L}))`;
 const LONGER = String.raw`(?:hafta|ay|saat)\p{L}*\s+(?:i[çc]inde|zarf[ıi]nda|s[üu]re\p{L}*)`;
 /** Sayı (rakam, yazı ya da yer tutucu), isteğe bağlı ayraç içi, isteğe bağlı "iş / takvim" ve birim. */
-const PERIOD = new RegExp(String.raw`(${NUMBER})?\s*-?\s*(?:\(([^)]*)\)\s*)?(i[şs]\s+|takvim\s+)?(gün(?:ü)?|${LONGER})`, 'gu');
+const PERIOD = new RegExp(String.raw`(${NUMBER})?\s*-?\s*(?:\(([^)]*)\)\s*)?(i[şs]\s*|takvim\s+|tam\s+)?(gün(?:ü)?|${LONGER})`, 'gu');
 /** "01.02.2026 günü": süre değil tarih. */
 const isDate = (number: string | undefined, unit: string): boolean => unit === 'günü' && /^(?:\d+[./-]\d+[./-]\d+|¤)$/.test(number ?? '');
 const ENTITIES: Readonly<Record<string, string>> = { uuml: 'ü', ccedil: 'ç', ouml: 'ö', Uuml: 'Ü', Ccedil: 'Ç', Ouml: 'Ö' };

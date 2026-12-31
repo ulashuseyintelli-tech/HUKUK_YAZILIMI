@@ -7,7 +7,7 @@ import { WorkflowEngine } from "./workflow-engine.service";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorCrossCaseNotificationService } from "../debtor/debtor-cross-case-notification.service";
 import { CaseStatus, WorkflowStage, NotificationStatus, LegalCaseStatus, PoaStatus, Prisma } from "@prisma/client";
-import { filterConfirmedCollections, sumConfirmedCollections } from "../../common/collection-confirmed.util";
+import { filterConfirmedCollections, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
@@ -388,9 +388,9 @@ export class AutomationService {
     if (totalAssets > 3) score -= 10;
 
     // Tahsilat durumu (yalnız CONFIRMED tahsilat sayılır)
-    const totalCollected = sumConfirmedCollections(caseData.collections);
+    const totalCollected = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency);
     const totalDebt = Number(caseData.principalAmount || 0);
-    if (totalDebt > 0) {
+    if (totalDebt > 0 && totalCollected !== null) {
       const collectionRate = totalCollected / totalDebt;
       score -= Math.floor(collectionRate * 30);
     }

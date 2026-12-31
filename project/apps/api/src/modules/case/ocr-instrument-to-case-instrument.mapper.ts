@@ -5,7 +5,7 @@ import {
   InstrumentPartyNode,
   ChainProvenance,
 } from '../case-instrument/instrument-chain.contract';
-import { turkeyToday } from '../../common/turkey-calendar';
+import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
 import { inferPartyType, isValidVkn, isValidTckn } from '../../common/identity-validation.util';
 
 /**
@@ -59,6 +59,7 @@ export type CaseInstrumentRejectionReason =
   | 'AMOUNT_NOT_POSITIVE'
   | 'CURRENCY_MISSING'
   | 'ISSUE_DATE_MISSING'
+  | 'PRESENTMENT_DAY_INVALID'
   | 'PRESENTMENT_DAY_IN_FUTURE';
 
 /**
@@ -81,7 +82,11 @@ export function caseInstrumentRejectionReason(
   if (!input.currency) return 'CURRENCY_MISSING'; // currency şart (sessiz TRY yok)
   if (!input.issueDate) return 'ISSUE_DATE_MISSING'; // issueDate şart (şema-zorunlu)
   // Çekte dueDate ibraz günü olarak yazılır (K2) ve faizi başlatır: gelecekteki gün ibraz olamaz (PUT /presentment-day ile aynı kural)
-  if (input.type === OcrInstrumentInputType.CEK && input.dueDate && input.dueDate.slice(0, 10) > today) return 'PRESENTMENT_DAY_IN_FUTURE';
+  if (input.type === OcrInstrumentInputType.CEK && input.dueDate) {
+    const day = toTurkeyCalendarDay(input.dueDate);
+    if (day === null) return 'PRESENTMENT_DAY_INVALID';
+    if (day > today) return 'PRESENTMENT_DAY_IN_FUTURE';
+  }
   return null;
 }
 
@@ -193,8 +198,9 @@ export function buildCaseInstrumentData(
   input: CaseInstrumentInputDto,
   instrumentType: InstrumentType,
 ): Prisma.CaseInstrumentUncheckedCreateInput {
-  const due = input.dueDate ? new Date(input.dueDate) : null;
   const isCek = instrumentType === InstrumentType.CEK;
+  // Çekte denetlenen gün yazılır: saatli girdi Türkiye takvimindeki güne indirilir
+  const due = input.dueDate ? new Date((isCek && toTurkeyCalendarDay(input.dueDate)) || input.dueDate) : null;
   const endorsers = buildEndorsersJson(input); // Faz 1: ciranta varsa InstrumentChain JSON; yoksa undefined
   return {
     tenantId,

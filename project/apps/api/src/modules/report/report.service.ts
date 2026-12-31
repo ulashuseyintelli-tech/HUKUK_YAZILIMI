@@ -296,16 +296,20 @@ export class ReportService {
             principalAmount: true,
             caseStatus: true,
             asama: { select: { name: true } },
-            collections: { select: { amount: true } },
+            currency: true,
+            collections: { where: { status: 'CONFIRMED' }, select: { amount: true, currency: true } },
           },
         },
       },
     });
 
     const cases = caseGroups.map(cg => cg.case);
-    const totalAmount = cases.reduce((sum, c) => sum + Number(c.principalAmount || 0), 0);
-    const totalCollection = cases.reduce((sum, c) => 
-      sum + c.collections.reduce((s, col) => s + Number(col.amount), 0), 0);
+    // Farklı para birimleri tek sayıda toplanmaz: toplam ve oran boş kalır
+    const currencies = new Set(cases.flatMap(c => [c.currency || 'TRY', ...c.collections.map(col => col.currency || c.currency || 'TRY')]));
+    const single = currencies.size <= 1;
+    const totalAmount = single ? cases.reduce((sum, c) => sum + Number(c.principalAmount || 0), 0) : null;
+    const totalCollection = single ? cases.reduce((sum, c) =>
+      sum + c.collections.reduce((s, col) => s + Number(col.amount), 0), 0) : null;
 
     // Aşama dağılımı
     const asamaMap = new Map<string, number>();
@@ -319,7 +323,7 @@ export class ReportService {
       totalCases: cases.length,
       totalAmount,
       totalCollection,
-      collectionRate: totalAmount > 0 ? Math.round((totalCollection / totalAmount) * 100) : 0,
+      collectionRate: totalAmount === null || totalCollection === null ? null : totalAmount > 0 ? Math.round((totalCollection / totalAmount) * 100) : 0,
       byAsama: Array.from(asamaMap.entries()).map(([asama, count]) => ({ asama, count })),
     };
   }

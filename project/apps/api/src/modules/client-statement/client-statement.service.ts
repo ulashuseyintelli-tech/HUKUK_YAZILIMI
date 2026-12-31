@@ -25,7 +25,7 @@ import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
 import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, type StatementSplitScope } from './client-statement-collection-split';
-import type { CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import { caseAllocationVerified, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
 import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
@@ -1371,7 +1371,21 @@ export class ClientStatementService {
     return result;
   }
 
-  /** CLIENT hesaplamaz; RECEIVABLE CaseBalanceService sonucundaki outstanding faizi projekte eder. */
+  /**
+   * Verilen para birimindeki borca sayılabilecek onaylı ödeme var mı? Aynı para biriminden ödeme ile dosyada kendi para biriminden alacak
+   * kalemi bulunmayan ödeme sayılır; başka para birimindeki kalemin kendi ödemesi bu borcu etkilemez.
+   *
+   * <remarks>Çağrıldığı yerler: loadAccruedInterest().</remarks>
+   */
+  private async hasPaymentTowards(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, currency: string): Promise<boolean> {
+    const payments = await db.collection.findMany({ where: { ...scope, status: 'CONFIRMED' }, select: { currency: true } });
+    if (payments.length === 0) return false;
+    if (payments.some((row) => !row.currency || row.currency === currency)) return true;
+    const claims = await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { currency: true } });
+    return payments.some((row) => !claims.some((item) => item.currency === row.currency));
+  }
+
+  /** CLIENT hesaplamaz; RECEIVABLE CaseBalanceService sonucundaki outstanding faizi projekte eder. Bu para birimindeki borcu etkileyen ödemenin ayrımı doğrulanamıyorsa satır çıkmaz. */
   private async loadAccruedInterest(
     tenantId: string,
     caseIds: readonly string[],
@@ -1387,7 +1401,11 @@ export class ClientStatementService {
         ? await this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate, reader)
         : await this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate));
       const amount = projectAccruedInterest(balance, currency);
-      if (amount) result.push({ caseId, amount });
+      if (!amount) continue;
+      const db = reader ?? this.prisma;
+      const scope = { tenantId, caseId };
+      if (!(await this.hasPaymentTowards(db, scope, currency)) || (await caseAllocationVerified(db, this.caseBalance, scope))) result.push({ caseId, amount });
+      else this.logger.warn(`Ekstreye ödenmemiş faiz yazılmadı: tahsilat ayrımı doğrulanamadı (dosya ${caseId})`);
     }
     return result;
   }

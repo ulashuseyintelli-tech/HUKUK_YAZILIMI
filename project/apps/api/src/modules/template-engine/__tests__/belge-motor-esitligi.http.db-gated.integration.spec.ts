@@ -566,6 +566,8 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     expect(await sonuc(yollar(farkli))).toEqual(Array(4).fill(dur));
     const { message } = jsonOf(await order(farkli));
     for (const parca of ['%30,99', '%31']) expect(message).toContain(parca);
+    // Sıfır da yazılmış bir orandır: yazılmamış sayılmaz
+    expect(await sonuc(yollar(await mkCase('a', FILED, [legal({ rate: 0 })])))).toEqual(Array(4).fill(dur));
     // Takip talebi aynı kalemde UYAP karşılaştırmasında durur (karşılaştırma burada GERÇEK kodla koşar)
     const compare = jest.mocked(compareInterestClaims);
     compare.mockImplementation(jest.requireActual('../takip-talebi-interest-parity').compareInterestClaims);

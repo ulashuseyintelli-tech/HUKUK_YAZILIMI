@@ -1,7 +1,7 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { Prisma, WorkflowStage } from "@prisma/client";
-import { filterConfirmedCollections, sumConfirmedCollections } from "../../common/collection-confirmed.util";
+import { filterConfirmedCollections, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
 
 export interface RiskFactors {
   debtorAssetScore: number;      // Borçlu varlık skoru (0-25)
@@ -111,9 +111,9 @@ export class RiskService {
   // Tahsilat geçmişi skoru (0-25, düşük = iyi)
   private calculateCollectionScore(caseData: any): number {
     const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumConfirmedCollections(caseData.collections);
+    const totalCollected = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency);
 
-    if (totalDebt === 0) return 12; // Orta risk
+    if (totalDebt === 0 || totalCollected === null) return 12; // Orta risk
     
     const collectionRate = totalCollected / totalDebt;
     

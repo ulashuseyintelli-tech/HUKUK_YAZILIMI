@@ -184,10 +184,10 @@ export function assertWrittenRatesMatchTable(caseRecord: any, currency: string, 
   for (const item of eligibleRecords(caseRecord)) {
     const written = Number(item.interestRate ?? 0);
     const code = interestCodeOf(String(item.interestTypeCode ?? item.interestType ?? caseRecord.interestType ?? ''));
-    if (!(written > 0) || !code || requiresFixedRate(code) || !itemDemandsInterest({ ...item, type: typeOf(item) })) continue;
+    if (item.interestRate == null || !code || requiresFixedRate(code) || !itemDemandsInterest({ ...item, type: typeOf(item) })) continue;
     const own = engine?.rates.get(item.id)?.rate;
     const sameType = [...new Set((info.components ?? []).filter((c) => c.interestTypeCode === code).map((c) => c.rate))];
-    const printed = own !== undefined ? rateToPercent(own) : (sameType.length === 1 ? sameType[0] : info.rate);
+    const printed = own !== undefined ? rateToPercent(own) : (sameType.length === 1 ? sameType[0] : (info.interestTypeCode === code ? info.rate : undefined));
     if (printed === undefined || printed === null || Math.abs(printed - written) < 0.00005) continue;
     throw stopError('FAIZ_ORANI_TABLODAN_FARKLI',
       `"${item.description || 'Alacak kalemi'}" kalemine yıllık ${percent(written)} yazılmış; doğrulanmış oran tablosunda bu faiz türünün takip günündeki oranı ${percent(printed)}. Hangi oranın istendiği belli değil. Kalemdeki oranı silin ya da düzeltin; sözleşme oranı isteniyorsa faiz türünü sözleşme faizi olarak seçin.`);

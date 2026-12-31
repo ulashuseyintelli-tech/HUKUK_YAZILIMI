@@ -40,13 +40,15 @@ export interface ConversionScope {
   payments: Payment[];
   records: ReadonlyArray<{ row: PaymentConversionRow; claimItemId: string; currency: string }>;
   principalCurrencies: readonly string[];
+  /** Alacak dövizden Türk Lirasına çevrildi: dövizle alınan ödemenin kuru alacak kalemine yazılamaz. */
+  claimsConverted?: boolean;
   /** Masraf ve fer'i kalemleri. */
   components: ReadonlyArray<{ label: string; currency: string; amount: number; bornOn?: string; knownBy?: string }>;
 }
 
 const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 
-export function applyPaymentConversions({ payments, records, principalCurrencies, components }: ConversionScope): PaymentConversionResult {
+export function applyPaymentConversions({ payments, records, principalCurrencies, components, claimsConverted }: ConversionScope): PaymentConversionResult {
   const principals = [...new Set(principalCurrencies.map((raw) => classifyCurrency(raw).currency))];
   const open = components.map((row) => ({ ...row, currency: classifyCurrency(row.currency).currency, left: toCents(row.amount) }));
   /** Ödemenin kendi para birimindeki masraf ve fer'iye giden bölümü. */
@@ -89,7 +91,7 @@ export function applyPaymentConversions({ payments, records, principalCurrencies
     }
     if (own.length === 0) {
       stop('PAYMENT_CONVERSION_REQUIRED', payment.id, (claimCurrency) =>
-        `${trDate(payment.date)} günlü ${fromCents(total)} ${payment.currency} ödeme ${claimCurrency} alacağa sayılamadı: ödeme günü kuru ve kaynağı kayıtlı değil. Kuru kaynağıyla alacak kalemine yazın; bakiye o zamana kadar hesaplanmaz.`);
+        `${trDate(payment.date)} günlü ${fromCents(total)} ${payment.currency} ödeme ${claimCurrency} alacağa sayılamadı: ${claimsConverted && payment.currency !== 'TRY' ? 'alacak dövizden Türk Lirasına çevrilmiş; bu dosyada dövizle alınan ödemenin kuru henüz yazılamıyor. Bu ödeme kayıtlıyken bakiye hesaplanmaz.' : 'ödeme günü kuru ve kaynağı kayıtlı değil. Kuru kaynağıyla alacak kalemine yazın; bakiye o zamana kadar hesaplanmaz.'}`);
       return [payment];
     }
     const [{ row, currency: claimCurrency, claimItemId }] = own;
