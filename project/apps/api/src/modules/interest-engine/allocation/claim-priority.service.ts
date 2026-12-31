@@ -24,9 +24,9 @@ function compareClaimId(a: ClaimWithInterest, b: ClaimWithInterest): number {
   return a.claim.id < b.claim.id ? -1 : a.claim.id > b.claim.id ? 1 : 0;
 }
 
-/** Aynı mahsup sınıfında faiz işlemeyen kalem, faiz işleyenlerden sonra gelir. Ürün kuralıdır; TBK 102 ayrımı owner sorusudur. */
+/** Vadesi yazılı olmayan faizsiz kalem en sonda gelir: kovadaki başlangıç günü vade değildir. */
 function interestFreeRank(item: ClaimWithInterest): number {
-  return item.claim.nonAccruing === 'NO_INTEREST_DECLARED' || item.claim.nonAccruing === 'NO_INTEREST_BASIS' ? 1 : 0;
+  return isInterestFree(item.claim) && !item.claim.priorityDate ? 1 : 0;
 }
 
 export enum ClaimPriorityRule {
@@ -50,8 +50,16 @@ export interface ClaimWithInterest {
 // CLAIM PRIORITY SERVICE
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** Eski borç önce kuralının baktığı gün. */
+/** Eski borç önce kuralının baktığı gün: yazılı vade, yoksa faizin asıl başlangıcı. */
 const dueOf = (claim: ClaimBucket): string => claim.priorityDate || claim.ibrazTarihi || claim.startDate;
+const isInterestFree = (claim: ClaimBucket): boolean => claim.nonAccruing === 'NO_INTEREST_DECLARED' || claim.nonAccruing === 'NO_INTEREST_BASIS';
+
+/**
+ * TBK 102'nin baktığı vade; bilinmiyorsa null.
+ *
+ * <remarks>Çağrıldığı yerler: AllocationEngineService.allocateSinglePayment(), CaseBalanceService.computeCaseBalance().</remarks>
+ */
+export const legalDueOf = (claim: ClaimBucket): string | null => (isInterestFree(claim) && !claim.priorityDate ? null : dueOf(claim));
 
 @Injectable()
 export class ClaimPriorityService {

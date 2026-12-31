@@ -81,6 +81,8 @@ export function buildCollectionSemanticCommandEvidence(input: {
     confirmedAtPolicy: 'SERVER_COMMIT_TIME',
     currency: normalizeRequiredText(input.dto.currency ?? 'TRY', 'currency').toUpperCase(),
     effectiveDate: canonicalInstant(input.dto.date, 'date'),
+    // S22-A: seçim yalnız varken yazılır; seçimsiz eski kayıtların parmak izi değişmez
+    ...(input.dto.debtDesignation ? { debtDesignation: { ...input.dto.debtDesignation } } : {}),
     operation: 'CREATE_COLLECTION_RECEIPT',
     persistedMetadata: {
       accountNoDigest: digestOptionalText('accountNo', input.dto.accountNo),

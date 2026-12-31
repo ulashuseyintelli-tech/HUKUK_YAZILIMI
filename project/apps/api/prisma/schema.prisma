@@ -3078,6 +3078,17 @@ model Collection {
   forwardingOfficeName String?
   notes       String?
 
+  // S22-A (TBK 101): ödemenin sayılacağı asıl alacak; dayanağı DEBTOR_NOTICE | RECEIPT (CHECK migration'da)
+  designatedClaimItemId String?
+  designatedClaimItem   ClaimItem? @relation("CollectionDesignatedDebt", fields: [designatedClaimItemId], references: [id], onDelete: NoAction)
+  designationBasis      String?
+  designationNoticeDate DateTime?  @db.Date
+  // S32-A: iptal edilmiş tahsilatın gerekçeli yeniden kaydı; bir iptal yalnız bir kez yeniden kaydedilir
+  replacesCollectionId  String?
+  replacesCollection    Collection? @relation("CollectionReentry", fields: [tenantId, replacesCollectionId], references: [tenantId, id], onDelete: NoAction)
+  replacedBy            Collection? @relation("CollectionReentry")
+  reentryReason         String?
+
   // Durum
   status       CollectionStatus @default(CONFIRMED)
   confirmedAt  DateTime?
@@ -3090,6 +3101,7 @@ model Collection {
 
   @@unique([tenantId, id])
   @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, replacesCollectionId])
   @@index([tenantId])
   @@index([caseId])
   @@index([caseDebtorId])
@@ -6521,6 +6533,7 @@ model ClaimItem {
 
   // İlişkiler
   ledgerAllocations       LedgerAllocation[]
+  designatedByCollections Collection[] @relation("CollectionDesignatedDebt")
   applicationAttributions ApplicationAttribution[]
   formationSnapshots      ClaimFormationSnapshot[]
   liabilitySets           ClaimItemLiabilitySet[]

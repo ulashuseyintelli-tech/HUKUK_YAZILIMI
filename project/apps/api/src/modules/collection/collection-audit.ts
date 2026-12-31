@@ -53,6 +53,9 @@ export interface CollectionAuditEvidence {
   /** K3-L: bekletme kaydı ve hesabına ödeme yapılan borçlu (CaseDebtor.id) — kimlik verisi DEĞİL, bağ. */
   allocationHoldId?: string;
   onBehalfCaseDebtorId?: string;
+  /** S22-A: ödemenin sayılacağı alacak ve dayanağı (TBK 101). */
+  designatedClaimItemId?: string;
+  designationBasis?: string;
 }
 
 export function createCollectionMutationTrace(
@@ -116,6 +119,8 @@ export async function logCollectionMutationInTransaction(
     approvalRequestId: evidence.approvalRequestId,
     allocationHoldId: evidence.allocationHoldId,
     onBehalfCaseDebtorId: evidence.onBehalfCaseDebtorId,
+    designatedClaimItemId: evidence.designatedClaimItemId,
+    designationBasis: evidence.designationBasis,
   });
 
   await auditService.logInTransaction(tx, {

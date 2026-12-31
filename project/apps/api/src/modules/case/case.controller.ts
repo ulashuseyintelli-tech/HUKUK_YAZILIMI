@@ -47,6 +47,7 @@ import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
 } from "../collection/receipt-object-scope-authorization.service";
+import type { DebtDesignation } from "../collection/debt-designation";
 import { CollectionChannel } from "../collection/dto/collection.dto";
 
 @Controller("cases")
@@ -779,6 +780,7 @@ export class CaseController {
       payerName?: string;
       forwardingOfficeName?: string;
       confirmedNotSecurityDeposit?: boolean; // soru 25-A
+      debtDesignation?: DebtDesignation; // S22-A (TBK 101)
       confirmationToken?: string;
     },
     @Req() req: any,

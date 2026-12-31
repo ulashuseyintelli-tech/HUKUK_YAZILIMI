@@ -16,6 +16,7 @@ import { AncillaryType } from '../interest-engine/types/domain.types';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { assessAccruedInterestCoverage, hasUnsettledReversal, type AccruedInterestCoverage } from '../interest-engine/orchestration/accrued-interest-coverage';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { planLedgerDebtShares, type AllocationDirective, type DebtOrderHold } from '../interest-engine/orchestration/ledger-debt-shares';
 import { turkeyCalendarDate, turkeyToday } from '../../common/turkey-calendar';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
@@ -222,7 +223,19 @@ type AllocationPlan =
       diagnostics: LedgerAllocationDiagnostic[];
       excludedOutstanding: number;
       allocatorMode: AllocationAuthorityEvidence['allocatorMode'];
+      /** S22-A: borçların sırası kurulamadı; ödeme mahsup edilmez, bekletilir. */
+      orderHold: DebtOrderHold | null;
+      directive: AllocationDirective | null;
     };
+
+type AllocationPlanOptions = {
+  onBehalfDebtorId?: string | null;
+  onBehalfCaseDebtorId?: string | null;
+  /** Ödeme günü; borçların o günkü faizi ve muacceliyeti buna göre okunur. */
+  entryDate?: Date;
+  collectionId?: string;
+  designatedClaimItemId?: string | null;
+};
 
 function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -643,23 +656,26 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
-   * M-3: bu ödeme, eski ters kaydının kalem satırı eksik bir kaleme düşer mi? Kayıt yolundaki planın aynısıyla sorulur. Yalnız okur.
+   * Bu ödeme dağıtım planı yüzünden bekletilir mi: eski ters kaydının kalem satırı eksik bir kaleme düşüyor (M-3) ya da borçların sırası
+   * kurulamıyor (S22-A). Kayıt yolundaki planın aynısıyla sorulur. Yalnız okur.
    *
    * <remarks>
    * Çağrıldığı yerler:
    * - CasePaymentPreviewService.preview() → ödeme önizlemesi
    * </remarks>
    */
-  async paymentHitsUnsettledReversal(
+  async paymentPlanHold(
     db: Prisma.TransactionClient,
     tenantId: string,
     caseId: string,
     amount: number,
-    options: { onBehalfDebtorId?: string | null; onBehalfCaseDebtorId?: string | null } = {},
-  ): Promise<boolean> {
-    if (!this.rules?.ledger_allocation?.enabled) return false;
+    options: AllocationPlanOptions = {},
+  ): Promise<DebtOrderHold | 'REVERSAL_ALLOCATION_MISSING' | null> {
+    if (!this.rules?.ledger_allocation?.enabled) return null;
     const plan = await this.computeAllocationPlan(db, tenantId, caseId, amount, options);
-    return !plan.noItems && hasUnsettledReversal(db, { tenantId, caseId }, plan.allocations.map((allocation) => allocation.claimItemId));
+    if (plan.noItems) return null;
+    if (plan.orderHold) return plan.orderHold;
+    return (await hasUnsettledReversal(db, { tenantId, caseId }, plan.allocations.map((allocation) => allocation.claimItemId))) ? 'REVERSAL_ALLOCATION_MISSING' : null;
   }
 
   /**
@@ -732,6 +748,8 @@ export class SummaryEngineService implements OnModuleInit {
        * Yazım öncesi karardır: kısmi PAYMENT / mahsup bırakılmaz. Varsayılan false → mevcut davranış.
        */
       refuseUnreconcilableRemainder?: boolean;
+      /** TBK 101: borçlunun geçerli bildiriminin ya da makbuzun gösterdiği asıl alacak kalemi. */
+      designatedClaimItemId?: string | null;
     } = {},
   ): Promise<{
     allocated: boolean;
@@ -810,6 +828,7 @@ export class SummaryEngineService implements OnModuleInit {
       };
     }
     const { caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode } = plan;
+    if (plan.orderHold) return heldFor({ ...accruedInterest, covered: false, reason: plan.orderHold });
     // M-3: ödemenin düşeceği kalemde eski ters kaydın satırı eksikse yazım sonrası denetim 500 verirdi; tahsilat bekletilir.
     if (await hasUnsettledReversal(tx, { tenantId, caseId }, allocations.map((allocation) => allocation.claimItemId))) {
       return heldFor({ ...accruedInterest, covered: false, reason: 'REVERSAL_ALLOCATION_MISSING' });
@@ -887,6 +906,7 @@ export class SummaryEngineService implements OnModuleInit {
           ...(options.commandId ? { commandId: options.commandId } : {}),
           ...(options.causationId ? { causationId: options.causationId } : {}),
           ...(options.producer ? { producer: options.producer } : {}),
+          ...(plan.directive ? { allocationDirective: plan.directive as unknown as Prisma.InputJsonValue } : {}),
         },
         allocations: {
           create: allocations.map((a) => ({
@@ -992,7 +1012,7 @@ export class SummaryEngineService implements OnModuleInit {
     tenantId: string,
     caseId: string,
     amount: number,
-    options: { onBehalfDebtorId?: string | null; onBehalfCaseDebtorId?: string | null },
+    options: AllocationPlanOptions,
   ): Promise<AllocationPlan> {
     // Dosya ve aktif kalemleri getir (çağıranın bağlantısı ile)
     const caseRecord = await db.case.findFirst({
@@ -1033,6 +1053,8 @@ export class SummaryEngineService implements OnModuleInit {
     let allocations: Array<{ claimItemId: string; amount: number; allocationOrder: number }> = [];
     let diagnostics: LedgerAllocationDiagnostic[] = [];
     let excludedOutstanding = 0;
+    let orderHold: Extract<AllocationPlan, { noItems: false }>['orderHold'] = null;
+    let directive: AllocationDirective | null = null;
     const allocatorMode: AllocationAuthorityEvidence['allocatorMode'] =
       this.tbk100Allocator ? 'TBK100' : 'LEGACY';
     // TBK 100 Allocator varsa kullan (TEK KAYNAK). Sıra = allocator'ın mevcut hâli (PR-AO ayrı).
@@ -1041,6 +1063,9 @@ export class SummaryEngineService implements OnModuleInit {
       allocations = computation.allocations;
       diagnostics = computation.diagnostics;
       excludedOutstanding = computation.excludedOutstanding;
+      const ordered = await this.orderByDebt(db, { tenantId, caseId }, items, payerScopedItems, amount, allocations, options);
+      if (typeof ordered === 'string') orderHold = ordered;
+      else if (ordered) ({ allocations, directive } = ordered);
     } else {
       // Legacy fallback (deprecated)
       this.logger.warn('⚠️ Using legacy allocation order. Inject TBK100AllocatorService for correct TBK 100.');
@@ -1053,7 +1078,92 @@ export class SummaryEngineService implements OnModuleInit {
       });
     }
 
-    return { noItems: false, caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode };
+    return { noItems: false, caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode, orderHold, directive };
+  }
+
+  /**
+   * S22-A (TBK 100-101-102): birden çok asıl alacakta masraf ve fer'iden artan tutar borç borç dağıtılır; sıra ve faiz motorla aynıdır.
+   * Tek alacakta null döner, plan değişmez. Sıra kurulamıyorsa nedeni döner. Bütün borçlar kapandıktan sonra artan tutar eski kuralla
+   * kalan faiz ve anapara kalemlerine yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
+   */
+  private async orderByDebt(
+    db: Prisma.TransactionClient,
+    scope: { tenantId: string; caseId: string },
+    allItems: readonly any[],
+    scopedItems: readonly any[],
+    amount: number,
+    planned: LedgerAllocationComputation['allocations'],
+    options: AllocationPlanOptions,
+  ): Promise<{ allocations: LedgerAllocationComputation['allocations']; directive: AllocationDirective | null } | DebtOrderHold | null> {
+    const remainingOf = (item: any): bigint => {
+      const left = toKurus(this.amountOrLegacy(item.demandedAmount, item.amount)) - toKurus(this.toNumber(item.collectedAmount) || 0);
+      return left > 0n ? left : 0n;
+    };
+    const allPrincipals = allItems.filter((item) => item.itemType === 'PRINCIPAL');
+    if (allPrincipals.length < 2) return null;
+    const principals = scopedItems.filter((item) => item.itemType === 'PRINCIPAL' && remainingOf(item) > 0n);
+    const designated = options.designatedClaimItemId ?? null;
+    if (designated && !scopedItems.some((item) => item.id === designated)) return 'DESIGNATED_DEBT_NOT_LIABLE';
+    // Kapanmış alacağa yapılan seçimin konusu kalmamıştır; kanuni sıra uygulanır
+    const firstDebt = principals.some((item) => item.id === designated) ? designated : null;
+    const isInterest = (item: any) => ['INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType);
+    const belongsToDebt = (item: any) => item.itemType === 'PRINCIPAL' || isInterest(item) ||
+      (String(item.itemType).startsWith('TAX_') && ['PRINCIPAL', 'INTEREST'].includes((item.metadata as any)?.taxParentCategory));
+    const debtItems = scopedItems.filter(belongsToDebt);
+    const debtItemIds = new Set(debtItems.map((item) => item.id));
+    const before = planned.filter((row) => !debtItemIds.has(row.claimItemId));
+    let left = toKurus(amount) - before.reduce((sum, row) => sum + toKurus(row.amount), 0n);
+    const dayOf = (value: Date | null | undefined) => (value ? value.toISOString().slice(0, 10) : null);
+    const shares = await planLedgerDebtShares(
+      this.caseBalance, db, { ...scope, day: turkeyCalendarDate(options.entryDate ?? new Date()), excludeCollectionId: options.collectionId },
+      {
+        availableCents: left,
+        firstDebt,
+        allPrincipalIds: new Set(allPrincipals.map((item) => item.id)),
+        principals: principals.map((item) => ({ id: item.id, remainingCents: remainingOf(item), due: dayOf(item.dueDate) ?? (item.interestAccrualStatus === 'NO_INTEREST' ? null : dayOf(item.interestStartDate)) })),
+      },
+    );
+    if (!shares.resolved) return shares.reason;
+
+    const taken = new Map<string, bigint>();
+    const take = (item: any, wanted: bigint): bigint => {
+      const room = remainingOf(item) - (taken.get(item.id) ?? 0n);
+      const part = [wanted, room, left].reduce((a, b) => (a < b ? a : b));
+      if (part <= 0n) return 0n;
+      taken.set(item.id, (taken.get(item.id) ?? 0n) + part);
+      left -= part;
+      return part;
+    };
+    let interest = shares.interestCents;
+    for (const type of ['INTEREST', 'PRE_INTEREST', 'POST_INTEREST']) {
+      for (const item of debtItems.filter((candidate) => candidate.itemType === type)) interest -= take(item, interest);
+    }
+    // Motorun ölçtüğü faiz bu borçlunun faiz kalemlerine sığmıyorsa artan, anaparaya yazılamaz
+    if (interest > 0n) return 'DEBT_ORDER_NOT_COMPUTABLE';
+    for (const [id, cents] of shares.principals) take(principals.find((item) => item.id === id), cents);
+    for (const row of planned) {
+      const item = debtItems.find((candidate) => candidate.id === row.claimItemId);
+      if (item) take(item, remainingOf(item));
+    }
+    for (const item of [...debtItems.filter(isInterest), ...debtItems.filter((candidate) => !isInterest(candidate))]) take(item, remainingOf(item));
+
+    const limited = principals.filter((item) => remainingOf(allPrincipals.find((candidate) => candidate.id === item.id)) !== remainingOf(item));
+    const scopedOut = allPrincipals.some((item) => remainingOf(item) > 0n && !principals.some((candidate) => candidate.id === item.id));
+    const appliesTo = scopedOut || limited.length > 0
+      ? {
+          appliesTo: {
+            claimIds: principals.map((item) => String(item.id)),
+            ...(limited.length > 0 ? { principalLimits: Object.fromEntries(limited.map((item) => [item.id, fromKurus(remainingOf(item))])) } : {}),
+          },
+        }
+      : {};
+    return {
+      allocations: [...before, ...[...taken].map(([claimItemId, cents]) => ({ claimItemId, amount: fromKurus(cents), allocationOrder: 0 }))]
+        .map((row, index) => ({ ...row, allocationOrder: index + 1 })),
+      directive: firstDebt || scopedOut || limited.length > 0 ? { v: 1, ...(firstDebt ? { firstDebt } : {}), ...appliesTo } : null,
+    };
   }
 
   /**
@@ -1071,7 +1181,7 @@ export class SummaryEngineService implements OnModuleInit {
     tenantId: string,
     caseId: string,
     amount: number,
-    options: { onBehalfDebtorId?: string | null; onBehalfCaseDebtorId?: string | null } = {},
+    options: AllocationPlanOptions = {},
   ): Promise<{
     /** false → defter mahsubu kapalı (kural dosyası); sunucu bu ödemeyi mahsup etmez, engel üretmez. */
     ledgerAllocationEnabled: boolean;
@@ -1103,7 +1213,7 @@ export class SummaryEngineService implements OnModuleInit {
 
   /**
    * TBK 100 Allocator ile dağıtım (TEK KAYNAK)
-   * Sıra: MASRAF → FER'İ → FAİZ → ANAPARA
+   * Sıra: MASRAF → FER'İ → FAİZ → ANAPARA; birden çok asıl alacakta borç sırası orderByDebt() ile kurulur.
    */
   private allocateWithTBK100(
     items: any[],

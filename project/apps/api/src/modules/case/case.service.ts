@@ -177,6 +177,7 @@ import {
   createCollectionMutationTrace,
   logCollectionMutationInTransaction,
 } from "../collection/collection-audit";
+import type { DebtDesignation } from "../collection/debt-designation";
 // RFA-016: case.create içindeki inline taraf oluşturma artık bu guard'lı servislere devredilir
 // (tx.client/lawyer/debtor.create duplicate guard'ı atlıyordu → Şükrü-deseninin dış-kapı hali).
 import { buildClientMutationActor, ClientService, type ClientMutationActorContext } from "../client/client.service";
@@ -6070,6 +6071,7 @@ export class CaseService {
       payerName?: string;
       forwardingOfficeName?: string;
       confirmedNotSecurityDeposit?: boolean; // soru 25-A
+      debtDesignation?: DebtDesignation; // S22-A (TBK 101)
     },
     userId?: string,
     correlationId?: string,
@@ -6100,6 +6102,7 @@ export class CaseService {
         ...(payerName ? { payerName } : {}),
         ...(forwardingOfficeName ? { forwardingOfficeName } : {}),
         ...(data.confirmedNotSecurityDeposit === true ? { confirmedNotSecurityDeposit: true } : {}),
+        ...(data.debtDesignation ? { debtDesignation: data.debtDesignation } : {}),
       } as any,
       userId,
     ] as const;

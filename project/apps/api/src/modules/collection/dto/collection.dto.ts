@@ -6,9 +6,11 @@ import {
   IsNumber,
   IsArray,
   IsBoolean,
+  IsObject,
   ValidateNested,
   Min, MaxLength } from 'class-validator';
 import { Type } from "class-transformer";
+import type { DebtDesignation } from "../debt-designation";
 
 // Tahsilat Türü
 export enum CollectionType {
@@ -163,6 +165,11 @@ export class CreateCollectionDto {
   @IsOptional()
   @IsBoolean()
   confirmedNotSecurityDeposit?: boolean;
+
+  /** S22-A (TBK 101): borçlunun bildirimiyle ya da makbuzla seçilen asıl alacak; içerik servis katmanında denetlenir */
+  @IsOptional()
+  @IsObject()
+  debtDesignation?: DebtDesignation;
 
   // Otomatik mahsup yapılsın mı?
   @IsOptional()

@@ -70,7 +70,7 @@ export function applyPaymentConversions({ payments, records, principalCurrencies
     for (const currency of principals) warnings.push({ claimItemId, currency, code, message: messageFor(currency) });
   };
   // Motorla aynı sıra: masrafı önceki ödeme kapatır
-  const ordered = [...payments].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const ordered = [...payments].sort((a, b) => a.date.localeCompare(b.date) || (a.recordedAt ?? '').localeCompare(b.recordedAt ?? '') || a.id.localeCompare(b.id));
   const out = ordered.flatMap((payment): Payment[] => {
     const own = records.filter(({ row }) => row.paymentId === payment.id);
     const { currency, blockedReason } = classifyCurrency(payment.currency);

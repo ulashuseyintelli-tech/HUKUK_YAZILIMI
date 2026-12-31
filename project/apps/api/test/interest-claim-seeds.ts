@@ -30,8 +30,13 @@ export async function seedClaimItem(
  * testler gerçek motoru kullanır; bu yardımcı yalnız mahsup sırası, borçlu kapsamı ve defter davranışını ölçen fikstürler içindir.
  */
 export const noAccruedInterest = {
-  computeCaseBalance: async () => ({
-    source: 'NONE', currencyResults: [{ currency: 'TRY', grossPrincipal: 0, result: { totalInterest: 0, finalDebtStates: [] } }],
+  computeCaseBalance: async (_tenantId: string, caseId: string, _day: string, db: PrismaClient, options: { withDebtDue?: boolean } = {}) => ({
+    source: 'NONE',
+    currencyResults: [{
+      currency: 'TRY', grossPrincipal: 0,
+      // Çok alacaklı dosyada mahsup sırası her asıl alacağın faizini sorar (S22-A)
+      result: { totalInterest: 0, finalDebtStates: options.withDebtDue ? (await db.claimItem.findMany({ where: { caseId, itemType: 'PRINCIPAL' } })).map((item) => ({ claimId: item.id, accruedInterest: 0 })) : [] },
+    }],
     diagnostics: { fatal: [], warnings: [] }, paymentsInScope: [],
   }),
 } as never;

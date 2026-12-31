@@ -7,6 +7,7 @@ import { api, type PaymentPreviewResponseDTO } from "@/lib/api";
 import { confirmNotSecurityDeposit } from "@/lib/security-deposit";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { DebtDesignationFields, EMPTY_DESIGNATION, designatableDebts, designationPayload, designationProblem, type DesignatableDebt } from "./DebtDesignationFields";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
 
 const COLLECTION_TYPES = [
@@ -49,6 +50,12 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
     "Tahsilat kaydedilecek; ödeme mevcut kurallarla mahsup edilebilen tutarı aşıyor ve aşan tutar kalıcı kayda alınamadığı için tahsilatın tamamı mahsup bekletilecek.",
   ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED:
     "Tahsilat kaydedilecek; ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN:
+    "Tahsilat kaydedilecek; ödeme gününde vadesi gelmiş alacak yok ve alacakların güvencesi kayıtlı olmadığı için hangisinin önce ödeneceği belirlenemiyor (TBK 102). Tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE:
+    "Tahsilat kaydedilecek; alacakların ödeme sırası kurulamadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE:
+    "Tahsilat kaydedilecek; seçilen alacaktan bu borçlu sorumlu olmadığı için tahsilatın tamamı mahsup bekletilecek.",
   PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING:
     "Bu dosyada döviz alacağı Türk Lirasına çevrildi. Dövizle alınan ödemenin kuru bu dosyada henüz yazılamıyor: ödeme kaydedilirse kalan borç hesaplanamaz ve borç yazan belgeler çıkmaz. Ödeme iptal edilirse hesap geri gelir.",
   ALLOCATION_PLAN_UNAVAILABLE:
@@ -93,6 +100,8 @@ interface CollectionModalProps {
   debtors?: CollectionModalDebtorOption[];
   /** Dosyanın para birimi: YENİ tahsilatta seçimin varsayılanı (kilit değil; düzenlemede kaydın kendi değeri geçerlidir) */
   defaultCurrency?: string | null;
+  /** Dosyanın alacak kalemleri: birden çok asıl alacak varsa ödemenin sayılacağı alacak seçilebilir (TBK 101) */
+  claimItems?: DesignatableDebt[];
 }
 
 /** İleten icra dairesi yalnız icra dairesi / haciz kanalından gelen tahsilatta anlamlıdır. */
@@ -101,7 +110,7 @@ const isForwardingOfficeChannel = (channel: string) => channel === "ICRA_DAIRESI
 /** Para birimi seçim alanında sabit duran seçenekler */
 const LISTED_CURRENCIES = ["TRY", "USD", "EUR", "GBP"];
 
-export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess, debtors = [], defaultCurrency }: CollectionModalProps) {
+export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess, debtors = [], defaultCurrency, claimItems }: CollectionModalProps) {
   // Tahsilat para birimi dosya para birimine eşit olmalıdır (RCV-COL-CURRENCY-BOUNDARY-01; sunucu aksi halde 400 döner):
   // yeni tahsilat dosyanın para birimiyle açılır. Alan boşsa şema varsayılanı (TRY) — eski çağrı önceki gibi davranır.
   const newCollectionCurrency = recordCurrencyCode(defaultCurrency);
@@ -113,6 +122,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   // K3-L kaynak kimlikleri (borçlu kimliği DEĞİL): gönderen / ödeyen adı ve ileten icra dairesi.
   const [payerName, setPayerName] = useState<string>("");
   const [forwardingOfficeName, setForwardingOfficeName] = useState<string>("");
+  const [designation, setDesignation] = useState(EMPTY_DESIGNATION);
   const [loading, setLoading] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -159,13 +169,14 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   useEffect(() => {
     setPreviewResult(null);
     setPreviewError(null);
-  }, [caseId, collection?.id, form.amount, form.date, form.currency, form.channel, payerCaseDebtorId, isOpen]);
+  }, [caseId, collection?.id, form.amount, form.date, form.currency, form.channel, payerCaseDebtorId, designation.claimItemId, isOpen]);
 
   useEffect(() => {
     if (isOpen) {
       setPayerCaseDebtorId("");
       setPayerName("");
       setForwardingOfficeName("");
+      setDesignation(EMPTY_DESIGNATION);
     }
   }, [isOpen, collection?.id]);
 
@@ -219,6 +230,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
         // Seçimlik sorumluluk: kanal sunucuya ayrıca gider (haciz / icra dairesi kaynağında sınır aşımı engeli).
         channel: form.channel || undefined,
         ...(payerCaseDebtorId ? { caseDebtorId: payerCaseDebtorId } : {}),
+        ...(designation.claimItemId ? { designatedClaimItemId: designation.claimItemId } : {}),
       });
       setPreviewResult(result);
     } catch (error: any) {
@@ -233,6 +245,11 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
     e.preventDefault();
     if (!form.amount || !form.type) return;
     if (isCancelledCollection) return;
+    const designationError = collection?.id ? null : designationProblem(designation, form.date);
+    if (designationError) {
+      alert(designationError);
+      return;
+    }
     // Soru 25-A: teminat ödeme olarak yazılmaz
     const notDeposit = collection?.id ? {} : confirmNotSecurityDeposit(form.description);
     if (!notDeposit) return;
@@ -260,6 +277,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
           : api.createCollection(caseId, {
               ...data,
               ...notDeposit,
+              ...designationPayload(designation),
               // P0-1: create'te stabil idempotencyKey gönder (yoksa taze üret — güvenlik ağı).
               // Retry'da AYNI anahtar kullanılır → çift tahsilat oluşmaz.
               idempotencyKey: stableIdempotencyKey,
@@ -470,6 +488,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
             </div>
           )}
 
+          {!collection?.id && <DebtDesignationFields debts={designatableDebts(claimItems)} value={designation} onChange={setDesignation} />}
+
           {!collection?.id && (
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -668,6 +688,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                       ? "Ödeme kaydedilemeyeceği için dağıtım yapılmaz."
                       : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
                       ? "Mahsup bekletileceği için dağıtım önerilmez; işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca bekletilen tahsilat mahsup edilebilir."
+                      : previewResult.acceptance.warnings.some((code) => code === "ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE" || code === "ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE")
+                      ? "Mahsup bekletileceği için dağıtım önerilmez; nedeni yukarıda yazılıdır."
                       : previewResult.remainder?.handling === "ALLOCATION_HELD"
                       ? "Mahsup bekletileceği için dağıtım önerilmez; ödeme mevcut kurallarla mahsup edilebilen tutarı aştığı için mahsup yapılmaz. Alacak kalemleri ya da sorumluluk seçimi güncellenip tutar mahsup edilebilir olduğunda bekletilen tahsilat tamamlanabilir."
                       : previewResult.liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED"

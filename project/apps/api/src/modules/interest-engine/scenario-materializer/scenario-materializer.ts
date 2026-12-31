@@ -266,6 +266,8 @@ async function materializeInTransaction(
         amount: payment.amount,
         currency: payment.currency,
         entryDate: new Date(payment.date),
+        // Senaryo kayıt anı taşımaz: aynı günkü ödemeler bellekteki koşudaki gibi kimlik sırasındadır
+        createdAt: new Date(payment.date),
       },
     });
     paymentLedgerEntryIds.push(ledger.id);

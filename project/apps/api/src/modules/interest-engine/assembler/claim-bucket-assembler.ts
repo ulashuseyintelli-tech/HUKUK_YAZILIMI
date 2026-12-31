@@ -625,6 +625,7 @@ function buildPrincipalBucket(
       interestType: InterestTypeCode.LEGAL_3095,
       dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
       nonAccruing: 'NO_INTEREST_DECLARED',
+      ...(item.dueDate ? { priorityDate: item.dueDate } : {}),
     };
   }
 
@@ -670,6 +671,8 @@ function buildPrincipalBucket(
     startDate: resolvedStartDate,
     interestType: code,
     dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
+    // TBK 102: borcun sırası yazılı vadesine göredir; faiz başlangıcı ondan farklı olabilir
+    ...(item.dueDate && item.dueDate !== resolvedStartDate ? { priorityDate: item.dueDate } : {}),
     ...(item.interestEndDate ? { endDate: item.interestEndDate } : {}),
     ...(item.rateSchedule?.length ? { rateSchedule: item.rateSchedule } : {}),
   };

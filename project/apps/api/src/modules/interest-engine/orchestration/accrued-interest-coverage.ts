@@ -1,3 +1,4 @@
+import type { DebtOrderHold } from './ledger-debt-shares';
 import { ClaimItemStatus, type Prisma } from '@prisma/client';
 import { fromCents, toCents } from '../allocation/minor-unit';
 import { claimedInterestAmount } from '../assembler/claim-bucket-assembler';
@@ -16,6 +17,8 @@ import type { CaseBalanceResult, CaseBalanceService } from './case-balance.servi
  * - Motor masraf ve fer'i kalemlerine yapılan mahsubu görmez; önceki ödemelerden sonra motorun anapara tabanı defterden
  *   farklıysa işlemiş faiz de güvenilir değildir.
  * - Talep edilen faizin yalnız KALANI yeni ödemeyi karşılar; başka ödemenin tükettiği faiz ikinci kez sayılmaz.
+ * - Birden çok asıl alacakta borçların sırası kurulamıyorsa (motor alacağı hesaba katmıyor ya da vadesi gelmiş borç yok ve güvence
+ *   sırası bilinmiyor; TBK 102/3) mahsup bekletilir.
  * - Faiz işleyen dosyada daha geç tarihli bir ödeme mahsup edilmişse geriye tarihli ödeme onun ayrımını da değiştirirdi: bekletilir.
  * - Geri alınmış eski ödemenin kalem satırları eksikse defter kalemin tahsil edilen tutarıyla uyuşmaz; o kaleme düşen mahsup yazılamaz: bekletilir (M-3).
  */
@@ -33,7 +36,7 @@ export type AccruedInterest =
 
 export interface AccruedInterestCoverage {
   readonly covered: boolean;
-  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | 'REVERSAL_ALLOCATION_MISSING' | null;
+  readonly reason: AccruedInterestUnresolvedReason | 'ACCRUED_EXCEEDS_CLAIMED' | 'LATER_PAYMENT_ALLOCATED' | 'REVERSAL_ALLOCATION_MISSING' | DebtOrderHold | null;
   readonly asOfDate: string;
   /** Yalnız hesaplanabildiyse dolu. */
   readonly accruedInterest: number | null;
@@ -77,13 +80,19 @@ async function samePrincipalBase(balances: CaseBalanceReader, db: Db, scope: Acc
   if (before.currencyResults.length !== 1 || !row.result?.finalDebtStates) return false;
   const allocations = before.source !== 'LEDGER' ? [] : await db.ledgerAllocation.findMany({
     where: { ledgerEntryId: { in: payments.map((payment) => payment.id) }, ledgerEntry: { tenantId: scope.tenantId, caseId: scope.caseId } },
-    select: { amount: true, claimItem: { select: { itemType: true } } },
+    select: { amount: true, claimItemId: true, claimItem: { select: { itemType: true, amount: true, demandedAmount: true } } },
   });
-  const paid = allocations
-    .filter((allocation) => classifyClaimItemType(allocation.claimItem.itemType).category === 'PRINCIPAL')
-    .reduce((sum, allocation) => sum + toCents(Number(allocation.amount)), 0n);
+  const principalRows = allocations.filter((allocation) => classifyClaimItemType(allocation.claimItem.itemType).category === 'PRINCIPAL');
+  const paid = principalRows.reduce((sum, allocation) => sum + toCents(Number(allocation.amount)), 0n);
   const engineRemaining = row.result.finalDebtStates.reduce((sum, state) => sum + toCents(state.principal), 0n);
-  return toCents(row.grossPrincipal) - paid === engineRemaining;
+  if (toCents(row.grossPrincipal) - paid !== engineRemaining) return false;
+  // Birden çok alacakta toplamın tutması yetmez: başka alacağa sayılmış ödeme sonraki faizi değiştirir (S22-A)
+  const states = row.result.finalDebtStates;
+  return states.length < 2 || principalRows.every(({ claimItemId, claimItem }) => {
+    const paidHere = principalRows.filter((other) => other.claimItemId === claimItemId).reduce((sum, other) => sum + toCents(Number(other.amount)), 0n);
+    const state = states.find((candidate) => candidate.claimId === claimItemId);
+    return state !== undefined && toCents(Number(claimItem.demandedAmount ?? claimItem.amount)) - paidHere === toCents(state.principal);
+  });
 }
 
 export interface AccruedInterestScope {
@@ -161,7 +170,7 @@ async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Pr
  * Ödemenin düşeceği kalemlerden (`plannedItemIds`) geri alınmış ödeme taşıyan birinde defter satırları tahsil edilen tutarla uyuşmuyor
  * mu? Ters kaydın kalem satırı yoksa böyledir; mahsup yazım sonrası denetimde (`reconcileLedgerAllocationWithCollectedAmountInTx`)
  * düşerdi. Ödemenin düşmediği kalem mahsubu engellemez.
- * Callers: SummaryEngineService.allocatePaymentToLedgerInTx(), paymentHitsUnsettledReversal().
+ * Callers: SummaryEngineService.allocatePaymentToLedgerInTx(), paymentPlanHold().
  */
 export async function hasUnsettledReversal(db: Db, { tenantId, caseId }: Pick<AccruedInterestScope, 'tenantId' | 'caseId'>, plannedItemIds: string[]): Promise<boolean> {
   const reversed = await db.ledgerEntry.findMany({

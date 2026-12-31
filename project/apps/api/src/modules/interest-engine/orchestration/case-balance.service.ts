@@ -28,6 +28,8 @@ import { InterestEngineService } from '../interest-engine.service';
 import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
 import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
+import { legalDueOf } from '../allocation/claim-priority.service';
+import { readAllocationDirective } from './ledger-debt-shares';
 import { findActiveCollectionAllocationHolds } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { UNLEDGERED_COLLECTION_REASON, unledgeredCollectionsOf } from './unledgered-collections';
@@ -164,6 +166,8 @@ export interface CaseBalanceCurrencyResult {
   interestStartsAfterAsOf?: 'ALL' | 'SOME';
   /** Yalnız `interestStartsAfterAsOf: 'ALL'` iken: başlayacak faizin türü; kalemler farklıysa 'KARMA'. */
   pendingInterestType?: string;
+  /** Yalnız `withDebtDue` ile: asıl alacak → TBK 102 vadesi (bilinmiyorsa null). */
+  debtDue?: Record<string, string | null>;
 }
 
 /**
@@ -481,7 +485,7 @@ export class CaseBalanceService {
     caseId: string,
     requestedDay: string,
     readContext?: Prisma.TransactionClient,
-    options: { excludeCollectionId?: string } = {},
+    options: { excludeCollectionId?: string; /** Asıl alacakların mahsup vadesi satıra yazılır; dışarı verilen bakiyede yoktur. */ withDebtDue?: boolean } = {},
   ): Promise<CaseBalanceResult> {
     const asOfDate = requireCalendarDay(requestedDay);
     // Alacak, tahsilat ve oranlar tek okuma anından gelir; arada değişen kayıt eski ve yeni haliyle karışmaz.
@@ -548,6 +552,8 @@ export class CaseBalanceService {
           sourceType: true,
           reversesLedgerEntryId: true,
           collectionId: true,
+          createdAt: true,
+          metadata: true,
         },
       }),
       (readContext ?? this.prisma).collection.findMany({ where: { caseId, tenantId } }),
@@ -596,6 +602,8 @@ export class CaseBalanceService {
           effectiveDate: e.effectiveDate ?? null,
           sourceType: e.sourceType ?? null,
           reversesLedgerEntryId: e.reversesLedgerEntryId ?? null,
+          recordedAt: e.createdAt ?? null,
+          directive: readAllocationDirective(e.metadata),
         }),
       ),
       collections.map(
@@ -964,7 +972,10 @@ export class CaseBalanceService {
         const pending = pendingInterestOf(group.buckets);
         // Hiçbirinin faizi başlamamışsa motorun bildirdiği tür ilk kaleminkidir; başlayacak faizin türü yazılır (farklıysa KARMA)
         if (pending.pendingInterestType) result.interestType = pending.pendingInterestType;
-        currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pending });
+        const debtDue = options.withDebtDue
+          ? { debtDue: Object.fromEntries(group.buckets.filter((bucket) => (bucket.component ?? 'PRINCIPAL') === 'PRINCIPAL').map((bucket) => [bucket.id, legalDueOf(bucket)])) }
+          : {};
+        currencyResults.push({ currency: group.currency, result, grossPrincipal, ...pending, ...debtDue });
       } catch (e) {
         if (e instanceof InterestEngineError) {
           perCurrency.push({ currency: group.currency, code: e.code, message: e.message });

@@ -1,6 +1,7 @@
 /**
  * Üretim motoru ↔ bağımsız faiz referansı: 191 sentetik senaryonun hepsi dosya bakiyesi hesabından (CaseBalanceService)
  * geçer; oranlar ürünün doğrulanmış kataloğundan gelir. Tolerans yoktur. Referansın beklenen değeri motora göre değiştirilmez;
+ * COKLU_ANAPARA-01 ve -05 beklenenleri S22-A kararıyla (TBK 100-101-102, borç borç) bağımsız yeniden hesaplandı;
  * bilinen farklar faiz-referans.farklar.ts içinde gerekçesiyle ve motorun bugünkü sonucuyla sabittir.
  */
 import { REFERANS_SENARYOLARI, kurus, motorMetni, motoruCalistir, siniflandir, type MotorSonucu } from './faiz-referans.bridge';

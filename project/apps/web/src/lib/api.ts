@@ -6672,6 +6672,8 @@ export interface PaymentPreviewRequestDTO {
   /** Seçimlik sorumluluk: haciz / icra dairesi kaynağında sınırı aşan ödeme kayıttan önce engel olarak gösterilir. */
   channel?: string;
   sourceType?: string;
+  /** S22-A: ödemenin sayılacağı seçilen alacak */
+  designatedClaimItemId?: string;
 }
 
 /** Seçimlik sorumluluk — önizlemede borçlu kapasitesi ve aşan tutarın akıbeti (sunucu hesabı). */
@@ -6751,6 +6753,13 @@ export interface PaymentPreviewRemainderDTO {
   handling: "REJECTED" | "ALLOCATION_HELD";
 }
 
+export interface DebtDesignationDTO {
+  claimItemId: string;
+  basis: 'DEBTOR_NOTICE' | 'RECEIPT';
+  noticeDate?: string;
+  noImmediateObjection?: true;
+}
+
 export interface CreateCollectionDTO {
   // P0-1 (S9): ZORUNLU idempotency key. Client, tahsilat işlemi başına STABİL bir
   //   değer üretir (crypto.randomUUID); double-click/retry aynı key'i taşır → tek tahsilat.
@@ -6770,6 +6779,8 @@ export interface CreateCollectionDTO {
   // K3-L kaynak kimlikleri (borçlu kimliği DEĞİL): parayı gönderen / ödeyen adı; ileten icra dairesi.
   payerName?: string;
   forwardingOfficeName?: string;
+  // S22-A (TBK 101): borçlunun bildirimiyle ya da makbuzla seçilen alacak
+  debtDesignation?: DebtDesignationDTO;
   // Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı onaylandı
   confirmedNotSecurityDeposit?: true;
   // PR-1: guarded-edge CONFIRM_REQUIRED retry'ında backend'e geri verilen onay token'ı.

@@ -216,6 +216,7 @@ src/modules/collection/__tests__/collection-payer-liability-scope.db-gated.integ
 src/modules/collection/__tests__/collection-allocation-hold-readers.db-gated.integration.spec.ts
 # YR-4: işlemiş faizi kalemlerce karşılanmayan dosyada mahsup bekletilir (tahsilat kaydı durur, gölge dağıtım yazılmaz)
 src/modules/collection/__tests__/collection-accrued-interest-hold.http.db-gated.integration.spec.ts
+src/modules/collection/__tests__/collection-debt-order.http.db-gated.integration.spec.ts
 # B-1 / B-2: para birimi uymayan ödemede önizleme ve kayıt aynı nedeni söyler; kayıt oluşmaz
 src/modules/collection/__tests__/collection-currency-refusal.http.db-gated.integration.spec.ts
 src/modules/report/__tests__/allocation-unverified-outputs.http.db-gated.integration.spec.ts

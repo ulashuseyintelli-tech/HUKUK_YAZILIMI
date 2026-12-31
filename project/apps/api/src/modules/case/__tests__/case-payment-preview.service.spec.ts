@@ -200,7 +200,7 @@ describe("CasePaymentPreviewService", () => {
   it("mahsubu bekletilecek ödemede kur uyarısı verilmez: bekletilen ödeme hesabı durdurmaz", async () => {
     const prisma = makePrisma({ case: { ...modelWithCount(1), findFirst: jest.fn(async () => ({ id: "case-1", currency: "USD", caseStatus: "DERDEST", fxClaimForm: "TAKIP_TARIHI_KURU" })) } });
     const service = new CasePaymentPreviewService(prisma as any, balanceOf([computedRow("USD", 1500)]) as any);
-    jest.spyOn(service as any, "isHeldForAccruedInterest").mockResolvedValue(true);
+    jest.spyOn(service as any, "allocationHoldOf").mockResolvedValue("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
     const { warnings } = (await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency: "USD" } })).acceptance;
     expect(warnings).toContain("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED");
     expect(warnings).not.toContain("PAYMENT_DAY_RATE_REQUIRED_AFTER_RECORDING");
@@ -647,6 +647,8 @@ describe("seçim bağı olmayan dosyada kalıcı kaydı olmayan kalan tutar (ön
     expect(summaryEngine.planPaymentAllocation).toHaveBeenCalledWith(prisma, "tenant-1", "case-1", 12000, {
       onBehalfDebtorId: "debtor-1",
       onBehalfCaseDebtorId: "case-debtor-1",
+      entryDate: expect.any(Date),
+      designatedClaimItemId: null,
     });
     expectNoFinancialMutations(prisma);
   });

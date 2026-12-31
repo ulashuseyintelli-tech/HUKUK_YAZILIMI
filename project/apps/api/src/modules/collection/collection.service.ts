@@ -100,6 +100,7 @@ import {
 import { hasPendingCollectionVoid, PENDING_VOID_REASON } from "./collection-pending-void";
 import { resolveCanonicalCollectionReceiptCommand } from "./collection-receipt-command";
 import { holdExternalCaseForReceiptInTx } from "../debtor/external-case-receipts";
+import { assertDesignatedDebt, readDebtDesignation } from './debt-designation';
 import {
   assertCollectionSemanticReplay,
   buildCollectionSemanticCommandEvidence,
@@ -224,6 +225,16 @@ function mapSourceToConfidence(sourceType: CollectionSource | undefined): Occurr
 // ─── Closed Case Statuses ────────────────────────────────────────────────────
 
 const CLOSED_STATUSES = ['HITAM', 'INFAZ'];
+
+/** S22-A: borçların sırası kurulamadığı için bekletilen mahsubun nedeni (completeHeldAllocation). */
+const DEBT_ORDER_HOLD_MESSAGES: Record<string, string | undefined> = {
+  SECURITY_ORDER_UNKNOWN:
+    'Ödeme gününde vadesi gelmiş alacak yok; kanuna göre önce güvencesi en az olan alacak ödenir (TBK 102) ve alacakların güvencesi kayıtlı değil. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Borçlu ödeme gününde hangi alacağı ödediğini bildirdiyse ya da makbuz bunu gösteriyorsa tahsilat iptal edilip bu bilgiyle yeniden girilmelidir.',
+  DEBT_ORDER_NOT_COMPUTABLE:
+    'Alacakların ödeme sırası kurulamadı: hesap motoru alacaklardan birini hesaba katmıyor ya da işleyen faiz bu borçlunun faiz kalemlerine sığmıyor. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Alacak kalemlerini kontrol edin.',
+  DESIGNATED_DEBT_NOT_LIABLE:
+    'Ödemenin sayılacağı seçilen alacaktan bu borçlu sorumlu değil. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur.',
+};
 
 @Injectable()
 export class CollectionService {
@@ -855,8 +866,8 @@ export class CollectionService {
         /* COL-LOCK-001: canonical allocation lock */
         SELECT pg_advisory_xact_lock(hashtextextended(${input.caseId}, 0))
       `;
-      const lockedCollection = await tx.$queryRaw<{ id: string; status: string; amount: string; currency: string; date: Date; description: string | null; receiptNo: string | null; sourceType: string | null; channel: string | null; caseDebtorId: string | null }[]>`
-        SELECT "id", "status", "amount"::text AS "amount", "currency", "date", "description", "receiptNo", "sourceType"::text AS "sourceType", "channel"::text AS "channel", "caseDebtorId"
+      const lockedCollection = await tx.$queryRaw<{ id: string; status: string; amount: string; currency: string; date: Date; description: string | null; receiptNo: string | null; sourceType: string | null; channel: string | null; caseDebtorId: string | null; designatedClaimItemId: string | null }[]>`
+        SELECT "designatedClaimItemId", "id", "status", "amount"::text AS "amount", "currency", "date", "description", "receiptNo", "sourceType"::text AS "sourceType", "channel"::text AS "channel", "caseDebtorId"
         FROM "Collection" WHERE "id" = ${input.collectionId} AND "tenantId" = ${tenantId} AND "caseId" = ${input.caseId} FOR UPDATE`;
       const collection = lockedCollection[0];
       if (!collection) throw new NotFoundException("Tahsilat bulunamadı");
@@ -939,6 +950,7 @@ export class CollectionService {
         producer: 'COLLECTION_ALLOCATION_COMPLETION',
         onBehalfDebtorId: scope.onBehalfDebtorId,
         onBehalfCaseDebtorId: input.caseDebtorId,
+        designatedClaimItemId: collection.designatedClaimItemId,
         // Dar istisna haciz / icra dairesi kaynağına uygulanmaz: aşan ödeme mahsup edilmez, bekletme korunur.
         liabilityExcessAllowed: !completionRestrictedSource,
         // Hesabına ödeme yapılan borçlu belli (kısıtlı ödeme sinyali): kalan tutar kalıcı kayda alınamıyorsa defter yazılmaz,
@@ -956,6 +968,8 @@ export class CollectionService {
                   ? 'Dosyada daha sonraki tarihli bir ödeme mahsup edilmiş; bu ödeme onun faiz ve anapara ayrımını değiştirir. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce sonraki tarihli tahsilat iptal edilmeli, ardından ödemeler tarih sırasıyla mahsup edilmelidir.'
                   : ledger.accruedInterest?.reason === 'REVERSAL_ALLOCATION_MISSING'
                   ? 'Dosyada geri alınmış eski bir ödemenin hangi alacak kalemlerinden geri alındığı kayıtlı değil; kalemlerin kalan tutarı doğrulanamıyor. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce bu eski ters kayıt düzeltilmelidir.'
+                  : ledger.accruedInterest?.reason && DEBT_ORDER_HOLD_MESSAGES[ledger.accruedInterest.reason]
+                  ? DEBT_ORDER_HOLD_MESSAGES[ledger.accruedInterest.reason]
                   : 'Ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Takipten sonra işleyen faiz için dosyaya "Takip Sonrası Faiz" kalemi eklenmelidir.'
               : ledger.reason === 'UNRECONCILED_REMAINDER'
                 ? `Ödeme, seçilen borçlu için mevcut kurallarla mahsup edilebilen tutarı (${formatTl(ledger.unreconciled?.plannedAllocatedAmount ?? 0)}) ` +
@@ -1169,7 +1183,9 @@ export class CollectionService {
     });
     const trace = command.trace;
     tenantId = command.tenantId;
-    dto = command.dto;
+    // S22-A: geçersiz borç seçimi yok sayılmaz, hiçbir kayıt oluşmadan durur
+    const designation = readDebtDesignation(command.dto.debtDesignation, command.dto);
+    dto = { ...command.dto, debtDesignation: designation };
     const actor = command.actor;
     const semanticEvidence = buildCollectionSemanticCommandEvidence({
       tenantId,
@@ -1275,6 +1291,7 @@ export class CollectionService {
         SELECT pg_advisory_xact_lock(hashtextextended(${dto.caseId}, 0))
       `;
       if (dto.sourceType === CollectionSource.EXTERNAL_CASE) await holdExternalCaseForReceiptInTx(tx, tenantId, dto.caseId, String(dto.sourceId));
+      if (designation) await assertDesignatedDebt(tx, { tenantId, caseId: dto.caseId }, designation);
 
       const activeAllocationItems = await tx.claimItem.findMany({
         where: { tenantId, caseId: dto.caseId, status: 'ACTIVE' },
@@ -1344,6 +1361,11 @@ export class CollectionService {
           // K3-L kaynak kimlikleri (gönderen / ileten) — borçlu kimliğinden ayrı
           payerName: dto.payerName,
           forwardingOfficeName: dto.forwardingOfficeName,
+          ...(designation ? {
+            designatedClaimItemId: designation.claimItemId,
+            designationBasis: designation.basis,
+            designationNoticeDate: designation.noticeDate ? new Date(`${designation.noticeDate}T00:00:00.000Z`) : null,
+          } : {}),
           status: CollectionStatus.CONFIRMED,
           confirmedAt,
           idempotencyKey: dto.idempotencyKey,
@@ -1450,6 +1472,7 @@ export class CollectionService {
             producer: command.producer,
             onBehalfDebtorId,
             onBehalfCaseDebtorId: dto.caseDebtorId ?? null,
+            designatedClaimItemId: designation?.claimItemId ?? null,
             // Dar fazla ödeme istisnası haciz / icra dairesi kaynağına UYGULANMAZ (mevcut kuralları değişmez).
             liabilityExcessAllowed: !restrictedSourceOrChannel,
             // Kalan tutar kalıcı bir fazla ödeme / bekletme kaydına alınamıyorsa (borçlu belirtilmiş ya da haciz - icra
@@ -1651,6 +1674,8 @@ export class CollectionService {
           outboxIdempotencyKey: `evt:${paymentEventId}`,
           overpaymentId,
           allocationHoldId,
+          designatedClaimItemId: designation?.claimItemId,
+          designationBasis: designation?.basis,
         },
       });
 

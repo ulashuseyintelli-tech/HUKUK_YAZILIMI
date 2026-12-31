@@ -24,7 +24,7 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
 
 /**
  * Tek tahsilat. Ölçülen faiz payı: ödeme gününe kadar işlemiş faizden önceki ödemelerin karşıladığı düşülür; ödemenin masraf ve
- * fer'iden artan kısmıyla sınırlıdır.
+ * fer'iden artan kısmıyla sınırlıdır. Birden çok asıl alacakta alacak başına anapara da motorla karşılaştırılır.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -33,13 +33,13 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
  * </remarks>
  */
 export async function measureCollectionSplit(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, tenantId: string, collectionId: string): Promise<CollectionSplit> {
-  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, date: true, status: true } });
+  const collection = await db.collection.findFirst({ where: { id: collectionId, tenantId }, select: { id: true, caseId: true, amount: true, currency: true, date: true, status: true } });
   if (!collection || collection.status !== 'CONFIRMED') return { matches: false, recordedAt: null };
   const entries = await db.ledgerEntry.findMany({
     where: { tenantId, caseId: collection.caseId, ...LIVE_LEDGER_PAYMENT },
     select: {
       id: true, collectionId: true, createdAt: true, entryDate: true, effectiveDate: true, collection: { select: { date: true } },
-      allocations: { select: { amount: true, claimItem: { select: { itemType: true, metadata: true } } } },
+      allocations: { select: { amount: true, claimItemId: true, claimItem: { select: { itemType: true, metadata: true } } } },
     },
   });
   const day = turkeyCalendarDate(collection.date);
@@ -67,9 +67,38 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   }
   const interest = await readAccruedInterest(balances, db, { tenantId, caseId: collection.caseId, day, excludeCollectionId: collectionId });
   if (!interest.resolved) return { matches: false, recordedAt };
+  const own = rows.filter((row) => row.own);
+  const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
+  if (principals > 1 && interest.interestBearing) return { matches: await matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: collection.currency }, own), recordedAt };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
   const available = toCents(Number(collection.amount)) - beforeInterest;
   return { matches: recorded === (outstanding < available ? outstanding : available), recordedAt };
+}
+
+type OwnEntry = { id: string; allocations: Array<{ amount: unknown; claimItemId: string; claimItem: { itemType: string } }> };
+
+/** S22-A: birden çok asıl alacakta defterdeki faiz ve alacak başına anapara, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? */
+async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<boolean> {
+  const balance = await balances?.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db);
+  // Dosyaya sonradan başka para biriminde alacak eklenmiş olabilir; ödeme kendi para birimindeki borçlara sayılmıştır
+  const lines = balance?.currencyResults ?? [];
+  const result = (lines.length === 1 ? lines[0] : lines.find((line) => line.currency === scope.currency))?.result;
+  if (!result) return false;
+  const ids = new Set(own.map((entry) => entry.id));
+  const sums = new Map<string, bigint>();
+  const add = (key: string, cents: bigint) => sums.set(key, (sums.get(key) ?? 0n) + cents);
+  for (const step of (result.allocations ?? []).filter((candidate) => ids.has(candidate.paymentId))) {
+    for (const part of step.allocations) {
+      if (part.category === 'INTEREST') add('INTEREST', toCents(part.amountAllocated));
+      if (part.category === 'PRINCIPAL') add(step.claimBucketId, toCents(part.amountAllocated));
+    }
+  }
+  for (const row of own.flatMap((entry) => entry.allocations)) {
+    const { category } = classifyClaimItemType(row.claimItem.itemType);
+    if (category === 'INTEREST') add('INTEREST', -toCents(Number(row.amount)));
+    if (category === 'PRINCIPAL') add(row.claimItemId, -toCents(Number(row.amount)));
+  }
+  return [...sums.values()].every((difference) => difference === 0n);
 }
 
 /**

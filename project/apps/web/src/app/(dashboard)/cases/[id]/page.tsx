@@ -4879,6 +4879,7 @@ export default function CaseDetailPage() {
           onSuccess={refreshCollectionDependentViews}
           debtors={caseData.debtors || []}
           defaultCurrency={caseData.currency}
+          claimItems={caseData.claimItems}
         />
       )}
 

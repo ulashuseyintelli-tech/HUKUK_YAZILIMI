@@ -358,7 +358,7 @@ export class InterestEngineService {
       ancillaryPriority: effectiveOptions.ancillaryPriority,
     };
     const sortedPayments = [...(request.payments ?? [])].sort((a, b) =>
-      a.date.localeCompare(b.date) || a.id.localeCompare(b.id),
+      a.date.localeCompare(b.date) || (a.recordedAt ?? '').localeCompare(b.recordedAt ?? '') || a.id.localeCompare(b.id),
     );
 
     const allSteps: AllocationStep[] = [];
