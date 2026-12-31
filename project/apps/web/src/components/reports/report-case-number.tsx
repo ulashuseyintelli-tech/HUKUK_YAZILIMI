@@ -29,7 +29,8 @@ export async function findReportCases(text: string): Promise<ReportCaseMatch[]> 
  */
 export async function loadByCaseNumber<T>(text: string, load: (caseId: string) => Promise<T>): Promise<ReportCaseResult<T>> {
   let notFound: unknown = buildApiHttpError({ message: CASE_NOT_FOUND_TEXT }, 404);
-  if (!text.includes("/")) {
+  // Yalnız noktadan oluşan metin adreste üst klasör sayılır; kimlik olarak denenmez
+  if (!text.includes("/") && !/^\.+$/.test(text.trim())) {
     try {
       return { data: await load(encodeURIComponent(text.trim())) };
     } catch (error) {

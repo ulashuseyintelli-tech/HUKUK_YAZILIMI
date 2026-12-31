@@ -83,6 +83,21 @@ describe.each([
   });
 });
 
+it.each(['.', '..', ' .. '])('yalnız noktadan oluşan giriş (%s) adresi bozmaz; dosya bulunamadı yazılır (D09-Y6)', async (text) => {
+  serve([], DEBT);
+  render(<CaseDebtReport />);
+  calculate(text);
+  expect(await screen.findByText('Dosya bulunamadı')).toBeInTheDocument();
+  expect(urls().filter((url) => url.startsWith('/reports/case-debt'))).toEqual([]);
+});
+
+it('tutarı okunamayan ana para sıfır değil "Hesaplanamadı" yazılır (D09-Y4)', async () => {
+  serve([match('d1')], { ...INTEREST, caseInfo: { ...INTEREST.caseInfo, principalAmount: null } });
+  render(<InterestReport />);
+  calculate('2026/77');
+  expect(await screen.findByText('Hesaplanamadı')).toBeInTheDocument();
+});
+
 it('tahsilat geçmişi süzgeci dosya numarasını kabul eder; bulunmayan numarada liste göstermez', async () => {
   serve([match('d1')], {});
   render(<CollectionHistoryReport />);

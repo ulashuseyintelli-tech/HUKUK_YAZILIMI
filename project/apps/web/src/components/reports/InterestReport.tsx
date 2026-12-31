@@ -13,7 +13,7 @@ interface InterestReportData {
   caseInfo: {
     id: string;
     fileNumber: string;
-    principalAmount: number;
+    principalAmount: number | null;
     currency: string;
   };
   interestDetails: {

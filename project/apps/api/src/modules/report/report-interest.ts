@@ -26,7 +26,8 @@ export interface ReportInterestPeriod {
   interest: number;
 }
 
-export type ReportInterest =
+/** `principal`: motor hesabının asıl alacağı; faiz hesaplanamasa da kalemlerden bilinir. Kalem yoksa yazılmaz. */
+export type ReportInterest = { principal?: number } & (
   | {
       available: true;
       total: number;
@@ -39,7 +40,7 @@ export type ReportInterest =
       totals?: ReportEngineTotals;
     }
   /** `convertedToTry`: bu para birimindeki alacağın tamamı Türk Lirasına çevrildi; borç TRY satırındadır (S52-A). */
-  | { available: false; reason: string; convertedToTry?: true };
+  | { available: false; reason: string; convertedToTry?: true });
 
 /** Tutar gruplarının ödemelerden önceki (`claimed`) ve kalan (`remaining`) toplamı. */
 export interface ReportComponentTotals { expense: number; fee: number; attorneyFee: number; other: number }
@@ -100,6 +101,23 @@ function engineTotals(account: EngineAccountCurrency, result: NonNullable<CaseBa
     principal: account.asilAlacak, totalClaim: account.toplamBorc, remainingDebt: account.kalanBorc, remainingPrincipal: account.kalanAnapara,
     remainingInterest: account.kalanFaiz, claimed, remaining,
   };
+}
+
+/**
+ * Raporun ana parası: motor toplamı, o yoksa motor hesabının asıl alacağı, o da yoksa dosya satırı. Hiçbiri bilinmiyorsa null (0 DEĞİL).
+ * <remarks>Çağrıldığı yerler: ReportService.getCaseDebtReport(), getInterestReport().</remarks>
+ */
+export function reportPrincipal(interest: ReportInterest, casePrincipal: unknown): number | null {
+  const engine = (interest.available ? interest.totals?.principal : undefined) ?? interest.principal;
+  return engine ?? (Number(casePrincipal ?? 0) || null);
+}
+
+/** Faiz sonucuna, hesap dursa da bilinen asıl alacağı ekler. Alacak TL'ye çevrildiyse döviz satırı boştur, eklenmez. */
+function withPrincipal(balance: CaseBalanceResult, currency: string): ReportInterest {
+  const interest = reportInterestOf(balance, currency);
+  if (interest.available && interest.totals) return interest;
+  const principal = accountRows(balance).find((row) => row.paraBirimi === currency)?.asilAlacak;
+  return principal ? { ...interest, principal } : interest;
 }
 
 /** Raporun para birimi dışındaki borçlar; sessizce dışarıda kalmaz. */
@@ -187,12 +205,12 @@ export async function readCaseInterest(
   currency: string,
   asOfDate: string,
 ): Promise<ReportInterest> {
-  return readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => reportInterestOf(balance, currency));
+  return readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => withPrincipal(balance, currency));
 }
 
 /** Borç raporu: faizle birlikte öteki para birimlerindeki borçlar da aynı hesaptan okunur. */
 export async function readCaseDebt(caseBalance: CaseBalanceService | undefined, tenantId: string, caseId: string, currency: string, asOfDate: string): Promise<{ interest: ReportInterest; others: ReportOtherCurrency[]; allSegments: Segment[] }> {
-  const read = await readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => ({ interest: reportInterestOf(balance, currency), others: otherCurrenciesOf(balance, currency), allSegments: balance.currencyResults.flatMap((row) => row.result?.segments ?? []) }));
+  const read = await readBalance(caseBalance, tenantId, caseId, asOfDate, (balance) => ({ interest: withPrincipal(balance, currency), others: otherCurrenciesOf(balance, currency), allSegments: balance.currencyResults.flatMap((row) => row.result?.segments ?? []) }));
   return 'interest' in read ? read : { interest: read, others: [], allSegments: [] };
 }
 

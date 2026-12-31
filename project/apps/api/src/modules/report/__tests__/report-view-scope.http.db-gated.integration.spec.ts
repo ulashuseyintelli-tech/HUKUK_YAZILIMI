@@ -293,6 +293,22 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
       }
     });
 
+    it("cases-with-summary?fileNo: % ve _ joker değildir; Türkçe büyük / küçük harf ayrımı aranmaz (D09-Y5, D09-Y6)", async () => {
+      flag.on();
+      const find = async (text: string) => (await okBody(w.u.allow, `/reports/cases-with-summary?fileNo=${encodeURIComponent(text)}`)).body.data.map((c: any) => c.id);
+      const eski = await db.case.findUniqueOrThrow({ where: { id: w.c.c1 }, select: { fileNumber: true } });
+      const no = `İŞ-ÇIĞ/${w.suffix}`;
+      try {
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: no } });
+        for (const text of [no, `iş-çığ/${w.suffix}`, `İş-Çığ/${w.suffix.toUpperCase()}`]) expect({ text, ids: await find(text) }).toEqual({ text, ids: [w.c.c1] });
+        for (const text of ["%", "%%", "_", `İŞ_ÇIĞ/${w.suffix}`, `İŞ-Ç_Ğ/${w.suffix}`, `İŞ-%${w.suffix}`, "\\", `iz-çığ/${w.suffix}`]) expect({ text, ids: await find(text) }).toEqual({ text, ids: [] });
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: `A%B_C\\D-${w.suffix}` } });
+        expect(await find(`a%b_c\\d-${w.suffix}`)).toEqual([w.c.c1]);
+      } finally {
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: eski.fileNumber } });
+      }
+    });
+
     it("client: kapsam dışı müvekkil var olmayan müvekkille aynı gövdeyi alır (total 0)", async () => {
       flag.on();
       const report = async (actor: string, id: string) => (await okBody(actor, `/reports/client?clientId=${id}`)).body;

@@ -123,7 +123,8 @@ export interface CaseDebtReportResult {
     lifecycleLabel: string;
   }[];
   claimDetails: {
-    principalAmount: number;
+    /** null: hesaplanamadı (0 DEĞİL). */
+    principalAmount: number | null;
     currency: string;
     /** Hesap motorunun faizi; hesaplanamadıysa null (0 DEĞİL) ve neden `interestUnavailableReason`'dadır. */
     interestAmount: number | null;
@@ -180,7 +181,8 @@ export interface InterestReportResult {
   caseInfo: {
     id: string;
     fileNumber: string;
-    principalAmount: number;
+    /** null: hesaplanamadı (0 DEĞİL). */
+    principalAmount: number | null;
     currency: string;
   };
   interestDetails: {

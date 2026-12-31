@@ -21,7 +21,7 @@ interface CaseDebtReportData {
   };
   debtors: { id: string; name: string; tcNo?: string; role: string }[];
   claimDetails: {
-    principalAmount: number;
+    principalAmount: number | null;
     currency: string;
     /** Hesaplanamadıysa null (0 değil); neden interestUnavailableReason'dadır */
     interestAmount: number | null;
