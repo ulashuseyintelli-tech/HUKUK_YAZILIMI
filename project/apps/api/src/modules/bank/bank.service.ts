@@ -630,8 +630,14 @@ export class BankService {
             // parmak izi aynı kalır). Tekrar isteğiyle borçlu DEĞİŞTİRİLEMEZ; bekletilen mahsup tamamlama ucu kullanılır.
             const persisted = await tx.collection.findFirst({
               where: { id: transaction.matchedCollectionId, tenantId },
-              select: { caseDebtorId: true, payerName: true, replacesCollectionId: true },
+              select: { caseDebtorId: true, payerName: true, replacesCollectionId: true, status: true },
             });
+            if (persisted?.status === 'CANCELLED') {
+              throw new ConflictException({
+                code: 'BANK_TRANSACTION_COLLECTION_CANCELLED',
+                message: 'Bu banka hareketinin tahsilatı iptal edilmiş; yeniden eşleştirme yeni tahsilat oluşturmaz. Dosyanın Ödemeler bölümünde iptal edilen tahsilatta "Yeniden kaydet" düğmesini kullanın; hareket yeni kayda bağlanır.',
+              });
+            }
             if (requestedCaseDebtorId && persisted && persisted.caseDebtorId !== requestedCaseDebtorId) {
               throw new ConflictException({
                 code: 'BANK_TRANSACTION_MATCH_DEBTOR_CONFLICT',
