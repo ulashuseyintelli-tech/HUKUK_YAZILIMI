@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable 
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { isAdvanceActor } from '../case-balance/balance-ledger-owner';
+import { financeManagerId, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 import { TariffData, TariffService } from './tariff.service';
 
 export interface TariffChangeActor {
@@ -11,7 +12,7 @@ export interface TariffChangeActor {
 type TariffAction = 'TARIFF_CREATE' | 'TARIFF_UPDATE' | 'TARIFF_IMPORT' | 'TARIFF_RETIRE';
 
 const refuse = {
-  authority: () => new ForbiddenException({ code: 'TARIFF_WRITE_FORBIDDEN', message: 'Tarife değişikliği için yönetici hesabı ve büroda ortak ya da yönetici konumu gerekir.' }),
+  authority: () => new ForbiddenException({ code: 'TARIFF_WRITE_FORBIDDEN', message: 'Tarifeyi yalnız büronun mali yetki sahibi değiştirebilir; ayrıca yönetici hesabı ve büroda ortak ya da yönetici konumu gerekir. Kayıt yapılmadı.' }),
   basis: () => new BadRequestException({ code: 'TARIFF_BASIS_REQUIRED', message: 'Değişikliğin dayanağını yazın (örneğin Resmî Gazete tarihi ve sayısı). Kayıt yapılmadı.' }),
   year: () => new BadRequestException({ code: 'TARIFF_YEAR_INVALID', message: 'Geçerli bir tarife yılı yazın.' }),
   data: () => new BadRequestException({ code: 'TARIFF_DATA_INVALID', message: 'Tarife verisi eksik ya da geçersiz. Kayıt yapılmadı.' }),
@@ -23,7 +24,8 @@ const refuse = {
 
 /**
  * R06b S27 — tarife yazımının tek yolu. Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
- * Yetki: ADMIN hesap rolü VE büroda etkin ortak / yönetici konumu; ikisi de veritabanından okunur. Dayanak zorunludur. Kim, ne zaman, hangi
+ * Yetki (KARAR 36): büronun mali yetki sahibi, ADMIN hesap rolü VE büroda etkin ortak / yönetici konumu; üçü de veritabanından okunur, sahiplik
+ * yazım işleminde yetki kilidi altında yeniden denetlenir. Sahip kurulmamışsa kimse yazamaz. Dayanak zorunludur. Kim, ne zaman, hangi
  * sürümden hangisine ve hangi dayanakla değiştirdiği denetim kaydına yazılır; iz yazılamazsa tarife değişmez, tarife yazılamazsa iz kalmaz.
  * Önceki metni TariffService yazımdan önce saklar. Kaydedilmiş hesaplar yenilenmez.
  *
@@ -87,7 +89,8 @@ export class TariffChangeService {
   private async admit(actor: TariffChangeActor, year: number, basis: unknown): Promise<string> {
     const allowed = !!actor?.id && !!actor.tenantId
       && (await this.prisma.user.count({ where: { id: actor.id, tenantId: actor.tenantId, isActive: true, role: 'ADMIN' } })) > 0
-      && (await isAdvanceActor(this.prisma, actor.tenantId, actor.id));
+      && (await isAdvanceActor(this.prisma, actor.tenantId, actor.id))
+      && (await financeManagerId(this.prisma, actor.tenantId)) === actor.id;
     if (!allowed) throw refuse.authority();
     if (!Number.isInteger(year) || year < 1900 || year > 9999) throw refuse.year();
     const reason = typeof basis === 'string' ? basis.trim() : '';
@@ -104,6 +107,8 @@ export class TariffChangeService {
     write: () => { success: boolean },
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await lockFinanceAuthorityInTx(tx, actor.tenantId, 'USE');
+      if ((await financeManagerId(tx, actor.tenantId)) !== actor.id) throw refuse.authority();
       await this.audit.logInTransaction(tx, {
         tenantId: actor.tenantId,
         userId: actor.id,
