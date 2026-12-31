@@ -52,6 +52,7 @@ import { assertApprovedCloseClear } from '../case-status/case-close-interest-gat
 import { lockCaseStatus } from '../case-status/pending-financial-close';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
+import { assertMinimumRecoveryReferenceKept } from '../case/minimum-recovery-claim';
 import { interestWriteData, normalizeInterestWriteIntent } from '../claim-item/interest-write-admission';
 import { validateInterestAccrualState } from '../claim-item/interest-accrual-policy';
 import { assertAttorneyFeeBasisMatchesItemType, effectiveField } from '../claim-item/attorney-fee-basis';
@@ -983,6 +984,7 @@ export class OfficeApprovalDomainSyncService {
     // reddedilir (talep seçimden ÖNCE açılmış olabilir). Sorumluluk yalnız seçim işlemiyle değişir.
     if (intent.operation !== 'DELETE') {
       const legacyPatch = intent.proposedPatch as Record<string, unknown>;
+      assertMinimumRecoveryReferenceKept(current.referenceNo, legacyPatch);
       const touchesLiability =
         Object.prototype.hasOwnProperty.call(legacyPatch, 'isAllDebtorsLiable') ||
         Object.prototype.hasOwnProperty.call(legacyPatch, 'liableDebtorIds');

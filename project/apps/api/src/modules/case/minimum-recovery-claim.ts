@@ -7,6 +7,7 @@
  * - CaseService.requestMinimumRecovery() → POST /cases/:id/dues/minimum-recovery (onay talebi)
  * - CaseService.assertSingleMinimumRecoveryInTx() → aynı talep ve onay yürütmesi
  * - CaseService.assertMinimumRecoveryCurrentInTx() → talep ve onay yürütmesi (koşul ve tutar yeniden ölçülür)
+ * - ClaimItemService.updateFromUser(), OfficeApprovalDomainSyncService.applyClaimItemUpdateOrDelete() → belge numarası kilidi
  * </remarks>
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
@@ -16,6 +17,16 @@ import { type CreateDueDto, DueType } from './dto/case.dto';
 const REFERENCE_PREFIX = 'TTK 1530/7 giderim: ';
 export const minimumRecoveryReference = (claimItemId: string): string => `${REFERENCE_PREFIX}${claimItemId}`;
 export const isMinimumRecoveryReference = (value: unknown): value is string => typeof value === 'string' && value.startsWith(REFERENCE_PREFIX);
+
+/** Tekrar denetimi giderimi belge numarasından bulur: numara giderimden kaldırılamaz ve başka kaleme yazılamaz. */
+export function assertMinimumRecoveryReferenceKept(current: unknown, patch: { referenceNo?: unknown }): void {
+  if (patch.referenceNo === undefined || patch.referenceNo === current) return;
+  if (!isMinimumRecoveryReference(current) && !isMinimumRecoveryReference(patch.referenceNo)) return;
+  throw new ConflictException({
+    code: 'MINIMUM_RECOVERY_REFERENCE_LOCKED',
+    message: 'TTK m.1530/7 asgari giderim kaleminin belge numarası, kalemi alacağına bağlar; elle yazılamaz ve değiştirilemez.',
+  });
+}
 
 const descriptionOf = (year: number, sourceRef: string): string => `TTK m.1530/7 asgari giderim tutarı (${year}; ${sourceRef})`.slice(0, 200);
 

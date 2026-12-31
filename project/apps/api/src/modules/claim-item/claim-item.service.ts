@@ -1,4 +1,5 @@
 import { isPaymentRatePending } from '../collection/collection-allocation-hold';
+import { assertMinimumRecoveryReferenceKept } from '../case/minimum-recovery-claim';
 import { assertNafakaInterestStart } from '../case/nafaka-period';
 import { assertCommissionBasisMatchesItemType } from './commission-basis';
 import { Injectable, NotFoundException, BadRequestException, Optional, ForbiddenException, ConflictException } from '@nestjs/common';
@@ -362,6 +363,7 @@ export class ClaimItemService {
       ...(database ? [database] : []),
     );
     this.assertApprovalRequired(gateResult);
+    assertMinimumRecoveryReferenceKept(existing.referenceNo, patch);
     // Soru 41-A: karşılıksız "tahsil edildi" isteği onaya da gönderilmez (yetki denetiminden sonra).
     await assertCollectedStatusIsBacked(database ?? this.prisma, existing, proposedPatch);
     const request = await this.createHighImpactApprovalRequest(
@@ -1086,6 +1088,7 @@ export class ClaimItemService {
         tx,
       );
       this.assertDirectAllowed(gateResult);
+      assertMinimumRecoveryReferenceKept(existing.referenceNo, data);
 
       // Dosya kilidi kalem satırından ÖNCE (bkz. lockClaimItemCaseBeforeWrite): onay yürütmeleriyle aynı sıra.
       await lockClaimItemCaseBeforeWrite(tx, existing.caseId);

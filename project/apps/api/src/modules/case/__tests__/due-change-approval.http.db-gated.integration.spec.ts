@@ -621,6 +621,48 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       expect(after.requests.find((row) => row.id === id)).toMatchObject({ status: OfficeApprovalStatus.PENDING_APPROVAL, executionStatus: OfficeApprovalExecutionStatus.NOT_RUN });
     });
 
+    it('yazılmış giderimin belge numarası hiçbir yoldan değiştirilemez; ikinci giderim istenemez', async () => {
+      const f = await fixture('giderimnumara');
+      const claim = await alacak(f);
+      await onayliTutar(f, 2025);
+      await approvals.approve(await requestId(await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025 })), f.onayci.userId);
+      const giderim = (await rows(f)).claims.find((row) => row.id !== claim.id)!;
+      const talepSayisi = (await rows(f)).requests.length;
+      const degistir = (id: string, body: Record<string, unknown>, userId = f.yetkili.userId) => put(`/claim-items/${id}`, userId, body);
+
+      for (const [id, body] of [
+        [giderim.id, { referenceNo: 'Sentetik başka no' }],
+        [giderim.id, { referenceNo: 'Sentetik başka no', dueDate: '2025-02-01' }],
+        [claim.id, { referenceNo: giderim.referenceNo }],
+      ] as Array<[string, Record<string, unknown>]>) {
+        const res = await degistir(id, body);
+        expect([res.status, res.body.code]).toEqual([409, 'MINIMUM_RECOVERY_REFERENCE_LOCKED']);
+      }
+      expect((await degistir(giderim.id, { referenceNo: 'Sentetik başka no' }, f.izinsiz.userId)).status).toBe(403);
+      const { claims, requests } = await rows(f);
+      expect([claims.find((row) => row.id === giderim.id)?.referenceNo, claims.find((row) => row.id === claim.id)?.referenceNo, requests.length]).toEqual([giderim.referenceNo, null, talepSayisi]);
+      expect((await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025 })).body.message).toContain('zaten yazılmış');
+
+      // Numarayı değiştirmeyen düzeltmeler ve öteki kalemlerin numarası serbesttir
+      expect((await degistir(giderim.id, { referenceNo: giderim.referenceNo, sortOrder: 7 })).status).toBe(200);
+      expect((await degistir(claim.id, { referenceNo: 'Sentetik fatura 1' })).status).toBe(200);
+    });
+
+    it('numara değişikliği taşıyan eski talep onayda da uygulanmaz', async () => {
+      const f = await fixture('giderimeski');
+      const claim = await alacak(f);
+      await onayliTutar(f, 2025);
+      await approvals.approve(await requestId(await post(YOL(f), f.yetkili.userId, { claimItemId: claim.id, year: 2025 })), f.onayci.userId);
+      const giderim = (await rows(f)).claims.find((row) => row.id !== claim.id)!;
+      const res = await put(`/claim-items/${giderim.id}`, f.yetkili.userId, { dueDate: '2025-02-01' });
+      const id = res.body.data.approvalRequestId as string;
+      const { savedIntent } = await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id } });
+      const eski = savedIntent as any;
+      await prisma.officeApprovalRequest.update({ where: { id }, data: { savedIntent: { ...eski, proposedPatch: { ...eski.proposedPatch, referenceNo: 'Sentetik başka no' } } } });
+      await expect(approvals.approve(id, f.onayci.userId)).rejects.toMatchObject({ response: { code: 'MINIMUM_RECOVERY_REFERENCE_LOCKED' } });
+      expect((await prisma.claimItem.findUniqueOrThrow({ where: { id: giderim.id } })).referenceNo).toBe(giderim.referenceNo);
+    });
+
     it('giderim belge numarası genel kalem ekleme ucundan kullanılamaz', async () => {
       const f = await fixture('giderimdogrudan');
       const claim = await alacak(f);
