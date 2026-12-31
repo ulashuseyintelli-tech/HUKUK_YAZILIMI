@@ -127,7 +127,7 @@ type CaseDataPurpose = {
 const CLAUSE_MARK = /\{\{interestInfo\.clause\}\}/g;
 const STATEMENT_MARK = /\{\{interestInfo\.statement\}\}/g;
 /** Metin şablonlarında toplam satırı; dövizli dosyanın Türk Lirası karşılığı bunun altına yazılır. */
-const TOTAL_LINE = /^((?:\+-+\n|TOPLAM +: )\{\{totals\.total\}\} \{\{totals\.currency\}\})$/gm;
+const TOTAL_LINE = /^((?:\+-+\n|TOPLAM +: )\{\{totals\.total\}\} \{\{totals\.currency\}\})(?=\{\{pledge\.lines\}\}$|$)/gm;
 const FX_MARK = '{{fxClaim.lines}}';
 /** Rehin satırlarının yeri: ödeme / icra emrinde bu işaret, takip talebinde 5. maddenin başlığı. */
 const PLEDGE_MARK = '{{pledge.lines}}';
