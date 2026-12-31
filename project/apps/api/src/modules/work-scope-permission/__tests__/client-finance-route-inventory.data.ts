@@ -753,8 +753,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
   ],
   "interest-engine/rates/rate-proposal.controller.ts": [
     "resmî faiz oranı adayları, onayı ve kaynak belgesi; dosya, müvekkil ve tahsilat verisi okumaz, yalnız mali yetki sahibi yazar",
-    "GET /interest-rates/proposals", "GET /interest-rates/documents/:id", "POST /interest-rates/proposals", "POST /interest-rates/proposals/catalog",
-    "POST /interest-rates/proposals/attach-document", "POST /interest-rates/proposals/approve", "POST /interest-rates/proposals/reject", "POST /interest-rates/documents",
+    "GET /interest-rates/proposals", "GET /interest-rates/documents/:id",
   ],
   "lawyer/lawyer.controller.ts": [
     "büro kişisi",

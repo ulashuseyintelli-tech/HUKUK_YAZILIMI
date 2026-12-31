@@ -2,7 +2,7 @@
  * Oran tablosu izinleri: okuma ve değiştirme AYRIDIR.
  *
  * - okuma: büronun oturum açmış her kullanıcısı (oranlar resmî ve kişisel veri içermez); yalnız açık RET kaydı kapatır.
- * - değiştirme: yalnız büronun tek mali yetki sahibi (`office.client_finance.manage`; owner kararı S3-B, S29). Yönetici rolü yetmez,
+ * - değiştirme: yalnız büronun tek mali yetki sahibi (second-finance-approver.ts; owner kararı S3-B, S29). Yönetici rolü yetmez,
  *   başka izin kaydıyla da verilemez: eski `interest.rates.change` kaydı artık hiçbir hak sağlamaz.
  *
  * <remarks>Çağrıldığı yerler: RateListController; RateProposalController (belge indirme).</remarks>

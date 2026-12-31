@@ -1175,6 +1175,7 @@ export const UNRELATED_CONTROLLERS: Readonly<Record<string, string>> = {
   "form-type/form-type.controller.ts": "dosyaya bağlı değil",
   "greeting/greeting.controller.ts": "dosyaya bağlı değil",
   "interest-engine/rates/rate-list.controller.ts": "büronun faiz oranı tablosu; dosyaya bağlı değil",
+  "interest-engine/rates/rate-proposal.controller.ts": "büronun resmî oran adayları ve kaynak belgeleri; dosyaya bağlı değil",
   "lawyer/lawyer.controller.ts": "dosyaya bağlı değil",
   "lookup/lookup.controller.ts": "dosyaya bağlı değil",
   "message-template/message-template.controller.ts": "dosyaya bağlı değil",

@@ -2,7 +2,7 @@
  * Resmî oranın adaydan onaya yolu (owner kararı S3-B, S29; 31.12.2026).
  *
  * - Aday üç yoldan hazırlanır: elle giriş, depodaki doğrulanmış tarihçe, otomatik resmî kaynak denetimi. Hiçbiri yürürlüğe girmez.
- * - Yalnız büronun mali yetki sahibi (`office.client_finance.manage`, tek kişi) hazırlar, belge ekler, onaylar ve reddeder; yönetici
+ * - Yalnız büronun mali yetki sahibi (tek kişi; second-finance-approver.ts) hazırlar, belge ekler, onaylar ve reddeder; yönetici
  *   rolü yetmez. Kaynak belgesi ve gerekçe olmadan onay verilemez.
  * - Her tür ayrı onaylanır: birinin eksikliği ötekini bekletmez.
  * - Onaylanan oran `rate_schedule`a yeni satır yazar. Asgari giderim tutarı oran değildir; onaylı adayın kendisi yürürlükteki sürümdür.

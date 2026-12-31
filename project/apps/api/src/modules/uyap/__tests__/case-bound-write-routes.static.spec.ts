@@ -282,6 +282,14 @@ const WRITES: Record<string, readonly Entry[]> = {
   "interest-engine/interest-engine.controller.ts": [
     ["POST /interest-engine/preview", "DOSYA_DISI", "gövdedeki tutar / tarih / türden saf önizleme; hesap kaydı yazmaz"],
   ],
+  "interest-engine/rates/rate-proposal.controller.ts": [
+    ["POST /interest-rates/documents", "DOSYA_DISI", "oranın kaynak belgesi; dosya kaydı okumaz / yazmaz, yalnız mali yetki sahibi"],
+    ["POST /interest-rates/proposals", "DOSYA_DISI", "büronun resmî oran adayı; dosya kaydı okumaz / yazmaz, yalnız mali yetki sahibi"],
+    ["POST /interest-rates/proposals/approve", "DOSYA_DISI", "büronun resmî oran adayı; dosya kaydı okumaz / yazmaz, yalnız mali yetki sahibi"],
+    ["POST /interest-rates/proposals/attach-document", "DOSYA_DISI", "büronun resmî oran adayı; dosya kaydı okumaz / yazmaz, yalnız mali yetki sahibi"],
+    ["POST /interest-rates/proposals/catalog", "DOSYA_DISI", "büronun resmî oran adayı; dosya kaydı okumaz / yazmaz, yalnız mali yetki sahibi"],
+    ["POST /interest-rates/proposals/reject", "DOSYA_DISI", "büronun resmî oran adayı; dosya kaydı okumaz / yazmaz, yalnız mali yetki sahibi"],
+  ],
   "legal-time-shadow/legal-time-shadow.controller.ts": [["POST /legal-time-shadow/tebligat/:tebligatId/compute", "KAPILI", ""]],
   "limitation-engine/limitation-engine.controller.ts": [
     ["POST /limitation-engine/check", "DOSYA_DISI", "gövdedeki tür / tarihlerden saf zamanaşımı hesabı; kayıt yazmaz"],
