@@ -122,6 +122,11 @@ export interface ClientOperatingSnapshot {
   signals: ClientOperatingSignal[];
 }
 
+export interface FinanceAuthorityHistory {
+  items: Array<{ id: string; action: string; personName: string; actorName: string; reason: string; reopenedApprovals: number; at: string }>;
+  managers: Array<{ id: string; personName: string; reason: string | null; from: string; until: string | null }>;
+}
+
 /** F02-B-1: görev / masraf / (P3-D1) dosya "büro geneli görünüm" izin anahtarları (API: PermissionGrant GLOBAL). */
 export type WorkScopeViewAllKey = "office.tasks.view_all" | "office.expenses.view_all" | "office.cases.view_all";
 /** Kişi kartından yönetilen bütün izinler: üç görünüm izni + dosyaya bağlı görev açma (owner kararı 27.12.2026, soru 5). */
@@ -566,15 +571,20 @@ class ApiClient {
     );
   }
 
-  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
-    return this.request<{ key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
+  /** S2 (owner 31.12.2026) — ikinci mali yetkilinin atanma / görevden alınma geçmişi ve mali yetki sahibi kayıtları (yalnız yönetici). */
+  async getFinanceAuthorityHistory() {
+    return this.request<FinanceAuthorityHistory>("/office/view-all-permissions/finance-authority-history");
+  }
+
+  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string; replaceExisting?: true }) {
+    return this.request<{ key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number; reopenedApprovals?: number }>(
       "/office/view-all-permissions",
       { method: "POST", body: JSON.stringify(data) }
     );
   }
 
   async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; reason?: string }) {
-    return this.request<{ key: ManagedPermissionKey; revoked: number }>(
+    return this.request<{ key: ManagedPermissionKey; revoked: number; reopenedApprovals?: number }>(
       "/office/view-all-permissions/revoke",
       { method: "POST", body: JSON.stringify(data) }
     );
