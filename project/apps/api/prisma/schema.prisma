@@ -6479,6 +6479,9 @@ model ClaimItem {
   // toplu dönüştürülmez; değer yalnız açık girdiyle (yüksek etkili alan → onay kapısı) yazılır.
   attorneyFeeBasis AttorneyFeeBasis?
 
+  // S25: komisyonun hukuki dayanağı (KAMBIYO_SENEDI | DIGER). Yalnız EXPENSE (DB CHECK); NULL = bilinmiyor.
+  commissionBasis String?
+
   // NO_INTEREST manuel onayı için audit (yalnız PRINCIPAL kalem elle NO_INTEREST'e çevrilirse zorunlu;
   // itemType-bazlı otomatik NO_INTEREST varsayımında — COST/ANCILLARY/TAX/ATTORNEY_FEE — boş kalır,
   // çünkü bu yeni bir karar değil, mevcut davranışın (sabit tutar) açık hale getirilmesidir).

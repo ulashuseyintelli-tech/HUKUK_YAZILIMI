@@ -6,6 +6,7 @@ import { isRecord } from "./guards";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
   type AttorneyFeeBasis,
+  COMMISSION_BASIS_LABELS,
   CLAIM_ITEM_TYPE_LABELS,
   INTEREST_ACCRUAL_STATUS_LABELS,
   INTEREST_START_PROVENANCE_LABELS,
@@ -23,11 +24,12 @@ const unsupported = (): ApprovalSummaryResult => ({ kind: "unsafe", fields: [], 
 
 class UnknownValue extends Error {}
 
-type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions";
+type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "commissionBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions";
 
 /** Özetlenebilen alanlar (sıra = gösterim sırası). Listede olmayan alan → unsafe. */
 const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "attorneyFeeBasis", label: "Vekâlet ücreti türü", kind: "attorneyFeeBasis" },
+  { key: "commissionBasis", label: "Komisyonun dayanağı", kind: "commissionBasis" },
   { key: "interestAccrualStatus", label: "Faiz durumu", kind: "status" },
   { key: "interestTypeCode", label: "Faiz türü", kind: "interestTypeCode" },
   { key: "interestType", label: "Faiz türü (eski kod)", kind: "interestType" },
@@ -97,6 +99,7 @@ function comparable(kind: Kind, value: unknown): string {
 }
 
 function display(kind: Kind, value: unknown): string {
+  if (isEmpty(value) && kind === "commissionBasis") return COMMISSION_BASIS_LABELS.UNKNOWN;
   if (isEmpty(value)) return kind === "attorneyFeeBasis" ? ATTORNEY_FEE_BASIS_LABELS.UNKNOWN : "Boş";
   switch (kind) {
     case "date": {
@@ -115,6 +118,9 @@ function display(kind: Kind, value: unknown): string {
       if (!label) throw new UnknownValue();
       return label;
     }
+    case "commissionBasis":
+      if (value !== "KAMBIYO_SENEDI" && value !== "DIGER") throw new UnknownValue();
+      return COMMISSION_BASIS_LABELS[value];
     case "attorneyFeeBasis": {
       const label = ATTORNEY_FEE_BASIS_LABELS[value as AttorneyFeeBasis];
       if (!label || value === "UNKNOWN") throw new UnknownValue();

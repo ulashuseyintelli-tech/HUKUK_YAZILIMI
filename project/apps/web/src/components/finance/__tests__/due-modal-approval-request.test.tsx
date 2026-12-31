@@ -65,6 +65,21 @@ describe("DueModal — masraf, harç ve vekâlet ücretinde faiz (S24)", () => {
   });
 });
 
+describe("DueModal — komisyonun dayanağı (S25)", () => {
+  it("komisyonda dayanak sorulur ve sunucuya gider; başka türde sorulmaz", async () => {
+    vi.mocked(api.createDue).mockResolvedValueOnce(pending("Kalem ekleme talebi onaya gönderildi.") as never);
+    renderModal();
+    expect(screen.queryByLabelText("Komisyonun dayanağı")).toBeNull();
+    fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "KOMISYON" } });
+    expect(screen.getByLabelText("Komisyonun dayanağı")).toBeRequired();
+    fireEvent.change(screen.getByLabelText("Komisyonun dayanağı"), { target: { value: "KAMBIYO_SENEDI" } });
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "7.43" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ekle" }));
+    await screen.findByRole("status");
+    expect(vi.mocked(api.createDue).mock.calls[0][1]).toMatchObject({ type: "KOMISYON", amount: 7.43, commissionBasis: "KAMBIYO_SENEDI" });
+  });
+});
+
 describe("DueModal — onaya giden istek kayıt edilmiş gibi gösterilmez", () => {
   it("yeni kalem: istek gider; pencere kapanmaz, liste yenilenmez, onay iletisi pencerede kalır", async () => {
     vi.mocked(api.createDue).mockResolvedValueOnce(pending("Kalem ekleme talebi onaya gönderildi. İkinci bir kişinin onayından sonra dosyaya eklenir.") as never);

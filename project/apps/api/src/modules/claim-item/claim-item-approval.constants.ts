@@ -28,6 +28,8 @@ export const CLAIM_ITEM_HIGH_IMPACT_USER_FIELDS = [
   'interestStartDateProvenance',
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026): alacağın niteliğini değiştirir → onaylı yol.
   'attorneyFeeBasis',
+  // Komisyonun hukuki dayanağı (S25): binde üç sınırını ve faiz başlangıcı kuralını belirler → onaylı yol.
+  'commissionBasis',
   // Kaynağı yazılı oran çizelgesi ve farklı para birimindeki ödemenin kuru: faizi / bakiyeyi değiştirir → onaylı yol.
   'interestRateSchedule',
   'paymentConversions',

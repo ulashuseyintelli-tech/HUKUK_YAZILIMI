@@ -6232,6 +6232,8 @@ export interface CreateDueDTO {
   noInterestReason?: string;
   /** Yalnız vekâlet ücreti; boş = bilinmiyor. */
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
+  /** Yalnız komisyon; boş = bilinmiyor. */
+  commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
   interestStartDate?: string;
   interestEndDate?: string;
   sourceDocumentNo?: string;

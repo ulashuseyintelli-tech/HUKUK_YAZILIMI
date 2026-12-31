@@ -257,6 +257,24 @@ describeWithDisposableDb('Açılış masraf talebi — dövizli dosyada peşin h
     });
   });
 
+  it('ÇEK DOSYASI (S25): kayıtlı olmayan tazminat ve komisyon matraha girmez; kayıtlı kambiyo komisyonu girer', async () => {
+    const pesinHarc = async (label: string, dues: object[]) => {
+      const opened = await openCase(label, { type: 'CHECK', currency: 'TRY', ...withClient(), dues });
+      const created = await waitForOpeningRequest(opened.id);
+      const rows = await prisma.claimItem.findMany({ where: { tenantId, caseId: opened.id, itemType: 'EXPENSE' }, select: { commissionBasis: true, interestAccrualStatus: true } });
+      return { tutar: created.requests[0]?.items.find((item) => item.itemCode === 'PESIN_HARC')?.amount, rows };
+    };
+    const komisyon = (amount: number, commissionBasis: string) => ({ type: 'KOMISYON', description: 'Sentetik kalem', amount, dueDate: '2026-01-15', commissionBasis });
+    expect(await pesinHarc('cek-yok', [principal(10_000)])).toEqual({ tutar: 50.56, rows: [] });
+    expect(await pesinHarc('cek-kambiyo', [principal(10_000), komisyon(30, 'KAMBIYO_SENEDI')])).toEqual({ tutar: 50.71, rows: [{ commissionBasis: 'KAMBIYO_SENEDI', interestAccrualStatus: 'UNKNOWN' }] });
+    expect((await pesinHarc('cek-islem', [principal(10_000), komisyon(777.43, 'DIGER')])).tutar).toBe(50.56);
+  });
+
+  it('komisyon dayanağı başka türdeki kalemde kabul edilmez', async () => {
+    const res = await post('/cases', { fileNumber: `CI-OEFX-dayanak-${suffix}`, type: 'GENERAL_EXECUTION', interestType: 'YASAL', startDate: '2026-02-01', ...withClient(), dues: [{ ...principal(777.43), commissionBasis: 'DIGER' }] });
+    expect({ status: res.status, code: res.body?.code }).toEqual({ status: 400, code: 'COMMISSION_BASIS_ITEM_TYPE_MISMATCH' });
+  });
+
   describe.each(['USD', 'EUR'])('%s dosya (10.000 anapara, müvekkilli)', (currency) => {
     let opened: Record<string, any>;
 

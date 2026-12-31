@@ -1,3 +1,4 @@
+import { recordedCommission } from '../interest-engine/orchestration/negotiable-instrument-rules';
 import { withSystemCreation } from '../task/task-history';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Inject, forwardRef, Logger, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -1637,9 +1638,14 @@ export class ExpenseRequestService {
     let tazminat = 0;
     let komisyon = 0;
     
+    // S25: matraha yalnız kayıtlı çek tazminatı ve komisyon kalemleri girer; oranlar üst sınırdır, talep edilmeden eklenmez
     if (isCek) {
-      tazminat = asilAlacak * 0.10; // %10 karşılıksız çek tazminatı
-      komisyon = asilAlacak * 0.003; // %0.3 komisyon
+      const recorded = await this.prisma.claimItem.findMany({
+        where: { caseId, tenantId, itemType: { in: ['CHECK_PENALTY', 'EXPENSE'] }, status: { notIn: ['CANCELLED', 'WAIVED'] } },
+        select: { itemType: true, description: true, commissionBasis: true, status: true, currency: true, demandedAmount: true, amount: true },
+      });
+      tazminat = recorded.filter((item) => item.itemType === 'CHECK_PENALTY').reduce((sum, item) => sum + Number(item.demandedAmount ?? item.amount), 0);
+      komisyon = recordedCommission(recorded, loaded.currency);
     }
 
     // Takip öncesi faiz hesapla (basit hesaplama - vade tarihi varsa)

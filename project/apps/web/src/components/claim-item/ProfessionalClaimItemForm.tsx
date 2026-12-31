@@ -1,5 +1,6 @@
 "use client";
 
+import { requestedInstrumentCommission } from "@/lib/instrument-commission";
 import { OpeningClaimDeclarationFields, type OpeningIlamInfo } from "./opening/OpeningClaimDeclarationFields";
 import {
   OFFICE_NO_INTEREST_NOTE,
@@ -356,6 +357,8 @@ interface AlacakKalemi {
     karsiliksiz?: boolean;
     karsiliksizTarihi?: string;
   };
+  /** Kambiyo komisyonu istendi mi (S25); işaretlenmeden hesaba da dosyaya da girmez. */
+  kambiyoKomisyonu?: boolean;
   // K3-L Faz 2b: sunucudan alınan TASLAK tazminat önizlemesi (hash açılışta talebe bağlanır)
   cekTazminatOnizleme?: { durum: string; previewHash: string; tutar: number | null; aciklama: string } | null;
   // Senet bilgileri
@@ -1066,9 +1069,9 @@ export function ProfessionalClaimItemForm({
     }
 
     // 4. Komisyon
-    let komisyon = 0;
-    if (config.komisyonOrani > 0) {
-      komisyon = kalem.bakiyeTutar * config.komisyonOrani;
+    // S25: yalnız istenirse; oran üst sınırdır, kendiliğinden talep edilmez
+    const komisyon = config.komisyonOrani > 0 ? requestedInstrumentCommission(kalem) : 0;
+    if (komisyon > 0) {
       satirlar.push({ key: "komisyon", label: "Komisyon", tutar: komisyon });
     }
 
@@ -1276,7 +1279,7 @@ export function ProfessionalClaimItemForm({
     }, 500);
     
     return () => clearTimeout(timer);
-  }, [kalem.bakiyeTutar, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.ibrazDayanagi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
+  }, [kalem.bakiyeTutar, kalem.kambiyoKomisyonu, kalem.vadeTarihi, kalem.takipOncesiFaiz, kalem.takipSonrasiFaiz, kalem.kalemTuru, hesapTarihi, kalem.cekBilgileri?.cekSeriNo, kalem.cekBilgileri?.bankaVeSube, kalem.cekBilgileri?.ibrazTarihi, kalem.cekBilgileri?.ibrazDayanagi, kalem.cekBilgileri?.karsiliksiz, kalem.cekBilgileri?.karsiliksizTarihi, kalem.oranCizelgesi, faizBaslangicTercih, hesapla]);
 
   // ZAMANAŞIMI KONTROLÜ - vade tarihi değiştiğinde kontrol et. Sonuç gelene kadar kalem denetlenmemiş sayılır.
   useEffect(() => {
@@ -1838,6 +1841,23 @@ export function ProfessionalClaimItemForm({
         </div>
 
         {/* Çek Bilgileri */}
+        {(TAKIP_TIPI_CONFIG[kalem.kalemTuru]?.komisyonOrani ?? 0) > 0 && (
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={kalem.kambiyoKomisyonu ?? false}
+              onChange={(e) => setKalem(prev => ({ ...prev, kambiyoKomisyonu: e.target.checked }))}
+              className="mt-0.5"
+            />
+            <span>
+              Kambiyo komisyonu iste (bedelin binde üçü)
+              <span className="block text-xs text-gray-500">
+                Dayanak: TTK m.{kalem.kalemTuru === "CEK" ? "810" : "725"}. Binde üç üst sınırdır. İşaretlenirse dosyaya ayrı kalem olarak yazılır.
+              </span>
+            </span>
+          </label>
+        )}
+
         {kalem.kalemTuru === "CEK" && kalem.cekBilgileri && (
           <div className="border rounded p-2 bg-white">
             <h3 className="font-medium text-xs mb-1.5 flex items-center gap-1">

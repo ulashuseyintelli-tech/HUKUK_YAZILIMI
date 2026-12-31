@@ -1,5 +1,6 @@
 "use client";
 
+import { instrumentCommissionDue } from "@/lib/instrument-commission";
 import React, { type Dispatch, type SetStateAction, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -237,6 +238,7 @@ interface DueItem {
   // Açılış beyanları: vekâlet ücreti kaynağı + ilam kesinleşme tarihi açılışta kaleme yazılır; `opening` GEÇİCİDİR
   // ("faiz işler" beyanı + sorumluluk seçimi) ve due gövdesiyle gönderilmez (bkz. buildOpeningClaimRequests).
   attorneyFeeBasis?: "JUDGMENT_AWARDED" | "ENFORCEMENT_TARIFF";
+  commissionBasis?: "KAMBIYO_SENEDI" | "DIGER";
   ilamKesinlesmeTarihi?: string;
   opening?: OpeningDueDeclaration;
 }
@@ -416,7 +418,9 @@ function claimItemsToDues(
     mapClaimKalemTuruToDueType(item.raw?.kalemTuru);
   }
   const { remainingForDues } = routeClaimRawsForManualInstruments(items.map(ci => ci.raw), manualInstrumentsEnabled);
-  return remainingForDues.flatMap(raw => buildDuesFromClaimItem(raw, startDate, openingDebtorIds));
+  // S25: istenen kambiyo komisyonu, çek / senet evrak olarak gitse de dosyaya kendi kalemiyle yazılır (sona eklenir: sıra değişmez)
+  const komisyonlar = items.flatMap(ci => (ci.raw?.__legacyDue ? [] : instrumentCommissionDue(ci.raw, startDate) ?? []));
+  return [...remainingForDues.flatMap(raw => buildDuesFromClaimItem(raw, startDate, openingDebtorIds)), ...komisyonlar];
 }
 
 // Açılış önizlemesi isteği (SAF): dosya açılış isteğiyle AYNI kalem ve beyan kurucularını kullanır; sunucunun önizleme

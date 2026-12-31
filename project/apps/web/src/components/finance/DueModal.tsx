@@ -13,7 +13,7 @@ import {
   mapApiToUiInterestType,
   type InterestTypeCode,
 } from "@/lib/interest-type-resolver";
-import { ATTORNEY_FEE_BASIS_LABELS, type AttorneyFeeBasis } from "@/components/claim-item/claim-item-labels";
+import { ATTORNEY_FEE_BASIS_LABELS, COMMISSION_BASIS_LABELS, type AttorneyFeeBasis } from "@/components/claim-item/claim-item-labels";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 
@@ -71,6 +71,7 @@ export interface DueFormState {
   noInterestReason?: string;
   /** Yalnız yeni vekâlet ücreti; boş = bilinmiyor (gönderilmez). */
   attorneyFeeBasis?: "" | AttorneyFeeBasis;
+  commissionBasis?: "" | "KAMBIYO_SENEDI" | "DIGER";
 }
 
 /** Eski kayıtların tek kelimelik türü → form kodu. Karşılığı kesin olmayan tür (ör. TEMERRUT) çevrilmez. */
@@ -236,6 +237,7 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
               currency: form.currency,
               ...(interestFields as any),
               ...(form.type === 'VEKALET_UCRETI' && form.attorneyFeeBasis ? { attorneyFeeBasis: form.attorneyFeeBasis } : {}),
+              ...(form.type === 'KOMISYON' && form.commissionBasis ? { commissionBasis: form.commissionBasis } : {}),
               ...(form.type === 'NAFAKA' && form.noInterest
                 ? { interestAccrualStatus: 'NO_INTEREST' as const, noInterestReason: form.noInterestReason?.trim() }
                 : {}),
@@ -463,6 +465,22 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
                 <option value="">{ATTORNEY_FEE_BASIS_LABELS.UNKNOWN}</option>
                 <option value="ENFORCEMENT_TARIFF">{ATTORNEY_FEE_BASIS_LABELS.ENFORCEMENT_TARIFF}</option>
                 <option value="JUDGMENT_AWARDED">{ATTORNEY_FEE_BASIS_LABELS.JUDGMENT_AWARDED}</option>
+              </select>
+            </div>
+          )}
+          {!due?.id && form.type === 'KOMISYON' && (
+            <div>
+              <label htmlFor="due-commission-basis" className="block text-xs font-medium text-gray-700 mb-1">Komisyonun dayanağı</label>
+              <select
+                id="due-commission-basis"
+                required
+                value={form.commissionBasis ?? ""}
+                onChange={(e) => setForm({ ...form, commissionBasis: e.target.value as "" | "KAMBIYO_SENEDI" | "DIGER" })}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              >
+                <option value="">Seçin</option>
+                <option value="KAMBIYO_SENEDI">{COMMISSION_BASIS_LABELS.KAMBIYO_SENEDI}</option>
+                <option value="DIGER">{COMMISSION_BASIS_LABELS.DIGER}</option>
               </select>
             </div>
           )}

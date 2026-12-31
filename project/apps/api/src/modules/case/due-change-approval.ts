@@ -46,6 +46,7 @@ export const CASE_DUE_CREATE_FIELDS = [
   'interestStartDate',
   'interestEndDate',
   'attorneyFeeBasis',
+  'commissionBasis',
   'sourceDocumentNo',
   'hasKdv',
   'kdvRate',

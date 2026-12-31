@@ -14,6 +14,13 @@ export function attorneyFeeBasisLabel(basis: AttorneyFeeBasis | null | undefined
   return basis ? ATTORNEY_FEE_BASIS_LABELS[basis] : ATTORNEY_FEE_BASIS_LABELS.UNKNOWN;
 }
 
+/** Komisyonun hukuki dayanağı (S25); boş kayıtta tür kalemin adından anlaşılır. */
+export const COMMISSION_BASIS_LABELS: Record<"KAMBIYO_SENEDI" | "DIGER" | "UNKNOWN", string> = {
+  KAMBIYO_SENEDI: "Çek ya da senet komisyonu (en çok binde üç)",
+  DIGER: "Banka ya da işlem komisyonu",
+  UNKNOWN: "Dayanağı belirtilmemiş",
+};
+
 /** Kalem türü (ClaimItemType) → Türkçe ad. */
 export const CLAIM_ITEM_TYPE_LABELS: Record<string, string> = {
   PRINCIPAL: "Asıl Alacak",

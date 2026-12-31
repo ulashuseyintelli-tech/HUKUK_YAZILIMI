@@ -50,6 +50,8 @@ async function govdeler(kalemTuru: string, caseType: string) {
     takipOncesiFaiz: "YASAL", takipSonrasiFaiz: "YASAL", faizOrani: null, faizsizGerekce: "", hesaplanmisFaiz: false, aciklama: "",
     // S41: dayanaklı ibraz günü yazılmamış çekte faiz ve taslak belge durur
     ...(kalemTuru === "CEK" ? { cekBilgileri: { ibrazTarihi: "2026-08-05", ibrazDayanagi: "Sentetik banka şerhi", cekSeriNo: "CK-1" } } : {}),
+    // S25: komisyon yalnız istenirse belgeye girer
+    ...(kalemTuru === "SENET" ? { kambiyoKomisyonu: true } : {}),
   }];
   render(
     <ProfessionalClaimItemForm caseType={caseType} currency="TRY" takipTuruCode="ILAMSIZ_GENEL" takipTarihi="2026-08-15"

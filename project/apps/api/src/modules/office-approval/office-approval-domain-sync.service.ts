@@ -1,3 +1,4 @@
+import { assertCommissionBasisMatchesItemType } from '../claim-item/commission-basis';
 import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import {
   CollectionDispositionStatus,
@@ -830,6 +831,7 @@ export class OfficeApprovalDomainSyncService {
     }
     assertInvoiceClaimItemCreateAllowed(patch);
     assertAttorneyFeeBasisMatchesItemType(patch.itemType, patch.attorneyFeeBasis);
+    assertCommissionBasisMatchesItemType(patch.itemType, patch.commissionBasis);
     const caseExists = await tx.case.findFirst({
       where: { id: intent.caseId, tenantId: req.tenantId },
       select: { id: true },
@@ -1219,6 +1221,7 @@ export class OfficeApprovalDomainSyncService {
       interestAccrualStatus: patch.interestAccrualStatus ?? 'UNKNOWN',
       interestStartDateProvenance: patch.interestStartDateProvenance ?? null,
       attorneyFeeBasis: patch.attorneyFeeBasis ?? null,
+      commissionBasis: patch.commissionBasis ?? null,
       noInterestReason: patch.noInterestReason ?? null,
       noInterestConfirmedById: patch.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: patch.noInterestConfirmedById ? new Date() : null,
@@ -1253,6 +1256,7 @@ export class OfficeApprovalDomainSyncService {
     }
     // Açık null = "bilinmiyor"a dönüş (onaylı); alan yamada yoksa dokunulmaz.
     if (Object.prototype.hasOwnProperty.call(patch, 'attorneyFeeBasis')) data.attorneyFeeBasis = patch.attorneyFeeBasis ?? null;
+    if (Object.prototype.hasOwnProperty.call(patch, 'commissionBasis')) data.commissionBasis = patch.commissionBasis ?? null;
     for (const field of ['interestRateSchedule', 'paymentConversions'] as const) {
       if (Object.prototype.hasOwnProperty.call(patch, field)) data[field] = patch[field] ?? Prisma.DbNull;
     }
@@ -1301,6 +1305,7 @@ export class OfficeApprovalDomainSyncService {
       interestAccrualStatus: item.interestAccrualStatus ?? null,
       interestStartDateProvenance: item.interestStartDateProvenance ?? null,
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
+      commissionBasis: item.commissionBasis ?? null,
       interestRateSchedule: item.interestRateSchedule ?? null,
       paymentConversions: item.paymentConversions ?? null,
       issueDate: this.dateScalar(item.issueDate),

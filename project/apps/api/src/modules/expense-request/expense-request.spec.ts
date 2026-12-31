@@ -645,12 +645,14 @@ describe('ExpenseRequestService - Property Tests', () => {
         dues: [{ type: 'PRINCIPAL', amount: new Decimal(100000), currency: 'TRY', dueDate: new Date('2026-07-01T00:00:00.000Z') }],
       });
 
-      it.each([['GENERAL_EXECUTION', 'LEGAL_3095'], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2'], ['BOND', 'COMMERCIAL_AVANS_3095_2_2']])(
-        '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle hesaplanır',
-        async (type, interestType) => {
+      // S25: çek tazminatı ve komisyon matraha yalnız kayıtlı kalemden girer
+      const kayitli = [{ itemType: 'CHECK_PENALTY', demandedAmount: 10000, currency: 'TRY' }, { itemType: 'EXPENSE', demandedAmount: 300, currency: 'TRY', commissionBasis: 'KAMBIYO_SENEDI' }];
+      it.each([['GENERAL_EXECUTION', 'LEGAL_3095', 0, []], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2', 0, []], ['CHECK', 'COMMERCIAL_AVANS_3095_2_2', 10300, kayitli], ['BOND', 'COMMERCIAL_AVANS_3095_2_2', 0, []]] as Array<[string, string, number, object[]]>)(
+        '%s dosyasında %s oranı kiracının tablosundan istenir; peşin harç o faizle ve kayıtlı %d TL tazminat / komisyonla hesaplanır',
+        async (type, interestType, ek, kayitlar) => {
           // Kambiyo dosyasında tür açıkça seçilmiştir; seçilmemişse aşağıdaki sınamadaki gibi durulur (K-09)
           mockPrismaService.case.findFirst.mockResolvedValue({ ...overdue(type), ...(type === 'GENERAL_EXECUTION' ? {} : { interestType: 'TICARI' }) });
-          mockPrismaService.claimItem = { findMany: jest.fn().mockResolvedValue([]) };
+          mockPrismaService.claimItem = { findMany: jest.fn(async ({ where }: any) => (where.itemType?.in?.includes('CHECK_PENALTY') ? kayitlar : [])) };
           mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
           mockPrismaService.expenseRequest.create.mockResolvedValue({ ...mockExpenseRequest, id: 'faiz-1' });
           mockInterestEngine.previewCalculation.mockResolvedValue({ success: true, data: { estimatedInterest: 2822 } });
@@ -661,7 +663,7 @@ describe('ExpenseRequestService - Property Tests', () => {
             tenantId: 'tenant-1', principalAmount: 100000, interestType,
             startDate: '2026-07-01T00:00:00.000Z', endDate: '2026-08-10T00:00:00.000Z',
           });
-          const base = type === 'CHECK' ? 100000 * 1.103 : 100000;
+          const base = 100000 + ek;
           const pesin = mockPrismaService.expenseRequestItem.create.mock.calls.map(([args]: any) => args.data).find((item: any) => /Peşin/.test(item.label));
           expect(Number(pesin.suggestedAmount)).toBeCloseTo((base + 2822) * 0.005, 2);
         },

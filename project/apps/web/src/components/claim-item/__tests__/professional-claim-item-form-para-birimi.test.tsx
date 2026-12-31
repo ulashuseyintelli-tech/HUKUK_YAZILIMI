@@ -424,7 +424,7 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
       previewHash: "h1",
       girdiOzeti: { cekSayisi: 1, karsiliksizCekSayisi: 1, takipEdilenBorcluSayisi: 1 },
     });
-    const { rows } = await goster({ dosya: "USD", kalem: "USD", kalemVerisi: CEK_KALEMI("USD"), takipTuruCode: "KAMBIYO_CEK" });
+    const { rows } = await goster({ dosya: "USD", kalem: "USD", kalemVerisi: { ...CEK_KALEMI("USD"), kambiyoKomisyonu: true }, takipTuruCode: "KAMBIYO_CEK" });
 
     const tazminat = Object.entries(rows).find(([etiket]) => etiket.startsWith("Karşılıksız Çek Tazminatı"));
     expect(tazminat?.[1]).toBe("1.000,00 $");
@@ -436,6 +436,15 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
       "Vekalet Ücreti =": "hesaplanamadı",
       "TOPLAM BORÇ": "gösterilemez",
     });
+  });
+
+  it("S25: komisyon kendiliğinden eklenmez; istenince satır ve takip tutarı değişir", async () => {
+    const { rows, panel } = await goster({ dosya: "TRY", kalem: "TRY", kalemVerisi: CEK_KALEMI("TRY"), takipTuruCode: "KAMBIYO_CEK" });
+    expect(rows).not.toHaveProperty("Komisyon");
+    const once = rows["TAKİP TUTARI"];
+    fireEvent.click(screen.getByRole("checkbox", { name: /Kambiyo komisyonu iste/ }));
+    await waitFor(() => expect(satirlar(panel)).toMatchObject({ Komisyon: "30,00 ₺" }), { timeout: 4000 });
+    expect(satirlar(panel)["TAKİP TUTARI"]).not.toBe(once);
   });
 
   it("dövizli çekte tazminat verisi eksikse açıklama satırı kalemin para biriminde kalır (döviz tutar ₺ ile yazılmaz)", async () => {

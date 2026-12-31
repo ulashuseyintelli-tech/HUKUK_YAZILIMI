@@ -71,6 +71,8 @@ export interface ClaimItemInput {
   description?: string | null;
   /** Vekâlet ücretinin kayıtlı kaynağı; yalnız gösterim adı içindir. */
   attorneyFeeBasis?: string | null;
+  /** Komisyonun kayıtlı hukuki dayanağı (KAMBIYO_SENEDI | DIGER); yoksa kalemin adına bakılır. */
+  commissionBasis?: string | null;
   /**
    * TBK100 Interest Accrual Contract v1: ACCRUES/NO_INTEREST/UNKNOWN (Prisma InterestAccrualStatus,
    * string yüzeyi). undefined/null → eski kayıt/backfill-öncesi; UNKNOWN gibi ele alınır (davranış

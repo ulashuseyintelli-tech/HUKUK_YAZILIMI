@@ -181,8 +181,8 @@ export class CalculationRecordService {
       ...item,
       metadata: engineMetadata(itemMetadata),
       faizsizlikGerekcesiYazili: noInterestReason ? true : null,
-      kambiyoKomisyonu: isInstrumentCommission({ itemType: item.itemType, description }) ? true : null,
-      kambiyoKomisyonuBelirsiz: isUnclearCommission({ itemType: item.itemType, description }) ? true : null,
+      kambiyoKomisyonu: isInstrumentCommission({ itemType: item.itemType, description, commissionBasis: item.commissionBasis }) ? true : null,
+      kambiyoKomisyonuBelirsiz: isUnclearCommission({ itemType: item.itemType, description, commissionBasis: item.commissionBasis }) ? true : null,
     }));
     const odemeler = await db.ledgerEntry.findMany({
       where: { caseId, tenantId, entryType: { in: ['PAYMENT', 'REVERSAL'] }, status: 'CONFIRMED' },

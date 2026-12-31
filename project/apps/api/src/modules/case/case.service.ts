@@ -1,3 +1,5 @@
+import type { CommissionBasis } from '../claim-item/commission-basis';
+import { recordedCommission } from '../interest-engine/orchestration/negotiable-instrument-rules';
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Inject, forwardRef, Optional } from "@nestjs/common";
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
@@ -554,6 +556,8 @@ export type DueForClaimItemSync = {
   kiraDonemBitis?: string | null;
   // Vekâlet ücretinin hukuki kaynağı (owner K1) — Due kolonu DEĞİL; istekten in-memory taşınır.
   attorneyFeeBasis?: AttorneyFeeBasis | null;
+  // Komisyonun hukuki dayanağı (S25) — Due kolonu değil; istekten taşınır.
+  commissionBasis?: CommissionBasis | null;
 };
 
 function normalizeDueInterestRate(value: unknown): number | null | undefined {
@@ -604,6 +608,7 @@ export function buildSyncDueDto(due: DueForClaimItemSync): DueDto {
     kiraDonemBaslangic: due.kiraDonemBaslangic ?? undefined,
     kiraDonemBitis: due.kiraDonemBitis ?? undefined,
     attorneyFeeBasis: due.attorneyFeeBasis ?? undefined,
+    commissionBasis: due.commissionBasis ?? undefined,
   };
 }
 
@@ -1049,7 +1054,7 @@ export class CaseService {
     return this.openingClaimRequests.assertAdmissible(dto);
   }
 
-  private assertDueCreationAdmission(dues: ReadonlyArray<Pick<DueDto, "type" | "attorneyFeeBasis">>): void {
+  private assertDueCreationAdmission(dues: ReadonlyArray<Pick<DueDto, "type" | "attorneyFeeBasis" | "commissionBasis">>): void {
     if (dues.some((due) => due.type === DueType.OTHER)) {
       throw new BadRequestException({
         code: "UNSUPPORTED_COMPONENT",
@@ -1060,6 +1065,9 @@ export class CaseService {
     for (const due of dues) {
       const itemType = due.attorneyFeeBasis == null ? null : mapDueTypeToClaimItemType(due.type as DueType);
       assertAttorneyFeeBasisMatchesItemType(itemType, due.attorneyFeeBasis);
+      if (due.commissionBasis != null && due.type !== DueType.KOMISYON) {
+        throw new BadRequestException({ code: "COMMISSION_BASIS_ITEM_TYPE_MISMATCH", message: "Komisyon dayanağı yalnız komisyon kaleminde yazılabilir." });
+      }
     }
   }
 
@@ -3376,6 +3384,7 @@ export class CaseService {
               kiraDonemBitis: dueDto.kiraDonemBitis,
               // Vekâlet ücreti kaynağı (owner K1): Due kolonu değil → in-memory, yalnız açık girdi.
               attorneyFeeBasis: dueDto.attorneyFeeBasis,
+              commissionBasis: dueDto.commissionBasis,
             });
           }
 
@@ -5461,6 +5470,7 @@ export class CaseService {
       ...due,
       ...normalizedInterest.bridge,
       attorneyFeeBasis: data.attorneyFeeBasis ?? null,
+      commissionBasis: data.commissionBasis ?? null,
     });
     if (!claimItemData) return { due, claimItemId: null };
 
@@ -6463,7 +6473,7 @@ export class CaseService {
         // K3-L: kesin çek tazminatı YALNIZ kalem kaydından; tahmin yalnız doğrulanmış çek kaydından.
         // K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz kalemleri aynı okumayla gelir (aşağıda türe göre ayrılır).
         claimItems: {
-          where: { itemType: { in: ['CHECK_PENALTY', ...INTEREST_CLAIM_ITEM_TYPES] }, status: { not: 'CANCELLED' } },
+          where: { itemType: { in: ['CHECK_PENALTY', 'EXPENSE', ...INTEREST_CLAIM_ITEM_TYPES] }, status: { not: 'CANCELLED' } },
         },
         caseInstruments: {
           where: { instrumentType: 'CEK' },
@@ -6530,7 +6540,8 @@ export class CaseService {
           : false,
     });
     const tazminat = tazminatDurumu.tutar;
-    const komisyon = isCek ? asilAlacak * 0.003 : 0;
+    // S25: komisyon yalnız kayıtlı kambiyo komisyonu kaleminden okunur; bedelin binde üçü üst sınırdır, kendiliğinden eklenmez.
+    const komisyon = recordedCommission((caseData as any).claimItems ?? [], caseData.currency);
 
     // 5. Takip tutarı
     const takipTutari = asilAlacak + tazminat + komisyon + takipOncesiFaiz;

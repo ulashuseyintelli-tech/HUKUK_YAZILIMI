@@ -52,7 +52,7 @@ import { filingDayOf, toClaimItemInput, toISO, toNum } from './claim-item-input'
 import { buildFeeBuckets, feeDayOf, type ComponentWarning, feeLabel } from './fee-buckets';
 import type { FxClaimForm } from '../../case/fx-claim/fx-claim';
 import { decideFxClaims, fxStopCarry, preFilingFxInterestBucket, toTry, toTryBucket, type FxConversionPlan } from './fx-claim-conversion';
-import { checkInstrumentClaims } from './negotiable-instrument-rules';
+import { checkInstrumentClaims, checkInstrumentFeeStarts } from './negotiable-instrument-rules';
 import { judgmentItemWarnings, needsFinality } from './judgment-item-warnings';
 import { splitRecordedInterest } from './recorded-interest';
 import { applyPaymentConversions, type ConvertedPaymentSource } from './payment-conversion';
@@ -710,9 +710,10 @@ export class CaseBalanceService {
       where: { id: { in: instrumentIds }, caseId, tenantId },
       select: { id: true, instrumentType: true, maturityDate: true, presentmentDate: true, presentmentDateSource: true },
     });
-    const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRows.map((row) => ({
+    const instrumentRecords = instrumentRows.map((row) => ({
       id: row.id, instrumentType: row.instrumentType, maturityDate: toISO(row.maturityDate), presentmentDate: toISO(row.presentmentDate), presentmentDateSource: row.presentmentDateSource ?? null,
-    })));
+    }));
+    const instruments = checkInstrumentClaims(itemInputs, asm.buckets, instrumentRecords);
     const warnings: ComponentWarning[] = [...conversion.warnings, ...fx.warnings, ...instruments.warnings];
 
     // Kesinleşmeye bağlı başlangıç, kesinleşmiş ilam kaydı ister
@@ -780,6 +781,9 @@ export class CaseBalanceService {
       componentBuckets.push(...fees.buckets);
       stoppedFees.push(...fees.undated);
       warnings.push(...fees.warnings);
+      const feeStarts = checkInstrumentFeeStarts(itemInputs, fees.buckets, instrumentRecords);
+      stoppedFees.push(...feeStarts.stopped);
+      warnings.push(...feeStarts.warnings);
       for (const bucket of fees.buckets) {
         const reason = unsupportedReasonOf(bucket);
         if (!reason) continue;

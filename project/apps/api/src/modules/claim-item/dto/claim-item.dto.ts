@@ -1,3 +1,4 @@
+import { CommissionBasis } from '../commission-basis';
 import {
   IsString,
   IsOptional,
@@ -159,6 +160,11 @@ export class CreateClaimItemDto {
   @IsEnum(AttorneyFeeBasis)
   attorneyFeeBasis?: AttorneyFeeBasis | null;
 
+  // Komisyonun hukuki dayanağı (S25). Yalnız EXPENSE; NULL = bilinmiyor. Değişikliği onaya gider.
+  @IsOptional()
+  @IsEnum(CommissionBasis)
+  commissionBasis?: CommissionBasis | null;
+
   @IsOptional()
   @IsString()
   noInterestReason?: string;
@@ -277,6 +283,11 @@ export class UpdateClaimItemDto {
   @IsOptional()
   @IsEnum(AttorneyFeeBasis)
   attorneyFeeBasis?: AttorneyFeeBasis | null;
+
+  // Komisyonun hukuki dayanağı (S25). Yalnız EXPENSE; NULL = bilinmiyor. Değişikliği onaya gider.
+  @IsOptional()
+  @IsEnum(CommissionBasis)
+  commissionBasis?: CommissionBasis | null;
 
   // Kaynağı yazılı oran çizelgesi; gönderilen liste kayıtlı çizelgenin yerine geçer, boş liste kaldırır. Onaya gider.
   @IsOptional()

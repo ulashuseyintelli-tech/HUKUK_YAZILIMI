@@ -24,6 +24,7 @@ import { FeeDayModal, issueDateSourceOf, PaymentConversionModal, RateScheduleMod
 import type { AnaparasizKalemDokumu } from "@/hooks/useCaseCalculation";
 import {
   ATTORNEY_FEE_BASIS_LABELS,
+  COMMISSION_BASIS_LABELS,
   attorneyFeeBasisLabel,
   type AttorneyFeeBasis,
   CLAIM_ITEM_TYPE_LABELS,
@@ -70,6 +71,8 @@ interface ClaimItem extends ClaimRecordItem {
   sourceDocumentType?: string;
   /** Vekâlet ücretinin kayıtlı hukuki kaynağı (owner K1); yalnız ATTORNEY_FEE; null = bilinmiyor (çıkarım yok). */
   attorneyFeeBasis?: AttorneyFeeBasis | null;
+  /** Komisyonun hukuki dayanağı (S25); yalnız masraf türünde. */
+  commissionBasis?: "KAMBIYO_SENEDI" | "DIGER" | null;
   sortOrder?: number;
   /** Tahsilat bilgisi gizliyse null: takipte duran kalem (soru 61-A). */
   status: string | null;
@@ -621,6 +624,9 @@ export function ClaimItemPanel({
                           {attorneyFeeBasisLabel(item.attorneyFeeBasis)}
                         </span>
                       )}
+                      {item.commissionBasis && (
+                        <span className="px-2 py-0.5 text-xs rounded bg-purple-50 text-purple-700">{COMMISSION_BASIS_LABELS[item.commissionBasis]}</span>
+                      )}
                       {item.isCalculated && (
                         <span className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded">
                           Otomatik
@@ -1167,6 +1173,7 @@ function EditMetadataModal({
     interestRate: item.interestRate != null ? String(item.interestRate) : "",
     sortOrder: item.sortOrder != null ? String(item.sortOrder) : "",
     attorneyFeeBasis: item.attorneyFeeBasis ?? "",
+    commissionBasis: item.commissionBasis ?? "",
     interestAccrualStatus: formStatusOf(item),
     interestType: formInterestTypeOf(item),
     interestStartDateProvenance: item.interestStartDateProvenance ?? "",
@@ -1199,12 +1206,14 @@ function EditMetadataModal({
     interestRate: item.interestRate != null ? String(item.interestRate) : "",
   };
   const attorneyFeeBasisChanged = isAttorneyFee && form.attorneyFeeBasis !== initialAttorneyFeeBasis;
+  const commissionBasisChanged = item.itemType === "EXPENSE" && form.commissionBasis !== (item.commissionBasis ?? "");
   const hasHighImpactChanges =
     form.dueDate !== initialHighImpact.dueDate ||
     form.interestStartDate !== initialHighImpact.interestStartDate ||
     form.interestEndDate !== initialHighImpact.interestEndDate ||
     form.interestRate !== initialHighImpact.interestRate ||
     attorneyFeeBasisChanged ||
+    commissionBasisChanged ||
     statusChanged ||
     typeChanged ||
     provenanceChanged;
@@ -1272,6 +1281,7 @@ function EditMetadataModal({
       if (attorneyFeeBasisChanged) {
         payload.attorneyFeeBasis = form.attorneyFeeBasis === "" ? null : form.attorneyFeeBasis;
       }
+      if (commissionBasisChanged) payload.commissionBasis = form.commissionBasis || null;
       // Durum yalnız açık seçimde gönderilir. "Faiz işlemez" geçişi faiz alanlarını yukarıda açıkça boşaltır.
       if (statusChanged) payload.interestAccrualStatus = form.interestAccrualStatus;
       if (typeChanged) {
@@ -1378,6 +1388,23 @@ function EditMetadataModal({
               <p className="text-[11px] text-muted-foreground mt-1">
                 Belgeye göre seçin; açıklamadan çıkarılmaz. Değişiklik onaya gönderilir.
               </p>
+            </div>
+          )}
+
+          {item.itemType === "EXPENSE" && (
+            <div>
+              <label htmlFor="claim-item-commission-basis" className="block text-sm font-medium mb-1">Komisyonun dayanağı</label>
+              <select
+                id="claim-item-commission-basis"
+                value={form.commissionBasis}
+                onChange={(e) => setForm((p) => ({ ...p, commissionBasis: e.target.value as "" | "KAMBIYO_SENEDI" | "DIGER" }))}
+                className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
+              >
+                <option value="">Komisyon değil ya da belirtilmemiş</option>
+                <option value="KAMBIYO_SENEDI">{COMMISSION_BASIS_LABELS.KAMBIYO_SENEDI}</option>
+                <option value="DIGER">{COMMISSION_BASIS_LABELS.DIGER}</option>
+              </select>
+              <p className="text-[11px] text-muted-foreground mt-1">Yalnız komisyon kaleminde seçin. Değişiklik onaya gönderilir.</p>
             </div>
           )}
 

@@ -30,6 +30,8 @@ export interface CreateCaseDueInput {
   kiraDonemBitis?: string;
   // Açılış beyanları: vekâlet ücreti kaynağı ve ilam kesinleşme tarihi açılışta kaleme yazılır (yalnız açık girdi).
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
+  /** Komisyonun hukuki dayanağı (S25); yalnız KOMISYON. */
+  commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
   ilamKesinlesmeTarihi?: string;
   // GEÇİCİ: "faiz işler" beyanı + sorumluluk seçimi. Due gövdesiyle GÖNDERİLMEZ; `buildOpeningClaimRequests`
   // (case-opening-claims) bunları `openingClaimRequests` bloğuna, gönderilen sıra numarasıyla taşır.
@@ -62,6 +64,8 @@ export interface CreateCaseDuePayload {
   kiraDonemBaslangic?: string;
   kiraDonemBitis?: string;
   attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
+  /** Komisyonun hukuki dayanağı (S25); yalnız KOMISYON. */
+  commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
   ilamKesinlesmeTarihi?: string;
 }
 
@@ -98,6 +102,7 @@ export function buildCreateCaseDuesPayload(dues: CreateCaseDueInput[]): CreateCa
       kiraDonemBitis: due.kiraDonemBitis,
       // Açılış beyanları: kaleme açılışta yazılan iki alan (yoksa undefined). `opening` bilinçli olarak TAŞINMAZ.
       attorneyFeeBasis: due.attorneyFeeBasis,
+      commissionBasis: due.commissionBasis,
       ilamKesinlesmeTarihi: due.ilamKesinlesmeTarihi,
     }));
 }

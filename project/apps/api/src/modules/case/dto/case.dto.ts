@@ -1,3 +1,4 @@
+import { CommissionBasis } from '../../claim-item/commission-basis';
 import {
   IsString,
   IsOptional,
@@ -358,6 +359,11 @@ export class DueDto {
   @IsOptional()
   attorneyFeeBasis?: AttorneyFeeBasis;
 
+  // S25: komisyonun hukuki dayanağı. Yalnız KOMISYON; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsEnum(CommissionBasis)
+  @IsOptional()
+  commissionBasis?: CommissionBasis;
+
   @IsNumber()
   @IsOptional()
   interestAmount?: number;
@@ -485,6 +491,11 @@ export class UpdateDueDto {
   @IsEnum(AttorneyFeeBasis)
   @IsOptional()
   attorneyFeeBasis?: AttorneyFeeBasis;
+
+  // S25: komisyonun hukuki dayanağı. Yalnız KOMISYON; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsEnum(CommissionBasis)
+  @IsOptional()
+  commissionBasis?: CommissionBasis;
 
   @IsString()
   @IsOptional()
