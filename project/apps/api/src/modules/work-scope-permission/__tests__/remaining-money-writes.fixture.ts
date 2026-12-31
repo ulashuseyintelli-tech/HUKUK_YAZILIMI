@@ -198,8 +198,10 @@ export class RemainingMoneyWrites {
     'elle ters kayıt kapanışı': {
       table: 'ClientPayoutManualReversal', refused: 403,
       prepare: async () => {
-        const { id } = await this.db.clientPayoutManualReversal.create({ data: { ...this.base, caseClientId: this.c.linkB, amount: D(75.37), currency: 'TRY', dedupeKey: randomUUID() } as never });
-        return this.send('post', `/client-payout-manual-reversals/${id}/close`, { closureMethod: 'REFUND', closureNote: 'Sentetik iade belgesi' });
+        const paid = { ...this.base, caseClientId: this.c.linkB, amount: D(75.37), currency: 'TRY' };
+        const { id: clientPayoutId } = await this.db.clientPayout.create({ data: { ...paid, idempotencyKey: randomUUID(), paidById: this.w.admin.userId } as never }); // iade, hangi ödemenin döndüğünü ister
+        const { id } = await this.db.clientPayoutManualReversal.create({ data: { ...paid, clientPayoutId, dedupeKey: randomUUID() } as never });
+        return this.send('post', `/client-payout-manual-reversals/${id}/close`, { closureMethod: 'REFUND', closureNote: 'Sentetik iade belgesi', evidenceRef: await this.evidence() });
       },
     },
     'avans farkı talebi': {

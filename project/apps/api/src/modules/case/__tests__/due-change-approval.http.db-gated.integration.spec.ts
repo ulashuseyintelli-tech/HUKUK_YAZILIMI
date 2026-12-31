@@ -648,7 +648,12 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       ['alacak iptal edilmiş', (_f, id) => prisma.claimItem.update({ where: { id }, data: { status: 'CANCELLED' } }), 'açık bir asıl alacağa'],
       ['koşul kaydı silinmiş', (_f, id) => prisma.claimItem.update({ where: { id }, data: { ttk1530Terms: Prisma.DbNull } }), 'koşulları onaylanmış'],
       ['faizin başlangıcı değişmiş', (_f, id) => prisma.claimItem.update({ where: { id }, data: { interestStartDate: new Date('2025-02-16T00:00:00.000Z') } }), 'yeniden talep açın'],
-      ['yılın onaylı tutarı değişmiş', (f) => onayliTutar(f, 2025, 'ONAYLANDI', '888.19'), 'yeniden talep açın'],
+      ['yılın onaylı tutarı değişmiş', async (f) => {
+        // Düzeltilen tutarda eski aday yerine geçilmiş sayılır; aynı yıla iki onaylı tutar düşemez (RateProposalService.supersedeAmounts)
+        const { id: officeId } = await prisma.office.findUniqueOrThrow({ where: { tenantId: f.tenantId } });
+        await prisma.rateProposal.updateMany({ where: { tenantId: officeId, kind: 'TTK_1530_ASGARI_GIDERIM' }, data: { status: 'YERINE_GECILDI', supersededById: randomUUID() } });
+        await onayliTutar(f, 2025, 'ONAYLANDI', '888.19');
+      }, 'yeniden talep açın'],
     ])('talepten sonra %s ise onay borca kalem eklemez', async (_ad, degistir, ileti) => {
       const f = await fixture('giderimbayat');
       const claim = await alacak(f);

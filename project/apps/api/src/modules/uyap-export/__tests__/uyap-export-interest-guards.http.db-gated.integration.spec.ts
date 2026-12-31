@@ -317,8 +317,8 @@ describeWithDisposableDb('UYAP çıktısında faiz denetimleri (HTTP + disposabl
         const body = res.body as Buffer;
         const text = body.subarray(0, 4).toString() === '%PDF' ? extractPdfText(body).text
           : body.subarray(0, 2).toString() === 'PK' ? new AdmZip(body).getEntry('word/document.xml')!.getData().toString('utf8') : body.toString('utf8');
-        // Ya neden söylenerek durur ya da faiz isteği belgede yazılıdır; faizsiz 200 yoktur.
-        sonuc[ad] = res.status === 400 && /faiz|nafaka/i.test(text) ? 'uygun' : res.status === 200 && /işleyecek|"interestInfo"[\s\S]*"rate":\s*24|<InterestInfo>[\s\S]*24/.test(text) ? 'uygun' : `${res.status} ${text.slice(0, 160)}`;
+        // Ya neden söylenerek durur ya da faiz isteği belgede yazılıdır; faizsiz 200 yoktur. Mali izni olmayan kişi hesap engelinde tek tarafsız cümleyi görür (soru 61-A).
+        sonuc[ad] = res.status === 400 && /faiz|nafaka|Belge üretilmedi: Dosyanın tutar hesabı tamamlanamadı/i.test(text) ? 'uygun' : res.status === 200 && /işleyecek|"interestInfo"[\s\S]*"rate":\s*24|<InterestInfo>[\s\S]*24/.test(text) ? 'uygun' : `${res.status} ${text.slice(0, 160)}`;
       }
       expect(sonuc).toEqual(Object.fromEntries(uclar(caseId).map(([ad]) => [ad, 'uygun'])));
     });

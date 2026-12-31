@@ -190,7 +190,7 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       await prisma.case.update({ where: { id: f.caseId }, data: { caseDate: day('2025-06-01') } });
       await legalRate(f.tenantId);
       const office = await prisma.office.findFirstOrThrow({ where: { tenantId: f.tenantId } });
-      await prisma.rateSchedule.create({
+      await sentetikOranYaz(prisma, {
         data: {
           ...SENTETIK_DOGRULAMA, tenantId: office.id, interestType: 'LEGAL_3095', annualRate: '0.090000', validFrom: day('2006-01-01'), validTo: day('2024-05-31'),
           source: 'MANUAL', sourceRef: 'sentetik test oranı', versionHash: `islemis-${randomUUID()}`,
