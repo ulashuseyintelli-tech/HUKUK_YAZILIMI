@@ -76,7 +76,7 @@ describe("F02 P3-D3 — dosya alt kaynağı okuma rota envanteri (fail-closed)",
   it("K-EK-09: case.controller'ın dosya kimlikli HER yazım ucu kapılı; dosya kimliksiz uç kapı taşımaz (D3b kendi kimlikli kayıtlar ayrı)", () => {
     const writes = ALL.filter((r) => r.ctrl === "cases" && r.method !== "GET" && caseKeyed(r));
     expect(writes.filter((r) => !r.guarded).map(key)).toEqual([]);
-    expect(writes).toHaveLength(23);
+    expect(writes).toHaveLength(24);
     expect(ALL.filter((r) => r.guarded && !caseKeyed(r)).map(key)).toEqual([]);
   });
 });
