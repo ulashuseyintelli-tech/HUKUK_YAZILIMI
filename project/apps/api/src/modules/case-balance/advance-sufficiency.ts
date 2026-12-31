@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import type { AdvanceAccount, CaseOwnership, ClientAdvance } from '../client-statement/client-statement-case-ownership';
 import { displayCurrency, formatTrAmount } from '../client-statement/client-statement-pdf.document';
 
+/** Avans bakiyesi hareketlerden yüksekse izlenecek yol (D02-02). Fazlayı yazan bir işlem yoktur; ileti var olmayan adıma yönlendirmez. */
+export const ADVANCE_SURPLUS_NEXT_STEP =
+  'Kaynağı bilinmeyen fazla tutar hiçbir müvekkilin avansına yazılmaz; programda bu fazlayı gideren bir işlem yok. Fazlanın hangi avans girişinden kaldığını belgesiyle belirleyip büronun mali yetkilisine bildirin.';
+
 /**
  * Masraf avansı yeterliliği (owner kararı 20, MÜVEKKİL BAZI; owner kararı 27.12.2026, soru 11-B). Ortak dosyada elle borç ve
  * gerçekleşen gider müvekkilin KENDİ avansını aşamaz: sahibi belli açık yalnız sahibini, sahibi belirsiz açık herkesi sınırlar. Dosya

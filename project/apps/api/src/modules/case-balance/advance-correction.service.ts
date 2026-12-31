@@ -17,7 +17,7 @@ import { OfficeApprovalDomainSyncService } from '../office-approval/office-appro
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { MONEY_TEXT, type RecordBalanceDifferenceDto, type RecordOfficeLossDto, type SplitAdvanceOffsetDto } from './advance-correction.dto';
 import { requireAdvanceEvidence, requireNamedEvidence } from './advance-evidence';
-import { addedMovementImpact, addedMovementOthersNote, AdvanceLedgerCurrencyException, lockCaseAdvance, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
+import { ADVANCE_SURPLUS_NEXT_STEP, addedMovementImpact, addedMovementOthersNote, AdvanceLedgerCurrencyException, lockCaseAdvance, ownerChangeNote, type OwnerChangeImpact } from './advance-sufficiency';
 import { advanceClientNames, assertAdvanceActor, correctableClient, requireDetachedPeriod } from './balance-ledger-owner';
 import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { readCaseAdvance } from './case-advance-reader';
@@ -182,7 +182,7 @@ export class AdvanceCorrectionService implements OnModuleInit {
     if (before.gt(0)) {
       throw new ConflictException({
         code: 'ADVANCE_DIFFERENCE_SURPLUS',
-        message: 'Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından yüksek. Kaynağı bilinmeyen fazla tutar hiçbir müvekkilin avansına yazılamaz; önce eksik avans kaydını belgesiyle bulun.',
+        message: `Dosyanın avans bakiyesi kayıtlı hareketlerin toplamından yüksek. ${ADVANCE_SURPLUS_NEXT_STEP}`,
       });
     }
     const amount = typeof text === 'string' && MONEY_TEXT.test(text) ? new Prisma.Decimal(text) : null;
