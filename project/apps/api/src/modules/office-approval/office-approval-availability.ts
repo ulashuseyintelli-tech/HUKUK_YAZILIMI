@@ -10,7 +10,7 @@ import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
 import { isClientFinanceApproval, readApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
-import { financeApprovers, isFinancialApproval } from '../work-scope-permission/second-finance-approver';
+import { financeApprovers, isFinancialApproval, staffSecondApproverMayDecide, staffSecondFinanceApproverId } from '../work-scope-permission/second-finance-approver';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
 /**
@@ -60,7 +60,9 @@ export async function readApprovalAvailability(
   }) : [];
   const creators = new Map(expenses.map(row => [row.id, row.createdById]));
   const related = new Set([...requests.map(r => r.requesterUserId), ...creators.values()]);
-  const people = await readApprovalPeople(db, tenantId, related);
+  // S2: ikinci mali yetkili personel ise yalnız ona açık para işlemlerinde sayılır.
+  const staffSecond = requests.some(staffSecondApproverMayDecide) ? await staffSecondFinanceApproverId(db, tenantId) : null;
+  const people = await readApprovalPeople(db, tenantId, related, staffSecond);
 
   const grants = requests.some(isDelegable) ? await currentDelegations(db, tenantId) : [];
   const byRequest = await applicableDelegations(db, requests, grants, scope, people);
@@ -97,9 +99,10 @@ export async function readApprovalAvailability(
       : !targetReadable ? 'EXPENSE_NOT_FOUND'
       : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
     if (targetReadable) {
-      for (const user of people.independent(req.requesterUserId, excluded)) {
+      for (const user of people.independent(req.requesterUserId, excluded, staffSecondApproverMayDecide(req))) {
         if (isOfficeWriteDeniedForRole(user.role)) continue;
-        const authorized = req.actionCode === ActionCode.CLIENT_PAYOUT_POST ? isPayoutApprover(user, tenantId)
+        const authorized = user.id === staffSecond ? true
+          : req.actionCode === ActionCode.CLIENT_PAYOUT_POST ? isPayoutApprover(user, tenantId)
           : req.actionCode === ActionCode.CLIENT_FINANCIAL_DISCLOSURE_APPROVE ? isDisclosureApproverEligible(user, tenantId)
           : isDirectOfficeApprover(user, tenantId);
         if (!authorized && !delegates.has(user.id)) continue;

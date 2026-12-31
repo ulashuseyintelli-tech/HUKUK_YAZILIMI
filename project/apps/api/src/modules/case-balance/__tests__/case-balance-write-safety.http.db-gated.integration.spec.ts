@@ -180,7 +180,7 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
       // posting, authoritative Collection lock, account reads and transaction are real PostgreSQL.
       const approval = { isApproverEligible: jest.fn().mockResolvedValue(true), assertApproverExecutionAuthorityInTx: jest.fn().mockResolvedValue(undefined), markExecutionSucceeded: jest.fn() };
       const db = new Proxy(prisma, { get(target, key) {
-        if (key === 'officeApprovalRequest') return { findFirst: async () => ({ status: 'APPROVED', approverUserId: adminId }) };
+        if (key === 'officeApprovalRequest') return { findFirst: async () => ({ status: 'APPROVED', approverUserId: adminId, decidedAt: new Date() }) };
         if (key === 'collectionAllocationHold') return { findFirst: async () => null };
         const value = (target as any)[key]; return typeof value === 'function' ? value.bind(target) : value;
       } });

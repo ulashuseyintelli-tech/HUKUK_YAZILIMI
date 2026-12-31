@@ -49,7 +49,7 @@ describe('müvekkil mali görme izni — ortak kural', () => {
   it('hesap kapatılınca / yeniden açılınca izin incelenmiş sayılmaz: sona erdirme süzgeci onu dışarıda bırakmaz', async () => {
     expect((WORK_SCOPE_KEYS as readonly string[]).some((key) => clientIdOfFinanceKey(key))).toBe(false);
     const updateMany = jest.fn().mockResolvedValue({ count: 0 });
-    await expireUnreviewedStaffAllowsInTx({ permissionGrant: { updateMany } } as never, 't1', 'u1', { userId: 'y', role: 'ADMIN', requestId: 'r' }, 'STAFF_DEACTIVATED', { logInTransaction: jest.fn() } as never);
+    await expireUnreviewedStaffAllowsInTx({ permissionGrant: { findFirst: jest.fn().mockResolvedValue(null), updateMany } } as never, 't1', 'u1', { userId: 'y', role: 'ADMIN', requestId: 'r' }, 'STAFF_DEACTIVATED', { logInTransaction: jest.fn() } as never);
     const kept = updateMany.mock.calls[0][0].where.NOT.flatMap((rule: { permissionKey: { in: string[] } }) => rule.permissionKey.in);
     expect(kept.some((key: string) => clientIdOfFinanceKey(key))).toBe(false);
   });

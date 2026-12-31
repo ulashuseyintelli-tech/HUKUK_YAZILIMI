@@ -32,8 +32,8 @@ dbDescribe('Soru 51 (B) — ikinci mali yetkili (gerçek AppModule + HTTP + Post
 
   const PATH = '/office/view-all-permissions';
   const outcome = (res: { status: number; body: { code?: string } }) => [res.status, res.body.code];
-  const second = (who: Person, card: Person, extra: object = { effect: 'ALLOW' }) => w.post(who, PATH, { personType: 'lawyer', personId: card.lawyerId, key: SECOND_FINANCE_APPROVER_KEY, ...extra });
-  const drop = (who: Person, card: Person) => w.post(who, `${PATH}/revoke`, { personType: 'lawyer', personId: card.lawyerId, key: SECOND_FINANCE_APPROVER_KEY });
+  const second = (who: Person, card: Person, extra: object = { effect: 'ALLOW' }) => w.post(who, PATH, { personType: 'lawyer', personId: card.lawyerId, key: SECOND_FINANCE_APPROVER_KEY, reason: 'Sentetik gerekçe', ...extra });
+  const drop = (who: Person, card: Person) => w.post(who, `${PATH}/revoke`, { personType: 'lawyer', personId: card.lawyerId, key: SECOND_FINANCE_APPROVER_KEY, reason: 'Sentetik gerekçe' });
   const request = (tag: string) => w.ids.get(`approval:${tag}`)!;
   const decide = async (who: Person, tag: string, action = 'approve') => outcome(await w.post(who, `/office-approvals/${request(tag)}/${action}`, action === 'approve' ? {} : { note: 'Sentetik gerekçe' }));
   const statusOf = async (tag: string) => (await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: request(tag) } })).status;

@@ -97,7 +97,7 @@ export class SharedCase {
 const PATH = '/office/view-all-permissions';
 /** Yetki ekranının uçları. */
 export const permissionApi = (w: ClientFinanceWorld) => {
-  const body = (card: Person, key: string, extra: object = {}) => ({ personType: 'lawyer', personId: card.lawyerId, key, ...extra });
+  const body = (card: Person, key: string, extra: object = {}) => ({ personType: 'lawyer', personId: card.lawyerId, key, reason: 'Sentetik gerekçe', ...extra });
   return {
     give: (who: Person, card: Person, key: string, extra: object = {}) => w.post(who, PATH, body(card, key, { effect: 'ALLOW', ...extra })),
     take: (who: Person, card: Person, key: string) => w.post(who, `${PATH}/revoke`, body(card, key)),

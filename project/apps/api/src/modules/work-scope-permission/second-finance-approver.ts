@@ -28,26 +28,30 @@ export interface FinanceAuthority {
   secondApproverUserId: string | null;
 }
 
-/** Hakkın büro içindeki TEK etkin sahibi; yoksa, birden çoksa ya da hesabı kapalıysa null. */
-async function singleHolder(db: Db, tenantId: string, permissionKey: string, now: Date): Promise<string | null> {
+interface Holder { userId: string; since: Date }
+
+/** Hakkın büro içindeki TEK etkin sahibi ve bugünkü yetkisinin başlangıcı; yoksa, birden çoksa ya da hesabı kapalıysa null. */
+async function singleHolder(db: Db, tenantId: string, permissionKey: string, now: Date): Promise<Holder | null> {
   if (!tenantId) return null;
   const rows = await db.permissionGrant.findMany({
     where: {
       tenantId, permissionKey, scope: PermissionGrantScope.GLOBAL, validFrom: { lte: now }, OR: [{ validUntil: null }, { validUntil: { gt: now } }],
     },
-    select: { subjectUserId: true, effect: true },
+    select: { subjectUserId: true, effect: true, validFrom: true },
   });
   const holders = new Set(rows.filter((row) => row.effect === PermissionGrantEffect.ALLOW).map((row) => row.subjectUserId));
   if (holders.size !== 1) return null;
   const [holder] = holders;
   if (rows.some((row) => row.effect === PermissionGrantEffect.DENY && row.subjectUserId === holder)) return null;
   const account = await db.user.findFirst({ where: { id: holder, tenantId, isActive: true }, select: { id: true } });
-  return account?.id ?? null;
+  if (!account) return null;
+  const starts = rows.filter((row) => row.effect === PermissionGrantEffect.ALLOW).map((row) => row.validFrom.getTime());
+  return { userId: account.id, since: new Date(Math.min(...starts)) };
 }
 
 /** Müvekkil mali iznini verebilen tek hesap; yoksa null (kimse veremez). */
-export const financeManagerId = (db: Db, tenantId: string, now = new Date()): Promise<string | null> =>
-  singleHolder(db, tenantId, CLIENT_FINANCE_MANAGE_KEY, now);
+export const financeManagerId = async (db: Db, tenantId: string, now = new Date()): Promise<string | null> =>
+  (await singleHolder(db, tenantId, CLIENT_FINANCE_MANAGE_KEY, now))?.userId ?? null;
 
 /** İki hesabın kart ve TCKN ile kanıtlı AYRI kişiler olup olmadığı; kanıt yoksa false (kapalı). */
 export async function areProvenDistinctPeople(db: Db, tenantId: string, a: string, b: string): Promise<boolean> {
@@ -55,11 +59,17 @@ export async function areProvenDistinctPeople(db: Db, tenantId: string, a: strin
   return (await findUnresolvedApprovalParties(db, tenantId, [{ party: 'REQUESTER', userId: a }, { party: 'APPROVER', userId: b }])).length === 0;
 }
 
-export async function readFinanceAuthority(db: Db, tenantId: string, now = new Date()): Promise<FinanceAuthority> {
-  const managerUserId = await financeManagerId(db, tenantId, now);
-  if (!managerUserId) return { managerUserId: null, secondApproverUserId: null };
+/** Callers: readFinanceAuthority, financeApprovers, assertFinanceExecutionInTx, reopenSupersededFinanceApprovalsInTx. */
+export async function readFinanceHolders(db: Db, tenantId: string, now = new Date()): Promise<{ manager: Holder | null; second: Holder | null }> {
+  const manager = await singleHolder(db, tenantId, CLIENT_FINANCE_MANAGE_KEY, now);
+  if (!manager) return { manager: null, second: null };
   const second = await singleHolder(db, tenantId, SECOND_FINANCE_APPROVER_KEY, now);
-  return { managerUserId, secondApproverUserId: second && await areProvenDistinctPeople(db, tenantId, managerUserId, second) ? second : null };
+  return { manager, second: second && await areProvenDistinctPeople(db, tenantId, manager.userId, second.userId) ? second : null };
+}
+
+export async function readFinanceAuthority(db: Db, tenantId: string, now = new Date()): Promise<FinanceAuthority> {
+  const { manager, second } = await readFinanceHolders(db, tenantId, now);
+  return { managerUserId: manager?.userId ?? null, secondApproverUserId: second?.userId ?? null };
 }
 
 /**
@@ -156,7 +166,7 @@ export const FINANCE_APPROVER_NOT_AUTHORIZED = {
 } as const;
 export const FINANCE_APPROVAL_SUPERSEDED = {
   code: 'FINANCE_APPROVAL_SUPERSEDED',
-  message: 'İşlem yürütülmedi: kayıtlı onayı veren kişi şu anda mali yetki sahibi ya da ikinci mali yetkili değil. Yeni onay gerekir.',
+  message: 'İşlem yürütülmedi: kayıtlı onayı veren kişi şu anda mali yetki sahibi ya da ikinci mali yetkili değil ya da onay, bugünkü yetkisinden önce verilmiş. Yeni onay gerekir.',
 } as const;
 
 /** Onayı verebilecek hesaplar. Boş küme = ikinci mali yetkili yok, kimse veremez. */
@@ -177,12 +187,54 @@ export async function assertFinanceDecisionInTx(tx: Db, tenantId: string, approv
 }
 
 /**
- * Onaylanmış mali işlemin YÜRÜTÜLMESİ: onayı veren kişi(ler) hâlâ sahip ya da ikinci mali yetkili olmalıdır; yetki arada geri alındıysa
- * yürütme olmaz. Kilit koşulu kararla aynıdır.
+ * Owner kararı 31.12.2026, S2: ikinci mali yetkili avukat kartı olmayan bir çalışan (ör. muhasebe) olabilir. Böyle bir yetkili yalnız aşağıdaki
+ * para işlemlerini onaylar. Müvekkile giden mali ileti (masraf e-postası, mali bildirim) avukat onayı ister (S34-A), dosya durumu hukuki
+ * karardır: ikisi de burada yoktur. Listede olmayan tür kapalıdır. Yürütme (kesinleştirme, muhasebeye kayıt) da avukatta kalır.
+ */
+const STAFF_SECOND_APPROVER_ACTIONS: ReadonlySet<string> = new Set([
+  'CLIENT_PAYOUT_POST', 'COLLECTION_DISPOSITION_POST', 'COLLECTION_VOID', 'FINANCIAL_CASE_CLOSE', 'CLAIM_ITEM_HIGH_IMPACT_CHANGE',
+  'EXPENSE_PAYMENT_CORRECTION', 'BALANCE_LEDGER_OWNER_ASSIGNMENT', 'ADVANCE_BALANCE_DIFFERENCE', 'ADVANCE_OFFSET_SPLIT', 'UNOWNED_EXPENSE_RECORD',
+]);
+export const staffSecondApproverMayDecide = (req: { actionCode: string }): boolean => STAFF_SECOND_APPROVER_ACTIONS.has(req.actionCode);
+
+/**
+ * İkinci mali yetkili bir PERSONEL ise hesabı; avukat kartı varsa (personel kartı da olsa avukat kuralları geçerlidir), yetkili yoksa, kartı pasifse ya da hesap salt okunursa null.
+ * Callers: OfficeApprovalService (uygunluk, onay kutusu), readApprovalAvailability, ExpenseRequestService (dağıtım kararı ve görünümü),
+ * DispositionPostingService.approve.
+ */
+export async function staffSecondFinanceApproverId(db: Db, tenantId: string): Promise<string | null> {
+  const { secondApproverUserId } = await readFinanceAuthority(db, tenantId);
+  if (!secondApproverUserId) return null;
+  const account = await db.user.findUnique({
+    where: { id: secondApproverUserId }, select: { role: true, isActive: true, lawyer: { select: { id: true } }, staffMember: { select: { tenantId: true, isActive: true } } },
+  });
+  const card = account?.staffMember;
+  return account?.isActive && !account.lawyer && account.role !== 'VIEWER' && card?.isActive && card.tenantId === tenantId ? secondApproverUserId : null;
+}
+
+export const isStaffSecondFinanceApprover = async (db: Db, tenantId: string, userId: string): Promise<boolean> =>
+  (await staffSecondFinanceApproverId(db, tenantId)) === userId;
+
+/** Kayıtlı onay: kim, ne zaman. */
+export interface RecordedFinanceApproval { userId: string | null | undefined; decidedAt: Date | null | undefined }
+
+/** Onay, verenin BUGÜNKÜ yetkisi sırasında mı verildi. Görevden alınıp yeniden atanan kişinin eski onayı dirilmez; zamanı bilinmeyen onay geçersizdir. */
+export const isGivenUnder = (holder: Holder | null, { userId, decidedAt }: RecordedFinanceApproval): boolean =>
+  !!holder && holder.userId === userId && !!decidedAt && decidedAt.getTime() >= holder.since.getTime();
+
+/** Onay hâlâ yürütmeye yeter mi (`assertFinanceExecutionInTx` ile aynı kural; ekran bilgisi). Caller: OfficeApprovalService.payoutExecutionState. */
+export async function isFinanceApprovalCurrent(db: Db, tenantId: string, approval: RecordedFinanceApproval): Promise<boolean> {
+  const { manager, second } = await readFinanceHolders(db, tenantId);
+  return !!second && (isGivenUnder(manager, approval) || isGivenUnder(second, approval));
+}
+
+/**
+ * Onaylanmış mali işlemin YÜRÜTÜLMESİ: onayı veren kişi(ler) hâlâ sahip ya da ikinci mali yetkili olmalı ve onayı bugünkü yetkisi sırasında
+ * vermiş olmalıdır; yetki arada geri alındıysa yürütme olmaz. Kilit koşulu kararla aynıdır.
  * Callers: ödeme kesinleştirme, dağıtım kaydı, masraf e-postası, mali bildirim gönderimi, alacak kalemi oluşumu.
  */
-export async function assertFinanceExecutionInTx(tx: Db, tenantId: string, recordedApprovers: ReadonlyArray<string | null | undefined>): Promise<void> {
-  const allowed = await financeApprovers(tx, tenantId);
-  if (allowed.size === 0) throw new ConflictException(SECOND_FINANCE_APPROVER_MISSING);
-  if (!recordedApprovers.length || recordedApprovers.some((id) => !id || !allowed.has(id))) throw new ConflictException(FINANCE_APPROVAL_SUPERSEDED);
+export async function assertFinanceExecutionInTx(tx: Db, tenantId: string, recorded: readonly RecordedFinanceApproval[]): Promise<void> {
+  const { manager, second } = await readFinanceHolders(tx, tenantId);
+  if (!second) throw new ConflictException(SECOND_FINANCE_APPROVER_MISSING);
+  if (!recorded.length || recorded.some((approval) => !isGivenUnder(manager, approval) && !isGivenUnder(second, approval))) throw new ConflictException(FINANCE_APPROVAL_SUPERSEDED);
 }

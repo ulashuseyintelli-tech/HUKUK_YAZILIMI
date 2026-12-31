@@ -28,7 +28,7 @@ import { closeSettledExpenseApprovals } from '../expense-request/expense-settled
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
-import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx } from '../work-scope-permission/second-finance-approver';
+import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx, isStaffSecondFinanceApprover } from '../work-scope-permission/second-finance-approver';
 
 const HELD = CollectionDispositionLineType.HELD_PENDING_DISTRIBUTION;
 /** CLUSTER'da caseClientId zorunlu olan müvekkile-atfedilen tipler. */
@@ -238,8 +238,8 @@ export class DispositionPostingService {
     }
     if (!disp.approvalRequestId) throw new ConflictException('Onay talebi bulunamadı (approvalRequestId yok)');
 
-    // K2: capability guard = bypass engeli (P4 da ayrıca enforce eder; defense-in-depth).
-    if (!(await this.officeApproval.isApproverEligible(actor.userId, tenantId))) {
+    // K2: capability guard = bypass engeli (P4 da ayrıca enforce eder; defense-in-depth). S2: ikinci mali yetkili personel de onaylar; post() avukatta kalır.
+    if (!(await this.officeApproval.isApproverEligible(actor.userId, tenantId)) && !(await isStaffSecondFinanceApprover(this.prisma, tenantId, actor.userId))) {
       throw new ForbiddenException('Onay yetkisi yok (PARTNER veya yetkilendirilmiş avukat gerekir)');
     }
     // K2: P4 approval = business karar kaydı (4-göz: requester onaylayamaz → SELF_APPROVAL_FORBIDDEN). Dış-etki YÜRÜTÜLMEZ.
@@ -280,7 +280,7 @@ export class DispositionPostingService {
     // P4 approval kaydını TÜKET: gerçekten APPROVED mı (disp.status ile P4 arasında drift guard).
     const approval = await this.prisma.officeApprovalRequest.findFirst({
       where: { id: disp.approvalRequestId, tenantId },
-      select: { status: true, approverUserId: true },
+      select: { status: true, approverUserId: true, decidedAt: true },
     });
     if (!approval || (approval.status !== OfficeApprovalStatus.APPROVED && approval.status !== OfficeApprovalStatus.APPROVED_WITH_CHANGES)) {
       throw new ConflictException('Onay kaydı APPROVED değil — post yasak');
@@ -329,7 +329,7 @@ export class DispositionPostingService {
       // iptaliyle serilesen, VIEWER'i reddeden karar burada, ILK finansal yazimdan ONCE verilir.
       await this.officeApproval.assertApproverExecutionAuthorityInTx(tx, actor.userId!, tenantId);
       // Soru 51 (B): karar verilmiş talepte onaylayan değişmez; yetkisinin sürdüğü burada, kilit altında aranır.
-      await assertFinanceExecutionInTx(tx, tenantId, [approval.approverUserId]);
+      await assertFinanceExecutionInTx(tx, tenantId, [{ userId: approval.approverUserId, decidedAt: approval.decidedAt }]);
 
       // F04: YETKILI tahsilat kontrolu. Collection satiri ILK finansal yazimdan ONCE kilitlenir
       // ve kilit transaction sonuna kadar tutulur (asagidaki metodun dokumantasyonuna bakiniz).

@@ -30,7 +30,13 @@ export class WorkScopePermissionController {
     return this.permissions.listClients(req.user.tenantId, req.user.id, { search, page });
   }
 
-  /** Caller: kişi kartı (ADMIN). Gövde: { personType, personId, key, effect: ALLOW|DENY, validUntil?, reason? } — durum atama. */
+  /** Caller: kişi kartı "İkinci mali yetkili" bölümü (ADMIN). GET /office/view-all-permissions/finance-authority-history */
+  @Get('finance-authority-history')
+  financeAuthorityHistory(@Req() req: AuthRequest) {
+    return this.permissions.financeAuthorityHistory(req.user.tenantId, req.user.id);
+  }
+
+  /** Caller: kişi kartı (ADMIN). Gövde: { personType, personId, key, effect: ALLOW|DENY, validUntil?, reason?, replaceExisting? } — durum atama. */
   @Post()
   grant(@Req() req: AuthRequest, @Body() body: unknown) {
     return this.permissions.grant(req.user.tenantId, req.user.id, body);

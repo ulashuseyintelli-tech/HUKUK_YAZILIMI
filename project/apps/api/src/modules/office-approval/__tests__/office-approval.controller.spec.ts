@@ -29,6 +29,8 @@ const mk = (over: Record<string, unknown> = {}) => {
     isApproverEligible: jest.fn().mockResolvedValue(false),
     isPayoutApproverEligible: jest.fn().mockResolvedValue(false),
     hasDelegatedInbox: jest.fn().mockResolvedValue(false),
+    staffSecondApproverInbox: jest.fn().mockResolvedValue(null),
+    isStaffSecondApproverFor: jest.fn().mockResolvedValue(false),
     payoutExecutionState: jest.fn().mockResolvedValue({ validUntil: null, approvalExpired: true, canFinalize: false, canRequestRenewal: false, recordedPayoutId: null }),
     clientFinanceHidden: jest.fn(async (_tenantId: string, rows: Array<{ id: string }>, userId: string) =>
       new Set(FINANCE_VIEWERS.includes(userId) ? [] : rows.map((row) => row.id))),

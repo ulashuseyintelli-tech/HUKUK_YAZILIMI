@@ -10708,6 +10708,22 @@ model PermissionGrant {
   @@index([validUntil])
 }
 
+// S1–S2 (owner 31.12.2026): ikinci mali yetkilinin atanma / görevden alınma geçmişi. Yetkinin kendisi PermissionGrant satırıdır; bu tablo
+// yalnız eklenir, tetikleyici değiştirmeyi ve silmeyi reddeder. Gerekçe zorunludur (CHECK).
+model FinanceAuthorityChange {
+  id                String   @id @default(cuid())
+  tenantId          String
+  permissionKey     String
+  action            String // ASSIGNED | REMOVED
+  subjectUserId     String
+  actorUserId       String
+  reason            String
+  reopenedApprovals Int      @default(0) // geçersizleşip yeniden onaya dönen kayıt sayısı
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+}
+
 // K7.3: PermissionGrant remains the permission/time source; this binding narrows only
 // the three special-category keys to a canonical client and optionally a case.
 // caseId is historical scope, not a cascading FK: deleting/reassigning a case must

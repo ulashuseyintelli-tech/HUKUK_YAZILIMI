@@ -35,7 +35,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
-import { assertFinanceDecisionInTx, financeApprovers, isFinancialApproval, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import {
+  assertFinanceDecisionInTx, isFinanceApprovalCurrent, isFinancialApproval, isStaffSecondFinanceApprover, lockFinanceAuthorityInTx, staffSecondApproverMayDecide,
+} from '../work-scope-permission/second-finance-approver';
 import { OfficeApprovalDomainSyncService } from './office-approval-domain-sync.service';
 import { PayoutApprovalPolicy, payoutApprovalWindow } from './client-payout-approval.policy';
 import type { OfficeApprovalDetailDto } from './dto/office-approval.dto';
@@ -479,10 +481,9 @@ export class OfficeApprovalService {
   }
 
   /** Kesinleştirmenin aradığı iki kişi kuralı (ClientPayoutService.finalize ile aynı); ekran yapılamayacak işlemi sunmaz. Caller: payoutExecutionState. */
-  private async hasIndependentProvenApprover({ requesterUserId, approverUserId, tenantId }: OfficeApprovalRequest): Promise<boolean> {
+  private async hasIndependentProvenApprover({ requesterUserId, approverUserId, decidedAt, tenantId }: OfficeApprovalRequest): Promise<boolean> {
     if (!approverUserId || await isSameApprovalIdentity(this.prisma, requesterUserId, approverUserId, tenantId)) return false;
-    const financeOnly = await financeApprovers(this.prisma, tenantId);
-    if (!financeOnly.has(approverUserId)) return false;
+    if (!(await isFinanceApprovalCurrent(this.prisma, tenantId, { userId: approverUserId, decidedAt }))) return false;
     const parties = [{ party: 'REQUESTER' as const, userId: requesterUserId }, { party: 'APPROVER' as const, userId: approverUserId }];
     return (await findUnresolvedApprovalParties(this.prisma, tenantId, parties)).length === 0;
   }
@@ -811,7 +812,7 @@ export class OfficeApprovalService {
     db: Prisma.TransactionClient = this.prisma,
   ): Promise<boolean> {
     if (req.actionCode === ActionCode.CLIENT_PAYOUT_POST) {
-      return this.payoutApprovalPolicy.isEligible(approverUserId, req.tenantId, db);
+      return await this.payoutApprovalPolicy.isEligible(approverUserId, req.tenantId, db) || this.isStaffSecondApproverFor(req, approverUserId, db);
     }
     // CLIENT-P2-U03-TRACK-B-I03 (charter §41, owner kararı PR #1761) — ÜÇÜNCÜ dal. Aynı izolasyon
     // deseni: yalnız bu actionCode disclosure politikasına gider (MANAGER dahil), diğer hiçbir
@@ -820,7 +821,22 @@ export class OfficeApprovalService {
       return this.clientFinancialDisclosureApprovalPolicy.isEligible(approverUserId, req.tenantId, db);
     }
     if (await this.isApproverEligible(approverUserId, req.tenantId, db)) return true;
-    return !!(await this.delegatedDecision(req, approverUserId, db));
+    if (await this.delegatedDecision(req, approverUserId, db)) return true;
+    return this.isStaffSecondApproverFor(req, approverUserId, db);
+  }
+
+  /**
+   * S2 (owner 31.12.2026): ikinci mali yetkili personel, yalnız kendisine açık para işlemlerinde onaycıdır; genel `isApproverEligible` genişlemez.
+   * Callers: resolveApproverEligible, OfficeApprovalController.detail.
+   */
+  async isStaffSecondApproverFor(req: Pick<OfficeApprovalRequest, 'actionCode' | 'tenantId'>, userId: string, db: Prisma.TransactionClient = this.prisma): Promise<boolean> {
+    return staffSecondApproverMayDecide(req) && isStaffSecondFinanceApprover(db, req.tenantId, userId);
+  }
+
+  /** Personel ikinci yetkilinin onay kutusu: yalnız karar verebileceği türler; yetkili değilse null. Caller: OfficeApprovalController.inbox. */
+  async staffSecondApproverInbox(tenantId: string, actorId: string, status?: OfficeApprovalStatus): Promise<OfficeApprovalRequest[] | null> {
+    if (!(await isStaffSecondFinanceApprover(this.prisma, tenantId, actorId))) return null;
+    return (await this.listForTenant(tenantId, { view: 'inbox', callerUserId: actorId, status })).filter(staffSecondApproverMayDecide);
   }
 
   private async delegatedDecision(req: OfficeApprovalRequest, actorId: string, db: Prisma.TransactionClient) {

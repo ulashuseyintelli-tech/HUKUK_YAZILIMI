@@ -191,10 +191,10 @@ export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<Approval
     + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun, sonra yeniden deneyin.';
 }
 
-/** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. */
-export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId: string, related: Set<string>) {
+/** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. `staffApproverId`: ikinci mali yetkili personel (S2); yalnız istenirse sayılır. */
+export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId: string, related: Set<string>, staffApproverId: string | null = null) {
   const users = await db.user.findMany({
-    where: { tenantId, OR: [{ id: { in: [...related] } }, { isActive: true, lawyer: { tenantId, isActive: true } }] },
+    where: { tenantId, OR: [{ id: { in: [...related, ...(staffApproverId ? [staffApproverId] : [])] } }, { isActive: true, lawyer: { tenantId, isActive: true } }] },
     select: {
       id: true, tenantId: true, role: true, isActive: true,
       lawyer: { select: { tenantId: true, isActive: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
@@ -204,6 +204,7 @@ export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId:
   const identities = new Map(users.map(user => [user.id, provenApprovalPersonKey(user, tenantId)]));
   const candidates = users.filter(u => u.isActive && u.tenantId === tenantId && !u.staffMember &&
     u.lawyer?.tenantId === tenantId && u.lawyer.isActive && identities.get(u.id));
+  const staffApprover = users.filter(u => u.id === staffApproverId && u.isActive && identities.get(u.id));
 
   const persons = new Map([...new Set(identities.values())].map((key, index) => [key, index]));
   return {
@@ -215,11 +216,11 @@ export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId:
     proven(userId: string) {
       return !!identities.get(userId);
     },
-    independent(requesterId: string, excludedId?: string) {
+    independent(requesterId: string, excludedId?: string, withStaffApprover = false) {
       const requester = identities.get(requesterId);
       const excluded = excludedId && identities.get(excludedId);
       if (!requester || (excludedId && !excluded)) return [];
-      return candidates.flatMap(u => {
+      return [...candidates, ...(withStaffApprover ? staffApprover : [])].flatMap(u => {
         const key = identities.get(u.id);
         if (!key || key === requester || key === excluded) return [];
         const { id, role, isActive, tenantId, lawyer } = u;

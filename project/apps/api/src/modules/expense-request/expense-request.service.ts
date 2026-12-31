@@ -96,7 +96,7 @@ import {
 } from './automatic-stage-expense-set';
 import { AUTOMATION_IDEMPOTENCY_KEY_PREFIX, fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
-import { assertClientFinanceVisibleInTx, assertFinanceDecisionInTx, clientFinanceHiddenInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
+import { assertClientFinanceVisibleInTx, assertFinanceDecisionInTx, clientFinanceHiddenInTx, financeApprovers, isStaffSecondFinanceApprover, lockFinanceAuthorityInTx, staffSecondFinanceApproverId } from '../work-scope-permission/second-finance-approver';
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -482,6 +482,7 @@ export class ExpenseRequestService {
   private async distributionViewOptions(tenantId: string, actorUserId?: string) {
     return {
       financeApprovers: await financeApprovers(this.prisma, tenantId),
+      staffApproverId: await staffSecondFinanceApproverId(this.prisma, tenantId),
       systemRequesterId: SYSTEM_EXPENSE_REQUESTER,
       approverCountAvailable: !!this.officeApproval,
       actorUserId,
@@ -1145,7 +1146,8 @@ export class ExpenseRequestService {
       if (decision === 'APPROVED') await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
       const existing = await this.findLockedRequest(tx, tenantId, id);
 
-      if (!(await officeApproval.isApproverEligibleInTx(tx, userId, tenantId))) {
+      // S2: ikinci mali yetkili personel de karar verir; genel onaycı yüklemi genişlemez.
+      if (!(await officeApproval.isApproverEligibleInTx(tx, userId, tenantId)) && !(await isStaffSecondFinanceApprover(tx, tenantId, userId))) {
         throw new ForbiddenException({
           code: 'EXPENSE_APPROVER_NOT_ELIGIBLE',
           message: 'Masraf dağıtım kararı için yetki yok (PARTNER veya yetkilendirilmiş avukat gerekir).',

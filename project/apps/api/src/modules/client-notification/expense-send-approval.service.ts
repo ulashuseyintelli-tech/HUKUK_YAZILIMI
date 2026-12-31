@@ -135,10 +135,12 @@ export class ExpenseSendApprovalService {
       message: 'E-posta gönderilmedi. Gönderimi onaylayan kişinin yetkisi doğrulanamadı ya da artık geçerli değil; yetkili bir kişiden yeniden onay alınmalıdır.',
     });
     if (!actor || !locked.has(actor) || !locked.has(row.requesterUserId) || !row.decidedAt) throw denied();
-    const audits = await tx.auditLog.findMany({
-      where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: row.id, action: 'OFFICE_APPROVAL_APPROVED' },
-      select: { metadata: true, userId: true }, take: 2,
+    // S2: mali yetkisi kalkanın onayı geçersizleşip talep yeniden onaya döndüyse yalnız ondan SONRAKİ onay kanıttır; yine tam bir tane olmalıdır.
+    const trail = await tx.auditLog.findMany({
+      where: { tenantId, entityType: 'OFFICE_APPROVAL', entityId: row.id, action: { in: ['OFFICE_APPROVAL_APPROVED', 'OFFICE_APPROVAL_REOPENED'] } },
+      select: { metadata: true, userId: true, action: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
+    const audits = trail.slice(trail.map((entry) => entry.action).lastIndexOf('OFFICE_APPROVAL_REOPENED') + 1);
     const proof = audits[0]?.metadata as Record<string, unknown> | null;
     if (audits.length !== 1 || audits[0].userId !== actor || !proof || proof.approverUserId !== actor ||
       proof.targetRef !== row.targetRef || proof.targetType !== row.targetType || proof.actionCode !== row.actionCode ||
@@ -254,7 +256,7 @@ export class ExpenseSendApprovalService {
     }
     await this.assertRecordedAuthority(tx, row, locked);
     // Soru 51 (B): onayı veren hâlâ mali yetki sahibi ya da ikinci mali yetkili olmalıdır.
-    await assertFinanceExecutionInTx(tx, tenantId, [row.approverUserId]);
+    await assertFinanceExecutionInTx(tx, tenantId, [{ userId: row.approverUserId, decidedAt: row.decidedAt }]);
     // R06 / S34: masrafı oluşturan da kanıtlı kişi olmalı; iki farklı TCKN taşıyan hesap kanıtsızdır.
     const unproven = await findUnresolvedApprovalParties(tx, tenantId, [
       { party: 'REQUESTER', userId: row.requesterUserId },

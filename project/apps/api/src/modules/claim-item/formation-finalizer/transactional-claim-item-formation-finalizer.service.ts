@@ -134,7 +134,7 @@ export class TransactionalClaimItemFormationFinalizerService {
           return this.reconcileCompleted(tx, intent, approval);
         }
         // Soru 51 (B): toplu yol karar işleminin içindedir, orada denetlenmiştir; tekli yol onaydan sonra ayrı işlemde yürür.
-        await assertFinanceExecutionInTx(tx, input.tenantId, [approval.approverUserId]);
+        await assertFinanceExecutionInTx(tx, input.tenantId, [{ userId: approval.approverUserId, decidedAt: approval.decidedAt }]);
 
         const { claimItemId, snapshotId } = await this.formIntentInTransaction(
           tx,
