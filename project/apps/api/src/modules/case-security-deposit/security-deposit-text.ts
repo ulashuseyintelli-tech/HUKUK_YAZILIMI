@@ -2,10 +2,16 @@ import { ConflictException } from '@nestjs/common';
 
 export const COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT = 'COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT';
 const MESSAGE =
-  'Ödeme kaydedilmedi: açıklamada teminat yazıyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedin. Bu para teminat değilse bunu açıkça onaylayıp yeniden kaydedin.';
+  'Ödeme kaydedilmedi: açıklama teminattan ya da depo edilen paradan söz ediyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedin. Bu para teminat değilse bunu açıkça onaylayıp yeniden kaydedin.';
 
-/** Metin teminattan söz ediyor mu? Banka metinleri "TEMINAT" ve "TEMİNAT" diye iki türlü yazılır. */
-export const mentionsSecurityDeposit = (...texts: unknown[]): boolean => texts.some((text) => typeof text === 'string' && /tem[iıİI]nat/i.test(text));
+/**
+ * Metin teminattan söz ediyor mu? Banka metinleri "TEMINAT", "TEMİNAT", "teminât" ya da noktası ayrı karakter olan İ ile yazabilir; işaretler
+ * atılıp bakılır. Tehiri icra bedeli ve "depo edilen" para da sorulur. Eşleşme kaydı reddetmez, yalnız kişinin onayını ister.
+ * Aynı kural ekranda: apps/web/src/lib/security-deposit.ts.
+ */
+const DEPOSIT_TEXT = /tem[ıi]nat|teh[ıi]r[^a-z0-9]*[ıi]?[^a-z0-9]*[ıi]cra|depo\s+ed[ıi]l/i;
+export const mentionsSecurityDeposit = (...texts: unknown[]): boolean =>
+  texts.some((text) => typeof text === 'string' && DEPOSIT_TEXT.test(text.normalize('NFKD').replace(/\p{M}/gu, '')));
 
 /**
  * Soru 25-A: teminat kendiliğinden ödeme sayılmaz. Açıklaması teminattan söz eden para, kişi teminat olmadığını açıkça onaylamadan
@@ -33,7 +39,7 @@ export function assertUpdateNotSecurityDeposit(changedFields: readonly string[],
   if (confirmed !== true && mentionsSecurityDeposit(...changed)) {
     throw new ConflictException({
       code: COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT,
-      message: 'Değişiklik kaydedilmedi: açıklamada teminat yazıyor, oysa bu kayıt ödeme sayılıyor ve borçtan düşülüyor. Para teminatsa tahsilatı iptal ettirip dosyanın Teminatlar bölümüne kaydedin; değilse bunu açıkça onaylayın.',
+      message: 'Değişiklik kaydedilmedi: açıklama teminattan ya da depo edilen paradan söz ediyor, oysa bu kayıt ödeme sayılıyor ve borçtan düşülüyor. Para teminatsa tahsilatı iptal ettirip dosyanın Teminatlar bölümüne kaydedin; değilse bunu açıkça onaylayın.',
     });
   }
 }

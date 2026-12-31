@@ -68,7 +68,7 @@ describe("Yeni Ödeme: teminat yazan açıklama", () => {
     fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "777.43" } });
     fireEvent.submit(screen.getByPlaceholderText("0.00").closest("form")!);
   };
-  it.each(["Tehiri icra TEMİNATI", "TEMINAT YATIRILDI"])("%s: onaylanmazsa istek gönderilmez", async (text) => {
+  it.each(["Tehiri icra TEMİNATI", "TEMINAT YATIRILDI", "TEMİNAT".normalize("NFD"), "teminât", "depo edilen tehiri icra bedeli"])("%s: onaylanmazsa istek gönderilmez", async (text) => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     await kaydet(text);
     expect(ask).toHaveBeenCalledTimes(1);

@@ -34,6 +34,8 @@ export async function listSecurityDeposits(caseId: string): Promise<SecurityDepo
   return rows;
 }
 
+const DEPOSIT_TEXT = /tem[ıi]nat|teh[ıi]r[^a-z0-9]*[ıi]?[^a-z0-9]*[ıi]cra|depo\s+ed[ıi]l/i;
+
 /**
  * Tahsilat metni teminattan söz ediyorsa kişiye sorar. Dönen değer isteğe eklenir; null = kişi vazgeçti, istek gönderilmez.
  * Kesin denetim sunucudadır (aynı kural).
@@ -41,8 +43,8 @@ export async function listSecurityDeposits(caseId: string): Promise<SecurityDepo
  * <remarks>Çağrıldığı yerler: CollectionModal (Yeni Ödeme), BankPanel (hareket eşleştirme), ThirdPartyPanel (haricî dosya tahsilatı).</remarks>
  */
 export function confirmNotSecurityDeposit(...texts: Array<string | null | undefined>): { confirmedNotSecurityDeposit?: true } | null {
-  if (!texts.some((text) => text && /tem[iıİI]nat/i.test(text))) return {};
+  if (!texts.some((text) => text && DEPOSIT_TEXT.test(text.normalize("NFKD").replace(/\p{M}/gu, "")))) return {};
   return window.confirm(
-    "Açıklamada teminat yazıyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedilir.\n\nBu para teminat DEĞİL, borca yapılan gerçek bir ödeme mi? Onaylarsanız ödeme olarak kaydedilir ve borçtan düşülür.",
+    "Açıklama teminattan ya da depo edilen paradan söz ediyor. Teminat ödeme sayılmaz ve borçtan düşülmez; dosyanın Teminatlar bölümüne kaydedilir.\n\nBu para teminat DEĞİL, borca yapılan gerçek bir ödeme mi? Onaylarsanız ödeme olarak kaydedilir ve borçtan düşülür.",
   ) ? { confirmedNotSecurityDeposit: true } : null;
 }
