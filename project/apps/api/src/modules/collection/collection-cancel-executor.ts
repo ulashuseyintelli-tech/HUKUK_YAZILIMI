@@ -10,6 +10,7 @@ import {
   type ValidatedJournalEntryDraft,
   validateJournalDraft,
 } from "../accounting-journal";
+import { COLLECTION_CANCEL_CASE_CLOSED, isCaseClosedUnderLock } from "./collection-case-status";
 import { CancelCollectionDto, CollectionSource, CollectionStatus } from "./dto/collection.dto";
 import { reprojectExternalCaseAfterCancelInTx } from "../debtor/external-case-receipts";
 import { AuditService } from "../audit/audit.service";
@@ -107,6 +108,7 @@ export async function executeCollectionCancelInTransaction(
     /* COL-LOCK-001: canonical allocation lock */
     SELECT pg_advisory_xact_lock(hashtextextended(${collection.caseId}, 0))
   `;
+  if (await isCaseClosedUnderLock(tx, tenantId, collection.caseId)) throw new ConflictException(COLLECTION_CANCEL_CASE_CLOSED);
   const lockedRows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Collection" WHERE "id" = ${collection.id} FOR NO KEY UPDATE`;
   if (lockedRows[0]?.status !== CollectionStatus.CONFIRMED) {
     throw new ConflictException("Tahsilat eşzamanlı değişti; iptal uygulanmadı");

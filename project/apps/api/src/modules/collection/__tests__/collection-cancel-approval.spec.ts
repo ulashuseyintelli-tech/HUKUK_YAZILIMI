@@ -11,6 +11,7 @@ function buildService(collection: any, officeApproval: any) {
       findFirst: jest.fn(async () => collection),
       update: jest.fn(),
     },
+    case: { findFirst: jest.fn(async () => ({ caseStatus: 'DERDEST' })) },
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   withFakeFinance(prisma, { tenantId: 'tenant-1', views: { 'requester-1': ['cl-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'cl-1' }]);

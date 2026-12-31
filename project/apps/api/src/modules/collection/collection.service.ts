@@ -72,6 +72,7 @@ import { caseAllocationVerified } from '../interest-engine/orchestration/collect
 import { assertNotSecurityDeposit, assertUpdateNotSecurityDeposit } from '../case-security-deposit/security-deposit-text';
 import { debtSideAmount, DEBT_SIDE_LEDGER } from '../../common/collection-confirmed.util';
 import { closeFinanceBlock } from '../case-status/case-close-finance-block';
+import { COLLECTION_CANCEL_CASE_CLOSED, isCaseClosedUnderLock, isClosedForCollection } from './collection-case-status';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyCalendarDate, turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
@@ -231,10 +232,6 @@ function mapSourceToConfidence(sourceType: CollectionSource | undefined): Occurr
   }
   return 'USER_DECLARED';
 }
-
-// ─── Closed Case Statuses ────────────────────────────────────────────────────
-
-const CLOSED_STATUSES = ['HITAM', 'INFAZ'];
 
 /** S22-A: borçların sırası kurulamadığı için bekletilen mahsubun nedeni (completeHeldAllocation). */
 const DEBT_ORDER_HOLD_MESSAGES: Record<string, string | undefined> = {
@@ -883,13 +880,13 @@ export class CollectionService {
         select: { id: true, caseStatus: true, currency: true, fxClaimForm: true, fxRateType: true, fxRate: true, exchangeDate: true },
       });
       if (!caseData) throw new NotFoundException("Dosya bulunamadı");
-      if (CLOSED_STATUSES.includes(caseData.caseStatus)) {
-        throw new BadRequestException("Kapalı dosyada mahsup tamamlanamaz. Önce dosyayı yeniden açın (CASE_REOPENED).");
-      }
+      const closedRefusal = () => new BadRequestException("Kapalı dosyada mahsup tamamlanamaz. Önce dosyayı yeniden açın (CASE_REOPENED).");
+      if (isClosedForCollection(caseData.caseStatus)) throw closedRefusal();
       await tx.$executeRaw`
         /* COL-LOCK-001: canonical allocation lock */
         SELECT pg_advisory_xact_lock(hashtextextended(${input.caseId}, 0))
       `;
+      if (await isCaseClosedUnderLock(tx, tenantId, input.caseId)) throw closedRefusal();
       const lockedCollection = await tx.$queryRaw<{ id: string; status: string; amount: string; currency: string; date: Date; description: string | null; receiptNo: string | null; sourceType: string | null; channel: string | null; caseDebtorId: string | null; designatedClaimItemId: string | null }[]>`
         SELECT "designatedClaimItemId", "id", "status", "amount"::text AS "amount", "currency", "date", "description", "receiptNo", "sourceType"::text AS "sourceType", "channel"::text AS "channel", "caseDebtorId"
         FROM "Collection" WHERE "id" = ${input.collectionId} AND "tenantId" = ${tenantId} AND "caseId" = ${input.caseId} FOR UPDATE`;
@@ -1376,11 +1373,10 @@ export class CollectionService {
         throw new NotFoundException("Dosya bulunamadı");
       }
 
-      if (CLOSED_STATUSES.includes(caseData.caseStatus)) {
-        throw new BadRequestException(
-          "Kapalı dosyaya tahsilat eklenemez. Önce dosyayı yeniden açın (CASE_REOPENED)."
-        );
-      }
+      const closedRefusal = () => new BadRequestException(
+        "Kapalı dosyaya tahsilat eklenemez. Önce dosyayı yeniden açın (CASE_REOPENED)."
+      );
+      if (isClosedForCollection(caseData.caseStatus)) throw closedRefusal();
 
       assertNotSecurityDeposit(dto); // soru 25-A: teminat kendiliğinden ödeme sayılmaz
 
@@ -1402,6 +1398,7 @@ export class CollectionService {
         /* COL-LOCK-001: canonical allocation lock */
         SELECT pg_advisory_xact_lock(hashtextextended(${dto.caseId}, 0))
       `;
+      if (await isCaseClosedUnderLock(tx, tenantId, dto.caseId)) throw closedRefusal();
       if (dto.sourceType === CollectionSource.EXTERNAL_CASE) await holdExternalCaseForReceiptInTx(tx, tenantId, dto.caseId, String(dto.sourceId));
       if (designation) await assertDesignatedDebt(tx, { tenantId, caseId: dto.caseId }, designation);
 
@@ -2123,6 +2120,8 @@ export class CollectionService {
       if (collection.status !== CollectionStatus.CONFIRMED) {
         throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
       }
+      const file = await tx.case.findFirst({ where: { id: collection.caseId, tenantId }, select: { caseStatus: true } });
+      if (isClosedForCollection(file?.caseStatus)) throw new ConflictException(COLLECTION_CANCEL_CASE_CLOSED);
       return officeApproval.createPendingRequestInTransaction({
         tenantId,
         actionCode: COLLECTION_VOID_ACTION_CODE,
