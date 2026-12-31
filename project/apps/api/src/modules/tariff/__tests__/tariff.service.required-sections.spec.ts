@@ -44,6 +44,17 @@ describe('TariffService — fail-closed required tariff sections (FEE-TARIFF-202
     expect([tariff.seizureFees?.haciz_harci, tariff.saleFees?.satis_harci]).toEqual([expect.objectContaining({ amount }), expect.objectContaining({ amount })]);
   });
 
+  it('posta ücretinin yıl içi dönemleri: sıralı liste yazılır, bozuk liste reddedilir, yeni yıla taşınmaz (D05-07)', () => {
+    const raw = service.createEmptyTariff(2027);
+    expect(Object.values(raw.postage).some((fee) => fee.earlier || fee.effective_from)).toBe(false);
+    for (const fee of Object.values(raw.fixed_fees)) fee.amount = 777.43;
+    const withPeriods = (earlier: unknown) => service.isComplete(2027, { ...raw, postage: { NORMAL: { amount: 300, label: 'x', description: 'x', effective_from: '2027-10-01', earlier } } } as never);
+    expect(withPeriods([{ amount: 210, effective_from: '2027-01-01' }, { amount: 265, effective_from: '2027-02-04' }])).toBe(true);
+    for (const bad of ['x', [{ amount: '210', effective_from: '2027-01-01' }], [{ amount: 210 }], [{ amount: 210, effective_from: '2027-11-01' }], [{ amount: 265, effective_from: '2027-02-04' }, { amount: 210, effective_from: '2027-01-01' }]]) {
+      expect(withPeriods(bad)).toBe(false);
+    }
+  });
+
   describe('test-only kasıtlı-eksik fixture — gerçek dosya yükleme/parse/validation zinciri (fs mock sınırında)', () => {
     // Production'daki gerçek 2025.yaml/2026.yaml dosyalarına HİÇ dokunulmaz: yalnız
     // fs.existsSync/readdirSync/readFileSync bu describe kapsamında mocklanır; TariffService

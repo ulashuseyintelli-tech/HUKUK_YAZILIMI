@@ -142,6 +142,12 @@ describe('ExpenseCalculatorService', () => {
       expect(() => service.calculateTebligatGideri(1)).toThrow('tebligat ücreti kayıtlı değil');
     });
 
+    it('yıl içinde değişen tebligat ücretinde bugünün dönemi kullanılır (D05-07)', () => {
+      const earlier = [{ amount: 11.11, effectiveFrom: '2000-01-01' }, { amount: 777.43, effectiveFrom: '2001-01-01' }];
+      mockTariffService.getActiveSharedTariff.mockReturnValueOnce({ ...sharedTariff, postage: { NORMAL: { amount: 300, effectiveFrom: '9999-01-01', earlier } } });
+      expect(service.calculateTebligatGideri(1).toNumber()).toBe(777.43);
+    });
+
     it('masraf profili olmayan takip türü hesaplanmaz', () => {
       expect(() => service.calculateOpeningExpenses({ principalAmount: 1000, caseType: 'KAMU_ALACAGI' })).toThrow('profili tanımlı değil');
     });

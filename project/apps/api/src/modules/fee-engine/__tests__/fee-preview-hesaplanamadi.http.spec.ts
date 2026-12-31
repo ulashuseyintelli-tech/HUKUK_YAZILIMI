@@ -369,6 +369,10 @@ describe('POST /fee-engine/preview — tarife günü ve dayanağı (S42)', () =>
   const preview = (body: Record<string, unknown>) =>
     request(app.getHttpServer()).post('/fee-engine/preview').send({ principalAmount: 777_430, takipTuruCode: 'ILAMSIZ_GENEL', takipTarihi: '2026-11-20', hesapTarihi: '2026-11-20', ...body });
 
+  // Uç yalnız normal tebligatı sorar; öteki türler aynı serviste
+  const posta = (takipTarihi: string, postageType: string) =>
+    app.get(FeeEngineService).previewCalculation({ principalAmount: 777.43, takipTuruCode: 'ILAMSIZ_GENEL', takipTarihi, hesapTarihi: takipTarihi, postageType });
+
   beforeAll(async () => {
     app = await createApp(real); // yılı seçen gerçek tarife deposu
   });
@@ -397,10 +401,23 @@ describe('POST /fee-engine/preview — tarife günü ve dayanağı (S42)', () =>
     expect(data.estimatedAttorneyFee).toBe(124_388.8);
   });
 
-  it.each([['2027-01-04', 'TARIFF_NOT_FOUND'], ['2026-09-30', 'TARIFF_ITEM_MISSING']])('takip günü %s: tarife yok / tebligat ücreti yürürlükte değil → %s; önceki tutar kullanılmaz', async (takipTarihi, kod) => {
+  it.each([['2027-01-04', 'TARIFF_NOT_FOUND'], ['2025-03-09', 'TARIFF_ITEM_MISSING']])('takip günü %s: tarife yok / tebligat ücreti yürürlükte değil → %s; önceki tutar kullanılmaz', async (takipTarihi, kod) => {
     const { body } = await preview({ takipTarihi });
     expect([body.success, body.error.code]).toEqual([false, kod]);
     expect(body.partial.estimatedAttorneyFee).toBe(124_388.8);
+  });
+
+  it.each([
+    ['2025-03-10', 'NORMAL', 210], ['2025-03-10', 'UETS', 15],
+    ['2026-01-15', 'NORMAL', 210], ['2026-02-03', 'NORMAL', 210], ['2026-02-04', 'NORMAL', 265], ['2026-09-30', 'NORMAL', 265], ['2026-10-01', 'NORMAL', 300],
+    ['2026-01-15', 'UETS', 15], ['2026-06-14', 'UETS', 15], ['2026-06-15', 'UETS', 20], ['2026-10-01', 'FAST', 600],
+  ])('takip günü %s, %s tebligat: o gün yürürlükteki ücret %s TL (D05-07)', (takipTarihi, postageType, ucret) => {
+    expect(posta(takipTarihi, postageType).data?.breakdown.tebligatGideri).toBe(ucret);
+  });
+
+  it.each([['2025-01-15', 'NORMAL'], ['2025-03-09', 'NORMAL'], ['2025-03-09', 'UETS'], ['2025-01-15', 'FAST'], ['2026-09-30', 'FAST']])('takip günü %s, %s tebligat: ücretin resmî belgesi okunamadı, hesaplanamaz (D05-07, 08)', (takipTarihi, postageType) => {
+    const sonuc = posta(takipTarihi, postageType);
+    expect([sonuc.success, sonuc.error?.code]).toEqual([false, 'TARIFF_ITEM_MISSING']);
   });
 
   it('ödeme emrindeki faiz takip miktarına girer; geçersiz gün ve asıl alacak reddedilir', async () => {

@@ -7,7 +7,7 @@
 #   https://www.resmigazete.gov.tr/eskiler/2025/12/20251231M5-28.pdf
 # - Vekâlet pulu: TBB Duyuru 2025/71 https://www.barobirlik.org.tr/Haberler/duyuru-202571-86184
 # - Tebligat: PTT Posta ve Telgraf Ücret Tarifesi 01.10.2026 (100 grama kadar), UETS Ücret Tarifesi 15.06.2026
-#   https://www.ptt.gov.tr/tarifeler (daha önceki 2026 ücretlerinin resmî belgesi açılamadı: önceki günler hesaplanmaz)
+#   https://www.ptt.gov.tr/tarifeler; önceki dönemler: normal tebligat 03.03.2025 ve 04.02.2026 tarifeleri, UETS 10.03.2025
 # - Dosya gideri, yolluk, muhafaza ve ilan gideri resmî tarife değildir; büro tahminidir.
 # ============================================
 
@@ -74,18 +74,23 @@ postage:
   UETS:
     amount: 20.00
     effective_from: "2026-06-15"
+    earlier:
+      - { amount: 15.00, effective_from: "2026-01-01" }
     label: "UETS Tebligat"
     description: "Elektronik tebligat (KEP/UETS)"
     
   NORMAL:
     amount: 300.00
     effective_from: "2026-10-01"
+    earlier:
+      - { amount: 210.00, effective_from: "2026-01-01" }
+      - { amount: 265.00, effective_from: "2026-02-04" }
     label: "Normal Tebligat"
     description: "PTT normal tebligat"
     
   FAST:
     amount: 600.00
-    effective_from: "2026-10-01"
+    effective_from: "2026-10-01"  # daha önceki 2026 tutarı resmî belgeden teyit edilmedi: hesaplanmaz
     label: "Hızlı Tebligat"
     description: "PTT hızlı tebligat"
     
