@@ -148,6 +148,9 @@ export const INTEREST_CONTRADICTORY_CODE = 'FAIZ_KAYDI_CELISKILI';
 export const INTEREST_CONTRADICTORY_MESSAGE =
   'Dosyadaki bir alacağın faiz kaydı çelişkili: faiz isteği var ama kalem "faiz işlemez" görünüyor ya da tersi. Belge üretilmedi. Alacak kaleminde faiz durumunu ve faiz türünü düzeltip yeniden deneyin.';
 
+/** Merkezi belge ucunun üretmediği biçim (UDF dahil) istendi. */
+const unknownDocumentFormatError = () => new BadRequestException('Bu belge biçimi verilmiyor. Belgeyi PDF, Word (docx) ya da XML biçiminde alın.');
+
 /** Fark kapısı dosya düzeyinde tek tür, tek oran ve tek başlangıç karşılaştırır; ayrı ayrı istenen faiz tahminle eşlenmez. */
 export const INTEREST_NOT_COMPARABLE_CODE = 'FARKLI_FAIZLER_KARSILASTIRILAMIYOR';
 export const INTEREST_NOT_COMPARABLE_MESSAGE =
@@ -4114,6 +4117,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     tenantId?: string,
     actorUserId?: string,
   ): Promise<{ buffer: Buffer; artifact?: any; fromCache: boolean; selection?: ProceedingSelection }> {
+    if (!['DOCX', 'PDF', 'XML'].includes(format)) throw unknownDocumentFormatError(); // hiçbir okuma, kayıt ya da iz oluşmadan
     // 1. Case verisini çek (Y-60: müvekkil numarasına erişim kararı ve izi burada BİR kez verilir; render aynı veriyi kullanır)
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, this.knownDocumentType(documentType), format, this.identityAccess(documentType, format, actorUserId), actorUserId);
     
@@ -4170,7 +4174,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
         buffer = Buffer.from(xmlContent, 'utf-8');
         break;
       default:
-        throw new Error(`Desteklenmeyen format: ${format}`);
+        throw unknownDocumentFormatError();
     }
     
     // 5. K3-L Faz 2: ÜRETİM KAYDI (kabul kaydı DEĞİL) — DocumentArtifact + denetim. EN İYİ ÇABA: kayıt/denetim yazım

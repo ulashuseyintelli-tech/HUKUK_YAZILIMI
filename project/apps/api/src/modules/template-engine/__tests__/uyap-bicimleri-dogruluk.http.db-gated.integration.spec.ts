@@ -262,6 +262,16 @@ describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () =
     });
   });
 
+  it('D08-Y4: merkezi belge ucu tanımadığı biçimi 400 ve açıklamayla geri çevirir; kayıt oluşmaz', async () => {
+    const id = await dosya([{ amount: 777.43 }]);
+    for (const bicim of ['udf', 'txt', 'yok', 'constructor']) {
+      const res = await post(`/template-engine/cases/${id}/documents/${bicim}`);
+      expect({ bicim, durum: res.status, ileti: String(res.body.message) }).toEqual({ bicim, durum: 400, ileti: expect.stringMatching(/PDF, Word \(docx\) ya da XML/) });
+    }
+    expect(await prisma.documentArtifact.count({ where: { tenantId, caseId: id } })).toBe(0);
+    for (const bicim of ['docx', 'PDF', 'xml']) expect({ bicim, durum: (await post(`/template-engine/cases/${id}/documents/${bicim}`)).status }).toEqual({ bicim, durum: 201 });
+  });
+
   it('D08-05: eski UYAP XML ucu, faiz istemeyen dosyada faiz farkından söz etmez', async () => {
     const faizsiz = await get(`/documents/case/${await dosya([{ amount: 777.43 }])}/uyap-xml`);
     expect([faizsiz.status, faizsiz.body.code, faizsiz.body.message]).toEqual([400, KAPI, KAPI_ILETISI]);
