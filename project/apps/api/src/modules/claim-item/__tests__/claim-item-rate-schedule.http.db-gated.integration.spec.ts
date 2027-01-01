@@ -248,7 +248,12 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
         expect((await read(f)).body.data).toMatchObject({ kind: null, reason: expect.stringContaining('sınırlarını aşmıyor') });
         await approve(f, { interestRate: 40 });
         expect(await totals()).toEqual(['INTEREST_UNRESOLVED', null]);
-        await approve(f, { interestChoice: { ...reasoned, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind: 'AKDI' } });
+        // Oran seçimden sonra değiştiğinden asıl oranı avukat bildirir; bildirim hem okumada hem talepte geçer
+        expect((await read(f)).body.data).toMatchObject({ contractRateUnknown: true, earlierRatePercents: [20] });
+        const stated = await request(app.getHttpServer()).get(`/claim-items/${f.claimItemId}/interest-alternatives?asOfDate=2025-07-01&contractRatePercent=40`).set('x-test-user-id', f.requesterUserId);
+        expect(stated.body.data).toMatchObject({ contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 40 }, { code: 'SINIR_ORANI', ratePercent: 36 }] });
+        const corrected = await approve(f, { interestChoice: { ...reasoned, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind: 'AKDI', contractRatePercent: 40 } });
+        expect(corrected.after.interestChoice).toMatchObject({ contractRatePercent: 40, earlierRatePercents: [20] });
         expect((await totals())[0]).toBeNull();
         return;
       }

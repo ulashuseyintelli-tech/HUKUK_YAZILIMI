@@ -94,9 +94,17 @@ export class ClaimItemController {
   @Get(':id/interest-alternatives')
   @ClientFinanceScoped('claimItem', 'id') // hesap tahsilatı düşer; müvekkil mali izni ister
   @CaseViewScopedByObject('claimItem', 'id')
-  async interestAlternatives(@CurrentUser('tenantId') tenantId: string, @Param('id') id: string, @Query('asOfDate') asOfDate?: string) {
+  async interestAlternatives(
+    @CurrentUser('tenantId') tenantId: string,
+    @Param('id') id: string,
+    @Query('asOfDate') asOfDate?: string,
+    @Query('contractRatePercent') contractRatePercent?: string,
+    @Query('contractRateScheduleIndex') contractRateScheduleIndex?: string,
+  ) {
     if (!this.interestChoice) throw new ServiceUnavailableException('Faiz hesabı şu anda yapılamıyor.');
-    return { success: true, data: await this.interestChoice.alternatives(tenantId, id, calendarDayInput(asOfDate)) };
+    const number = (text?: string) => (text ? Number(text) : undefined);
+    const stated = { contractRatePercent: number(contractRatePercent), contractRateScheduleIndex: number(contractRateScheduleIndex) };
+    return { success: true, data: await this.interestChoice.alternatives(tenantId, id, calendarDayInput(asOfDate), stated) };
   }
 
   // Alacak kalemi güncelle

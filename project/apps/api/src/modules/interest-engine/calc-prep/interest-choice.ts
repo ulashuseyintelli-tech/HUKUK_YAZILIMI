@@ -7,6 +7,7 @@
  *   YAZILI_ORAN ya da SINIR_ORANI. Sınır emredicidir: aşan oran yalnız iş iki tarafın da ticari işletmesiyle ilgiliyse
  *   (TTK m.8/1) ve bu, kaynağıyla beyan edildiyse seçilebilir. Aksi hâlde kullanıcı tercihi sınırı aşamaz.
  *   KAYITLI_ORAN: yeniden seçimde kalemde duran, sözleşmeninkinden başka (ya da sözleşmeninki olduğu bilinmeyen) oran.
+ *   KALEMDEKI_ORAN: aynı oran seçimden sonra elle değiştirilmişse.
  *
  * Hukuk Genel Kurulu ticari işte bu sınırı uygulamaz; kira alacağında daire kararları ayrılır (`COMMERCIAL_LIMIT_NOTE`, `COMMERCIAL_LIMIT_CHAMBERS`).
  * Oran kesilmez; not hesaba ve ekrana yazılır.
@@ -22,8 +23,10 @@ import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
 import type { ClaimBucket } from '../types/domain.types';
 import { ClaimRateRecordError, day, parseClaimRateSchedule, record, reference, type ClaimRateRow } from './claim-rate-records';
 
-export const INTEREST_CHOICES = ['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI', 'KAYITLI_ORAN'] as const;
+export const INTEREST_CHOICES = ['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI', 'KAYITLI_ORAN', 'KALEMDEKI_ORAN'] as const;
 export type InterestChoiceCode = (typeof INTEREST_CHOICES)[number];
+/** Kalemde ya da sözleşmede yazılı oranın kendisi seçilmiş (sınıra indirilmemiş). */
+export const isWrittenRate = (code: InterestChoiceCode | undefined): boolean => code === 'YAZILI_ORAN' || code === 'KAYITLI_ORAN' || code === 'KALEMDEKI_ORAN';
 export const CONTRACT_RATE_KINDS = ['AKDI', 'TEMERRUT'] as const;
 export type ContractRateKind = (typeof CONTRACT_RATE_KINDS)[number];
 
@@ -44,6 +47,11 @@ export interface InterestChoice {
   /** Yalnız TBK_SINIR: sözleşmedeki asıl oran (tek oran ya da çizelge). Seçim oranı düşürse de yeniden seçimde bu sunulur; eski kayıtta yoktur. */
   contractRatePercent?: number;
   contractRateSchedule?: ClaimRateRow[];
+  /** Çizelgede seçimin kaleme bıraktığı satırlar; kalemdeki satır bundan farklıysa seçimden sonra elle değiştirilmiştir. */
+  appliedRateSchedule?: ClaimRateRow[];
+  /** Sözleşmenin oranı bilinmezken ya da avukatça bildirilirken, seçimden önce kalemde veya kayıtta duran öbür oranlar. */
+  earlierRatePercents?: number[];
+  earlierRateSchedules?: ClaimRateRow[][];
   asOfDate: string;
   /** Seçim anında karşılaştırılan iki hesabın faiz tutarı; hesaplanamadıysa null. */
   compared: Array<{ code: InterestChoiceCode; interest: number | null }>;
@@ -60,6 +68,7 @@ export function parseInterestChoice(value: unknown): InterestChoice | null {
   const number = (input: unknown): number | null => (typeof input === 'number' && Number.isFinite(input) ? input : null);
   const legalRatePercent = number(raw.legalRatePercent);
   const contractRatePercent = number(raw.contractRatePercent);
+  const schedule = (input: unknown): ClaimRateRow[] => parseClaimRateSchedule(input, 'TRY');
   return {
     kind, chosen,
     reason: choiceReason(raw.reason),
@@ -69,7 +78,10 @@ export function parseInterestChoice(value: unknown): InterestChoice | null {
     maxRatePercent: number(raw.maxRatePercent),
     ...(raw.measuredOn != null && legalRatePercent !== null ? { measuredOn: day(raw.measuredOn, 'Sınırın ölçü günü'), legalRatePercent } : {}),
     ...(contractRatePercent === null ? {} : { contractRatePercent }),
-    ...(raw.contractRateSchedule == null ? {} : { contractRateSchedule: parseClaimRateSchedule(raw.contractRateSchedule, 'TRY') }),
+    ...(raw.contractRateSchedule == null ? {} : { contractRateSchedule: schedule(raw.contractRateSchedule) }),
+    ...(raw.appliedRateSchedule == null ? {} : { appliedRateSchedule: schedule(raw.appliedRateSchedule) }),
+    ...(Array.isArray(raw.earlierRatePercents) ? { earlierRatePercents: raw.earlierRatePercents.map(number).filter((rate): rate is number => rate !== null) } : {}),
+    ...(Array.isArray(raw.earlierRateSchedules) ? { earlierRateSchedules: raw.earlierRateSchedules.map(schedule) } : {}),
     asOfDate: day(raw.asOfDate, 'Karşılaştırma günü'),
     compared: (Array.isArray(raw.compared) ? raw.compared : []).map(record).map((row) => ({ code: row.code as InterestChoiceCode, interest: number(row.interest) })),
     decidedById: String(raw.decidedById ?? ''),
@@ -117,7 +129,7 @@ export function exceededLimits(bucket: RateSource, legalRate: number, rateKind: 
 /** Kayıtlı seçim bugünkü oranı kapsıyor mu: iki tarafın da ticari işi beyan edilmiş ve oran seçimden sonra artmamış. */
 export const writtenRateDeclared = (bucket: Pick<ClaimBucket, 'interestChoice'> & RateSource): boolean => {
   const choice = bucket.interestChoice;
-  if ((choice?.chosen !== 'YAZILI_ORAN' && choice?.chosen !== 'KAYITLI_ORAN') || !choice.bothMerchants || choice.maxRatePercent === null) return false;
+  if (!choice || !isWrittenRate(choice.chosen) || !choice.bothMerchants || choice.maxRatePercent === null) return false;
   return contractRates(bucket).every((row) => rateToPercent(row.annualRate) <= (choice.maxRatePercent as number) + EPSILON);
 };
 

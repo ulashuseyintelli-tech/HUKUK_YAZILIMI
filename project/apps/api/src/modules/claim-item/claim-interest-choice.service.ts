@@ -12,6 +12,7 @@ import {
   choiceReason,
   exceededLimits,
   exceedsCheckedLimit,
+  isWrittenRate,
   limitMeasureChanged,
   parseInterestChoice,
   percentText,
@@ -44,25 +45,38 @@ export interface InterestAlternatives {
   reason: string | null;
   /** Kalemin tek oranının akdi mi temerrüt faizi mi olduğu sorulacak mı. */
   rateKindRequired: boolean;
-  /** Önceki seçimin kaydında sözleşmedeki asıl oran yok: kalemdeki oran sözleşmeninki olmayabilir, avukat denetler. */
+  /** Sözleşmedeki asıl oran bilinmiyor (kayıtta yok ya da kalemin oranı seçimden sonra değiştirilmiş); avukat denetler. */
   contractRateUnknown: boolean;
+  /** Avukat sözleşmedeki asıl oranı bildirebilir mi: tek oran, çizelge ya da hayır (önceki seçim yok). */
+  contractRateInput: 'ORAN' | 'CIZELGE' | null;
+  /** Kayıtta duran, kalemdekinden başka oranlar. */
+  earlierRatePercents: number[];
+  /** Çizelgeler: kalem çizelgeliyse ilki kalemdeki, öbürleri önceki kayıtlardaki. */
+  rateSchedules: ClaimRateRow[][];
   alternatives: InterestAlternative[];
   /** En yüksek ile en düşük faiz arasındaki fark; biri hesaplanamadıysa null. */
   difference: number | null;
 }
 
+export interface StatedContractRate { contractRatePercent?: number; contractRateScheduleIndex?: number }
+type ContractRateState = Pick<InterestAlternatives, 'contractRateUnknown' | 'contractRateInput' | 'earlierRatePercents' | 'rateSchedules'>;
+const NO_CONTRACT_STATE: ContractRateState = { contractRateUnknown: false, contractRateInput: null, earlierRatePercents: [], rateSchedules: [] };
+
 interface Plan {
   kind: InterestChoice['kind'];
   options: Array<Omit<InterestAlternative, 'interest'> & { override: Partial<ClaimItemInput>; patch: Record<string, unknown> }>;
   rateKindRequired: boolean;
-  contractRateUnknown: boolean;
+  state: ContractRateState;
   /** TBK sınırı: ölçü günü ve o günün kanuni oranı; seçimle birlikte yazılır. */
   measure: Pick<InterestChoice, 'measuredOn' | 'legalRatePercent'>;
-  /** TBK sınırı: sözleşmedeki asıl oran, biliniyorsa; seçimle birlikte yazılır. */
-  contract: Pick<InterestChoice, 'contractRatePercent' | 'contractRateSchedule'>;
+  /** TBK sınırı: seçimle birlikte yazılan oran kaydı; asıl oran biliniyorsa o, bilinmiyorsa kaybolacak öbür oranlar. */
+  rates: (option: Plan['options'][number]) => Pick<InterestChoice, 'contractRatePercent' | 'contractRateSchedule' | 'appliedRateSchedule' | 'earlierRatePercents' | 'earlierRateSchedules'>;
   /** TBK sınırı: yazılı ya da kayıtlı oranın, söylenen türe göre aşımı. */
   exceeded: (chosen: InterestChoiceCode, kind: ContractRateKind | null) => ExceededLimit[];
 }
+
+/** Karşılaştırma yapılamıyorsa nedeni; asıl oranın bildirilebildiği kalemde `state` bunu söyler. */
+interface NoPlan { reason: string; state?: ContractRateState }
 
 /** Kalemin oranı iki ondalıkla saklanır; yuvarlama farkı ayrı bir oran sayılmaz (yüzde). */
 const SAME_RATE = 0.0075;
@@ -82,30 +96,70 @@ const writtenRatesOf = (item: any) => {
   return { rows, single, fixed, highest, source: { interestType, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) } };
 };
 type WrittenRates = ReturnType<typeof writtenRatesOf>;
+const sameRate = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_RATE;
+const sameRow = (row: ClaimRateRow) => (own: ClaimRateRow): boolean => own.kind === row.kind && own.validFrom === row.validFrom;
+/** Çizelgenin bütün satırları `rows` içinde aynı oranla duruyor mu (sonradan eklenen dönem engel değildir). */
+const rowsKept = (schedule: ClaimRateRow[], rows: ClaimRateRow[]): boolean =>
+  schedule.every((row) => { const own = rows.find(sameRow(row)); return own !== undefined && sameRate(own.annualRatePercent, row.annualRatePercent); });
+const sameSchedule = (a: ClaimRateRow[], b: ClaimRateRow[]): boolean => a.length === b.length && rowsKept(a, b) && a.every((row) => b.find(sameRow(row))?.validTo === row.validTo);
+/** Oran, seçimin kaleme bıraktığından farklı: seçimden sonra elle değiştirilmiştir. */
+const editedAfterChoice = (current: WrittenRates, previous: InterestChoice | null): boolean => {
+  if (previous?.kind !== 'TBK_SINIR') return false;
+  if (!current.single && previous.appliedRateSchedule) return !rowsKept(previous.appliedRateSchedule, current.rows);
+  return previous.maxRatePercent !== null && !sameRate(current.highest, previous.maxRatePercent);
+};
 /**
  * Sözleşmedeki asıl oranlar; bilinmiyorsa null. Önceki seçim kalemin oranını sınıra indirmiş olabilir: asıl oran o seçimin
- * kaydından okunur. Kayıt yoksa kalemdeki oran ancak seçimdekinden yüksekse (sonradan yazılmış) sözleşmenin oranı sayılır.
+ * kaydından okunur. Kayıtta asıl oran yoksa ya da kalemin oranı seçimden sonra başka bir orana değiştirilmişse hangisinin
+ * sözleşmenin oranı olduğu bilinemez; avukat bildirir (`statedContractRates`).
  */
 const contractRatesOf = (item: any, current: WrittenRates, previous: InterestChoice | null): WrittenRates | null => {
   if (previous?.kind !== 'TBK_SINIR') return current;
-  if (current.single && previous.contractRatePercent !== undefined) {
-    return previous.contractRatePercent > current.highest + SAME_RATE ? writtenRatesOf({ ...item, interestRate: previous.contractRatePercent }) : current;
+  const edited = editedAfterChoice(current, previous);
+  if (current.single) {
+    if (previous.contractRatePercent === undefined) return null;
+    if (sameRate(previous.contractRatePercent, current.highest)) return current;
+    return edited ? null : writtenRatesOf({ ...item, interestRate: previous.contractRatePercent });
   }
-  const original = (row: ClaimRateRow) => current.rows.find((own) => own.kind === row.kind && own.validFrom === row.validFrom);
-  if (!current.single && previous.contractRateSchedule?.every(original)) {
-    const before = previous.contractRateSchedule;
-    return writtenRatesOf({
-      ...item,
-      interestRateSchedule: current.rows.map((row) => {
-        const written = before.find((own) => own.kind === row.kind && own.validFrom === row.validFrom);
-        return written && written.annualRatePercent > row.annualRatePercent ? { ...row, annualRatePercent: written.annualRatePercent } : row;
-      }),
-    });
-  }
-  return previous.maxRatePercent !== null && current.highest > previous.maxRatePercent + SAME_RATE ? current : null;
+  const before = previous.contractRateSchedule;
+  if (!before) return null;
+  if (rowsKept(before, current.rows)) return current;
+  if (edited || !previous.appliedRateSchedule) return null;
+  return writtenRatesOf({ ...item, interestRateSchedule: current.rows.map((row) => ({ ...row, annualRatePercent: before.find(sameRow(row))?.annualRatePercent ?? row.annualRatePercent })) });
 };
-const sameRates = (a: Pick<WrittenRates, 'highest' | 'rows'>, b: WrittenRates): boolean =>
-  Math.abs(a.highest - b.highest) <= SAME_RATE && a.rows.every((row, i) => Math.abs(row.annualRatePercent - b.rows[i].annualRatePercent) <= SAME_RATE);
+/** Kalemde duran ve önceki seçimin kaydında yazılı bütün oranlar, eskiden yeniye; yinelenen atlanır. */
+const rateHistory = (current: WrittenRates, previous: InterestChoice | null) => {
+  const percents = [...(previous?.earlierRatePercents ?? []), ...(previous?.contractRatePercent === undefined ? [] : [previous.contractRatePercent]), ...(current.single ? [current.highest] : [])];
+  const schedules = [...(previous?.earlierRateSchedules ?? []), ...(previous?.contractRateSchedule ? [previous.contractRateSchedule] : []), ...(current.single ? [] : [current.rows])];
+  return {
+    percents: percents.filter((rate, i) => percents.findIndex((own) => sameRate(own, rate)) === i),
+    schedules: schedules.filter((rows, i) => schedules.findIndex((own) => sameSchedule(own, rows)) === i),
+  };
+};
+type RateHistory = ReturnType<typeof rateHistory>;
+const without = (history: RateHistory, rates: Array<Pick<WrittenRates, 'highest' | 'rows'>>): RateHistory => ({
+  percents: history.percents.filter((rate) => !rates.some((own) => own.rows.length === 0 && sameRate(own.highest, rate))),
+  schedules: history.schedules.filter((rows) => !rates.some((own) => sameSchedule(own.rows, rows))),
+});
+/** Avukatın sözleşmeden bildirdiği asıl oran; bildirilmediyse null. */
+const statedContractRates = (item: any, current: WrittenRates, schedules: ClaimRateRow[][], stated: StatedContractRate): WrittenRates | null => {
+  const { contractRatePercent: percent, contractRateScheduleIndex: index } = stated;
+  if (percent == null && index == null) return null;
+  if (current.single) {
+    if (percent == null || index != null || !(percent > 0 && percent < 1000) || Math.abs(percent * 100 - Math.round(percent * 100)) > 1e-6) {
+      throw new BadRequestException('Sözleşmedeki oranı sıfırdan büyük, en çok iki ondalıklı bir yüzde olarak yazın.');
+    }
+    return writtenRatesOf({ ...item, interestRate: percent });
+  }
+  const rows = percent == null ? schedules[index as number] : undefined;
+  if (!rows) throw new BadRequestException('Sözleşmedeki oran çizelgesini listeden seçin.');
+  return writtenRatesOf({ ...item, interestRateSchedule: rows });
+};
+const sameRates = (a: Pick<WrittenRates, 'highest' | 'rows'>, b: WrittenRates): boolean => (b.single ? sameRate(a.highest, b.highest) : sameSchedule(a.rows, b.rows));
+/** Kalemdeki oran sözleşmedekinden yüksek mi; öyleyse seçenek olarak sunulmaz. */
+const aboveContract = (current: WrittenRates, contract: WrittenRates): boolean => (current.single
+  ? current.highest > contract.highest + SAME_RATE
+  : current.rows.some((row) => row.annualRatePercent > (contract.rows.find(sameRow(row))?.annualRatePercent ?? Infinity) + SAME_RATE));
 const kurus = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
 /**
@@ -134,11 +188,11 @@ export class ClaimInterestChoiceService {
     }
   }
 
-  async alternatives(tenantId: string, claimItemId: string, asOfDate = turkeyCalendarDate(new Date())): Promise<InterestAlternatives> {
+  async alternatives(tenantId: string, claimItemId: string, asOfDate = turkeyCalendarDate(new Date()), stated: StatedContractRate = {}): Promise<InterestAlternatives> {
     const item = await this.prisma.claimItem.findFirst({ where: { id: claimItemId, tenantId } });
     if (!item) throw new NotFoundException('Alacak kalemi bulunamadı');
-    const plan = await this.plan(tenantId, item);
-    if (typeof plan === 'string') return { kind: null, asOfDate, reason: plan, rateKindRequired: false, contractRateUnknown: false, alternatives: [], difference: null };
+    const plan = await this.plan(tenantId, item, stated);
+    if ('reason' in plan) return { kind: null, asOfDate, reason: plan.reason, rateKindRequired: false, ...(plan.state ?? NO_CONTRACT_STATE), alternatives: [], difference: null };
     const alternatives: InterestAlternative[] = [];
     for (const { override, patch: _patch, ...option } of plan.options) {
       alternatives.push({ ...option, interest: await this.interestOf(tenantId, item, asOfDate, override) });
@@ -149,7 +203,7 @@ export class ClaimInterestChoiceService {
       asOfDate,
       reason: null,
       rateKindRequired: plan.rateKindRequired,
-      contractRateUnknown: plan.contractRateUnknown,
+      ...plan.state,
       alternatives,
       difference: amounts.some((amount) => amount === null) ? null : kurus(Math.max(...(amounts as number[])) - Math.min(...(amounts as number[]))),
     };
@@ -169,15 +223,16 @@ export class ClaimInterestChoiceService {
       if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
       throw error;
     }
-    const plan = await this.plan(tenantId, item);
-    if (typeof plan === 'string') throw new BadRequestException(plan);
+    const stated: StatedContractRate = { contractRatePercent: input.contractRatePercent, contractRateScheduleIndex: input.contractRateScheduleIndex };
+    const plan = await this.plan(tenantId, item, stated);
+    if ('reason' in plan) throw new BadRequestException(plan.reason);
     const limit = plan.kind === 'TBK_SINIR';
     const rateKind = limit && plan.rateKindRequired ? (input.rateKind ?? null) : null;
     if (limit && typeof input.bothMerchants !== 'boolean') {
       throw new BadRequestException('İşin iki tarafın da ticari işletmesiyle ilgili olup olmadığını belirtin.');
     }
     if (limit && plan.rateKindRequired && !rateKind) throw new BadRequestException('Yazılı oranın akdi faiz mi temerrüt faizi mi olduğunu belirtin.');
-    if ((input.chosen === 'YAZILI_ORAN' || input.chosen === 'KAYITLI_ORAN') && limit && !input.bothMerchants) {
+    if (isWrittenRate(input.chosen) && limit && !input.bothMerchants) {
       const [over] = plan.exceeded(input.chosen, rateKind);
       if (over) throw limitError(over);
     }
@@ -185,7 +240,7 @@ export class ClaimInterestChoiceService {
     if (!chosen) throw new BadRequestException('Seçilen hesap bu alacak kaleminde yok.');
     const now = new Date();
     const asOfDate = turkeyCalendarDate(now);
-    const { alternatives } = await this.alternatives(tenantId, item.id, asOfDate);
+    const { alternatives } = await this.alternatives(tenantId, item.id, asOfDate, stated);
     const choice: InterestChoice = {
       kind: plan.kind,
       chosen: chosen.code,
@@ -195,7 +250,7 @@ export class ClaimInterestChoiceService {
       rateKind,
       maxRatePercent: limit ? chosen.ratePercent : null,
       ...plan.measure,
-      ...plan.contract,
+      ...plan.rates(chosen),
       asOfDate,
       compared: alternatives.filter((row) => !row.rateKind || row.rateKind === rateKind).map(({ code, interest }) => ({ code, interest })),
       decidedById: actorUserId,
@@ -282,38 +337,52 @@ export class ClaimInterestChoiceService {
   }
 
   /** Kalemde karşılaştırılacak iki hesap ya da neden olmadığı. */
-  private async plan(tenantId: string, item: any): Promise<Plan | string> {
-    if (item.currency !== 'TRY') return 'Bu karşılaştırma yalnız Türk Lirası alacakta yapılır.';
-    if (item.interestAccrualStatus !== 'ACCRUES' || !item.interestTypeCode) return 'Kalemde işleyen bir faiz seçilmemiş.';
+  private async plan(tenantId: string, item: any, stated: StatedContractRate = {}): Promise<Plan | NoPlan> {
+    if (item.currency !== 'TRY') return { reason: 'Bu karşılaştırma yalnız Türk Lirası alacakta yapılır.' };
+    if (item.interestAccrualStatus !== 'ACCRUES' || !item.interestTypeCode) return { reason: 'Kalemde işleyen bir faiz seçilmemiş.' };
     const code = mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode;
 
     if (code === InterestTypeCode.TTK_1530 || (code === InterestTypeCode.COMMERCIAL_AVANS_3095_2_2 && item.ttk1530Terms != null)) {
-      if (item.ttk1530Terms == null) return 'Önce TTK 1530 koşullarını kaydedin.';
+      if (item.ttk1530Terms == null) return { reason: 'Önce TTK 1530 koşullarını kaydedin.' };
       const option = (choice: 'TTK_1530' | 'AVANS', type: InterestTypeCode) => ({
         code: choice, rateKind: null, ratePercent: null, override: { interestTypeCode: type, interestType: null }, patch: { interestTypeCode: type },
       });
       return {
-        kind: 'TTK1530_AVANS', rateKindRequired: false, contractRateUnknown: false, measure: {}, contract: {}, exceeded: () => [],
+        kind: 'TTK1530_AVANS', rateKindRequired: false, state: NO_CONTRACT_STATE, measure: {}, rates: () => ({}), exceeded: () => [],
         options: [option('TTK_1530', InterestTypeCode.TTK_1530), option('AVANS', InterestTypeCode.COMMERCIAL_AVANS_3095_2_2)],
       };
     }
 
-    if (!requiresFixedRate(code)) return 'Bu kalemde karşılaştırılacak ikinci bir faiz hesabı yok.';
+    if (!requiresFixedRate(code)) return { reason: 'Bu kalemde karşılaştırılacak ikinci bir faiz hesabı yok.' };
     const current = writtenRatesOf(item);
     const { single, source } = current;
     const measured = await this.legalRateAtBirth(tenantId, item);
     const { legalRate, day: measuredOn, unknown } = measured;
     const recordedChoice = parseInterestChoice(item.interestChoice);
     if (unknown && recordedChoice?.kind === 'TBK_SINIR' && !recordedChoice.bothMerchants && exceedsCheckedLimit(source, recordedChoice)) {
-      return `Yazılı oran, kayıtlı faiz seçiminde denetlenen sınırı aşıyor ve sınır yeniden ölçülemedi: ${unknown} ${LOWER_TO_CHECKED}`;
+      return { reason: `Yazılı oran, kayıtlı faiz seçiminde denetlenen sınırı aşıyor ve sınır yeniden ölçülemedi: ${unknown} ${LOWER_TO_CHECKED}` };
     }
-    if (legalRate === null || measuredOn === null || (unknown && !measured.sameDayClaim)) return `Sözleşme oranının sınırı ölçülemedi: ${unknown}`;
+    if (legalRate === null || measuredOn === null || (unknown && !measured.sameDayClaim)) return { reason: `Sözleşme oranının sınırı ölçülemedi: ${unknown}` };
     // Sınır başka güne göre ölçülmeye başladıysa oran yeni sınırın içinde kalsa da seçim yenilenir; yoksa duran hesap açılamaz
     const renew = !unknown && limitMeasureChanged(recordedChoice, measuredOn, legalRate);
-    if (exceededLimits(source, legalRate, 'AKDI').length === 0 && !renew) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
+    const previous = recordedChoice?.kind === 'TBK_SINIR' ? recordedChoice : null;
+    const history = rateHistory(current, previous);
+    const others = without(history, [current]);
+    const rateSchedules = [...(single ? [] : [current.rows]), ...others.schedules];
+    const declaredContract = statedContractRates(item, current, rateSchedules, stated);
+    if (declaredContract && !previous) throw new BadRequestException('Kalemde faiz seçimi kaydı yok; sözleşmedeki oranı kalemin oranına yazın.');
+    const contract = declaredContract ?? contractRatesOf(item, current, previous);
+    const overLimit = (written: WrittenRates | null): boolean => written !== null && exceededLimits(written.source, legalRate, 'AKDI').length > 0;
+    // Ölçü kesin değilken asıl oran karşılaştırmayı açmaz: ticari olmayan işte denetlenen sınır, gevşek bir ölçüyle aşılamaz
+    if (unknown && previous && !previous.bothMerchants && !overLimit(current)) {
+      return { reason: overLimit(contract) ? `Sınır yeniden ölçülemediğinden faiz seçimi yenilenemez: ${unknown}` : 'Kalemdeki oran Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.' };
+    }
+    const state: ContractRateState = { contractRateUnknown: !contract, contractRateInput: !previous ? null : single ? 'ORAN' : 'CIZELGE', earlierRatePercents: others.percents, rateSchedules };
+    if (!overLimit(current) && !overLimit(contract) && !renew && !declaredContract) {
+      return { reason: `${contract ? 'Sözleşme oranı' : 'Kalemdeki oran'} Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.`, state };
+    }
 
     const limitPercent = (kind: ContractRateKind): number => percentOf(legalRate * LIMIT_FACTOR[kind].factor);
-    const contract = contractRatesOf(item, current, recordedChoice);
     const { rows, highest, source: offered } = contract ?? current;
     const exceeded = (kind: ContractRateKind | null) => exceededLimits(offered, legalRate, kind);
     const declared = (chosen: InterestChoiceCode, rateKind: ContractRateKind | null, maxRatePercent: number) =>
@@ -347,14 +416,24 @@ export class ClaimInterestChoiceService {
     // Kalemde duran oran yeni sınırla aynıysa ikinci kez sunulmaz
     const offeredAlready = options.some(({ ratePercent, patch }) =>
       sameRates({ highest: ratePercent as number, rows: (patch.interestRateSchedule as ClaimRateRow[] | undefined) ?? current.rows }, current));
-    if (!offeredAlready) {
-      options.push({ code: 'KAYITLI_ORAN', rateKind: null, ratePercent: current.highest, ...ratesAs(current, declared('KAYITLI_ORAN', null, current.highest)) });
+    if (!offeredAlready && !(contract && aboveContract(current, contract))) {
+      const code = editedAfterChoice(current, previous) ? 'KALEMDEKI_ORAN' as const : 'KAYITLI_ORAN' as const;
+      options.push({ code, rateKind: null, ratePercent: current.highest, ...ratesAs(current, declared(code, null, current.highest)) });
     }
     return {
-      kind: 'TBK_SINIR', options, rateKindRequired: single, contractRateUnknown: !contract,
+      kind: 'TBK_SINIR', options, rateKindRequired: single, state,
       measure: { measuredOn, legalRatePercent: percentOf(legalRate) },
-      contract: !contract ? {} : single ? { contractRatePercent: highest } : { contractRateSchedule: rows },
-      exceeded: (chosen, kind) => exceededLimits(chosen === 'KAYITLI_ORAN' ? source : offered, legalRate, kind),
+      rates: ({ ratePercent, patch }) => {
+        const applied = single ? [] : ((patch.interestRateSchedule as ClaimRateRow[] | undefined) ?? current.rows);
+        const lost = without(history, [{ highest: ratePercent as number, rows: applied }, ...(contract ? [contract] : [])]);
+        return {
+          ...(!contract ? {} : single ? { contractRatePercent: highest } : { contractRateSchedule: rows }),
+          ...(single ? {} : { appliedRateSchedule: applied }),
+          ...(previous && (!contract || declaredContract) && lost.percents.length > 0 ? { earlierRatePercents: lost.percents } : {}),
+          ...(previous && (!contract || declaredContract) && lost.schedules.length > 0 ? { earlierRateSchedules: lost.schedules } : {}),
+        };
+      },
+      exceeded: (chosen, kind) => exceededLimits(chosen === 'YAZILI_ORAN' ? offered : source, legalRate, kind),
     };
   }
 

@@ -120,12 +120,17 @@ function interestChoiceText(value: unknown): string {
     : value.contractRatePercent != null
       ? `%${trNumber(value.contractRatePercent)}`
       : null;
+  const earlier = [
+    ...(Array.isArray(value.earlierRatePercents) ? value.earlierRatePercents.map((rate) => `%${trNumber(rate)}`) : []),
+    ...(Array.isArray(value.earlierRateSchedules) ? value.earlierRateSchedules.map((rows) => recordRows("rateSchedule", rows)) : []),
+  ];
   return [
     `${label(value.chosen)} seçildi`,
     `${trDay(value.asOfDate)} gününe kadar faiz: ${compared.join(", ")}`,
     ...(typeof value.bothMerchants === "boolean" ? [value.bothMerchants ? "iş iki tarafın da ticari işletmesiyle ilgili" : "iş iki tarafın ticari işi değil"] : []),
     ...(rateKind ? [`yazılı oran: ${rateKind}`] : []),
-    ...(contractRate ? [`sözleşmedeki asıl oran: ${contractRate}`] : value.chosen === "KAYITLI_ORAN" ? ["sözleşmedeki asıl oran kayıtta yazılı değil"] : []),
+    ...(contractRate ? [`sözleşmedeki asıl oran: ${contractRate}`] : value.kind === "TBK_SINIR" ? ["sözleşmedeki asıl oran kayıtta yazılı değil"] : []),
+    ...(earlier.length ? [`önceden yazılı oranlar: ${earlier.join(", ")}`] : []),
     `gerekçe: ${value.reason} (${value.sourceReference})`,
   ].join("; ");
 }

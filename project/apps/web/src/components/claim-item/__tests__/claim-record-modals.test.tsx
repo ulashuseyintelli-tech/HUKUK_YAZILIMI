@@ -145,7 +145,7 @@ describe("TTK 1530 koşulları", () => {
 
 describe("faiz karşılaştırması (S23)", () => {
   const cevap = (data: Record<string, unknown>) =>
-    m.get.mockImplementation((url: string) => Promise.resolve({ data: { data: url.endsWith("/interest-alternatives") ? data : url.endsWith("/summary") ? null : ITEMS } }));
+    m.get.mockImplementation((url: string) => Promise.resolve({ data: { data: url.includes("/interest-alternatives") ? data : url.endsWith("/summary") ? null : ITEMS } }));
   const hesap = (code: string, interest: number | null, rateKind: string | null = null, ratePercent: number | null = null) => ({ code, interest, rateKind, ratePercent });
   const TTK = { kind: "TTK1530_AVANS", asOfDate: "2025-01-01", reason: null, rateKindRequired: false, alternatives: [hesap("TTK_1530", 24197.26), hesap("AVANS", 26087.67)], difference: 1890.41 };
   const SINIR = {
@@ -224,6 +224,44 @@ describe("faiz karşılaştırması (S23)", () => {
     await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/sozlesme", {
       interestChoice: { chosen: "KAYITLI_ORAN", reason: "Sentetik uzun gerekçe", sourceReference: "Sözleşme m.7", bothMerchants: false, rateKind: "AKDI" },
     }));
+  });
+
+  it("avukat sözleşmedeki oranı bildirir: karşılaştırma o oranla yenilenir, oran taleple gider", async () => {
+    const bilinmiyor = { ...SINIR, contractRateUnknown: true, contractRateInput: "ORAN", earlierRatePercents: [20], difference: 0, alternatives: [hesap("KALEMDEKI_ORAN", 10861.47, null, 10)] };
+    cevap(bilinmiyor);
+    await ac("sozlesme", "Faiz karşılaştırması");
+    expect(await screen.findByLabelText(/^Kalemdeki oran \(seçimden sonra değiştirilmiş\), en çok %10/)).toBeInTheDocument();
+    expect(screen.getByText("Önceden yazılı oranlar: %20")).toBeInTheDocument();
+    expect(screen.getByText(/yeni sınırı aşan sözleşme oranı kaleme yazılamaz/)).toBeInTheDocument();
+    yaz("Sözleşmede yazılı oran (%)", "on");
+    fireEvent.click(screen.getByRole("button", { name: "Bu oranla karşılaştır" }));
+    expect(await screen.findByText(/sayı olarak yazın/)).toBeInTheDocument();
+    yaz("Sözleşmede yazılı oran (%)", "12,5");
+    gonder();
+    await hata("yeniden karşılaştırın");
+    cevap({ ...bilinmiyor, contractRateUnknown: false, difference: 2715.37, alternatives: [hesap("YAZILI_ORAN", 13576.84, null, 12.5), hesap("KALEMDEKI_ORAN", 10861.47, null, 10)] });
+    fireEvent.click(screen.getByRole("button", { name: "Bu oranla karşılaştır" }));
+    fireEvent.click(await screen.findByLabelText(/^Sözleşmedeki yazılı oran, en çok %12,5/));
+    expect(m.get).toHaveBeenLastCalledWith("/claim-items/sozlesme/interest-alternatives?contractRatePercent=12.5");
+    yaz(/ticari işletmesiyle ilgili mi/, "HAYIR");
+    yaz("Yazılı oranın türü", "AKDI");
+    yaz("Gerekçe", "Sentetik uzun gerekçe");
+    yaz(/^Dayanak/, "Sözleşme m.7");
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/sozlesme", {
+      interestChoice: { chosen: "YAZILI_ORAN", reason: "Sentetik uzun gerekçe", sourceReference: "Sözleşme m.7", bothMerchants: false, rateKind: "AKDI", contractRatePercent: 12.5 },
+    }));
+  });
+
+  it("karşılaştırma kapalıyken de asıl oran bildirilebilir; çizelgede önceki kayıt listeden seçilir", async () => {
+    const satir = (annualRatePercent: number) => [{ kind: "AKDI", validFrom: "2024-03-17", validTo: null, annualRatePercent, sourceReference: "Sentetik m.7" }];
+    cevap({ kind: null, asOfDate: "2025-01-01", reason: "Kalemdeki oran sınırı aşmıyor.", rateKindRequired: false, contractRateUnknown: true, contractRateInput: "CIZELGE", earlierRatePercents: [], rateSchedules: [satir(10), satir(20)], alternatives: [], difference: null });
+    await ac("sozlesme", "Faiz karşılaştırması");
+    expect(await screen.findByText("Kalemdeki oran sınırı aşmıyor.")).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^Önceki kayıt: .*17\.03\.2024 – bitiş yok: %20/ })).toBeInTheDocument();
+    yaz("Sözleşmedeki oranlar", "1");
+    fireEvent.click(screen.getByRole("button", { name: "Bu oranla karşılaştır" }));
+    await waitFor(() => expect(m.get).toHaveBeenLastCalledWith("/claim-items/sozlesme/interest-alternatives?contractRateScheduleIndex=1"));
   });
 
   it("hesaplanamayan tutar sıfır gösterilmez; ikinci hesap yoksa nedeni yazılır; öbür türlerde düğme yoktur", async () => {
