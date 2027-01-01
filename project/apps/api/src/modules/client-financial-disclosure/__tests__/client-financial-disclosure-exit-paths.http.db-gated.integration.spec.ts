@@ -1256,4 +1256,52 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       expect(await prisma.clientFinancialDisclosureLine.count({ where: { tenantId: tA, disclosureVersion: { disclosureId: before.root.id } } })).toBe(2);
     }, { wrap });
   });
+
+  describe('S34 (A) — iki onaydan en az birini stajyer olmayan etkin avukat vermiş olmalı', () => {
+    const rank = (ids: string[], lawyerRank: 'INTERN' | 'PARTNER') =>
+      prisma.lawyer.updateMany({ where: { userId: { in: ids } }, data: { lawyerRank, canApproveOfficeActions: lawyerRank === 'INTERN' } });
+    let original: Array<{ id: string; lawyerRank: any; canApproveOfficeActions: boolean }>;
+    beforeAll(async () => {
+      original = await prisma.lawyer.findMany({ where: { userId: { in: [uP1, uP2] } }, select: { id: true, lawyerRank: true, canApproveOfficeActions: true } });
+    });
+    afterEach(async () => {
+      for (const { id, ...data } of original) await prisma.lawyer.update({ where: { id }, data });
+    });
+
+    it('L1 iki onaylayan da stajyerse içerik onayı verilmez; yayın yapılamaz, e-posta gitmez', async () => {
+      await withHttp(OK, async (ctx) => {
+        await rank([uP1, uP2], 'INTERN');
+        const { id } = await advance(ctx, 'l1', 'CONTENT_APPROVAL_PENDING');
+        await post(ctx.http, id, 'complete-content-approval', uP2).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_LAWYER_REQUIRED'));
+        await post(ctx.http, id, 'publish', uP1).expect(409);
+        expect((await persisted(id)).version).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', contentApprovedById: null });
+        expect(providerCalls).toHaveLength(0);
+      });
+    });
+
+    it('L2 onaylardan sonra ikisi de stajyere düşürülürse gönderim ve yayın 403 alır; neden ekrana gider, yayın düğmesi çıkmaz', async () => {
+      await withHttp(OK, async (ctx) => {
+        const { id } = await advance(ctx, 'l2', 'CONTENT_APPROVED');
+        await rank([uP1, uP2], 'INTERN');
+        await post(ctx.http, id, 'publish', uP1).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_LAWYER_REQUIRED'));
+        expect(providerCalls).toHaveLength(0);
+        expect((await persisted(id)).version.publishedAt).toBeNull();
+        await detail(ctx.http, id).expect(200).expect((r) => {
+          expect(r.body.approvalLawyerMissing).toBe(true);
+          expect(r.body.actions).toMatchObject({ canPublish: false, canCancel: true });
+        });
+      });
+    });
+
+    it.each([['ofis', 'l3', () => uP1], ['içerik', 'l4', () => uP2]] as const)('L3 yalnız %s onayını veren stajyerse öteki avukatın onayı yeter; bildirim yayımlanır', async (_name, key, intern) => {
+      await withHttp(OK, async (ctx) => {
+        await rank([intern()], 'INTERN');
+        const id = await published(ctx, key);
+        await detail(ctx.http, id).expect(200).expect((r) => expect(r.body).not.toHaveProperty('approvalLawyerMissing'));
+        expect(providerCalls).toHaveLength(1);
+      });
+    });
+  });
 });

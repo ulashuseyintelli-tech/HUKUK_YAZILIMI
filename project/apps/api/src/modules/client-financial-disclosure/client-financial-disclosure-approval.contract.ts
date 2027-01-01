@@ -43,6 +43,8 @@ export const CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_AUTHORIZATION_ERROR_CODES = [
   'DISCLOSURE_APPROVAL_TENANT_MISMATCH',
   // K-A1 SINIR (bayrak OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED): taraflardan birinin kişi kimliği kanıtı yok.
   'DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN',
+  // S34 (A): iki onaydan hiçbiri stajyer olmayan etkin avukattan gelmiyor.
+  'DISCLOSURE_APPROVAL_LAWYER_REQUIRED',
 ] as const;
 
 /**
@@ -219,6 +221,8 @@ function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): stri
       'The requester of a disclosure may not approve any of its approval stages.',
     DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN:
       'Onay verilmedi: bildirimi isteyenin ya da onaylayanlardan birinin kişi kartı veya kartında tek ve geçerli TCKN yok. Kart tamamlanınca onay verilebilir.',
+    DISCLOSURE_APPROVAL_LAWYER_REQUIRED:
+      'Onay verilmedi: bildirimi onaylayanlardan en az biri stajyer olmayan, etkin bir avukat olmalıdır.',
     DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION:
       'Office approver and content approver must be two distinct actors.',
     DISCLOSURE_APPROVAL_TENANT_MISMATCH: 'Approval actor is outside the disclosure tenant scope.',

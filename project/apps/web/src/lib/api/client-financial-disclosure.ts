@@ -121,6 +121,8 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly approvalIdentityUnproven?: true;
   /** Soru 51 (B): ikinci mali yetkili yok ya da onayı verenin mali yetkisi artık yok; sürüm onaylanamaz / gönderilemez. Kişi bilgisi taşımaz. */
   readonly financeAuthorityBlock?: 'SECOND_APPROVER_MISSING' | 'APPROVAL_SUPERSEDED';
+  /** S34 (A): iki onaydan hiçbiri stajyer olmayan etkin avukattan gelmiyor; sürüm gönderilemez. Yalnız doğruyken bulunur; kişi bilgisi taşımaz. */
+  readonly approvalLawyerMissing?: true;
   /** Kapatılacak gönderim yoksa `null`; eski sunucuda alan yoktur. */
   readonly sendClosure?: OfficeDisclosureSendClosure | null;
   /** F09 K5 — yayımlanmamış düzeltmenin tutarları yerine geçeceği sürümle aynı mı? Engellemeyen uyarı; eski sunucuda alan yoktur. */

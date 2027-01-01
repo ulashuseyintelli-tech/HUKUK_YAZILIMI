@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FinancialDisclosureWorkspace } from '@/components/client-disclosure/FinancialDisclosureWorkspace';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from '@/components/client-disclosure/disclosure-client-inactive';
-import { DISCLOSURE_FINANCE_AUTHORITY_TEXT, DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
+import { DISCLOSURE_FINANCE_AUTHORITY_TEXT, DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_LAWYER_REQUIRED_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from '@/components/client-disclosure/disclosure-same-person-approval';
 
 const { fd } = vi.hoisted(() => ({
   fd: {
@@ -147,6 +147,19 @@ describe('OFF/OD-11 — onaylar ayrı kişilerden gelmiyorsa ekran nedeni ve kap
     expect(banner).toHaveTextContent('kart tamamlanınca');
     expect(screen.queryByTestId('financial-disclosure-same-person')).toBeNull();
     expect(screen.queryByRole('button', { name: /retry/ })).toBeNull();
+  });
+
+  it('S34 (A) — onaylayanların hiçbiri avukat değilse neden yazılır, gönderme düğmesi çıkmaz; sunucu reddi aynı metni verir', async () => {
+    show({ ...failed, approvalLawyerMissing: true });
+    const banner = await screen.findByTestId('financial-disclosure-lawyer-required');
+    expect(banner).toHaveTextContent(DISCLOSURE_LAWYER_REQUIRED_TEXT);
+    expect(banner).toHaveTextContent('stajyer olmayan');
+    expect(screen.queryByRole('button', { name: /retry/ })).toBeNull();
+    cleanup();
+    fd.retryPublication.mockRejectedValue({ status: 403, body: { code: 'DISCLOSURE_PUBLICATION_LAWYER_REQUIRED' } });
+    show({ ...failed, actions: { ...actions, canRetryPublication: true } });
+    fireEvent.click(await screen.findByRole('button', { name: /retry/ }));
+    expect(await screen.findByText(DISCLOSURE_LAWYER_REQUIRED_TEXT)).toHaveAttribute('role', 'alert');
   });
 
   it.each([

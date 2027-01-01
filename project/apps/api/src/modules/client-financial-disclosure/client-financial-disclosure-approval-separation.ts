@@ -1,4 +1,5 @@
 import { findUnresolvedApprovalParties, isSameApprovalIdentity, type ApprovalIdentityDb, type ApprovalIdentityParty } from '../../common/approval-identity';
+import { isFinanceMessageLawyer } from '../work-scope-permission/notification-finance-scope';
 
 /** Mali bildirimin üç tarafı. `requesterUserId` yalnız bağlı onay talebi okunamıyorsa `null`. */
 export interface DisclosureApprovalParties {
@@ -63,4 +64,23 @@ export function disclosureParties(parties: DisclosureApprovalParties): ReadonlyA
     { party: 'OFFICE_APPROVER', userId: parties.officeApproverUserId },
     { party: 'CONTENT_APPROVER', userId: parties.contentApproverUserId },
   ];
+}
+
+/**
+ * S34 (A) — mali bildirim müvekkile avukat onayı olmadan gitmez: iki onaydan en az birini stajyer olmayan etkin avukat vermiş olmalıdır.
+ * Onaycının kim olduğuna (mali yetki sahibi / ikinci mali yetkili) karışmaz.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClientFinancialDisclosureApprovalService.completeContentApproval() -> son onay anı
+ * - ClientFinancialDisclosurePublicationService.assertApprovalPeopleDistinct() -> gönderimden önce
+ * - ClientFinancialDisclosureOfficeService.loadApprovalPeopleBlocks() -> ekrandaki neden ve yayın yetenekleri
+ * </remarks>
+ */
+export async function hasDisclosureLawyerApproval(
+  db: Parameters<typeof isFinanceMessageLawyer>[0],
+  tenantId: string,
+  { officeApproverUserId, contentApproverUserId }: Pick<DisclosureApprovalParties, 'officeApproverUserId' | 'contentApproverUserId'>,
+): Promise<boolean> {
+  return await isFinanceMessageLawyer(db, tenantId, contentApproverUserId) || isFinanceMessageLawyer(db, tenantId, officeApproverUserId);
 }
