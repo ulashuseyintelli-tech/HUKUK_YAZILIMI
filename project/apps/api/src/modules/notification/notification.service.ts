@@ -24,6 +24,12 @@ export interface CreateNotificationDto {
   metadata?: any;
 }
 
+/** Kuyruk kaydını gönderen bir bağlantı yoktur; kaydın açılması iletinin gittiği anlamına gelmez. */
+const NOT_DISPATCHED = {
+  dispatched: false,
+  message: 'İleti gönderilmedi: yalnız bildirim kuyruğuna kayıt açıldı, bu kaydı gönderen bir bağlantı yok.',
+} as const;
+
 /** Dosyanın çağırana görünüp görünmediği; bayrak kapalıyken verilmez. */
 type CaseVisibility = (caseId: string) => Promise<boolean>;
 
@@ -170,24 +176,23 @@ export class NotificationService {
       : this.prisma.notificationQueue.findMany({ ...args, include: { case: true } }));
   }
 
-  // SMS gönder (simülasyon)
+  // SMS kaydı açar; gönderim yapılmaz, yanıt bunu söyler
   async sendSMS(tenantId: string, caseId: string, phone: string, message: string) {
     await this.assertCaseOwnership(tenantId, caseId);
-    // Gerçek sistemde SMS API'si çağrılacak
-    return this.create({
+    const queued = await this.create({
       caseId,
       type: NotificationType.REMINDER,
       channel: NotificationChannel.SMS,
       recipient: phone,
       content: message,
     });
+    return { ...queued, ...NOT_DISPATCHED };
   }
 
-  // Email gönder (simülasyon)
+  // E-posta kaydı açar; gönderim yapılmaz, yanıt bunu söyler
   async sendEmail(tenantId: string, caseId: string, email: string, subject: string, content: string) {
     await this.assertCaseOwnership(tenantId, caseId);
-    // Gerçek sistemde Email API'si çağrılacak
-    return this.create({
+    const queued = await this.create({
       caseId,
       type: NotificationType.INFO,
       channel: NotificationChannel.EMAIL,
@@ -195,6 +200,7 @@ export class NotificationService {
       subject,
       content,
     });
+    return { ...queued, ...NOT_DISPATCHED };
   }
 
   // Ödeme süresi sayacı: son gün bildirim kaydındaki `expiresAt` alanıdır
