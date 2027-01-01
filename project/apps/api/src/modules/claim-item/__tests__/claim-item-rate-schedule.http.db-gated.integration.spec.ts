@@ -266,8 +266,9 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       expect(Number((await approve(f, { interestRate: 12 })).after.interestRate)).toBe(12);
     });
 
-    it('ölçü günü ikinci alacakla belirsizleşince denetlenen oranı aşan seçenek ne sunulur ne kabul edilir; gün yazılınca seçim açılır', async () => {
-      const f = await fixture('belirsiz', { ...contract, amount: 177_777.43, originalAmount: 177_777.43, demandedAmount: 177_777.43, interestRate: 100, interestStartDate: day('2025-06-01'), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+    /** Ticari olmayan işte %48 seçilir; sonra işlemiş faiz kaydının gününde başlayan ikinci alacak eklenir ve ölçü belirsizleşir. */
+    async function undecided(label: string, extra: Record<string, unknown> = {}) {
+      const f = await fixture(label, { ...contract, amount: 177_777.43, originalAmount: 177_777.43, demandedAmount: 177_777.43, interestRate: 100, interestStartDate: day('2025-06-01'), ...extra });
       await prisma.case.update({ where: { id: f.caseId }, data: { caseDate: day('2025-06-01') } });
       const office = await prisma.office.findFirstOrThrow({ where: { tenantId: f.tenantId } });
       officeIds.add(office.id);
@@ -285,10 +286,15 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       });
       const choice = { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'TEMERRUT' };
       const first = await approve(f, { interestChoice: choice });
-      expect([Number(first.after.interestRate), first.after.interestChoice]).toEqual([48, expect.objectContaining({ measuredOn: '2025-02-01', legalRatePercent: 24, contractRatePercent: 100 })]);
       await prisma.claimItem.create({
         data: { ...started, itemType: 'PRINCIPAL', originalAmount: 100.43, demandedAmount: 100.43, amount: 100.43, interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE' },
       });
+      return { f, first, choice };
+    }
+
+    it('ölçü günü ikinci alacakla belirsizleşince denetlenen oranı aşan seçenek ne sunulur ne kabul edilir; gün yazılınca seçim açılır', async () => {
+      const { f, first, choice } = await undecided('belirsiz', { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+      expect([Number(first.after.interestRate), first.after.interestChoice]).toEqual([48, expect.objectContaining({ measuredOn: '2025-02-01', legalRatePercent: 24, contractRatePercent: 100 })]);
 
       expect((await read(f)).body.data).toMatchObject({ kind: null, alternatives: [], reason: expect.stringContaining('01.02.2025 gününde başlayan') });
       const opened = await requests(f.tenantId);
@@ -308,6 +314,29 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       expect([over.status, over.body.code]).toEqual([400, 'EMREDICI_SINIR_ASILAMAZ']);
       const renewed = await approve(f, { interestChoice: choice });
       expect([Number(renewed.after.interestRate), renewed.after.interestChoice]).toEqual([48, expect.objectContaining({ measuredOn: '2025-02-01', contractRatePercent: 100 })]);
+    });
+
+    it('faiz başlangıcı zaten doğruysa ret gerçeğe aykırı gün yazmaya yönlendirmez; oran elle düşürülebilir, hesap sürer', async () => {
+      const { f, choice } = await undecided('dogru-gun');
+      const advice = 'kalemde zaten yazılıysa o günü değiştirmeyin';
+      expect((await read(f)).body.data).toMatchObject({ kind: null, alternatives: [], reason: expect.stringContaining(advice) });
+      const opened = await requests(f.tenantId);
+      for (const chosen of ['YAZILI_ORAN', 'KAYITLI_ORAN', 'SINIR_ORANI']) {
+        const refused = await put(f, { interestChoice: { ...choice, chosen, bothMerchants: true } });
+        expect([refused.status, refused.body.code, refused.body.message]).toEqual([400, 'EMREDICI_SINIR_ASILAMAZ', expect.stringContaining(advice)]);
+        expect(refused.body.message).toContain('ticari iş beyanı ölçü kesinleşene kadar değiştirilemez');
+      }
+      const raised = await put(f, { interestRate: 58.8 });
+      expect([raised.status, raised.body.message]).toEqual([400, expect.stringContaining(advice)]);
+      expect(await requests(f.tenantId)).toBe(opened);
+
+      // Metnin söylediği iki yol gerçekten açıktır
+      const total = async () => (await app.get(CaseBalanceService).computeCaseBalance(f.tenantId, f.caseId, '2025-07-01')).currencyResults[0].result?.totalInterest ?? null;
+      const before = await total();
+      expect(before).not.toBeNull();
+      const lowered = await approve(f, { interestRate: 40 });
+      expect([Number(lowered.after.interestRate), lowered.after.interestStartDate]).toEqual([40, day('2025-06-01')]);
+      expect(await total()).toBeLessThan(before as number);
     });
 
     it('iki hesap okunur, okuma yazmaz; sınırdaki oran iki kişi onayıyla yazılır; sonra sınır üstü oran yazılamaz', async () => {

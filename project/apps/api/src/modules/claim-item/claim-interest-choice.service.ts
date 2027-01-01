@@ -90,6 +90,11 @@ const limitError = (over: ExceededLimit): BadRequestException =>
     code: 'EMREDICI_SINIR_ASILAMAZ',
     message: `Yazılı ${LIMIT_FACTOR[over.kind].label} faiz oranı Türk Borçlar Kanunu ${LIMIT_FACTOR[over.kind].article} sınırını (${percentText(over.limit)}) aşıyor. İş iki tarafın da ticari işletmesiyle ilgili olmadığından bu oran yazılamaz.`,
   });
+/**
+ * Ölçü belirsizliği "faizin başladığı günü yazın" diye bildirilir; gün zaten doğruysa bu bir çıkış değildir ve kullanıcıyı gerçeğe
+ * aykırı gün yazmaya götürür. Ret metinleri bu cümleyle, o durumda neyin açık olduğunu da söyler.
+ */
+const KEEP_TRUE_DAY = 'Faizin gerçekten başladığı gün kalemde zaten yazılıysa o günü değiştirmeyin';
 /** Kalemin yazılı sözleşme oranları: çizelge varsa çizelge, yoksa tek oran. */
 const writtenRatesOf = (item: any) => {
   const rows = parseClaimRateSchedule(item.interestRateSchedule, item.currency);
@@ -114,7 +119,7 @@ const checkedLimitError = (next: WrittenRates, checked: WrittenRates, choice: In
     code: 'EMREDICI_SINIR_ASILAMAZ',
     message: `${sameKind || !kind
       ? `Oran, kayıtlı faiz seçiminde denetlenen orandan (${basis}) yüksek yazılamaz`
-      : `Oran, kayıtlı faiz seçiminde denetlenen orana (${basis}) göre ${LIMIT_FACTOR[kind].label} faiz sınırını aşıyor`}; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown}`,
+      : `Oran, kayıtlı faiz seçiminde denetlenen orana (${basis}) göre ${LIMIT_FACTOR[kind].label} faiz sınırını aşıyor`}; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown} ${KEEP_TRUE_DAY}; bu oran sınır ölçülmeden yazılamaz.`,
   });
 };
 const sameRate = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_RATE;
@@ -260,7 +265,10 @@ export class ClaimInterestChoiceService {
     if (overChecked) throw overChecked;
     // Beyan değişirse sonraki seçimde sınır hiç denetlenmez; denetlenmiş sınır bu yolla iki adımda da aşılamaz
     if (plan.heldBy && input.bothMerchants) {
-      throw new BadRequestException({ code: 'EMREDICI_SINIR_ASILAMAZ', message: `Sınır yeniden ölçülemediğinden önceki seçimdeki ticari iş beyanı değiştirilemez: ${plan.heldBy}` });
+      throw new BadRequestException({
+        code: 'EMREDICI_SINIR_ASILAMAZ',
+        message: `Sınır yeniden ölçülemediğinden önceki seçimdeki ticari iş beyanı değiştirilemez: ${plan.heldBy} ${KEEP_TRUE_DAY}; sunulan daha düşük oran, beyan değiştirilmeden seçilebilir.`,
+      });
     }
     if (isWrittenRate(input.chosen) && limit && !input.bothMerchants) {
       const [over] = plan.exceeded(input.chosen, rateKind);
@@ -400,7 +408,11 @@ export class ClaimInterestChoiceService {
     const overLimit = (written: WrittenRates | null): boolean => written !== null && exceededLimits(written.source, legalRate, 'AKDI').length > 0;
     // Ölçü kesin değilken asıl oran karşılaştırmayı açmaz: ticari olmayan işte denetlenen sınır, gevşek bir ölçüyle aşılamaz
     const held = unknown && previous && !previous.bothMerchants ? { previous, unknown } : null;
-    const notRenewable: NoPlan = { reason: `Sınır yeniden ölçülemediğinden faiz seçimi yenilenemez: ${unknown}`, code: 'EMREDICI_SINIR_ASILAMAZ' };
+    const notRenewable: NoPlan = {
+      code: 'EMREDICI_SINIR_ASILAMAZ',
+      reason: `Sınır yeniden ölçülemediğinden faiz seçimi yenilenemez: ${unknown} ${KEEP_TRUE_DAY}: kalem kayıtlı oranla hesaplanmaya devam eder ve oran düşürülebilir; ` +
+        'önceki seçimdeki ticari iş beyanı ölçü kesinleşene kadar değiştirilemez.',
+    };
     if (held && !overLimit(current)) {
       return overLimit(contract) ? notRenewable : { reason: 'Kalemdeki oran Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.' };
     }

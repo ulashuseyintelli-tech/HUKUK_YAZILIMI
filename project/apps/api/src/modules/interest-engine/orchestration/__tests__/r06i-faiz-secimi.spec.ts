@@ -741,6 +741,25 @@ describe('S23-A: ölçü günü belirsizken yeni seçim, önceki seçimde denetl
     await expect(pick(items, { chosen: 'KAYITLI_ORAN', rateKind: 'AKDI' }, wider)).rejects.toMatchObject(refused);
   });
 
+  it('ret, kalemin günü zaten doğruysa onu değiştirmeyi önermez ve o durumda işleyen yolu söyler', async () => {
+    const keepDay = 'Faizin gerçekten başladığı gün kalemde zaten yazılıysa o günü değiştirmeyin';
+    const first = await firstChoice({}, base({ interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE' }));
+    const items = [first, second, recorded];
+    const open = `${keepDay}: kalem kayıtlı oranla hesaplanmaya devam eder ve oran düşürülebilir`;
+    expect((await offered(items)).reason).toContain(open);
+    for (const chosen of ['YAZILI_ORAN', 'KAYITLI_ORAN', 'SINIR_ORANI']) await expect(pick(items, { chosen, bothMerchants: true })).rejects.toThrow(open);
+    expect((await balance({ items, rates, caseRow: FILING } as never, '2027-07-15')).currencyResults[0].result).not.toBeNull();
+    await expect(of(items).assertMandatoryLimit('t1', first, { interestRate: 40 })).resolves.toBeUndefined();
+    await expect(of(items).assertMandatoryLimit('t1', first, { interestRate: 58.8 })).rejects.toThrow(`${keepDay}; bu oran sınır ölçülmeden yazılamaz`);
+
+    // Daha dar sınırda hesap durmuştur; yol, sunulan düşük oranı beyanı değiştirmeden seçmektir
+    const narrower = [rates[0], rate('k2', '2027-01-01', null, 20)];
+    for (const chosen of ['KAYITLI_ORAN', 'SINIR_ORANI']) {
+      await expect(pick(items, { chosen, bothMerchants: true }, narrower)).rejects.toThrow(`${keepDay}; sunulan daha düşük oran, beyan değiştirilmeden seçilebilir`);
+    }
+    expect(await pick(items, {}, narrower)).toMatchObject({ interestRate: 40 });
+  });
+
   it('çizelgede de denetlenen satır sınırları aşılamaz', async () => {
     const item = base({ interestRate: null, interestRateSchedule: schedule(100, 100) });
     const first = await firstChoice({ rateKind: undefined }, item);
