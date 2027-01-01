@@ -23,14 +23,23 @@ const REFERENCES: Array<[Bound | null, RegExp]> = [
   [null, /(?<![a-z])(?:[a-z]+ ){0,3}\b[a-z]+ itibar(?:iyl[ae]|i ile)\b/g],
 ];
 /**
- * "… tarihinden itibaren (bu gün dahil) faiz istenmemektedir" ve eski yazılışı "… tarihinden sonra faiz istenmemektedir": gün ikinci bir
- * başlangıç değil, faizin bitişidir. "Faize faiz istenmemektedir" ve "faiz istenmesi" bu söz değildir. Araya yalnız aşağıdaki sözler girebilir:
- * "… tarihinden itibaren hesaplanmış olup ayrıca faiz istenmemektedir" ve "… tarihinden önceki dönem için faiz istenmemektedir" faizi bitirmez.
- * Tek bir faiz türü istenmeyip başkası isteniyorsa da gün bitiş değildir.
+ * Faizin bitişi yalnız programın kendi cümlesiyle ("… tarihinden itibaren (bu gün dahil) faiz istenmemektedir"), eski yazılışıyla ("sonra")
+ * ve aşağıdaki kapalı eşdeğerlerle okunur; ayraç içi not önceden çıkarılmıştır. Cümle açıklamayı bitirmelidir: ardından yalnız noktalama ya da
+ * kalemin kendi adı ("; senedin işlemiş faizi") gelebilir. Başka her devam (öteki faiz, oran, tür, hesap) sözü bitiş olmaktan çıkarır ve gün
+ * olağan kurallarla okunur. Liste bu yüzden uzatılmaz: tanınmayan yazım belgeyi boşuna durdurabilir, çelişkiyi gizlemez.
  */
-const DECLINED_KIND = '(?: (?:yasal|ticari|avans|reeskont|akdi|temerrut|gecikme)(?![^\\d#]*\\bfaizi? (?:isten|talep edil)(?:ir|mekte|iyor|ecek)))';
-export const INTEREST_DECLINED = new RegExp('^ (?:itibaren|sonra|sonrasi icin|sonraki (?:donem|sure|gunler) icin)(?: (?:ayrica|artik|baska|herhangi bir|hicbir|bir|(?:bu |asil )?alacaga|anaparaya)){0,3}'
-  + `${DECLINED_KIND}{0,3} faizi? (?:istenm|talep edilm|isletilm|yurutulm|islem)(?:e(?:me|yecek|di|z)|iyor|uyor)`);
+const KIND = '(?:yasal|ticari|avans|reeskont|akdi|temerrut|gecikme)';
+const INTEREST_ENDS = new RegExp('^ (?:itibaren|sonra|sonrasi icin|sonraki (?:donem|sure|gunler) icin)(?: (?:ayrica|artik|baska|herhangi bir|hicbir|bir|(?:bu |asil )?alacaga|anaparaya)){0,3}'
+  + `(?: (${KIND}))? faizi? (?:isten|talep edil|isletil|yurutul|isle)m(?:emektedir|ez|eyecektir)([ .;,)\\]]*|[.;,] (?:[a-z]+[iu]n )?islemis faizi?[ .)]*)$`);
+/** Türü yazılı ret ("yasal faiz istenmemektedir") ancak açıklamada başka faiz ve oran yoksa faizin bitişidir. */
+const OTHER_INTEREST = (kind: string) => new RegExp(`%|\\boran|(?<!\\b(?:islemis|birikmis|${kind}) )\\bfaiz`);
+
+/** Sınır gününün ya da sözünün ardındaki metin faizi o günde bitiriyor mu? `before`: sözün önündeki bütün metin. */
+/// <remarks>Çağrıldığı yerler: interest-description-days.ts → describedDays(); applyReferences().</remarks>
+export function endsInterest(before: string, after: string): boolean {
+  const said = INTEREST_ENDS.exec(after);
+  return said !== null && (!said[1] || (!said[2].includes('faiz') && !OTHER_INTEREST(said[1]).test(before)));
+}
 const SAME_DAY = /\b(?:bu|ayni|anilan|belirtilen|sozu edilen|soz konusu) [a-z]+$/;
 /** Belgenin gününden ayrı bir olay: adı günün yanında geçmiyorsa o olayın günü açıklamada yazılı değildir. */
 const LATER_EVENTS = ['vade|odeme(?!y)|odenmesi', 'teblig|tebellug', 'temerru', 'kesinles', 'muaccel', 'ibraz', 'teslim', 'fesi?h', 'protesto', 'kat(?= tarih)', 'sure(?!kli)', 'ihtar|ihbar', 'fatura'];
@@ -59,7 +68,7 @@ export function applyReferences(text: string, days: Placed[], isClaimName: RegEx
   for (const [said, pattern] of REFERENCES) for (const match of masked.matchAll(pattern)) {
     const [phrase, from] = [match[0], match.index!];
     const end = from + phrase.length;
-    const bound = said === 'BASLANGIC' && INTEREST_DECLINED.test(masked.slice(end, end + 120)) ? 'BITIS' : said;
+    const bound = said === 'BASLANGIC' && endsInterest(masked.slice(0, from), masked.slice(end)) ? 'BITIS' : said;
     const event = SAME_DAY.test(phrase) ? null : eventIn(phrase);
     if (event && OTHER_EVENTS.includes(event.name)) continue;
     if (!bound && !event && !SAME_DAY.test(phrase)) continue;

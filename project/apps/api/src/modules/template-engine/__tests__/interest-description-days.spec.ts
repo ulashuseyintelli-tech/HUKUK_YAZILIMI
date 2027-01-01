@@ -438,3 +438,63 @@ describe('faizin bittiği gün: "itibaren (bu gün dahil) faiz istenmemektedir"'
     expect(sonuc('15.12.2026 tarihi itibarıyla (bu gün dahil) faiz istenmemektedir; işlemiş faiz').durdu).toBeUndefined(); // dahil olan, faizin istenmediği dönemdir
   });
 });
+
+describe('faizin bitişi yalnız programın kendi cümlesiyle ve dar eşdeğerleriyle okunur', () => {
+  // Faiz türünü ayıran cümle faizi bitirmez: gün, istenen öteki faizin başlangıcıdır.
+  it.each([
+    'İşlemiş faiz: {B} tarihinden itibaren yasal faiz istenmemekte, %36 akdi faiz istenmektedir', '{B} tarihinden itibaren yasal faiz istenmemektedir; yıllık %36 akdi faiz istenmektedir',
+    '{B} tarihinden itibaren yasal faiz istenmemekte, 3095 sayılı Kanun m. 2/2 uyarınca avans faizi istenmektedir', '{B} tarihinden itibaren temerrüt faizi istenmemekte, sözleşmenin 5. maddesindeki akdi faiz istenmektedir',
+    '{B} tarihinden itibaren yasal faiz istenmemektedir, avans faizi hesaplanmıştır', '{B} tarihinden itibaren yasal faiz istenmemektedir, avans faizi uygulanmıştır',
+    '{B} tarihinden itibaren ticari faiz talep edilmemekte, yasal faiz üzerinden hesap yapılmaktadır', '{B} tarihinden itibaren yasal faiz istenmemekte olup sözleşmedeki oran uygulanmıştır',
+    '{B} tarihinden itibaren yasal faiz istenmemektedir. Sözleşmedeki oran esas alınmıştır.', '%36 akdi faiz istenmekte olup {B} tarihinden itibaren yasal faiz istenmemektedir',
+    'İşlemiş avans faizi; {B} tarihinden itibaren (bu gün dahil) yasal faiz istenmemektedir', '{B} tarihinden itibaren faiz istenmemektedir; %36 akdi faiz istenmektedir', '{B} tarihinden itibaren yasal faiz istenmemektedir; işlemiş akdi faiz',
+    '{B} tarihinden itibaren faiz istenmemektedir; hesap sözleşmeye göre yapılmıştır', '{B} tarihinden itibaren faiz istenmemesi kararlaştırılmıştır',
+  ])('%s: gün başlangıç olarak okunur', (soz) => {
+    const yaz = (gun: string) => soz.split('{B}').join(gun);
+    expect(sonuc(yaz('15.11.2026'))).toEqual({ satir: `${yaz('15.11.2026')} (bitiş: 15.12.2026)` });
+    expect(sonuc(yaz('15.12.2026')).durdu).toContain('faizin başlangıcı');
+  });
+
+  it.each(['{S} vadeli senedin vadesinden itibaren yasal faiz istenmemekte, %36 akdi faiz istenmektedir'])('%s: alacağın gününe bağlı söz de bitiş sayılmaz', (soz) => {
+    expect(sonuc(soz.replace('{S}', '15.11.2026')).durdu).toBeUndefined();
+    expect(sonuc(soz.replace('{S}', '15.12.2026')).durdu).toContain('faizin başlangıcı');
+  });
+
+  it.each(['{S} takip tarihinden itibaren (bu gün dahil) faiz istenmemektedir', '{S} takip gününden sonra faiz istenmemektedir.', "Takip tarihi olan {S}'dan itibaren faiz istenmemektedir"])('%s: takip günüyle yazılan bitiş belgeyi durdurmaz; takip günü de kayıtla karşılaştırılır', (soz) => {
+    const yaz = (gun: string) => `15.11.2026 tarihinden itibaren işlemiş faiz; ${soz.replace('{S}', gun)}`;
+    expect(sonuc(yaz('15.12.2026'))).toEqual({ satir: yaz('15.12.2026') });
+    expect(sonuc(yaz('10.12.2026')).durdu).toBeDefined();
+    expect(sonuc(yaz('15.11.2026')).durdu).toBeDefined();
+    const erken = { interestStartDate: new Date('2026-11-15T00:00:00.000Z'), interestEndDate: new Date('2026-12-01T00:00:00.000Z') };
+    expect(sonuc(yaz('01.12.2026'), erken).durdu).toContain('takip günü için 01.12.2026'); // faizin bitişi doğru, takip günü yanlış
+  });
+});
+
+describe('bitiş gününü faize dahil sayan yazımlar aynı nedenle durur', () => {
+  it.each([
+    'İşlemiş faiz {B} - {S} (dahil)', 'İşlemiş faiz {B} (dahil) - {S} (dahil)', '{B} - {S} tarihleri arası (her iki gün dahil) işlemiş faiz', '{B} - {S} (bitiş günü dahil) işlemiş faiz', '{B} - {S} (bitiş tarihi dahil) işlemiş faiz',
+    '{B} - {S} (takip günü dahil) işlemiş faiz', "{B}'dan {S} dahil olmak üzere işlemiş faiz", '{B} tarihinden {S} tarihine kadar ({S} dahil) işlemiş faiz', '{B} - {S} ( son gün dahil ) işlemiş faiz', '{B} - {S} (son gün dahildir) işlemiş faiz',
+    '{B} - {S} (bugün dahil) işlemiş faiz', '{B} - {S} (bu tarih dahil) işlemiş faiz', '{B} - {S} [son gün dahil] işlemiş faiz', '{B} - {S} arasında, son gün dahil, işlemiş faiz', '{B} - {S} arasında (son gün dahil, yıllık %24) işlemiş faiz',
+    '{B} - {S} arasında yıllık %24 oranı üzerinden (son gün dahil) işlemiş faiz', '{B} - {S} arasında yıllık %24.00 (son gün dahil) işlemiş faiz', 'İşlemiş faiz {B} - {S} arasında yıllık %24 üzerinden (son gün dahil)', 'İşlemiş faiz (son gün dahil): {B} - {S}',
+    '{B} - {S} arasında (ilk ve son gün dahil) işlemiş faiz', '{B} tarihinden {S} tarihi dahil işlemiş faiz', '{B} - {S} arası işlemiş faiz. Son gün dahildir.',
+  ])('%s', (soz) => {
+    expect(sonuc(soz.split('{B}').join('15.11.2026').split('{S}').join('15.12.2026')).durdu).toContain('bitiş gününü (15.12.2026) faize dahil sayıyor');
+  });
+
+  it.each([
+    '15.11.2026 (dahil) - 15.12.2026 (hariç) işlemiş faiz', '15.11.2026 tarihinden (dahil) itibaren işlemiş faiz', '15.11.2026 tarihi dahil 15.12.2026 tarihine kadar işlemiş faiz', '15.11.2026 - 15.12.2026 arasında (ilk gün dahil, son gün hariç) işlemiş faiz',
+    '15.11.2026 - 15.12.2026 arasında (başlangıç günü dahil) işlemiş faiz', 'İşlemiş faiz 15.11.2026 - 15.12.2026 (KDV dahil)', 'İşlemiş faiz 15.11.2026 - 15.12.2026, masraf dahil', 'İşlemiş faiz 15.11.2026 - 15.12.2026 (son gün dahil değildir)', 'İşlemiş faiz 15.11.2026 - 15.12.2026 (bitiş günü dahil edilmemiştir)',
+    '15.11.2026 - 15.12.2026 işlemiş faiz; takip tarihinden itibaren (takip günü dahil) faiz istenmemektedir', '01.10.2026 tarihli (KDV dahil) faturanın işlemiş faizi', '15.11.2026 (bugün dahil) tarihinden itibaren işlemiş faiz', '15.11.2026 - 15.12.2026 arası işlemiş faiz. Takip günü dahil olmak üzere sonrası için faiz istenmemektedir', 'İşlemiş faiz 15.11.2026 - 15.12.2026, son gün dahil olmaksızın',
+  ])('%s: başlangıcın ya da başka bir şeyin dahil olması durdurmaz', (metin) => {
+    expect(sonuc(metin).durdu).toBeUndefined();
+  });
+});
+
+it('"dahil" notu ve bitiş sözü yinelenen en uzun açıklama (2000 karakter) hızlı okunur; başlangıcı hariç tutan not dönemi kayıtla aynı göstermez', () => {
+  for (const parca of ['15.12.2026 (son gün dahil) ', 'son gün dahil ', '15.12.2026 ( bu gün dahil ', '15.12.2026 tarihinden itibaren yasal faiz istenmemektedir ', 'bu gün dahil, 15.12.2026 yasal faiz ']) {
+    const basla = performance.now();
+    sonuc(parca.repeat(Math.floor(2000 / parca.length)));
+    expect(performance.now() - basla).toBeLessThan(1_000);
+  }
+  expect(sonuc('İşlemiş faiz, 15.11.2026 (bu gün hariç) - 15.12.2026').satir).toMatch(/ \(15\.11\.2026 - 15\.12\.2026\)$/);
+});

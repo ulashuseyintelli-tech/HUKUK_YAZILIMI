@@ -156,13 +156,16 @@ type Fingerprints = Record<string, string>;
 // ödeme / icra emri PDF'leri (4 değer) ve iki `dataHash`; metin, Word, UDF ve dilekçeler eski yazımına çevrilip DEĞİŞMEYEN değerle karşılaştırılır.
 // Bağımsız denetim (01.01.2027): ödeme / icra emrine daire hesabı satırı girdi, takip talebinin 9. maddesindeki fazla ": " kalktı. Yenilenen: PDF
 // değerleri (akış geri çevrilemez) ve iki `dataHash`; metin / XML / UDF / Word DEĞİŞMEDİ, eklenen satırlar çıkarılıp eski değerle karşılaştırılır.
+// Satır bölünmezliği (01.01.2027, 4b86e78a6): takip talebinin kısa tablo satırları sayfa sonunda bölünmez. Yenilenen yalnız takip talebi Word ve PDF
+// değerleri (TRY, USD ve merkezi uç; 8 değer). Ölçüm: yalnız o değişiklik geri alınınca 20 testin hepsi eski değerlerle geçti; Word XML'inden
+// `<w:trPr><w:cantSplit/></w:trPr>` çıkarılınca eski XML birebir çıktı; PDF'in metni, sözcük yerleri ve sayfa sayısı eskisiyle aynıdır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
     'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
     'xml:takip-talebi': '748af6bee6a5e6b2a830c4f3e782340b4ea9400de39401fe80550146560be339',
     'udf:takip-talebi': '34b0d9a4052113c6e7e14a863569ba120de68ee0875238ed58d4138db1c0c705',
-    'word:takip-talebi': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
-    'pdf:takip-talebi': 'f77434814f9006ca159f2ad1802744c6d7b1aff0680f6e8b4409ce66bd0cb813',
+    'word:takip-talebi': '232de980a35b6f27094619c85fece4f684fa9e9723e67779bf9b5bcfa70ee392',
+    'pdf:takip-talebi': 'b7bfed3d9e284f12d5c7bc58d64cbbb4903edb3a769019aa4253944bbf6949eb',
     'metin:odeme-emri': '71afc8f1f9c1df4d3198344f8e73e3b7db59746774063206b7424d83c8b73b2b',
     'xml:odeme-emri': '90e84aa80dd755cd24ca2abb3dd4d300e11f5b6abcd882535ff5b3b47050af42',
     'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
@@ -185,8 +188,8 @@ const GOLDEN: Record<string, Fingerprints> = {
     'metin:takip-talebi': 'f42401733809d376aac211c8f8de33e767073960734296660c909595f708d79d',
     'xml:takip-talebi': 'e5d3bca85539adb304bf6a7ff3edf7c7b0bed708325b0491fe234da329a09686',
     'udf:takip-talebi': 'c827a12a4b4bce1240033962e6dd98f96e524ef26c3bfbf1026ae5561c52946e',
-    'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
-    'pdf:takip-talebi': '3f05725bb5a068e244f727e7e58f83228f9a4e3d17ce139881564bd8621d7381',
+    'word:takip-talebi': 'c2d4af6fd60f646fd36b258f8f527581749dec53cd1ca0e0b639ca8de6280273',
+    'pdf:takip-talebi': '4f1d45ab4141cfcd3fd761fe4fe499e64f88ddf6a2396b48bd10b2fef493e445',
     'metin:odeme-emri': '37e9b3151d4c82faa7e0942eff0c79a9ca070b9f2108c826f3c6d8df89139874',
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
@@ -201,15 +204,15 @@ const GOLDEN: Record<string, Fingerprints> = {
   },
   MERKEZI_TRY: {
     'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
-    'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
-    'pdf': 'f77434814f9006ca159f2ad1802744c6d7b1aff0680f6e8b4409ce66bd0cb813',
+    'docx': '232de980a35b6f27094619c85fece4f684fa9e9723e67779bf9b5bcfa70ee392',
+    'pdf': 'b7bfed3d9e284f12d5c7bc58d64cbbb4903edb3a769019aa4253944bbf6949eb',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
     'dataHash': '875aac9b26962304',
   },
   MERKEZI_USD: {
     'xml': '3589ba273c4483db8565759cc16171e608354027f69fdad1050a1d421af10974',
-    'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
-    'pdf': '3f05725bb5a068e244f727e7e58f83228f9a4e3d17ce139881564bd8621d7381',
+    'docx': 'c2d4af6fd60f646fd36b258f8f527581749dec53cd1ca0e0b639ca8de6280273',
+    'pdf': '4f1d45ab4141cfcd3fd761fe4fe499e64f88ddf6a2396b48bd10b2fef493e445',
     // ÖLÇÜM GEREKİR (ortak birleştirme): iki tarafın değişikliği birlikte yeni değer verir; aşağıdaki HEAD tarafının değeridir
     'dataHash': 'f5416e78c6cecf8d',
   },
