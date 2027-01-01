@@ -12,7 +12,7 @@ import { describesFinance, NOT_MONEY_UNIT, plainText, withoutTags } from "./noti
  * Ölçü kişi × müvekkildir, bildirim kaydındakiyle (`isNotificationTextVisible`) aynıdır: ortak dosyaya bağlı iletide yazışmanın müvekkiline
  * izin yeter, dosyanın öteki müvekkillerinin izni aranmaz. Dosyanın kendi mali ekranları ise bütün müvekkillerin iznini ister.
  *
- * Metnin mali olup olmadığına `describesFinance` karar verir; yalnız burada eklenen iki ölçü vardır: noktalı kuruş ya da "kalan / alacak"
+ * Metnin mali olup olmadığına `describesFinance` karar verir; yalnız burada eklenen iki ölçü vardır: noktalı kuruş ya da "kalan / kaldı / alacak"
  * yanında çıplak sayı (`PORTAL_AMOUNT`) ve bitişik ya da alt çizgiyle yazılmış belge adı (`describesDocumentFinance`). Ortak ölçü değişmez:
  * o, iletiyi avukat onayına bağlar; burada ise yalnız izinsiz kişinin gördüğü metin gizlenir. Telefon, kimlik, barkod, dosya / oda numarası
  * yalnız bu iki ölçüde sayı olmaktan çıkar; ortak ölçünün mali saydığı metin yine gizlenir.
@@ -24,18 +24,30 @@ const JOINT = String.raw`\s:=()\[\]\u2012-\u2015\u2212-`;
 /** Aradaki sözcük. Ayırıcıyla ortak karakteri yalnız iç tiredir ve sayısı sınırlıdır: uzun girdide süre büyümez. */
 const WORD = String.raw`[^.!?${JOINT}]+(?:-[^.!?${JOINT}]+){0,2}`;
 const GAP = `[${JOINT}]+`;
-/** Yıl, tarih, esas numarası ya da birimli sayının parçası olmayan, sıfırla başlamayan, en az üç haneli çıplak sayı. */
-const NUMBER = String.raw`(?!0|(?:19|20)\d\d(?!\d))\d{3,}(?![\d/:-]|[.,]\d)${NOT_MONEY_UNIT}(?!\s*(?:klasor|koli|kutu|evrak|belge|dosya(?!\s+alaca))(?![a-z]))`;
+const TAIL = String.raw`(?:[.,]\d)?(?![\d/:-]|[.,]\d)${NOT_MONEY_UNIT}(?!\s*(?:klasor|koli|kutu|evrak|belge|dosya(?!\s+alaca))(?![a-z]))`;
+/** Yıla benzeyen sayı ("Kalan 2000"). Tutar mı yıl mı olduğu belirsizse gizlenir; "2025'ten", "Mayıs 2025" ve "2025 yılı" yıldır. */
+const YEAR_LIKE = String.raw`(?<!(?:ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\s)(?:19|20)\d\d(?!['\u2019][dt][ae]|\s*(?:dosya|evrak|belge)l[ae]r)${TAIL}`;
+/** Yıl, tarih, esas numarası ya da birimli sayının parçası olmayan, sıfırla başlamayan, en az üç haneli çıplak sayı; tek haneli kuruş ("777.4") olabilir. */
+const NUMBER = String.raw`(?!0|(?:19|20)\d\d(?!\d))\d{3,}${TAIL}`;
 /** "Randevu / evrak alacağım" almak eylemidir, alacak değildir. "Belgede / evraktaki alacağım" ve "dosya alacağım" mali kalır. */
 const TAKEN = String.raw`(?<!(?<![a-z])(?:randevu|evrak|belge|dilekce|tebligat|vekaletname|fotokopi)(?:l[ae]r)?(?:imiz|im|m)?(?:y?[iu])?\s{1,3})`;
 const CLAIM = String.raw`${TAKEN}alaca[gk](?!li)[a-z]*`;
 const REMAINING = String.raw`kalan(?:i(?:m|n|miz|niz|mi|ni)?)?`;
+/** "45000 kaldı / kalmış"; "kaldırın" ve kişi çekimi ("305'te kaldım") değildir. */
+const LEFT = String.raw`(?:kaldi(?:lar|ysa)?|kalmis(?:lar|ti|tir|sa)?|kaliyor(?:du|mus)?|kalir|kalacak(?:ti|tir|mis)?|kalmakta(?:dir|ydi)?)(?![a-z])`;
+/** Süre tutar değildir ("100 saat kaldı"). */
+const NOT_DURATION = String.raw`(?!\s*(?:saat|dakika|saniye|hafta|ay(?![a-z])))`;
 const PORTAL_AMOUNT = new RegExp([
   // "777.43"; yıl.ay ("2025.11") ve saat / gün.ay olabilecek iki haneli sayı ("14.30", "12.05") tutar sayılmaz
   String.raw`(?<![\d.,/:-])(?!(?:19|20)\d\d\.(?:0[1-9]|1[0-2])(?!\d))\d{3,}\.\d{2}(?![\d/]|[.,]\d)${NOT_MONEY_UNIT}`,
   // Tire yalnız "kalan / alacak" sözcüğünün hemen ardındaysa ayırıcıdır: "E-12345" belge numarasıdır
   String.raw`(?<![a-z])(?:${REMAINING}|${CLAIM}(?!\s+kisi))(?![a-z])(?:[${JOINT}]*|${GAP}(?:${WORD}${GAP}){1,2})(?<![\d.,/]|\d[:-]|(?<!(?:kalan|alaca[gk])[a-z]{0,9})[a-z]-)${NUMBER}`,
   String.raw`(?<![\d.,/:-])${NUMBER}${GAP}(?:${WORD}${GAP})?(?<![a-z])(?:${REMAINING}|${CLAIM})(?![a-z])`,
+  String.raw`(?<![\d.,/:-])${NUMBER}${NOT_DURATION}${GAP}(?:${WORD}${GAP})?(?<![a-z])${LEFT}`,
+  String.raw`(?<![a-z])${LEFT}${GAP}${NUMBER}${NOT_DURATION}`,
+  // Yıla benzeyen sayı yalnız sözcüğe bitişikse tutar sayılır: "2026 başında kalan işler" açık kalır
+  String.raw`(?<![a-z])(?:${REMAINING}|${CLAIM}(?!\s+kisi)|${LEFT})(?![a-z])[${JOINT}]*${YEAR_LIKE}`,
+  String.raw`(?<![\d.,/:-])${YEAR_LIKE}${GAP}(?:${REMAINING}|alacag[a-z]*|${LEFT})(?![a-z])`,
 ].join("|"));
 
 /** Numaranın yerine geçen tek hane: tutar sayılmaz, ama ardında "bin" ya da para birimi varsa ("Dosya_250_bin") ortak ölçü onu yine tanır. */
@@ -118,7 +130,7 @@ const KNOWN_EXTENSION = /\.(?:pdf|png|jpe?g|docx?)$/i;
 /**
  * Başlık, açıklama ya da dosya adından biri mali ise üçü de gizlenir: biri gizlenip öteki kalsaydı belgenin konusu yine okunurdu.
  *
- * <remarks>Çağrıldığı yerler: PortalService.getPendingDocuments</remarks>
+ * <remarks>Çağrıldığı yerler: PortalService.getPendingDocuments, listAdvanceEvidence (yalnız başlıkla)</remarks>
  */
 export async function hidePortalDocumentFinance<T extends { clientId: string; title: string; description: string | null; fileName: string }>(
   db: Prisma.TransactionClient, tenantId: string, userId: string, documents: T[],
@@ -129,4 +141,15 @@ export async function hidePortalDocumentFinance<T extends { clientId: string; ti
     ...doc, title: CLIENT_FINANCE_HIDDEN_NOTICE, description: null,
     fileName: `belge${KNOWN_EXTENSION.exec(doc.fileName)?.[0].toLowerCase() ?? ""}`, contentHidden: true as const,
   } : doc));
+}
+
+/**
+ * Listede adı gizlenen belgenin içeriği de verilmez: aynı ölçü, aynı izin.
+ *
+ * <remarks>Çağrıldığı yerler: PortalService.getDocumentForOfficeReview</remarks>
+ */
+export async function assertPortalDocumentFinanceVisible(
+  db: Prisma.TransactionClient, tenantId: string, userId: string, doc: { clientId: string; title: string; description: string | null; fileName: string },
+): Promise<void> {
+  if (describesDocumentFinance(doc)) await assertClientFinanceVisible(db, tenantId, userId, { clientIds: [doc.clientId] });
 }

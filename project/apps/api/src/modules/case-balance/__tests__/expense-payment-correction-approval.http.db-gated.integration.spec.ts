@@ -206,6 +206,21 @@ describeAdvanceDb('R06b A1 / soru 80 — ödeme düzeltmesi her durumda belge ve
     await t.db.portalDocument.deleteMany({ where: { tenantId: t.w.tenantId } });
   });
 
+  it('S40-A: mali izni olmayan öteki müvekkilin mali başlıklı portal belgesi seçenekte görünmez ve seçilemez; sıradan belge ve izinli müvekkilin belgesi kalır', async () => {
+    const paymentId = await spentPayment();
+    const upload = async (title: string, clientId: string) => (await t.db.portalDocument.create({ data: {
+      tenantId: t.w.tenantId, clientId, caseId: t.w.caseId, type: 'DIGER', title, fileName: 'x.pdf', filePath: 'x', fileSize: 1, mimeType: 'application/pdf', status: 'APPROVED',
+    } })).id;
+    const [own, hidden, plain] = [await upload('777,43 TL dekont', t.a), await upload('555,27 TL dekont', t.b), await upload('Kimlik', t.b)];
+    const shown = async () => (await options()).documents.map((row: { id: string }) => row.id).sort();
+    expect(await shown()).toEqual([own, hidden, plain].sort());
+    await t.revokeFinance(t.w.adminId, t.b);
+    expect(await shown()).toEqual([own, plain].sort());
+    const refused = await t.requestCorrection(paymentId, hidden);
+    expect([refused.status, refused.body.code]).toEqual([400, 'ADVANCE_EVIDENCE_INVALID']);
+    await t.db.portalDocument.deleteMany({ where: { tenantId: t.w.tenantId } });
+  });
+
   it('aynı talep ikinci kez gönderilince yeni talep açılmaz; onaydan sonra düzeltme ikinci kez işlenmez', async () => {
     const paymentId = await spentPayment();
     const documentId = await t.evidence();

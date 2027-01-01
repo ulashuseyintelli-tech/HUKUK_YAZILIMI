@@ -36,8 +36,9 @@ describe('E-imza — imza, durum ve doğrulama uydurulmaz', () => {
         hit.forEach((row) => Object.assign(row, data));
         return { count: hit.length };
       },
+      findFirst: async ({ where }: any) => rows.find((row) => Object.entries(where).every(([key, value]) => (row as any)[key] === value)) ?? null,
       count: async ({ where = {} }: any = {}) => rows.filter((row) =>
-        (!where.status || row.status === where.status) && (!where.provider?.not || row.provider !== where.provider.not)).length,
+        (!where.tenantId || row.tenantId === where.tenantId) && (!where.status || row.status === where.status) && (!where.provider?.not || row.provider !== where.provider.not)).length,
     };
     const opened = await refusalHttpApp({
       controllers: [ESignController],
@@ -204,9 +205,43 @@ describe('E-imza — imza, durum ve doğrulama uydurulmaz', () => {
 
   it('eguven: tanınmayan durum "imzalandı" gibi aktarılmaz', async () => {
     const http = await open({ ESIGN_PROVIDER: 'eguven', ...REAL });
+    rows.push({ status: 'PENDING', provider: 'eguven', tenantId: 'buro-sentetik', transactionId: 'T-1' });
     for (const [status, expected] of [['SIGNED', 'SIGNED'], ['BILINMEYEN', 'ERROR'], [undefined, 'ERROR']]) {
       providerAnswers({ status });
       expect((await http().get('/esign/status/T-1')).body.status).toBe(expected);
     }
+  });
+
+  it('sayaçlar yalnız isteyenin bürosunu sayar', async () => {
+    const http = await open({ ESIGN_PROVIDER: 'eguven', ...REAL });
+    const row = (tenantId: string | undefined, status: string) => ({ status, provider: 'eguven', tenantId });
+    rows.push(row('buro-sentetik', 'PENDING'), row('buro-sentetik', 'SUCCESS'), row('buro-sentetik', 'FAILED'), row('baska-buro', 'FAILED'), row('baska-buro', 'PENDING'), row(undefined, 'SUCCESS'));
+    expect((await http().get('/esign/status')).body.stats).toEqual({ total: 3, pending: 1, success: 1, failed: 1 });
+  });
+
+  it('başka büronun, başka sağlayıcının ya da kayıtsız işlemin durumu aynı 404tür; sağlayıcıya sorulmaz', async () => {
+    const http = await open({ ESIGN_PROVIDER: 'eguven', ...REAL });
+    rows.push(
+      { status: 'PENDING', provider: 'eguven', tenantId: 'baska-buro', transactionId: 'T-BASKA' },
+      { status: 'PENDING', provider: 'turkcell', tenantId: 'buro-sentetik', transactionId: 'T-SAGLAYICI' },
+    );
+    providerAnswers({ status: 'SIGNED', signedDocument: 'UERG' });
+    const answers = [];
+    for (const id of ['T-BASKA', 'T-SAGLAYICI', 'T-YOK']) { const res = await http().get(`/esign/status/${id}`); answers.push([res.status, res.body.message]); }
+    expect(answers).toEqual(Array(3).fill([404, 'E-imza işlemi bulunamadı']));
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(rows.map((row) => row.status)).toEqual(['PENDING', 'PENDING']);
+  });
+
+  it.each(['eguven', 'turkcell', 'etugra'])('%s: ağ hatasının ham metni imza, durum ve doğrulama yanıtına ve kayda girmez', async (provider) => {
+    const http = await open({ ESIGN_PROVIDER: provider, ...REAL });
+    global.fetch = jest.fn().mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.7:8443 imza.test.invalid')) as never;
+    rows.push({ status: 'PENDING', provider, tenantId: 'buro-sentetik', transactionId: 'T-1' });
+    const status = (await http().get('/esign/status/T-1')).body;
+    const signed = (await http().post('/esign/sign').send(DOCUMENT)).body;
+    const verified = (await http().post('/esign/verify').send({ signedDocument: 'UERG' })).body;
+    expect([status.status, signed.status, signed.errorCode, verified.isValid]).toEqual(['ERROR', 'FAILED', 'NETWORK_ERROR', false]);
+    for (const answer of [status, signed, verified]) expect(answer.errorMessage).toContain('E-imza sağlayıcısından yanıt alınamadı');
+    expect(JSON.stringify([status, signed, verified, rows])).not.toMatch(/ECONNREFUSED|10\.0\.0\.7|test\.invalid/);
   });
 });

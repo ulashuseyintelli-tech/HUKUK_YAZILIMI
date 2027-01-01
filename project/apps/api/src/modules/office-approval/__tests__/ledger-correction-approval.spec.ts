@@ -123,7 +123,8 @@ describe('dayanak evrak', () => {
   it('yalnız bu büronun bu dosyasındaki evrak kabul edilir; seçim yoksa sorgu da yoktur', async () => {
     const caseDocument = { findMany: jest.fn().mockResolvedValue([]) }, portalDocument = { findMany: jest.fn().mockResolvedValue([]) };
     const client = { findMany: jest.fn().mockResolvedValue([]) }, user = { findFirst: jest.fn().mockResolvedValue({ id: 'u' }) };
-    const db = { $executeRaw: jest.fn(), caseDocument, portalDocument, client, user } as any, scope = { tenantId: 't', caseId: 'c', userId: 'u' };
+    const permissionGrant = { findMany: jest.fn().mockResolvedValue([]) };
+    const db = { $executeRaw: jest.fn(), caseDocument, portalDocument, client, user, permissionGrant } as any, scope = { tenantId: 't', caseId: 'c', userId: 'u' };
     for (const id of [undefined, '', 5]) await expect(requireAdvanceEvidence(db, scope, id)).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
     expect(caseDocument.findMany).not.toHaveBeenCalled();
     await expect(requireAdvanceEvidence(db, scope, 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
@@ -133,6 +134,9 @@ describe('dayanak evrak', () => {
     // Müvekkili kişinin kapsamında olmayan yükleme, hiç yokmuş gibi reddedilir.
     await expect(requireAdvanceEvidence(db, scope, 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
     client.findMany.mockResolvedValue([{ id: 'm' }]);
+    // S40-A: başlığı mali olan belge, müvekkile mali izni olmayan kişiye yok sayılır.
+    await expect(requireAdvanceEvidence(db, scope, 'x')).rejects.toMatchObject({ response: { code: 'ADVANCE_EVIDENCE_INVALID' } });
+    permissionGrant.findMany.mockResolvedValue([{ permissionKey: 'office.client_finance.view:m', effect: 'ALLOW' }]);
     await expect(requireAdvanceEvidence(db, scope, 'x')).resolves.toEqual({ id: 'x', title: 'Dekont', createdAt: new Date(0) });
   });
 });

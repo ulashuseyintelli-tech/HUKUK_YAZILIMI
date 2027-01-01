@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { isClientFinanceDenied } from "@/lib/recovery-scope";
 import { downloadVerified, validateDownloadBody } from "@/lib/verified-download";
 import { Globe, FileText, MessageCircle, CheckCircle, XCircle, Clock, Send, User, Eye } from "lucide-react";
 
@@ -17,7 +18,7 @@ interface PendingDocument {
   type: string;
   title: string;
   fileName: string;
-  /** S40-A: `true` = ad ve açıklama mali izin olmadığı için gizlendi; `title` genel açıklamadır. */
+  /** S40-A: `true` = ad ve açıklama mali izin olmadığı için gizlendi; `title` genel açıklamadır, içerik de açılmaz. */
   contentHidden?: boolean;
   fileSize: number;
   createdAt: string;
@@ -99,6 +100,7 @@ function portalReadErrorMessage(error: unknown, fallback: string): string {
 /** Belge açma hatasının görünen metni: kapsam dışı / bulunmayan belge ile yetkisizlik anlaşılır biçimde ayrılır. */
 function documentOpenErrorMessage(error: unknown): string {
   const status = (error as { status?: unknown } | null)?.status;
+  if (isClientFinanceDenied(error)) return toActionErrorMessage(error, "Bu belgeyi açma yetkiniz yok.");
   if (status === 403) return "Bu belgeyi açma yetkiniz yok.";
   if (status === 404) return "Belge bulunamadı ya da bu belgeyi görme yetkiniz yok.";
   return toActionErrorMessage(error, "Belge açılamadı.");
@@ -201,9 +203,10 @@ export default function PortalManagementPage() {
    * WSMR-A4m · Okuma başarısız olunca liste sessizce eski/boş hâlde
    * kalıyordu ve ekran "Portal erişimi olan müvekkil yok" diyebiliyordu —
    * gerçek durumla ilgisi olmayan bir olgu iddiası. Artık hata görünür olur.
+   * `background`: sekme "yükleniyor" durumuna alınmaz; yoksa açık ileti yeniden çizilip kapanır.
    */
-  const fetchClients = async () => {
-    setLoading(true);
+  const fetchClients = async (background = false) => {
+    if (!background) setLoading(true);
     setClientsError(null);
     try {
       const res = await api.get("/portal/admin/messages/clients");
@@ -213,7 +216,7 @@ export default function PortalManagementPage() {
     } catch (e) {
       setClientsError(portalReadErrorMessage(e, "Müvekkil listesi yüklenemedi."));
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   };
 
@@ -364,7 +367,7 @@ export default function PortalManagementPage() {
       if (context !== messageContextRef.current) return;
       writeMessages(messagesRef.current.map(row => row.id === message.id ? { ...row, isRead: true } : row));
       setReadErrors(prev => { const next = { ...prev }; delete next[message.id]; return next; });
-      void fetchClients();
+      void fetchClients(true);
     } catch (error) {
       if (context === messageContextRef.current) setReadErrors(prev => ({ ...prev, [message.id]: toActionErrorMessage(error, "Okunma kaydı kaydedilemedi.") }));
     } finally {
@@ -486,7 +489,7 @@ export default function PortalManagementPage() {
             <p className="text-gray-600">Bekleyen belge yok</p>
           </div>
         ) : (
-          <div className="bg-white rounded-lg border overflow-hidden">
+          <div role="region" aria-label="Bekleyen belgeler tablosu" tabIndex={0} className="bg-white rounded-lg border overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b">
                 <tr>
@@ -513,7 +516,7 @@ export default function PortalManagementPage() {
                     <td className="px-4 py-3 text-gray-600">{new Date(doc.createdAt).toLocaleDateString("tr-TR")}</td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <button type="button" disabled={doc.clientHasCase === false || !!openingDocs[doc.id]} onClick={() => void handleOpen(doc)} className="px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-50 flex items-center gap-1">
+                        <button type="button" disabled={doc.clientHasCase === false || doc.contentHidden || !!openingDocs[doc.id]} aria-describedby={doc.contentHidden ? `pending-doc-hidden-${doc.id}` : undefined} onClick={() => void handleOpen(doc)} className="px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-50 flex items-center gap-1">
                           <Eye className="h-3 w-3" /> {openingDocs[doc.id] ? "Açılıyor…" : "Aç"}
                         </button>
                         <button disabled={doc.clientHasCase === false || rejecting || approvingId !== null} onClick={() => handleApprove(doc.id)} className="px-3 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700 disabled:opacity-50 flex items-center gap-1">
@@ -523,6 +526,7 @@ export default function PortalManagementPage() {
                           <XCircle className="h-3 w-3" /> Reddet
                         </button>
                       </div>
+                      {doc.contentHidden && <p id={`pending-doc-hidden-${doc.id}`} className="mt-1 text-xs text-gray-600">Müvekkilin mali bilgilerini görme izniniz olmadığı için belge açılamaz.</p>}
                       {doc.clientHasCase === false && <p className="mt-1 text-xs text-gray-600">Müvekkilin dosyası yok. Belgeyi açmak ve karara bağlamak için önce bu müvekkille dosya açın.</p>}
                       {approveErrors[doc.id] && <p role="alert" className="mt-1 text-xs text-red-700">{approveErrors[doc.id]}</p>}
                       {openErrors[doc.id] && <p role="alert" data-testid={`pending-doc-open-error-${doc.id}`} className="mt-1 text-xs text-red-700">{openErrors[doc.id]}</p>}
@@ -546,7 +550,7 @@ export default function PortalManagementPage() {
                   <p className="text-red-600 font-medium">{clientsError}</p>
                   <button
                     type="button"
-                    onClick={fetchClients}
+                    onClick={() => void fetchClients()}
                     className="mt-1 text-xs text-blue-600 underline hover:text-blue-800"
                   >
                     Tekrar dene

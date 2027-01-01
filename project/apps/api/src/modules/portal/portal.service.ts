@@ -31,7 +31,7 @@ import {
   requirePortalAccountScope,
   requirePortalOfficeAccess,
 } from "./portal-office-scope";
-import { assertPortalMessageFinanceVisible, hidePortalDocumentFinance, hidePortalMessageFinance } from "../work-scope-permission/portal-finance-text";
+import { assertPortalDocumentFinanceVisible, assertPortalMessageFinanceVisible, hidePortalDocumentFinance, hidePortalMessageFinance } from "../work-scope-permission/portal-finance-text";
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
@@ -1449,6 +1449,7 @@ export class PortalService {
    * unvan kısayolu yok, VIEWER reddedilir). Belge bir dosyaya bağlıysa aktör O dosyada olmalıdır.
    *  - Aktör denetimi belge aramasından ÖNCE yapılır: yetkisiz kullanıcı (403) belgenin var / yok olduğunu ayırt edemez.
    *  - Kapsam dışı belge ile bulunmayan belge AYNI 404 yanıtını verir.
+   *  - S40-A: listede adı mali izin yüzünden gizlenen belgenin içeriği de açılmaz (403). Kapsamdan SONRA sorulur: liste bu gizliliği zaten gösterir.
    *  - Salt okuma: durum, karar, bildirim ve denetim kaydı değişmez. Dönen yol YALNIZ controller'ın kova içi okumasında
    *    kullanılır; dış yanıta girmez. Saklanan (istemci beyanı) `mimeType` bilerek seçilmez.
    * Müvekkil indirme yardımcısı `getDocument` bu uç için KULLANILMAZ (principal'ı müvekkildir, nesne kapsamı taşımaz).
@@ -1459,7 +1460,7 @@ export class PortalService {
     if (typeof documentId !== "string" || !documentId) throw new NotFoundException("Belge bulunamadı");
     const doc = await this.prisma.portalDocument.findFirst({
       where: { id: documentId, tenantId },
-      select: { id: true, clientId: true, caseId: true, filePath: true },
+      select: { id: true, clientId: true, caseId: true, filePath: true, title: true, description: true, fileName: true },
     });
     if (!doc) throw new NotFoundException("Belge bulunamadı");
     try {
@@ -1468,6 +1469,7 @@ export class PortalService {
       if (error instanceof NotFoundException) throw new NotFoundException("Belge bulunamadı");
       throw error;
     }
+    await assertPortalDocumentFinanceVisible(this.prisma, tenantId, actorUserId, doc);
     return { id: doc.id, filePath: doc.filePath };
   }
 
