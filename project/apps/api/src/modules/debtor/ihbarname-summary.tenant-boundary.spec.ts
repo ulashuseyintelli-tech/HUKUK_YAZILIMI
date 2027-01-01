@@ -70,6 +70,7 @@ describe('ThirdPartyService.getIhbarnameSummary — tenant boundary (Gate-1)', (
         thirdParties: true,
         debtor: { select: { id: true, name: true } },
       },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
   });
 });

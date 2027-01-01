@@ -189,6 +189,7 @@ export async function loadCaseLiabilityContext(
   const caseDebtorRows = await db.caseDebtor.findMany({
     where: { caseId: input.caseId, case: { tenantId: input.tenantId } },
     select: { id: true, debtorId: true, lifecycleStatus: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
   const caseDebtors: SelectionCaseDebtor[] = caseDebtorRows.map((row) => ({
     caseDebtorId: row.id,

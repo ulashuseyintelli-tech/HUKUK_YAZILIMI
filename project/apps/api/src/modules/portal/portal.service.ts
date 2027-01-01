@@ -109,6 +109,7 @@ const CASE_DETAIL_SELECT = Prisma.validator<Prisma.CaseSelect>()({
   principalAmount: true,
   muvekkilNotu: true,
   debtors: {
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: {
       role: true,
       debtorLawyerName: true,
@@ -765,6 +766,7 @@ export class PortalService {
         workflowStage: true,
         createdAt: true,
         debtors: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           select: {
             debtor: { select: { name: true } },
           },

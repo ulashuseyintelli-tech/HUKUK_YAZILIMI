@@ -582,7 +582,7 @@ export class ExportImportService {
     const rows = await this.prisma.debtor.findMany({
       where,
       include: { debtorAddresses: limited ? { select: { id: true } } : addressRows(true), estateHeirs: true }, // R06b S26: kısıtlı profilde yalnız adres sayısı
-      orderBy: { [sortField]: direction },
+      orderBy: [{ [sortField]: direction }, { id: "asc" }],
     });
     await this.audit?.logInTransaction(this.prisma, {
       tenantId, action: "DEBTOR_EXPORT", entityType: "DEBTOR", userId: actorUserId,

@@ -352,6 +352,7 @@ export class ExpenseNotificationService {
             executionFileNumber: true,
             executionOffice: { select: { name: true } },
             debtors: {
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               select: {
                 debtor: {
                   select: {

@@ -578,6 +578,7 @@ export class ThirdPartyService {
         thirdParties: true,
         debtor: { select: { id: true, name: true } },
       },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
 
     const summary = {

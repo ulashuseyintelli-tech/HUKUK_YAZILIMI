@@ -231,7 +231,7 @@ export class StageTriggerService {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        debtors: true,
+        debtors: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         client: true,
       },
     });

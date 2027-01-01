@@ -104,3 +104,17 @@ export const statementDetail = {
   ...clientStatement,
   lines: { select: clientStatementLine, orderBy: statementLineOrder },
 } satisfies Prisma.ClientStatementSelect;
+
+/**
+ * Ödemenin kur dayanağı (`CollectionFxConversion`) okunabilir mi? Tam profilde hep; kısıtlı profilde rolün bugünkü hakkına bakılır
+ * (ek hak dosyası `scripts/f03-rights-r06-ek.sql` bu sütunları okunur yapabilir).
+ * `columns`: çağıranın okuduğu sütunlar (bağlantı sütunuyla); biri bile kapalıysa kayıt hiç istenmez, uç kapanmaz.
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CaseService.getCaseCollections().</remarks>
+ */
+export async function readsPaymentRates(db: Pick<Prisma.TransactionClient, '$queryRaw'>, columns: (keyof Prisma.CollectionFxConversionSelect)[]): Promise<boolean> {
+  if (!limited) return true;
+  const [row] = await db.$queryRaw<{ open: boolean }[]>`
+    SELECT bool_and(has_column_privilege('public."CollectionFxConversion"', name, 'SELECT')) AS "open"
+      FROM unnest(${['id', ...columns]}::text[]) AS name`;
+  return row?.open === true;
+}

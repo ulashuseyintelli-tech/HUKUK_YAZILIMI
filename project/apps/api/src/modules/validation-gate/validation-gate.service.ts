@@ -135,6 +135,7 @@ export class ValidationGateService implements OnModuleInit {
         debtor: { select: { id: true, name: true, debtorAddresses: { select: ADDRESS_SELECT } } },
         selectedAddress: { select: ADDRESS_SELECT },
       },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
     const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
@@ -449,6 +450,7 @@ export class ValidationGateService implements OnModuleInit {
         include: {
           client: true,
           debtors: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             include: {
               debtor: {
                 include: { debtorAddresses: addressRows(true), estateHeirs: true }

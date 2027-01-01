@@ -130,8 +130,31 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
     expect((await w.get(w.admin, reads()[0])).body.sends).toEqual([expect.objectContaining({ state: 'CLOSED', reason: 'Sentetik kapatma' })]);
     expect((await w.get(w.admin, reads()[1])).body.payments).toEqual([
       expect.objectContaining({ originalAmount: '333.17', completedAt: expect.any(String), blockedReason: null }),
-      expect.objectContaining({ originalAmount: '777.43', completedAt: null, blockedReason: 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED', correction: expect.objectContaining({ advanceBefore: '3300.00', advanceAfter: '2522.57' }) }),
+      expect.objectContaining({ originalAmount: '777.43', completedAt: null, blockedReason: 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED', correction: { note: expect.stringContaining('Avans tutarı bu kurulumda gösterilmez') } }),
     ]);
+    // Owner kararı 52-A: avans tutarı ek hakla da gizlidir (kullanılabilir 3.300,00; düzeltmeden sonra 2.522,57)
+    for (const path of [...reads(), `/cases/${seeded.caseId}/balance`]) expect([path, (await w.get(w.admin, path)).text]).toEqual([path, expect.not.stringMatching(/3\.?300[.,]00|2\.?522[.,]57|"(advanceBefore|advanceAfter|openAmount|fileNegative)"/)]);
+    // Çevrilmiş ödemenin kur dayanağı rolün gerçek hakkıyla okunur
+    const balance = async () => { const { body } = await w.get(w.admin, `/interest-engine/case/${seeded.caseId}/balance?asOfDate=2026-11-10`); return JSON.parse(plain(body)); };
+    const withRate = await balance();
+    expect(withRate.paymentsInScope).toContainEqual(expect.objectContaining({ amount: 100, currency: 'USD', convertedFrom: expect.objectContaining({ amount: 4200, currency: 'TRY', rate: 42 }) }));
+    // Hak yoksa yalnız dayanak düşer; hesaplanan tutarlar aynıdır
+    const rate = { operation: 'SELECT', table: 'CollectionFxConversion', column: 'rate' };
+    await revokeOne(rate);
+    expect(await balance()).toEqual({ ...withRate, paymentsInScope: withRate.paymentsInScope.map(({ convertedFrom: _from, ...row }: Record<string, unknown>) => row) });
+    await grantOne(rate);
+    // Tahsilat listesi aynı kaydı gösterir; okuduğu sütunlardan biri eksikse liste kapanmaz, yalnız kur kaydı düşer
+    const conversion = async () => {
+      const { status, body } = await w.get(w.admin, `/cases/${seeded.caseId}/collections`);
+      expect(status).toBe(200);
+      return body.find((row: { amount: unknown }) => Number(row.amount) === 4200).fxConversion;
+    };
+    expect(await conversion()).toMatchObject({ debtCurrency: 'USD', rateType: 'DOVIZ_SATIS', rateSource: 'Sentetik kur kaynağı', reversedAt: null });
+    for (const right of given.filter(({ table, column }) => table === 'CollectionFxConversion' && ['id', 'collectionId', 'debtAmount', 'debtCurrency', 'allocatedAmount', 'remainderAmount', 'rateType', 'rate', 'rateDate', 'rateSource', 'rateBasis', 'noRateOnPaymentDay', 'reversedAt'].includes(column))) {
+      await revokeOne(right);
+      expect([right.column, await conversion()]).toEqual([right.column, undefined]);
+      await grantOne(right);
+    }
     // 60.777,43 TL alacak − mahsup edilmiş iki 9.000 TL tahsilat
     expect((await w.get(w.admin, reads()[3])).body.data.balance.remainingPrincipal).toBe(42777.43);
     expect((await answers()).at(-1)).toMatch(/^hesap kaydı 200 .*"odemeKurlari":\[\{/);

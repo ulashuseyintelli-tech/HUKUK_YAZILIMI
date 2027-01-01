@@ -507,6 +507,7 @@ export class ClientInfoRequestService {
           take: 1,
         },
         debtors: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           include: { debtor: { select: { id: true, name: true, identityNo: true } } },
         },
       },
@@ -765,6 +766,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
             },
           },
           debtors: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             include: { debtor: { select: { id: true, name: true } } },
           },
         },

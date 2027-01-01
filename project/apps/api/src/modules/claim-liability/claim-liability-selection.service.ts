@@ -568,7 +568,7 @@ export class ClaimLiabilitySelectionService implements OnModuleInit {
       where: { id: caseId, tenantId },
       select: {
         id: true,
-        debtors: { select: { id: true, debtor: { select: { name: true } } } },
+        debtors: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, debtor: { select: { name: true } } } },
       },
     });
     if (!caseRow) throw new NotFoundException('Dosya bulunamadı');

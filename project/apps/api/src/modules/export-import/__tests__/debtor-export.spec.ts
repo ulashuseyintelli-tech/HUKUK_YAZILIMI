@@ -28,7 +28,7 @@ describe("ExportImportService — borçlu export (PR-D5-e)", () => {
     expect(args.where.riskLevel).toBe("YUKSEK");
     expect(args.where.OR).toBeDefined(); // search
     expect(args.where.debtorAddresses).toBeDefined(); // city
-    expect(args.orderBy).toEqual({ name: "asc" });
+    expect(args.orderBy).toEqual([{ name: "asc" }, { id: "asc" }]);
     expect(args.skip).toBeUndefined(); // sayfalama yok
     expect(args.take).toBeUndefined();
   });
@@ -40,7 +40,7 @@ describe("ExportImportService — borçlu export (PR-D5-e)", () => {
     await svc.exportDebtorsToExcel("t1", { type: "ALL", riskLevel: "ALL", sortBy: "evil", sortOrder: "asc" });
 
     const args = prisma.debtor.findMany.mock.calls[0][0];
-    expect(args.orderBy).toEqual({ createdAt: "desc" });
+    expect(args.orderBy).toEqual([{ createdAt: "desc" }, { id: "asc" }]);
     expect(args.where.type).toBeUndefined();
     expect(args.where.riskLevel).toBeUndefined();
   });

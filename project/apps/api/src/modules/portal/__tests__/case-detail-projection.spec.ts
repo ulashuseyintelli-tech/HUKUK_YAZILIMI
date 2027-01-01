@@ -35,6 +35,7 @@ const CASE_DETAIL_SELECT_SHAPE = {
   principalAmount: true,
   muvekkilNotu: true,
   debtors: {
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: {
       role: true,
       debtorLawyerName: true,
