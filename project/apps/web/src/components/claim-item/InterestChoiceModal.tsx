@@ -109,7 +109,7 @@ export function InterestChoiceModal(props: ModalProps) {
       {veri && !veri.kind && <p className="text-xs">{veri.reason}</p>}
       {veri && !veri.kind && veri.contractRateUnknown && (
         <p className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
-          Sözleşmenin asıl oranı bilinmiyor: kayıtta yazılı değil ya da kalemin oranı seçimden sonra değiştirilmiş. Sözleşmeyi denetleyin; orada yazılı oranı aşağıda bildirip karşılaştırın.
+          Sözleşmenin asıl oranı bilinmiyor: kayıtta yazılı değil ya da kalemin oranı seçimden sonra değiştirilmiş. Sözleşmeyi denetleyin{veri.contractRateInput ? "; orada yazılı oranı aşağıda bildirip karşılaştırın." : ". Sınır yeniden ölçülene kadar faiz seçimi yenilenemez."}
         </p>
       )}
       {(veri?.contractRateInput || (okumaHatasi && bildirilen.metin)) && (

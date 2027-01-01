@@ -243,6 +243,10 @@ export class ClaimItemService {
       throw new BadRequestException('Tahsilat yapılmış kalemde kalem tipi (itemType) değiştirilemez.');
     }
 
+    if (existing.interestChoice && this.interestChoice) {
+      await this.interestChoice.assertMandatoryLimit(tenantId, existing, this.stripUndefined({ ...dto }), normalizedPatch);
+    }
+
     const updateData: any = {};
     if (dto.itemType) updateData.itemType = dto.itemType;
     if (dto.amount !== undefined) Object.assign(updateData, claimItemNormalUpdateAmounts(dto.amount));
@@ -339,8 +343,6 @@ export class ClaimItemService {
       const derived = await this.interestChoice.derivePatch(tenantId, actorUserId, existing, patch);
       for (const key of Object.keys(patch)) delete patch[key];
       Object.assign(patch, derived);
-    } else if (existing.interestChoice && this.interestChoice) {
-      await this.interestChoice.assertMandatoryLimit(tenantId, existing, patch);
     }
     await this.normalizeRateRecords(tenantId, existing, patch, database);
     normalizeFeeDay(patch, patch.itemType ?? existing.itemType, turkeyCalendarDate(new Date()));
@@ -350,6 +352,10 @@ export class ClaimItemService {
       patch,
       this.normalizePatchForIntent(this.normalizeInterestPatch(patch, existing, actorUserId)),
     );
+    // Denetim, sunucunun türettiği tür ve oranla (ör. yalnız eski tür adı gönderildiğinde), yazılacak son hâl üzerinde yapılır
+    if (!('interestChoice' in patch) && existing.interestChoice && this.interestChoice) {
+      await this.interestChoice.assertMandatoryLimit(tenantId, existing, patch, proposedPatch);
+    }
     const gateResult = await this.requireClaimItemWriterRouter().evaluateHuman(
       {
         operation: 'UPDATE',

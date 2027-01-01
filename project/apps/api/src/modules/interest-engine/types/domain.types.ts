@@ -67,6 +67,17 @@ export const TBK100_ALLOCATION_ORDER: (AncillaryType | 'INTEREST' | 'PRINCIPAL')
 
 const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
 
+const InterestChoiceSchema = z.object({
+  kind: z.enum(['TTK1530_AVANS', 'TBK_SINIR']),
+  chosen: z.enum(['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI', 'KAYITLI_ORAN', 'KALEMDEKI_ORAN']),
+  bothMerchants: z.boolean().nullable(),
+  rateKind: z.enum(['AKDI', 'TEMERRUT']).nullable(),
+  maxRatePercent: z.number().nullable(),
+  measuredOn: z.string().regex(isoDateRegex).optional(),
+  legalRatePercent: z.number().optional(),
+  appliedRateSchedule: z.array(z.object({ kind: z.enum(['AKDI', 'TEMERRUT', 'DOVIZ_BANKA', 'MEVDUAT_BANKA']), annualRatePercent: z.number() })).optional(),
+});
+
 export const ClaimBucketSchema = z.object({
   id: z.string().min(1),
   amount: z.number().positive(),
@@ -121,17 +132,7 @@ export const ClaimBucketSchema = z.object({
     })
     .optional(),
   /** Avukatın kayıtlı faiz seçimi. Kural: calc-prep/interest-choice.ts. */
-  interestChoice: z
-    .object({
-      kind: z.enum(['TTK1530_AVANS', 'TBK_SINIR']),
-      chosen: z.enum(['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI', 'KAYITLI_ORAN', 'KALEMDEKI_ORAN']),
-      bothMerchants: z.boolean().nullable(),
-      rateKind: z.enum(['AKDI', 'TEMERRUT']).nullable(),
-      maxRatePercent: z.number().nullable(),
-      measuredOn: z.string().regex(isoDateRegex).optional(),
-      legalRatePercent: z.number().optional(),
-    })
-    .optional(),
+  interestChoice: InterestChoiceSchema.extend({ limitChoice: InterestChoiceSchema.nullable().optional() }).optional(),
   // Strategy selection hint
   claimType: z.string().optional(), // e.g., 'CEK', 'BONO', 'POLICE', 'KIRA', etc.
   // PR-X1: cost-inclusive balance — masraf (costs) ve fer'i (ancillaries) slotları.

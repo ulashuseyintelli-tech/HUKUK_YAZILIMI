@@ -9,10 +9,14 @@ import {
   CONTRACT_RATE_KINDS,
   LIMIT_FACTOR,
   LOWER_TO_CHECKED,
+  carriedLimitChoice,
+  checkedLimitExceeded,
+  checkedLimitText,
   choiceReason,
+  contractRates,
   exceededLimits,
-  exceedsCheckedLimit,
   isWrittenRate,
+  limitChoiceOf,
   limitMeasureChanged,
   parseInterestChoice,
   percentText,
@@ -95,12 +99,15 @@ const limitError = (over: ExceededLimit): BadRequestException =>
  * aykırı gün yazmaya götürür. Ret metinleri bu cümleyle, o durumda neyin açık olduğunu da söyler.
  */
 const KEEP_TRUE_DAY = 'Faizin gerçekten başladığı gün kalemde zaten yazılıysa o günü değiştirmeyin';
+const WITHIN_LIMITS = 'Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor';
+const UNKNOWN_CONTRACT_RATE = 'sözleşmedeki asıl oran bilinmediğinden ikinci hesap yapılamadı';
 /** Kalemin yazılı sözleşme oranları: çizelge varsa çizelge, yoksa tek oran. */
 const writtenRatesOf = (item: any) => {
   const rows = parseClaimRateSchedule(item.interestRateSchedule, item.currency);
   const single = rows.length === 0;
   const fixed = toNum(item.interestRate);
-  const interestType = mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode;
+  // Türü boş kalemde yazılı oran ancak sözleşme faizi olarak işleyebilir
+  const interestType = item.interestTypeCode ? (mapPersistedInterestTypeCode(item.interestTypeCode) as InterestTypeCode) : InterestTypeCode.CONTRACTUAL;
   const highest = Math.max(single ? (fixed as number) : 0, ...rows.filter((row) => !isBankRate(row.kind)).map((row) => row.annualRatePercent));
   return { rows, single, fixed, highest, source: { interestType, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) } };
 };
@@ -111,10 +118,11 @@ type WrittenRates = ReturnType<typeof writtenRatesOf>;
  *
  * <remarks>Çağrıldığı yerler: assertMandatoryLimit() (elle yazma), plan() (karşılaştırma ve seçim)</remarks>
  */
-const checkedLimitError = (next: WrittenRates, checked: WrittenRates, choice: InterestChoice, unknown: string, kind: ContractRateKind | null = null): BadRequestException | null => {
-  const sameKind = exceedsCheckedLimit(next.source, choice, checked.source);
-  if (!sameKind && !(kind && exceedsCheckedLimit(next.source, choice, checked.source, kind))) return null;
-  const basis = percentText((choice.maxRatePercent ?? 0) / 100);
+const checkedLimitError = (next: WrittenRates, choice: InterestChoice, unknown: string, kind: ContractRateKind | null = null): BadRequestException | null => {
+  const sameKind = checkedLimitExceeded(next.source, choice);
+  const over = sameKind ?? (kind && checkedLimitExceeded(next.source, choice, kind));
+  if (!over) return null;
+  const basis = checkedLimitText(choice, over);
   return new BadRequestException({
     code: 'EMREDICI_SINIR_ASILAMAZ',
     message: `${sameKind || !kind
@@ -278,6 +286,7 @@ export class ClaimInterestChoiceService {
     const now = new Date();
     const asOfDate = turkeyCalendarDate(now);
     const { alternatives } = await this.alternatives(tenantId, item.id, asOfDate, stated);
+    const limitChoice = limit ? undefined : carriedLimitChoice(parseInterestChoice(item.interestChoice));
     const choice: InterestChoice = {
       kind: plan.kind,
       chosen: chosen.code,
@@ -288,6 +297,7 @@ export class ClaimInterestChoiceService {
       maxRatePercent: limit ? chosen.ratePercent : null,
       ...plan.measure,
       ...plan.rates(chosen),
+      ...(limitChoice === undefined ? {} : { limitChoice }),
       asOfDate,
       compared: alternatives.filter((row) => !row.rateKind || row.rateKind === rateKind).map(({ code, interest }) => ({ code, interest })),
       decidedById: actorUserId,
@@ -300,30 +310,36 @@ export class ClaimInterestChoiceService {
    * İşin iki tarafın ticari işi olmadığı kaydedilmiş kalemde oran, sonraki olağan değişiklikle de emredici sınırın üstüne
    * çıkarılamaz. Sınırın ölçü günü sonradan belirsizleşmişse (ikinci alacak eklendi, işlemiş faiz kaydının günü silindi) seçimin
    * denetlediği orandan yükseği de yazılamaz; belirsizlik sınırı gevşetmez. Ticari iş beyan edilmiş kalemde sınır emredici
-   * değildir, yazım durdurulmaz (hesaptaki karşılığı: mandatoryLimitStop).
+   * değildir, yazım durdurulmaz (hesaptaki karşılığı: mandatoryLimitStop). Kalemin türü sabit oran istemese de yazılan akdi ve
+   * temerrüt satırları denetlenir: tür sonra geri çevrilebilir, akdi satır öbür türlerde de işleyebilir.
    *
-   * <remarks>Çağrıldığı yerler: ClaimItemService.updateFromUser() → PUT /claim-items/:id</remarks>
+   * @param patch Kullanıcının değiştirdiği alanlar; denetim yalnız orana, türe, para birimine ya da güne dokunulduğunda yapılır.
+   * @param written Kaleme gerçekten yazılacak alanlar (sunucunun türettiği tür ve oran dahil).
+   *
+   * <remarks>Çağrıldığı yerler: ClaimItemService.updateFromUser() → PUT /claim-items/:id; ClaimItemService.update() (sistem yolu)</remarks>
    */
-  async assertMandatoryLimit(tenantId: string, item: any, patch: Record<string, unknown>): Promise<void> {
-    const choice = parseInterestChoice(item.interestChoice);
-    if (choice?.kind !== 'TBK_SINIR' || choice.bothMerchants) return;
-    if (!['interestTypeCode', 'interestType', 'interestRate', 'interestRateSchedule', 'issueDate', 'interestStartDate'].some((field) => field in patch)) return;
-    const next = { ...item, ...patch };
-    if (next.currency !== 'TRY' || !next.interestTypeCode) return;
-    let written: ReturnType<typeof writtenRatesOf>;
+  async assertMandatoryLimit(tenantId: string, item: any, patch: Record<string, unknown>, written: Record<string, unknown> = patch): Promise<void> {
+    const choice = limitChoiceOf(parseInterestChoice(item.interestChoice));
+    if (!choice || choice.bothMerchants) return;
+    if (!['currency', 'interestTypeCode', 'interestType', 'interestRate', 'interestRateSchedule', 'issueDate', 'interestStartDate'].some((field) => field in patch)) return;
+    const next = { ...item, ...written };
+    if (next.currency !== 'TRY') return;
+    // Faizsiz kalemde oran işlemez; yeni satır yazılıyorsa yine denetlenir
+    if (next.interestAccrualStatus === 'NO_INTEREST' && !('interestRateSchedule' in patch)) return;
+    let rates: WrittenRates;
     try {
-      written = writtenRatesOf(next);
+      rates = writtenRatesOf(next);
     } catch (error) {
       if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
       throw error;
     }
-    if (!requiresFixedRate(written.source.interestType)) return;
+    if (contractRates(rates.source).length === 0) return;
     const measured = await this.legalRateAtBirth(tenantId, next);
     const unknown = measured.unknown;
-    const overChecked = unknown ? checkedLimitError(written, writtenRatesOf(item), choice, unknown) : null;
+    const overChecked = unknown ? checkedLimitError(rates, choice, unknown) : null;
     if (overChecked) throw overChecked;
     if (measured.legalRate === null) return;
-    const [over] = exceededLimits(written.source, measured.legalRate, choice.rateKind);
+    const [over] = exceededLimits(rates.source, measured.legalRate, choice.rateKind);
     if (over) throw limitError(over);
   }
 
@@ -391,17 +407,20 @@ export class ClaimInterestChoiceService {
     const { single, source } = current;
     const measured = await this.legalRateAtBirth(tenantId, item);
     const { legalRate, day: measuredOn, unknown } = measured;
-    const recordedChoice = parseInterestChoice(item.interestChoice);
-    if (unknown && recordedChoice?.kind === 'TBK_SINIR' && !recordedChoice.bothMerchants && exceedsCheckedLimit(source, recordedChoice)) {
-      return { reason: `Yazılı oran, kayıtlı faiz seçiminde denetlenen sınırı aşıyor ve sınır yeniden ölçülemedi: ${unknown} ${LOWER_TO_CHECKED}` };
-    }
-    if (legalRate === null || measuredOn === null || (unknown && !measured.sameDayClaim)) return { reason: `Sözleşme oranının sınırı ölçülemedi: ${unknown}` };
-    // Sınır başka güne göre ölçülmeye başladıysa oran yeni sınırın içinde kalsa da seçim yenilenir; yoksa duran hesap açılamaz
-    const renew = !unknown && limitMeasureChanged(recordedChoice, measuredOn, legalRate);
-    const previous = recordedChoice?.kind === 'TBK_SINIR' ? recordedChoice : null;
+    const previous = limitChoiceOf(parseInterestChoice(item.interestChoice));
     const history = rateHistory(current, previous);
     const others = without(history, [current]);
     const rateSchedules = [...(single ? [] : [current.rows]), ...others.schedules];
+    // Seçimin yenilenemediği hâllerde de asıl oranın bilinmediği bildirilir; bildirilecek yeni oran orada bir şey değiştirmez
+    const closed = (rates: WrittenRates | null): ContractRateState => ({ contractRateUnknown: !rates, contractRateInput: null, earlierRatePercents: others.percents, rateSchedules });
+    if (unknown && previous && !previous.bothMerchants && checkedLimitExceeded(source, previous)) {
+      return { reason: `Yazılı oran, kayıtlı faiz seçiminde denetlenen sınırı aşıyor ve sınır yeniden ölçülemedi: ${unknown} ${LOWER_TO_CHECKED}`, state: closed(contractRatesOf(item, current, previous)) };
+    }
+    if (legalRate === null || measuredOn === null || (unknown && !measured.sameDayClaim)) {
+      return { reason: `Sözleşme oranının sınırı ölçülemedi: ${unknown}`, state: closed(contractRatesOf(item, current, previous)) };
+    }
+    // Sınır başka güne göre ölçülmeye başladıysa oran yeni sınırın içinde kalsa da seçim yenilenir; yoksa duran hesap açılamaz
+    const renew = !unknown && limitMeasureChanged(previous, measuredOn, legalRate);
     const declaredContract = statedContractRates(item, current, rateSchedules, stated);
     if (declaredContract && !previous) throw new BadRequestException('Kalemde faiz seçimi kaydı yok; sözleşmedeki oranı kalemin oranına yazın.');
     const contract = declaredContract ?? contractRatesOf(item, current, previous);
@@ -410,15 +429,20 @@ export class ClaimInterestChoiceService {
     const held = unknown && previous && !previous.bothMerchants ? { previous, unknown } : null;
     const notRenewable: NoPlan = {
       code: 'EMREDICI_SINIR_ASILAMAZ',
+      state: closed(contract),
       reason: `Sınır yeniden ölçülemediğinden faiz seçimi yenilenemez: ${unknown} ${KEEP_TRUE_DAY}: kalem kayıtlı oranla hesaplanmaya devam eder ve oran düşürülebilir; ` +
         'önceki seçimdeki ticari iş beyanı ölçü kesinleşene kadar değiştirilemez.',
     };
     if (held && !overLimit(current)) {
-      return overLimit(contract) ? notRenewable : { reason: 'Kalemdeki oran Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.' };
+      if (overLimit(contract)) return notRenewable;
+      return {
+        reason: contract ? `Kalemdeki oran ${WITHIN_LIMITS}; ikinci hesap yok.` : `Kalemdeki oran ${WITHIN_LIMITS}; ${UNKNOWN_CONTRACT_RATE} ve faiz seçimi sınır yeniden ölçülene kadar yenilenemez: ${unknown}`,
+        state: closed(contract),
+      };
     }
     const state: ContractRateState = { contractRateUnknown: !contract, contractRateInput: !previous ? null : single ? 'ORAN' : 'CIZELGE', earlierRatePercents: others.percents, rateSchedules };
     if (!overLimit(current) && !overLimit(contract) && !renew && !declaredContract) {
-      return { reason: `${contract ? 'Sözleşme oranı' : 'Kalemdeki oran'} Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.`, state };
+      return { reason: contract ? `Sözleşme oranı ${WITHIN_LIMITS}; ikinci hesap yok.` : `Kalemdeki oran ${WITHIN_LIMITS}; ${UNKNOWN_CONTRACT_RATE}.`, state };
     }
 
     const limitPercent = (kind: ContractRateKind): number => percentOf(legalRate * LIMIT_FACTOR[kind].factor);
@@ -460,7 +484,7 @@ export class ClaimInterestChoiceService {
       options.push({ code, rateKind: null, ratePercent: current.highest, ...ratesAs(current, declared(code, null, current.highest)) });
     }
     const ratesOf = ({ patch }: Plan['options'][number]): WrittenRates => writtenRatesOf({ ...item, ...patch });
-    const overChecked: Plan['overChecked'] = (option, kind) => (held ? checkedLimitError(ratesOf(option), current, held.previous, held.unknown, kind) : null);
+    const overChecked: Plan['overChecked'] = (option, kind) => (held ? checkedLimitError(ratesOf(option), held.previous, held.unknown, kind) : null);
     // Geriye yalnız kalemde duran oran kalıyorsa karşılaştırılacak ikinci hesap yoktur
     if (held && options.every((option) => overChecked(option, option.rateKind) !== null || sameRates(ratesOf(option), current))) return notRenewable;
     return {

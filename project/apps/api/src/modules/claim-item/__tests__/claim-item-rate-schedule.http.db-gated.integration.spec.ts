@@ -339,6 +339,83 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       expect(await total()).toBeLessThan(before as number);
     });
 
+    /** İstek kabul edilirse ikinci kişi onaylar; edilmezse ret kodu döner ve kalem değişmez. */
+    const attempt = async (f: Fixture, body: Record<string, unknown>) => {
+      const before = await row(f.claimItemId);
+      const res = await put(f, body);
+      if (res.status !== 200) {
+        expect(await row(f.claimItemId)).toEqual(before);
+        return res.body.code ?? res.body.message;
+      }
+      await approvals.approve(res.body.data.approvalRequestId, f.approverUserId);
+      return 'YAZILDI';
+    };
+    const interestOf = async (f: Fixture) => {
+      const got = (await app.get(CaseBalanceService).computeCaseBalance(f.tenantId, f.caseId, '2025-07-01')).currencyResults[0];
+      return got.skippedReason ?? Math.round((got.result?.segments ?? []).filter((s) => s.claimBucketId === f.claimItemId).reduce((sum, s) => sum + s.segmentInterest, 0) * 100) / 100;
+    };
+    const toTtk = { interestTypeCode: 'TTK_1530', ttk1530Terms: ttk };
+    const back = (interestRate: number) => ({ interestTypeCode: 'CONTRACTUAL', interestRate, ttk1530Terms: null });
+    const refusal = 'EMREDICI_SINIR_ASILAMAZ';
+
+    it.each(['kesin', 'belirsiz'])('ölçü %s: TTK 1530 seçimiyle dolaşılıp dönülünce de denetlenen sınırı aşan oran yazılamaz; yazılmışsa işletilmez', async (measure) => {
+      let f: Fixture;
+      if (measure === 'belirsiz') ({ f } = await undecided('ttk-dolambac', { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' }));
+      else {
+        f = await fixture('ttk-kesin', { ...contract, amount: 177_777.43, originalAmount: 177_777.43, demandedAmount: 177_777.43, interestRate: 100 });
+        await legalRate(f.tenantId);
+        await approve(f, { interestChoice: { ...reasoned, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'TEMERRUT' } });
+      }
+      const before = await interestOf(f);
+      // 177.777,43 × 181 / 365 × %48 · 177.777,43 × 30 / 365 × %48
+      expect(before).toBe(measure === 'kesin' ? 42_315.9 : 7_013.68);
+      const log: unknown[] = [];
+      for (const body of [toTtk, { interestChoice: { ...reasoned, chosen: 'AVANS' } }, back(100), { interestChoice: { ...reasoned, chosen: 'TTK_1530' } }, back(100), back(58.8), back(48)]) log.push(await attempt(f, body));
+      expect(log).toEqual(['YAZILDI', 'YAZILDI', refusal, 'YAZILDI', refusal, refusal, 'YAZILDI']);
+      const saved = await row(f.claimItemId);
+      expect([Number(saved.interestRate), saved.interestChoice]).toEqual([48, expect.objectContaining({ kind: 'TTK1530_AVANS', limitChoice: expect.objectContaining({ kind: 'TBK_SINIR', bothMerchants: false, maxRatePercent: 48 }) })]);
+      expect(await interestOf(f)).toBe(before);
+      await prisma.claimItem.update({ where: { id: f.claimItemId }, data: { interestRate: 100 } });
+      expect(await interestOf(f)).toBe('INTEREST_UNRESOLVED');
+    });
+
+    it('ölçü belirsizken çizelgenin satırı başka faiz türü altında ya da üç adımda yükseltilemez; kayda girmişse hesap durur', async () => {
+      const line = (kind: string, annualRatePercent: number, validFrom: string, validTo: string | null) => ({ kind, validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik m.7' });
+      const rows = (akdi: number, temerrut: number) => [line('AKDI', akdi, '2025-02-01', '2025-06-10'), line('TEMERRUT', temerrut, '2025-06-11', null)];
+      const { f, first } = await undecided('cizelge-dolambac', { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE', interestRateSchedule: rows(100, 100).map((r) => ({ ...r, currency: 'TRY' })) });
+      expect((first.after.interestRateSchedule as any[]).map((r) => r.annualRatePercent)).toEqual([36, 48]);
+      const before = await interestOf(f);
+      const log: unknown[] = [];
+      for (const body of [
+        { interestRateSchedule: rows(44.1, 48) },
+        { interestTypeCode: 'LEGAL_3095', interestRateSchedule: rows(48, 48) },
+        { interestTypeCode: 'LEGAL_3095' },
+        { interestRateSchedule: rows(48, 48) },
+        { interestTypeCode: 'CONTRACTUAL', interestRate: 48, interestRateSchedule: rows(44.1, 58.8) },
+        { interestTypeCode: 'CONTRACTUAL', interestRate: 48 },
+      ]) log.push(await attempt(f, body));
+      expect(log).toEqual([refusal, refusal, 'YAZILDI', refusal, refusal, 'YAZILDI']);
+      expect(await interestOf(f)).toBe(before);
+      await prisma.claimItem.update({ where: { id: f.claimItemId }, data: { interestRateSchedule: rows(44.1, 58.8).map((r) => ({ ...r, currency: 'TRY' })) } });
+      expect(await interestOf(f)).toBe('INTEREST_UNRESOLVED');
+    });
+
+    it('faizi belirsize çevirip eski tür adıyla geri yazmak, başlangıcı ya da faizsizlik beyanını araya sokmak da sınırı aşırmaz', async () => {
+      const { f } = await undecided('tur-dolambac', { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+      const start = { interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE', interestAccrualStatus: 'ACCRUES' };
+      const rows = [{ kind: 'AKDI', validFrom: '2025-02-01', validTo: null, annualRatePercent: 100, sourceReference: 'Sentetik m.7' }];
+      const cleared = { interestTypeCode: null, interestType: null, interestRate: null };
+      const log: unknown[] = [];
+      for (const body of [
+        { interestAccrualStatus: 'UNKNOWN', ...cleared }, { interestRateSchedule: rows },
+        { ...start, interestType: 'SABIT', interestRate: 100 }, { ...start, interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 100 },
+        { interestAccrualStatus: 'NO_INTEREST', ...cleared, interestStartDate: null, interestStartDateProvenance: null, noInterestReason: 'Sentetik beyan' }, { interestRateSchedule: rows },
+        { ...start, interestType: 'SABIT', interestRate: 58.8 }, { ...start, interestType: 'SABIT', interestRate: 48 },
+      ]) log.push(await attempt(f, body));
+      expect(log).toEqual(['YAZILDI', refusal, refusal, refusal, 'YAZILDI', refusal, refusal, 'YAZILDI']);
+      expect(await interestOf(f)).toBe(7_013.68);
+    });
+
     it('iki hesap okunur, okuma yazmaz; sınırdaki oran iki kişi onayıyla yazılır; sonra sınır üstü oran yazılamaz', async () => {
       const f = await fixture('secim', contract);
       await legalRate(f.tenantId);
