@@ -172,9 +172,13 @@ export class RemainingMoneyWrites {
     'masraf talebi': { table: 'ExpenseRequest', refused: 403, prepare: async () => this.send('post', '/expense-requests', this.expense()) },
     'büronun karşıladığı masraf': { table: 'ExpenseRequest', refused: 403, prepare: async () => this.send('post', '/expense-requests', this.expense({ paidByLawyer: true })) },
     'paketten masraf talebi': {
-      table: 'ExpenseRequest', refused: 403, prepare: async () => this.send('post', '/expense-requests/from-package', this.expense({
-        packageCode: 'TEBLIGAT', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik gider', suggestedAmount: 300, finalAmount: 91.17 }],
-      })),
+      table: 'ExpenseRequest', refused: 403, prepare: async () => async () => {
+        // Öneri istek anında borçlu sayısından kurulur: aynı dosyadaki öteki yazımlar borçlu ekleyince sabit tutar eski kalır ve yazım hiç ölçülmez.
+        const debtors = await this.db.caseDebtor.count({ where: { caseId: this.c.caseId } });
+        return this.send('post', '/expense-requests/from-package', this.expense({
+          packageCode: 'TEBLIGAT', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik gider', suggestedAmount: 300 * (debtors || 1), finalAmount: 91.17 }],
+        }))();
+      },
     },
     'açılış masraf seti': { table: 'ExpenseRequest', refused: 403, prepare: async () => {
       await this.db.case.update({ where: { id: this.c.caseId }, data: { principalAmount: 10_000 } }); // açılış seti asıl alacak ister
