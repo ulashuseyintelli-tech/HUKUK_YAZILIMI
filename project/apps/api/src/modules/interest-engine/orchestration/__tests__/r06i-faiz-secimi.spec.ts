@@ -778,4 +778,236 @@ describe('S23-A: ölçü günü belirsizken yeni seçim, önceki seçimde denetl
     expect(await pick(items, { bothMerchants: true })).toMatchObject({ interestRate: 58.8 });
     expect(await pick(items, { bothMerchants: true, chosen: 'YAZILI_ORAN' })).toMatchObject({ interestRate: 100 });
   });
+
+  describe('denetlenen sınır başka tür seçimle ve kalemin sonraki satırlarıyla kaybolmaz', () => {
+    const terms = { ...TERMS, basis: 'FATURA', basisDate: '2026-09-01', sourceReference: 'Sentetik fatura 7' };
+    type Row = Record<string, unknown>;
+    /** Adımları sırayla dener: yazım denetiminden geçen adım kaleme işlenir, geçmeyen adımın ret kodu döner. */
+    const walk = async (start: Row, others: Row[], steps: Row[]) => {
+      let item = start;
+      const log: string[] = [];
+      for (const step of steps) {
+        const run = of([item, ...others]);
+        try {
+          const patch = 'interestChoice' in step ? await run.derivePatch('t1', 'u1', item, step) : step;
+          if (!('interestChoice' in step)) await run.assertMandatoryLimit('t1', item, patch);
+          item = { ...item, ...patch };
+          log.push('YAZILDI');
+        } catch (error) {
+          log.push((error as { response?: { code?: string } }).response?.code ?? String(error));
+        }
+      }
+      return { item, log };
+    };
+    const computed = async (items: Row[]) => balance({ items, rates, caseRow: FILING } as never, '2027-07-15');
+    const toTtk = { interestTypeCode: 'TTK_1530', interestRate: null, ttk1530Terms: terms };
+    const choose = (chosen: string) => ({ interestChoice: { ...REASON, chosen } });
+    const back = (interestRate: number, extra: Row = {}) => ({ interestTypeCode: 'CONTRACTUAL', interestRate, ttk1530Terms: null, ...extra });
+    const refusal = 'EMREDICI_SINIR_ASILAMAZ';
+
+    it.each([['kesin', [recorded]], ['belirsiz', [second, recorded]]])('ölçü %s: TTK 1530 seçimine geçip dönen kalemde aşan oran yazılamaz, yazılmışsa işletilmez; sınırdaki oran yazılır', async (_ad, others) => {
+      const first = await firstChoice();
+      for (const detour of [[choose('AVANS')], [choose('TTK_1530')], [choose('AVANS'), choose('TTK_1530')]]) {
+        const { item, log } = await walk(first, others, [toTtk, ...detour, back(100), back(58.8), back(48)]);
+        expect(log).toEqual(['YAZILDI', ...detour.map(() => 'YAZILDI'), refusal, refusal, 'YAZILDI']);
+        expect(item).toMatchObject({ interestRate: 48, interestChoice: { kind: 'TTK1530_AVANS', limitChoice: { kind: 'TBK_SINIR', bothMerchants: false, maxRatePercent: 48, contractRatePercent: 100 } } });
+        expect((await computed([item, ...others])).currencyResults[0].result).not.toBeNull();
+        const over = await computed([{ ...item, interestRate: 100 }, ...others]);
+        expect(over.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+        expect(codes(over)).toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+      }
+    });
+
+    it('ölçü belirsizken TTK 1530 dolambacından sonra ticari iş beyanına da geçilemez; ölçü kesinken sözleşmenin asıl oranı yine sunulur', async () => {
+      const first = await firstChoice();
+      const detour = [toTtk, choose('AVANS'), back(48)];
+      const unclear = await walk(first, [second, recorded], [...detour, { interestChoice: { ...body, chosen: 'KAYITLI_ORAN', bothMerchants: true } }, { interestChoice: body }]);
+      expect(unclear.log).toEqual(['YAZILDI', 'YAZILDI', 'YAZILDI', refusal, refusal]);
+      const { item } = await walk(first, [recorded], detour);
+      expect(await offered([item, recorded])).toMatchObject({ kind: 'TBK_SINIR', contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 100 }, { ratePercent: 36 }, { ratePercent: 48 }] });
+    });
+
+    it('ticari iş beyanlı ya da hiç sınır seçimi yapılmamış kalemde TTK 1530 seçiminden dönüş bugünkü gibi yalnız uyarı verir', async () => {
+      for (const start of [await firstChoice({ bothMerchants: true }), base()]) {
+        const { item, log } = await walk(start, [recorded], [toTtk, choose('AVANS'), back(100)]);
+        expect(log).toEqual(['YAZILDI', 'YAZILDI', 'YAZILDI']);
+        expect((item.interestChoice as Row).limitChoice).toBeNull();
+        const got = await computed([item, recorded]);
+        expect(got.currencyResults[0].result).not.toBeNull();
+        expect(codes(got)).toContain('CONTRACT_RATE_ABOVE_LIMIT');
+      }
+    });
+
+    it('önceki sınır seçimini taşıyıp taşımadığı bilinmeyen eski TTK 1530 kaydında aşan oran, sınır seçimi yapılana kadar işletilmez', async () => {
+      const { item } = await walk(base(), [recorded], [toTtk, choose('AVANS'), back(100)]);
+      const { limitChoice: _unwritten, ...old } = item.interestChoice as Row;
+      const legacy = { ...item, interestChoice: old };
+      const stopped = await computed([legacy, recorded]);
+      expect(stopped.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+      expect(stopped.diagnostics.perCurrency.map((d) => d.message).join()).toContain('"Faiz karşılaştırması" ile');
+      expect((await computed([{ ...legacy, interestRate: 30 }, recorded])).currencyResults[0].result).not.toBeNull();
+      for (const pickBody of [body, { ...body, chosen: 'YAZILI_ORAN', bothMerchants: true }]) {
+        const opened = await walk(legacy, [recorded], [{ interestChoice: pickBody }]);
+        expect([opened.log, (await computed([opened.item, recorded])).currencyResults[0].result === null]).toEqual([['YAZILDI'], false]);
+      }
+      // Bilinmeyen kayıt yeniden TTK seçimiyle "önceki seçim yok"a dönüşmez
+      const again = await walk(legacy, [recorded], [toTtk, choose('AVANS')]);
+      expect('limitChoice' in (again.item.interestChoice as Row)).toBe(false);
+    });
+
+    it('çizelgede kanuni ya da avans türüne geçilip satır yükseltilemez; dönüşte de denetlenen satır sınırı aşılmaz', async () => {
+      const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+      for (const others of [[second, recorded], [recorded]]) {
+        for (const interestTypeCode of ['LEGAL_3095', 'COMMERCIAL_AVANS_3095_2_2', null]) {
+          const { item, log } = await walk(first, others, [
+            { interestTypeCode, interestRate: null, interestRateSchedule: schedule(48, 48) },
+            { interestTypeCode, interestRate: null },
+            { interestRateSchedule: schedule(48, 48) },
+            { interestTypeCode: 'CONTRACTUAL', interestRate: 48, interestRateSchedule: schedule(44.1, 58.8) },
+            { interestTypeCode: 'CONTRACTUAL', interestRate: 48, interestRateSchedule: schedule(36, 48) },
+          ]);
+          expect(log).toEqual([refusal, 'YAZILDI', refusal, refusal, 'YAZILDI']);
+          expect((item.interestRateSchedule as Row[]).map((row) => row.annualRatePercent)).toEqual([36, 48]);
+          expect((await computed([item, ...others])).currencyResults[0].result).not.toBeNull();
+        }
+      }
+    });
+
+    it('satırlar başka yoldan yükseltilmiş olsa da hesap seçim kaydındaki sınırla durur', async () => {
+      const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+      const raised: Array<[string, Row[]]> = [['CONTRACTUAL', schedule(44.1, 58.8)], ['CONTRACTUAL', schedule(44.1, 48)], ['LEGAL_3095', [{ ...schedule(48, 48)[0], validTo: '2027-03-31' }]]];
+      for (const [interestTypeCode, interestRateSchedule] of raised) {
+        const got = await computed([{ ...first, interestTypeCode, interestRateSchedule }, second, recorded]);
+        expect([interestTypeCode, got.currencyResults[0].result]).toEqual([interestTypeCode, null]);
+        expect(codes(got)).toContain('CONTRACT_RATE_OVER_MANDATORY_LIMIT');
+      }
+      // Oran düşürülüp yeniden denetlenen sınıra çıkarılabilir
+      expect((await walk(first, [second, recorded], [{ interestRateSchedule: schedule(20, 30) }, { interestRateSchedule: schedule(44.1, 48) }, { interestRateSchedule: schedule(36, 48) }])).log).toEqual(['YAZILDI', refusal, 'YAZILDI']);
+    });
+
+    describe('sözleşme faizi dışındaki türde yalnız gerçekten işleyen akdi satır ölçülür', () => {
+      const avans = (percent: number) => rate('av', '2024-01-01', null, percent, 'COMMERCIAL_AVANS_3095_2_2');
+      const older = rate('k0', '2006-01-01', '2024-05-31', 9);
+      const open = [{ ...schedule(36, 48)[0], validTo: null }];
+      /** İşlemiş faiz kaydı %9 kanuni oranlı güne çekilir; sınır %13,5 / %18'e iner. */
+      const earlier = { ...recorded, interestStartDate: day('2024-05-01') };
+      const read = (item: Row, own: typeof rates, others: Row[] = [earlier]) => balance({ items: [item, ...others], rates: own, caseRow: FILING } as never, '2027-07-15');
+
+      it.each([
+        ['temerrüt satırı varken akdi satır işlemez', 'LEGAL_3095', schedule(36, 48), 0, false],
+        ['akdi dönem faizin başlangıcından önce bitmiş', 'LEGAL_3095', schedule(36, 48).slice(0, 1), 0, false],
+        ['akdi dönem faiz işlerken sürüyor', 'LEGAL_3095', [{ ...schedule(36, 48)[0], validTo: '2027-03-31' }], 0, true],
+        ['bitişi açık akdi satır seçilen türün oranından yüksek (3095 m.2/3)', 'LEGAL_3095', open, 0, true],
+        ['bitişi açık akdi satır seçilen türün oranından düşük', 'COMMERCIAL_AVANS_3095_2_2', open, 40, false],
+        ['bitişi açık akdi satır avans oranından yüksek', 'COMMERCIAL_AVANS_3095_2_2', open, 30, true],
+      ])('%s', async (_ad, interestTypeCode, interestRateSchedule, avansRate, stops) => {
+        const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+        const got = await read({ ...first, interestTypeCode, interestRate: null, interestRateSchedule }, [older, ...rates, avans(avansRate || 1)]);
+        expect([got.currencyResults[0].result === null, codes(got).includes('CONTRACT_RATE_OVER_MANDATORY_LIMIT')]).toEqual([stops, stops]);
+      });
+
+      it('gün değişikliği ve kanuni / avans türüne geçiş, satırlar değişmiyorsa yazılır; satır yazımı ve sözleşme faizine dönüş yine denetlenir', async () => {
+        const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+        const own = [older, ...rates];
+        const tries = async (item: Row, patch: Row) => of([item, earlier], own).assertMandatoryLimit('t1', item, patch).then(() => 'YAZILDI', (error) => error.response?.code ?? String(error));
+        for (const interestTypeCode of ['LEGAL_3095', 'COMMERCIAL_AVANS_3095_2_2']) {
+          const moved = { ...first, interestTypeCode, interestRate: null };
+          expect([
+            await tries(first, { interestTypeCode }), await tries(first, { interestTypeCode, interestRateSchedule: schedule(36, 48) }),
+            await tries(moved, { interestStartDate: '2024-05-01' }), await tries(moved, { interestRateSchedule: schedule(13.5, 18) }),
+          ]).toEqual(['YAZILDI', 'YAZILDI', 'YAZILDI', 'YAZILDI']);
+          const longer = [{ ...schedule(36, 48)[0], validTo: '2027-01-10' }, schedule(36, 48)[1]];
+          expect([
+            await tries(moved, { interestRateSchedule: schedule(36.01, 48) }), await tries(moved, { interestRateSchedule: schedule(36, 48.01) }), await tries(moved, { interestRateSchedule: longer }),
+            await tries(moved, { interestRateSchedule: schedule(36, 48).slice(0, 1) }), await tries(moved, { interestTypeCode: 'CONTRACTUAL', interestRate: 48 }), await tries(first, { interestStartDate: '2024-05-01' }),
+          ]).toEqual(Array(6).fill(refusal));
+        }
+      });
+
+      it('tek temerrüt oranı seçilmişken yazılan akdi satırın reddi ve durdurması akdi sınırı söyler', async () => {
+        const first = await firstChoice();
+        const row = { interestTypeCode: 'LEGAL_3095', interestRate: null, interestRateSchedule: [{ ...schedule(44, 0)[0], validTo: null }] };
+        const text = 'denetlenen orandan (akdi faizde en çok %36) yüksek';
+        await expect(of([first, second, recorded]).assertMandatoryLimit('t1', first, row)).rejects.toThrow(text);
+        const got = await computed([{ ...first, ...row }, second, recorded]);
+        expect(got.diagnostics.perCurrency.map((d) => d.message).join()).toContain(text);
+        await expect(of([first, second, recorded]).assertMandatoryLimit('t1', first, { interestRate: 58.8 })).rejects.toThrow('denetlenen orandan (%48) yüksek');
+        // Aynı oran akdi faiz denerek yeniden seçilirse de aşılan sınır söylenir
+        const narrower = [rates[0], rate('k2', '2027-01-01', null, 20)];
+        await expect(pick([first, second, recorded], { chosen: 'KAYITLI_ORAN', rateKind: 'AKDI' }, narrower)).rejects.toThrow('akdi faiz sınırını (%36) aşıyor');
+      });
+    });
+
+    it('satır dökümü yazılmamış eski çizelge seçiminde sınır, kayıttaki kanuni oranla; o da yoksa en dar okumayla ölçülür', async () => {
+      const first: Row = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+      const { appliedRateSchedule: _rows, ...measured } = first.interestChoice as Row;
+      const { measuredOn: _day, legalRatePercent: _legal, ...oldest } = measured;
+      for (const interestChoice of [measured, oldest]) {
+        const { log } = await walk({ ...first, interestChoice }, [second, recorded], [{ interestRateSchedule: schedule(44.1, 58.8) }, { interestRateSchedule: schedule(44.1, 48) }, { interestRateSchedule: schedule(36, 48) }]);
+        expect(log).toEqual([refusal, refusal, 'YAZILDI']);
+        expect((await computed([{ ...first, interestChoice, interestRateSchedule: schedule(44.1, 58.8) }, second, recorded])).currencyResults[0].result).toBeNull();
+      }
+    });
+
+    it.each([['kesin', [recorded]], ['belirsiz', [second, recorded]]])('ölçü %s: oranı, türü, çizelgeyi ve beyanı yazan adımların bütün birli, ikili ve üçlü dizilerinde işleyen oran denetlenen sınırı aşmaz', async (measure, others) => {
+      const mixed = [{ ...schedule(100, 100)[0], validTo: null }];
+      const contractual = { interestTypeCode: 'CONTRACTUAL', ttk1530Terms: null };
+      const steps: Row[] = [
+        toTtk, choose('AVANS'), choose('TTK_1530'),
+        { ...contractual, interestRate: 100 }, { ...contractual, interestRate: 58.8 }, { ...contractual, interestRate: 30 }, { interestTypeCode: 'COMMERCIAL_FIXED', interestRate: 48, interestRateSchedule: null },
+        { interestTypeCode: 'LEGAL_3095', interestRate: null }, { interestTypeCode: null, interestRate: null },
+        { interestRateSchedule: schedule(44.1, 58.8) }, { interestRateSchedule: schedule(48, 48) }, { interestRateSchedule: schedule(20, 48) }, { interestRateSchedule: mixed }, { interestRateSchedule: null, interestRate: 48 },
+        ...[body, { ...body, rateKind: 'AKDI' }, { ...body, chosen: 'KAYITLI_ORAN' }, { ...body, chosen: 'KALEMDEKI_ORAN' }, { ...body, contractRatePercent: 58.8, chosen: 'YAZILI_ORAN' }].map((interestChoice) => ({ interestChoice })),
+        // Ölçü kesinken ticari iş beyanı gerekçeli yeni seçimle değiştirilebilir; belirsizken bu yol da kapalıdır
+        ...(measure === 'belirsiz' ? [{ interestChoice: { ...body, chosen: 'KAYITLI_ORAN', bothMerchants: true } }, { interestChoice: { ...body, chosen: 'KALEMDEKI_ORAN', bothMerchants: true } }] : []),
+      ];
+      const LIMIT = { AKDI: 0.36, TEMERRUT: 0.48 };
+      const seen = new Set<string>();
+      const over: string[] = [];
+      const visit = async (item: Row, path: number[]): Promise<void> => {
+        const { interestChoice, ...rest } = item;
+        const { decidedAt: _at, ...choice } = interestChoice as Row;
+        const key = JSON.stringify([path.length, rest, choice]);
+        if (seen.has(key)) return;
+        seen.add(key);
+        const segments = (await computed([item, ...others])).currencyResults[0].result?.segments ?? [];
+        for (const row of segments) {
+          if (row.claimBucketId === 's1' && !['TTK_1530', 'COMMERCIAL_AVANS_3095_2_2'].includes(String(item.interestTypeCode)) && row.rate > LIMIT[row.rateKind ?? 'TEMERRUT'] + 1e-9) over.push(`${path.join('>')}: ${row.rate}`);
+        }
+        if (path.length === 3) return;
+        for (const [i, step] of steps.entries()) {
+          const { item: next, log } = await walk(item, others, [step]);
+          if (log[0] === 'YAZILDI') await visit(next, [...path, i]);
+        }
+      };
+      await visit(await firstChoice(), []);
+      await visit(await firstChoice({ rateKind: 'AKDI' }), []);
+      await visit(await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) })), []);
+      expect(seen.size).toBeGreaterThan(200);
+      expect(over).toEqual([]);
+    }, 60_000);
+
+    it('para birimi değiştirilip yüksek oran yazıldıktan sonra Türk Lirasına dönülemez', async () => {
+      const { item, log } = await walk(await firstChoice(), [second, recorded], [{ currency: 'USD', interestRate: 100 }, { currency: 'TRY' }]);
+      expect([log, item.currency]).toEqual([['YAZILDI', refusal], 'USD']);
+    });
+  });
+
+  it('asıl oran bilinmiyorsa karşılaştırma yapılamayan her hâlde bu söylenir; "ikinci hesap yok" denmez', async () => {
+    const first: Record<string, unknown> = await firstChoice();
+    const { contractRatePercent: _unwritten, ...old } = first.interestChoice as Record<string, unknown>;
+    const noLegal = [rate('k2', '2027-07-01', null, 29.4)];
+    const unknownCases: Array<[Record<string, unknown>, typeof rates]> = [
+      [{ ...first, interestChoice: old }, rates], [{ ...first, interestRate: 30 }, rates], [{ ...first, interestRate: 30 }, noLegal], [{ ...first, interestRate: 60 }, rates],
+    ];
+    for (const [item, own] of unknownCases) {
+      const got = await offered([item, second, recorded], own);
+      expect(got).toMatchObject({ kind: null, contractRateUnknown: true, contractRateInput: null });
+      expect(got.reason).not.toContain('ikinci hesap yok');
+    }
+    // Ölçü kesinse bilinmeyen oran yine bildirilebilir
+    const open = await offered([{ ...first, interestRate: 30 }, recorded]);
+    expect(open).toMatchObject({ kind: null, contractRateUnknown: true, contractRateInput: 'ORAN', reason: expect.stringContaining('asıl oran bilinmediğinden') });
+    expect(await offered([first, second, recorded])).toMatchObject({ contractRateUnknown: false });
+  });
 });

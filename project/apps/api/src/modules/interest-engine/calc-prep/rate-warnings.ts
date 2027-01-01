@@ -18,7 +18,7 @@ import { rateToPercent, requiresFixedRate } from '@shared/types';
 import type { RateEntry } from '../rates/rate-entry.entity';
 import { InterestTypeCode, type ClaimBucket } from '../types/domain.types';
 import { DEPOSIT_START_NOTE, midYearRateChange } from './claim-rate-records';
-import { COMMERCIAL_LIMIT_CHAMBERS, COMMERCIAL_LIMIT_NOTE, contractRates, writtenRateDeclared } from './interest-choice';
+import { COMMERCIAL_LIMIT_CHAMBERS, COMMERCIAL_LIMIT_NOTE, contractRates, limitChoiceOf, writtenRateDeclared } from './interest-choice';
 import { MAX_PAYMENT_TERM_DAYS, paymentTermDays } from './ttk1530-terms';
 import { rateAppliesToCurrency } from '../rates/rate-provider.service';
 import { rateRowOn } from '../rates/rate-selection';
@@ -128,7 +128,7 @@ export function rateWarnings(
     if (bucket.interestType === InterestTypeCode.LEGAL_3095 && start < LEGAL_RATE_CHANGE_DAY && end > LEGAL_RATE_CHANGE_DAY) add('LEGAL_RATE_TRANSITION', TRANSITION_NOTE);
 
     // Tek oranın türü avukat seçiminde yazılıysa sınır o türe göre ölçülür
-    const rateKind = bucket.interestChoice?.rateKind;
+    const rateKind = limitChoiceOf(bucket.interestChoice)?.rateKind;
     const agreed = contractRates(bucket).map((row) => (row.kind === 'TEK' && rateKind ? { ...row, kind: rateKind } : row));
     const legalRates = comparison.filter((rate) => rate.interestType === InterestTypeCode.LEGAL_3095);
     const defaults = agreed.filter((row) => row.kind === 'TEMERRUT').map((row) => row.annualRate);

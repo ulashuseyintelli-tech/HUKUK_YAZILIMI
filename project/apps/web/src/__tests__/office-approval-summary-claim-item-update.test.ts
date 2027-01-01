@@ -74,6 +74,11 @@ describe("kalem alanı değişikliği özeti", () => {
     expect(text({ chosen: "KALEMDEKI_ORAN", earlierRatePercents: [20, 13.5] })).toMatch(/Kalemdeki oran \(seçimden sonra değiştirilmiş\) seçildi.*önceden yazılı oranlar: %20, %13,5;/);
     expect(text({ contractRatePercent: 10, earlierRateSchedules: [[{ kind: "AKDI", validFrom: "2025-01-01", validTo: null, annualRatePercent: 20, sourceReference: "Sentetik m.4" }]] })).toMatch(/asıl oran: %10; önceden yazılı oranlar: Akdi faiz .*%20/);
     expect(text({ kind: "TTK1530_AVANS", chosen: "AVANS", bothMerchants: null, rateKind: null })).not.toContain("asıl oran");
+    // TTK 1530 seçiminin taşıdığı sınır kaydı onaylayana gösterilir; çözülemeyen kayıt onaya kapalıdır
+    const ttk = { kind: "TTK1530_AVANS", chosen: "AVANS", bothMerchants: null, rateKind: null, maxRatePercent: null };
+    expect(text({ ...ttk, limitChoice: choice })).toContain("önceki sözleşme oranı seçimi geçerli kalır: Kanuni sınırdaki oran, denetlenen oran en çok %48, iş iki tarafın ticari işi değil;");
+    expect(text({ ...ttk, limitChoice: null })).not.toContain("önceki sözleşme oranı seçimi");
+    expect(projectClaimItemUpdate(intent({ interestChoice: { ...choice, ...ttk, limitChoice: { chosen: "SINIR_ORANI" } } }), {}).kind).toBe("unsafe");
   });
 
   it("ilam faizinin dayanağı önce → sonra yazılır", () => {

@@ -124,6 +124,9 @@ function interestChoiceText(value: unknown): string {
     ...(Array.isArray(value.earlierRatePercents) ? value.earlierRatePercents.map((rate) => `%${trNumber(rate)}`) : []),
     ...(Array.isArray(value.earlierRateSchedules) ? value.earlierRateSchedules.map((rows) => recordRows("rateSchedule", rows)) : []),
   ];
+  // TTK 1530 seçimi, ticari olmayan işteki sözleşme oranı sınırını kaldırmaz; onaylayan bunu görür
+  const limit = value.limitChoice == null ? null : value.limitChoice;
+  if (limit !== null && (!isRecord(limit) || typeof limit.maxRatePercent !== "number")) throw new UnknownValue();
   return [
     `${label(value.chosen)} seçildi`,
     `${trDay(value.asOfDate)} gününe kadar faiz: ${compared.join(", ")}`,
@@ -131,6 +134,7 @@ function interestChoiceText(value: unknown): string {
     ...(rateKind ? [`yazılı oran: ${rateKind}`] : []),
     ...(contractRate ? [`sözleşmedeki asıl oran: ${contractRate}`] : value.kind === "TBK_SINIR" ? ["sözleşmedeki asıl oran kayıtta yazılı değil"] : []),
     ...(earlier.length ? [`önceden yazılı oranlar: ${earlier.join(", ")}`] : []),
+    ...(limit ? [`önceki sözleşme oranı seçimi geçerli kalır: ${label(limit.chosen)}, denetlenen oran en çok %${trNumber(limit.maxRatePercent)}, iş iki tarafın ticari işi değil`] : []),
     `gerekçe: ${value.reason} (${value.sourceReference})`,
   ].join("; ");
 }

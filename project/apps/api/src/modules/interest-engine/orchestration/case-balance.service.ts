@@ -1031,7 +1031,7 @@ export class CaseBalanceService {
         const overLimit = group.buckets.flatMap((bucket) => {
           const measuredOn = bornOn(bucket.id) ?? bucket.startDate;
           // Karşılaştırmada (itemOverrides) öteki kalemin yalnız eskimiş seçimi tutarı gizlemez; sınırı aşan oran yine durdurur
-          const message = mandatoryLimitStop(bucket, rateRowOn(measuredOn, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id), options.itemOverrides ? null : measuredOn);
+          const message = mandatoryLimitStop(bucket, rateRowOn(measuredOn, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id), options.itemOverrides ? null : measuredOn, { rates, asOfDate });
           return message ? [{ bucket, message }] : [];
         });
         if (overLimit.length > 0) {

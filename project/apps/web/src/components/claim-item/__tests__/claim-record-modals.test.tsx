@@ -278,6 +278,15 @@ describe("faiz karşılaştırması (S23)", () => {
     expect(screen.queryByText(/asıl oranı bilinmiyor/)).toBeNull();
   });
 
+  it("asıl oranın bildirilemediği hâlde uyarı, olmayan giriş kutusuna yönlendirmez", async () => {
+    cevap({ kind: null, asOfDate: "2025-01-01", reason: "Sınır ölçülemedi.", rateKindRequired: false, contractRateUnknown: true, contractRateInput: null, earlierRatePercents: [20], alternatives: [], difference: null });
+    await ac("sozlesme", "Faiz karşılaştırması");
+    const uyari = await screen.findByText(/asıl oranı bilinmiyor.*Sözleşmeyi denetleyin/);
+    expect(uyari).toHaveTextContent("Sınır yeniden ölçülene kadar faiz seçimi yenilenemez");
+    expect(uyari).not.toHaveTextContent("aşağıda");
+    expect(screen.queryByRole("button", { name: "Bu oranla karşılaştır" })).toBeNull();
+  });
+
   it('"en çok" tek oranlı kalemde yalnız kanuni sınırda, çizelgede yalnız dönem oranları farklıysa yazılır', async () => {
     const satir = (kind: string, annualRatePercent: number, validFrom = "2024-03-17") => ({ kind, validFrom, validTo: null, annualRatePercent, sourceReference: "Sentetik m.7" });
     const iki = [hesap("YAZILI_ORAN", 56401.72, null, 20), hesap("SINIR_ORANI", 38071.16, null, 13.5)];
