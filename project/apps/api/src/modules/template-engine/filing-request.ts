@@ -73,6 +73,8 @@ export interface FilingRequest {
   readonly tazminatSorumlulari?: ReadonlyArray<readonly string[]>;
   /** Sorumluluğu kayıttaki eksik bilgi yüzünden kesin olmayan borçlular (kimlik; bkz. penaltyLiability). */
   readonly tazminatOlasi?: readonly string[];
+  /** Kimin lehine aval verdiği yazılmamış avalistler (kimlik). */
+  readonly bagsizAvalistler?: readonly string[];
   /** Dayanak belge özetinin sha256 özeti; boşsa ''. Emirde yalnız onu basan biçimde bulunur. */
   readonly dayanakOzeti?: string;
   /** Emirde yalnız onu basan biçimde bulunur. */
@@ -140,9 +142,9 @@ function interestOf(line: FilingInterestLine | undefined, record: any, filingDat
  * `rows` boşsa alacak yalnız dosya kartındadır: satırın günü takip günüdür, kayıtlı vade değildir ve saklanmaz.
  */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (takip talebinde saklanır, ödeme / icra emrinde karşılaştırılır).</remarks>
-export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambioBankruptcy, courtInfo, fx, liable, possible, uyapParts, nafaka }: {
+export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambioBankruptcy, courtInfo, fx, liable, possible, unlinked, uyapParts, nafaka }: {
   filed: FilingClaims; rows: readonly FiledRow[]; lines: readonly FilingInterestLine[];
-  kind: ProceedingKind; executionPath: string; cambioBankruptcy: boolean; courtInfo?: CourtInfo; fx: FxClaimOutput | null; liable?: ReadonlyArray<readonly string[]>; possible?: readonly string[];
+  kind: ProceedingKind; executionPath: string; cambioBankruptcy: boolean; courtInfo?: CourtInfo; fx: FxClaimOutput | null; liable?: ReadonlyArray<readonly string[]>; possible?: readonly string[]; unlinked?: readonly string[];
   /** Takip talebinde ve UYAP biçimli emirde: metin, PDF ve Word emri senedi ve dayanak belgenin özetini basmaz. */
   uyapParts?: { instruments: readonly PrintedInstrument[]; printsAll: boolean };
   nafaka?: FilingRequest['nafaka'];
@@ -166,7 +168,7 @@ export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambi
     kalemler: filed.claimItems.map(claimOf), toplam: { tutar: totals.total, paraBirimi: totals.currency },
     ...(fx ? { kur: { bicim: fx.form, tur: fx.rateType, gun: fx.rateDay, kur: fx.rate, karsilik: fx.tlEquivalent } } : {}),
     ...(courtInfo ? { dayanak: basisDocumentOf(courtInfo) } : {}),
-    ...(liable ? { tazminatSorumlulari: liable } : {}), ...(possible?.length ? { tazminatOlasi: possible } : {}),
+    ...(liable ? { tazminatSorumlulari: liable } : {}), ...(possible?.length ? { tazminatOlasi: possible } : {}), ...(unlinked?.length ? { bagsizAvalistler: unlinked } : {}),
     ...(uyapParts ? { dayanakOzeti: digestOrNone(courtInfo?.summary) ?? '', senet: instrumentOf(uyapParts.instruments[0]) } : {}),
     ...(uyapParts?.printsAll ? { digerSenetler: uyapParts.instruments.slice(1).map(instrumentOf) } : {}),
     ...(nafaka ? { nafaka } : {}),
@@ -350,13 +352,14 @@ function instrumentListChanged(before: readonly RequestedInstrument[], now: read
 
 /**
  * Tazminattan sorumlu tutulanlar değişti mi? Talepte ya da bugün sorumluluğu kesin olmayan kişinin listeye girmesi ve çıkması eksik
- * bilginin tamamlanmasıdır. Talepte hiç anılmayan kişinin eklenmesi, kesin sorumlunun çıkması ve sorumlu kalmaması farktır.
+ * bilginin tamamlanmasıdır; talepte bağı yazılmamış avalistin girmesi de öyle. Talepte hiç anılmayan kişinin eklenmesi, kesin sorumlunun
+ * (bağı sonradan silinen avalist dahil) çıkması ve sorumlu kalmaması farktır.
  */
 function liabilityChanged(before: FilingRequest, now: FilingRequest): boolean {
   if (!before.tazminatSorumlulari || !now.tazminatSorumlulari) return false;
   const [old, current] = [before, now].map(({ tazminatSorumlulari: lists }) => new Set(lists!.flat()));
   const [wasOpen, isOpen] = [before, now].map(({ tazminatOlasi }) => new Set(tazminatOlasi));
-  if ([...current].some((id) => !old.has(id) && !wasOpen.has(id))) return true;
+  if ([...current].some((id) => !old.has(id) && !wasOpen.has(id) && !before.bagsizAvalistler?.includes(id))) return true;
   return [...old].some((id) => !current.has(id) && !isOpen.has(id) && !(wasOpen.has(id) && current.size > 0));
 }
 

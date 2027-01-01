@@ -43,10 +43,11 @@ export function needsPenaltyNote(items: ReadonlyArray<{ readonly type: string }>
  * Tazminattan sorumlu tutulan borçlular (kimlikle, tazminatı istenen çek başına, yinelenmeden) ve hiçbir çekten sorumlu olmayanlar.
  * Tazminat istenmiyorsa null. Sorumlu olmayan borçlunun eklenmesi ya da çıkması ilk listeyi değiştirmez.
  * `possible`: sorumluluğu kayıttaki eksik bilgi yüzünden kesin olmayanlar. Düzenleyeni belirlenemeyen ya da birden çok kişi görünen çekte
- * keşideci / asıl borçlu ile avalisti; kimin lehine verdiği yazılmamış avalist; hiçbiri karşılıksız işaretli olmayan birden çok çekte herkes.
+ * keşideci / asıl borçlu ile avalisti; hiçbiri karşılıksız işaretli olmayan, sorumluları farklı çeklerde herkes. `unlinked`: kimin lehine
+ * verdiği yazılmamış avalistler.
  */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (takip talebi ile emrin karşılaştırılması).</remarks>
-export function penaltyLiability<T extends PenaltyDebtorRow>(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly T[], checks: readonly PenaltyCheck[] = []): { liable: string[][]; unliable: T[]; possible: string[] } | null {
+export function penaltyLiability<T extends PenaltyDebtorRow>(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly T[], checks: readonly PenaltyCheck[] = []): { liable: string[][]; unliable: T[]; possible: string[]; unlinked: string[] } | null {
   if (!hasCheckPenaltyItem(items)) return null;
   const withDrawers = (drawers: readonly PenaltyDebtorRow[]) => {
     const free = new Set(unliableDebtors(debtors, drawers).map(({ debtorId }) => debtorId));
@@ -54,17 +55,15 @@ export function penaltyLiability<T extends PenaltyDebtorRow>(items: ReadonlyArra
   };
   const penalised = penalisedChecks(checks);
   const perCheck = penalised.map((check) => withDrawers(penaltyDrawersOf(debtors, check)));
-  const unmarked = checks.length > 1 && !checks.some(({ isBounced }) => isBounced);
-  const possible = [
-    ...penalised.flatMap((check, index) => {
-      const drawers = penaltyDrawersOf(debtors, check);
-      if (drawers.length === 0) return withDrawers(debtors.filter(({ role, debtor }) => ['KESIDECI', 'ASIL_BORCLU'].includes(role) && !checkDrawnByAnother(debtor, check)));
-      return drawers.length > 1 || unmarked ? perCheck[index] : [];
-    }),
-    ...debtors.filter(({ role, avalForDebtorId }) => role === 'AVAL' && !avalForDebtorId).map(({ debtorId }) => debtorId),
-  ];
   const liable = [...new Set(perCheck.map((ids) => ids.join('|')))].sort().map((ids) => ids.split('|').filter(Boolean));
-  return { liable, possible: [...new Set(possible)].sort(), unliable: debtors.filter(({ debtorId }) => !perCheck.some((ids) => ids.includes(debtorId))) };
+  const unmarked = liable.length > 1 && !checks.some(({ isBounced }) => isBounced);
+  const possible = penalised.flatMap((check, index) => {
+    const drawers = penaltyDrawersOf(debtors, check);
+    if (drawers.length === 0) return withDrawers(debtors.filter(({ role, debtor }) => ['KESIDECI', 'ASIL_BORCLU'].includes(role) && !checkDrawnByAnother(debtor, check)));
+    return drawers.length > 1 || unmarked ? perCheck[index] : [];
+  });
+  const unlinked = debtors.filter(({ role, avalForDebtorId }) => role === 'AVAL' && !avalForDebtorId).map(({ debtorId }) => debtorId).sort();
+  return { liable, possible: [...new Set(possible)].sort(), unlinked, unliable: debtors.filter(({ debtorId }) => !perCheck.some((ids) => ids.includes(debtorId))) };
 }
 
 /** Tazminatı istenen çekler: karşılıksız işaretliler, işaretli yoksa hepsi; çek kaydı yoksa bilgisiz tek çek. */

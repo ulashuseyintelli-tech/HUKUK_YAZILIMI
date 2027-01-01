@@ -1221,6 +1221,26 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
           await durur(caseId, ['çek tazminatından sorumlu tutulan borçlu (takip talebinden sonra değişti)']);
         });
 
+        it('talepte yazılı aval bağı sonradan silinirse durur; aynı keşidecinin işaretsiz iki çekinde bağın başkasına geçmesi de durdurur', async () => {
+          const neden = ['çek tazminatından sorumlu tutulan borçlu (takip talebinden sonra değişti)'];
+          const caseId = await cekDosyasi();
+          const kesideci = (await db.caseDebtor.findFirstOrThrow({ where: { caseId }, include: { debtor: true } }));
+          const aval = await borclu(caseId, 'AVAL');
+          const bagla = (avalForDebtorId: string | null) => db.caseDebtor.update({ where: { id: aval.id }, data: { avalForDebtorId } as never });
+          await bagla(kesideci.debtorId);
+          await YENIDEN(caseId);
+          await bagla(null);
+          await durur(caseId, neden);
+          await bagla(kesideci.debtorId);
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          const ciranta = await borclu(caseId, 'CIRANTA');
+          await db.caseInstrument.updateMany({ where: { caseId }, data: { drawerName: kesideci.debtor.name, isBounced: false } as never });
+          await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'S-2', issueDate: day('2026-08-01'), presentmentDate: day('2026-08-03'), presentmentDateSource: 'şerh', bankName: 'Sentetik Banka', drawerName: kesideci.debtor.name, amount: 100, currency: 'TRY' } as never });
+          await YENIDEN(caseId);
+          await bagla(ciranta.debtorId);
+          await durur(caseId, neden);
+        });
+
         it('iki keşidecili dosyada karşılıksız işareti ya da boş keşideci adı sonradan yazılırsa durmaz', async () => {
           const caseId = await cekDosyasi();
           const ilk = (await db.caseDebtor.findFirstOrThrow({ where: { caseId }, include: { debtor: true } })).debtor.name;
