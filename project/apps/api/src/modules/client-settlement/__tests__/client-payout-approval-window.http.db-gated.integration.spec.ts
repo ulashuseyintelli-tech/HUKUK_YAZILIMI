@@ -8,7 +8,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
-import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance, revokeClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { seedTm47dHappyPathFixture, cleanupTm47dHappyPathFixture, Tm47dHappyPathSeedResult } from '../../../scripts/tm47d-happy-path-seed';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -164,6 +164,23 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect(rows.payouts[0].amount.toString()).toBe('400');
     expect(rows.allocations.reduce((n, row) => n + Number(row.amount), 0)).toBe(400);
     expect(rows.successAudit).toHaveLength(1);
+  });
+
+  it('müvekkilin mali izni olmayan kişi, gövdeye başka ya da olmayan dosya yazsa da ödeme onayının varlığını ve durumunu öğrenemez', async () => {
+    const pending = (await post('/client-payouts/request', fixture.plainUserId, dto()).expect(201)).body.data.approvalRequestId as string;
+    await revokeClientFinance(prisma, fixture.tenantId, actors.manager);
+    const ownClient = await prisma.client.create({ data: { tenantId: fixture.tenantId, displayName: 'M4 öteki müvekkil', type: 'INDIVIDUAL' } });
+    try {
+      await grantClientFinance(prisma, fixture.tenantId, actors.manager, ownClient.id);
+      const ask = async (id: string) => { const r = await post(`/client-payouts/${id}/finalize`, actors.manager, dto({ caseId: 'olmayan-dosya' })); return [r.status, r.body]; };
+      const missing = await ask(randomUUID());
+      expect(missing[0]).toBe(404);
+      expect(await ask(pending)).toEqual(missing);
+      await post(`/office-approvals/${pending}/approve`, fixture.actorUserId, {}).expect(201);
+      expect(await ask(pending)).toEqual(missing);
+    } finally {
+      await prisma.client.delete({ where: { id: ownClient.id } });
+    }
   });
 
   it.each([['staff', 403], ['admin', 403], ['viewer', 403], ['inactive', 401], ['foreign', 404]] as const)(

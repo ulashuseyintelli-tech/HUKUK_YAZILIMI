@@ -122,6 +122,8 @@ function buildPrisma(opts: {
     },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
+  // Kesinleştirme, talebin kendi dosyasının mali iznini işlemden önce de sorar.
+  withFakeFinance(prisma, { tenantId: 't1', manager: 'u-mali', second: 'u-onay', views: { [ACTOR.userId]: ['cl-1'] } }, [{ id: 'case1', tenantId: 't1', clientId: 'cl-1' }]);
   return { prisma, tx };
 }
 // PAYOUT-APPROVAL-2: create()/planPayoutAllocations testleri officeApproval'a hiç dokunmaz — hafif stub yeter.
@@ -657,6 +659,7 @@ describe('PAYOUT-APPROVAL-2 (Tasarım B) ClientPayoutService.finalize', () => {
     approverUserId: 'u-onay',
     decidedAt: new Date(),
     payloadHash: stableJsonHash(buildIntent()),
+    savedIntent: buildIntent(),
     ...over,
   });
 

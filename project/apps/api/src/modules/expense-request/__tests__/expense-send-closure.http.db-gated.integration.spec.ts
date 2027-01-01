@@ -211,6 +211,12 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
       }
     });
 
+    it('görüntüleyici var olan talebin gönderimini okurken olmayan taleple aynı yanıtı alır (404)', async () => {
+      const viewerId = await person({ role: 'VIEWER', onCase: false });
+      const [missing, read] = [await world.sendClosure('yok', viewerId), await world.sendClosure(target.id, viewerId)];
+      expect([read.status, read.body]).toEqual([404, missing.body]);
+    });
+
     it('başka talebin gönderim kaydı bu talep üzerinden kapatılamaz (404)', async () => {
       const other = await closable();
       const untouched = await traces(other.id);

@@ -23,6 +23,7 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { payoutLockKey } from './payout-lock';
 import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { parseSettlementAmount } from './settlement-amount';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 export interface CreatePayoutResult {
@@ -340,6 +341,11 @@ export class ClientPayoutService {
     const viewScope = requireCaseViewScope(this.caseViewScope);
     const approvalCaseId = (approval.savedIntent as Partial<PayoutSavedIntent> | null)?.caseId;
     if (viewScope && !(await viewScope.isCaseVisible(tenantId, userId, approvalCaseId))) {
+      throw new NotFoundException('Onay talebi bulunamadı.');
+    }
+    // Soru 17 (B): rota kapısı mali izni gövdedeki dosyaya sorar; talebin kendi dosyasının mali izni burada aranır. Dosyası yazılı olmayan
+    // talep, büronun bütün müvekkillerine izinli olmayan kişiye yok sayılır.
+    if (await isClientFinanceHidden(this.prisma, tenantId, userId, approvalCaseId ? { cases: { id: approvalCaseId } } : { office: true })) {
       throw new NotFoundException('Onay talebi bulunamadı.');
     }
     if (approval.actionCode !== ActionCode.CLIENT_PAYOUT_POST || approval.targetType !== PAYOUT_REQUEST_TARGET_TYPE) {

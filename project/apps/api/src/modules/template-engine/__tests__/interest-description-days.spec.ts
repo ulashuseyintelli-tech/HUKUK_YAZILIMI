@@ -264,6 +264,19 @@ it('faizi belgenin gününe "arası / sonrası / esas alınarak / başlangıcı"
   expect(duran(['01.10.2026 tarihli ihtarnamede verilen sürenin sonundan itibaren işlemiş faiz', '01.10.2026 tarihli kredi sözleşmesinin kat tarihinden itibaren işlemiş faizi'])).toEqual([]);
 });
 
+it('adı önünde yazılı gün ("fatura tarihi 01.11.2026") takip gününe bağlanınca faizin başlangıcıdır', () => {
+  const ADLAR = ['Fatura tarihi', 'İbraz tarihi', 'Çek ibraz tarihi', 'Karar tarihi', 'İlam tarihi', 'Sözleşme tarihi', 'Teslim tarihi', 'İhtarname tarihi', 'Keşide tarihi', 'Senet vade tarihi', 'Senedin vadesi', 'Vade tarihi', 'Temerrüt tarihi'];
+  const kur = (g: string) => [
+    ...ADLAR.flatMap((ad) => [`${ad} ${g} ile takip tarihi arasında işlemiş faiz`, `${ad} (${g}) ile takip tarihi (15.12.2026) arası işlemiş faiz`, `${ad}: ${g} - takip tarihi: 15.12.2026 arası işlemiş faiz`, `İşlemiş faiz (faiz başlangıcı: ${ad.toLocaleLowerCase('tr-TR')} ${g})`]),
+    `Fatura tarihi ${g} ile takip günü arasında işlemiş faiz`, `Fatura tarihi ${g} esas alınarak işlemiş faiz`, `İbraz tarihi ${g} sonrası işlemiş faiz`, `Fatura tarihi (${g}) itibarıyla işlemeye başlayan faiz`, `Fatura tarihi ${g}, takip tarihine kadar işlemiş faiz`,
+    `${g} fatura tarihi ile takip tarihi arası işlemiş faiz`, `Çekin ibraz tarihi olan ${g} ile takip tarihi arası işlemiş faiz`,
+  ];
+  expect(kur('01.11.2026').filter((m) => !/başlangıcı için 01\.11\.2026, kayıt ise 15\.11\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
+  expect(duran(kur('15.11.2026'))).toEqual([]);
+  expect(kur('15.11.2026').filter((m) => sonuc(m).satir!.slice(m.length).includes('15.11.2026'))).toEqual([]);
+  expect(duran(['Fatura tarihi 01.10.2026 olan alacağın işlemiş faizi', '01.10.2026 tarihli cari hesap ekstresine göre işlemiş faiz'])).toEqual([]);
+});
+
 it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın açıklaması durmaz', () => {
   const kalemler = REFERANS_SENARYOLARI.flatMap((s) => {
     const { items, caseRow } = urunKaydi(s);

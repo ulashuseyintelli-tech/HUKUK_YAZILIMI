@@ -41,7 +41,7 @@ const WRITTEN_DAY = new RegExp([
 const RANGE_LINK = /^(?: (?:tarihi|gunu))? ?(?:-|\/|ile|ila|ve) ?$/;
 
 /** Alacağın ya da dayandığı belgenin adı. Dar tutulur: listede olmayan ad gününü alacağa bağlamaz. */
-const CLAIM = /\b(?:fatura|senet|sened|bono|police|cek(?:i|in|e|ler[a-z]*)?\b|ilam|karar(?!las)|sozlesme|ihtar|kira|aidat|nafaka|ecrimisil|taksit|alaca[gk](?!li)|borc(?!lu)|bedel|mal(?:in|a|lar[a-z]*)?\b|hizmet|irsaliye|makbuz|protokol|taahhut|kredi|paranin\b)/;
+const CLAIM = /\b(?:fatura|senet|sened|bono|police|cek(?:i|in|e|ler[a-z]*)?\b|ilam|karar(?!las)|sozlesme|ihtar|kira|aidat|nafaka|ecrimisil|taksit|alaca[gk](?!li)|borc(?!lu)|bedel|mal(?:in|a|lar[a-z]*)?\b|hizmet|cari hesap|irsaliye|makbuz|protokol|taahhut|kredi|paranin\b)/;
 const PERIODIC = /\b(?:kira|aidat|nafaka|ecrimisil|hizmet|taksit)/;
 /** Gün ile alacağın adı arasında bunlardan biri varsa gün alacağın değil, faizin ya da takibin günü olabilir. */
 const NOT_CLAIM = /itibar|kadar|temerrut|basla|bit(?:is|im)|faiz|takip|takib|\bicin\b/;
@@ -62,9 +62,9 @@ const PERIOD_OF = /^(?: tarihleri)?(?: aras[a-z]+)?(?:(?: [a-z]+)? donem[a-z]*| 
 
 const FILING_AFTER = /^(?: takip (?:tarihli|gunlu)\b| (?:tarihli|gunlu) (?:icra )?taki[bp])/;
 const FILING_BEFORE = /\btakip (?:tarihi|gunu) ?[:=(]? ?$/;
-const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla| ?[-/] ?(?:takip|dava) (?:tarihi|gunu))/;
-const START_BEFORE = /(?:\bbasl(?:a[a-z]*|\.)?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|(?:tarihinden|gununden) ?[:(] ?)$/;
-/** "… itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; "itibarıyla işleyen" ve "vade tarihi itibarıyla" belirsizdir. */
+const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:[-/,]|ile|ila|ve) ?(?:icra )?(?:takip|dava)(?: tarih| gun| ?aras)|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
+const START_BEFORE = /(?:\bbasl(?:a[a-z]*|\.)?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:=(,-]? ?(?:[a-z]+ ){0,3}(?:tarihi|gunu|vadesi)(?: olan)? ?[:=(]? ?|(?:tarihinden|gununden) ?[:(] ?)$/;
+/** "… itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; "itibarıyla işleyen" o günden başlar; "vade tarihi itibarıyla" belirsizdir. */
 const END_AFTER = /^(?:(?:'? ?[dt][ae]n| tarihinden| gununden) once\b|\)?(?: takip)?(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile)(?! (?:isle(?:y|t|me)|basla))|'? ?y?[ae]\b(?! ait)|(?: tarihine| gunune)(?! ait)| (?:kadar|dek|degin)\b|(?: [a-z]+){1,2} (?:tarihine|gunune) (?:kadar|dek|degin)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? (?:biten|sona eren)\b)/;
 const END_BEFORE = /(?:\bbit(?:is|im)i?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|(?:tarihine|gunune) ?[:(] ?)$/;
 /** "İşlemiş faiz (gün)" başlangıçtır; önünde "takip tarihine kadar / itibarıyla" varsa bitiştir. */
