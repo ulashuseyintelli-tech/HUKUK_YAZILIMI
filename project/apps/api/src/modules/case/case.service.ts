@@ -59,6 +59,7 @@ import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "./
 import { assertClaimItemLifecycleMutation } from "../claim-item/claim-item-lifecycle-contract";
 import { CLAIM_ITEM_CASE_TARGET_TYPE, CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, CLAIM_ITEM_TARGET_TYPE } from "../claim-item/claim-item-approval.constants";
 import {
+  CASE_DUE_CREATE_ALREADY_PENDING_MESSAGE,
   CASE_DUE_CREATE_REQUESTED_MESSAGE,
   CASE_DUE_DELETE_OPERATION,
   CASE_DUE_DELETE_REQUESTED_MESSAGE,
@@ -5404,6 +5405,8 @@ export class CaseService {
       // S24: büro tercihi talebe yazılır; onaylayan gerekçeyi görür
       const due = withOfficeNoInterestDefault(data, caseRow.proceedingType === "JUDGMENT_ENFORCEMENT");
       const intent = buildCaseDueCreateIntent(caseId, due, String(currency));
+      const idempotencyKey = caseDueCreateIdempotencyKey(intent);
+      const earlier = await tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } }, select: { id: true } });
       const request = await officeApproval.createPendingRequestInTransaction(
         {
           tenantId,
@@ -5412,17 +5415,20 @@ export class CaseService {
           targetRef: caseId,
           requesterUserId: actorUserId,
           savedIntent: intent,
-          idempotencyKey: caseDueCreateIdempotencyKey(intent),
+          idempotencyKey,
           reason: intent.reason,
         },
         tx,
       );
+      // Aynı içerikli bekleyen talep varsa yenisi açılmaz; yanıt bunu söyler
+      const alreadyPending = earlier?.id === request.id;
       return {
         applied: false as const,
         approvalRequired: true as const,
         approvalRequestId: request.id,
         status: request.status,
-        message: CASE_DUE_CREATE_REQUESTED_MESSAGE,
+        ...(alreadyPending ? { alreadyPending } : {}),
+        message: alreadyPending ? CASE_DUE_CREATE_ALREADY_PENDING_MESSAGE : CASE_DUE_CREATE_REQUESTED_MESSAGE,
       };
     });
   }

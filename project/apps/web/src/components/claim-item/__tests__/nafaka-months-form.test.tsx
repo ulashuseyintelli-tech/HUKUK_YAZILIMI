@@ -86,6 +86,36 @@ it("açık dosya: her ay ayrı onaya gider; reddedilen ay nedeniyle gösterilir"
   }]);
 });
 
+it("açık dosya: talebi zaten bekleyen ya da doğrudan eklenen ay onaya gönderildi diye yazılmaz", async () => {
+  vi.mocked(api.createDue)
+    .mockResolvedValueOnce({ approvalRequired: true, alreadyPending: true, message: "zaten bekliyor" } as never)
+    .mockResolvedValueOnce({ approvalRequired: true, message: "onaya gönderildi" } as never)
+    .mockResolvedValueOnce({ id: "due-1" } as never);
+  const onChanged = vi.fn();
+  render(<NafakaMonthsDialog caseId="case-1" onClose={vi.fn()} onChanged={onChanged} />);
+  fill("İlk ay", "2026-01");
+  fill("Son ay", "2026-03");
+  fill("Aylık tutar (TL)", "777,43");
+  fireEvent.click(screen.getByRole("button", { name: "3 ayı ekle" }));
+  const status = await screen.findByRole("status");
+  expect(status).toHaveTextContent("1 ay onaya gönderildi.");
+  expect(status).toHaveTextContent("1 ayın talebi zaten onay bekliyor; yeni talep açılmadı: Tedbir nafakası - Ocak 2026.");
+  expect(status).toHaveTextContent("1 ay dosyaya eklendi.");
+  expect(onChanged).toHaveBeenCalledTimes(1);
+});
+
+it("açık dosya: bütün ayların talebi zaten bekliyorsa gönderildi denmez", async () => {
+  vi.mocked(api.createDue).mockResolvedValue({ approvalRequired: true, alreadyPending: true, message: "zaten bekliyor" } as never);
+  render(<NafakaMonthsDialog caseId="case-1" onClose={vi.fn()} onChanged={vi.fn()} />);
+  fill("İlk ay", "2026-01");
+  fill("Son ay", "2026-02");
+  fill("Aylık tutar (TL)", "777,43");
+  fireEvent.click(screen.getByRole("button", { name: "2 ayı ekle" }));
+  const status = await screen.findByRole("status");
+  expect(status).toHaveTextContent("2 ayın talebi zaten onay bekliyor; yeni talep açılmadı");
+  expect(status).not.toHaveTextContent("gönderildi");
+});
+
 it("açık dosya: 24 aydan uzun aralık gönderilmez", async () => {
   render(<NafakaMonthsDialog caseId="case-1" onClose={vi.fn()} onChanged={vi.fn()} />);
   fill("İlk ay", "2024-01");

@@ -6318,6 +6318,8 @@ export interface DueChangePendingDTO {
   approvalRequestId: string;
   status: string;
   fields?: string[];
+  /** Aynı içerikli talep zaten bekliyordu; bu istek yeni talep açmadı. */
+  alreadyPending?: boolean;
   message: string;
 }
 
