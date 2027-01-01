@@ -771,7 +771,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     const dosyaDegis = (data: object) => (caseId: string) => db.case.update({ where: { id: caseId }, data: data as never });
     const ILAMLI_DOSYA = { proceedingType: 'JUDGMENT_ENFORCEMENT' };
 
-    it.each<[string, string, ItemInput[], object, (caseId: string) => Promise<unknown>, string]>([
+    it.each<[string, string, ItemInput[], Record<string, unknown>, (caseId: string) => Promise<unknown>, string]>([
       ['ilamın mahkemesi', 'icra-emri', [legal()], ILAMLI_DOSYA, ilamDegis({ courtName: 'Sentetik 9. Asliye Hukuk Mahkemesi' }), 'dayanak belge (takip talebi: Mahkeme ilamı, Sentetik 1. Asliye Hukuk Mahkemesi'],
       ['ilamın esas ve karar numarası', 'icra-emri', [legal()], ILAMLI_DOSYA, ilamDegis({ caseNo: '2024/9', decisionNo: '2025/9' }), 'dayanak belge (takip talebi: Mahkeme ilamı'],
       ['dayanak belgenin türü', 'icra-emri', [legal()], ILAMLI_DOSYA, ilamDegis({ metadata: { belge: { tur: 'NOTER_SENEDI', yevmiyeNo: '77' } } }), 'bugün: Noter senedi'],
