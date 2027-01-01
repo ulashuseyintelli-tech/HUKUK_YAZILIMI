@@ -68,7 +68,7 @@ export interface NoticeBlock { readonly code: 'IHBARNAME_TARIHI_EKSIK' | 'TEBLIG
  * Süre, bu aşamanın kayıtlı ihbarname gününe (yoksa bugüne) göre dolmuş olmalıdır; ileri tarihli kayıt bugünden sonrasını açmaz.
  *
  * <remarks>
- * Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus() / recordIhbarname(), DocumentService.generateIhbarname89_2() / 89_3(),
+ * Çağrıldığı yerler: ThirdPartyService.getIhbarnameStatus() / recordIhbarname(), DocumentService.ihbarname89_2() / ihbarname89_3(),
  * SchedulerService.checkIhbarnameDeadlines() ve getStatus().
  * </remarks>
  */

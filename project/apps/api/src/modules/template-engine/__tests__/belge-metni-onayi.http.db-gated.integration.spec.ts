@@ -441,6 +441,29 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     expect(stripWhitespace((await takip(id)).body.content)).toContain(aciklama);
   });
 
+  it('S19 (soru 52): takipten önce oran hiç değişmemişse de o dönemin oranı açıklanır; yalnız doğrulanmış oran kaydından geliyorsa ve metin onaylıysa', async () => {
+    await sabitOnayli();
+    const cumle = (liste: string) => stripWhitespace(`Takip gününe kadar oranı değişmeyen işlemiş faizin yıllık oranı: ${liste}.`);
+    const aciklama = cumle('777,43 TL (A faturası) için 01.08.2026 gününden itibaren %31,00');
+    const id = await mkCase([{ amount: 777.43, ad: 'A faturası', start: '2026-08-01' }]);
+    const once = await takip(id);
+    expect([once.status, stripWhitespace(once.body.content).includes(aciklama)]).toEqual([200, false]);
+    for (const format of ['pdf', 'docx'] as const) expect(readable((await taslak(id, format)).body as Buffer)).toContain(aciklama);
+    await metinOnayla(db, tenantId, user.sahip, 'FAIZ_TEK_ORAN');
+    expect(stripWhitespace((await takip(id)).body.content)).toContain(aciklama);
+
+    // Oranı değişen kalem kendi cümlesinde kalır, iki cümle aynı kalemi yinelemez
+    await metinOnayla(db, tenantId, user.sahip);
+    const karma = stripWhitespace((await takip(await mkCase([{ amount: 777.43, ad: 'A faturası', start: '2026-07-01' }, { amount: 61.17, ad: 'B faturası', start: '2026-08-01' }]))).body.content);
+    expect(karma).toContain(stripWhitespace('şu yıllık oranlarla hesaplanmıştır: 777,43 TL (A faturası) için 01.07.2026 gününden itibaren %24,00, 31.07.2026 gününden itibaren %31,00.'));
+    expect(karma).toContain(cumle('61,17 TL (B faturası) için 01.08.2026 gününden itibaren %31,00'));
+
+    // Sözleşmede yazılı oran doğrulanmış oran kaydı değildir; cümle o kalemi anmaz
+    const sozlesmeli = await takip(await mkCase([{ amount: 777.43, ad: 'A faturası', start: '2026-08-01' }, { amount: 61.17, ad: 'B sözleşmesi', code: 'CONTRACTUAL', rate: 36.5, start: '2026-08-01' }]));
+    expect([sozlesmeli.status, sozlesmeli.body.message]).toEqual([200, undefined]);
+    expect(stripWhitespace(sozlesmeli.body.content)).toContain(aciklama);
+  });
+
   it('S6: takip kuruyla çevrilen ve faizi takip gününde başlayan döviz alacağı Türk Lirası faiziyle çıkar; UYAP dosyası kapalı kalır', async () => {
     await sabitOnayli();
     const id = await mkCase([{ amount: 1_000, ad: 'İhracat faturası', schedule: USD }], { ...CEVRILEN, fxTlEquivalent: 41_250 });

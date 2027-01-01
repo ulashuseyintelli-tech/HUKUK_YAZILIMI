@@ -52,7 +52,7 @@ export async function printedUnderApproval(prisma: PrismaService, tenantId: stri
 }
 
 /** Verilen metinlerden biri onaysızsa belge durur. */
-/// <remarks>Çağrıldığı yerler: DocumentService (89/1, 89/2, 89/3), DocumentTemplateService.generateDocument() (kayıtlı ödeme emri şablonu).</remarks>
+/// <remarks>Çağrıldığı yerler: DocumentService.assertLetterText() (haciz, satış, 89, alacak haczi), DocumentTemplateService.generateDocument() (kayıtlı ödeme emri şablonu).</remarks>
 export async function assertTextsApproved(prisma: PrismaService, tenantId: string | undefined, keys: readonly DocumentTextKey[]): Promise<void> {
   const approved = tenantId ? await readApprovedTexts(prisma, tenantId) : new Set<DocumentTextKey>();
   const missing = keys.filter((key) => !approved.has(key));

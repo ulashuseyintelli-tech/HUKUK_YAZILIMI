@@ -19,6 +19,7 @@ import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucun
 import { paymentOrderNoticeText } from '../../template-engine/payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { extractPdfText, readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
+import { PREVIEW_NOTICE } from '../../template-engine/approval-preview';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -417,7 +418,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       const content = async (caseId: string) => (await get(`/documents/case/${caseId}/generate/${code}`).expect(200)).body.content;
       const usd = await seedCase({ currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU' }, [{ ...USD, itemType: 'PRINCIPAL' }]);
       expect(await codes({ usd: () => get(`/documents/case/${usd}/generate/${code}`) })).toEqual({ usd: 'DOCUMENT_TEMPLATE_NOT_SUITABLE' });
-      expect(await content(await seedCase({}, [FAIZSIZ]))).toBe('Borç: 1.000,00 TL, toplam 1.000,00 TL');
+      expect(await content(await seedCase({}, [FAIZSIZ]))).toBe(`${PREVIEW_NOTICE}\n\nBorç: 1.000,00 TL, toplam 1.000,00 TL`); // kayıtlı haciz şablonu taslaktır (S5-A, S44-A)
     });
   });
 

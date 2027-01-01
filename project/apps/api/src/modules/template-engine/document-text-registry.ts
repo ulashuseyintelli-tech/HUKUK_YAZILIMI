@@ -5,6 +5,7 @@
  * Metni değiştiren `version`'ı da artırır; eski sürüm onay geçmişinde kalır. Onayın kendisi veritabanındadır (`DocumentTextApproval`).
  */
 import { createHash } from 'node:crypto';
+import { isEnforcementLetterKey } from './enforcement-letter-texts';
 import { OFFICIAL_TEXT_VERSIONS, officialText, officialTextTitle, type OfficialTextKey } from './official-notice-texts';
 
 /** Faiz ve alacak cümleleri; parçaları aşağıdadır. */
@@ -15,6 +16,7 @@ const WRITTEN_TEXT_KEYS = [
   'FAIZ_BITIS_GUNU',
   'FAIZ_DONEMLI_ORAN',
   'FAIZ_ORAN_DONEMLERI',
+  'FAIZ_TEK_ORAN',
   'DOVIZ_TL_IKI_DONEM',
   'ISLEMIS_FAIZ',
   'TASLAK_ISLEMIS_FAIZ',
@@ -23,7 +25,7 @@ const WRITTEN_TEXT_KEYS = [
 export type WrittenTextKey = (typeof WRITTEN_TEXT_KEYS)[number];
 export type DocumentTextKey = WrittenTextKey | OfficialTextKey;
 
-/** Onay isteyen bütün metinler: yukarıdaki cümleler ile ödeme emri, icra emri ve 89 ihbarnamelerinin yasal ihtarları (S44-A). */
+/** Onay isteyen bütün metinler: yukarıdaki cümleler ile ödeme emri, icra emri ve 89 ihbarnamelerinin yasal ihtarları, haciz ve satış belgeleri (S44-A). */
 export const DOCUMENT_TEXT_KEYS: readonly DocumentTextKey[] = [...WRITTEN_TEXT_KEYS, ...(Object.keys(OFFICIAL_TEXT_VERSIONS) as OfficialTextKey[])];
 export const isOfficialTextKey = (key: DocumentTextKey): key is OfficialTextKey => key in OFFICIAL_TEXT_VERSIONS;
 
@@ -109,6 +111,20 @@ export const DOCUMENT_TEXTS = define({
       itemSeparator: '; ',
     },
   },
+  FAIZ_TEK_ORAN: {
+    version: '2027-01-01.1',
+    title: 'İşlemiş faizin değişmeyen oranı',
+    usedWhen: 'Takip gününe kadar oran değişmediyse işlemiş faizin hangi oranla hesaplandığını açıklar; oran doğrulanmış oran kaydından geliyorsa yazılır',
+    basis: 'Soru 19-A',
+    explanationOnly: true,
+    parts: {
+      statement: ' Takip gününe kadar oranı değişmeyen işlemiş faizin yıllık oranı: {liste}.',
+      item: '{tutar} ({kalem}) için {donemler}',
+      period: '{gun} gününden itibaren %{oran}',
+      separator: ', ',
+      itemSeparator: '; ',
+    },
+  },
   DOVIZ_TL_IKI_DONEM: {
     version: '2027-01-01.1',
     title: 'Takipte Türk Lirasına çevrilen döviz alacağının iki faiz dönemi',
@@ -151,6 +167,7 @@ export const DOCUMENT_TEXTS = define({
 export function documentText(key: DocumentTextKey): ApprovableText {
   if (!isOfficialTextKey(key)) return DOCUMENT_TEXTS[key];
   const { version, basis } = OFFICIAL_TEXT_VERSIONS[key];
+  if (isEnforcementLetterKey(key)) return { version, basis, title: officialTextTitle(key), usedWhen: 'Belgenin sabit metni; { } içindeki yerler dosyadan doldurulur. Belge bu metin onaylanmadan yalnız taslak olarak görülebilir' };
   return { version, basis, title: officialTextTitle(key), usedWhen: 'Bu belgenin borçluya ya da üçüncü kişiye bildirdiği yasal süre ve sonuçlar; belge bu metin onaylanmadan hiçbir biçimde alınamaz' };
 }
 

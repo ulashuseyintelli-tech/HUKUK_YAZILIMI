@@ -14,6 +14,10 @@ import { reportClientError, shouldReportNetworkError } from "./error-reporter"; 
 
 const API_URL = API_BASE_URL;
 
+/** Sunucudaki `/documents/case/:caseId/<ad>` belgeleri. */
+export type CaseLetter = 'seizure-notice' | 'sale-request' | 'ihbarname-89-1' | 'ihbarname-89-2' | 'ihbarname-89-3' | 'alacak-haczi-talebi';
+export type LetterFormat = 'pdf' | 'docx';
+
 export interface ExpensePaymentCommand {
   idempotencyKey: string;
   amount: number;
@@ -1975,6 +1979,22 @@ class ApiClient {
       headers: { ...(token && { Authorization: `Bearer ${token}` }) },
     });
     if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, "Taslak alınamadı");
+    return response.blob();
+  }
+
+  /**
+   * Haciz müzekkeresi, satış talebi, 89 ihbarnamesi ve alacak haczi talebi. `draft`: metni onay bekleyen belgenin taslak ibareli hâli.
+   * /// <remarks>Çağrıldığı yerler: LetterDownloadButtons (dosya sayfası)</remarks>
+   */
+  async downloadCaseLetter(caseId: string, letter: CaseLetter, body: Record<string, unknown>, format: LetterFormat, draft = false): Promise<Blob> {
+    const token = this.getToken();
+    const suffix = draft ? `/taslak?format=${format}` : format === 'docx' ? '/word' : '';
+    const response = await fetch(`${this.getApiUrl()}/api/documents/case/${caseId}/${letter}${suffix}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, "Belge oluşturulamadı");
     return response.blob();
   }
 

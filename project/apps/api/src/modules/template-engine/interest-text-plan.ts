@@ -44,6 +44,8 @@ export interface AccruedPeriods {
   readonly principal?: number;
   readonly currency: string;
   readonly label: string;
+  /** Oran doğrulanmış oran kaydından geliyor; sözleşmede ya da banka yazısında yazılı oran değil. */
+  readonly fromRateTable?: boolean;
   readonly periods: readonly RatePeriod[];
 }
 
@@ -96,13 +98,15 @@ export function planInterestText(input: InterestTextInput, allowed: ReadonlySet<
     ...(fxAccrued.length > 0 ? (['DOVIZ_TL_IKI_DONEM'] as const) : []),
   ];
   const changed = accrued.filter(({ periods }) => periods.length > 1);
-  const explanations: DocumentTextKey[] = changed.length > 0 ? ['FAIZ_ORAN_DONEMLERI'] : [];
+  const unchanged = accrued.filter(({ periods, fromRateTable }) => periods.length === 1 && fromRateTable);
+  const explained = ([['FAIZ_ORAN_DONEMLERI', changed], ['FAIZ_TEK_ORAN', unchanged]] as const).filter(([, items]) => items.length > 0);
+  const explanations: DocumentTextKey[] = explained.map(([key]) => key);
 
   if (hasEnd && lines.every(ended)) throw allEndedError();
   const notes = [
     ...(itemized ? [itemizedStatement(input, ended)] : []),
     ...(fxAccrued.length > 0 ? [fxStatement(fxAccrued)] : []),
-    ...(changed.length > 0 && allowed.has('FAIZ_ORAN_DONEMLERI') ? [periodStatement(changed)] : []),
+    ...explained.filter(([key]) => allowed.has(key)).map(([key, items]) => periodStatement(key, items)),
   ].join('');
   if (!itemized && !notes) return { info, required, explanations };
   return { info: { ...info, written: { ...(itemized ? { clause: DOCUMENT_TEXTS.FAIZ_KALEM_KALEM.parts.clause } : {}), notes } }, required, explanations };
@@ -143,8 +147,8 @@ function rateText(line: InterestLine): string {
   return describeInterest({ ...line, currency: 'TRY' });
 }
 
-function periodStatement(items: readonly AccruedPeriods[]): string {
-  const { parts } = DOCUMENT_TEXTS.FAIZ_ORAN_DONEMLERI;
+function periodStatement(key: 'FAIZ_ORAN_DONEMLERI' | 'FAIZ_TEK_ORAN', items: readonly AccruedPeriods[]): string {
+  const { parts } = DOCUMENT_TEXTS[key];
   const list = items.map((item) => fillText(parts.item, { tutar: printAmount(item.amount, item.currency), kalem: item.label, donemler: periodText(parts, item.periods) }));
   return fillText(parts.statement, { liste: list.join(parts.itemSeparator) });
 }

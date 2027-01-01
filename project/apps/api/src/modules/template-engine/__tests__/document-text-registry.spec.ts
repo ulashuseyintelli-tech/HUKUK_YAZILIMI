@@ -11,10 +11,16 @@ const BUGUNKU: Record<WrittenTextKey, [surum: string, ozet: string]> = {
   FAIZ_BITIS_GUNU: ['2026-12-31.1', '0c25d0c86ca51122'],
   FAIZ_DONEMLI_ORAN: ['2026-12-31.1', 'f40e9752e9b3ee09'],
   FAIZ_ORAN_DONEMLERI: ['2026-12-31.1', '18d9c9e4366e1a2a'],
+  FAIZ_TEK_ORAN: ['2027-01-01.1', 'df70fa908853bb80'],
   DOVIZ_TL_IKI_DONEM: ['2027-01-01.1', 'da7433512646c0c7'],
   ISLEMIS_FAIZ: ['2026-12-31.1', '07b31cb255bf42ef'],
   TASLAK_ISLEMIS_FAIZ: ['2026-12-31.1', '17a5172c259b55fe'],
   CEK_TAZMINATI_SORUMLUSU: ['2026-12-31.1', '0ef13e4357bc6567'],
+};
+
+/** Yönetmelikte örnek numarası olmayan belgeler. */
+const ORNEKSIZ: Partial<Record<string, RegExp>> = {
+  MAAS_HACZI: /^Maaş ve ücret haczi/, HACIZ_BANKA: /^Banka haczi/, HACIZ_ARAC: /^Araç haczi/, HACIZ_TASINMAZ: /^Taşınmaz haczi/, SATIS_TALEBI: /^Satış talebi/, ALACAK_HACZI_TALEBI: /^Alacak haczi/,
 };
 
 /** Belge metinlerinin kaydı (owner kararları 31.12.2026, sorular 6-B, 11, 19-A, 43). */
@@ -24,16 +30,16 @@ describe('belge metni kaydı', () => {
     expect({ surum: documentText(key).version, ozet: documentTextDigest(key).slice(0, 16) }).toEqual({ surum: BUGUNKU[key][0], ozet: BUGUNKU[key][1] });
   });
 
-  it('S44: resmî ihtarların on dördü de onay listesindedir; onay ekranı ihtarın tamamını gösterir', () => {
+  it('S44: resmî ihtarlar ile haciz ve satış belgelerinin on dokuzu da onay listesindedir; onay ekranı ihtarın tamamını gösterir', () => {
     const resmi = DOCUMENT_TEXT_KEYS.filter(isOfficialTextKey);
     expect(resmi).toEqual(Object.keys(OFFICIAL_TEXT_VERSIONS));
-    expect([resmi.length, DOCUMENT_TEXT_KEYS.length]).toEqual([14, Object.keys(BUGUNKU).length + 14]);
+    expect([resmi.length, DOCUMENT_TEXT_KEYS.length]).toEqual([19, Object.keys(BUGUNKU).length + 19]);
     for (const key of resmi) {
-      expect(documentText(key)).toMatchObject({ version: OFFICIAL_TEXT_VERSIONS[key].version, basis: OFFICIAL_TEXT_VERSIONS[key].basis, title: expect.stringMatching(key === 'MAAS_HACZI' ? /^Maaş ve ücret haczi/ : /Örnek \d+/) });
+      expect(documentText(key)).toMatchObject({ version: OFFICIAL_TEXT_VERSIONS[key].version, basis: OFFICIAL_TEXT_VERSIONS[key].basis, title: expect.stringMatching(ORNEKSIZ[key] ?? /Örnek \d+/) });
       expect(documentText(key).explanationOnly).toBeUndefined();
       expect(documentTextSample(key)).toBe(officialText(key));
     }
-    expect(new Set(resmi.map(documentTextDigest)).size).toBe(14);
+    expect(new Set(resmi.map(documentTextDigest)).size).toBe(19);
   });
 
   it('onay yalnız aynı sürüm ve özetin son olayı ONAY ise geçerlidir', async () => {
@@ -52,6 +58,7 @@ describe('belge metni kaydı', () => {
     ['FAIZ_BITIS_GUNU', '2) 61,17 TL (B faturası) için 15.02.2026 tarihinden sonra faiz istenmemektedir'],
     ['FAIZ_DONEMLI_ORAN', 'YILLIK 10.03.2026 gününden itibaren %30,00, 01.07.2026 gününden itibaren %36,00 (SÖZLEŞME) faiz'],
     ['FAIZ_ORAN_DONEMLERI', '01.11.2025 gününden itibaren %9,00, 01.01.2026 gününden itibaren %24,00'],
+    ['FAIZ_TEK_ORAN', 'oranı değişmeyen işlemiş faizin yıllık oranı: 777,43 TL (A faturası) için 10.01.2026 gününden itibaren %24,00'],
     ['ISLEMIS_FAIZ', 'İşlemiş faiz (10.01.2026 - 10.03.2026)'],
     ['TASLAK_ISLEMIS_FAIZ', 'işlemiş faizin tutarı yoktur'],
     ['DOVIZ_TL_IKI_DONEM', 'işlemiş 3,77 USD döviz faizi (777,43 USD asıl alacak için 10.01.2026 gününden itibaren yıllık %3,00)'],
