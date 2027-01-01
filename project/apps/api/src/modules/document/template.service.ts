@@ -66,7 +66,7 @@ export interface DocumentData {
 export class TemplateService {
   // Ödeme Emri şablonu
   getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = '', pledgeLines: readonly string[] = [], heirs: ReadonlyArray<{ name: string; address: string }> = []): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       content: [
@@ -185,7 +185,7 @@ export class TemplateService {
     targetType: string,
     targetDetails: any
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     let targetText = "";
     let recipientText = "";
@@ -278,7 +278,7 @@ export class TemplateService {
 
   // Satış Talebi şablonu
   getSaleRequestTemplate(data: DocumentData, assetDetails: any): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       content: [
@@ -362,7 +362,7 @@ export class TemplateService {
       address?: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     let relationText = "";
     switch (thirdPartyDetails.type) {
@@ -474,7 +474,7 @@ export class TemplateService {
       firstIhbarnameDate: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       pageMargins: [40, 40, 40, 40],
@@ -563,7 +563,7 @@ export class TemplateService {
       secondIhbarnameDate: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       pageMargins: [40, 40, 40, 40],
@@ -654,7 +654,7 @@ export class TemplateService {
       claimCurrency?: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       content: [

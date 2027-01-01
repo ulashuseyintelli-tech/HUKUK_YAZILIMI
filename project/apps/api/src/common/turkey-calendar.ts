@@ -115,3 +115,30 @@ export function turkeyMonthStart(now: Date = new Date()): Date {
   const [year, month] = turkeyToday(now).split('-').map(Number);
   return turkeyMonthStartOf(year, month);
 }
+
+/**
+ * Verilen anın Türkiye gününde, verilen saat ve dakikanın anı.
+ *
+ * <remarks>Çağrıldığı yerler: shouldRunGreetingNow(), adjustForQuietHours().</remarks>
+ */
+export function turkeyClockTime(instant: Date, hour: number, minute = 0): Date {
+  return new Date(turkeyDayStart(instant).getTime() + (hour * 60 + minute) * 60_000);
+}
+
+/**
+ * Anın Türkiye saati (0–23).
+ *
+ * <remarks>Çağrıldığı yerler: isQuietHours(), adjustForQuietHours().</remarks>
+ */
+export function turkeyHour(instant: Date): number {
+  return Math.floor((instant.getTime() - turkeyDayStart(instant).getTime()) / 3_600_000);
+}
+
+/**
+ * Anın Türkiye günü, GG.AA.YYYY.
+ *
+ * <remarks>Çağrıldığı yerler: formatDateTR() (dışa aktarım), formatTrDateTime() (yükseltme yazısı).</remarks>
+ */
+export function turkeyDateText(instant: Date): string {
+  return turkeyCalendarDate(instant).split('-').reverse().join('.');
+}

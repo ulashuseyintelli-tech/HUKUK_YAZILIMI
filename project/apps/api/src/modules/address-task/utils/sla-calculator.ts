@@ -5,6 +5,8 @@
  * - Hatırlatmalar 22:00-08:00 arası gönderilmez (sabaha kuyruklanır)
  */
 
+import { turkeyClockTime, turkeyHour } from '@/common/turkey-calendar';
+
 /**
  * SLA süresi (saat cinsinden)
  */
@@ -52,10 +54,10 @@ export function calculateAnnualRefreshAt(fromDate: Date = new Date()): Date {
 }
 
 /**
- * Şu anki saat sessiz saat aralığında mı?
+ * Şu anki Türkiye saati sessiz saat aralığında mı?
  */
 export function isQuietHours(date: Date = new Date()): boolean {
-  const hour = date.getHours();
+  const hour = turkeyHour(date);
   return hour >= QUIET_HOURS.START || hour < QUIET_HOURS.END;
 }
 
@@ -67,19 +69,8 @@ export function adjustForQuietHours(date: Date): Date {
     return date;
   }
   
-  const adjusted = new Date(date);
-  
-  // Eğer gece yarısından sonra ise (00:00-08:00), aynı gün 08:00
-  if (adjusted.getHours() < QUIET_HOURS.END) {
-    adjusted.setHours(QUIET_HOURS.END, 0, 0, 0);
-  }
-  // Eğer gece yarısından önce ise (22:00-23:59), ertesi gün 08:00
-  else {
-    adjusted.setDate(adjusted.getDate() + 1);
-    adjusted.setHours(QUIET_HOURS.END, 0, 0, 0);
-  }
-  
-  return adjusted;
+  // Gece yarısından sonra (00:00-08:00) aynı gün 08:00, önce (22:00-23:59) ertesi gün 08:00
+  return turkeyClockTime(date, turkeyHour(date) < QUIET_HOURS.END ? QUIET_HOURS.END : 24 + QUIET_HOURS.END);
 }
 
 /**

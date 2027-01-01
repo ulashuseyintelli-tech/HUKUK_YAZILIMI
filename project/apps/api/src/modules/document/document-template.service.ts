@@ -381,7 +381,7 @@ export class DocumentTemplateService {
     return {
       ...(identityNotice ? { identityNotice } : {}),
       fileNumber: caseData.executionFileNumber || BLANK_EXECUTION_NUMBER, // büro numarası icra dosya numarası diye yazılmaz
-      date: new Date().toLocaleDateString('tr-TR'),
+      date: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }),
       caseType: caseData.type,
 
       executionOffice: caseData.executionOffice ? {
@@ -421,7 +421,7 @@ export class DocumentTemplateService {
         ? this.calculateNafakaPeriod((caseData as any).nafakaStartDate)
         : undefined,
       nafakaStartDate: (caseData as any).nafakaStartDate
-        ? new Date((caseData as any).nafakaStartDate).toLocaleDateString('tr-TR')
+        ? new Date((caseData as any).nafakaStartDate).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })
         : undefined,
 
       // Döviz bilgileri
@@ -486,7 +486,7 @@ export class DocumentTemplateService {
     
     const current = new Date(start);
     while (current <= now) {
-      months.push(current.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' }));
+      months.push(current.toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', month: 'long', year: 'numeric' }));
       current.setMonth(current.getMonth() + 1);
     }
     

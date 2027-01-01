@@ -1777,7 +1777,7 @@ export class TemplateEngineService {
   private formatDate(dateStr: string): string {
     if (!dateStr) return '';
     const date = new Date(dateStr);
-    return date.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    return date.toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric' });
   }
 
   private formatMoney(amount: number): string {
@@ -3801,7 +3801,7 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'PETITION', 'TEXT');
     
     const template = this.getItirazinIptaliTemplate();
-    const today = new Date().toLocaleDateString('tr-TR');
+    const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
     const davalilar = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
@@ -3917,7 +3917,7 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'PETITION', 'TEXT');
     
     const template = this.getTasarrufunIptaliTemplate();
-    const today = new Date().toLocaleDateString('tr-TR');
+    const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
     const borclular = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
@@ -4028,7 +4028,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     const caseData = await this.getCaseDataForOfficialTotals(caseId, tenantId, 'PETITION', 'TEXT');
     
     const template = this.getDolandiricilikSucDuyurusuTemplate();
-    const today = new Date().toLocaleDateString('tr-TR');
+    const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
     const supheliler = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];

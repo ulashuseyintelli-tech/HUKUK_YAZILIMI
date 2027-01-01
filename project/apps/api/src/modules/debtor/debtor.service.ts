@@ -442,7 +442,7 @@ const SERVICE_DATE_FROM_NOTICE =
   'Tebliğ durumu ve günü borçlu kartından yazılmaz; kart evrakı izler. Sonucu Tebligat kartında evrakın üzerinden girin, gün yanlışsa evraktaki "Tebliğ tarihini düzelt" ile düzeltin.';
 
 const formatServiceDate = (date: Date | null | undefined): string =>
-  date ? new Date(date).toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" }) : "";
+  date ? new Date(date).toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul', day: "2-digit", month: "short", year: "numeric" }) : "";
 
 /** R06b S26: kısıtlı profilde toplu borçlu listesi borçlunun ve mirasçılarının adresini taşımaz. */
 const withoutAddresses = <H extends { address: unknown; city: unknown; district: unknown }, T extends { debtorAddresses: unknown; addresses: unknown; estateHeirs: H[] }>(

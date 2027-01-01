@@ -100,7 +100,7 @@ export class NotificationService {
           caseId: notification.case.id,
           stage: notification.case.workflowStage,
           action: "Tebligat teslim edildi",
-          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR") ?? "belirtilmedi"}`,
+          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' }) ?? "belirtilmedi"}`,
           triggeredBy: TriggerType.SYSTEM,
         },
       });
@@ -272,7 +272,7 @@ export class NotificationService {
     message += `${formattedAmount} ${currencySymbol} tutarındaki borcunuzun `;
     
     if (dueDate) {
-      const dueDateFormatted = new Date(dueDate).toLocaleDateString("tr-TR");
+      const dueDateFormatted = new Date(dueDate).toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
       message += `${dueDateFormatted} tarihinde vadesi dolmuştur.\n\n`;
     } else {
       message += `ödenmesi gerekmektedir.\n\n`;
@@ -315,7 +315,7 @@ export class NotificationService {
     
     const currencySymbol = currency === "TRY" ? "TL" : currency;
     const formattedAmount = amount.toLocaleString("tr-TR", { minimumFractionDigits: 2 });
-    const dueDateFormatted = dueDate ? new Date(dueDate).toLocaleDateString("tr-TR") : null;
+    const dueDateFormatted = dueDate ? new Date(dueDate).toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' }) : null;
     
     // Konu
     const subject = `Ödeme Hatırlatması - ${formattedAmount} ${currencySymbol}${fileNumber ? ` (${fileNumber})` : ""}`;

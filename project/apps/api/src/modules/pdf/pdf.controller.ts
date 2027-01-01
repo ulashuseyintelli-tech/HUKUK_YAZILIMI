@@ -42,7 +42,7 @@ export class PdfController {
       title: document.title,
       content: toStandardFontText(document.content),
       fileNumber: caseId,
-      date: new Date().toLocaleDateString('tr-TR'),
+      date: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }),
     });
 
     res.set({

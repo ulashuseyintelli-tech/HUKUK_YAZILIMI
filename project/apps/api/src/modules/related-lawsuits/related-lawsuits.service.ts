@@ -1,3 +1,4 @@
+import { turkeyTodayAsUtcMidnight } from '@/common/turkey-calendar';
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -283,8 +284,7 @@ export class RelatedLawsuitsService implements OnModuleInit {
       return { expiryDate: null, daysLeft: null, isExpired: false, isApproaching: false };
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = turkeyTodayAsUtcMidnight();
     const daysLeft = Math.ceil((expiryDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
     return {
@@ -431,7 +431,7 @@ export class RelatedLawsuitsService implements OnModuleInit {
         ad_soyad: caseData.lawyer.name,
         baro_sicil: caseData.lawyer.barNumber,
       } : null,
-      tarih: new Date().toLocaleDateString('tr-TR'),
+      tarih: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }),
     };
   }
 

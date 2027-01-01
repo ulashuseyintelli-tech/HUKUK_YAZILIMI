@@ -73,7 +73,7 @@ export async function reprojectExternalCaseAfterCancelInTx(
     data: {
       receivedAmount: received,
       lastReceivedAt: _max.date,
-      notes: [current.notes, `[Collection iptal:${input.collectionId}] [${input.cancelledAt.toLocaleDateString('tr-TR')}] Alacak haczi tahsilatı iptal edildi.`].filter(Boolean).join('\n'),
+      notes: [current.notes, `[Collection iptal:${input.collectionId}] [${input.cancelledAt.toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })}] Alacak haczi tahsilatı iptal edildi.`].filter(Boolean).join('\n'),
       ...(changed ? { ...next, statusSource: 'SYSTEM_DERIVED' as const, statusChangedAt: input.cancelledAt, statusChangedBy: null } : {}),
     },
   });
@@ -120,7 +120,7 @@ export async function reprojectExternalCaseAfterReentryInTx(
     data: {
       receivedAmount: received,
       lastReceivedAt: _max.date,
-      notes: [current.notes, `[Collection yeniden kayıt:${input.collectionId}] [${now.toLocaleDateString('tr-TR')}] İptal edilen alacak haczi tahsilatı yeniden kaydedildi.`].filter(Boolean).join('\n'),
+      notes: [current.notes, `[Collection yeniden kayıt:${input.collectionId}] [${now.toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })}] İptal edilen alacak haczi tahsilatı yeniden kaydedildi.`].filter(Boolean).join('\n'),
       ...(changed ? { ...next, statusSource: 'SYSTEM_DERIVED' as const, statusChangedAt: now, statusChangedBy: null } : {}),
     },
   });

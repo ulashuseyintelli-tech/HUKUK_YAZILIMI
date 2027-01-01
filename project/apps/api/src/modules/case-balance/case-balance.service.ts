@@ -689,7 +689,7 @@ export class CaseBalanceService {
           clientName: client.displayName || client.name || 'Müvekkil',
           caseFileNumber: caseRow.fileNumber ?? '',
           executionFileNumber: caseRow.executionFileNumber ?? '',
-          expenseDate: new Date().toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' }),
+          expenseDate: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric' }),
           description: dto.description || 'Gerçekleşen masraf',
           amount: dto.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
           currency: currency === 'TRY' ? 'TL' : currency,

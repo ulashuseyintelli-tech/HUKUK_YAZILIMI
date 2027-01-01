@@ -170,7 +170,7 @@ export class AiDocumentService {
   }
 
   private getFallbackContent(documentType: string, prompt: string): string {
-    const date = new Date().toLocaleDateString('tr-TR');
+    const date = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
     return `
 ${this.generateTitle(documentType).toUpperCase()}
@@ -212,7 +212,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     const docDefinition: any = {
       content: [
         { text: title.toUpperCase(), style: 'header', alignment: 'center' },
-        { text: `Tarih: ${metadata?.date || new Date().toLocaleDateString('tr-TR')}`, style: 'date', alignment: 'right' },
+        { text: `Tarih: ${metadata?.date || new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })}`, style: 'date', alignment: 'right' },
         { text: '', margin: [0, 20, 0, 0] },
         ...this.parseContentToPdfElements(content),
       ],

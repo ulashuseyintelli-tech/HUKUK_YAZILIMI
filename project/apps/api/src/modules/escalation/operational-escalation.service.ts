@@ -1,3 +1,4 @@
+import { turkeyDateText } from '@/common/turkey-calendar';
 import { currentRecipientOffice, EscalationRecipients, escalationDeliveryCheck, activeRecipientWhere, filterFrozenRecipients, OfficeWorkPoolReader, WorkPoolReadError } from '../office/work-pool/office-work-pool-reader.service';
 import { ForbiddenException, Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
@@ -512,13 +513,12 @@ export function humanizeMissingFields(missingFields: any, description?: string |
   return codes.map((c) => MISSING_FIELD_LABELS[c] || c);
 }
 
-/** TR tarih-saat: "15.06.2026 14:07". */
+/** Türkiye saatiyle tarih-saat: "15.06.2026 14:07". */
 export function formatTrDateTime(date: Date | string | null | undefined): string {
   if (!date) return "Belirtilmemiş";
   const d = typeof date === "string" ? new Date(date) : date;
   if (isNaN(d.getTime())) return "Belirtilmemiş";
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${turkeyDateText(d)} ${d.toLocaleTimeString("tr-TR", { timeZone: "Europe/Istanbul", hour: "2-digit", minute: "2-digit" })}`;
 }
 
 /** Kalan süre: "2 gün 18 saat" / "5 saat" / süresi geçtiyse "SÜRESİ GEÇTİ". */

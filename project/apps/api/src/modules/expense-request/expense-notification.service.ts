@@ -102,7 +102,7 @@ const formatMoney = (n: number) => n.toLocaleString('tr-TR', { minimumFractionDi
 const currencyLabelOf = (currency: string) => currency === 'TRY' ? 'TL' : currency;
 
 const formatDueDate = (dueDate?: Date | null) => dueDate
-  ? new Date(dueDate).toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+  ? new Date(dueDate).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric' })
   : 'Belirtilmedi';
 
 /**
@@ -143,7 +143,7 @@ export class ExpenseNotificationService {
   renderExpenseEmail(data: ExpenseEmailData): EmailContent {
     const formattedTotal = data.totalAmount.toLocaleString('tr-TR', { minimumFractionDigits: 2 });
     const formattedDueDate = data.dueDate 
-      ? new Date(data.dueDate).toLocaleDateString('tr-TR', { day: '2-digit', month: 'long', year: 'numeric' })
+      ? new Date(data.dueDate).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: 'long', year: 'numeric' })
       : null;
 
     // Subject
@@ -500,7 +500,7 @@ export class ExpenseNotificationService {
     if (delivered) {
       const now = new Date();
       const formattedTotal = formatMoney(emailData.totalAmount);
-      const formattedDate = now.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const formattedDate = now.toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
       await this.prisma.$transaction(async (tx) => {
         // Onay hazırlığıyla aynı sırada önce talep, sonra takip görevinin FK
         // kilitleri (kullanıcı ve dosya), en son görev satırları.

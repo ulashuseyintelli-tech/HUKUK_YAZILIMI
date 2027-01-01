@@ -1,3 +1,4 @@
+import { turkeyDateText } from '@/common/turkey-calendar';
 import { ConflictException, Injectable, Optional } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 // RFA-017: Excel client import guard'lı ClientService.create'e devredilir (duplicate bypass kapatma).
@@ -61,9 +62,7 @@ export function formatDateTR(value?: Date | string | null): string {
   if (!value) return "-";
   const d = value instanceof Date ? value : new Date(value);
   if (isNaN(d.getTime())) return "-";
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  return `${dd}.${mm}.${d.getFullYear()}`;
+  return turkeyDateText(d);
 }
 
 export function buildShortAddress(

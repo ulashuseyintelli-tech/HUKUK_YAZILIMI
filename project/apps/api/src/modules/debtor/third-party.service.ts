@@ -990,7 +990,7 @@ export class ThirdPartyService {
           newStatus = "KAPANDI";
         }
         const noteMarker = `[Collection:${receiptIdentity}]`;
-        const collectionNote = `${noteMarker} [${collectionDate.toLocaleDateString("tr-TR")}] Alacak Haczi Tahsilatı: ${amount.toLocaleString("tr-TR")} ${currency} - Dış Dosya: ${externalCase.externalCaseNo}${dto.notes ? ` - ${dto.notes}` : ""}`;
+        const collectionNote = `${noteMarker} [${collectionDate.toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' })}] Alacak Haczi Tahsilatı: ${amount.toLocaleString("tr-TR")} ${currency} - Dış Dosya: ${externalCase.externalCaseNo}${dto.notes ? ` - ${dto.notes}` : ""}`;
         const notes = current.notes?.includes(noteMarker)
           ? current.notes
           : current.notes

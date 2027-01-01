@@ -5,7 +5,7 @@ import { ClientNotificationService } from "../client-notification/client-notific
 import { CLIENT_INACTIVE, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from "../client-notification/inactive-client";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
-import { turkeyCalendarDate, turkeyToday } from "../../common/turkey-calendar";
+import { turkeyCalendarDate, turkeyToday, turkeyClockTime } from "../../common/turkey-calendar";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
@@ -31,12 +31,8 @@ export function parseGreetingTime(
   return { hour, minute, fallbackUsed: false };
 }
 
-function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
+function isSameTurkeyDay(a: Date, b: Date): boolean {
+  return turkeyCalendarDate(a) === turkeyCalendarDate(b);
 }
 
 /**
@@ -45,7 +41,7 @@ function isSameLocalDay(a: Date, b: Date): boolean {
  * (tam-dakika eşleşmesi GEREKMEZ → sunucu kapalı kalsa bile açılınca aynı gün yakalar).
  *
  * true döner ⇔ enabled=true VE now >= bugünkü autoGreetingTime VE bugün henüz çalışılmadı
- * (lastRunAt bugün değil). Aynı-gün guard'ı son koşulla sağlanır.
+ * (lastRunAt bugün değil). Aynı-gün guard'ı son koşulla sağlanır. Saat ve gün Türkiye takvimindendir; süreç TZ=UTC çalışır.
  */
 export function shouldRunGreetingNow(
   now: Date,
@@ -55,10 +51,9 @@ export function shouldRunGreetingNow(
 ): boolean {
   if (!enabled) return false;
   const { hour, minute } = parseGreetingTime(autoGreetingTime);
-  const scheduled = new Date(now);
-  scheduled.setHours(hour, minute, 0, 0);
+  const scheduled = turkeyClockTime(now, hour, minute);
   if (now.getTime() < scheduled.getTime()) return false; // bugünkü saat henüz gelmedi
-  if (lastRunAt && isSameLocalDay(lastRunAt, now)) return false; // bugün zaten çalıştı (guard)
+  if (lastRunAt && isSameTurkeyDay(lastRunAt, now)) return false; // bugün zaten çalıştı (guard)
   return true;
 }
 
@@ -205,7 +200,7 @@ export class GreetingService {
 
     switch (type) {
       case "BIRTHDAY": {
-        const age = client.birthDate ? year - new Date(client.birthDate).getFullYear() : null;
+        const age = client.birthDate ? year - Number(turkeyCalendarDate(new Date(client.birthDate)).slice(0, 4)) : null;
         return {
           subject: `Doğum Gününüz Kutlu Olsun! 🎂`,
           message: `Sayın ${clientName},\n\nDoğum gününüzü en içten dileklerimizle kutlar, sağlık, mutluluk ve başarı dolu nice yıllar dileriz.\n\nSaygılarımızla`,
@@ -213,7 +208,7 @@ export class GreetingService {
         };
       }
       case "FOUNDING_ANNIVERSARY": {
-        const years = client.foundingDate ? year - new Date(client.foundingDate).getFullYear() : null;
+        const years = client.foundingDate ? year - Number(turkeyCalendarDate(new Date(client.foundingDate)).slice(0, 4)) : null;
         return {
           subject: `Kuruluş Yıldönümünüz Kutlu Olsun! 🎉`,
           message: `Sayın ${clientName},\n\n${years ? `${years}. ` : ""}kuruluş yıldönümünüzü en içten dileklerimizle kutlar, nice başarılı yıllar dileriz.\n\nSaygılarımızla`,
@@ -221,7 +216,7 @@ export class GreetingService {
         };
       }
       case "POA_ANNIVERSARY": {
-        const years = client.poaStartDate ? year - new Date(client.poaStartDate).getFullYear() : null;
+        const years = client.poaStartDate ? year - Number(turkeyCalendarDate(new Date(client.poaStartDate)).slice(0, 4)) : null;
         return {
           subject: `İşbirliğimizin ${years ? `${years}. ` : ""}Yıldönümü 🤝`,
           message: `Sayın ${clientName},\n\nİşbirliğimizin ${years ? `${years}. ` : ""}yıldönümünde, bize duyduğunuz güven için teşekkür eder, birlikte nice başarılı yıllar dileriz.\n\nSaygılarımızla`,

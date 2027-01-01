@@ -1,3 +1,4 @@
+import { turkeyTodayAsUtcMidnight } from '@/common/turkey-calendar';
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import * as fs from 'fs';
@@ -318,8 +319,7 @@ export class LimitationEngineService implements OnModuleInit {
 
     // Bitiş tarihini hesapla
     const expiryDate = this.addYears(baseStart, years);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = turkeyTodayAsUtcMidnight();
     
     const daysLeft = Math.ceil((expiryDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 

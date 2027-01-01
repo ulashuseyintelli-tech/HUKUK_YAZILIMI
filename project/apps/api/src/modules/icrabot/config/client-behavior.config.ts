@@ -6,6 +6,8 @@
  * Avans tahsilat tahmini.
  */
 
+import { turkeyCalendarDate } from '@/common/turkey-calendar';
+
 // ==================== TYPES ====================
 
 export type ClientSegment =
@@ -573,7 +575,7 @@ export function getNextReminderTime(
   
   // Hafta sonu kontrolü
   if (!strategy.settings.allowWeekendReminders) {
-    const day = nextDate.getDay();
+    const day = new Date(turkeyCalendarDate(nextDate)).getUTCDay();
     if (day === 0) nextDate.setDate(nextDate.getDate() + 1); // Pazar → Pazartesi
     if (day === 6) nextDate.setDate(nextDate.getDate() + 2); // Cumartesi → Pazartesi
   }

@@ -5,6 +5,7 @@
  * FREE/PRO/ENTERPRISE planları için kota yönetimi.
  */
 
+import { turkeyDayStart } from '@/common/turkey-calendar';
 import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 
@@ -75,8 +76,7 @@ export class PlanLimitsService {
    */
   async getUsageStats(tenantId: string): Promise<UsageStats> {
     const prismaAny = this.prisma as any;
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const todayStart = turkeyDayStart();
 
     const [currentCases, jobsToday, usersCount] = await Promise.all([
       this.prisma.case.count({ where: { tenantId } }),

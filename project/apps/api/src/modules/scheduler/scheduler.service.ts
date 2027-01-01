@@ -1,3 +1,4 @@
+import { turkeyDayStart } from '@/common/turkey-calendar';
 import { withSystemCreation } from '../task/task-history';
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -158,7 +159,7 @@ export class SchedulerService {
       this.logger.log('⏰ Nafaka dönem kontrolü başladı...');
 
       try {
-        const currentMonth = new Date().toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+        const currentMonth = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', month: 'long', year: 'numeric' });
 
         const result = await runBatched(
           (args) =>
@@ -396,8 +397,8 @@ export class SchedulerService {
       this.logger.log('⏰ Günlük istatistik hesaplama başladı...');
 
       try {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        // Görev Türkiye gece yarısında çalışır: sayılan, biten gündür
+        const today = turkeyDayStart(new Date(Date.now() - 3_600_000));
 
         const stats = await this.db.case.groupBy({
           by: ['caseStatus'],
