@@ -20,7 +20,7 @@ import { isClientFinanceHidden } from '../work-scope-permission/client-finance-s
 import type { DocumentTextKey } from './document-text-registry';
 import { pendingTexts, type RatePeriod } from './interest-text-plan';
 import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } from './filing-claims';
-import { isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
+import { FX_OUTPUT_MISMATCH_CODE, FxEquivalentMismatch, isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
 import { accruedBeforeFiling, type AccruedBeforeFiling } from './accrued-interest';
 import { itemDemandsInterest } from './interest-rate-gate';
 import { assertDescribedPeriodMatches } from './recorded-interest-period';
@@ -168,6 +168,14 @@ export interface FilingOutputInput {
   engine: FilingEngine | null;
   /** Bu belgede basılabilecek onaylı metinler; verilmezse onay bekleyen metin isteyen belge durur. */
   texts?: ReadonlySet<DocumentTextKey>;
+}
+
+/** Kur çelişkisinin iletisindeki tutarlar mali izni olmayan kişiye yazılmaz (soru 61-A); öteki hata olduğu gibi döner. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData(), readCaseDocumentAmounts().</remarks>
+export async function withoutHiddenFxAmounts(error: unknown, reader: { prisma: PrismaService; actorUserId?: string | null }, tenantId: string, caseId: string): Promise<unknown> {
+  return error instanceof FxEquivalentMismatch && (await isClientFinanceHidden(reader.prisma, tenantId, reader.actorUserId, { cases: { id: caseId } }))
+    ? new BadRequestException({ code: FX_OUTPUT_MISMATCH_CODE, message: FxEquivalentMismatch.WITHOUT_AMOUNTS })
+    : error;
 }
 
 /**

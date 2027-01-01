@@ -21,8 +21,8 @@ export interface RecordCalculationInput {
   /** Üretilen belgenin ya da raporun kimliği. */
   referansId?: string;
   actorUserId?: string;
-  /** Takip talebinde yazan, hesabın okumadığı istek bilgisi; girdide `talep` adıyla durur, bugünkü hesapla farkta aranmaz. */
-  talep?: Readonly<Record<string, string>>;
+  /** Takip talebine basılan istek (`{ istek: FilingRequest }`); girdide `talep` adıyla durur, bugünkü hesapla farkta aranmaz. */
+  talep?: object;
 }
 
 export interface CalculationDiffReport {

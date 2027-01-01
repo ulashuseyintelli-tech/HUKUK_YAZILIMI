@@ -36,7 +36,11 @@ import { eTakipXml, faizBaslangiclari, KAPI_ILETISI } from '../../uyap/__tests__
 import { UyapModule } from '../../uyap/uyap.module';
 import { UyapExportModule } from '../../uyap-export/uyap-export.module';
 import { compareInterestClaims } from '../takip-talebi-interest-parity';
+import { SchedulerService } from '../../scheduler/scheduler.service';
 import { TemplateEngineModule } from '../template-engine.module';
+import { TemplateEngineService } from '../template-engine.service';
+import { filingBasisOf } from '../last-filing-request';
+import { interestClause } from '../template-interest-info';
 import { extractPdfText, readableDocumentText, stripWhitespace } from './pdf-text-extract';
 
 /**
@@ -777,7 +781,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       ['dayanak belgenin türü', 'icra-emri', [legal()], ILAMLI_DOSYA, ilamDegis({ metadata: { belge: { tur: 'NOTER_SENEDI', yevmiyeNo: '77' } } }), 'bugün: Noter senedi'],
       ['ilamlıdan nafakaya', 'icra-emri', [legal()], ILAMLI_DOSYA, dosyaDegis({ subCategory: 'NAFAKA' }), 'takip yolu (takip talebi: ilamlı takip, HACİZ; bugün: nafaka ilamına dayalı takip, HACİZ)'],
       ['hacizden iflasa', 'odeme-emri', [legal()], {}, dosyaDegis({ proceedingType: 'BANKRUPTCY', bankruptcyType: 'ORDINARY' }), 'takip yolu (takip talebi: ilamsız takip, HACİZ; bugün: ilamsız takip, İFLAS)'],
-      ['kalem kaydı olmayan eski dosyanın tutarı', 'odeme-emri', [], { principalAmount: 700 }, dosyaDegis({ principalAmount: 900 }), '700,00 TRY; bugün: Asıl Alacak (15.08.2026) 900,00 TRY)'],
+      ['kalem kaydı olmayan eski dosyanın tutarı', 'odeme-emri', [], { principalAmount: 700 }, dosyaDegis({ principalAmount: 900 }), 'asıl alacak (takip talebi: 700,00 TRY; bugün: 900,00 TRY)'],
     ])('hesabın okumadığı bilgi değişirse de durur: %s', async (_ad, tur, kalemler, ek, degisiklik, beklenen) => {
       const caseId = await mkCase('a', FILED, kalemler, ek);
       expect((await takip(caseId)).status).toBe(200);
@@ -799,7 +803,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       expect(jsonOf(fark)).toMatchObject({ kayitId: id });
       expect(JSON.stringify(jsonOf(fark))).not.toContain('"talep"');
       const { talep, ...eskiGirdi } = kayit.input as Record<string, unknown>;
-      expect(talep).toMatchObject({ 'takip yolu': 'ilamlı takip, HACİZ' });
+      expect(talep).toMatchObject({ istek: { surum: 2, yol: 'ilamlı takip, HACİZ' } });
       await ilamDegis({ courtName: 'Sentetik 9. Asliye Hukuk Mahkemesi' })(caseId);
       await db.interestCalculationRecord.create({ data: { ...kayit, input: eskiGirdi } as never });
       expect(new Set(await emirler(caseId, 'icra-emri'))).toEqual(new Set([200]));
@@ -899,7 +903,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
       if (satirli) await db.due.updateMany({ where: { caseId }, data: { amount: 2000 } });
       await dosyaDegis({ principalAmount: 2000, fxTlEquivalent: 82_500 })(caseId);
-      for (const emir of await emirler(caseId)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar: [expect.stringMatching(/^alacak kalemi .*1\.000,00 USD; bugün: .*2\.000,00 USD\)$/)] });
+      for (const emir of await emirler(caseId)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar: ['asıl alacak (takip talebi: 1.000,00 USD; bugün: 2.000,00 USD)'] });
       expect((await takip(caseId)).status).toBe(200);
       expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
     });
@@ -948,7 +952,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       expect(new Set(await emirler(dovizli))).toEqual(new Set([200]));
       await dosyaDegis({ fxRate: 50, fxTlEquivalent: 50_000 })(dovizli);
       for (const emir of await emirler(dovizli)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar: ['kur (takip talebi: 41,2500 TL; bugün: 50,0000 TL)'] });
-      for (const emir of await kalemGir(900)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar: ['istenen toplam (takip talebi: 700,00 TRY; bugün: 900,00 TRY)'] });
+      for (const emir of await kalemGir(900)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar: ['asıl alacak (takip talebi: 700,00 TRY; bugün: 900,00 TRY)'] });
     });
 
     it('oran aynı kalıp yalnız faiz türü değişirse de durur', async () => {
@@ -965,6 +969,461 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         await db.rateSchedule.delete({ where: { id: esit } });
         await db.rateSchedule.update({ where: { id: rateIds.avans3975 }, data: { validTo: SENTETIK_ORAN_SONU } });
       }
+    });
+
+    describe('istek belgeye basıldığı hâliyle saklanır ve karşılaştırılır', () => {
+      const kalemYaz = (caseId: string, hangisi: object, data: object) => db.claimItem.updateMany({ where: { caseId, ...hangisi }, data: data as never });
+      const YENIDEN = async (caseId: string, tur = 'odeme-emri') => {
+        expect((await takip(caseId)).status).toBe(200);
+        expect(new Set(await emirler(caseId, tur))).toEqual(new Set([200]));
+      };
+      const durur = async (caseId: string, farklar: unknown[], tur = 'odeme-emri') => {
+        for (const emir of await emirler(caseId, tur)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar });
+      };
+      /** Son takip talebi kaydını, istek bilgisi başka biçimde tutulmuş gibi yeniden yazar (kayıt yalnız eklenebilir). */
+      const eskiKayit = async (caseId: string, talep?: object) => {
+        const [{ id: _id, createdAt: _c, ...kayit }] = (await records(caseId)).filter((row: any) => row.purpose === 'TAKIP_TALEBI').sort((a: any, b: any) => b.createdAt - a.createdAt);
+        const { talep: _t, ...girdi } = kayit.input as Record<string, unknown>;
+        await db.interestCalculationRecord.create({ data: { ...kayit, input: { ...girdi, ...(talep ? { talep } : {}) } } as never });
+      };
+
+      const erkenIkiFatura = async () => {
+        const caseId = await mkCase('a', FILED, [legal({ amount: 10_000, start: '2026-06-01' }), legal({ amount: 10_000, start: '2026-07-01' })]);
+        const [a, b] = (await db.claimItem.findMany({ where: { caseId }, orderBy: { interestStartDate: 'asc' } })).map(({ id }) => id);
+        await kalemYaz(caseId, { id: a }, { description: 'SNT-1 no.lu fatura', sortOrder: 1 });
+        await kalemYaz(caseId, { id: b }, { description: 'SNT-2 no.lu fatura', sortOrder: 2 });
+        return { caseId, a, b };
+      };
+      const baslat = (gun: string) => ({ interestStartDate: day(gun) });
+
+      it('işlemiş faizin toplamı aynı kalıp dönemleri değişirse durur', async () => {
+        const { caseId, a, b } = await erkenIkiFatura();
+        await YENIDEN(caseId);
+        await kalemYaz(caseId, { id: { in: [a, b] } }, baslat('2026-06-16'));
+        await durur(caseId, [expect.stringMatching(/^alacak kalemi \(takip talebi: İşlemiş Faiz \(01\.06\.2026 - 15\.08\.2026\) 521,92 TRY ve İşlemiş Faiz \(01\.07\.2026 - 15\.08\.2026\) 324,66 TRY; bugün: İşlemiş Faiz \(16\.06\.2026 - 15\.08\.2026\) 423,29 TRY \+ 423,29 TRY\)$/)]);
+        await YENIDEN(caseId);
+      });
+
+      it('eşit tutarlı iki faturanın erken faiz başlangıcı yer değiştirirse durur', async () => {
+        await metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER);
+        try {
+          const { caseId, a, b } = await erkenIkiFatura();
+          await YENIDEN(caseId);
+          await kalemYaz(caseId, { id: a }, baslat('2026-07-01'));
+          await kalemYaz(caseId, { id: b }, baslat('2026-06-01'));
+          await durur(caseId, ['hangi kalemin ne kadar ve hangi faizle istendiği (takip talebinden sonra değişti)']);
+          await YENIDEN(caseId);
+        } finally {
+          await metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER);
+        }
+      });
+
+      const kalemGir = async (caseId: string, kalem: ItemInput, kart: object = {}) => {
+        const kaynak = await mkCase('a', FILED, [kalem]);
+        await db.claimItem.updateMany({ where: { caseId: kaynak }, data: { caseId } });
+        await dosyaDegis(kart)(caseId);
+      };
+      it.each<[string, ItemInput, object, unknown[]]>([
+        ['faizin türü', avans({ amount: 700 }), { interestType: 'TICARI' }, [`faiz isteği (takip talebi: ${YASAL}; bugün: ${AVANS})`]],
+        ['faiz istenmemesi', recorded('PRINCIPAL', 700), {}, [`faiz isteği (takip talebi: ${YASAL}; bugün: faiz istenmiyor)`]],
+        ['faizin ileri başlangıcı', legal({ amount: 700, start: '2026-12-01' }), {}, [`faiz isteği (takip talebi: ${YASAL}; bugün: ${YASAL}, 01.12.2026 gününden)`]],
+        ['faizin erken başlangıcı', legal({ amount: 700, start: '2026-06-01' }), {}, ['işlemiş faiz (takip talebi: 0,00 TRY; bugün: 36,54 TRY)', 'alacak kalemi (takip talebi: yok; bugün: İşlemiş Faiz (01.06.2026 - 15.08.2026) 36,54 TRY)']],
+      ])('kalemsiz eski dosyaya toplamı aynı kalem girilince %s durdurur; eski biçimli kayıtta da yakalanır', async (_ad, kalem, kart, farklar) => {
+        for (const eski of [false, true]) {
+          const caseId = await mkCase('a', FILED, [], { principalAmount: 700 });
+          await YENIDEN(caseId);
+          if (eski) await eskiKayit(caseId, { 'takip yolu': 'ilamsız takip, HACİZ', 'istenen toplam': '700,00 TRY', 'alacak kalemi': 'Asıl Alacak (15.08.2026) 700,00 TRY', 'faiz isteği': await eskiFaizCumlesi(caseId) });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          await kalemGir(caseId, kalem, kart);
+          await durur(caseId, eski ? [expect.stringContaining('faiz isteği (takip talebi: ')] : farklar);
+          await YENIDEN(caseId);
+        }
+      });
+      /** Kalemsiz dosyanın eski biçimde saklanan faiz cümlesi; yalnız belgedeki cümleden okunur. */
+      const eskiFaizCumlesi = async (caseId: string): Promise<string> => {
+        const servis = app.get(TemplateEngineService, { strict: false }) as unknown as { getCaseData: (...a: unknown[]) => Promise<{ interestInfo: never }> };
+        return interestClause((await servis.getCaseData(caseId, t.a, undefined, { type: 'takip-talebi', format: 'TEXT', actorUserId: admin.a, demandOnly: true })).interestInfo).trim();
+      };
+
+      it('kalemli dosya kalemsiz kalırsa da aynı karşılaştırma çalışır', async () => {
+        const caseId = await mkCase('a', FILED, [avans({ amount: 700, start: '2026-12-01' })], { principalAmount: 700 });
+        await YENIDEN(caseId);
+        await db.claimItem.deleteMany({ where: { caseId } });
+        await dosyaDegis({ interestType: 'YASAL' })(caseId);
+        await durur(caseId, [`faiz isteği (takip talebi: ${AVANS}, 01.12.2026 gününden; bugün: ${YASAL})`]);
+        await YENIDEN(caseId);
+      });
+
+      it('takipten sonra başlayan faizin basılan oranı değişirse durur', async () => {
+        const caseId = await mkCase('a', FILED, [legal({ amount: 1_000, start: '2026-09-20' })]);
+        await YENIDEN(caseId);
+        await db.rateSchedule.updateMany({ where: { id: rateIds.legal31 }, data: { annualRate: 0.37 } });
+        try {
+          await durur(caseId, ['faiz oranı (takip talebi: %31; bugün: %37)']);
+          expect(jsonOf(await order(caseId)).message).toContain('faiz oranını');
+        } finally {
+          await db.rateSchedule.updateMany({ where: { id: rateIds.legal31 }, data: { annualRate: 0.31 } });
+        }
+        expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+      });
+
+      describe('kayıtlı takip talebi şablonu da son taleptir', () => {
+        const metin = 'TAKİP TALEBİ\nAlacaklı: {{creditor.name}}\nBorçlu: {{debtor.name}}\nAsıl alacak: {{principal}} {{currency}}';
+        const kodlar: string[] = [];
+        const sablon = async (code: string, templateContent = metin) => {
+          kodlar.push(code);
+          await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent } as never });
+          return (caseId: string) => get(`/documents/case/${caseId}/generate/${code}`);
+        };
+        afterAll(() => db.documentTemplate.deleteMany({ where: { code: { in: kodlar } } }));
+        const tutarYap = (caseId: string, amount: number) => kalemYaz(caseId, {}, { amount, originalAmount: amount, demandedAmount: amount });
+
+        it('yalnız şablonla üretilen talepten farklı emir durur; şablonla yenileme durmayı kaldırır', async () => {
+          const uret = await sablon(`SNT_OZEL_${suffix}`); // adı değil kategorisi takip talebi
+          const caseId = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000)]);
+          expect((await uret(caseId)).status).toBe(200);
+          const [kayit] = await records(caseId);
+          expect(kayit).toMatchObject({ purpose: `SABLON:SNT_OZEL_${suffix}`, input: { talep: { istek: { surum: 2, toplam: { tutar: 1000, paraBirimi: 'TRY' } } } } });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          await tutarYap(caseId, 2000);
+          await durur(caseId, ['asıl alacak (takip talebi: 1.000,00 TRY; bugün: 2.000,00 TRY)']);
+          expect((await uret(caseId)).status).toBe(200);
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          // Sonra gelen asıl takip talebi de şablonunkinin yerini alır
+          await tutarYap(caseId, 3000);
+          await YENIDEN(caseId);
+        });
+
+        it('istek bilgisi taşımayan eski şablon kaydı son talep sayılmaz: belgenin üretildiği ondan anlaşılamaz; üretilmeyen şablon kayıt bırakmaz', async () => {
+          const uret = await sablon(`SNT_ESKI_${suffix}`);
+          const caseId = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000)]);
+          await YENIDEN(caseId);
+          // Önceki sürüm, reddettiği şablonun hesabını da istek bilgisi olmadan saklıyordu
+          await tutarYap(caseId, 2000);
+          expect((await uret(caseId)).status).toBe(200);
+          const sablonKaydi = (await records(caseId)).find((row: any) => row.purpose.startsWith('SABLON:'))!;
+          const { id: _id, createdAt: _c, ...kayit } = sablonKaydi;
+          const { talep: _t, ...girdi } = kayit.input as Record<string, unknown>;
+          const eski = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000)]);
+          await YENIDEN(eski);
+          await db.interestCalculationRecord.create({ data: { ...kayit, caseId: eski, input: girdi } as never });
+          expect(new Set(await emirler(eski))).toEqual(new Set([200])); // boşuna durmaz
+          await tutarYap(eski, 2000);
+          await durur(eski, ['asıl alacak (takip talebi: 1.000,00 TRY; bugün: 2.000,00 TRY)']); // kaçırmaz
+          const bozuk = await sablon(`SNT_BOZUK_${suffix}`, `${metin}\nAsıl alacağa faiz de istenir`);
+          const onceki = (await records(caseId)).length;
+          expect(jsonOf(await bozuk(caseId)).code).toBe('SABLON_FAIZ_BOLUMU_YAZILAMIYOR');
+          expect(await records(caseId)).toHaveLength(onceki);
+        });
+
+        it('zorunlu bilgisi eksik dosyada şablonla üretilen talebin isteği de saklanır: yol ya da vade değişirse emir durur', async () => {
+          const uret = await sablon(`SNT_IPOTEK_${suffix}`);
+          const caseId = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000)], { executionPath: 'IPOTEK' });
+          expect(jsonOf(await takip(caseId)).code).toBe('REHIN_BILGISI_EKSIK');
+          expect((await uret(caseId)).status).toBe(200);
+          await dosyaDegis({ executionPath: 'HACIZ' })(caseId);
+          await durur(caseId, ['takip yolu (takip talebi: ilamsız takip, İPOTEK; bugün: ilamsız takip, HACİZ)']);
+          expect((await uret(caseId)).status).toBe(200);
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        });
+
+        it('şablonun bastığı aylık nafaka ve başlangıcı değişirse emir şablonu durur; geçen ay fark değildir', async () => {
+          const nafaka = '\n{{creditor.name}}\n{{debtor.name}}\nAsıl: {{principal}} {{currency}}\nAylık Nafaka: {{monthlyAmount}} TL\nDönem: {{nafakaPeriod}}';
+          const talep = await sablon(`SNT_NAFAKA_${suffix}`, `TAKİP TALEBİ${nafaka}`);
+          const nafakasiz = await sablon(`SNT_NAFAKASIZ_${suffix}`);
+          await sablon(`ODEME_EMRI_NAFAKA_${suffix}`, `ÖDEME EMRİ${nafaka}\n{{paymentOrderNotice}}`);
+          await db.documentTemplate.update({ where: { code: `ODEME_EMRI_NAFAKA_${suffix}` }, data: { category: 'ODEME_EMRI' } as never });
+          const emir = (caseId: string) => get(`/documents/case/${caseId}/generate/ODEME_EMRI_NAFAKA_${suffix}`);
+          const caseId = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000)], { monthlyNafakaAmount: 500, nafakaStartDate: day('2026-01-01') });
+          expect([(await talep(caseId)).status, (await emir(caseId)).status]).toEqual([200, 200]);
+          await dosyaDegis({ monthlyNafakaAmount: 900, nafakaStartDate: day('2026-03-01') })(caseId);
+          const yanit = jsonOf(await emir(caseId));
+          expect(yanit).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI', farklar: ['aylık nafaka (takip talebi: 500,00 TRY; bugün: 900,00 TRY)', 'nafaka başlangıcı (takip talebi: 01.01.2026; bugün: 01.03.2026)'] });
+          expect(yanit.message).toContain('aylık nafaka bilgisini verilen talepteki hâline getirin');
+          expect((await order(caseId)).status).toBe(200); // bu emir aylık nafakayı basmaz
+          expect([(await talep(caseId)).status, (await emir(caseId)).status]).toEqual([200, 200]);
+          // Talep aylık nafakayı basmadıysa karşılaştırılacak istek yoktur
+          expect((await nafakasiz(caseId)).status).toBe(200);
+          await dosyaDegis({ monthlyNafakaAmount: 1_000 })(caseId);
+          expect((await emir(caseId)).status).toBe(200);
+          // Alacak tutarı basmayan, yalnız aylık nafaka yazan talep de son taleptir
+          const yalnizNafaka = await sablon(`SNT_YALNIZ_NAFAKA_${suffix}`, 'TAKİP TALEBİ\n{{creditor.name}}\n{{debtor.name}}\nAylık Nafaka: {{monthlyAmount}} TL');
+          expect((await yalnizNafaka(caseId)).status).toBe(200);
+          await dosyaDegis({ monthlyNafakaAmount: 1_200 })(caseId);
+          expect(jsonOf(await emir(caseId)).farklar).toEqual(['aylık nafaka (takip talebi: 1.000,00 TRY; bugün: 1.200,00 TRY)']);
+        });
+      });
+
+      describe('çek tazminatından sorumlu borçlu', () => {
+        const borclu = async (caseId: string, role: string, ek: object = {}) => {
+          const { id: debtorId } = await db.debtor.create({ data: { tenantId: t.a, type: 'COMPANY', name: `Sentetik ${role} ${randomUUID().slice(0, 4)}` } as never });
+          await db.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:2', city: 'İstanbul', fullText: 'Sentetik Sokak No:2' } });
+          return db.caseDebtor.create({ data: { caseId, debtorId, role, ...ek } as never });
+        };
+        const cekDosyasi = async () => {
+          const caseId = await mkCase('a', FILED, [legal({ due: '2026-08-01' }), recorded('CHECK_PENALTY', 3650)], { proceedingType: 'CAMBIO', type: 'CHECK' });
+          await db.caseDebtor.updateMany({ where: { caseId }, data: { role: 'KESIDECI' } as never });
+          await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'S-1', issueDate: day('2026-08-01'), presentmentDate: day('2026-08-03'), presentmentDateSource: 'şerh', bankName: 'Sentetik Banka', amount: 36500, currency: 'TRY' } as never });
+          return caseId;
+        };
+        beforeAll(() => metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER));
+        afterAll(() => metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER));
+
+        it.each([['yeni', false], ['eski', true]] as const)('sorumlu olmayan cirantanın eklenmesi ya da pasife alınması emri durdurmaz (%s biçimli kayıt)', async (_ad, eski) => {
+          const caseId = await cekDosyasi();
+          await YENIDEN(caseId);
+          if (eski) await eskiKayit(caseId, { 'çek tazminatının istendiği borçlu': 'bütün borçlular' });
+          const { id } = await borclu(caseId, 'CIRANTA');
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          await YENIDEN(caseId);
+          if (eski) await eskiKayit(caseId, { 'çek tazminatının istendiği borçlu': 'yalnız keşideci ile onun avalisti' });
+          await db.caseDebtor.update({ where: { id }, data: { lifecycleStatus: 'PASSIVE' } as never });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        });
+
+        it('sorumlu borçlu değişirse durur; ileti kişi adı yazmaz, çıkış yolu borçlu kaydını söyler', async () => {
+          const caseId = await cekDosyasi();
+          const kesideci = (await db.caseDebtor.findFirstOrThrow({ where: { caseId } })).debtorId;
+          await YENIDEN(caseId);
+          await borclu(caseId, 'AVAL', { avalForDebtorId: kesideci });
+          await durur(caseId, ['çek tazminatından sorumlu tutulan borçlu (takip talebinden sonra değişti)']);
+          const { message } = jsonOf(await order(caseId));
+          expect(message).toContain('keşideci ve keşidecinin avalisti olan borçlu kaydını verilen talepteki hâline getirin');
+          expect(message).not.toMatch(/Sentetik|döviz|takip yolunu|dayanak belge/);
+          const [kayit] = (await records(caseId)).filter((row: any) => row.purpose === 'TAKIP_TALEBI');
+          expect(JSON.stringify((kayit.input as any).talep)).not.toMatch(/Sentetik/);
+          await YENIDEN(caseId);
+        });
+
+        it('ara biçimli kayıt: sorumlu borçlu değiştiyse durur, yalnız sorumlu olmayan yeniden aktif edildiyse durmaz', async () => {
+          const HEPSI = { 'çek tazminatının istendiği borçlu': 'bütün borçlular' };
+          const YALNIZ = { 'çek tazminatının istendiği borçlu': 'yalnız keşideci ile onun avalisti' };
+          const pasif = (id: string, lifecycleStatus = 'PASSIVE') => db.caseDebtor.update({ where: { id }, data: { lifecycleStatus } as never });
+          const sonuc = async (caseId: string) => { const res = await order(caseId); return res.status === 200 ? 200 : jsonOf(res).code; };
+          const kesideciOf = (caseId: string) => db.caseDebtor.findFirstOrThrow({ where: { caseId, role: 'KESIDECI' } });
+
+          const degisen = await cekDosyasi();
+          await YENIDEN(degisen);
+          await eskiKayit(degisen, HEPSI);
+          await pasif((await kesideciOf(degisen)).id);
+          await borclu(degisen, 'KESIDECI');
+          await borclu(degisen, 'CIRANTA');
+          expect(await sonuc(degisen)).toBe('TAKIP_TALEBI_DEGISTI');
+
+          const avaleDonen = await cekDosyasi();
+          const { debtorId } = await kesideciOf(avaleDonen);
+          const [ilk, ikinci] = [await borclu(avaleDonen, 'CIRANTA'), await borclu(avaleDonen, 'CIRANTA')];
+          await YENIDEN(avaleDonen);
+          await eskiKayit(avaleDonen, YALNIZ);
+          await db.caseDebtor.update({ where: { id: ilk.id }, data: { role: 'AVAL', avalForDebtorId: debtorId } as never });
+          await pasif(ikinci.id);
+          expect(await sonuc(avaleDonen)).toBe('TAKIP_TALEBI_DEGISTI');
+
+          const yenidenAktif = await cekDosyasi();
+          const ciranta = await borclu(yenidenAktif, 'CIRANTA');
+          await pasif(ciranta.id);
+          await YENIDEN(yenidenAktif);
+          await eskiKayit(yenidenAktif, HEPSI);
+          await pasif(ciranta.id, 'ACTIVE');
+          expect(await sonuc(yenidenAktif)).toBe(200);
+        });
+      });
+
+      it.each([['yeni', false], ['eski', true]] as const)('boş vadenin sonradan yazılması fark değildir; değişmesi ve silinmesi farktır (%s biçimli kayıt)', async (_ad, eski) => {
+        const caseId = await mkCase('a', FILED, [legal({ amount: 777.43 })]);
+        await YENIDEN(caseId);
+        if (eski) await eskiKayit(caseId);
+        await kalemYaz(caseId, {}, { dueDate: day('2026-05-01') });
+        expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        await YENIDEN(caseId);
+        if (eski) await eskiKayit(caseId);
+        await kalemYaz(caseId, {}, { dueDate: day('2026-05-02') });
+        await durur(caseId, ['alacak kalemi (takip talebi: Asıl Alacak (01.05.2026) 777,43 TRY; bugün: Asıl Alacak (02.05.2026) 777,43 TRY)']);
+        await kalemYaz(caseId, {}, { dueDate: null });
+        await durur(caseId, ['alacak kalemi (takip talebi: Asıl Alacak (01.05.2026) 777,43 TRY; bugün: Asıl Alacak 777,43 TRY)']);
+      });
+
+      describe('takip gününden sonra eklenen satır', () => {
+        it('aylık nafaka otomasyonunun satırı durdurur; ileti nedeni ve yapılacağı söyler', async () => {
+          const caseId = await mkCase('a', FILED, [], { ...ILAMLI_DOSYA, subCategory: 'NAFAKA', metadata: { interestTypeSource: 'REQUEST_EXPLICIT', monthlyNafaka: 500 } });
+          await db.due.create({ data: { caseId, type: 'NAFAKA', description: 'Ağustos 2026 Nafaka', amount: 500, currency: 'TRY', dueDate: day('2026-08-01') } as never });
+          await YENIDEN(caseId, 'icra-emri');
+          const otomasyon = Object.create(SchedulerService.prototype, { db: { value: db }, logger: { value: { log: () => undefined, warn: () => undefined, error: () => undefined } } });
+          await otomasyon.addNafakaPeriod(await db.case.findUnique({ where: { id: caseId }, include: { dues: true, claimItems: true } }), 'Ocak 2027');
+          const yanit = jsonOf(await get(`/template-engine/icra-emri/case/${caseId}`));
+          expect(yanit).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI' });
+          expect(yanit.message).toContain('takip gününden sonraki aya ait nafaka satırı eklendi');
+          expect(yanit.message).toContain('Aylık nafaka satırını program kendiliğinden ekler');
+          expect(yanit.message).not.toMatch(/döviz talep bilgisini|takip yolunu|dayanak belge kaydını/);
+          const { id } = await db.user.create({ data: { tenantId: t.a, email: `bm-nafaka-izinsiz-${suffix}@example.test`, name: 'Sentetik', surname: 'İzinsiz', role: 'ADMIN' } });
+          const izinsiz = jsonOf(await http().get(`/template-engine/icra-emri/case/${caseId}`).set('x-test-user-id', id));
+          expect(izinsiz).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI' });
+          expect(izinsiz).not.toHaveProperty('farklar');
+          expect(izinsiz.message).not.toMatch(/500|TRY|Farklar/);
+        });
+
+        it('takip gününden sonraki tarihli masraf kalemi durdurur; ileti masrafı ve yapılacağı söyler', async () => {
+          const caseId = await mkCase('a', FILED, [legal({ amount: 777.43 })]);
+          await YENIDEN(caseId);
+          await db.claimItem.create({ data: { tenantId: t.a, caseId, itemType: 'EXPENSE', status: 'ACTIVE', originalAmount: 120.5, demandedAmount: 120.5, amount: 120.5, currency: 'TRY', description: 'Haciz masrafı', issueDate: day('2026-09-20'), interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin.a, noInterestConfirmedAt: new Date() } as never });
+          await metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER);
+          try {
+            await durur(caseId, ['masraf ve yan alacak (takip talebi: 0,00 TRY; bugün: 120,50 TRY)', 'alacak kalemi (takip talebi: yok; bugün: Masraf 120,50 TRY)']);
+            expect(jsonOf(await order(caseId)).message).toContain('takip gününden sonraki tarihli masraf kalemi eklendi');
+          } finally {
+            await metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER);
+          }
+        });
+      });
+
+      it('çıkış yolu yalnız değişen bilgiyi söyler', async () => {
+        const caseId = await mkCase('a', FILED, [legal()], ILAMLI_DOSYA);
+        await YENIDEN(caseId, 'icra-emri');
+        await ilamDegis({ courtName: 'Sentetik 9. Asliye Hukuk Mahkemesi' })(caseId);
+        const { message } = jsonOf(await get(`/template-engine/icra-emri/case/${caseId}`));
+        expect(message).toMatch(/Verildiyse dayanak belge kaydını verilen talepteki hâline getirin\.$/);
+      });
+
+      it('UYAP biçiminde ve metin olarak üretilen takip talebi aynı isteği saklar', async () => {
+        const caseId = await mkCase('a', FILED, [legal({ amount: 10_000, start: '2026-06-01' })]);
+        expect((await takip(caseId)).status).toBe(200);
+        expect((await get(`/template-engine/case/${caseId}/udf?type=takip-talebi`)).status).toBe(200);
+        const [ilk, ikinci] = (await records(caseId)).map((row: any) => row.input.talep);
+        expect(ikinci).toEqual(ilk);
+        expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+      });
+
+      describe('açıklaması da düzeltilen kalemler', () => {
+        const SNT1 = { description: 'SNT-1 no.lu fatura' };
+        const YER = 'hangi kalemin ne kadar ve hangi faizle istendiği (takip talebinden sonra değişti)';
+        const sabit = (rate: number, due?: string, amount = 10_000): ItemInput => ({ type: 'SABIT', code: 'CONTRACTUAL', rate, amount, due });
+        const erken = (start: string, due: string) => legal({ amount: 10_000, start, due });
+        const kalemler = (caseId: string) => db.claimItem.findMany({ where: { caseId }, orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }] });
+        beforeAll(() => metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER));
+        afterAll(() => metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER));
+
+        it.each<[string, ItemInput[], object[]]>([
+          ['oranlar yer değişti, yalnız birinin açıklaması yazıldı', [sabit(30, '2026-06-01'), sabit(60, '2026-07-01')], [{ interestRate: 60, ...SNT1 }, { interestRate: 30 }]],
+          ['oranlar yer değişti, ikisinin açıklaması da yazıldı', [sabit(30, '2026-06-01'), sabit(60, '2026-07-01')], [{ interestRate: 60, ...SNT1 }, { interestRate: 30, description: 'SNT-2 no.lu fatura' }]],
+          ['vadesi yazılı olmayan kalemlerin oranı ve iki açıklaması değişti', [sabit(30), sabit(60)], [{ interestRate: 60, ...SNT1 }, { interestRate: 30, description: 'SNT-2 no.lu fatura' }]],
+          ['erken faiz başlangıçları yer değişti', [erken('2026-06-01', '2026-05-01'), erken('2026-07-01', '2026-05-15')], [{ ...baslat('2026-07-01'), ...SNT1 }, baslat('2026-06-01')]],
+          ['yalnız ilgisiz üçüncü kalemin açıklaması yazıldı', [sabit(30, '2026-06-01'), sabit(60, '2026-07-01'), sabit(30, '2026-07-05', 500)], [{ interestRate: 60 }, { interestRate: 30 }, { description: 'Kargo bedeli' }]],
+        ])('%s: durur', async (_ad, ilk, degisiklikler) => {
+          const caseId = await mkCase('a', FILED, ilk);
+          await YENIDEN(caseId);
+          const kayitli = await kalemler(caseId);
+          for (const [index, degisiklik] of degisiklikler.entries()) await kalemYaz(caseId, { id: kayitli[index].id }, degisiklik);
+          await durur(caseId, [YER]);
+          await YENIDEN(caseId);
+        });
+
+        it('yalnız açıklamaların düzeltilmesi ya da aynı kalemin silinip yeniden girilmesi durdurmaz', async () => {
+          const caseId = await mkCase('a', FILED, [sabit(30, '2026-06-01'), sabit(60, '2026-07-01'), sabit(60)]);
+          await YENIDEN(caseId);
+          for (const [index, { id }] of (await kalemler(caseId)).entries()) await kalemYaz(caseId, { id }, { description: `SNT-${index} no.lu fatura` });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          const [{ id, ...kalem }] = await kalemler(caseId);
+          await db.claimItem.delete({ where: { id } });
+          await db.claimItem.create({ data: kalem as never });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        });
+      });
+
+      describe('UYAP biçiminin ayrıca bastığı senet ve ilam özeti', () => {
+        const uyap = (caseId: string, tur: string) => Promise.all(['xml', 'udf'].map(async (bicim) => { const res = await binary(`/template-engine/case/${caseId}/${bicim}?type=${tur}`); return res.status === 200 ? 200 : jsonOf(res); }));
+        const senetli = async () => {
+          const caseId = await mkCase('a', FILED, [legal()], { type: 'BOND' });
+          await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'SENET', serialNo: '', issueDate: day('2026-02-01'), maturityDate: day('2026-08-01'), drawerName: 'Sentetik Borçlu A.Ş.', amount: 36_500, currency: 'TRY' } as never });
+          expect((await takip(caseId)).status).toBe(200);
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, 200]);
+          return caseId;
+        };
+        it.each<[string, object, string]>([
+          ['tutarı', { amount: 99_000 }, 'senet ya da çek tutarı (takip talebi: 36.500,00 TRY; bugün: 99.000,00 TRY)'],
+          ['düzenleme günü', { issueDate: day('2026-03-03') }, 'senet ya da çek düzenleme günü (takip talebi: 01.02.2026; bugün: 03.03.2026)'],
+          ['vadesi', { maturityDate: day('2026-08-09') }, 'senet ya da çek vadesi (takip talebi: 01.08.2026; bugün: 09.08.2026)'],
+        ])('senedin %s değişirse onu basan biçim durur; basmayan emir üretilir', async (_ad, data, fark) => {
+          const caseId = await senetli();
+          await db.caseInstrument.updateMany({ where: { caseId }, data: data as never });
+          for (const yanit of await uyap(caseId, 'odeme-emri')) expect(yanit).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI', farklar: [fark], message: expect.stringContaining('senet ya da çek kaydını verilen talepteki hâline getirin') });
+          expect((await order(caseId)).status).toBe(200);
+          expect((await takip(caseId)).status).toBe(200);
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, 200]);
+        });
+        it('boş olan senet numarasının sonradan yazılması durdurmaz; değişmesi durdurur ve kayda düz yazılmaz', async () => {
+          const caseId = await senetli();
+          await db.caseInstrument.updateMany({ where: { caseId }, data: { serialNo: 'SNT-A1' } });
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, 200]);
+          expect((await takip(caseId)).status).toBe(200);
+          expect(JSON.stringify((await records(caseId)).map(({ input }: any) => input.talep))).not.toMatch(/SNT-A1|Sentetik Borçlu/);
+          await db.caseInstrument.updateMany({ where: { caseId }, data: { serialNo: 'SNT-A2' } });
+          for (const yanit of await uyap(caseId, 'odeme-emri')) expect(yanit).toMatchObject({ farklar: ['senet ya da çek numarası (takip talebinden sonra değişti)'] });
+        });
+        it('ilam özeti değişirse onu basan biçim durur; özet kayda düz yazılmaz', async () => {
+          const caseId = await mkCase('a', FILED, [legal()], ILAMLI_DOSYA);
+          await YENIDEN(caseId, 'icra-emri');
+          expect(await uyap(caseId, 'icra-emri')).toEqual([200, 200]);
+          expect(JSON.stringify((await records(caseId)).map(({ input }: any) => input.talep))).not.toContain('hüküm özeti');
+          await ilamDegis({ judgmentSummary: 'Bambaşka hüküm 77' })(caseId);
+          for (const yanit of await uyap(caseId, 'icra-emri')) expect(yanit).toMatchObject({ code: 'TAKIP_TALEBI_DEGISTI', farklar: ['dayanak belgenin özeti (takip talebinden sonra değişti)'] });
+          expect((await get(`/template-engine/icra-emri/case/${caseId}`)).status).toBe(200);
+          await YENIDEN(caseId, 'icra-emri');
+          expect(await uyap(caseId, 'icra-emri')).toEqual([200, 200]);
+        });
+      });
+
+      it('saklanan istek tek anahtar altındadır: önceki sürüm onu kendi alanı sanmaz', async () => {
+        const caseId = await mkCase('a', FILED, [legal()]);
+        expect((await takip(caseId)).status).toBe(200);
+        expect(Object.keys(((await records(caseId))[0].input as any).talep)).toEqual(['istek']);
+      });
+
+      it('ara biçimli kayıtta boş vadenin yazılması fark değildir', async () => {
+        const caseId = await mkCase('a', FILED, [legal(), recorded('EXPENSE', 50)]);
+        await metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER);
+        try {
+          await YENIDEN(caseId);
+          const caseRow = await db.case.findUniqueOrThrow({ where: { id: caseId }, include: { claimItems: true } });
+          const { kalemler } = filingBasisOf({ kind: 'ILAMSIZ', executionPath: 'HACIZ', cambioBankruptcy: false, total: { amount: 36_550, currency: 'TRY' }, caseRow, recordedItems: caseRow.claimItems });
+          await eskiKayit(caseId, { kalemler });
+          await kalemYaz(caseId, {}, { dueDate: day('2026-08-01') });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        } finally {
+          await metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER);
+        }
+      });
+
+      it('mali izni olmayan kişiye kur ile karşılığın çelişkisi tutarsız söylenir; izinli kişi tutarı görür', async () => {
+        const { id } = await db.user.create({ data: { tenantId: t.a, email: `bm-kur-izinsiz-${suffix}@example.test`, name: 'Sentetik', surname: 'İzinsiz', role: 'ADMIN' } });
+        const sablon = `ODEME_EMRI_KUR_${suffix}`;
+        await db.documentTemplate.create({ data: { code: sablon, name: 'Sentetik', title: 'Sentetik', category: 'ODEME_EMRI', templateContent: 'ÖDEME EMRİ\n{{creditor.name}}\n{{debtor.name}}\n{{principal}} {{currency}}\n{{paymentOrderNotice}}' } as never });
+        try {
+          const caseId = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000)], { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', fxRateType: 'EFEKTIF_SATIS', fxRate: 53, exchangeDate: day(FILED), fxRateSource: 'Sentetik bülten', fxTlEquivalent: 40_000 });
+          for (const yol of [`/template-engine/takip-talebi/case/${caseId}`, `/template-engine/odeme-emri/case/${caseId}`, `/template-engine/case/${caseId}/pdf?type=odeme-emri`, `/documents/case/${caseId}/payment-order`, `/documents/case/${caseId}/generate/${sablon}`, `/documents/case/${caseId}/preview-data`, `/uyap-export/validate/${caseId}`]) {
+            const gizli = JSON.stringify(jsonOf(await http().get(yol).set('x-test-user-id', id)));
+            expect({ yol, gizli }).toEqual({ yol, gizli: expect.stringContaining('kayıtlı Türk Lirası karşılığı kayıtlı kurla bulunan tutarla uyuşmuyor') });
+            expect(gizli).not.toMatch(/40\.000,00 TL|53\.000,00/);
+            expect(JSON.stringify(jsonOf(await get(yol)))).toContain('(53.000,00 TL)');
+          }
+        } finally {
+          await db.documentTemplate.delete({ where: { code: sablon } });
+        }
+      });
+
+      it('/documents ödeme emri sözleşme cezasını masraf diye yazmaz; toplam aynıdır', async () => {
+        await metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER);
+        try {
+          const caseId = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000), recorded('YARGILAMA_GIDERI', 777.43), recorded('CONTRACTUAL_PENALTY', 613.57)]);
+          const metin = stripWhitespace(extractPdfText((await binary(`/documents/case/${caseId}/payment-order`)).body as Buffer).text);
+          expect(metin).toContain(stripWhitespace('Masraflar: ₺777,43'));
+          expect(metin).toContain(stripWhitespace('Diğer alacaklar: ₺613,57'));
+          expect(metin).toContain(stripWhitespace('TOPLAM: ₺2.391,00'));
+          const yalnizMasraf = await mkCase('a', FILED, [recorded('PRINCIPAL', 1000), recorded('EXPENSE', 50)]);
+          expect(stripWhitespace(extractPdfText((await binary(`/documents/case/${yalnizMasraf}/payment-order`)).body as Buffer).text)).not.toContain(stripWhitespace('Diğer alacaklar'));
+        } finally {
+          await metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER);
+        }
+      });
     });
 
     describe('bitiş günü, dönemli oran ve kalem farkı (cümleleri onaylı büro)', () => {

@@ -1,10 +1,9 @@
 /**
- * Ödeme / icra emri, dosyanın SON ÜRETİLEN takip talebiyle aynı alacağı yazar (owner kararı 31.12.2026, soru 12-A). Takip talebi üretilirken
- * saklanan hesap (K-14) bugünkü hesapla karşılaştırılır: talep üretildikten sonra değişen kalem, oran ya da takip günü sessizce emre geçmez.
- * Hangisinin doğru olduğu seçilmez; takip talebi yeniden üretilirse karşılaştırma onunla yapılır.
+ * Ödeme / icra emri, dosyanın SON ÜRETİLEN takip talebiyle aynı alacağı yazar (owner kararı 31.12.2026, soru 12-A). Takip talebine basılan
+ * istek (`filing-request.ts`) hesap kaydında saklanır ve emre basılacak istekle karşılaştırılır. İsteği tutmayan eski kayıtta saklanan hesap
+ * (K-14) bugünkü hesapla karşılaştırılır. Hangisinin doğru olduğu seçilmez; takip talebi yeniden üretilirse karşılaştırma onunla yapılır.
  */
 import { BadRequestException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import { requiresFixedRate } from '@shared/types';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { EngineAccount, EngineAccountCurrency } from '../interest-engine/engine-account/engine-account';
@@ -16,26 +15,28 @@ import { filingDayOf, toISO } from '../interest-engine/orchestration/claim-item-
 import { INTEREST_TYPE_NAMES } from '../interest-engine/rates/interest-rate-unavailable';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
-import { comparable, type CourtInfo } from './case-document-requirements';
+import type { CourtInfo } from './case-document-requirements';
 import { calculationRecordRefusal } from './document-calculation-record';
-import { fxClaimFormLabel, fxRateLabel, fxRateTypeLabel, isForeignCurrency } from './fx-claim-output';
+import { feePartsOf } from './enforcement-letter-texts';
+import { isForeignCurrency } from './fx-claim-output';
 import { convertsToTry, tryInterestCodeOf } from './filing-claims';
 import { agreedPeriodsOf } from './filing-output-gates';
 import { itemDemandsInterest } from './interest-rate-gate';
-import { executionPathLabel } from './payment-order-notice';
+import {
+  addAmount, amountsLabel, BASIS_DETAIL, basisDocumentChange, basisDocumentOf, changeLine, digestOf, filingPathLabel, filingRequestDifferences, folded, FX_NAMES, fxLabels, fxRequestChange,
+  isFilingRequest, MOVED_BETWEEN_ITEMS, percent, requestedClaimsChange, trDay, withKnownDueDays, type FilingBasis, type FilingRequest, type LabelledAmount,
+} from './filing-request';
 import { recordedInterestPeriod } from './recorded-interest-period';
 import { amountLabel } from './takip-talebi-interest-parity';
-import { getClaimItemTypeLabel, isInterestClaimType, isKambiyoKind, isTemplateEligibleClaimItem, type ProceedingKind } from './template-case-classification';
+import { getClaimItemTypeLabel, isInterestClaimType, isTemplateEligibleClaimItem, type ProceedingKind } from './template-case-classification';
 
 export const FILING_REQUEST_CHANGED_CODE = 'TAKIP_TALEBI_DEGISTI';
 
-const trDay = (iso: string): string => iso.split('-').reverse().join('.');
 const FIELDS = [['asilAlacak', 'asıl alacak'], ['takipOncesiFaiz', 'işlemiş faiz'], ['masrafVeFeri', 'masraf ve yan alacak']] as const;
 /** Takip gününden istenen oranlar; ödeme matrahı değiştirir, istenen oranı değiştirmez. */
 const ratesOf = (row?: EngineAccountCurrency): string =>
   [...new Set((row?.donemler ?? []).filter((period) => period.asama !== 'TAKIP_ONCESI').map((period) => `%${String(period.oranYuzde).replace('.', ',')}`))].sort().join(', ');
 
-const percent = (rate: unknown): string => `%${String(Number(rate)).replace('.', ',')}`;
 /** Belgeye yazılan sözleşme oranı; oran takipten sonra değişiyorsa dönemleriyle ("%30, 01.11.2026 gününden %35"). */
 function agreedRateOf(item: any, filingDay: string | null): string {
   const periods = filingDay ? agreedPeriodsOf(item, filingDay)?.periods : undefined;
@@ -43,13 +44,8 @@ function agreedRateOf(item: any, filingDay: string | null): string {
   return item.interestRate == null ? '' : percent(item.interestRate);
 }
 
-/** Aynı başlıktaki tutarlar toplanmaz: toplamı koruyup kalemler arasında değişen tutar da farktır. Kalemlerin sırası fark değildir. */
-const amountsLabel = (amounts: ReadonlyArray<{ amount: number; currency: string; rate?: string }>): string =>
-  [...amounts].sort((a, b) => (a.currency + (a.rate ?? '')).localeCompare(b.currency + (b.rate ?? ''), 'tr') || b.amount - a.amount)
-    .map(({ amount, currency, rate }) => `${amountLabel(amount, currency)}${rate ? ` (${rate})` : ''}`).join(' + ');
 const requestedAmountOf = (item: any): number => Number(item.demandedAmount ?? item.amount);
-type Amounts = Map<string, Array<{ amount: number; currency: string; rate?: string }>>;
-const addAmount = (to: Amounts, label: string, amount: { amount: number; currency: string; rate?: string }) => to.set(label, [...(to.get(label) ?? []), amount]);
+type Amounts = Map<string, LabelledAmount[]>;
 
 /** Kalemin faiz isteği; faiz istenmiyorsa null. Sabit oran tutarın yanında tutulur: hesap yalnız takip günündeki oranı gösterir, sonraki dönemi ve takipten sonra başlayan kalemi göstermez. */
 function interestOfItem(item: any, caseRow: any, filingDay: string | null): { label: string; rate: string } | null {
@@ -107,17 +103,25 @@ function describedClaimsOf(caseRow: any, claimItems: readonly any[]): string {
   const byDescription: Record<string, string[]> = {};
   for (const item of claimItems.filter(isTemplateEligibleClaimItem)) {
     const interest = interestOfItem(item, caseRow, filingDay);
-    const key = createHash('sha256').update(folded(String(item.description || getClaimItemTypeLabel(String(item.itemType))))).digest('hex');
+    const key = digestOf(String(item.description || getClaimItemTypeLabel(String(item.itemType))));
     (byDescription[key] ??= []).push([claimLabelOf(item, filingDay), amountLabel(requestedAmountOf(item), item.currency), interest?.label, interest?.rate].filter(Boolean).join(', '));
   }
   return JSON.stringify(Object.fromEntries(Object.entries(byDescription).map(([key, list]) => [key, list.sort()])));
 }
 
-/** Açıklaması iki tarafta da bulunan kalemin tutarı ya da faizi değişmiş mi? Açıklaması değişen ya da kayıtta olmayan kalem bilinmiyor sayılır. */
-function describedClaimsMoved(before: string | undefined, now: string | undefined): boolean {
-  if (!before || !now) return false;
+/**
+ * Açıklaması iki tarafta da bulunan kalemin tutarı ya da faizi değişmiş mi? Açıklaması değişen ya da kayıtta olmayan kalem bilinmiyor sayılır;
+ * kayıtta günü olmayan kalemin bugünkü günü fark değildir.
+ */
+function describedClaimsMoved(before: unknown, now: string | undefined): boolean {
+  if (typeof before !== 'string' || !now) return false;
   const [old, current] = [before, now].map((value) => JSON.parse(value) as Record<string, string[]>);
-  return Object.entries(current).some(([key, list]) => old[key]?.length === list.length && old[key].join('|') !== list.join('|'));
+  return Object.entries(current).some(([key, list]) => {
+    if (old[key]?.length !== list.length) return false;
+    const left = [...old[key]];
+    const taken = (claim: string) => { const index = left.indexOf(claim); return index >= 0 && left.splice(index, 1).length > 0; };
+    return list.filter((claim) => !taken(claim)).some((claim) => !taken(withoutDays(claim)));
+  });
 }
 
 /**
@@ -128,48 +132,20 @@ function describedClaimsMoved(before: string | undefined, now: string | undefine
 export function fxRequestOf(caseRow: any, claimItems: unknown): ReadonlyMap<string, string> | null {
   if (!caseRow?.fxClaimForm || !Array.isArray(claimItems)) return null;
   if (!claimItems.some((item) => item && isTemplateEligibleClaimItem(item) && isForeignCurrency(item.currency))) return null;
-  const day = toISO(caseRow.exchangeDate);
-  return new Map([
-    ['döviz talep biçimi', fxClaimFormLabel(caseRow.fxClaimForm)],
-    ['kur türü', fxRateTypeLabel(caseRow.fxRateType)],
-    ['kur günü', day ? trDay(day) : ''],
-    ['kur', Number(caseRow.fxRate) > 0 ? fxRateLabel(Number(caseRow.fxRate)) : ''],
-    ['Türk Lirası karşılığı', Number(caseRow.fxTlEquivalent) > 0 ? amountLabel(Number(caseRow.fxTlEquivalent), 'TRY') : ''],
-  ]);
+  return fxLabels({ form: caseRow.fxClaimForm, type: caseRow.fxRateType, day: toISO(caseRow.exchangeDate), rate: Number(caseRow.fxRate), equivalent: Number(caseRow.fxTlEquivalent) });
 }
 
-const FX_NAMES = ['döviz talep biçimi', 'kur türü', 'kur günü', 'kur', 'Türk Lirası karşılığı'];
-/** Karşılık kur ya da talep tutarı değişince kendiliğinden değişir; yalnız başka fark yoksa (`alone`) ayrıca yazılır. */
-function fxRequestChange(before: ReadonlyMap<string, string> | null, now: ReadonlyMap<string, string> | null, alone: boolean): string[] {
-  if (!before || !now) return [];
-  const changed = [...before].filter(([name, value]) => value && now.get(name) && now.get(name) !== value);
-  const own = changed.filter(([name]) => name !== 'Türk Lirası karşılığı');
-  return (own.length > 0 ? own : alone ? changed : []).map(([name, value]) => `${name} (takip talebi: ${value}; bugün: ${now.get(name)})`);
-}
-
-/** Takip talebinde yazan, hesabın okumadığı istek bilgisi (ad → yazılışı); takip talebinin hesap kaydında `talep` adıyla saklanır. */
-export type FilingBasis = Readonly<Record<string, string>>;
 const BASIS_TOTAL = 'istenen toplam';
 const BASIS_ITEMS = 'kalemler';
-const BASIS_DETAIL = 'dayanak belgenin yevmiye, taraf ya da şerh bilgisi';
-const KIND_NAMES: Partial<Record<ProceedingKind, string>> = { ILAMLI: 'ilamlı takip', NAFAKA: 'nafaka ilamına dayalı takip', KIRA: 'kira takibi' };
-/** Boşluk ile büyük / küçük harf fark sayılmaz. */
-const folded = (value: string): string => value.toLocaleLowerCase('tr-TR').replace(/\s+/g, '');
-
-/** Dayanak belge belgedeki alanlarıyla yazılır; taraf adı ve şerh metni değiştirilemeyen kayda girmez, yalnız özeti tutulur. */
-function basisDocumentOf({ name, caseNumber, decisionNumber, decisionDate, basis }: CourtInfo): FilingBasis {
-  const numbers = [caseNumber && `${comparable('caseNumber', caseNumber)} E.`, !basis && decisionNumber && `${comparable('decisionNumber', decisionNumber)} K.`];
-  return {
-    'dayanak belge': [basis?.label ?? 'Mahkeme ilamı', name, ...numbers, decisionDate && trDay(decisionDate)].filter(Boolean).join(', '),
-    ...(basis ? { [BASIS_DETAIL]: createHash('sha256').update(folded(basis.lines.join('\n'))).digest('hex') } : {}),
-  };
-}
+const BASIS_CLAIMS = 'alacak kalemi';
+const BASIS_PENALTY = 'çek tazminatının istendiği borçlu';
+export type { FilingBasis } from './filing-request';
 
 /**
- * Takip yolu, dayanak belge, çek tazminatının kimden istendiği, istenen toplam ve kur bilgisi. Alacak kalemi kaydı olmayan eski dosyada (yalnız dosya
+ * ESKİ BİÇİMLİ KAYITLA karşılaştırılan istek bilgisi; yeni kayıtta saklanmaz (`filingRequestOf`). Takip yolu, dayanak belge, çek tazminatının kimden istendiği, istenen toplam ve kur bilgisi. Alacak kalemi kaydı olmayan eski dosyada (yalnız dosya
  * kartının anaparası ya da eski alacak satırı) hesap motoru alacağı görmez: belgeye basılan kalemler ve faiz de buraya yazılır (`legacyInterest`). SAF.
  */
-/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (takip talebinde saklanır, ödeme / icra emrinde karşılaştırılır).</remarks>
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (ödeme / icra emrinde eski biçimli kayıtla karşılaştırılır).</remarks>
 export function filingBasisOf({ kind, executionPath, cambioBankruptcy, courtInfo, total, caseRow, claimItems, recordedItems, penalty, legacyInterest }: {
   kind: ProceedingKind; executionPath: string; cambioBankruptcy: boolean; courtInfo?: CourtInfo; total: { amount: number; currency: string };
   /** Çek tazminatı isteniyorsa: yalnız keşideci ile avalistinden mi? */
@@ -179,41 +155,35 @@ export function filingBasisOf({ kind, executionPath, cambioBankruptcy, courtInfo
   claimItems?: ReadonlyArray<{ type: string; amount: number; currency: string; dueDate?: string; interestStartDate?: string; interestEndDate?: string }>;
   /** Alacak kalemi kayıtları; kaydı olmayan eski dosyada boş. */
   recordedItems?: readonly unknown[];
-  /** Yalnız alacak kalemi kaydı olmayan dosyada: belgeye yazılan faiz isteği. */
+  /** Belgeye yazılan faiz isteği; eski biçimde yalnız alacak kalemi kaydı olmayan dosyada saklanırdı. */
   legacyInterest?: string;
 }): FilingBasis {
-  const kambiyo = isKambiyoKind(kind) || cambioBankruptcy;
   const rows = claimItems?.map((item) => ({ ...item, itemType: item.type }));
-  const items = legacyInterest && requestedClaimsOf(caseRow, rows);
+  const items = legacyInterest && !recordedItems?.length ? requestedClaimsOf(caseRow, rows) : null;
   return {
-    'takip yolu': `${kambiyo ? 'kambiyo senetlerine özgü takip' : KIND_NAMES[kind] ?? 'ilamsız takip'}, ${executionPathLabel(executionPath)}`,
+    'takip yolu': filingPathLabel(kind, executionPath, cambioBankruptcy),
     [BASIS_TOTAL]: amountLabel(total.amount, total.currency),
     ...(recordedItems?.length ? { [BASIS_ITEMS]: describedClaimsOf(caseRow, recordedItems) } : {}),
     ...(courtInfo ? basisDocumentOf(courtInfo) : {}),
-    ...(penalty ? { 'çek tazminatının istendiği borçlu': penalty.drawerOnly ? 'yalnız keşideci ile onun avalisti' : 'bütün borçlular' } : {}),
-    ...(items ? { 'alacak kalemi': [...items].map(([label, amount]) => `${label} ${amount}`).sort((a, b) => a.localeCompare(b, 'tr')).join(' ve '), 'faiz isteği': legacyInterest! } : {}),
+    ...(penalty ? { [BASIS_PENALTY]: penalty.drawerOnly ? 'yalnız keşideci ile onun avalisti' : 'bütün borçlular' } : {}),
+    ...(items ? { [BASIS_CLAIMS]: [...items].map(([label, amount]) => `${label} ${amount}`).sort((a, b) => a.localeCompare(b, 'tr')).join(' ve ') } : {}),
+    ...(legacyInterest ? { 'faiz isteği': legacyInterest } : {}),
     ...Object.fromEntries([...(fxRequestOf(caseRow, rows) ?? [])].filter(([, value]) => value)),
   };
 }
 
-/** Yalnız iki tarafta da yazılı bilgi karşılaştırılır: bilgiyi tutmayan eski kayıtta fark üretilmez. SAF. */
+const withoutDays = (claims: string): string => claims.replace(/ \(\d{2}\.\d{2}\.\d{4}\)/g, '');
+/** Yalnız iki tarafta da yazılı bilgi karşılaştırılır: bilgiyi tutmayan eski kayıtta fark üretilmez. Kayıtta hiç vade yoksa bugünkü vade fark değildir. SAF. */
 export function filingBasisChanges(before: FilingBasis | undefined, now: FilingBasis): string[] {
-  const changed = Object.entries(now).filter(([name, value]) => name !== BASIS_ITEMS && before?.[name] && folded(before[name]) !== folded(value)).map(([name]) => name);
+  const same = (name: string, value: string) => folded(before![name]) === folded(name === BASIS_CLAIMS && withoutDays(before![name]) === before![name] ? withoutDays(value) : value);
+  const changed = Object.entries(now).filter(([name, value]) => name !== BASIS_ITEMS && before?.[name] && !same(name, value)).map(([name]) => name);
   // Toplam ve karşılık başka bir fark yüzünden kendiliğinden değişir: yalnız tek başına değiştiyse yazılır
   const derived = [BASIS_TOTAL, 'Türk Lirası karşılığı'];
-  const own = changed.filter((name) => !derived.includes(name) && (name !== BASIS_DETAIL || !changed.includes('dayanak belge')));
-  return (own.length > 0 ? own : changed.slice(0, 1))
-    .map((name) => (name === BASIS_DETAIL ? `${name} (takip talebinden sonra değişti)` : `${name} (takip talebi: ${before![name]}; bugün: ${now[name]})`));
-}
-
-/** Yalnız farklı kalemler yazılır. Kalemler aynı, yalnız tutarları değiştiyse toplam farkı zaten söyler (`withAmounts` değilse yazılmaz). */
-function requestedClaimsChange(before: ReadonlyMap<string, string> | null, now: ReadonlyMap<string, string> | null, withAmounts: boolean): string[] {
-  if (!before || !now) return [];
-  const sameKinds = before.size === now.size && [...before.keys()].every((label) => now.has(label));
-  if (sameKinds && !withAmounts) return [];
-  const [old, current] = [[before, now], [now, before]].map(([own, other]) =>
-    [...own].filter(([label, amount]) => other.get(label) !== amount).map(([label, amount]) => `${label} ${amount}`).sort((a, b) => a.localeCompare(b, 'tr')).join(' ve ') || 'yok');
-  return old === current ? [] : [`alacak kalemi (takip talebi: ${old}; bugün: ${current})`];
+  const own = changed.filter((name) => !derived.includes(name) && name !== BASIS_DETAIL);
+  const document = basisDocumentChange(before, now);
+  const lines = own.map((name) => (name === 'dayanak belge' ? document[0] : changeLine(name, before![name], now[name])));
+  if (document.length > 0 && !changed.includes('dayanak belge')) lines.push(...document);
+  return lines.length > 0 ? lines : changed.slice(0, 1).map((name) => changeLine(name, before![name], now[name]));
 }
 
 /** Tür, gün ya da isteğin kendisi değiştiyse o yazılır; yalnız faiz istenen tutar ya da oranı değiştiyse tutarla yazılır (`withAmounts`). */
@@ -235,7 +205,7 @@ export function filingRequestChanges(
   claims: { before: ReadonlyMap<string, string> | null; now: ReadonlyMap<string, string> | null } = { before: null, now: null },
   fx: { before: ReadonlyMap<string, string> | null; now: ReadonlyMap<string, string> | null } = { before: null, now: null },
 ): string[] {
-  const line = (name: string, old: string, current: string): string => `${name} (takip talebi: ${old}; bugün: ${current})`;
+  const line = changeLine;
   if (before.hesapGunu !== now.hesapGunu) return [line('takip günü', trDay(addDays(before.hesapGunu, -1)), trDay(addDays(now.hesapGunu, -1)))];
   const currencies = [...new Set([...before.paraBirimleri, ...now.paraBirimleri].map((row) => row.paraBirimi))];
   const amountChanges = currencies.flatMap((currency) => {
@@ -253,48 +223,151 @@ export function filingRequestChanges(
   return [...changes, ...interestRequestChange(interest.before, interest.now, changes.length === 0)];
 }
 
+interface StoredCalculation { result: unknown; input: unknown; createdAt: Date }
+
+/**
+ * Son üretilen takip talebinin kaydı. Kayıtlı takip talebi şablonu `SABLON:<kod>` amacıyla durur ve isteği taşır; isteği taşımayan eski şablon
+ * kaydı sayılmaz: önceki sürüm reddettiği şablonun hesabını da saklıyordu, belgenin üretildiği ondan anlaşılamaz.
+ */
+/// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest().</remarks>
+async function lastFilingRecord(prisma: PrismaService, tenantId: string, caseId: string): Promise<StoredCalculation | null> {
+  return prisma.interestCalculationRecord.findFirst({
+    where: {
+      tenantId, caseId,
+      OR: [{ purpose: 'TAKIP_TALEBI' }, { purpose: { startsWith: 'SABLON:' }, input: { path: ['talep', 'istek', 'surum'], gte: 1 } }],
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { result: true, input: true, createdAt: true },
+  }).catch((error: unknown) => { throw calculationRecordRefusal(error); });
+}
+
+interface PenaltyDebtorRow { readonly debtorId: string; readonly createdAt?: Date | null; readonly updatedAt?: Date | null }
+/** Tazminattan sorumlu olmayan, emrin yazıldığı gün dosyada aktif borçlular. */
+export interface PenaltyDebtors { readonly unliable: ReadonlyArray<PenaltyDebtorRow> }
+
+/**
+ * Eski biçimli kayıt sorumluları değil "öteki borçlular da var mı" bilgisini tutar; o bilgi sorumlu olmayan borçlunun eklenmesi, pasife
+ * alınması ya da yeniden aktif edilmesiyle de değişir, istenen tazminat değişmez. Değişiklik yalnız bundan doğmuşsa fark sayılmaz:
+ * keşideci ile avalistinin kaydı takip talebinden beri değişmemiş olmalıdır.
+ */
+async function penaltyFlagExplained(prisma: PrismaService, caseId: string, before: string | undefined, { unliable }: PenaltyDebtors, debtors: readonly PenaltyDebtorRow[], since: Date): Promise<boolean> {
+  const changed = ({ createdAt, updatedAt }: PenaltyDebtorRow) => [createdAt, updatedAt].some((at) => at && at > since);
+  const liable = debtors.filter(({ debtorId }) => !unliable.some((row) => row.debtorId === debtorId));
+  if (liable.length === 0 || liable.some(changed)) return false;
+  const left = await prisma.caseDebtor.findMany({ where: { caseId, lifecycleStatus: { not: 'ACTIVE' }, updatedAt: { gt: since } }, select: { role: true } });
+  if (left.some(({ role }) => ['KESIDECI', 'AVAL', 'ASIL_BORCLU'].includes(role))) return false;
+  return before === 'bütün borçlular' ? unliable.length > 0 && unliable.every(changed) : left.length > 0;
+}
+
+/** İstek bilgisi yapısal tutulmamış eski kayıt: saklanan hesap ve (varsa) eski biçimli bilgi bugünküyle karşılaştırılır. */
+/// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest().</remarks>
+async function legacyRecordChanges(
+  prisma: PrismaService, caseBalance: CaseBalanceService, last: StoredCalculation,
+  { tenantId, caseId, filingDate, caseRecord, basis, penaltyDebtors }: FilingComparison,
+): Promise<string[]> {
+  // Kayıtta dosyanın ek bilgisi yerine yalnız faiz türünün kaynağı saklanır
+  const { dosya, alacaklar, talep } = (last.input ?? {}) as { dosya?: Record<string, unknown>; alacaklar?: unknown; talep?: FilingBasis };
+  const eski = { ...dosya, metadata: { interestTypeSource: dosya?.faizTuruKaynagi } };
+  const accountChanges = async (): Promise<string[]> => {
+    const balance = await caseBalance.computeCaseBalance(tenantId, caseId, addDays(filingDate, 1));
+    const today = Array.isArray(alacaklar)
+      ? withKnownDueDays<any>(alacaklar.filter(isTemplateEligibleClaimItem), caseRecord.claimItems,
+          (item) => `${getClaimItemTypeLabel(String(item.itemType))}|${Math.round(requestedAmountOf(item) * 100)}|${item.currency}`, (item) => toISO(item.dueDate), (item) => ({ ...item, dueDate: null }))
+      : caseRecord.claimItems;
+    return filingRequestChanges(last.result as EngineAccount, await loadEngineAccount(prisma, { tenantId, caseId, balance }), {
+      before: interestRequestOf(eski, alacaklar), now: interestRequestOf(caseRecord, caseRecord.claimItems),
+    }, { before: requestedClaimsOf(eski, alacaklar), now: requestedClaimsOf(caseRecord, today) },
+    { before: fxRequestOf(eski, alacaklar), now: fxRequestOf(caseRecord, caseRecord.claimItems) });
+  };
+  // Alacak kalemi kaydı yalnız bir tarafta varsa iki hesap karşılaştırılamaz; belgeye yazılan toplam, kur ve faiz cümlesi karşılaştırılır
+  const hadItems = !Array.isArray(alacaklar) || alacaklar.length > 0;
+  const hasItems = caseRecord.claimItems?.length > 0;
+  const skipped = [
+    ...(hadItems && hasItems ? [BASIS_TOTAL, ...FX_NAMES] : []),
+    ...(penaltyDebtors && basis[BASIS_PENALTY] && talep?.[BASIS_PENALTY] !== basis[BASIS_PENALTY] && (await penaltyFlagExplained(prisma, caseId, talep?.[BASIS_PENALTY], penaltyDebtors, caseRecord.debtors ?? [], last.createdAt)) ? [BASIS_PENALTY] : []),
+  ];
+  const own = Object.fromEntries(Object.entries(basis).filter(([name]) => !skipped.includes(name)));
+  const farklar = [...(hadItems === hasItems ? await accountChanges() : []), ...filingBasisChanges(talep, own)];
+  return farklar.length === 0 && describedClaimsMoved(talep?.[BASIS_ITEMS], basis[BASIS_ITEMS]) ? [MOVED_BETWEEN_ITEMS] : farklar;
+}
+
+/**
+ * Takip talebinden SONRA eklenen ve günü de takip gününden sonra olan nafaka satırı ya da masraf kalemi. Bunların emre yazılıp
+ * yazılmayacağına dair kayıtlı kural yoktur: emir durur, nedeni açıkça söylenir; satır sessizce dışarıda bırakılmaz.
+ */
+/// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest().</remarks>
+export function rowsAddedAfterFiling(caseRecord: { claimItems?: any[] | null; dues?: any[] | null }, filingDate: string, since: Date): { monthly: boolean; expense: boolean } {
+  const rows = (caseRecord.claimItems?.length ? caseRecord.claimItems.filter(isTemplateEligibleClaimItem) : caseRecord.dues ?? []).filter(({ createdAt }) => createdAt && new Date(createdAt) > since);
+  const after = (day: string | null) => day !== null && day > filingDate;
+  const typeOf = (row: any) => String(row.itemType ?? row.type ?? '').toUpperCase();
+  return {
+    monthly: rows.some((row) => (typeOf(row) === 'NAFAKA' || Boolean(row.nafakaPeriodKey)) && after(toISO(row.dueDate))),
+    expense: rows.some((row) => feePartsOf([{ type: typeOf(row), amount: 1 }]).costs > 0 && after(toISO(row.issueDate ?? row.dueDate))),
+  };
+}
+
+const MONTHLY_NOTE =
+  ' Takip talebinden sonra dosyaya takip gününden sonraki aya ait nafaka satırı eklendi; verilmiş talepte bu ay yoktur. Aylık nafaka satırını program kendiliğinden ekler, sizin yaptığınız bir değişiklik olmayabilir. Talep verildiyse o satır dosyadan silinince emir üretilir; silme onaya bağlıdır.';
+const EXPENSE_NOTE =
+  ' Takip talebinden sonra dosyaya takip gününden sonraki tarihli masraf kalemi eklendi; verilmiş talepte bu masraf yoktur. Talep verildiyse o kalem dosyanın istenen alacakları arasındayken emir üretilmez.';
+
+/** Farkın adı → geri alınacak kayıt. */
+const EXITS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^takip günü \(/, 'takip gününü'],
+  [/^(asıl alacak|işlemiş faiz|masraf ve yan alacak|para birimi|alacak kalemi|istenen toplam) \(|^hangi kalemin/, 'alacak kalemlerini'],
+  [/^(faiz isteği|hangi kalemin|işlemiş faiz)/, 'kalemlerin faiz bilgisini'],
+  [/^faiz oranı/, 'faiz oranını'],
+  [/^(döviz talep biçimi|kur türü|kur günü|kur|Türk Lirası karşılığı) \(/, 'döviz talep bilgisini'],
+  [/^takip yolu/, 'takip yolunu'],
+  [/^dayanak belge/, 'dayanak belge kaydını'],
+  [/^senet ya da çek/, 'senet ya da çek kaydını'],
+  [/^(aylık nafaka|nafaka başlangıcı)/, 'aylık nafaka bilgisini'],
+  [/^çek tazminatı/, 'keşideci ve keşidecinin avalisti olan borçlu kaydını'],
+];
+const joined = (names: readonly string[]): string => [names.slice(0, -1).join(', '), names[names.length - 1]].filter(Boolean).join(' ve ');
+
+export interface FilingComparison {
+  tenantId: string;
+  caseId: string;
+  filingDate: string;
+  /** `claimItems`, `dues` ve aktif `debtors` ile yüklenmiş dosya. */
+  caseRecord: any;
+  /** Emre basılacak istek. */
+  request: FilingRequest;
+  /** Aynı bilginin eski biçimi; yalnız isteği tutmayan eski kayıtla karşılaştırılır. */
+  basis: FilingBasis;
+  /** Yalnız çek tazminatı isteniyorsa. */
+  penaltyDebtors?: PenaltyDebtors;
+}
+
 /// <remarks>
 /// Çağrıldığı yerler:
 ///  - TemplateEngineService.getCaseData() → ödeme / icra emrinin bütün biçimleri ve GET /documents/case/:caseId/payment-order
 /// </remarks>
 export async function assertMatchesLastFilingRequest(
   { prisma, caseBalance, actorUserId }: { prisma: PrismaService; caseBalance?: CaseBalanceService; actorUserId?: string | null },
-  /** `caseRecord`: `claimItems` ile yüklenmiş dosya. */
-  { tenantId, caseId, filingDate, caseRecord, basis }: { tenantId: string; caseId: string; filingDate: string; caseRecord: any; basis: FilingBasis },
+  comparison: FilingComparison,
 ): Promise<void> {
   if (!caseBalance) return;
-  const last = await prisma.interestCalculationRecord.findFirst({
-    where: { tenantId, caseId, purpose: 'TAKIP_TALEBI' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { result: true, input: true },
-  }).catch((error: unknown) => { throw calculationRecordRefusal(error); });
+  const { tenantId, caseId, filingDate, caseRecord, request } = comparison;
+  const last = await lastFilingRecord(prisma, tenantId, caseId);
   if (!last) return;
-  // Kayıtta dosyanın ek bilgisi yerine yalnız faiz türünün kaynağı saklanır
-  const { dosya, alacaklar, talep } = (last.input ?? {}) as { dosya?: Record<string, unknown>; alacaklar?: unknown; talep?: FilingBasis };
-  const eski = { ...dosya, metadata: { interestTypeSource: dosya?.faizTuruKaynagi } };
-  const accountChanges = async (): Promise<string[]> => {
-    const balance = await caseBalance.computeCaseBalance(tenantId, caseId, addDays(filingDate, 1));
-    return filingRequestChanges(last.result as unknown as EngineAccount, await loadEngineAccount(prisma, { tenantId, caseId, balance }), {
-      before: interestRequestOf(eski, alacaklar), now: interestRequestOf(caseRecord, caseRecord.claimItems),
-    }, { before: requestedClaimsOf(eski, alacaklar), now: requestedClaimsOf(caseRecord, caseRecord.claimItems) },
-    { before: fxRequestOf(eski, alacaklar), now: fxRequestOf(caseRecord, caseRecord.claimItems) });
-  };
-  // Alacak kalemi kaydı yalnız bir tarafta varsa iki hesap karşılaştırılamaz; belgeye yazılan toplam ve kur karşılaştırılır
-  const hadItems = !Array.isArray(alacaklar) || alacaklar.length > 0;
-  const hasItems = caseRecord.claimItems?.length > 0;
-  const ownBasis = hadItems && hasItems ? Object.fromEntries(Object.entries(basis).filter(([name]) => name !== BASIS_TOTAL && !FX_NAMES.includes(name))) : basis;
-  const farklar = [...(hadItems === hasItems ? await accountChanges() : []), ...filingBasisChanges(talep, ownBasis)];
-  if (farklar.length === 0 && describedClaimsMoved(talep?.[BASIS_ITEMS], basis[BASIS_ITEMS])) farklar.push('hangi kalemin ne kadar ve hangi faizle istendiği (takip talebinden sonra değişti)');
+  const stored = (last.input as { talep?: { istek?: unknown } } | null)?.talep?.istek;
+  const farklar = isFilingRequest(stored) ? filingRequestDifferences(stored, request) : await legacyRecordChanges(prisma, caseBalance, last, comparison);
   if (farklar.length === 0) return;
   // Takip gününden önceki bir ödeme işlemiş faizi değiştirebilir: mali izni olmayan kişiye fark dökülmez (soru 61-A)
   const hidden = await isClientFinanceHidden(prisma, tenantId, actorUserId, { cases: { id: caseId } });
+  const added = rowsAddedAfterFiling(caseRecord, filingDate, last.createdAt);
+  const exits = EXITS.filter(([pattern]) => hidden || farklar.some((fark) => pattern.test(fark))).map(([, name]) => name);
   // PUT /cases/:id kur bilgisini bu tahsilatlar varken kilitler (FX_CLAIM_LOCKED_BY_PAYMENT); tahsilat sözü mali izni olmayana yazılmaz
-  const fxLockNote = !hidden && farklar.some((fark) => FX_NAMES.some((name) => fark.startsWith(`${name} (`)))
+  const fxLockNote = !hidden && exits.includes('döviz talep bilgisini')
     ? ' Dosyada kurla sayılan ya da kuru beklenen tahsilat varsa döviz talep bilgisi kilitlidir; değiştirmek için önce o tahsilatın iptali gerekebilir.'
     : '';
   throw new BadRequestException({
     code: FILING_REQUEST_CHANGED_CODE,
     message:
-      `Belge üretilmedi: dosyada istenen alacak son takip talebinden sonra değişti.${hidden ? '' : ` Farklar: ${farklar.join('; ')}.`} ` +
-      'Takip talebi henüz verilmediyse yeniden üretin. Verildiyse alacak kalemlerini, döviz talep bilgisini, takip yolunu ve dayanak belge kaydını verilen talepteki hâline getirin.' + fxLockNote,
+      `Belge üretilmedi: dosyada istenen alacak son takip talebinden sonra değişti.${hidden ? '' : ` Farklar: ${farklar.join('; ')}.`}` +
+      `${added.monthly ? MONTHLY_NOTE : ''}${added.expense ? EXPENSE_NOTE : ''} ` +
+      `Takip talebi henüz verilmediyse yeniden üretin. Verildiyse ${joined(exits)} verilen talepteki hâline getirin.` + fxLockNote,
     ...(hidden ? {} : { farklar }),
   });
 }

@@ -14,7 +14,7 @@ import { addressRows } from "@/common/f03-read-fields";
 import { debtorDocumentParty, hasDebtorStreet } from "./document-parties";
 import { executionOfficeTitle, fullAddressLine, hasVisibleText as isText, isServableAddress, pickDocumentDebtor, practisingCaseLawyers } from "../template-engine/document-party";
 import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
-import { amountScope, SALE_ASSET_KINDS, type SaleAssetKind } from "../template-engine/enforcement-letter-texts";
+import { amountScope, SALE_ASSET_KINDS, type FeeParts, type SaleAssetKind } from "../template-engine/enforcement-letter-texts";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
 import { resolveClientAddress } from "../client/client-address-resolver";
 import { effectiveClientIdentityNo } from "../client/client-effective-identity";
@@ -37,7 +37,7 @@ import { RateProviderService } from "../interest-engine/rates/rate-provider.serv
 
 /** Faizi hesaplanamayan dosyada `interest` ve `total` null döner, neden yazılır (0 değildir). */
 export type PreparedDocumentData = Omit<DocumentData, "amounts"> & {
-  amounts: { currency: string; principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string; fxLines?: string[]; scope?: string };
+  amounts: { currency: string; principal: number; interest: number | null; expenses: number; total: number | null; interestUntil: string; interestUnavailableReason?: string; fxLines?: string[]; scope?: string; feeParts?: FeeParts };
 };
 
 /** Belge türleri. `interestCutoff`: faiz ve toplamın hesaplandığı gün (bkz. InterestCutoff). */
@@ -379,6 +379,7 @@ export class DocumentService {
         principal: amounts.principal,
         interest: amounts.interest,
         expenses: amounts.expenses,
+        ...(printed && amounts.feeParts ? { feeParts: amounts.feeParts } : {}),
         total: amounts.total,
         interestUntil: amounts.interestUntil,
         ...(printed ? { scope: amountScope(amounts) } : {}),

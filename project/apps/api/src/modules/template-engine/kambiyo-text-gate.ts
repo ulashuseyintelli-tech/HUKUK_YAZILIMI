@@ -24,7 +24,7 @@ export function assertDraftPenaltyWritten(items: ReadonlyArray<{ readonly type: 
   throw new BadRequestException({ code: CHECK_PENALTY_MISSING_CODE, message: `İstenen çek tazminatı taslağa yazılamadığı için metin üretilmedi. ${draftNotice}` });
 }
 
-interface PenaltyDebtorRow extends CheckDrawerRow { readonly debtorId: string; readonly role: string; readonly avalForDebtorId?: string | null }
+interface PenaltyDebtorRow extends CheckDrawerRow { readonly debtorId: string; readonly createdAt?: Date | null; readonly role: string; readonly avalForDebtorId?: string | null }
 interface PenaltyCheck { readonly drawerName?: string | null; readonly drawerIdentity?: string | null; readonly isBounced?: boolean | null }
 
 /**
@@ -39,15 +39,30 @@ export function needsPenaltyNote(items: ReadonlyArray<{ readonly type: string }>
   return penalisedChecks(checks).some((check) => unliableDebtors(debtors, penaltyDrawersOf(debtors, check)).length > 0);
 }
 
+/**
+ * Tazminattan sorumlu tutulan borçlular (kimlikle, tazminatı istenen çek başına, yinelenmeden) ve hiçbir çekten sorumlu olmayanlar.
+ * Tazminat istenmiyorsa null. Sorumlu olmayan borçlunun eklenmesi ya da çıkması ilk listeyi değiştirmez.
+ */
+/// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (takip talebi ile emrin karşılaştırılması).</remarks>
+export function penaltyLiability<T extends PenaltyDebtorRow>(items: ReadonlyArray<{ readonly type: string }>, debtors: readonly T[], checks: readonly PenaltyCheck[] = []): { liable: string[][]; unliable: T[] } | null {
+  if (!hasCheckPenaltyItem(items)) return null;
+  const perCheck = penalisedChecks(checks).map((check) => {
+    const free = new Set(unliableDebtors(debtors, penaltyDrawersOf(debtors, check)).map(({ debtorId }) => debtorId));
+    return debtors.filter(({ debtorId }) => !free.has(debtorId)).map(({ debtorId }) => debtorId).sort();
+  });
+  const liable = [...new Set(perCheck.map((ids) => ids.join('|')))].sort().map((ids) => ids.split('|').filter(Boolean));
+  return { liable, unliable: debtors.filter(({ debtorId }) => !perCheck.some((ids) => ids.includes(debtorId))) };
+}
+
 /** Tazminatı istenen çekler: karşılıksız işaretliler, işaretli yoksa hepsi; çek kaydı yoksa bilgisiz tek çek. */
-/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), assertPenaltyHeirsClear().</remarks>
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), penaltyLiability(), assertPenaltyHeirsClear().</remarks>
 function penalisedChecks(checks: readonly PenaltyCheck[]): readonly PenaltyCheck[] {
   const bounced = checks.filter(({ isBounced }) => isBounced);
   return bounced.length > 0 ? bounced : checks.length > 0 ? checks : [{}];
 }
 
 /** Çeki düzenleyen sayılan borçlular. */
-/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), assertPenaltyHeirsClear().</remarks>
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), penaltyLiability(), assertPenaltyHeirsClear().</remarks>
 function penaltyDrawersOf(debtors: readonly PenaltyDebtorRow[], check: PenaltyCheck): readonly PenaltyDebtorRow[] {
   const index = checkDrawerIndex(debtors, check);
   if (index !== null) return [debtors[index]];
@@ -55,7 +70,7 @@ function penaltyDrawersOf(debtors: readonly PenaltyDebtorRow[], check: PenaltyCh
 }
 
 /** Ne düzenleyen ne de onun avalisti olan borçlular. */
-/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), assertPenaltyHeirsClear().</remarks>
+/// <remarks>Çağrıldığı yerler: needsPenaltyNote(), penaltyLiability(), assertPenaltyHeirsClear().</remarks>
 function unliableDebtors(debtors: readonly PenaltyDebtorRow[], drawers: readonly PenaltyDebtorRow[]): readonly PenaltyDebtorRow[] {
   const ids = new Set(drawers.map(({ debtorId }) => debtorId));
   return debtors.filter(({ debtorId, role, avalForDebtorId }) => !ids.has(debtorId) && !(role === 'AVAL' && avalForDebtorId && ids.has(avalForDebtorId)));

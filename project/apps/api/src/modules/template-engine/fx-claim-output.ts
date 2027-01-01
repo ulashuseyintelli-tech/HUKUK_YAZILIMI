@@ -36,6 +36,14 @@ const trDate = (iso: string): string => iso.split('-').reverse().join('.');
 const trNumber = (value: number, min: number, max: number): string => value.toLocaleString('tr-TR', { minimumFractionDigits: min, maximumFractionDigits: max });
 const mismatch = (message: string): BadRequestException => new BadRequestException({ code: FX_OUTPUT_MISMATCH_CODE, message: `Belge üretilmedi: ${message}` });
 
+/** Kur ile karşılığın çelişkisi; iletisi tutar yazar. Mali izni olmayan kişiye `WITHOUT_AMOUNTS` söylenir (bkz. withoutHiddenFxAmounts). */
+export class FxEquivalentMismatch extends BadRequestException {
+  static readonly WITHOUT_AMOUNTS = 'Belge üretilmedi: kayıtlı Türk Lirası karşılığı kayıtlı kurla bulunan tutarla uyuşmuyor. Kuru ya da karşılığı düzeltin.';
+  constructor(message: string) {
+    super({ code: FX_OUTPUT_MISMATCH_CODE, message: `Belge üretilmedi: ${message}` });
+  }
+}
+
 /**
  * <remarks>
  * Çağrıldığı yerler:
@@ -76,7 +84,7 @@ export function readFxClaimOutput(
   // Kalem kalem yuvarlanan karşılık kuruş farkı verebilir
   if (Math.abs(expected - tlEquivalent) > 0.01 * Math.max(1, claims.claimItems.length) + 1e-6) {
     const withInterest = claims.claimItems.some(({ type }) => templateTotalsBucket(type) === 'interest');
-    throw mismatch(
+    throw new FxEquivalentMismatch(
       `kayıtlı Türk Lirası karşılığı (${trNumber(tlEquivalent, 2, 2)} TL) talep toplamının${withInterest ? ' (takip gününe kadar işlemiş faiz dahil)' : ''} kayıtlı kurla bulunan tutarı (${trNumber(expected, 2, 2)} TL) değil. Kuru ya da karşılığı düzeltin.`,
     );
   }
