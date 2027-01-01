@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { turkeyDayStart, turkeyMonthStartOf } from "../../common/turkey-calendar";
 import { PrismaService } from "../../prisma/prisma.service";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
+import { requiredDayInput } from "../../common/calendar-day.validator";
 
 /** F02 P3 tarama S7: aday dosya kimliklerinden aktörün görebildiklerini çözer (`null` → süzme yok). */
 export type CaseVisibility = (caseIds: Array<string | null>) => Promise<Set<string> | null>;
@@ -62,7 +63,7 @@ export class CalendarService {
         createdById: userId,
         title: data.title,
         description: data.description,
-        date: new Date(data.date),
+        date: requiredDayInput(data.date, "Etkinlik tarihi"),
         time: data.time,
         type: data.type,
         caseId: data.caseId,
@@ -91,7 +92,7 @@ export class CalendarService {
       data: {
         title: data.title,
         description: data.description,
-        date: data.date ? new Date(data.date) : undefined,
+        date: data.date ? requiredDayInput(data.date, "Etkinlik tarihi") : undefined,
         time: data.time,
         type: data.type,
         location: data.location,

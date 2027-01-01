@@ -6,6 +6,7 @@ import { RelatedLawsuitsService, LawsuitAvailability, LawsuitRecommendation } fr
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
+import { dayInput } from '../../common/calendar-day.validator';
 
 // ============================================
 // DTO'LAR
@@ -30,6 +31,16 @@ export class CheckAvailableLawsuitsDto {
     objectionDate?: string;
   };
 }
+
+/**
+ * Evrak günleri: bozuk gün 400, saatli gün Türkiye günü.
+ * <remarks>Çağrıldığı yerler: checkAvailableLawsuits(), getRecommendations().</remarks>
+ */
+const instrumentDays = (dates: CheckAvailableLawsuitsDto['instrumentDates']) => dates && {
+  presentationDate: dayInput(dates.presentationDate, 'İbraz tarihi') ?? undefined,
+  maturityDate: dayInput(dates.maturityDate, 'Vade tarihi') ?? undefined,
+  objectionDate: dayInput(dates.objectionDate, 'İtiraz tarihi') ?? undefined,
+};
 
 export class PrepareKarsiliksizCekDto {
   @IsObject()
@@ -133,11 +144,7 @@ export class RelatedLawsuitsController {
       caseType: dto.caseType,
       stage: dto.stage,
       instrumentType: dto.instrumentType,
-      instrumentDates: dto.instrumentDates ? {
-        presentationDate: dto.instrumentDates.presentationDate ? new Date(dto.instrumentDates.presentationDate) : undefined,
-        maturityDate: dto.instrumentDates.maturityDate ? new Date(dto.instrumentDates.maturityDate) : undefined,
-        objectionDate: dto.instrumentDates.objectionDate ? new Date(dto.instrumentDates.objectionDate) : undefined,
-      } : undefined,
+      instrumentDates: instrumentDays(dto.instrumentDates),
     });
 
     return { lawsuits };
@@ -153,11 +160,7 @@ export class RelatedLawsuitsController {
       caseType: dto.caseType,
       stage: dto.stage,
       instrumentType: dto.instrumentType,
-      instrumentDates: dto.instrumentDates ? {
-        presentationDate: dto.instrumentDates.presentationDate,
-        maturityDate: dto.instrumentDates.maturityDate,
-        objectionDate: dto.instrumentDates.objectionDate,
-      } : undefined,
+      instrumentDates: instrumentDays(dto.instrumentDates),
     });
 
     return { recommendations };

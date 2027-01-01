@@ -19,6 +19,7 @@ import {
   type ClientWorkspaceCommandActor,
 } from "../client/client-workspace-command-authority";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
+import { dayInput } from "../../common/calendar-day.validator";
 
 export const POA_UPLOAD_ALLOWED_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/jpg"] as const;
 export const POA_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
@@ -275,6 +276,7 @@ export function projectPoaWritableInput(
   const allow = op === 'UPDATE' ? POA_UPDATE_WRITABLE_FIELDS : POA_CREATE_WRITABLE_FIELDS;
   const out: Record<string, unknown> = {};
   for (const k of allow) if (src[k] !== undefined) out[k] = src[k];
+  for (const [k, label] of [['dateIssued', 'Vekâletname tarihi'], ['validUntil', 'Geçerlilik bitiş tarihi']] as const) if (k in out) out[k] = dayInput(out[k] as string, label);
   return out;
 }
 

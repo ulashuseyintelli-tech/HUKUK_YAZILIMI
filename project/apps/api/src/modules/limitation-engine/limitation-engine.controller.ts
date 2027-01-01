@@ -6,6 +6,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { LimitationWarningService } from './limitation-warning.service';
 import { CaseViewScoped, CaseViewScopedBy } from '../case/case-view-scope.guard';
+import { dayInput } from '../../common/calendar-day.validator';
 
 // ============================================
 // DTO'LAR
@@ -195,10 +196,10 @@ export class LimitationEngineController {
     return this.limitationEngine.checkBeforeEnforcement({
       caseType: dto.caseType,
       claimTypeCode: dto.claimTypeCode,
-      startDate: dto.startDate ? new Date(dto.startDate) : null,
+      startDate: dayInput(dto.startDate, 'Başlangıç tarihi') ?? null,
       instrumentType: dto.instrumentType,
       role: dto.role,
-      lastInterruptionDate: dto.lastInterruptionDate ? new Date(dto.lastInterruptionDate) : null,
+      lastInterruptionDate: dayInput(dto.lastInterruptionDate, 'Son kesilme tarihi') ?? null,
     });
   }
 
@@ -211,11 +212,11 @@ export class LimitationEngineController {
   async recommendEnforcement(@Body() dto: RecommendEnforcementDto): Promise<{ recommendations: EnforcementRecommendation[] }> {
     const recommendations = await this.limitationEngine.recommendEnforcementType({
       hasJudgment: dto.hasJudgment,
-      judgmentDate: dto.judgmentDate ? new Date(dto.judgmentDate) : null,
+      judgmentDate: dayInput(dto.judgmentDate, 'İlam tarihi') ?? null,
       hasInstrument: dto.hasInstrument,
       instrumentType: dto.instrumentType,
-      instrumentStartDate: dto.instrumentStartDate ? new Date(dto.instrumentStartDate) : null,
-      generalStartDate: dto.generalStartDate ? new Date(dto.generalStartDate) : null,
+      instrumentStartDate: dayInput(dto.instrumentStartDate, 'Senet başlangıç tarihi') ?? null,
+      generalStartDate: dayInput(dto.generalStartDate, 'Genel başlangıç tarihi') ?? null,
       role: dto.role,
     });
 
@@ -234,8 +235,8 @@ export class LimitationEngineController {
     await this.limitationEngine.logLimitationRisk(tenantId, userId, dto.caseId || null, {
       claimTypeCode: dto.claimTypeCode,
       role: dto.role,
-      startDateInput: dto.startDateInput ? new Date(dto.startDateInput) : null,
-      baseStartUsed: dto.startDateInput ? new Date(dto.startDateInput) : null,
+      startDateInput: dayInput(dto.startDateInput, 'Başlangıç tarihi') ?? null,
+      baseStartUsed: dayInput(dto.startDateInput, 'Başlangıç tarihi') ?? null,
       expiryDate: null,
       daysLeft: null,
       level: dto.level,

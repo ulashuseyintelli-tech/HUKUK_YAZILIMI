@@ -4,6 +4,7 @@ import { collateralRows } from '../../common/f03-read-fields';
 import { removeCaseRecord } from '../case/case-permanent-delete';
 import { CollateralType } from '@prisma/client';
 import { pledgeWriteData, type PledgeFields } from './pledge-record';
+import { dayInput } from '../../common/calendar-day.validator';
 
 export interface CreateCollateralDto extends PledgeFields {
   caseId: string;
@@ -74,7 +75,7 @@ export class CaseCollateralService {
         pledgorName: dto.pledgorName,
         pledgorIdentity: dto.pledgorIdentity,
         isPledgorDebtor: dto.isPledgorDebtor ?? true,
-        registrationDate: dto.registrationDate ? new Date(dto.registrationDate) : null,
+        registrationDate: dayInput(dto.registrationDate, 'Tescil tarihi'),
         registrationNo: dto.registrationNo,
         registrationOffice: dto.registrationOffice,
         notes: dto.notes,
@@ -124,7 +125,7 @@ export class CaseCollateralService {
         ...(dto.pledgorName !== undefined && { pledgorName: dto.pledgorName }),
         ...(dto.pledgorIdentity !== undefined && { pledgorIdentity: dto.pledgorIdentity }),
         ...(dto.isPledgorDebtor !== undefined && { isPledgorDebtor: dto.isPledgorDebtor }),
-        ...(dto.registrationDate !== undefined && { registrationDate: dto.registrationDate ? new Date(dto.registrationDate) : null }),
+        ...(dto.registrationDate !== undefined && { registrationDate: dayInput(dto.registrationDate, 'Tescil tarihi') }),
         ...(dto.registrationNo !== undefined && { registrationNo: dto.registrationNo }),
         ...(dto.registrationOffice !== undefined && { registrationOffice: dto.registrationOffice }),
         ...(dto.notes !== undefined && { notes: dto.notes }),

@@ -80,6 +80,7 @@ import { LegalPeriodCalculationService } from "@/modules/legal-deadline/legal-pe
 import { ServiceOccurrenceDeadlineCalculationService } from "@/modules/legal-deadline/service-occurrence-deadline-calculation.service";
 import { refreshingDebtorTerms } from "@/modules/tebligat/service-term-refresh";
 import { caseRecoveryHidden, RECOVERY_HIDDEN } from "../work-scope-permission/case-recovery-scope";
+import { isoCalendarDay } from "../../common/calendar-day.validator";
 
 // ==================== PR-D5-a: DEPRECATED addressType/isMernis → KANONİK type/source ====================
 // Frontend hâlâ DTO addressType (EV/IS/TEBLIGAT/MERNIS/KEP) + isMernis gönderir; backend KANONİK
@@ -2889,10 +2890,17 @@ export class DebtorService {
 
     const newStatus = data.status;
 
+    const serviceDay = (label: string, value: string | null | undefined): string | null => {
+      const day = value ? isoCalendarDay(value) : null;
+      if (value && !day) throw new BadRequestException(`${label} tarihi geçerli değil.`);
+      return day;
+    };
+    const [sentDay, deliveredDay, returnedDay] = [serviceDay("Gönderim", data.sentAt), serviceDay("Tebliğ", data.deliveredAt), serviceDay("İade", data.returnedAt)];
+
     // Tebliğ durumu ve günü evrakındır; karttan yazılmaz, kart evrakı izler (owner kararı 27.12.2026, soru 71).
     const isDelivery = (status: string | null | undefined) => DELIVERY_STATUSES.includes(status ?? "");
     const assertFromNotice = async (from: ServiceStatus, stored: Date | null, client: Pick<Prisma.TransactionClient, "tebligat"> = this.prisma) => {
-      const sameDay = !data.deliveredAt || (!!stored && !Number.isNaN(Date.parse(data.deliveredAt)) && turkeyCalendarDate(new Date(data.deliveredAt)) === turkeyCalendarDate(stored));
+      const sameDay = !data.deliveredAt || (!!stored && deliveredDay === turkeyCalendarDate(stored));
       if (isDelivery(newStatus) ? from === newStatus && sameDay : !data.deliveredAt && !(isDelivery(from) && (await this.hasServedNotice(client, tenantId, caseDebtorId)))) return;
       throw new ConflictException({ code: "SERVICE_DATE_FROM_NOTICE", message: SERVICE_DATE_FROM_NOTICE });
     };
@@ -2904,10 +2912,8 @@ export class DebtorService {
     if (newStatus === "RETURNED" && !data.returnedAt && !caseDebtor.returnedAt) {
       throw new BadRequestException("İade tarihi girilmedi. Mazbatadaki günü yazın; tarihsiz iadeye bugünün tarihi yazılmaz.");
     }
-    for (const [label, value] of [["Gönderim", data.sentAt], ["İade", data.returnedAt]] as const) {
-      if (!value) continue;
-      if (Number.isNaN(Date.parse(value))) throw new BadRequestException(`${label} tarihi geçerli değil.`);
-      if (turkeyCalendarDate(new Date(value)) > turkeyCalendarDate(new Date())) throw new BadRequestException(`${label} tarihi ileri bir gün olamaz.`);
+    for (const [label, day] of [["Gönderim", sentDay], ["İade", returnedDay]] as const) {
+      if (day && day > turkeyCalendarDate(new Date())) throw new BadRequestException(`${label} tarihi ileri bir gün olamaz.`);
     }
 
     // Direct entry mode allows skipping intermediate states
@@ -2928,8 +2934,8 @@ export class DebtorService {
     assertTransition((caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED");
 
     // Parse dates
-    const sentAt = data.sentAt ? new Date(data.sentAt) : null;
-    const returnedAt = data.returnedAt ? new Date(data.returnedAt) : null;
+    const sentAt = sentDay ? new Date(`${sentDay}T00:00:00.000Z`) : null;
+    const returnedAt = returnedDay ? new Date(`${returnedDay}T00:00:00.000Z`) : null;
 
     // Tebliğ kaydının notu ya da takip numarası düzeltilince satır kayıt anını taşır; serviceStateFrom onu tebliğ tarihi saymaz.
     const actionDate = (isDelivery(newStatus) ? null : returnedAt || sentAt || (newStatus === "RETURNED" ? caseDebtor.returnedAt : null)) || new Date();

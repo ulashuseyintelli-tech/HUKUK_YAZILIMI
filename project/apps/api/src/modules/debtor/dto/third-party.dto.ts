@@ -7,6 +7,7 @@ import {
   ValidateIf,
 } from "class-validator";
 import { ExternalCaseStatus, ExternalCaseClosureReason } from "@prisma/client";
+import { IsIsoCalendarDay } from "../../../common/calendar-day.validator";
 
 // ==================== ENUMS ====================
 
@@ -245,7 +246,7 @@ export class TransitionExternalCaseStatusDto {
   @IsOptional()
   externalReference?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay("Gerçekleşme tarihi")
   @IsOptional()
   statusOccurredAt?: string;
 }
@@ -265,7 +266,7 @@ export class CloseExternalCaseDto {
   @IsOptional()
   externalReference?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay("Gerçekleşme tarihi")
   @IsOptional()
   statusOccurredAt?: string;
 }

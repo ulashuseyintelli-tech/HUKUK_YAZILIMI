@@ -48,6 +48,7 @@ import { isAssignedLawyer } from "./assigned-lawyer";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
 import { refreshingDebtorTerms } from "../tebligat/service-term-refresh";
+import { requiredDayInput } from "../../common/calendar-day.validator";
 
 // Re-export for controller
 export type AddressRiskFlagType = AddressRiskFlag;
@@ -688,9 +689,9 @@ export class AddressService {
       where: { id: addressId },
       data: {
         tk21_2Applied: true,
-        tk21_2MuhtarDate: new Date(dto.muhtarDeliveryDate),
-        tk21_2DoorPostDate: new Date(dto.doorPostingDate),
-        tk21_2NoticeDate: new Date(dto.noticeDate),
+        tk21_2MuhtarDate: requiredDayInput(dto.muhtarDeliveryDate, "Muhtara teslim tarihi"),
+        tk21_2DoorPostDate: requiredDayInput(dto.doorPostingDate, "Kapıya yapıştırma tarihi"),
+        tk21_2NoticeDate: requiredDayInput(dto.noticeDate, "İhbarname tarihi"),
         notes: dto.notes 
           ? `${address.notes || ""}\n[TK 21/2] ${dto.notes}`.trim()
           : address.notes,

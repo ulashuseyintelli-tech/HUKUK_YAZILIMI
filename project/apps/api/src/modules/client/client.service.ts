@@ -50,6 +50,7 @@ import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionC
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
 import { presentPoaRead } from '../poa/poa.service';
+import { dayInput } from "../../common/calendar-day.validator";
 
 /** C0-a: audit actor — YALNIZ auth context'ten (req.user.id); body/data'dan ASLA türetilmez. */
 export interface AuditActor {
@@ -1762,9 +1763,9 @@ export class ClientService {
         canRelease: data.canRelease ?? false,
         notes: data.notes,
         // Tebrik alanları
-        birthDate: data.birthDate ? new Date(data.birthDate) : undefined,
-        foundingDate: data.foundingDate ? new Date(data.foundingDate) : undefined,
-        poaStartDate: data.poaStartDate ? new Date(data.poaStartDate) : undefined,
+        birthDate: dayInput(data.birthDate, "Doğum tarihi") ?? undefined,
+        foundingDate: dayInput(data.foundingDate, "Kuruluş tarihi") ?? undefined,
+        poaStartDate: dayInput(data.poaStartDate, "Vekâlet başlangıç tarihi") ?? undefined,
         // C3-B01 (§13/5 K5.3): açık rıza faaliyeti — varsayılan FALSE; true talebi yukarıdaki
         // rıza kapısından geçemediyse buraya zaten ulaşamaz.
         sendBirthdayGreeting: data.sendBirthdayGreeting ?? false,
@@ -2087,9 +2088,9 @@ export class ClientService {
         gender: data.gender,
         detsisNo: data.detsisNo,
         // Tebrik alanları
-        birthDate: data.birthDate ? new Date(data.birthDate) : undefined,
-        foundingDate: data.foundingDate ? new Date(data.foundingDate) : undefined,
-        poaStartDate: data.poaStartDate ? new Date(data.poaStartDate) : undefined,
+        birthDate: dayInput(data.birthDate, "Doğum tarihi") ?? undefined,
+        foundingDate: dayInput(data.foundingDate, "Kuruluş tarihi") ?? undefined,
+        poaStartDate: dayInput(data.poaStartDate, "Vekâlet başlangıç tarihi") ?? undefined,
         sendBirthdayGreeting: data.sendBirthdayGreeting,
         sendAnniversaryGreeting: data.sendAnniversaryGreeting,
         sendHolidayGreeting: data.sendHolidayGreeting,

@@ -5,6 +5,7 @@ import { lockCaseOrderForChange, writeCaseInOrder } from '@/common/case-task-ord
 import { assertCaseRecordRemovable } from '../case/case-permanent-delete';
 import { lockClaimItemCaseBeforeWrite } from '../claim-item/claim-item-lifecycle-contract';
 import { ClaimItemWriterRouterService } from '../claim-item/claim-item-writer-router.service';
+import { dayInput, requiredDayInput } from '../../common/calendar-day.validator';
 
 export interface CreatePrecautionaryOrderDto {
   caseId: string;
@@ -88,7 +89,7 @@ export class PrecautionaryOrderService {
         orderType: dto.orderType || 'IHTIYATI_HACIZ',
         courtName: dto.courtName,
         courtCity: dto.courtCity,
-        decisionDate: new Date(dto.decisionDate),
+        decisionDate: requiredDayInput(dto.decisionDate, 'Karar tarihi'),
         decisionNo: dto.decisionNo,
         scopeNote: dto.scopeNote,
         coveredDebtorIds: dto.coveredDebtorIds || [],
@@ -160,7 +161,7 @@ export class PrecautionaryOrderService {
 
     if (dto.courtName) updateData.courtName = dto.courtName;
     if (dto.courtCity !== undefined) updateData.courtCity = dto.courtCity;
-    if (dto.decisionDate) updateData.decisionDate = new Date(dto.decisionDate);
+    if (dto.decisionDate) updateData.decisionDate = dayInput(dto.decisionDate, 'Karar tarihi');
     if (dto.decisionNo !== undefined) updateData.decisionNo = dto.decisionNo;
     if (dto.scopeNote !== undefined) updateData.scopeNote = dto.scopeNote;
     if (dto.coveredDebtorIds) updateData.coveredDebtorIds = dto.coveredDebtorIds;

@@ -1,5 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { DebtorType, Prisma } from "@prisma/client";
+import { isoCalendarDay } from "../../common/calendar-day.validator";
 
 /** Borçlunun kesin kimlik alanları. Tereke borçlusunda kimlik, murisin TCKN'sidir. */
 export const DEBTOR_IDENTITY_FIELDS = ["tckn", "vkn", "detsisNo", "deceasedTckn"] as const;
@@ -86,15 +87,10 @@ export async function lockDebtorNameInTx(tx: Prisma.TransactionClient, tenantId:
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`debtor-name:${tenantId}:${normalizedName}`}, 0))`;
 }
 
-/** Gün ya da tam zaman taşıyan ISO tarihini Prisma'nın beklediği Date'e çevirir; verilmeyen alan `undefined`, silinen alan `null` kalır. */
+/** ISO gününü Prisma'nın beklediği Date'e çevirir (saatli değer Türkiye gününe iner); verilmeyen alan `undefined`, silinen alan `null` kalır. */
 export function debtorDateInput(value: string | null | undefined, label: string): Date | null | undefined {
   if (value === undefined || value === null) return value;
-  const day = /^(\d{4})-(\d{2})-(\d{2})(?:T|$)/.exec(value);
-  const date = new Date(value);
-  const calendar = day ? new Date(Date.UTC(+day[1], +day[2] - 1, +day[3])) : null;
-  // Date, 30 Şubat gibi günleri sonraki aya kaydırır; gün takvimde yoksa reddedilir.
-  if (!calendar || Number.isNaN(date.getTime()) || calendar.getUTCMonth() !== +day![2] - 1 || calendar.getUTCDate() !== +day![3]) {
-    throw new BadRequestException(`${label} geçerli bir tarih değil (YYYY-AA-GG)`);
-  }
-  return date;
+  const day = isoCalendarDay(value);
+  if (!day) throw new BadRequestException(`${label} geçerli bir tarih değil (YYYY-AA-GG)`);
+  return new Date(`${day}T00:00:00.000Z`);
 }

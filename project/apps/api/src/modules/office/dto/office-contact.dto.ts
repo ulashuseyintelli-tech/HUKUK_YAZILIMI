@@ -1,5 +1,6 @@
 import { IsDateString, IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 import { OFFICE_CONTACT_KEYS } from '../office-contact.constants';
+import { IsIsoCalendarDayAsWritten } from '../../../common/calendar-day.validator';
 
 export class UpdateOfficeContactDto {
   @IsOptional() @IsString() address?: string | null;
@@ -22,6 +23,6 @@ export class OfficeContactRevokeDto {
   @IsString() @IsNotEmpty() @MaxLength(1000) reason: string;
 }
 export class OfficeContactGrantDto extends OfficeContactRevokeDto {
-  @IsDateString() validFrom: string;
-  @IsDateString() validUntil: string;
+  @IsIsoCalendarDayAsWritten() @IsDateString() validFrom: string;
+  @IsIsoCalendarDayAsWritten() @IsDateString() validUntil: string;
 }
