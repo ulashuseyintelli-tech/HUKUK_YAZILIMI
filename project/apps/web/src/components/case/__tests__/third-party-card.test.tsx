@@ -32,6 +32,16 @@ describe("dosya sayfasında 89 ihbarname paneli", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 
+  it("kayıtlı borçlu vekili panele geçer: adres alanı yalnız o borçluda görünür", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: [{ id: "tp-1", type: "BANKA", name: "Sentetik Banka" }] } as never);
+    render(<ThirdPartyCard caseId="c1" debtors={[{ ...borclu("cd-1", "Birinci Sentetik"), debtorLawyerName: "Sentetik Vekil" }, borclu("cd-2", "İkinci Sentetik")]} />);
+    ac();
+    expect(await screen.findByLabelText(/Borçlu vekilinin adresi/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Borçlu"), { target: { value: "cd-2" } });
+    expect(await screen.findByText("Sentetik Banka")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Borçlu vekilinin adresi/)).toBeNull();
+  });
+
   it("birden çok borçluda seçilen borçlunun kayıtları okunur; pasif borçlu işaretlidir", async () => {
     render(<ThirdPartyCard caseId="c1" debtors={[borclu("cd-1", "Birinci Sentetik"), borclu("cd-2", "İkinci Sentetik", "PASSIVE")]} />);
     ac();

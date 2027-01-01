@@ -2,7 +2,7 @@ import { turkeyToday } from '@/common/turkey-calendar';
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import type { DocumentTextKey } from '../template-engine/document-text-registry';
 import { executionOfficeAccount } from '../template-engine/document-party';
-import { letterText, SEIZURE_LETTERS } from '../template-engine/enforcement-letter-texts';
+import { AMOUNT_SCOPES, letterText, SEIZURE_LETTERS } from '../template-engine/enforcement-letter-texts';
 import { textPendingError } from '../template-engine/interest-text-plan';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { PLEDGE_MISSING_CODE } from '../case-collateral/pledge-record';
@@ -271,6 +271,11 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
       throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgenin zorunlu alanları doldurulmadığı için belge hazırlanmadı.', eksikler: missing });
     }
 
+    // Tutarın kapsamı serbest yazılmaz: yalnız onaya sunulan sözlerden biri
+    if (content.includes('{{borcKapsami}}') && !AMOUNT_SCOPES.includes(variables.borcKapsami)) {
+      throw new BadRequestException({ code: 'BORC_KAPSAMI_TANINMIYOR', message: `Tutarın neyi kapsadığı seçilmediği için belge hazırlanmadı. Geçerli yazılışlar: ${AMOUNT_SCOPES.join('; ')}.` });
+    }
+
     // Değişkenleri yerleştir
     Object.entries(variables).forEach(([key, value]) => {
       content = content.replace(new RegExp(`{{${key}}}`, 'g'), value);
@@ -308,7 +313,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
 
   /** `textKey`: belgenin sabit metni; büro onaylamadan belge çıkmaz (S44-A). */
   private getTemplate(code: string): { title: string; content: string; textKey?: DocumentTextKey } {
-    const seizureValues = { alacaklı: '{{alacakli}}', borçlu: '{{borclu}}', tutar: '{{borcMiktari}} TL' };
+    const seizureValues = { alacaklı: '{{alacakli}}', borçlu: '{{borclu}}', tutar: '{{borcMiktari}} TL', kapsam: '{{borcKapsami}}' };
     const account = executionOfficeAccount(); // dosya bağı yok: hesap yeri görünür biçimde boş kalır
     const templates: Record<string, { title: string; content: string; textKey?: DocumentTextKey }> = {
       ODEME_EMRI: {

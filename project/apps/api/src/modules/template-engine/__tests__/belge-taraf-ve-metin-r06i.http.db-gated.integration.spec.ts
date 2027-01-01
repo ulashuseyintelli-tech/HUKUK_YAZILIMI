@@ -98,7 +98,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const { id, cds } = await dosya({}, [{ amount: 777.43 }], { borclu: ['b1', 'b2'] });
       const { id: thirdPartyId } = await ucuncu(cds[1]);
       const { id: ilk } = await ucuncu(cds[1], { ihbarname89_1_date: null, ihbarname89_1_served_on: null, ihbarname89_2_date: null, ihbarname89_2_served_on: null });
-      const govde = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026' };
+      const govde = { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik Bulvar 9', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026' };
       for (const [asama, kisi] of [['89-1', ilk], ['89-2', thirdPartyId], ['89-3', thirdPartyId]]) {
         const { status, metin } = await oku(post(`/documents/case/${id}/ihbarname-${asama}`, { ...govde, thirdPartyId: kisi }));
         expect({ asama, status, eksik: icerir(metin, 'İKİNCİ Borçlu A.Ş.', '2026/43'), yanlis: duz(metin).includes(duz('BİRİNCİ Borçlu')), buro: metin.includes('BURO-') }).toEqual({ asama, status: 201, eksik: [], yanlis: false, buro: false });
@@ -109,8 +109,8 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const { id, cds } = await dosya({}, [{ amount: 777.43 }], { borclu: ['b1', 'b2'] });
       const baska = await dosya({}, [{ amount: 5 }]);
       const uclar: Array<[string, object]> = [
-        ['seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }], ['sale-request', { assetDetails: { items: ['Sentetik mal'] } }],
-        ['alacak-haczi-talebi', { externalOffice: 'Sentetik 9. İcra', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Kişi', claimAmount: 10 }], ['ihbarname-89-1', { name: 'Sentetik Banka', type: 'BANKA' }],
+        ['seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }], ['sale-request', { assetDetails: { items: ['Sentetik mal'], assetKind: 'DIGER' } }],
+        ['alacak-haczi-talebi', { externalOffice: 'Sentetik 9. İcra', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Kişi', claimAmount: 10 }], ['ihbarname-89-1', { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik Bulvar 9' }],
       ];
       for (const [uc, govde] of uclar) {
         const yok = await oku(post(`/documents/case/${id}/${uc}`, govde));
@@ -564,7 +564,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
   it('haciz, satış ve alacak haczi belgelerinde borçlunun adına ek getirilmez (şirket unvanında kesme eki yanlış okunur)', async () => {
     const { id } = await dosya({}, [{ amount: 777.43 }]);
     const uclar: Array<[string, object]> = [
-      ['seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }], ['seizure-notice', { targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşveren' } }], ['sale-request', { assetDetails: { items: ['Sentetik mal'] } }],
+      ['seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }], ['seizure-notice', { targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşveren' } }], ['sale-request', { assetDetails: { items: ['Sentetik mal'], assetKind: 'DIGER' } }],
       ['alacak-haczi-talebi', { externalOffice: 'Sentetik 9. İcra', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Lojistik A.Ş.', claimAmount: 10 }],
     ];
     for (const [uc, govde] of uclar) {
@@ -633,9 +633,9 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const govde = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026', thirdPartyId };
       for (const n of [2, 3]) {
         const { status, metin } = await oku(post(`/documents/case/${id}/ihbarname-89-${n}`, govde));
-        expect({ n, status, eksik: icerir(metin, 'alacaklı BİRİNCİ Alacaklı A.Ş.', 'İzmir Sentetik 5. İcra Müdürlüğü', HESAP.bankName, HESAP.iban) }).toEqual({ n, status: 201, eksik: [] });
+        expect({ n, status, eksik: icerir(metin, 'alacaklı BİRİNCİ Alacaklı A.Ş.', 'İzmir Sentetik 5. İcra Müdürlüğü', HESAP.bankName, HESAP.iban, n === 2 ? '04.03.2026' : '03.04.2026') }).toEqual({ n, status: 201, eksik: [] });
       }
-      const satis = await oku(post(`/documents/case/${id}/sale-request`, { assetDetails: { items: ['Sentetik mal'] } }));
+      const satis = await oku(post(`/documents/case/${id}/sale-request`, { assetDetails: { items: ['Sentetik mal'], assetKind: 'DIGER' } }));
       expect([satis.status, icerir(satis.metin, 'alacaklı BİRİNCİ Alacaklı A.Ş. vekili olarak', 'Av. Çiğdem Örnekoğlu')]).toEqual([201, []]);
     });
 

@@ -16,7 +16,7 @@ import { AiService } from './ai.service';
 describe('POST /ai/document/template/HACIZ_MUZEKKERE (HTTP)', () => {
   let app: INestApplication;
   let onaylar: DocumentTextKey[] = [];
-  const variables: Record<string, string> = { dosyaNo: '2026/4377', date: '01.12.2026', muhatap: 'Sentetik Banka', alacakli: 'Sentetik Alacaklı A.Ş.', borclu: 'Sentetik Borçlu Ltd.', borcMiktari: '777,43' };
+  const variables: Record<string, string> = { dosyaNo: '2026/4377', date: '01.12.2026', muhatap: 'Sentetik Banka', alacakli: 'Sentetik Alacaklı A.Ş.', borclu: 'Sentetik Borçlu Ltd.', borcMiktari: '777,43', borcKapsami: 'faiz ve giderler dahil' };
 
   beforeAll(async () => {
     const documentTextApproval = { findMany: async () => onaylar.map((key) => ({ textKey: key, version: documentText(key).version, digest: documentTextDigest(key), decision: 'ONAY', createdAt: new Date() })) };
@@ -50,9 +50,12 @@ describe('POST /ai/document/template/HACIZ_MUZEKKERE (HTTP)', () => {
     const file = res.body as Buffer;
     expect([res.status, res.headers['content-type'], file.subarray(0, 5).toString('latin1'), res.headers['content-length']]).toEqual([201, 'application/pdf', '%PDF-', String(file.length)]);
     const metin = stripWhitespace(extractPdfText(file).text);
-    const onayli = officialText('HACIZ_BANKA').replace('{alacaklı}', variables.alacakli).replace('{borçlu}', variables.borclu).replace('{tutar}', '777,43 TL');
-    for (const satir of onayli.split('\n')) expect(metin).toContain(stripWhitespace(satir));
+    const onayli = officialText('HACIZ_BANKA').replace('{alacaklı}', variables.alacakli).replace('{borçlu}', variables.borclu).replace('{kapsam}', variables.borcKapsami).replace('{tutar}', '777,43 TL');
+    for (const satir of onayli.split('\n').filter((line) => !line.startsWith('{kapsam},'))) expect(metin).toContain(stripWhitespace(satir));
     expect(metin).not.toContain(stripWhitespace('rica ederim'));
+    // Kapsam serbest yazılamaz
+    const taninmayan = await iste({ ...variables, borcKapsami: 'her şey dahil' });
+    expect([taninmayan.status, JSON.parse((taninmayan.body as Buffer).toString('utf8')).code]).toEqual([400, 'BORC_KAPSAMI_TANINMIYOR']);
     // Başlık Türkçe büyük harfle ve bir kez; tarih bir kez; paranın yatacağı hesap ile mühür yeri asıl müzekkeredeki gibi
     expect({ baslik: metin.split('HACİZMÜZEKKERESİ').length - 1, bozuk: metin.includes('HACIZ'), tarih: metin.split(`Tarih:${variables.date}`).length - 1 }).toEqual({ baslik: 1, bozuk: false, tarih: 1 });
     for (const yer of ['İCRADAİRESİHESAPBİLGİLERİ:', 'Banka:', 'IBAN:', 'İmza-Mühür']) expect(metin).toContain(yer);

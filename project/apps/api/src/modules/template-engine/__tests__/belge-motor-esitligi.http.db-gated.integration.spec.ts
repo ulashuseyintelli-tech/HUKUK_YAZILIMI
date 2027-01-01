@@ -60,7 +60,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
   type T = keyof typeof t;
   const admin = {} as Record<T, string>;
   const office = {} as Record<T, string>;
-  const parties = {} as Record<T, { debtorId: string; clientId: string; lawyerId: string }>;
+  const parties = {} as Record<T, { debtorId: string; clientId: string; lawyerId: string; daireId: string }>;
   const rateIds = {} as Record<RateKey, string>;
 
   const http = () => request(app.getHttpServer());
@@ -114,7 +114,7 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     seq += 1;
     const created = await db.case.create({
       data: {
-        tenantId: t[k], fileNumber: `BMOTOR-${seq}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'TRY',
+        tenantId: t[k], fileNumber: `BMOTOR-${seq}-${suffix}`, executionOfficeId: parties[k].daireId, type: 'GENERAL_EXECUTION', currency: 'TRY',
         interestType: (extra.currency ? undefined : KART[String(items[0]?.code ?? items[0]?.type)]) ?? 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
         // Açılışın bugün yazdığı yüzdesiz açıklama: belgeleri birbirinden ayrıştırmamalı
         interestDescription: 'değişen oranlarda yasal faizi ile birlikte tahsili talebidir.',
@@ -196,9 +196,11 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       await metinOnayla(db, tenantId, admin[k], ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
       parties[k] = {
         debtorId: (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu A.Ş.' } as never })).id,
-        clientId: (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik Alacaklı', firstName: 'Sentetik', lastName: 'Alacaklı' } as never })).id,
-        lawyerId: (await db.lawyer.create({ data: { tenantId, userId: admin[k], name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id,
+        clientId: (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik Alacaklı', firstName: 'Sentetik', lastName: 'Alacaklı', address: 'Sentetik Cadde No:7', city: 'İzmir' } as never })).id,
+        lawyerId: (await db.lawyer.create({ data: { tenantId, userId: admin[k], name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara', address: 'Büro Adresi 1' } as never })).id,
+        daireId: (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir' } as never })).id, // alacak haczi talebinin muhatabı
       };
+      await db.debtorAddress.create({ data: { debtorId: parties[k].debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
       await grantClientFinance(db, tenantId, admin[k], parties[k].clientId);
     }
     rateIds.legal24 = await mkRate('LEGAL_3095', 0.24, '2024-06-01', '2026-07-30');
@@ -235,10 +237,10 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
     if (!interest.available) throw new Error(interest.reason);
     return interest;
   };
-  /** Tutar basan yazılar (89/2 tutar basmaz). */
-  const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-3', 'alacak-haczi-talebi'];
+  /** Tutar basan yazılar. */
+  const LETTERS = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-2', 'ihbarname-89-3', 'alacak-haczi-talebi'];
   const letter = (caseId: string, name: string) => post(`/documents/case/${caseId}/${name}`, {
-    targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'] }, name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
+    targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'], assetKind: 'DIGER' }, name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres', firstIhbarnameDate: '2026-01-01', secondIhbarnameDate: '2026-01-15',
     externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 1, thirdPartyId: ucuncuKisiNo(caseId),
   });
   const documentText = (res: { text?: string; body: unknown }): string => (Buffer.isBuffer(res.body) ? readableDocumentText(res.body) : String(res.text));
@@ -269,7 +271,6 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       await collect(caseId, 2_000, '2026-09-10');
       expect(await db.collectionAllocationHold.count({ where: { collection: { caseId }, status: 'HELD' } as never })).toBe(1);
       for (const name of LETTERS) expect({ name, ...codeOf(await letter(caseId, name)) }).toEqual({ name, status: 400, code: REJECTION_CODE });
-      expect((await letter(caseId, 'ihbarname-89-2')).status).toBe(201); // tutar basmaz
       expect(await records(caseId)).toHaveLength(0);
     });
   });
@@ -287,7 +288,6 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       for (const caseId of [without, held, applied]) {
         for (const name of LETTERS) expect({ name, ...(await as(letter(caseId, name))) }).toMatchObject({ name, status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
         expect(await as(get(`/documents/case/${caseId}/generate/${letterTemplate}`))).toMatchObject({ status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
-        expect((await as(letter(caseId, 'ihbarname-89-2'))).status).toBe(201); // tutar basmaz
         expect(await records(caseId)).toHaveLength(0);
       }
       expect((await get(`/documents/case/${without}/generate/${letterTemplate}`)).body.content).toContain(tl((await engine(without)).totals!.remainingDebt!));

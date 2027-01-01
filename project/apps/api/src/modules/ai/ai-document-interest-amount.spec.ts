@@ -3,7 +3,7 @@ import { DOCUMENT_TEXT_KEYS } from '../template-engine/document-text-registry';
 import { paymentOrderNoticeText, type PaymentOrderPath } from '../template-engine/payment-order-notice';
 
 const ONAYLI = new Set(DOCUMENT_TEXT_KEYS);
-const SEIZURE = { dosyaNo: '1', date: '01.12.2026', muhatap: 'Sentetik', alacakli: 'A', borclu: 'B', borcMiktari: '1.000,00' };
+const SEIZURE = { dosyaNo: '1', date: '01.12.2026', muhatap: 'Sentetik', alacakli: 'A', borclu: 'B', borcMiktari: '1.000,00', borcKapsami: 'faiz ve giderler dahil' };
 
 /** Soru 56-A (owner kararı 27.12.2026): kaynağı doğrulanamayan faiz tutarı hazır şablonla dışarı çıkmaz. */
 describe('AiDocumentService.generateFromTemplate — faiz tutarı', () => {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { GARNISHMENT_NOTICE_PERIODS, PLEDGE_PERIOD_TYPES, resolveLegalPeriodRule } from '../legal-deadline/legal-period-rule-matrix';
-import { enforcementLetterText, isEnforcementLetterKey, plainLetter, SEIZURE_LETTERS, type EnforcementLetterKey } from './enforcement-letter-texts';
+import { enforcementLetterText, isEnforcementLetterKey, plainLetter, scopeNote, SEIZURE_LETTERS, type EnforcementLetterKey } from './enforcement-letter-texts';
 import { DECLARATION_OF_ASSETS, paymentOrderNoticeText, type NoticePart, type PaymentOrderPath } from './payment-order-notice';
 
 /**
@@ -65,10 +65,12 @@ const OBJECTION_GROUNDS =
 ///  - TemplateService.getSeizureNoticeTemplate() (maaş haczi); officialText()
 /// </remarks>
 export const salarySeizureNoticeText = (): string =>
-  'İİK m. 355 gereğince haczin icra edildiğini ve borçlunun maaş ve ücretinin miktarını en geç bir hafta içinde icra dairesine bildirmeniz; borç bitinceye kadar haczolunan miktarı kesip hemen icra dairesine göndermeniz; borçlunun maaş, ücret veya görevindeki değişikliği ya da hizmetine son verildiğini derhal icra dairesine bildirmeniz gerekir. İİK m. 356 gereğince kesilmeyen veya ilk vasıta ile gönderilmeyen para, ayrıca mahkemeden hüküm alınmasına gerek kalmaksızın, sorumluların maaşlarından veya sair mallarından alınır.';
+  'İİK m. 355 gereğince haczin icra edildiğini ve borçlunun maaş ve ücretinin miktarını en geç bir hafta içinde icra dairesine bildirmeniz; borç bitinceye kadar haczolunan miktarı kesip hemen icra dairesine göndermeniz; borçlunun maaş, ücret veya görevindeki değişikliği ya da hizmetine son verildiğini derhal icra dairesine bildirmeniz; borçlu maaş veya ücretini başka bir şubeden almaya başlarsa o şubeyi veya amirini de hacizden haberdar etmeniz gerekir. İİK m. 356 gereğince kesilmeyen veya ilk vasıta ile gönderilmeyen para, ayrıca mahkemeden hüküm alınmasına gerek kalmaksızın, sorumluların maaşlarından veya sair mallarından alınır.';
 
 export type GarnishmentNoticeStage = '89_1' | '89_2' | '89_3';
 
+/** 89/2 ve 89/3: önceki ihbarnamenin konusu (Yönetmelik m. 43, 44). Tutar belge gününün borcudur, önceki ihbarnamedeki tutar diye sunulmaz. */
+const GARNISHED_DEBT = 'borçlunun {gün} günü itibarıyla {kapsam} *{tutar}* tutarındaki borcu için tarafınız {hak ve alacak} üzerine konulan hacze ilişkin';
 const GARNISHMENT_CASE = 'Dairemizin yukarıda numarası yazılı dosyasından alacaklı *{alacaklı}* tarafından borçlu *{borçlu}* aleyhine başlatılan icra takibinde';
 
 /** Haciz ihbarnamelerinin başlığı ve ihtardan önceki cümleleri; `*...*` arası kalın basılır, `{...}` yerleri dosyadan dolar. */
@@ -78,29 +80,29 @@ export const GARNISHMENT_LETTERS = Object.freeze({
     title: 'BİRİNCİ HACİZ İHBARNAMESİ (89/1)',
     subtitle: '(İİK m. 89/1)',
     intro: `${GARNISHMENT_CASE};`,
-    finding: 'Borçlunun *{tutar}* tutarındaki borcundan dolayı, borçlunun tarafınız {hak ve alacak} üzerine haciz konulmuştur.',
+    finding: 'Borçlunun {kapsam} *{tutar}* tutarındaki borcundan dolayı, borçlunun tarafınız {hak ve alacak} üzerine bu tutarla sınırlı olarak haciz konulmuştur.',
   },
   '89_2': {
     title: 'İKİNCİ HACİZ İHBARNAMESİ (89/2)',
-    subtitle: '(İİK m. 89/2)',
-    intro: `${GARNISHMENT_CASE} tarafınıza *{birinci ihbarname tarihi}* tarihli Birinci Haciz İhbarnamesi (89/1) gönderilmiştir.`,
+    subtitle: '(İİK m. 89/3)',
+    intro: `${GARNISHMENT_CASE}, ${GARNISHED_DEBT} Birinci Haciz İhbarnamesi (89/1) size *{birinci ihbarnamenin tebliğ tarihi}* tarihinde tebliğ edilmiştir.`,
   },
   '89_3': {
     title: 'ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)',
     subtitle: '(İİK m. 89/3)',
-    intro: `${GARNISHMENT_CASE} tarafınıza *{birinci ihbarname tarihi}* tarihli Birinci ve *{ikinci ihbarname tarihi}* tarihli İkinci Haciz İhbarnameleri gönderilmiştir.`,
+    intro: `${GARNISHMENT_CASE}, ${GARNISHED_DEBT} İkinci Haciz İhbarnamesi (89/2) size *{ikinci ihbarnamenin tebliğ tarihi}* tarihinde tebliğ edilmiş; süresi içinde itiraz etmediğiniz, borcu ödemediğiniz veya malı teslim etmediğiniz için borç zimmetinizde, mal yedinizde sayılmıştır.`,
   },
 }) satisfies Readonly<Record<GarnishmentNoticeStage, Readonly<Record<string, string>>>>;
 
-/** 89/1'de haczedilen hakkın üçüncü kişinin türüne göre yazılışı. */
+/** Haczedilen hakkın üçüncü kişinin türüne göre yazılışı. */
 const GARNISHED_RIGHTS: Readonly<Record<'BANKA' | 'ISVEREN' | 'KIRACI' | 'DIGER', readonly [kind: string, text: string]>> = Object.freeze({
   BANKA: ['banka', 'nezdinde bulunan mevduat, hak ve alacakları'],
-  ISVEREN: ['işveren', 'nezdinde bulunan maaş ve ücret alacakları'],
+  ISVEREN: ['işveren', "nezdinde bulunan maaş ve ücret alacaklarının 1/4'ü"],
   KIRACI: ['kiracı', 'nezdinde bulunan kira alacakları'],
   DIGER: ['öteki üçüncü kişiler', 'nezdinde bulunan hak ve alacakları'],
 });
 
-/// <remarks>Çağrıldığı yerler: TemplateService.getIhbarname89_1Template().</remarks>
+/// <remarks>Çağrıldığı yerler: TemplateService.getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template().</remarks>
 export const garnishedRights = (type: string): string => (Object.prototype.hasOwnProperty.call(GARNISHED_RIGHTS, type) ? GARNISHED_RIGHTS[type as keyof typeof GARNISHED_RIGHTS] : GARNISHED_RIGHTS.DIGER)[1];
 
 /** Haciz ihbarnamelerinin ihtar paragrafı (m. 89; Yönetmelik m. 42-44; Örnek 20, 21, 21/a). */
@@ -113,7 +115,7 @@ export function garnishmentNotice(stage: GarnishmentNoticeStage): readonly Notic
   switch (stage) {
     case '89_1':
       return [
-        t('Bundan böyle borcunuzu ancak icra dairesinin banka hesabına ödeyebileceğiniz, borçluya yapılan ödemenin geçerli olmayacağı; elinizdeki taşınır malı ancak icra dairesine teslim edebileceğiniz ve borçluya vermemeniz, aksi halde malın bedelini icra dairesine ödemek zorunda kalacağınız; '),
+        t('Bundan böyle borcunuzu ancak icra dairesinin banka hesabına ödeyebileceğiniz, borçluya yapılan ödemenin geçerli olmayacağı; haczedilen taşınır malı ancak icra dairesine teslim edebileceğiniz ve borçluya vermemeniz, aksi halde malın bedelini icra dairesine ödemek zorunda kalacağınız; '),
         t(`${OBJECTION_GROUNDS} bunu bu ihbarnamenin tebliğinden itibaren `), b(days(first)),
         t(' içinde yazılı veya sözlü olarak icra dairesine bildirmeniz, aksi halde borcun zimmetinizde, malın yedinizde sayılacağı ihtar olunur.'),
       ];
@@ -121,13 +123,13 @@ export function garnishmentNotice(stage: GarnishmentNoticeStage): readonly Notic
       return [
         t('Birinci haciz ihbarnamesine süresi içinde itiraz edilmediğinden borç zimmetinizde, mal yedinizde sayılmıştır. '),
         t(`${OBJECTION_GROUNDS.replace(/^b/, 'B')} bu ihbarnamenin tebliğinden itibaren `), b(days(second)),
-        t(' içinde yazılı veya sözlü olarak icra dairesine itirazda bulunmanız; itirazda bulunmadığınız takdirde zimmetinizde sayılan borcu icra dairesinin banka hesabına ödemeniz veya yedinizde sayılan malı icra dairesine teslim etmeniz gerekir. İtiraz etmez, ödemez ve malı teslim etmezseniz üçüncü bir bildirimle, bu bildirimin tebliğinden itibaren '),
+        t(' içinde yazılı veya sözlü olarak icra dairesine itirazda bulunmanız; itirazda bulunmadığınız takdirde zimmetinizde sayılan borcu aynı '), b(days(second)), t(' içinde icra dairesinin banka hesabına yatırmanız veya yedinizde sayılan malı icra dairesine teslim etmeniz gerekir. İtiraz etmez, ödemez ve malı teslim etmezseniz üçüncü bir bildirimle, bu bildirimin tebliğinden itibaren '),
         b(days(third)), t(' içinde ödeme, teslim veya menfi tespit davası açmanız istenecek; bunlar yapılmazsa borcu ödemeye veya malı teslime zorlanacağınız ihtar olunur (İİK m. 89/3).'),
       ];
     case '89_3':
       return [
-        t('İkinci haciz ihbarnamesine süresi içinde itiraz edilmediğinden borç zimmetinizde, mal yedinizde sayılmıştır. İşbu Üçüncü Haciz İhbarnamesinin tebliğinden itibaren '), b(days(third)),
-        t(' içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da icra takibinin yapıldığı veya yerleşim yerinizin bulunduğu yer mahkemesinde menfi tespit davası açmanız gerekir. Aksi halde zimmetinizde sayılan borcu ödemeye veya yedinizde sayılan malı teslime zorlanacağınız ihtar olunur (İİK m. 89/3). '),
+        t('İşbu Üçüncü Haciz İhbarnamesinin tebliğinden itibaren '), b(days(third)),
+        t(' içinde borcu icra dairesinin banka hesabına yatırmanız, yedinizde sayılan malı icra dairesine teslim etmeniz ya da icra takibinin yapıldığı veya yerleşim yerinizin bulunduğu yer mahkemesinde menfi tespit davası açmanız gerekir. Aksi halde zimmetinizde sayılan borcu ödemeye veya yedinizde sayılan malı teslime zorlanacağınız ihtar olunur (İİK m. 89/3). '),
         t(`Menfi tespit davası açarsanız, dava açtığınıza dair belgeyi bu ihbarnamenin tebliğinden itibaren ${days(actionProof)} içinde icra dairesine teslim etmeniz gerekir; bu durumda hakkınızdaki cebri icra işlemleri karar kesinleşinceye kadar durur.`),
       ];
   }
@@ -165,6 +167,7 @@ export interface OfficialTextVersion {
 const pending = (version: string, digest: string, basis: string): OfficialTextVersion => Object.freeze({ version, digest, approval: 'ONAY_BEKLIYOR', basis });
 
 const LETTER_BASIS = 'Belgenin bugünkü metni; metinde kanun maddesi yazılı değil';
+const NOTICE_PARTIES = 'taraf ve vekil adresleri belgede ayrıca yazılır';
 
 /**
  * Resmî ihtar metinlerinin sürüm kaydı. Depoda hiçbiri onaylı değildir (S44-A: "Nihai metinler onayıma sunulsun"); onay büro başına
@@ -181,16 +184,15 @@ export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTe
   ICRA_EMRI_NAFAKA: pending('2026-12-31.1', '312fc924e5315a1b', 'İİK m. 32, 74, 76, 344; Yönetmelik Örnek 4-5'),
   ICRA_EMRI_IPOTEK: pending('2026-12-31.2', 'bece81bae27779d4', 'İİK m. 149, 150/ı; Yönetmelik Örnek 6'),
   ICRA_EMRI_TASINIR_REHNI: pending('2026-12-31.2', '0e808a2c301d41d8', 'İİK m. 150/h; Yönetmelik Örnek 44'),
-  IHBARNAME_89_1: pending('2027-01-01.1', '04b1b570cd0feb98', 'İİK m. 89/1-5; Yönetmelik m. 42, Örnek 20'),
-  IHBARNAME_89_2: pending('2027-01-01.1', 'af7b0b3b3e271c16', 'İİK m. 89/3; Yönetmelik m. 43, Örnek 21'),
-  IHBARNAME_89_3: pending('2027-01-01.1', '9e9c2d703b5895db', 'İİK m. 89/3; Yönetmelik m. 44, Örnek 21/a'),
-  MAAS_HACZI: pending('2027-01-01.2', '73ca4b5214a8fe8c', 'İşverenin ödevleri: İİK m. 355, 356; talep cümlesinde kanun maddesi yazılı değil'),
-  // Metinleri değişmedi; onay kaydına ilk kez girdiler. Metin bir kanun maddesine dayandığını yazmıyorsa burada da dayanak gösterilmez
-  HACIZ_BANKA: pending('2027-01-01.1', '0cdcba70e3d835f5', LETTER_BASIS),
+  IHBARNAME_89_1: pending('2027-01-01.2', 'f8839d860b90a30d', `İİK m. 83, 85, 89/1-5; İş Kanunu m. 35; Yönetmelik m. 42, Örnek 20 (${NOTICE_PARTIES})`),
+  IHBARNAME_89_2: pending('2027-01-01.2', 'f5e3b3d4cde7c521', `İİK m. 89/3; Yönetmelik m. 43, Örnek 21 (${NOTICE_PARTIES})`),
+  IHBARNAME_89_3: pending('2027-01-01.2', '72be1cabda02a90a', `İİK m. 9, 89/3; Yönetmelik m. 44, Örnek 21/a (${NOTICE_PARTIES})`),
+  MAAS_HACZI: pending('2027-01-01.3', 'ced969dedc6db16c', 'İşverenin ödevleri: İİK m. 355, 356; talep cümlesinde kanun maddesi yazılı değil'),
+  HACIZ_BANKA: pending('2027-01-01.2', '287cbc754d4c21ec', 'Haczin tutarla sınırı: İİK m. 85/1'),
   HACIZ_ARAC: pending('2027-01-01.1', '74cc9e43d8b74857', LETTER_BASIS),
-  HACIZ_TASINMAZ: pending('2027-01-01.1', 'e2e2cf54f8879639', LETTER_BASIS),
-  SATIS_TALEBI: pending('2027-01-01.1', '10d91af6eaea0fa8', LETTER_BASIS),
-  ALACAK_HACZI_TALEBI: pending('2027-01-01.1', '0efd858007525091', 'Metinde yazılı: İİK m. 89'),
+  HACIZ_TASINMAZ: pending('2027-01-01.2', 'a95f7f5a92baa3f4', 'Alacaklının tebliğe yarar adresi: İİK m. 91/1'),
+  SATIS_TALEBI: pending('2027-01-01.2', 'd46b1ef36398ea03', 'Satış, kıymet takdiri, muhafaza ve peşin gider: İİK m. 106'),
+  ALACAK_HACZI_TALEBI: pending('2027-01-01.2', '7f276da2b0ba2668', 'İİK m. 78, 79, 85'),
 });
 
 /** Sürüm kaydının kapsadığı tam metin. */
@@ -207,8 +209,8 @@ export function officialText(key: OfficialTextKey): string {
   if (key === 'ICRA_EMRI_TASINIR_REHNI') return pledgeExecutionOrderNoticeText('TASINIR_REHNI');
   if (key.startsWith('IHBARNAME_')) {
     const stage = key.slice('IHBARNAME_'.length) as GarnishmentNoticeStage;
-    const rights = stage === '89_1' ? [`{hak ve alacak}, üçüncü kişinin türüne göre: ${Object.values(GARNISHED_RIGHTS).map(([kind, text]) => `${kind} için "${text}"`).join('; ')}.`] : [];
-    return [plainLetter(GARNISHMENT_LETTERS[stage]), ...rights, plain(garnishmentNotice(stage)), garnishmentStatute(stage).title, ...garnishmentStatute(stage).paragraphs].join('\n');
+    const rights = [`{hak ve alacak}, üçüncü kişinin türüne göre: ${Object.values(GARNISHED_RIGHTS).map(([kind, text]) => `${kind} için "${text}"`).join('; ')}.`];
+    return [plainLetter(GARNISHMENT_LETTERS[stage]), ...scopeNote(GARNISHMENT_LETTERS[stage]), ...rights, plain(garnishmentNotice(stage)), garnishmentStatute(stage).title, ...garnishmentStatute(stage).paragraphs].join('\n');
   }
   return paymentOrderNoticeText(key.slice('ODEME_EMRI_'.length) as PaymentOrderPath);
 }

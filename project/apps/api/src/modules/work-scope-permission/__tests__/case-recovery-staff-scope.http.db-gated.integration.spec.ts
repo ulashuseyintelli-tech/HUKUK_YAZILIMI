@@ -104,9 +104,10 @@ dbDescribe('S40 — mali izni olmayan personel yalnız takip tutarını görür 
     const third = { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres' };
     for (const { id } of files) for (const [path, body] of [
       ['ihbarname-89-1', third],
+      ['ihbarname-89-2', { ...third, firstIhbarnameDate: '2026-10-01' }],
       ['ihbarname-89-3', { ...third, firstIhbarnameDate: '2026-10-01', secondIhbarnameDate: '2026-10-20' }],
       ['seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }],
-      ['sale-request', { assetDetails: { items: ['Sentetik mal'] } }],
+      ['sale-request', { assetDetails: { items: ['Sentetik mal'], assetKind: 'DIGER' } }],
     ] as const) for (const who of [clerk, wide]) {
       const res = await w.post(who, `/documents/case/${id}/${path}`, body);
       expect([path, res.status, res.body.code]).toEqual([path, ...DENIED]);

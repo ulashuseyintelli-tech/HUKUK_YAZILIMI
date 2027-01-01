@@ -212,6 +212,7 @@ interface CaseDetail {
     id: string;
     role: string;
     lifecycleStatus?: string;
+    debtorLawyerName?: string | null;
     debtor: {
       id: string;
       name: string;

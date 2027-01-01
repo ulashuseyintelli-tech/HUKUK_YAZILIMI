@@ -64,8 +64,9 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     const officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
     const mkUser = async (name: string, tenant: string) => (await db.user.create({ data: { tenantId: tenant, email: `${name}-${suffix}@example.test`, name: 'Sentetik', surname: name, role: 'ADMIN' } })).id;
     Object.assign(user, { sahip: await mkUser('sahip', tenantId), yonetici: await mkUser('yonetici', tenantId), baska: await mkUser('baska', other) });
-    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890', address: 'Sentetik Cadde No:7', city: 'İzmir' } as never })).id;
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
+    await db.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
     await appointFinanceManager(db, tenantId, user.sahip);
     await appointFinanceManager(db, other, user.baska);
     await grantClientFinance(db, tenantId, user.sahip, clientId);
@@ -208,7 +209,7 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
       XML: () => get(`/template-engine/case/${id}/xml?type=${type}`), 'merkez XML': () => post(`/template-engine/cases/${id}/documents/xml?type=${type}`, {}),
     });
     const FAIZSIZ: Item[] = [{ amount: 777.43, ad: 'Cari hesap alacağı', faizsiz: true }];
-    const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '2026-09-01', secondIhbarnameDate: '2026-09-21' };
+    const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres', firstIhbarnameDate: '2026-09-01', secondIhbarnameDate: '2026-09-21' };
     const kayitliDosya = () => db.documentArtifact.count({ where: { tenantId } });
 
     it('ödeme emri ve 89 ihbarnameleri: bütün yollar durur, taslağı ibareyle görülür, her metin yalnız kendi belgesini açar', async () => {
