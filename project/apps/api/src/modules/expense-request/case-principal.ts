@@ -75,8 +75,8 @@ export function principalRequiredFor(feeCaseType: string): boolean {
  */
 export function readCasePrincipal<D extends CaseDebtDue>(
   row: { id?: string; principalAmount?: unknown },
-  allDues: readonly D[],
-  allItems: readonly CaseDebtItem[],
+  allDues: readonly D[] = [],
+  allItems: readonly CaseDebtItem[] = [],
 ): CasePrincipal<D> {
   const isPrincipalDue = (due: D) => PRINCIPAL_DUE_TYPES.includes(due.type ?? PRINCIPAL);
   const principalDues = allDues.filter(isPrincipalDue);

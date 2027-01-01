@@ -125,7 +125,7 @@ const mockPrismaService: any = {
   task: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
   // Asıl alacak ve borçlu sayısı: paket önerisinin sunucudaki karşılığı bunlarla hesaplanır (peşin harç 500)
   due: { findMany: jest.fn().mockResolvedValue([]) },
-  claimItem: { findMany: jest.fn().mockResolvedValue([{ amount: new Decimal(100000) }]) },
+  claimItem: { findMany: jest.fn().mockResolvedValue([{ itemType: 'PRINCIPAL', amount: new Decimal(100000) }]) },
   caseDebtor: { count: jest.fn().mockResolvedValue(1) },
   // Paket modu talebi: paket tanımı okunur (bulunamazsa istekteki resmî kalemler yine denetlenir)
   costPackage: {
@@ -372,6 +372,8 @@ describe('ExpenseRequestService - Property Tests', () => {
         totalAmount: new Decimal(275),
       });
 
+      // Büro paketinin kendi kalemi: öneri denetimi kalemi pakette arar
+      mockPrismaService.costPackage.findFirst.mockResolvedValueOnce({ name: 'OPENING', items: [{ itemCode: 'FILING', label: 'Filing' }] });
       const result = await service.createFromPackage('tenant-1', 'user-1', {
         caseId: 'case-1',
         clientId: 'client-1',
@@ -1212,7 +1214,7 @@ describe('ExpenseRequestService - Property Tests', () => {
     });
 
     it('getOpeningExpenseAutomationStatus: TL dosyada açılış talebi varsa hesaplanabilir + talep var', async () => {
-      mockPrismaService.case.findFirst.mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY' }], claimItems: [] });
+      mockPrismaService.case.findFirst.mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY', amount: 77743 }], claimItems: [] });
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue({ id: 'exp-1' });
       mockPrismaService.expenseRequest.count.mockResolvedValue(2);
       mockPrismaService.claimItem.findMany.mockResolvedValue([{ amount: 77743 }]); // kayıtlı asıl alacak
@@ -1227,7 +1229,7 @@ describe('ExpenseRequestService - Property Tests', () => {
     });
 
     it('takip yılının tarifesi yoksa "hesaplanabilir" denmez: neden ve gereken bilgi döner, kayıt yazılmaz (S42)', async () => {
-      mockPrismaService.case.findFirst.mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY' }], claimItems: [], caseDate: new Date('2019-03-04T00:00:00.000Z') });
+      mockPrismaService.case.findFirst.mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY', amount: 77743 }], claimItems: [], caseDate: new Date('2019-03-04T00:00:00.000Z') });
       mockPrismaService.expenseRequest.findFirst.mockResolvedValue(null);
       mockPrismaService.expenseRequest.count.mockResolvedValue(0);
       mockPrismaService.expenseRequest.create.mockClear();

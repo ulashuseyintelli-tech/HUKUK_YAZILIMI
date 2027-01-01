@@ -273,6 +273,7 @@ src/modules/cost-package/__tests__/cost-package-compute-fx-basis.http.db-gated.i
 #   dosyanin talebi ve gecmis talepler DEGISMEZ. Duzeltmesiz servis koduyla 14 testin 12'si DUSER, TL dosyanin yazma ve
 #   tekrar deneme testleri GECER (RED kanitlandi: USD dosyada 1.431,10 TL talep + gunluk kaydi yaziliyor).
 src/modules/expense-request/__tests__/opening-expense-fx-basis.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/opening-principal-basis.http.db-gated.integration.spec.ts
 
 # Masraf kapisi durum uclari ve paket hesabi — buro (tenant) siniri, GERCEK HTTP + disposable PostgreSQL. Olculen kusur
 #   (main ef16f07f): A burosunun kullanicisi B burosuna ait dosya kimligini vererek POST /cost-packages/compute (dosyanin

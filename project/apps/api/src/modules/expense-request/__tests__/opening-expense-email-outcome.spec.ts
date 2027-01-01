@@ -242,7 +242,7 @@ describe('ExpenseRequestService — açılış talebinin e-posta durumu ve takip
   function makeService() {
     const prisma: any = {
       caseClient: { findMany: jest.fn().mockResolvedValue([{ clientId: 'client-1', role: 'ALACAKLI', client: { tenantId: TENANT, name: 'Client', displayName: null } }]) },
-      case: { findFirst: jest.fn().mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY' }], claimItems: [] }) },
+      case: { findFirst: jest.fn().mockResolvedValue({ clientId: 'client-1', currency: 'TRY', dues: [{ currency: 'TRY', amount: 77743 }], claimItems: [] }) },
       due: { findMany: jest.fn().mockResolvedValue([]) },
       claimItem: { findMany: jest.fn().mockResolvedValue([{ amount: 77743 }]) }, // kayıtlı asıl alacak: set hesaplanabilir
       expenseRequest: { findFirst: jest.fn(), count: jest.fn().mockResolvedValue(1) },

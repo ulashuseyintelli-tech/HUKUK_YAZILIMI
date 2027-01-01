@@ -878,6 +878,7 @@ src/modules/interest-engine/orchestration/__tests__/case-balance-receipts-kp7.sp
 src/common/__tests__/impossible-calendar-day.spec.ts
 src/common/turkey-calendar.spec.ts
 src/common/__tests__/turkey-calendar-year-turn.spec.ts
+src/common/__tests__/turkey-process-clock.spec.ts
 src/modules/calendar/calendar-upcoming-today.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-kp2-case-interest-type.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-snapshot-readiness.spec.ts
