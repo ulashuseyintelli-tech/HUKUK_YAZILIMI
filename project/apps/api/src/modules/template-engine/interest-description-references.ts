@@ -9,17 +9,18 @@ type Bound = 'BASLANGIC' | 'BITIS';
 interface Placed extends DescribedDay { from: number; to: number }
 
 const DATE_NOUN = '(?:tarih|gun|vade|teblig|ibraz|teslim|kesinles|temerrud|keside|muaccel|bitim)[a-z]*';
-const WORDS_BEFORE = '(?:[a-z]+ ){0,3}';
+/** Söz ancak sözcük başında aranır: her harften yeniden denenirse boşluksuz uzun metinde süre uzunluğun karesiyle artar. */
+const WORDS_BEFORE = '(?<![a-z])(?:[a-z]+ ){0,3}';
 /** "Ödenmeyen / doğan / önce" sözü faizi değil alacağı ya da önceki zamanı anlatır. */
 const NOT_INTEREST = '(?! (?:itibaren |beri |sonra |kadar |dek )?(?:odenmeyen|odenmemis|odenmesi gereken|dogan|kaynaklanan|dolayi|oturu|once)\\b)';
 const REFERENCES: Array<[Bound | null, RegExp]> = [
   ['BASLANGIC', new RegExp(`${WORDS_BEFORE}\\b(?:[a-z]{2,}[dt][ae]n(?= (?:itibaren|beri|bu yana|basla[a-z]+|sonra)\\b)|${DATE_NOUN}[dt][ae]n\\b)${NOT_INTEREST}`, 'g')],
-  ['BASLANGIC', /(?:[a-z]+ ){0,3}\b[a-z]+(?= ?(?:-|ile|ila|ve) ?(?:icra )?takip(?: tarih| gun| ?aras))/g],
-  ['BASLANGIC', /(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?:ni|nin|yi)?(?= ?(?:sonras|esas al|baslangic (?:al|kabul|say)))/g],
+  ['BASLANGIC', /(?<![a-z])(?:[a-z]+ ){0,3}\b[a-z]+(?= ?(?:-|ile|ila|ve) ?(?:icra )?takip(?: tarih| gun| ?aras))/g],
+  ['BASLANGIC', /(?<![a-z])(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?:ni|nin|yi)?(?= ?(?:sonras|esas al|baslangic (?:al|kabul|say)))/g],
   ['BASLANGIC', /\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:,]? ?(?:[a-z]+ ){0,2}(?:tarihi|gunu|vade(?:si)?)(?:dir)?\b(?! ?[:(=]? ?#)/g],
-  ['BASLANGIC', /(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?:ni|yi)? (?:takiben|takip eden|izleyen)\b/g],
+  ['BASLANGIC', /(?<![a-z])(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?:ni|yi)? (?:takiben|takip eden|izleyen)\b/g],
   ['BITIS', new RegExp(`${WORDS_BEFORE}\\b(?:${DATE_NOUN}[ae]|[a-z]{2,}[ae])(?= (?:kadar|dek|degin)\\b)${NOT_INTEREST}`, 'g')],
-  [null, /(?:[a-z]+ ){0,3}\b[a-z]+ itibar(?:iyl[ae]|i ile)\b/g],
+  [null, /(?<![a-z])(?:[a-z]+ ){0,3}\b[a-z]+ itibar(?:iyl[ae]|i ile)\b/g],
 ];
 const SAME_DAY = /\b(?:bu|ayni|anilan|belirtilen|sozu edilen|soz konusu) [a-z]+$/;
 /** Belgenin gününden ayrı bir olay: adı günün yanında geçmiyorsa o olayın günü açıklamada yazılı değildir. */
