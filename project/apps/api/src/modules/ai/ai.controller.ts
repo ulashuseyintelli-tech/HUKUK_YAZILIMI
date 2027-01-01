@@ -162,7 +162,7 @@ export class AiController {
       success: true,
       data: [
         { code: 'ODEME_EMRI', name: 'Ödeme Emri', description: 'İcra takibi ödeme emri' },
-        { code: 'HACIZ_MUZEKKERE', name: 'Haciz Müzekkeresi', description: 'Haciz müzekkeresi' },
+        { code: 'HACIZ_MUZEKKERE', name: 'Haciz Müzekkeresi', description: 'Banka haczi müzekkeresi' },
       ],
     };
   }

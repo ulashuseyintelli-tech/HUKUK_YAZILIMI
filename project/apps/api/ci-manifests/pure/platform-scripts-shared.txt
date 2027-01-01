@@ -600,6 +600,7 @@ src/modules/address-task/utils/address-normalizer.spec.ts
 # R04 CodeQL js/reflected-xss: AI taslak indirmesi ek dosya + nosniff (yalniz sentetik HTTP; DB / dis cagri yok)
 src/modules/ai/ai-document-interest-amount.spec.ts
 src/modules/ai/ai-document-download-content-safety.http.spec.ts
+src/modules/ai/ai-document-template.http.spec.ts
 src/modules/ai/ai.controller.batch-suggest.spec.ts
 # Rota taramasında 500 dönen uçlar: hatalı girdi 400, olmayan kural 404 (gerçek HTTP; servisler taklit).
 src/common/__tests__/bad-input-not-500.http.spec.ts
