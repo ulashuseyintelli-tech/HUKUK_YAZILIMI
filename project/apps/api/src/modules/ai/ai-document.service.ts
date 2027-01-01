@@ -1,3 +1,4 @@
+import { turkeyToday } from '@/common/turkey-calendar';
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import type { DocumentTextKey } from '../template-engine/document-text-registry';
 import { textPendingError } from '../template-engine/interest-text-plan';
@@ -200,7 +201,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   }
 
   private generateFilename(title: string, format: string): string {
-    const date = new Date().toISOString().split('T')[0];
+    const date = turkeyToday();
     const safeName = title.toLowerCase()
       .replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u')
       .replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/ı/g, 'i')

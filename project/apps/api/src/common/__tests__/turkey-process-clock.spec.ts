@@ -81,4 +81,10 @@ describe('Türkiye takvimi — saat dilimi verilmeyen yol kalmaz', () => {
     });
     expect(missing).toEqual([]);
   });
+
+  it('dışa aktarılan dosyanın adı UTC gününü taşımaz', () => {
+    const utcNamed = ['modules/export-import/export-import.controller.ts', 'modules/ai/ai-document.service.ts']
+      .filter((name) => /new Date\(\)\.toISOString\(\)\.split/.test(fs.readFileSync(path.join(ROOT, name), 'utf8')));
+    expect(utcNamed).toEqual([]);
+  });
 });
