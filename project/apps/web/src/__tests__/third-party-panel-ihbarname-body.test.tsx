@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThirdPartyPanel } from "@/components/debtor/ThirdPartyPanel";
 import { api } from "@/lib/api";
 
-vi.mock("@/lib/api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api")>()),
-  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
-}));
+/** Belge indirme yolu (downloadCaseLetter) gerçek kalır; gövde tarayıcının gönderdiği istekte ölçülür. */
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: Object.assign(actual.api, { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }) };
+});
 
 /** 89 ihbarnamesi ucu üçüncü kişiyi `name` / `type` / `firstIhbarnameDate` alanlarından okur. Değerler sentetiktir. */
 describe("ThirdPartyPanel 89 ihbarname isteği", () => {

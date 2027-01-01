@@ -45,7 +45,7 @@ function eventIn(phrase: string): { name: string; at: number } | null {
 export function applyReferences(text: string, days: Placed[], isClaimName: RegExp): void {
   const claims = days.filter((day) => day.role === 'ALACAK');
   if (!claims.length) return;
-  const masked = days.reduce((rest, { from, to }) => rest.slice(0, from) + '#'.repeat(to - from) + rest.slice(to), text);
+  const masked = days.map(({ from, to }, i) => text.slice(days[i - 1]?.to ?? 0, from) + '#'.repeat(to - from)).join('') + text.slice(days[days.length - 1].to);
   const marks: Array<[Placed[], DescribedDay['role'], boolean]> = [];
   for (const [bound, pattern] of REFERENCES) for (const match of masked.matchAll(pattern)) {
     const [phrase, from] = [match[0], match.index!];

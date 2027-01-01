@@ -44,6 +44,8 @@ const WRITTEN_DAY = new RegExp([
 ].join('|'), 'g');
 /** Günün önündeki ad bu kadar harf içinde aranır; her gün için metnin başına dönülürse süre gün sayısının karesiyle artar. */
 const LABEL_REACH = 300;
+/** Günün ardından okunan uzunluk; kabul edilen en uzun açıklamanın (2000 karakter) iki katıdır, bu yüzden kabul edilen hiçbir metinde sonucu değiştirmez. */
+const AFTER_REACH = 4_000;
 const RANGE_LINK = /^(?: (?:tarihi|gunu))? ?(?:-|\/|ile|ila|ve) ?$/;
 
 /** Alacağın ya da dayandığı belgenin adı. Dar tutulur: listede olmayan ad gününü alacağa bağlamaz. */
@@ -143,11 +145,11 @@ export function describedDays(description: string, recorded: readonly string[]):
   });
   const days: Array<DescribedDay & { from: number; to: number }> = [];
   const namesClaim = CLAIM.test(text);
-  let plural = false;
+  let [plural, laterStart] = [false, false];
   // Sondan başa: aralığın ve listenin ilk günü, sonrakinin yılına ve rolüne bağlıdır
   for (let i = found.length - 1; i >= 0; i -= 1) {
     const [{ day, from, to }, next, nextDay] = [found[i], found[i + 1], days[0]];
-    const [before, after] = [text.slice(Math.max(0, from - LABEL_REACH), from), text.slice(to)];
+    const [before, after] = [text.slice(Math.max(0, from - LABEL_REACH), from), text.slice(to, to + AFTER_REACH)];
     const link = next ? text.slice(to, next.from) : '';
     const linked = next !== undefined && RANGE_LINK.test(link);
     const month = found[i].month ?? nextDay?.iso.slice(5, 7);
@@ -156,7 +158,7 @@ export function describedDays(description: string, recorded: readonly string[]):
     const nextYear = linked ? Number(nextDay.iso.slice(0, 4)) - (monthDay > nextDay.iso.slice(5) ? 1 : 0) : undefined;
     const year = found[i].year ?? nextYear ?? (recorded.find((iso) => iso.slice(5) === monthDay) ?? recorded[0]).slice(0, 4);
     const iso = `${year}-${month}-${day}`;
-    const afterNext = next ? text.slice(next.to) : '';
+    const afterNext = next ? text.slice(next.to, next.to + AFTER_REACH) : '';
     const between = linked && (/^ ?[-/]/.test(link) || /^\)?(?: takip| icra takip)?(?: tarihi| tarihleri| gunu| gunleri)? aras/.test(afterNext));
     // "01.10.2026 ve 05.10.2026 tarihli faturaların": liste ancak belge adı çoğulsa önceki günleri de kapsar
     plural = nextDay?.role === 'ALACAK' && (linked || link === ', ') && (plural || DOCUMENTS.test(afterNext));
@@ -168,9 +170,10 @@ export function describedDays(description: string, recorded: readonly string[]):
       Object.assign(nextDay, { role: 'BITIS', range: i });
       days.unshift({ ...place, role: 'BASLANGIC', range: i });
     } else {
-      const role = nextDay?.role === 'ALACAK' && DOCUMENT_DAY.test(link) ? 'ALACAK' : roleAlone(before, after, days.some((later) => later.role === 'BASLANGIC'), namesClaim);
+      const role = nextDay?.role === 'ALACAK' && DOCUMENT_DAY.test(link) ? 'ALACAK' : roleAlone(before, after, laterStart, namesClaim);
       days.unshift({ ...place, role, label: (CLAIM_LABEL.exec(before) ?? PAYMENT_LABEL.exec(before))?.[0] });
     }
+    laterStart ||= days[0].role === 'BASLANGIC';
   }
   applyReferences(text, days, CLAIM);
   return days;
