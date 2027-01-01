@@ -24,15 +24,23 @@ const WORD_END = '(?=$|[^a-z]|[dt][ae]n\\b|y?[ae]\\b)';
 const DATE_SUFFIX = "(?:'(?:[dt][ae]n|y?[ae])\\b| (?:tarih|gun)(?:inden|ine)\\b)";
 /** "Fatura tarihi (01.11.2026) ile" parantezsiz okunur; gün adı olmayan parantez ("işlemiş faiz (gün)", "tarihinden (gün)") anlam taşır, kalır. */
 const DAY_IN_PARENS = new RegExp(`(?<=\\b(?:tarihi|gunu|vade|vadesi) ?[:=]?) ?\\( ?((?:${FULL_NUMERIC}|${DD}[ ./-]*${ANY_NAME}[ ./-]*\\d{4})) ?\\)`, 'g');
-/** Sınır gününün açıklaması ayraç içindedir; sözün kendisini (başlangıç, bitiş, aralık) değiştirmez. Bitişi dahil sayan not ayrıca bildirilir. Başlangıç gününü hariç tutan not kalır. */
-const EXCLUDED_NOTE = / ?\( ?(?:bu|son) gun haric ?\)(?! ?(?:-|ile |ila |itibaren))/g;
-const INCLUDED_NOTE = / ?\( ?(?:bu|son) gun dahil ?\)/g;
-/** Ayraçlı ya da ayraçsız "dahil" sözü; "dahil değil / dahil edilmemiş" bunun dışındadır. Neyin dahil olduğunu önündeki söz söyler. */
-const INCLUDED = /\bdahil(?:dir)?\b(?! (?:degil|edilme|olma(?:dan|yan|mak|z|ks)))/g;
-const LAST_DAY_NAMED = /\b(?:(?:son|her iki|(?:ilk|baslangic) ve (?:son|bitis)) (?:gun|tarih)|(?:bitis|takip) (?:gunu|tarihi)) ?$/;
+/** Sınır gününün açıklaması ayraç içindedir; sözün kendisini (başlangıç, bitiş, aralık) değiştirmez. Bitişi dahil sayan not ayrıca bildirilir. Başlangıç gününü hariç tutan not kalır; "15.12.2026 tarihi (bu gün dahil) sonrası" da notsuz okunmaz, yoksa gün başlangıç sanılır. "itibaren (bu gün hariç) faiz istenmemektedir" ise o günü faize katar: programın cümlesi değildir. */
+const EXCLUDED_NOTE = /(?<!\b(?:itibaren|sonra) ?) ?\( ?(?:bu|son) gun haric ?\)(?! ?(?:-|ile |ila |itibaren|sonras))|(?<=[dt][ae]n) ?\( ?(?:bu|son) gun haric ?\)(?= ?sonras)/g;
+const INCLUDED_NOTE = / ?\( ?(?:bu|son) gun dahil ?\)(?! ?sonras)|(?<=[dt][ae]n) ?\( ?(?:bu|son) gun dahil ?\)(?= ?sonras)/g;
+/** Ayraçlı ya da ayraçsız "dahil" sözü. Neyin dahil olduğunu önündeki söz, notun geçerli olup olmadığını ardındaki söz belirler. */
+const INCLUDED = /\bdahil(?:dir)?\b/g;
+/**
+ * Not yalnız bu kapalı biçimlerde sayılır: "dahil" sözü ayraçla, noktalamayla, metin sonuyla ya da işlemiş faizin adıyla biter. Her başka devam
+ * ("dahil sayılmaz", "dahil olmayıp", "dahil KDV", "dahil sonrası", "dahil olmak üzere işleyecek") notu geçersiz kılar; gün olağan kurallarla okunur.
+ */
+const INCLUDED_ENDS = new RegExp('^(?: (?:edilmistir|edilerek|sayilmistir|sayilarak|hesaplanmistir|olmak uzere|olarak|olacak sekilde))?(?:(?<closed> ?[)\\]])| ?(?:[.,;]|$)'
+  + '|(?: (?:arasi(?:nda(?:ki)?)?|toplam|hesaplan(?:an|mis)|yillik|yuzde|% ?\\d+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?|oran(?:i|iyla|indan|inda)?|uzerinden|yasal|ticari|avans|reeskont|akdi|temerrut|gecikme)){0,8} (?:islemis|birikmis)\\b)');
+/** Notun ardından, işlemiş faizin adından önce bunlardan biri varsa dahil olan, sonraki dönem ya da istenmeyen faizdir: "(bu tarih dahil) ve sonrası için". */
+const OTHER_PERIOD = /\b(?:sonra|itibar|isle(?:y|t|me)|beri\b|basla)|\b(?:tarihinden|gununden)\b|^[)\] ]*(?:degil|'? ?[dt][ae]n\b)|\b(?:isten|talep edil|isletil|sayil|yurutul|hesaplan|uygulan)m[ae]/;
+const LAST_DAY_NAMED = /(?:\b(?:(?:ilk|baslangic) ve )?(?:(?:son|her iki|bitis) (?:gun|tarih)(?:ler)?|(?:bitis|takip) (?:gun(?:u|leri)|tarih(?:i|leri)))|[([,] ?(?:gun|tarih)ler)(?: de| da)?(?: faize| hesaba)? ?$/;
 /** "(dahil", "bu gün dahil", "15.12.2026 tarihi dahil": not, önündeki en yakın gününkidir. Başka söz ("KDV dahil") günü anlatmaz. */
-const THIS_DAY_NAMED = /(?:[([]|\b(?:bu gun|bugun|bu tarih)) ?$/;
-const DAY_ITSELF = /^(?: (?:takip )?(?:tarihi|gunu|tarihleri))? ?$/;
+const THIS_DAY_NAMED = /(?:[([]|\b(?:bu gun|bugun|bu tarih)(?: de| da)?(?: faize| hesaba)?) ?$/;
+const DAY_ITSELF = /^(?: (?:takip )?(?:tarihi|gunu|tarihleri))?(?: de| da)?(?: faize| hesaba)?,? ?$/;
 /** Gün ile not arasında bunlardan biri varsa not bitiş gününün değildir: "… tarihinden itibaren (bu gün dahil) faiz istenmemektedir". */
 const FROM_THAT_DAY = /^'? ?[dt][ae]n\b|\b(?:(?:tarih|gun)(?:in|un)?den|itibaren|itibar(?:iyl[ae]|i ile)|beri|sonra|basla[a-z]*)\b/;
 const SENTENCE_END = /;|\.(?!\d)/;
@@ -148,6 +156,15 @@ function roleAlone(before: string, after: string, laterStart: boolean, namesClai
   return 'BELIRSIZ';
 }
 
+/** Notun ardındaki metin ("dahil" sözünden sonrası) bitiş gününün işlemiş faize katıldığını mı anlatıyor? `dayFollows`: gün nottan sonra yazılmış. */
+function includesLastDay(rest: string, dayFollows: boolean): boolean {
+  const ends = INCLUDED_ENDS.exec(rest);
+  if (!ends) return false;
+  // Ayraçla kapanan not virgülden öncesinindir; ayraçsız notta virgülden sonrası da okunur: "takip tarihi dahil, sonrası için"
+  const own = rest.split(ends.groups?.closed ? /[;,]|\.(?!\d)|\b(?:islemis|birikmis|olup)\b/ : /;|\.(?!\d)|\b(?:islemis|birikmis|olup)\b/)[0];
+  return dayFollows || !OTHER_PERIOD.test(own);
+}
+
 /** Bitiş gününü faize katan notu o güne işler. Notlar `written`, günlerin yeri ayraçlı notu çıkarılmış metindedir. */
 function markIncluded(written: string, days: Array<DescribedDay & { from: number; to: number }>): void {
   const removed = [...written.matchAll(INCLUDED_NOTE)].map((m) => ({ at: m.index!, length: m[0].length }));
@@ -158,12 +175,15 @@ function markIncluded(written: string, days: Array<DescribedDay & { from: number
     const at = placeOf(note.index!);
     const said = written.slice(Math.max(0, note.index! - LABEL_REACH), note.index!);
     const earlier = days.filter(({ to }) => to <= at);
-    const named = LAST_DAY_NAMED.test(said);
+    const name = LAST_DAY_NAMED.exec(said)?.[0] ?? '';
+    const named = name !== '';
     const day = named ? earlier.filter(canEnd).pop() ?? days.filter(({ role }) => role === 'BITIS').pop() : earlier.pop();
     if (!day || !canEnd(day)) continue;
-    const between = text.slice(day.to, Math.max(day.to, at));
+    const between = text.slice(day.to, Math.max(day.to, at - name.length)); // "(başlangıç ve bitiş günleri dahil)": adın kendisi günden başlatan söz değildir
     if (!named && !THIS_DAY_NAMED.test(said) && !DAY_ITSELF.test(between)) continue;
-    if (!FROM_THAT_DAY.test(between) && (!SENTENCE_END.test(between) || (named && NOTE_ALONE.test(written.slice(note.index! + note[0].length))))) day.included = true;
+    const rest = written.slice(note.index! + note[0].length, note.index! + note[0].length + LABEL_REACH);
+    if (!includesLastDay(rest, day.from >= at)) continue;
+    if (!FROM_THAT_DAY.test(between) && (!SENTENCE_END.test(between) || (named && NOTE_ALONE.test(rest)))) day.included = true;
   }
 }
 
