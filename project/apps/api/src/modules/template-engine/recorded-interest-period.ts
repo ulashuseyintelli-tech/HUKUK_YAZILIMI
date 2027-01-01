@@ -34,7 +34,7 @@ function periodDays(days: DescribedDay[]): DescribedDay[] {
 }
 
 /** Günün kayıtla uyuşmama nedeni; uyumluysa ya da alacağın kendi günüyse null. */
-function dayConflict({ iso, role, notAfter }: DescribedDay, start: string | null, end: string | null, filingDate: string | null | undefined): string | null {
+function dayConflict({ iso, role, notAfter, included }: DescribedDay, start: string | null, end: string | null, filingDate: string | null | undefined): string | null {
   const said = trDate(iso);
   const recordedAs = iso === start ? `; ${said} kayıtta başlangıç günüdür` : iso === end ? `; ${said} kayıtta bitiş günüdür` : '';
   const differs = (name: string, recorded: string) => `açıklama ${name} için ${said}, kayıt ise ${trDate(recorded)} diyor${recordedAs}`;
@@ -47,6 +47,7 @@ function dayConflict({ iso, role, notAfter }: DescribedDay, start: string | null
     return iso < end! ? null : `açıklama faizin başlangıcı için ${said} diyor, kayıttaki bitiş ise ${trDate(end!)}`;
   }
   if (role === 'BITIS') {
+    if (included && iso === (end ?? filingDate)) return `açıklama bitiş gününü (${said}) faize dahil sayıyor, kayıtta ise bitiş günü faize dahil değildir`;
     if (end) return iso === end ? null : differs('faizin bitişi', end);
     return iso === filingDate && iso > start! ? null : `açıklama faizin bitişi için ${said} diyor, kayıtta ise bitiş günü yazılı değil${recordedAs}`;
   }

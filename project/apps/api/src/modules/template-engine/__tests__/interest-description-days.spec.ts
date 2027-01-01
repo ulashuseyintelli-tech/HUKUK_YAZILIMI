@@ -398,4 +398,43 @@ describe('faizin bittiği gün: "itibaren (bu gün dahil) faiz istenmemektedir"'
     expect(sonuc(metin).durdu).toBeUndefined();
     expect(sonuc(metin.replace('15.12', '10.12')).durdu).toContain('faizin bitişi');
   });
+
+  // Bitiş sözü ancak "itibaren / sonra" ile doğrudan faizin istenmediğine bağlıysa okunur; işlemiş faize ayrıca faiz istenmediğini yazmak olağandır.
+  const BASLATAN = [
+    'İşlemiş faiz {B} tarihinden itibaren hesaplanmış olup ayrıca faiz istenmemektedir', '{B} tarihinden itibaren işlemiş olup ayrıca faiz istenmemektedir',
+    '{B} tarihinden itibaren işleyen tutara ayrıca faiz istenmemektedir', '{B} tarihinden itibaren hesaplanan bu tutara faiz işletilmez',
+    "İşlemiş faiz {B}'dan sonra hesaplanmış olup faiz istenmemektedir", 'İşlemiş faiz {B} tarihinden itibaren, ayrıca faiz istenmemektedir',
+    '{B} vadeli senedin vadesinden itibaren hesaplanmış olup ayrıca faiz istenmemektedir', 'İşlemiş faiz; {B} tarihinden evvel faiz istenmemektedir',
+    "İşlemiş faiz; {B}'dan evvelki günler için faiz istenmemektedir", '{B} tarihinden itibaren ticari faiz istenmemekte, yasal faiz istenmektedir',
+  ];
+  it.each(BASLATAN)('%s: gün faizin başlangıcıdır; kayıttaki başlangıçsa belge çıkar, kayıttaki bitişse durur', (soz) => {
+    const yaz = (gun: string) => soz.split('{B}').join(gun);
+    expect(sonuc(yaz('15.11.2026'))).toEqual({ satir: `${yaz('15.11.2026')} (bitiş: 15.12.2026)` });
+    expect(sonuc(yaz('15.12.2026')).durdu).toContain('faizin başlangıcı');
+  });
+
+  it.each(['İşlemiş faiz; {B} tarihinden önceki dönem için faiz istenmemektedir', '{B} tarihinden önceki süre faiz istenmemektedir'])('%s: önceki dönem faizin bitişi değildir', (soz) => {
+    expect(sonuc(soz.replace('{B}', '15.11.2026')).satir).toMatch(/ \(15\.11\.2026 - 15\.12\.2026\)$/);
+    expect(sonuc(soz.replace('{B}', '10.11.2026')).durdu).toBeDefined();
+  });
+
+  it.each([
+    'itibaren artık faiz istenmemektedir', 'itibaren yasal faiz istenmemektedir', 'itibaren avans faizi istenmemektedir', 'sonra herhangi bir faiz işletilmeyecektir', 'sonraki dönem için faiz istenmemektedir',
+    'itibaren asıl alacağa faiz işletilmez',
+  ])('15.12.2026 tarihinden %s: gün bitiştir', (soz) => {
+    expect(sonuc(`İşlemiş faiz; 15.12.2026 tarihinden ${soz}`).satir).toMatch(/ \(başlangıç: 15\.11\.2026\)$/);
+    expect(sonuc(`İşlemiş faiz; 15.11.2026 tarihinden ${soz}`).durdu).toContain('faizin bitişi');
+  });
+
+  it('bitiş gününü faize dahil sayan açıklama kayıtla aynı dönem değildir: belge durur; başlangıcın dahil olması çelişki değildir', () => {
+    for (const metin of [
+      'İşlemiş faiz 15.11.2026 (bu gün dahil) - 15.12.2026 (bu gün dahil)', 'İşlemiş faiz (15.11.2026 - 15.12.2026 (bu gün dahil))', '15.11.2026 tarihinden 15.12.2026 tarihine kadar (bu gün dahil) işlemiş faiz',
+      'İşlemiş faiz, 15.11.2026 - 15.12.2026 arasında (son gün dahil) yıllık %24,00',
+    ]) {
+      expect(sonuc(metin).durdu).toContain('bitiş gününü (15.12.2026) faize dahil sayıyor');
+      const haric = metin.replace(/(bu|son) gün dahil(?!.*gün dahil)/, '$1 gün hariç');
+      expect(sonuc(haric)).toEqual({ satir: haric });
+    }
+    expect(sonuc('15.12.2026 tarihi itibarıyla (bu gün dahil) faiz istenmemektedir; işlemiş faiz').durdu).toBeUndefined(); // dahil olan, faizin istenmediği dönemdir
+  });
 });

@@ -24,9 +24,13 @@ const REFERENCES: Array<[Bound | null, RegExp]> = [
 ];
 /**
  * "… tarihinden itibaren (bu gün dahil) faiz istenmemektedir" ve eski yazılışı "… tarihinden sonra faiz istenmemektedir": gün ikinci bir
- * başlangıç değil, faizin bitişidir. "Faize faiz istenmemektedir" ve "faiz istenmesi" bu söz değildir.
+ * başlangıç değil, faizin bitişidir. "Faize faiz istenmemektedir" ve "faiz istenmesi" bu söz değildir. Araya yalnız aşağıdaki sözler girebilir:
+ * "… tarihinden itibaren hesaplanmış olup ayrıca faiz istenmemektedir" ve "… tarihinden önceki dönem için faiz istenmemektedir" faizi bitirmez.
+ * Tek bir faiz türü istenmeyip başkası isteniyorsa da gün bitiş değildir.
  */
-export const INTEREST_DECLINED = /^(?: itibaren| sonra)?,?(?: (?!faiz)[a-z]+){0,3} faiz (?:istenm|talep edilm|isletilm|yurutulm|islem)(?:e(?:me|yecek|di|z)|iyor|uyor)/;
+const DECLINED_KIND = '(?: (?:yasal|ticari|avans|reeskont|akdi|temerrut|gecikme)(?![^\\d#]*\\bfaizi? (?:isten|talep edil)(?:ir|mekte|iyor|ecek)))';
+export const INTEREST_DECLINED = new RegExp('^ (?:itibaren|sonra|sonrasi icin|sonraki (?:donem|sure|gunler) icin)(?: (?:ayrica|artik|baska|herhangi bir|hicbir|bir|(?:bu |asil )?alacaga|anaparaya)){0,3}'
+  + `${DECLINED_KIND}{0,3} faizi? (?:istenm|talep edilm|isletilm|yurutulm|islem)(?:e(?:me|yecek|di|z)|iyor|uyor)`);
 const SAME_DAY = /\b(?:bu|ayni|anilan|belirtilen|sozu edilen|soz konusu) [a-z]+$/;
 /** Belgenin gününden ayrı bir olay: adı günün yanında geçmiyorsa o olayın günü açıklamada yazılı değildir. */
 const LATER_EVENTS = ['vade|odeme(?!y)|odenmesi', 'teblig|tebellug', 'temerru', 'kesinles', 'muaccel', 'ibraz', 'teslim', 'fesi?h', 'protesto', 'kat(?= tarih)', 'sure(?!kli)', 'ihtar|ihbar', 'fatura'];
