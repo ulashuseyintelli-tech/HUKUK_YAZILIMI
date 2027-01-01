@@ -10,6 +10,7 @@ import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
 import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, isAccruedInterestPeriod, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
 import { compareInterestClaims, hasItemDemands, interestDifferenceMessage, writtenXmlLines } from '../template-engine/takip-talebi-interest-parity';
 import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE, resolveProceedingSelection } from '../template-engine/template-case-classification';
+import { practisingCaseLawyers } from '../template-engine/document-party';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
 import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
@@ -179,7 +180,7 @@ export class UyapXmlService {
     return {
       takip: takip.ok ? takip.kod : null,
       taraflar,
-      vekiller: (caseRecord.lawyers || []).flatMap(({ lawyer }) => (lawyer ? [{
+      vekiller: practisingCaseLawyers(caseRecord.lawyers || []).flatMap(({ lawyer }) => (lawyer ? [{
         ad: lawyer.name || '',
         soyad: lawyer.surname || '',
         tcKimlikNo: lawyer.tckn || undefined,

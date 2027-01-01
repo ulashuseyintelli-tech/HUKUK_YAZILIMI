@@ -80,7 +80,8 @@ interface CaseLawyerRow { readonly role?: string | null; readonly lawyer?: { rea
  * Dosyanın vekil olarak yazılabilecek avukatları: kaydı etkin olan ve ne kendi kaydında ne bu dosyada stajyer olanlar, sıraları korunarak.
  * Liste boş dönebilir; avukatı olmayan dosyada olduğu gibi belgede vekil satırı yer almaz.
  */
-/// <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData() (89 taraf listesi ve imza), DocumentTemplateService.prepareVariablesFromCase().</remarks>
+/// <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData() (89 taraf listesi ve imza), DocumentTemplateService.prepareVariablesFromCase(),
+/// TemplateEngineService (takip talebi, ödeme / icra emri, dilekçe), UyapXmlService, UyapCaseMapperService.</remarks>
 export const practisingCaseLawyers = <T extends CaseLawyerRow>(rows: readonly T[]): T[] =>
   rows.filter(({ role, lawyer }) => lawyer && lawyer.isActive !== false && ![role, lawyer.role, lawyer.lawyerRank].includes('INTERN'));
 

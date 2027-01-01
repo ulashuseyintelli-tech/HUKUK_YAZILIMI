@@ -124,6 +124,15 @@ describe('UB-8 — UYAP ortak vekiller dosya ekibinden gelir', () => {
     expect(vekilAdlari(dosya)).toEqual([]);
   });
 
+  it('[6b] stajyer, avukat kaydında ya da yalnız bu dosyada stajyer olsa da vekil yazılmaz', async () => {
+    const { mapper } = mapperWith([
+      { caseId: 'case-1', lawyer: A, role: 'INTERN' },
+      { caseId: 'case-1', lawyer: B },
+      { caseId: 'case-1', lawyer: { ...C, lawyerRank: 'INTERN' } },
+    ] as never);
+    expect(vekilAdlari(await mapper.mapCasesToETakipDosyasi(['case-1'], 'tenant-a'))).toEqual(['Onay Veren']);
+  });
+
   it('[7] sorgu büro sınırını ve yalnız etkin avukatı ister', async () => {
     const { mapper, prisma } = mapperWith([{ caseId: 'case-1', lawyer: B }]);
     await mapper.mapCasesToETakipDosyasi(['case-1', 'case-1'], 'tenant-a');

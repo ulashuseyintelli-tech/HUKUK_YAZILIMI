@@ -56,6 +56,12 @@ describe('POST /ai/document/template/HACIZ_MUZEKKERE (HTTP)', () => {
     // Kapsam serbest yazılamaz
     const taninmayan = await iste({ ...variables, borcKapsami: 'her şey dahil' });
     expect([taninmayan.status, JSON.parse((taninmayan.body as Buffer).toString('utf8')).code]).toEqual([400, 'BORC_KAPSAMI_TANINMIYOR']);
+    // Ödenecek borç yoksa ya da tutar okunamıyorsa haciz yazısı çıkmaz; kuruşa yuvarlanınca sıfır olan tutar da borç değildir
+    for (const [borcMiktari, code] of [['0,00', 'KALAN_BORC_YOK'], ['-5,00', 'KALAN_BORC_YOK'], ['0', 'KALAN_BORC_YOK'], ['bin lira', 'BORC_TUTARI_OKUNAMADI'], ['1,234.56', 'BORC_TUTARI_OKUNAMADI']]) {
+      const duran = await iste({ ...variables, borcMiktari });
+      expect([borcMiktari, duran.status, JSON.parse((duran.body as Buffer).toString('utf8')).code]).toEqual([borcMiktari, 400, code]);
+    }
+    expect((await iste({ ...variables, borcMiktari: '1.234,56' })).status).toBe(201);
     // Başlık Türkçe büyük harfle ve bir kez; tarih bir kez; paranın yatacağı hesap ile mühür yeri asıl müzekkeredeki gibi
     expect({ baslik: metin.split('HACİZMÜZEKKERESİ').length - 1, bozuk: metin.includes('HACIZ'), tarih: metin.split(`Tarih:${variables.date}`).length - 1 }).toEqual({ baslik: 1, bozuk: false, tarih: 1 });
     for (const yer of ['İCRADAİRESİHESAPBİLGİLERİ:', 'Banka:', 'IBAN:', 'İmza-Mühür']) expect(metin).toContain(yer);

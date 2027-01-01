@@ -5,6 +5,7 @@ import { executionOfficeAccount } from '../template-engine/document-party';
 import { AMOUNT_SCOPES, letterText, SEIZURE_LETTERS } from '../template-engine/enforcement-letter-texts';
 import { textPendingError } from '../template-engine/interest-text-plan';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
+import { assertRemainingDebt } from '../document/document-amounts';
 import { PLEDGE_MISSING_CODE } from '../case-collateral/pledge-record';
 import { PAYMENT_ORDER_PATH_UNCLEAR_CODE, paymentOrderNoticeText, resolvePaymentOrderPath } from '../template-engine/payment-order-notice';
 import { isKambiyoKind, resolveProceedingSelection } from '../template-engine/template-case-classification';
@@ -43,6 +44,13 @@ export interface GeneratedDocument {
 }
 
 const NOTICE_MARK = '{{odemeEmriIhtari}}';
+
+/** Elle yazılan Türkçe tutar ("1.234,56", "777,43", "777.43"); çözülemeyen yazı null. */
+const typedAmount = (value: unknown): number | null => {
+  const text = String(value ?? '').trim();
+  if (/^-?(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(text)) return Number(text.replace(/\./g, '').replace(',', '.'));
+  return /^-?\d+\.\d{1,2}$/.test(text) ? Number(text) : null;
+};
 
 @Injectable()
 export class AiDocumentService {
@@ -274,6 +282,13 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     // Tutarın kapsamı serbest yazılmaz: yalnız onaya sunulan sözlerden biri
     if (content.includes('{{borcKapsami}}') && !AMOUNT_SCOPES.includes(variables.borcKapsami)) {
       throw new BadRequestException({ code: 'BORC_KAPSAMI_TANINMIYOR', message: `Tutarın neyi kapsadığı seçilmediği için belge hazırlanmadı. Geçerli yazılışlar: ${AMOUNT_SCOPES.join('; ')}.` });
+    }
+
+    // Haciz yazısı yalnız ödenmemiş borç için hazırlanır: sıfır, eksi ya da okunamayan tutarla belge çıkmaz
+    if (content.includes('{{borcMiktari}}')) {
+      const total = typedAmount(variables.borcMiktari);
+      if (total === null) throw new BadRequestException({ code: 'BORC_TUTARI_OKUNAMADI', message: 'Borç tutarı okunamadığı için belge hazırlanmadı. Tutarı 1.234,56 biçiminde yazın.' });
+      assertRemainingDebt({ total });
     }
 
     // Değişkenleri yerleştir

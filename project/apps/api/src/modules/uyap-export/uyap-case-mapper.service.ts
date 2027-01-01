@@ -3,6 +3,7 @@ import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../te
 import { PrismaService } from '@/prisma/prisma.service';
 import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { interestDay, interestRateOf, type UyapInterestLine } from '../template-engine/takip-talebi-interest-parity';
+import { practisingCaseLawyers } from '../template-engine/document-party';
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
 import { exportedClaims, interestConflictError, interestNameOf, knownInterestNameOf, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
@@ -641,7 +642,7 @@ export class UyapCaseMapperService {
 
   /**
    * Ortak vekiller: dışa aktarılan dosyaların HER BİRİNİN dosya ekibinde (CaseLawyer) yer alan, aynı bürodaki etkin
-   * avukatlar (kesişim). Büronun dosya ekibinde olmayan avukatı XML'e girmez; ortak avukat yoksa liste boştur ve büro
+   * avukatlar (kesişim); stajyer vekil yazılmaz. Büronun dosya ekibinde olmayan avukatı XML'e girmez; ortak avukat yoksa liste boştur ve büro
    * avukatlarıyla doldurulmaz (F02 kabul UB-8, 21.11.2026 — önceki sürüm büronun bütün etkin avukatlarını yazıyordu).
    * Sıra: büro avukat sırası (sortOrder), eşitlikte kimlik.
    */
@@ -659,7 +660,7 @@ export class UyapCaseMapperService {
     });
 
     const byLawyer = new Map<string, { lawyer: Lawyer; caseIds: Set<string> }>();
-    for (const row of rows) {
+    for (const row of practisingCaseLawyers(rows)) {
       const entry = byLawyer.get(row.lawyer.id) ?? { lawyer: row.lawyer, caseIds: new Set<string>() };
       entry.caseIds.add(row.caseId);
       byLawyer.set(row.lawyer.id, entry);

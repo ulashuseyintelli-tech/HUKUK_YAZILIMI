@@ -66,7 +66,7 @@ import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { amountInWords } from './amount-in-words';
 import { companyAccusedWarning, companyDrawerComplaint, complaintCheckProblems, pickComplaintCheck } from './check-complaint-gate';
-import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeAccount, executionOfficeTitle, fullAddressLine } from './document-party';
+import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeAccount, executionOfficeTitle, fullAddressLine, practisingCaseLawyers } from './document-party';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
@@ -1027,8 +1027,8 @@ export class TemplateEngineService {
       }),
       // K3-L Faz 2: veri önceki biçimi korur (`Av.Ad Soyad`; unvanı veriden bekleyen PDF/imza/UDF/XML tüketicileri
       // değişmez). Unvanı KENDİSİ ekleyen yerler formatLawyerTitled ile tek unvan üretir ('Av.Av.' kusuru).
-      // İmzacı (hasSignatureAuthority / isResponsible) önce.
-      lawyers: orderLawyersForSignature(caseRecord.lawyers || []).map((l: any) => ({
+      // İmzacı (hasSignatureAuthority / isResponsible) önce; stajyer ve kaydı pasif avukat vekil olarak yazılmaz.
+      lawyers: orderLawyersForSignature(practisingCaseLawyers<any>(caseRecord.lawyers || [])).map((l: any) => ({
         name: formatLawyerTitled(`${l.lawyer?.name || ''} ${l.lawyer?.surname || ''}`),
         barNumber: l.lawyer?.barNumber || '', 
         barCity: l.lawyer?.barCity || '', 
