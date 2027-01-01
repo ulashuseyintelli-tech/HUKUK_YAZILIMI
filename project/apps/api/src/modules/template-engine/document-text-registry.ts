@@ -16,6 +16,7 @@ const WRITTEN_TEXT_KEYS = [
   'FAIZ_BITIS_GUNU',
   'FAIZ_DONEMLI_ORAN',
   'FAIZ_ORAN_DONEMLERI',
+  'FAIZ_TEK_ORAN',
   'DOVIZ_TL_IKI_DONEM',
   'ISLEMIS_FAIZ',
   'TASLAK_ISLEMIS_FAIZ',
@@ -104,6 +105,20 @@ export const DOCUMENT_TEXTS = define({
     explanationOnly: true,
     parts: {
       statement: ' Takip gününe kadar işlemiş faiz şu yıllık oranlarla hesaplanmıştır: {liste}.',
+      item: '{tutar} ({kalem}) için {donemler}',
+      period: '{gun} gününden itibaren %{oran}',
+      separator: ', ',
+      itemSeparator: '; ',
+    },
+  },
+  FAIZ_TEK_ORAN: {
+    version: '2027-01-01.1',
+    title: 'İşlemiş faizin değişmeyen oranı',
+    usedWhen: 'Takip gününe kadar oran değişmediyse işlemiş faizin hangi oranla hesaplandığını açıklar; oran doğrulanmış oran kaydından geliyorsa yazılır',
+    basis: 'Soru 19-A',
+    explanationOnly: true,
+    parts: {
+      statement: ' Takip gününe kadar oranı değişmeyen işlemiş faizin yıllık oranı: {liste}.',
       item: '{tutar} ({kalem}) için {donemler}',
       period: '{gun} gününden itibaren %{oran}',
       separator: ', ',

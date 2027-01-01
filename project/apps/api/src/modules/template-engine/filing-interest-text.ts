@@ -160,7 +160,8 @@ export function filedInterestText(
   const added = filed.claims.claimItems.slice(raw.claims.claimItems.length);
   const accrued = added.length === 0 || fx ? [] : early.flatMap((line): AccruedPeriods[] => {
     const periods = engine?.periods?.get(line.claimItemId);
-    return periods ? [{ claimItemId: line.claimItemId, amount: line.amount, currency: line.currency, label: labelOf(line.claimItemId), periods }] : [];
+    const fromRateTable = line.variableRate && !recordOf(line.claimItemId)?.interestRateSchedule;
+    return periods ? [{ claimItemId: line.claimItemId, amount: line.amount, currency: line.currency, label: labelOf(line.claimItemId), fromRateTable, periods }] : [];
   });
   const fxAccrued = fx ? (engine?.fxInterest ?? []).map((row): AccruedPeriods => ({ ...row, principal: Number(recordOf(row.claimItemId)?.demandedAmount ?? recordOf(row.claimItemId)?.amount) || 0, label: labelOf(row.claimItemId), periods: ratePeriods(row.periods) })) : [];
   const interestFree = [
