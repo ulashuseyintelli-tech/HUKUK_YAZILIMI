@@ -671,3 +671,92 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
     });
   });
 });
+
+describe('S23-A: ölçü günü belirsizken yeni seçim, önceki seçimde denetlenen oranı aşamaz', () => {
+  const FILING = { caseDate: day('2027-01-15') };
+  // İşlemiş faiz %24 kanuni oranlı günde başlamış; alacağın kendi başlangıcındaki sentetik oran %29,40
+  const rates = [rate('k1', '2024-06-01', '2026-12-31', 24), rate('k2', '2027-01-01', null, 29.4)];
+  const recorded = feri('i1', 'INTEREST', 50_111.43, { interestStartDate: day('2026-10-01'), interestEndDate: day('2027-01-15') });
+  const second = principal('s2', 100.43, '2026-10-01', {});
+  const base = (extra: Record<string, unknown> = {}): Record<string, unknown> =>
+    principal('s1', 177_777.43, '2027-01-15', { interestTypeCode: 'CONTRACTUAL', interestRate: 100, interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE', ...extra });
+  const of = (items: Array<Record<string, unknown>>, own = rates) => service({ items, rates: own, caseRow: FILING } as never);
+  const body = { ...REASON, chosen: 'SINIR_ORANI', bothMerchants: false, rateKind: 'TEMERRUT' };
+  const pick = (items: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}, own = rates) =>
+    of(items, own).derivePatch('t1', 'u1', items[0], { interestChoice: { ...body, ...extra } });
+  const offered = async (items: Array<Record<string, unknown>>, own = rates, stated = {}) => of(items, own).alternatives('t1', 's1', '2027-07-15', stated);
+  const firstChoice = async (extra: Record<string, unknown> = {}, item = base()) => ({ ...item, ...(await pick([item, recorded], extra)) });
+  const refused = { response: { code: 'EMREDICI_SINIR_ASILAMAZ', message: expect.stringContaining('ölçüleme') } };
+  const schedule = (akdi: number, temerrut: number) => [['AKDI', '2026-10-01', '2026-12-31', akdi], ['TEMERRUT', '2027-01-01', null, temerrut]]
+    .map(([kind, validFrom, validTo, annualRatePercent]) => ({ kind, currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference: 'Sentetik m.7' }));
+
+  it('aşan oran ne sunulur ne doğrudan istekle kabul edilir; elle yazma da aynı gerekçeyle reddedilir', async () => {
+    const first = await firstChoice();
+    expect(first).toMatchObject({ interestRate: 48, interestChoice: { measuredOn: '2026-10-01', legalRatePercent: 24, contractRatePercent: 100 } });
+    const items = [first, second, recorded];
+    for (const stated of [{}, { contractRatePercent: 100 }, { contractRatePercent: 58.8 }]) {
+      expect(await offered(items, rates, stated)).toMatchObject({ kind: null, alternatives: [], reason: expect.stringContaining('01.10.2026 gününde başlayan') });
+      for (const chosen of ['SINIR_ORANI', 'YAZILI_ORAN']) for (const bothMerchants of [false, true]) for (const rateKind of ['AKDI', 'TEMERRUT']) {
+        await expect(pick(items, { ...stated, chosen, bothMerchants, rateKind })).rejects.toMatchObject(refused);
+      }
+    }
+    await expect(of(items).assertMandatoryLimit('t1', first, { interestRate: 58.8 })).rejects.toMatchObject(refused);
+    // Kalemdeki oran ve hesap değişmez
+    expect((await balance({ items, rates, caseRow: FILING } as never, '2027-07-15')).currencyResults[0].result).not.toBeNull();
+  });
+
+  it('ölçü günü yazılıp belirsizlik kalkınca seçim o günün sınırıyla açılır; asıl oran kayıttadır', async () => {
+    const first = await firstChoice();
+    const dated = [{ ...first, issueDate: day('2027-01-15') }, second, recorded];
+    expect((await offered(dated)).alternatives.map((row) => [row.code, row.rateKind, row.ratePercent])).toEqual([
+      ['YAZILI_ORAN', null, 100], ['SINIR_ORANI', 'AKDI', 44.1], ['SINIR_ORANI', 'TEMERRUT', 58.8], ['KAYITLI_ORAN', null, 48],
+    ]);
+    expect(await pick(dated)).toMatchObject({ interestRate: 58.8, interestChoice: { measuredOn: '2027-01-15', legalRatePercent: 29.4, contractRatePercent: 100 } });
+    expect(await pick(dated, { chosen: 'KAYITLI_ORAN' })).toMatchObject({ interestChoice: { chosen: 'KAYITLI_ORAN', maxRatePercent: 48, contractRatePercent: 100 } });
+    const early = [{ ...first, issueDate: day('2026-10-01') }, second, recorded];
+    expect((await offered(early)).alternatives.map((row) => row.ratePercent)).toEqual([100, 36, 48]);
+  });
+
+  it('ölçü belirsizken daha dar sınır yine seçilir; oran türü değiştirilerek denetlenen sınır gevşetilemez', async () => {
+    const narrower = [rates[0], rate('k2', '2027-01-01', null, 20)];
+    const first = await firstChoice();
+    const items = [first, second, recorded];
+    const got = await offered(items, narrower);
+    expect(got.alternatives.map((row) => [row.code, row.rateKind, row.ratePercent])).toEqual([['SINIR_ORANI', 'AKDI', 30], ['SINIR_ORANI', 'TEMERRUT', 40], ['KAYITLI_ORAN', null, 48]]);
+    expect(got.difference).not.toBeNull();
+    const lowered = await pick(items, {}, narrower);
+    expect(lowered).toMatchObject({ interestRate: 40, interestChoice: { contractRatePercent: 100, compared: [{ code: 'SINIR_ORANI' }, { code: 'KAYITLI_ORAN' }] } });
+    await expect(pick(items, { chosen: 'YAZILI_ORAN' }, narrower)).rejects.toMatchObject(refused);
+    // Ticari iş beyanına geçip sonraki seçimde sınırdan kurtulma yolu da ölçü kesinleşene kadar kapalıdır
+    for (const chosen of ['KAYITLI_ORAN', 'SINIR_ORANI']) await expect(pick(items, { chosen, bothMerchants: true }, narrower)).rejects.toMatchObject(refused);
+    expect(await pick([{ ...first, issueDate: day('2027-01-15') }, second, recorded], { chosen: 'YAZILI_ORAN', bothMerchants: true }, narrower)).toMatchObject({ interestRate: 100 });
+
+    // Akdi faiz diye denetlenen %36, temerrüt faizi denerek %48'e; temerrüt diye denetlenen %48, akdi faiz sayılarak kanuni oran %32'ye çıkarılamaz
+    const akdi = [await firstChoice({ rateKind: 'AKDI' }), second, recorded];
+    expect(akdi[0]).toMatchObject({ interestRate: 36 });
+    const middle = [rates[0], rate('k2', '2027-01-01', null, 23)];
+    expect((await offered(akdi, middle)).alternatives.map((row) => row.ratePercent)).toEqual([34.5, 36]);
+    await expect(pick(akdi, { rateKind: 'TEMERRUT' }, middle)).rejects.toMatchObject(refused);
+    const wider = [rates[0], rate('k2', '2027-01-01', null, 31)];
+    await expect(pick(items, { chosen: 'KAYITLI_ORAN', rateKind: 'AKDI' }, wider)).rejects.toMatchObject(refused);
+  });
+
+  it('çizelgede de denetlenen satır sınırları aşılamaz', async () => {
+    const item = base({ interestRate: null, interestRateSchedule: schedule(100, 100) });
+    const first = await firstChoice({ rateKind: undefined }, item);
+    expect((first as any).interestRateSchedule.map((row: any) => row.annualRatePercent)).toEqual([36, 48]);
+    const items = [first, second, recorded];
+    expect((await offered(items)).alternatives.map((row) => row.ratePercent)).toEqual([]);
+    for (const chosen of ['SINIR_ORANI', 'YAZILI_ORAN']) await expect(pick(items, { chosen, rateKind: undefined })).rejects.toMatchObject(refused);
+    const dated = [{ ...first, issueDate: day('2027-01-15') }, second, recorded];
+    const reopened: any = await pick(dated, { rateKind: undefined });
+    expect(reopened.interestRateSchedule.map((row: any) => row.annualRatePercent)).toEqual([44.1, 58.8]);
+  });
+
+  it('iki tarafın ticari işi beyan edilmişse belirsizlik seçimi daraltmaz', async () => {
+    const items = [await firstChoice({ bothMerchants: true }), second, recorded];
+    expect((await offered(items)).alternatives.map((row) => row.ratePercent)).toEqual([100, 44.1, 58.8, 48]);
+    expect(await pick(items, { bothMerchants: true })).toMatchObject({ interestRate: 58.8 });
+    expect(await pick(items, { bothMerchants: true, chosen: 'YAZILI_ORAN' })).toMatchObject({ interestRate: 100 });
+  });
+});

@@ -136,16 +136,17 @@ export const writtenRateDeclared = (bucket: Pick<ClaimBucket, 'interestChoice'> 
 /**
  * Sınırın ölçü günü bilinmezken oran, seçimin denetlediği sınırı aşıyor mu? Seçimdeki en yüksek oran, seçim gününde sınırın
  * içinde bulunmuştur; kanuni oranın en az ne olduğu ondan geri hesaplanır. `checked`: değişiklikten önceki, denetlenmiş oranlar
- * (çizelgede akdi ve temerrüt satırının ayrı sınırı için).
+ * (çizelgede akdi ve temerrüt satırının ayrı sınırı için). `rateKind`: tek oran artık başka türde sayılacaksa o tür; sınır yine
+ * seçimin denetlediği kanuni orandan ölçülür.
  *
- * <remarks>Çağrıldığı yerler: mandatoryLimitStop(), ClaimInterestChoiceService.assertMandatoryLimit().</remarks>
+ * <remarks>Çağrıldığı yerler: mandatoryLimitStop(), ClaimInterestChoiceService.plan(), checkedLimitError().</remarks>
  */
-export function exceedsCheckedLimit(bucket: RateSource, choice: Pick<InterestChoice, 'rateKind' | 'maxRatePercent'>, checked: RateSource = bucket): boolean {
+export function exceedsCheckedLimit(bucket: RateSource, choice: Pick<InterestChoice, 'rateKind' | 'maxRatePercent'>, checked: RateSource = bucket, rateKind = choice.rateKind): boolean {
   const highest = percentToRate(choice.maxRatePercent ?? 0);
   const legalFloor = choice.rateKind
     ? highest / LIMIT_FACTOR[choice.rateKind].factor
     : Math.max(highest / LIMIT_FACTOR.TEMERRUT.factor, ...contractRates(checked).flatMap(({ kind, annualRate }) => (kind === 'TEK' ? [] : [Math.min(annualRate, highest) / LIMIT_FACTOR[kind].factor])));
-  return exceededLimits(bucket, legalFloor, choice.rateKind).length > 0;
+  return exceededLimits(bucket, legalFloor, rateKind).length > 0;
 }
 
 /**

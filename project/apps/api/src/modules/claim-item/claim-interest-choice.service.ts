@@ -73,10 +73,14 @@ interface Plan {
   rates: (option: Plan['options'][number]) => Pick<InterestChoice, 'contractRatePercent' | 'contractRateSchedule' | 'appliedRateSchedule' | 'earlierRatePercents' | 'earlierRateSchedules'>;
   /** TBK sınırı: yazılı ya da kayıtlı oranın, söylenen türe göre aşımı. */
   exceeded: (chosen: InterestChoiceCode, kind: ContractRateKind | null) => ExceededLimit[];
+  /** TBK sınırı: ölçü kesin değilken seçenek, önceki seçimde denetlenen sınırı aşıyorsa ret (`checkedLimitError`); yoksa null. */
+  overChecked: (option: Plan['options'][number], kind: ContractRateKind | null) => BadRequestException | null;
+  /** TBK sınırı: ölçü kesin değilken önceki seçim ticari olmayan işteyse ölçünün neden bilinmediği; yoksa null. */
+  heldBy: string | null;
 }
 
 /** Karşılaştırma yapılamıyorsa nedeni; asıl oranın bildirilebildiği kalemde `state` bunu söyler. */
-interface NoPlan { reason: string; state?: ContractRateState }
+interface NoPlan { reason: string; state?: ContractRateState; code?: 'EMREDICI_SINIR_ASILAMAZ' }
 
 /** Kalemin oranı iki ondalıkla saklanır; yuvarlama farkı ayrı bir oran sayılmaz (yüzde). */
 const SAME_RATE = 0.0075;
@@ -96,6 +100,23 @@ const writtenRatesOf = (item: any) => {
   return { rows, single, fixed, highest, source: { interestType, rateSchedule: toBucketRateSchedule(rows), ...(single && fixed ? { fixedRate: fixed / 100 } : {}) } };
 };
 type WrittenRates = ReturnType<typeof writtenRatesOf>;
+/**
+ * Ölçü kesin değilken (`unknown`) ticari olmayan işte yazılacak oran, önceki seçimde denetlenen sınırı aşıyorsa ret; yoksa null.
+ * `kind`: seçimde oranın türü yeniden söyleniyorsa o tür de denetlenir, tür değiştirilerek sınır gevşetilemez.
+ *
+ * <remarks>Çağrıldığı yerler: assertMandatoryLimit() (elle yazma), plan() (karşılaştırma ve seçim)</remarks>
+ */
+const checkedLimitError = (next: WrittenRates, checked: WrittenRates, choice: InterestChoice, unknown: string, kind: ContractRateKind | null = null): BadRequestException | null => {
+  const sameKind = exceedsCheckedLimit(next.source, choice, checked.source);
+  if (!sameKind && !(kind && exceedsCheckedLimit(next.source, choice, checked.source, kind))) return null;
+  const basis = percentText((choice.maxRatePercent ?? 0) / 100);
+  return new BadRequestException({
+    code: 'EMREDICI_SINIR_ASILAMAZ',
+    message: `${sameKind || !kind
+      ? `Oran, kayıtlı faiz seçiminde denetlenen orandan (${basis}) yüksek yazılamaz`
+      : `Oran, kayıtlı faiz seçiminde denetlenen orana (${basis}) göre ${LIMIT_FACTOR[kind].label} faiz sınırını aşıyor`}; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown}`,
+  });
+};
 const sameRate = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_RATE;
 const sameRow = (row: ClaimRateRow) => (own: ClaimRateRow): boolean => own.kind === row.kind && own.validFrom === row.validFrom;
 /** Çizelgenin bütün satırları `rows` içinde aynı oranla duruyor mu (sonradan eklenen dönem engel değildir). */
@@ -194,7 +215,9 @@ export class ClaimInterestChoiceService {
     const plan = await this.plan(tenantId, item, stated);
     if ('reason' in plan) return { kind: null, asOfDate, reason: plan.reason, rateKindRequired: false, ...(plan.state ?? NO_CONTRACT_STATE), alternatives: [], difference: null };
     const alternatives: InterestAlternative[] = [];
-    for (const { override, patch: _patch, ...option } of plan.options) {
+    for (const row of plan.options) {
+      if (plan.overChecked(row, row.rateKind)) continue;
+      const { override, patch: _patch, ...option } = row;
       alternatives.push({ ...option, interest: await this.interestOf(tenantId, item, asOfDate, override) });
     }
     const amounts = alternatives.map((row) => row.interest);
@@ -225,18 +248,24 @@ export class ClaimInterestChoiceService {
     }
     const stated: StatedContractRate = { contractRatePercent: input.contractRatePercent, contractRateScheduleIndex: input.contractRateScheduleIndex };
     const plan = await this.plan(tenantId, item, stated);
-    if ('reason' in plan) throw new BadRequestException(plan.reason);
+    if ('reason' in plan) throw new BadRequestException(plan.code ? { code: plan.code, message: plan.reason } : plan.reason);
     const limit = plan.kind === 'TBK_SINIR';
     const rateKind = limit && plan.rateKindRequired ? (input.rateKind ?? null) : null;
     if (limit && typeof input.bothMerchants !== 'boolean') {
       throw new BadRequestException('İşin iki tarafın da ticari işletmesiyle ilgili olup olmadığını belirtin.');
     }
     if (limit && plan.rateKindRequired && !rateKind) throw new BadRequestException('Yazılı oranın akdi faiz mi temerrüt faizi mi olduğunu belirtin.');
+    const chosen = plan.options.find((option) => option.code === input.chosen && (option.code !== 'SINIR_ORANI' || option.rateKind === rateKind));
+    const overChecked = chosen && plan.overChecked(chosen, rateKind);
+    if (overChecked) throw overChecked;
+    // Beyan değişirse sonraki seçimde sınır hiç denetlenmez; denetlenmiş sınır bu yolla iki adımda da aşılamaz
+    if (plan.heldBy && input.bothMerchants) {
+      throw new BadRequestException({ code: 'EMREDICI_SINIR_ASILAMAZ', message: `Sınır yeniden ölçülemediğinden önceki seçimdeki ticari iş beyanı değiştirilemez: ${plan.heldBy}` });
+    }
     if (isWrittenRate(input.chosen) && limit && !input.bothMerchants) {
       const [over] = plan.exceeded(input.chosen, rateKind);
       if (over) throw limitError(over);
     }
-    const chosen = plan.options.find((option) => option.code === input.chosen && (option.code !== 'SINIR_ORANI' || option.rateKind === rateKind));
     if (!chosen) throw new BadRequestException('Seçilen hesap bu alacak kaleminde yok.');
     const now = new Date();
     const asOfDate = turkeyCalendarDate(now);
@@ -283,12 +312,8 @@ export class ClaimInterestChoiceService {
     if (!requiresFixedRate(written.source.interestType)) return;
     const measured = await this.legalRateAtBirth(tenantId, next);
     const unknown = measured.unknown;
-    if (unknown && exceedsCheckedLimit(written.source, choice, writtenRatesOf(item).source)) {
-      throw new BadRequestException({
-        code: 'EMREDICI_SINIR_ASILAMAZ',
-        message: `Oran, kayıtlı faiz seçiminde denetlenen orandan (${percentText((choice.maxRatePercent ?? 0) / 100)}) yüksek yazılamaz; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown}`,
-      });
-    }
+    const overChecked = unknown ? checkedLimitError(written, writtenRatesOf(item), choice, unknown) : null;
+    if (overChecked) throw overChecked;
     if (measured.legalRate === null) return;
     const [over] = exceededLimits(written.source, measured.legalRate, choice.rateKind);
     if (over) throw limitError(over);
@@ -348,7 +373,7 @@ export class ClaimInterestChoiceService {
         code: choice, rateKind: null, ratePercent: null, override: { interestTypeCode: type, interestType: null }, patch: { interestTypeCode: type },
       });
       return {
-        kind: 'TTK1530_AVANS', rateKindRequired: false, state: NO_CONTRACT_STATE, measure: {}, rates: () => ({}), exceeded: () => [],
+        kind: 'TTK1530_AVANS', rateKindRequired: false, state: NO_CONTRACT_STATE, measure: {}, rates: () => ({}), exceeded: () => [], overChecked: () => null, heldBy: null,
         options: [option('TTK_1530', InterestTypeCode.TTK_1530), option('AVANS', InterestTypeCode.COMMERCIAL_AVANS_3095_2_2)],
       };
     }
@@ -374,8 +399,10 @@ export class ClaimInterestChoiceService {
     const contract = declaredContract ?? contractRatesOf(item, current, previous);
     const overLimit = (written: WrittenRates | null): boolean => written !== null && exceededLimits(written.source, legalRate, 'AKDI').length > 0;
     // Ölçü kesin değilken asıl oran karşılaştırmayı açmaz: ticari olmayan işte denetlenen sınır, gevşek bir ölçüyle aşılamaz
-    if (unknown && previous && !previous.bothMerchants && !overLimit(current)) {
-      return { reason: overLimit(contract) ? `Sınır yeniden ölçülemediğinden faiz seçimi yenilenemez: ${unknown}` : 'Kalemdeki oran Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.' };
+    const held = unknown && previous && !previous.bothMerchants ? { previous, unknown } : null;
+    const notRenewable: NoPlan = { reason: `Sınır yeniden ölçülemediğinden faiz seçimi yenilenemez: ${unknown}`, code: 'EMREDICI_SINIR_ASILAMAZ' };
+    if (held && !overLimit(current)) {
+      return overLimit(contract) ? notRenewable : { reason: 'Kalemdeki oran Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.' };
     }
     const state: ContractRateState = { contractRateUnknown: !contract, contractRateInput: !previous ? null : single ? 'ORAN' : 'CIZELGE', earlierRatePercents: others.percents, rateSchedules };
     if (!overLimit(current) && !overLimit(contract) && !renew && !declaredContract) {
@@ -420,8 +447,12 @@ export class ClaimInterestChoiceService {
       const code = editedAfterChoice(current, previous) ? 'KALEMDEKI_ORAN' as const : 'KAYITLI_ORAN' as const;
       options.push({ code, rateKind: null, ratePercent: current.highest, ...ratesAs(current, declared(code, null, current.highest)) });
     }
+    const ratesOf = ({ patch }: Plan['options'][number]): WrittenRates => writtenRatesOf({ ...item, ...patch });
+    const overChecked: Plan['overChecked'] = (option, kind) => (held ? checkedLimitError(ratesOf(option), current, held.previous, held.unknown, kind) : null);
+    // Geriye yalnız kalemde duran oran kalıyorsa karşılaştırılacak ikinci hesap yoktur
+    if (held && options.every((option) => overChecked(option, option.rateKind) !== null || sameRates(ratesOf(option), current))) return notRenewable;
     return {
-      kind: 'TBK_SINIR', options, rateKindRequired: single, state,
+      kind: 'TBK_SINIR', options, rateKindRequired: single, state, overChecked, heldBy: held?.unknown ?? null,
       measure: { measuredOn, legalRatePercent: percentOf(legalRate) },
       rates: ({ ratePercent, patch }) => {
         const applied = single ? [] : ((patch.interestRateSchedule as ClaimRateRow[] | undefined) ?? current.rows);
