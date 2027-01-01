@@ -21,7 +21,7 @@ import { Type } from "class-transformer";
 import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
 import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
-import { IsClaimDescription } from "../../claim-item/claim-description.validator";
+import { IsClaimDescription, IsClaimDescriptionLength } from "../../claim-item/claim-description.validator";
 import { IsKurusAmount } from "../../claim-item/claim-amount.validator";
 import { IsIsoCalendarDay, IsIsoCalendarDayAsWritten } from "../../../common/calendar-day.validator";
 import { ClaimRateRowDto, Ttk1530TermsDto } from "../../claim-item/dto/claim-item.dto";
@@ -315,6 +315,7 @@ export class DueDto {
   type: DueType;
 
   @IsClaimDescription()
+  @IsClaimDescriptionLength()
   @IsString()
   @IsOptional()
   description?: string;
@@ -458,6 +459,7 @@ export class UpdateDueDto {
   @IsOptional()
   type?: DueType;
 
+  @IsClaimDescriptionLength()
   @IsString()
   @IsOptional()
   description?: string;

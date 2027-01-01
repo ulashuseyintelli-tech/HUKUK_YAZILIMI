@@ -12,6 +12,7 @@ import {
   choiceReason,
   exceededLimits,
   exceedsCheckedLimit,
+  limitMeasureChanged,
   parseInterestChoice,
   percentText,
   type ContractRateKind,
@@ -53,6 +54,8 @@ interface Plan {
   options: Array<Omit<InterestAlternative, 'interest'> & { override: Partial<ClaimItemInput>; patch: Record<string, unknown> }>;
   rateKindRequired: boolean;
   maxRatePercent: number | null;
+  /** TBK sınırı: ölçü günü ve o günün kanuni oranı; seçimle birlikte yazılır. */
+  measure: Pick<InterestChoice, 'measuredOn' | 'legalRatePercent'>;
   /** TBK sınırı: söylenen türe göre aşım. */
   exceeded: (kind: ContractRateKind | null) => ExceededLimit[];
 }
@@ -158,6 +161,7 @@ export class ClaimInterestChoiceService {
       bothMerchants: limit ? (input.bothMerchants as boolean) : null,
       rateKind,
       maxRatePercent: limit ? chosen.ratePercent : null,
+      ...plan.measure,
       asOfDate,
       compared: alternatives.filter((row) => !row.rateKind || row.rateKind === rateKind).map(({ code, interest }) => ({ code, interest })),
       decidedById: actorUserId,
@@ -208,17 +212,17 @@ export class ClaimInterestChoiceService {
    *
    * <remarks>Çağrıldığı yerler: ClaimInterestChoiceService.plan(), assertMandatoryLimit()</remarks>
    */
-  private async legalRateAtBirth(tenantId: string, item: any): Promise<{ legalRate: number | null; unknown?: string; sameDayClaim?: true }> {
+  private async legalRateAtBirth(tenantId: string, item: any): Promise<{ legalRate: number | null; day: string | null; unknown?: string; sameDayClaim?: true }> {
     const caseRow = await this.prisma.case.findFirst({ where: { id: item.caseId, tenantId }, select: { caseDate: true } });
     const filingDay = filingDayOf(caseRow?.caseDate);
     const issued = toISO(item.issueDate);
     const recorded = issued ? null : await this.recordedStart(tenantId, item, filingDay);
     const owner = recorded && 'unknown' in recorded ? { unknown: recorded.unknown, sameDayClaim: recorded.sameDayClaim } : {};
     const born = issued ?? (recorded && 'day' in recorded ? recorded.day : null) ?? this.ownStart(item, filingDay);
-    if (!born) return { legalRate: null, unknown: owner.unknown ?? 'faiz başlangıç günü yazılı değil.' };
+    if (!born) return { legalRate: null, day: null, unknown: owner.unknown ?? 'faiz başlangıç günü yazılı değil.' };
     const [legal] = (await this.engine().rates.getRatesForPeriod({ tenantId, interestType: InterestTypeCode.LEGAL_3095, startDate: born, endDate: born, currency: 'TRY' }))
       .filter((row) => row.validFrom <= born && (!row.validTo || row.validTo >= born));
-    return legal ? { legalRate: legal.annualRate, ...owner } : { legalRate: null, unknown: owner.unknown ?? 'alacağın doğduğu günün kanuni oranı kayıtlı değil.' };
+    return legal ? { legalRate: legal.annualRate, day: born, ...owner } : { legalRate: null, day: born, unknown: owner.unknown ?? 'alacağın doğduğu günün kanuni oranı kayıtlı değil.' };
   }
 
   /**
@@ -255,7 +259,7 @@ export class ClaimInterestChoiceService {
         code: choice, rateKind: null, ratePercent: null, override: { interestTypeCode: type, interestType: null }, patch: { interestTypeCode: type },
       });
       return {
-        kind: 'TTK1530_AVANS', rateKindRequired: false, maxRatePercent: null, exceeded: () => [],
+        kind: 'TTK1530_AVANS', rateKindRequired: false, maxRatePercent: null, measure: {}, exceeded: () => [],
         options: [option('TTK_1530', InterestTypeCode.TTK_1530), option('AVANS', InterestTypeCode.COMMERCIAL_AVANS_3095_2_2)],
       };
     }
@@ -263,14 +267,16 @@ export class ClaimInterestChoiceService {
     if (!requiresFixedRate(code)) return 'Bu kalemde karşılaştırılacak ikinci bir faiz hesabı yok.';
     const { rows, single, fixed, source } = writtenRatesOf(item);
     const measured = await this.legalRateAtBirth(tenantId, item);
-    const { legalRate, unknown } = measured;
+    const { legalRate, day: measuredOn, unknown } = measured;
     const recordedChoice = parseInterestChoice(item.interestChoice);
     if (unknown && recordedChoice?.kind === 'TBK_SINIR' && !recordedChoice.bothMerchants && exceedsCheckedLimit(source, recordedChoice)) {
       return `Yazılı oran, kayıtlı faiz seçiminde denetlenen sınırı aşıyor ve sınır yeniden ölçülemedi: ${unknown} ${LOWER_TO_CHECKED}`;
     }
-    if (legalRate === null || (unknown && !measured.sameDayClaim)) return `Sözleşme oranının sınırı ölçülemedi: ${unknown}`;
+    if (legalRate === null || measuredOn === null || (unknown && !measured.sameDayClaim)) return `Sözleşme oranının sınırı ölçülemedi: ${unknown}`;
     const exceeded = (kind: ContractRateKind | null) => exceededLimits(source, legalRate, kind);
-    if (exceeded('AKDI').length === 0) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
+    // Sınır başka güne göre ölçülmeye başladıysa oran yeni sınırın içinde kalsa da seçim yenilenir; yoksa duran hesap açılamaz
+    const renew = !unknown && limitMeasureChanged(recordedChoice, measuredOn, legalRate);
+    if (exceeded('AKDI').length === 0 && !renew) return 'Sözleşme oranı Türk Borçlar Kanunu m.88 ve m.120 sınırlarını aşmıyor; ikinci hesap yok.';
 
     const limitPercent = (kind: ContractRateKind): number => percentOf(legalRate * LIMIT_FACTOR[kind].factor);
     const highest = Math.max(single ? (fixed as number) : 0, ...rows.filter((row) => !isBankRate(row.kind)).map((row) => row.annualRatePercent));
@@ -287,7 +293,7 @@ export class ClaimInterestChoiceService {
           override: { interestRate: rate, interestChoice: declared('SINIR_ORANI', kind, rate) }, patch: { interestRate: rate },
         });
       }
-    } else {
+    } else if (exceeded(null).length > 0) {
       const capped = rows.map((row): ClaimRateRow => (row.kind === 'AKDI' || row.kind === 'TEMERRUT'
         ? { ...row, annualRatePercent: Math.min(row.annualRatePercent, limitPercent(row.kind)) } : row));
       const rate = Math.max(...capped.map((row) => row.annualRatePercent));
@@ -296,7 +302,7 @@ export class ClaimInterestChoiceService {
         override: { rateSchedule: toBucketRateSchedule(capped), interestChoice: declared('SINIR_ORANI', null, rate) }, patch: { interestRateSchedule: capped },
       });
     }
-    return { kind: 'TBK_SINIR', options, rateKindRequired: single, maxRatePercent: highest, exceeded };
+    return { kind: 'TBK_SINIR', options, rateKindRequired: single, maxRatePercent: highest, measure: { measuredOn, legalRatePercent: percentOf(legalRate) }, exceeded };
   }
 
   /** Dosya hesabı, yalnız bu kalemin faizi değiştirilerek; ödemeler ve öbür kalemler aynıdır. */

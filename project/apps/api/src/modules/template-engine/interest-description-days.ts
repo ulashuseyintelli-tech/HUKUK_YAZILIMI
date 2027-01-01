@@ -42,6 +42,8 @@ const WRITTEN_DAY = new RegExp([
   `(?<![\\d%.,/-]|% )(?<d7>\\d{2})\\.(?<m7>${MM})(?=${DATE_SUFFIX})`,
   `(?<![\\d%.,/-]|% )(?<d6>${DD})(?=-${FULL_NUMERIC}| ?- ?${DD} ?${NAME}${WORD_END})`,
 ].join('|'), 'g');
+/** Günün önündeki ad bu kadar harf içinde aranır; her gün için metnin başına dönülürse süre gün sayısının karesiyle artar. */
+const LABEL_REACH = 300;
 const RANGE_LINK = /^(?: (?:tarihi|gunu))? ?(?:-|\/|ile|ila|ve) ?$/;
 
 /** Alacağın ya da dayandığı belgenin adı. Dar tutulur: listede olmayan ad gününü alacağa bağlamaz. */
@@ -67,6 +69,15 @@ const PERIOD_OF = /^(?: tarihleri)?(?: aras[a-z]+)?(?:(?: [a-z]+)? donem[a-z]*| 
 const FILING_AFTER = /^(?: takip (?:tarihli|gunlu)\b| (?:tarihli|gunlu) (?:icra )?taki[bp])/;
 const FILING_BEFORE = /\btakip (?:tarihi|gunu) ?[:=(]? ?$/;
 const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:(?:[-/]|ile|ila) ?\(?(?:icra )?(?:takip|dava) (?:tarih|gun)(?!inden|unden)|(?:[-/]|ile|ila|ve) ?(?:[a-z]+ ){0,2}(?:taki[pb]|dava)[a-z]*(?: [a-z]+){0,2} aras)|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
+/**
+ * "Fatura tarihi 01.11.2026 ile icra müdürlüğüne başvuru tarihi arasında": gün, faizi bitiren bir olayla kapanan aralığın ilk ucudur. Dar
+ * tutulur: "arası" sözünün hemen önünde başvuru, müracaat, dosya açılışı, hesap ya da karar günü durmalıdır. Kişi ("borçlu arasındaki") ya da
+ * faizi başlatan olay ("temerrüt tarihi arasında") günü başlangıç yapmaz.
+ */
+const SPAN_END = `(?:(?:basvuru(?:su|nun|muz)?|muracaat(?:i|in|imiz)?|acilis(?:i|in)?)(?:(?: [a-z]+[dt][iu]gi)? (?:tarih|gun)[a-z]*)?|(?:basvurul|acil)[a-z]+ (?:tarih|gun)[a-z]*|(?:hesap|karar) (?:tarih|gun)[a-z]*)(?: olan)?(?: (?:${FULL_NUMERIC}|${DD} ${NAME} \\d{4})(?: (?:tarihi|gunu))?)?`;
+const SPAN_START = new RegExp(`^\\)?(?: (?!takip|bitis|hesap)[a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:ile|ila) (?:(?!(?:ile|ila|ve|-|faiz[a-z]*) )[^ ,;-]+ ){0,12}?${SPAN_END} aras[a-z]*\\b(?! (?:odenme|odenmis|dogan|dogmus|kaynaklanan|duzenlenen|kesilen|fark))`);
+/** Önünde bu adlardan biri yazan gün aralığın öteki ucudur. */
+const SPAN_LAST_DAY = /\b(?:takip|bit(?:is|im)i?|hesap) (?:tarihi|gunu)(?: olan)? ?[:=(]? ?$/;
 const START_BEFORE = /(?:\bbasl(?:a[a-z]*|\.)?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:=(,-]? ?(?:[a-z]+ ){0,3}(?:tarihi|gunu|vadesi)(?: olan)? ?[:=(]? ?|(?:tarihinden|gununden) ?[:(] ?)$/;
 /** "… itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; "itibarıyla işleyen" o günden başlar; "vade tarihi itibarıyla" belirsizdir. */
 const END_AFTER = /^(?:(?:'? ?[dt][ae]n| tarihinden| gununden) once\b|\)?(?: takip)?(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile)(?! (?:isle(?:y|t|me)|basla))|'? ?y?[ae]\b(?! ait)|(?: tarihine| gunune)(?! ait)| (?:kadar|dek|degin)\b|(?! (?:dahil|uzerinden)\b)(?: [a-z]+){1,2} (?:tarihine|gunune) (?:kadar|dek|degin)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? (?:biten|sona eren)\b)/;
@@ -97,12 +108,13 @@ const PERIOD_WORD = /^(?:aras[a-z]+|arada[a-z]*|kadar|dek|degin|itibaren|beri|so
 const NAMED_DAY = /\b(?:tarihi|gunu|vade|vadesi) ?[:=(]? ?$/;
 /** "Fatura tarihi (gün)" yalnız alacağı anlatıyorsa alacağın günüdür; hemen ardından "baz alınarak", "takip tarihine kadar" gibi dönem geliyorsa başlangıçtır. */
 function opensPeriod(before: string, after: string): boolean {
+  if (!NAMED_DAY.test(before)) return false;
   const words = after.split(/\bfaiz/)[0].match(/[a-z]+|%/g) ?? [];
   const at = words.findIndex((word) => !SPAN_WORD.test(word));
-  return NAMED_DAY.test(before) && at >= 0 && (PERIOD_WORD.test(words[at]) || (/^(?:baz|esas|temel|dikkate|milat)$/.test(words[at]) && /^al/.test(words[at + 1] ?? '')));
+  return at >= 0 && (PERIOD_WORD.test(words[at]) || (/^(?:baz|esas|temel|dikkate|milat)$/.test(words[at]) && /^al/.test(words[at + 1] ?? '')));
 }
 
-function roleAlone(before: string, after: string, laterStart: boolean): DayRole {
+function roleAlone(before: string, after: string, laterStart: boolean, namesClaim: boolean): DayRole {
   if (belongsToClaim(after)) return 'ALACAK';
   if (FILING_AFTER.test(after)) return 'TAKIP';
   if (START_AFTER.test(after)) return 'BASLANGIC';
@@ -111,8 +123,8 @@ function roleAlone(before: string, after: string, laterStart: boolean): DayRole 
   if (END_BEFORE.test(before)) return 'BITIS';
   if (BARE_IN_PARENS.test(before) && after.startsWith(')')) return UNTIL_FILING.test(before) ? 'BITIS' : 'BASLANGIC';
   if (FILING_BEFORE.test(before)) return 'TAKIP';
-  if (!laterStart && opensPeriod(before, after)) return 'BASLANGIC';
-  if (CLAIM_LABEL.test(before) || (PAYMENT_LABEL.test(before) && CLAIM.test(before + after))) return 'ALACAK';
+  if (!laterStart && ((!SPAN_LAST_DAY.test(before) && SPAN_START.test(after)) || opensPeriod(before, after))) return 'BASLANGIC';
+  if (CLAIM_LABEL.test(before) || (PAYMENT_LABEL.test(before) && namesClaim)) return 'ALACAK';
   return 'BELIRSIZ';
 }
 
@@ -130,11 +142,12 @@ export function describedDays(description: string, recorded: readonly string[]):
     return { year: year && (year.length === 2 ? `20${year}` : year), month: month?.padStart(2, '0'), day: (g.d1 ?? g.d2 ?? g.d3 ?? g.d4 ?? g.d5 ?? g.d6 ?? g.d7).padStart(2, '0'), from: m.index!, to: m.index! + m[0].length };
   });
   const days: Array<DescribedDay & { from: number; to: number }> = [];
+  const namesClaim = CLAIM.test(text);
   let plural = false;
   // Sondan başa: aralığın ve listenin ilk günü, sonrakinin yılına ve rolüne bağlıdır
   for (let i = found.length - 1; i >= 0; i -= 1) {
     const [{ day, from, to }, next, nextDay] = [found[i], found[i + 1], days[0]];
-    const [before, after] = [text.slice(0, from), text.slice(to)];
+    const [before, after] = [text.slice(Math.max(0, from - LABEL_REACH), from), text.slice(to)];
     const link = next ? text.slice(to, next.from) : '';
     const linked = next !== undefined && RANGE_LINK.test(link);
     const month = found[i].month ?? nextDay?.iso.slice(5, 7);
@@ -155,7 +168,7 @@ export function describedDays(description: string, recorded: readonly string[]):
       Object.assign(nextDay, { role: 'BITIS', range: i });
       days.unshift({ ...place, role: 'BASLANGIC', range: i });
     } else {
-      const role = nextDay?.role === 'ALACAK' && DOCUMENT_DAY.test(link) ? 'ALACAK' : roleAlone(before, after, days.some((later) => later.role === 'BASLANGIC'));
+      const role = nextDay?.role === 'ALACAK' && DOCUMENT_DAY.test(link) ? 'ALACAK' : roleAlone(before, after, days.some((later) => later.role === 'BASLANGIC'), namesClaim);
       days.unshift({ ...place, role, label: (CLAIM_LABEL.exec(before) ?? PAYMENT_LABEL.exec(before))?.[0] });
     }
   }
