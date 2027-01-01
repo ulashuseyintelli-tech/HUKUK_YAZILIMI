@@ -15,6 +15,7 @@ import { PATH_WARNING_HEADER, PathWarningInterceptor } from './path-warning.inte
 import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
+import { IsClaimDescriptionLength } from '../claim-item/claim-description.validator';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
 
 /** Belgeye basılan gün: boş değeri belgenin kendi kuralı karşılar; dolu değer takvimde olan bir gün olmalı, saatli gün Türkiye gününe iner. */
@@ -154,6 +155,7 @@ class ClaimItemDto {
   @IsString()
   type: string;
 
+  @IsClaimDescriptionLength()
   @IsString()
   description: string;
 

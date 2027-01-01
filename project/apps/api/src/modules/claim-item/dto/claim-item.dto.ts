@@ -18,7 +18,7 @@ import { CONTRACT_RATE_KINDS, INTEREST_CHOICES, type ContractRateKind, type Inte
 import { TTK1530_BASES, TTK1530_SUBJECTS } from '../../interest-engine/calc-prep/ttk1530-terms';
 import { IsIsoCalendarDay } from '../../../common/calendar-day.validator';
 import { IsKurusAmount } from '../claim-amount.validator';
-import { IsClaimDescription } from '../claim-description.validator';
+import { IsClaimDescription, IsClaimDescriptionLength } from '../claim-description.validator';
 
 export { AttorneyFeeBasis };
 
@@ -172,6 +172,7 @@ export class CreateClaimItemDto {
   noInterestReason?: string;
 
   @IsClaimDescription()
+  @IsClaimDescriptionLength()
   @IsOptional()
   @IsString()
   description?: string;
@@ -388,6 +389,7 @@ export class UpdateClaimItemDto {
   @IsString()
   noInterestReason?: string;
 
+  @IsClaimDescriptionLength()
   @IsOptional()
   @IsString()
   description?: string;
