@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { ThirdPartyService } from '../../debtor/third-party.service';
 import { TemplateService } from '../../document/template.service';
 import { OFFICIAL_TEXT_VERSIONS, officialText, officialTextDigest, officialTextNotice, type OfficialTextKey } from '../official-notice-texts';
-import { AMOUNT_SCOPES, amountScope } from '../enforcement-letter-texts';
+import { AMOUNT_SCOPES, amountScope, feePartsOf } from '../enforcement-letter-texts';
 import { resolveLegalPeriodRule } from '../../legal-deadline/legal-period-rule-matrix';
 import { assertStoredPeriodsMatch, paymentOrderNoticeText, resolveExecutionOrderPath, resolvePaymentOrderPath, type PaymentOrderPath, type PaymentOrderSource } from '../payment-order-notice';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
@@ -95,9 +95,14 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
   });
 
   it('tutarın kapsamı hesabın içeriğinden yazılır: "faiz ve giderler dahil" yalnız ikisi de varsa', () => {
-    const k = (principal: number, interest: number, expenses: number, ...turler: string[]) => amountScope({ principal, interest, expenses }, ['PRINCIPAL', ...turler]);
-    expect([k(100, 5, 7, 'EXPENSE'), k(100, 5, 0), k(100, 0, 7, 'ATTORNEY_FEE'), k(100, 0, 0), k(100, 5, 7, 'CHECK_PENALTY'), k(100, 5, 7, 'FEE', 'CONTRACTUAL_PENALTY'), k(0, 5, 0), k(0, 5, 7, 'YARGILAMA_GIDERI'), k(100, 5, 0, 'EXPENSE')])
+    const k = (principal: number, interest: number, expenses: number, feeParts?: { costs: number; others: number }) => amountScope({ principal, interest, expenses, ...(feeParts ? { feeParts } : {}) });
+    const [gider, diger] = [{ costs: 7, others: 0 }, { costs: 0, others: 7 }];
+    expect([k(100, 5, 7, gider), k(100, 5, 0), k(100, 0, 7, gider), k(100, 0, 0), k(100, 5, 7, diger), k(100, 5, 7, { costs: 3, others: 4 }), k(0, 5, 0), k(0, 5, 7, gider), k(100, 5, 0, { costs: 0, others: 0 })])
       .toEqual(['faiz ve giderler dahil', 'faiz dahil', 'giderler dahil', 'yalnız asıl alacaktan oluşan', 'faiz ve diğer alacaklar dahil', 'faiz, giderler ve diğer alacaklar dahil', 'yalnız faizden oluşan', 'faiz ve giderlerden oluşan', 'faiz dahil']);
+    // Ayrım bilinmiyor ya da toplamı tutmuyorsa gider denmez
+    expect([k(100, 5, 7), k(100, 5, 7, { costs: 9, others: 0 })]).toEqual(Array(2).fill('faiz ve diğer alacaklar dahil'));
+    const kalem = (type: string, amount: number) => ({ type, amount });
+    expect(feePartsOf([kalem('PRINCIPAL', 100), kalem('PRE_INTEREST', 5), kalem('EXPENSE', 1), kalem('FEE', 2), kalem('ATTORNEY_FEE', 4), kalem('YARGILAMA_GIDERI', 8), kalem('CHECK_PENALTY', 0), kalem('CONTRACTUAL_PENALTY', 16), kalem('TAX_KDV', 32)])).toEqual({ costs: 15, others: 48 });
     expect(new Set(AMOUNT_SCOPES).size).toBe(15);
     for (const key of ['HACIZ_BANKA', 'IHBARNAME_89_1', 'IHBARNAME_89_2', 'IHBARNAME_89_3', 'ALACAK_HACZI_TALEBI'] as const) for (const soz of AMOUNT_SCOPES) expect(officialText(key)).toContain(`"${soz}"`);
   });

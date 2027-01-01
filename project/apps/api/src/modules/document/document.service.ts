@@ -11,7 +11,7 @@ import { assertActiveClaim, resolveDocumentAmounts } from "./document-amounts";
 import { keepAmountsCalculation, readCaseDocumentAmounts, type CaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData, DocumentParty } from "./template.service";
 import { addressRows } from "@/common/f03-read-fields";
-import { debtorDocumentParty } from "./document-parties";
+import { debtorDocumentParty, hasDebtorStreet } from "./document-parties";
 import { executionOfficeTitle, fullAddressLine, pickDocumentDebtor } from "../template-engine/document-party";
 import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { amountScope, SALE_ASSET_KINDS, type SaleAssetKind } from "../template-engine/enforcement-letter-texts";
@@ -138,6 +138,11 @@ const SEIZURE_TARGETS = new Map<string, readonly [field: string, label: string] 
 /// <remarks>Çağrıldığı yerler: DocumentService.servedThirdParty().</remarks>
 const noticeThirdPartyType = (type: string): "BANKA" | "ISVEREN" | "KIRACI" | "DIGER" => (type === "BANKA" || type === "ISVEREN" || type === "KIRACI" ? type : "DIGER");
 
+/** Üçüncü kişinin adresi, ayrı yazılmış iliyle; il tek başına adres değildir. */
+/// <remarks>Çağrıldığı yerler: DocumentService.ihbarname89_1(), servedThirdParty().</remarks>
+const noticeAddress = ({ address, city }: { address?: unknown; city?: unknown }): string | undefined =>
+  (isText(address) ? fullAddressLine({ address, city: isText(city) ? city : undefined }) : undefined);
+
 /** Kime ve neye yazıldığı belli olmayan haciz müzekkeresi üretilmez (yer tutucu ya da boş muhatap basılmasın). */
 /// <remarks>
 /// Çağrıldığı yerler:
@@ -182,12 +187,20 @@ function externalClaimCurrency(value: unknown): Currency {
   return code as Currency;
 }
 
+const DEBTOR_LAWYER = "borçlu vekili";
+
 /** Belgenin yazmak zorunda olduğu taraf bilgisi; biri eksikse boş yer bırakılmaz, belge durur. */
 /// <remarks>Çağrıldığı yerler: DocumentService'in 89/1-2-3, taşınmaz haczi ve alacak haczi kapıları.</remarks>
 function assertAddresses(rows: ReadonlyArray<readonly [role: string, party: DocumentParty]>, document: string): void {
-  const missing = rows.filter(([, { address }]) => !isText(address)).map(([role, { name }]) => `${role} (${name})`);
+  const without = rows.filter(([, { address }]) => !isText(address));
+  const missing = without.map(([role, { name }]) => `${role} (${name})`);
   if (missing.length > 0) {
-    throw new BadRequestException({ code: "TARAF_ADRESI_EKSIK", message: `${document} üretilmedi: belgede yazılması zorunlu adres kayıtlı değil: ${missing.join(", ")}. Adresi kaydedip yeniden deneyin.`, eksikler: missing });
+    // Borçlu vekilinin adresi kayda değil, belge istenirken yazılır
+    const steps = [
+      ...(without.some(([role]) => role !== DEBTOR_LAWYER) ? ["Adresi (sokak ve numarayla) kaydedip yeniden deneyin."] : []),
+      ...(without.some(([role]) => role === DEBTOR_LAWYER) ? ['Borçlu vekilinin adresini "89 İhbarname" sekmesindeki "Borçlu vekilinin adresi" alanına yazın.'] : []),
+    ];
+    throw new BadRequestException({ code: "TARAF_ADRESI_EKSIK", message: `${document} üretilmedi: belgede yazılması zorunlu adres yok: ${missing.join(", ")}. ${steps.join(" ")}`, eksikler: missing });
   }
 }
 
@@ -196,7 +209,7 @@ function assertAddresses(rows: ReadonlyArray<readonly [role: string, party: Docu
 function assertNoticeParties({ creditors, debtor, lawyers, debtorLawyer }: LetterParties, thirdParty: DocumentParty): void {
   assertAddresses([
     ["üçüncü kişi", thirdParty], ...creditors.map((party) => ["alacaklı", party] as const), ...lawyers.map((party) => ["alacaklı vekili", party] as const),
-    ["borçlu", debtor], ...(debtorLawyer ? [["borçlu vekili", debtorLawyer] as const] : []),
+    ["borçlu", debtor], ...(debtorLawyer ? [[DEBTOR_LAWYER, debtorLawyer] as const] : []),
   ], "Haciz ihbarnamesi");
 }
 
@@ -295,12 +308,17 @@ export class DocumentService {
     if (printed && amounts.stop) throw amounts.stop.error;
     const linked = (caseData.caseClients ?? []).flatMap(({ client }) => (client ? [client] : []));
     const creditorRows = linked.length > 0 ? linked : caseData.client ? [caseData.client] : [];
-    const creditorNames = creditorRows.map((client) => ({ name: client.name || client.displayName || "Alacaklı", address: resolveClientAddress(client).line || undefined }));
+    const creditorNames = creditorRows.map((client) => {
+      const { line, street } = resolveClientAddress(client);
+      return { name: client.name || client.displayName || "Alacaklı", address: line || undefined, servable: isText(street) };
+    });
     const executionOffice = (caseData.executionOffice?.name && executionOfficeTitle(caseData.executionOffice)) || (caseData.metadata as any)?.executionOffice as string;
     const debtor = debtorDocumentParty(caseDebtor);
     const debtorLawyerName = isText(caseDebtor.debtorLawyerName) ? caseDebtor.debtorLawyerName.trim() : undefined;
     const parties: LetterParties = {
-      creditors: creditorNames.length > 0 ? creditorNames : [{ name: "Alacaklı" }], debtor, executionOffice,
+      // Yalnız il ya da ilçe tebliğe yarar adres değildir: kapı onu eksik sayar
+      creditors: creditorNames.length > 0 ? creditorNames.map(({ name, address, servable }) => ({ name, address: servable ? address : undefined })) : [{ name: "Alacaklı" }],
+      debtor: hasDebtorStreet(caseDebtor) ? debtor : { ...debtor, address: undefined }, executionOffice,
       lawyers: orderLawyersForSignature(caseData.lawyers).flatMap(({ lawyer: row }) => (row ? [{ name: formatLawyerTitled(`${row.name} ${row.surname}`, " "), address: isText(row.address) ? fullAddressLine(row) : undefined }] : [])),
       ...(debtorLawyerName ? { debtorLawyer: { name: formatLawyerTitled(debtorLawyerName, " "), address: isText(target?.debtorLawyerAddress) ? target.debtorLawyerAddress.trim() : undefined } } : {}),
     };
@@ -354,7 +372,7 @@ export class DocumentService {
         expenses: amounts.expenses,
         total: amounts.total,
         interestUntil: amounts.interestUntil,
-        ...(printed ? { scope: amountScope(amounts, amounts.claims.claimItems.map(({ type }) => type)) } : {}),
+        ...(printed ? { scope: amountScope(amounts) } : {}),
         ...(amounts.fx ? { fxLines: fxClaimLines(amounts.fx, amounts.currency) } : {}),
         ...(amounts.stop ? { interestUnavailableReason: amounts.stop.reason } : {}),
       },
@@ -566,17 +584,19 @@ export class DocumentService {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
+      city?: string;
     } & DocumentTarget,
     preview: boolean,
     tenantId?: string,
     actorUserId?: string,
   ): Promise<TDocumentDefinitions> {
     assertThirdPartyName(thirdPartyDetails);
+    const thirdParty = { ...thirdPartyDetails, address: noticeAddress(thirdPartyDetails) };
     const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId, undefined, actorUserId, thirdPartyDetails, preview, async (_amounts, parties) => {
       await this.assertLetterText("IHBARNAME_89_1", preview, tenantId);
-      assertNoticeParties(parties, thirdPartyDetails);
+      assertNoticeParties(parties, thirdParty);
     });
-    return this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
+    return this.templateService.getIhbarname89_1Template(data, thirdParty);
   }
 
   // 89/2 Haciz İhbarnamesi
@@ -651,7 +671,7 @@ export class DocumentService {
     if (block) throw new BadRequestException(block);
     const served = (previous: "89_1" | "89_2") => { const day = servedDayOf(record, previous); return day ? showDay(new Date(day)) : ""; }; // eksikse yukarıda durulur
     return {
-      name: record.name, identityNo: record.identityNo ?? undefined, address: record.address || undefined, type: noticeThirdPartyType(record.type),
+      name: record.name, identityNo: record.identityNo ?? undefined, address: noticeAddress(record), type: noticeThirdPartyType(record.type),
       firstServedOn: served("89_1"), secondServedOn: served("89_2"),
     };
   }

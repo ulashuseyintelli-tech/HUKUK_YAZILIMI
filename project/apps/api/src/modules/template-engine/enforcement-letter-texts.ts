@@ -35,13 +35,24 @@ const COMBINATIONS = [[false, false, false], [true, false, false], [false, true,
 /** Belgeye yazılabilen bütün kapsam sözleri; onay metninde hepsi görünür. */
 export const AMOUNT_SCOPES: readonly string[] = Object.freeze([...new Set([true, false].flatMap((principal) => COMBINATIONS.map((parts) => scopePhrase(principal, parts))))]);
 
-/** Belge tutarının kapsamı, dosya hesabının bölümlerinden ve kalem türlerinden. Yeni hesap yapmaz. */
+/** Asıl alacak ve faiz dışındaki borcun içeriği: takip gideri olan ve olmayan bölüm. */
+export interface FeeParts { readonly costs: number; readonly others: number }
+
+/** Ödeme görmemiş kalemlerde bu ayrım kalemin kendi tutarından okunur. */
+/// <remarks>Çağrıldığı yerler: readCaseDocumentAmounts() (motorun bakiye çıkarmadığı dosya).</remarks>
+export const feePartsOf = (items: ReadonlyArray<{ type: string; amount: number }>): FeeParts => {
+  const sum = (isCost: boolean) => items.reduce((total, { type, amount }) =>
+    total + (templateTotalsBucket(type) === 'fees' && EXPENSE_TYPES.has(String(type).toUpperCase()) === isCost ? amount : 0), 0);
+  return { costs: sum(true), others: sum(false) };
+};
+
+/** Belge tutarının kapsamı, dosya hesabının kalan tutarlarından; kapanmış kalem kapsama girmez. Yeni hesap yapmaz. */
 /// <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData().</remarks>
-export function amountScope(amounts: { principal: number; interest: number | null; expenses: number }, claimTypes: readonly string[]): string {
-  const others = claimTypes.map((type) => String(type).toUpperCase()).filter((type) => templateTotalsBucket(type) === 'fees');
-  const hasExpenses = amounts.expenses > 0 && others.some((type) => EXPENSE_TYPES.has(type));
-  const hasOther = amounts.expenses > 0 && (others.length === 0 || others.some((type) => !EXPENSE_TYPES.has(type)));
-  return scopePhrase(amounts.principal > 0, [Number(amounts.interest) > 0, hasExpenses, hasOther]);
+export function amountScope(amounts: { principal: number; interest: number | null; expenses: number; feeParts?: FeeParts }): string {
+  const { principal, interest, expenses, feeParts: parts } = amounts;
+  // Ayrım bilinmiyor ya da toplamı tutmuyorsa gider denmez: "diğer alacaklar" yazılır
+  const known = parts !== undefined && Math.abs(parts.costs + parts.others - expenses) < 0.01;
+  return scopePhrase(principal > 0, [Number(interest) > 0, known && parts.costs >= 0.01, known ? parts.others >= 0.01 : expenses > 0]);
 }
 
 const SCOPE_NOTE = `{kapsam}, tutarın içeriğine göre: ${AMOUNT_SCOPES.map((text) => `"${text}"`).join('; ')}.`;

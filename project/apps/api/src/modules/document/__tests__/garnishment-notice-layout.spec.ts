@@ -20,12 +20,15 @@ describe('89 ihbarnameleri tek sayfaya sığar', () => {
     expect(pdf.toString('latin1').match(/\/Type \/Page\b(?!s)/g)).toHaveLength(1);
   });
 
-  it.each(['getIhbarname89_1Template', 'getIhbarname89_2Template', 'getIhbarname89_3Template'] as const)('%s: çok taraflı dosya ikinci sayfaya geçse de kapanış bölünmez', async (ad) => {
-    const taraf = (name: string) => ({ name, address: ADRES });
-    const kalabalik = { ...data, creditors: [1, 2, 3].map((n) => taraf(`Sentetik Alacaklı ${n}`)), lawyers: [1, 2, 3].map((n) => taraf(`Av. Sentetik Vekil ${n}`)), debtorLawyer: taraf('Av. Sentetik Karşı Vekil') };
+  // Taraf listesi kapanış bloğunun dışındadır: içindeyken bir sayfayı aşan blok PDF'ten imzasıyla birlikte düşüyordu
+  it.each((['getIhbarname89_1Template', 'getIhbarname89_2Template', 'getIhbarname89_3Template'] as const).flatMap((ad) => [3, 60].map((sayi) => [ad, sayi] as const)))('%s: %i alacaklı ve aynı sayıda vekilde bütün taraflar yazılır, hesap ve imza ayrılmaz', async (ad, sayi) => {
+    const taraflar = (on: string) => Array.from({ length: sayi }, (_, i) => ({ name: `${on} ${i + 1}`, address: ADRES }));
+    const kalabalik = { ...data, creditors: taraflar('Sentetik Alacaklı'), lawyers: taraflar('Av. Sentetik Vekil'), debtorLawyer: { name: 'Av. Sentetik Karşı Vekil', address: ADRES } };
     const { pages } = extractPdfText(await (servis as unknown as { generatePdf(d: unknown): Promise<Buffer> }).generatePdf(belgeler[ad](kalabalik, ucuncu)));
-    const sayfa = (soz: string) => pages.findIndex((metin) => metin.replace(/\s+/g, '').includes(soz));
-    expect(sayfa('İmza-Mühür')).toBeGreaterThanOrEqual(0);
-    expect([sayfa('TARAFBİLGİLERİ'), sayfa('Av.SentetikKarşıVekil'), sayfa('IBAN:')]).toEqual(Array(3).fill(sayfa('İmza-Mühür')));
+    const sayfalar = pages.map((metin) => metin.replace(/\s+/g, ''));
+    const eksik = [...kalabalik.creditors, ...kalabalik.lawyers, kalabalik.debtorLawyer].filter(({ name }) => !sayfalar.join('').includes(`${name},Adres:`.replace(/\s+/g, '')));
+    expect(eksik).toEqual([]);
+    const son = sayfalar[sayfalar.length - 1];
+    expect([son.includes('İCRADAİRESİHESAPBİLGİLERİ'), son.includes('IBAN:'), son.includes('İmza-Mühür')]).toEqual([true, true, true]);
   });
 });

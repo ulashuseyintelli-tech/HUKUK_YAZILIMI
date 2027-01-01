@@ -340,13 +340,15 @@ const isTextPending = (tp: ThirdParty): boolean => Boolean(tp.noticeText && tp.n
 const trDay = (value?: string) => (value ? new Date(value).toLocaleDateString("tr-TR") : undefined);
 
 /** İhbarnameye yazılacak bilgiler; 89/2 ve 89/3 önceki ihbarnamelerin gününü de taşır. */
-const noticeBody = (tp: ThirdParty, stage: string): Record<string, unknown> => ({
+const noticeBody = (tp: ThirdParty, stage: string, debtorLawyerAddress: string): Record<string, unknown> => ({
   name: tp.name,
   address: tp.address || "",
+  city: tp.city || undefined,
   type: tp.type,
   identityNo: tp.identityNo,
   thirdPartyId: tp.id,
   ...(stage === "89_2" || stage === "89_3" ? { firstIhbarnameDate: trDay(tp.ihbarname89_1_date) } : {}),
+  ...(debtorLawyerAddress.trim() ? { debtorLawyerAddress: debtorLawyerAddress.trim() } : {}),
   ...(stage === "89_3" ? { secondIhbarnameDate: trDay(tp.ihbarname89_2_date) } : {}),
 });
 const NOTICE_LETTERS: Readonly<Record<string, CaseLetter | undefined>> = { "89_1": "ihbarname-89-1", "89_2": "ihbarname-89-2", "89_3": "ihbarname-89-3" };
@@ -355,9 +357,12 @@ interface ThirdPartyPanelProps {
   caseDebtorId: string;
   debtorName: string;
   caseId?: string; // Belge oluşturma için gerekli
+  /** Dosyada kayıtlı borçlu vekili; adresi kayıtta tutulmaz, ihbarname için burada yazılır. */
+  debtorLawyerName?: string | null;
 }
 
-export function ThirdPartyPanel({ caseDebtorId, debtorName, caseId }: ThirdPartyPanelProps) {
+export function ThirdPartyPanel({ caseDebtorId, debtorName, caseId, debtorLawyerName }: ThirdPartyPanelProps) {
+  const [debtorLawyerAddress, setDebtorLawyerAddress] = useState("");
   const [activeTab, setActiveTab] = useState<"89" | "dosya">("89");
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [externalCases, setExternalCases] = useState<ExternalCase[]>([]);
@@ -586,6 +591,13 @@ interface OcrExternalCaseResult {
         </div>
       ) : (
         <div className="space-y-3">
+          {debtorLawyerName?.trim() && (
+            <label className="block text-xs text-gray-700">
+              Borçlu vekilinin adresi
+              <input value={debtorLawyerAddress} onChange={(e) => setDebtorLawyerAddress(e.target.value)} className="mt-1 w-full rounded border px-2 py-1" />
+              <span className="text-gray-500">{debtorLawyerName.trim()}: ihbarnameye yazılması zorunludur. Kaydedilmez; her ihbarnamede yeniden yazın.</span>
+            </label>
+          )}
           {refreshFailed && <LoadErrorBox message="Liste yenilenemedi; aşağıdaki bilgiler eski olabilir." onRetry={refreshThirdParties} />}
           {thirdParties.map((tp) => {
             const Icon = ThirdPartyTypeIcons[tp.type] || Users;
@@ -764,7 +776,7 @@ interface OcrExternalCaseResult {
                       <LetterDownloadButtons
                         caseId={caseId}
                         letter={NOTICE_LETTERS[status.currentStage]!}
-                        body={noticeBody(tp, status.currentStage)}
+                        body={noticeBody(tp, status.currentStage, debtorLawyerAddress)}
                         filename={`${status.currentStage.replace("_", "-")}-ihbarname-${tp.name.substring(0, 20)}`}
                         label={`${status.currentStage.replace("_", "/")} Belgesi`}
                         disabled={missingNoticeDates(tp, status.currentStage).length > 0}

@@ -22,6 +22,16 @@ export function debtorDocumentParty(row: any): DocumentParty {
   };
 }
 
+/**
+ * Tebliğe yarar adres ister sokak bilgisi: yalnız il ya da ilçe kayıtlıysa borçlunun adresi yok sayılır.
+ *
+ * <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData() (89 ihbarnamelerinin adres kapısı).</remarks>
+ */
+export function hasDebtorStreet(row: any): boolean {
+  const { address } = effectiveDebtorAddress<any>(row, row.debtor.debtorAddresses);
+  return Boolean(address ? String(address.street ?? '').trim() : debtorDocumentParty(row).address?.trim());
+}
+
 export type PartyKey = 'creditor' | 'debtor';
 
 /**

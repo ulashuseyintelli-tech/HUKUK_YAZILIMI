@@ -399,11 +399,13 @@ export class TemplateService {
 
         ...this.garnishmentNoticeContent("89_1"),
 
+        // Taraf sayısı sınırsızdır: bölünmeyen bloğa girerse bir sayfayı aşan blok PDF'ten bütünüyle düşer
+        ...this.noticePartiesContent(data),
+
         // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
           stack: [
-            ...this.noticePartiesContent(data),
 
             // İcra Dairesi Hesap Bilgileri
             ...this.officeAccountContent(data),
@@ -472,11 +474,13 @@ export class TemplateService {
 
         ...this.garnishmentNoticeContent("89_2"),
 
+        // Taraf sayısı sınırsızdır: bölünmeyen bloğa girerse bir sayfayı aşan blok PDF'ten bütünüyle düşer
+        ...this.noticePartiesContent(data),
+
         // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
           stack: [
-            ...this.noticePartiesContent(data),
             ...this.officeAccountContent(data),
             NOTICE_GAP,
 
@@ -543,11 +547,13 @@ export class TemplateService {
 
         ...this.garnishmentNoticeContent("89_3"),
 
+        // Taraf sayısı sınırsızdır: bölünmeyen bloğa girerse bir sayfayı aşan blok PDF'ten bütünüyle düşer
+        ...this.noticePartiesContent(data),
+
         // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
           stack: [
-            ...this.noticePartiesContent(data),
             ...this.officeAccountContent(data),
             NOTICE_GAP,
 
@@ -599,18 +605,22 @@ export class TemplateService {
       "öteki dosyadaki alacak": this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency),
     };
 
-    const ownCase: Content[] = [
+    // Alacaklı satırı uzun olabilir (çok alacaklı): bölünmeyen kapanışa girmesin diye ayrı tablodadır
+    const ownCreditors: Content[] = [
       { text: "BİZİM DOSYA BİLGİLERİ:", style: "label" },
+      { table: { widths: ["35%", "65%"], body: [["Alacaklı:", data.creditor.name]] } },
+    ];
+    const ownDebt: Content[] = [
       {
         table: {
           widths: ["35%", "65%"],
           body: [
-            ["Alacaklı:", data.creditor.name],
             ["Borçlu:", data.debtor.name],
             ["Takip Tutarı:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
           ],
         },
       },
+      { text: "\n\n" },
     ];
     // İcra dairesinin hesabı kayıtlıysa belgenin son bilgi bölümüdür
     const officeAccount: Content[] = data.executionOfficeDetails?.iban ? [
@@ -663,13 +673,14 @@ export class TemplateService {
         },
         { text: "\n" },
 
-        ...(officeAccount.length > 0 ? [...ownCase, { text: "\n\n" }] : []),
+        ...ownCreditors,
+        ...(officeAccount.length > 0 ? ownDebt : []),
 
         // Son bilgi bölümü, son cümle ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
           stack: [
-          ...(officeAccount.length > 0 ? officeAccount : [...ownCase, { text: "\n\n" }]),
+          ...(officeAccount.length > 0 ? officeAccount : ownDebt),
           { text: "\n\n" },
           { text: RECEIVABLE_SEIZURE_LETTER.closing, margin: [0, 10, 0, 0] },
           { text: "\n\n" },

@@ -7,6 +7,7 @@ interface CaseDebtorLink {
   /** Dosyadaki borçlu kaydı (caseDebtorId); 89 kayıtları buna bağlıdır. */
   id: string;
   lifecycleStatus?: string;
+  debtorLawyerName?: string | null;
   debtor: { name: string; displayName?: string };
 }
 
@@ -44,7 +45,7 @@ export function ThirdPartyCard({ caseId, debtors }: { caseId: string; debtors: C
               </select>
             </label>
           )}
-          <ThirdPartyPanel key={selected.id} caseId={caseId} caseDebtorId={selected.id} debtorName={nameOf(selected)} />
+          <ThirdPartyPanel key={selected.id} caseId={caseId} caseDebtorId={selected.id} debtorName={nameOf(selected)} debtorLawyerName={selected.debtorLawyerName} />
         </div>
       )}
     </div>

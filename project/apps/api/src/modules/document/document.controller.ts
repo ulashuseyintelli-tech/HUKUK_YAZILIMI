@@ -274,6 +274,7 @@ export class DocumentController {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
+      city?: string;
     } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,

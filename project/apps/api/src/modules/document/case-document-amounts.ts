@@ -27,6 +27,7 @@ import {
   type FilingClaims,
 } from '../template-engine/filing-claims';
 import { readApprovedTexts } from '../template-engine/document-text-approval';
+import { feePartsOf, type FeeParts } from '../template-engine/enforcement-letter-texts';
 import { filedRowsOf, interestLinesOf, withFiledInterest } from '../template-engine/filing-interest-text';
 import { splitInterestDemand } from '../template-engine/split-interest-sentence';
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from '../template-engine/filing-output-gates';
@@ -48,6 +49,8 @@ export interface CaseDocumentAmounts {
   currency: string;
   principal: number;
   expenses: number;
+  /** `expenses` içindeki kalan gider ve kalan öteki alacak; yalnız BELGE_GUNU belgesinde. */
+  feeParts?: FeeParts;
   /** null: hesaplanamadı (0 değildir). */
   interest: number | null;
   total: number | null;
@@ -146,7 +149,7 @@ export async function readCaseDocumentAmounts(
     const { caseBalance } = deps;
     if (!caseBalance) {
       if (principal > 0 || requested.length > 0) return unknown(interestUnavailable('Faiz hesabı şu anda yapılamıyor.'));
-      return known(recordedInterest); // faiz istenmiyor: oran da motor da aranmaz
+      return { ...known(recordedInterest), feeParts: feePartsOf(claims.claimItems) }; // faiz istenmiyor: oran da motor da aranmaz
     }
     const balance = await caseBalance.computeCaseBalance(tenantId, caseRecord.id, today);
     if ((balance.allocationHolds ?? []).length > 0) {
@@ -178,9 +181,9 @@ export async function readCaseDocumentAmounts(
       if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
       // Kayıtlı takip sonrası faiz kalemi (POST_INTEREST) motorun işlettiği faizin kendisidir, ikinci kez yazılmaz
       const postRecorded = claims.claimItems.reduce((sum, item) => sum + (item.type === 'POST_INTEREST' ? item.amount : 0), 0);
-      return { ...known(recordedInterest - postRecorded + interest.total), calculation: { ...calculation, remainingDebt: null } };
+      return { ...known(recordedInterest - postRecorded + interest.total), feeParts: feePartsOf(claims.claimItems), calculation: { ...calculation, remainingDebt: null } };
     }
-    const { remainingDebt, remainingPrincipal, remainingInterest, totalClaim } = engine;
+    const { remainingDebt, remainingPrincipal, remainingInterest, totalClaim, remaining } = engine;
     if (remainingDebt === null || remainingPrincipal === null || remainingInterest === null || totalClaim === null) {
       return unknown(interestUnavailable(debtUnavailableReason(interest as ReportInterest) ?? UNVERIFIED_SPLIT_REASON));
     }
@@ -191,7 +194,7 @@ export async function readCaseDocumentAmounts(
     if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
     return {
       ...base, currency: printed, principal: remainingPrincipal, interest: remainingInterest, expenses: round2(remainingDebt - remainingPrincipal - remainingInterest),
-      total: remainingDebt, calculation: { ...calculation, remainingDebt },
+      feeParts: { costs: remaining.expense + remaining.fee + remaining.attorneyFee, others: remaining.other }, total: remainingDebt, calculation: { ...calculation, remainingDebt },
     };
   }
 

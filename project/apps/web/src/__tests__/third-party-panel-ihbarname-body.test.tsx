@@ -24,8 +24,25 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
 
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
     fireEvent.click(await screen.findByText(/89\/2 Belgesi/));
+    expect(screen.queryByLabelText(/Borçlu vekilinin adresi/)).toBeNull(); // kayıtlı vekil yok
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "Sentetik Banka", address: "Sentetik Sokak", type: "BANKA", thirdPartyId: "tp-1", firstIhbarnameDate: "01.02.2026" });
+  });
+
+  it.each(["89_1", "89_2", "89_3"])("%s: kayıtlı borçlu vekilinin adresi ve üçüncü kişinin ili isteğe girer", async (stage) => {
+    const gun = "2026-02-01T00:00:00.000Z";
+    const tp = { id: "tp-1", type: "BANKA", name: "Sentetik Banka", address: "Sentetik Sokak", city: "Sentetikil", ihbarname89_1_date: gun, ihbarname89_2_date: gun, ihbarnameStatus: { currentStage: stage } };
+    vi.mocked(api.get).mockImplementation((endpoint: string) =>
+      Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [tp] : [] }) as never,
+    );
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ message: "dur" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(window, "alert").mockImplementation(() => {});
+    render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" debtorLawyerName="Sentetik Vekil" />);
+    fireEvent.change(await screen.findByLabelText(/Borçlu vekilinin adresi/), { target: { value: " Vekil Sokak 77 " } });
+    fireEvent.click(screen.getByRole("button", { name: /Belgesi/ }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ address: "Sentetik Sokak", city: "Sentetikil", debtorLawyerAddress: "Vekil Sokak 77" });
   });
 
   it("belgedeki yasal metin onay bekliyorsa nedeni belge düğmesinin yanında yazar (S44)", async () => {

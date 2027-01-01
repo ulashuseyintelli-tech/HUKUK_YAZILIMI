@@ -10,6 +10,7 @@ import { buildScopeApp } from '../../../../test/p3-scope-world';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
+import { CollectionModule } from '../../collection/collection.module';
 import { PREVIEW_MARK, PREVIEW_NOTICE } from '../../template-engine/approval-preview';
 import type { DocumentTextKey } from '../../template-engine/document-text-registry';
 import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
@@ -91,10 +92,10 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.24, validFrom: day('2020-01-01'), validTo: SENTETIK_ORAN_SONU, source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: s } as never });
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890', address: 'Çınarlı Mah. No:7', city: 'İzmir' } as never })).id;
     await grantClientFinance(db, tenantId, admin, clientId);
-    lawyerId = (await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname: 'Örnekvekil', barNumber: '12345', barCity: 'İzmir', address: 'Büro Adresi 1' } as never })).id;
+    lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId: admin, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Örnekvekil', barNumber: '12345', barCity: 'İzmir', address: 'Büro Adresi 1' } as never })).id;
     hesapli = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir', bankName: 'Sentetik Kamu Bankası', branchName: 'Adliye Şubesi', iban: 'TR00 0000 0000 0000 0000 0000 77' } as never })).id;
     hesapsiz = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 8. İcra Müdürlüğü', city: 'İzmir' } as never })).id;
-    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule]);
+    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, CollectionModule]);
     app.useLogger(false);
   });
   afterAll(async () => { await app?.close(); await db?.$disconnect(); });
@@ -247,6 +248,43 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       }, ...IHBAR);
     });
 
+    it('yalnız ili ya da ilçesi kayıtlı alacaklı ve borçlu adressiz sayılır: 89/1-2-3 ve taşınmaz müzekkeresi durur', async () => {
+      const sonuc = async (res: request.Response) => ({ code: hata(res).code, message: hata(res).message });
+      const tasinmaz = { targetType: 'PROPERTY', targetDetails: { description: 'Sentetik ilçe 7774 ada 3 parsel' } };
+      await onayli(async () => {
+        const a = await dosya();
+        await adressizMuvekkil(a.id);
+        const { clientId: muvekkil } = await db.case.findUniqueOrThrow({ where: { id: a.id } });
+        await db.client.update({ where: { id: muvekkil! }, data: { city: 'İzmir', district: 'Konak' } });
+        const b = await dosya();
+        const { debtorId } = await db.caseDebtor.findUniqueOrThrow({ where: { id: b.borclular[0] } });
+        await db.debtorAddress.updateMany({ where: { debtorId }, data: { street: ' ' } });
+        for (const [{ id, borclular }, kim] of [[a, 'alacaklı (Sentetik Adressiz A.Ş.)'], [b, 'borçlu (Sentetik Borçlu Çelik & Oğulları Ltd. Şti.)']] as const) {
+          const thirdPartyId = await ucuncu(borclular[0]);
+          for (const n of [1, 2, 3]) {
+            const res = await ihbar(id, n, { thirdPartyId });
+            expect({ n, kim, status: res.status }).toEqual({ n, kim, status: 400 });
+            expect(await sonuc(res)).toEqual({ code: 'TARAF_ADRESI_EKSIK', message: expect.stringContaining(kim) });
+          }
+        }
+        const res = await post(`/documents/case/${a.id}/seizure-notice`, tasinmaz);
+        expect([res.status, (await sonuc(res)).code]).toEqual([400, 'TARAF_ADRESI_EKSIK']);
+      }, ...IHBAR, 'HACIZ_TASINMAZ');
+    });
+
+    it('üçüncü kişinin ayrı yazılmış ili adrese eklenir: 89/1 de istekten, 89/2 ve 89/3 te kayıttan', async () => {
+      const { id, borclular } = await dosya();
+      const thirdPartyId = await ucuncu(borclular[0]);
+      await db.thirdParty.update({ where: { id: thirdPartyId }, data: { city: 'Şanlıurfa' } });
+      await onayli(async () => {
+        for (const n of [1, 2, 3]) {
+          const res = await ihbar(id, n, { thirdPartyId, ...(n === 1 ? { city: 'Şanlıurfa' } : {}) });
+          expect({ n, status: res.status, adres: duz(extractPdfText(res.body).text).includes(duz('Sentetik Bulvar 9 / Şanlıurfa')) }).toEqual({ n, status: 201, adres: true });
+        }
+        expect(hata(await ihbar(id, 1, { address: '', city: 'Şanlıurfa' })).code).toBe('TARAF_ADRESI_EKSIK'); // il tek başına adres değildir
+      }, ...IHBAR);
+    });
+
     it('kayıtlı borçlu vekilinin adresi istekte bildirilmezse ihbarname durur; bildirilirse adı ve adresi yazılır', async () => {
       const { id, borclular } = await dosya();
       await db.caseDebtor.update({ where: { id: borclular[0] }, data: { debtorLawyerName: 'Sentetik Borçluvekili' } });
@@ -254,7 +292,8 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       await onayli(async () => {
         for (const n of [1, 2, 3]) {
           const yok = await ihbar(id, n, { thirdPartyId });
-          expect({ n, code: hata(yok).code, kim: hata(yok).message?.includes('borçlu vekili (Av. Sentetik Borçluvekili)') }).toEqual({ n, code: 'TARAF_ADRESI_EKSIK', kim: true });
+          expect({ n, code: hata(yok).code, kim: hata(yok).message?.includes('borçlu vekili (Av. Sentetik Borçluvekili)'), yol: /"Borçlu vekilinin adresi" alanına yazın/.test(hata(yok).message ?? ''), kayit: hata(yok).message?.includes('kaydedip') })
+            .toEqual({ n, code: 'TARAF_ADRESI_EKSIK', kim: true, yol: true, kayit: false });
           const res = await ihbar(id, n, { thirdPartyId, debtorLawyerAddress: 'Vekil Sokak 77' });
           const metin = duz(extractPdfText(res.body).text);
           expect({ n, status: res.status, ad: metin.includes(duz('Av. Sentetik Borçluvekili')), adres: metin.includes(duz('Vekil Sokak 77')) }).toEqual({ n, status: 201, ad: true, adres: true });
@@ -376,5 +415,64 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect(res.status).toBe(400);
     }, 'IHBARNAME_89_3');
     expect(await db.interestCalculationRecord.count({ where: { caseId: id } })).toBe(0);
+  });
+
+  describe('çok taraflı dosya', () => {
+    const SAYI = 60;
+    it.each(BELGELER.filter(([, uc]) => /^(ihbarname|alacak)/.test(uc)))('%s: 60 alacaklıda imza, hesap ve bütün adresler PDF te kalır, Word aynı metni taşır', async (_ad, uc, ham, anahtar) => {
+      // Hesabı kayıtlı olmayan dairede alacak haczi talebinin alacaklı satırı kapanışa en yakın yerdedir
+      const ihbarname = uc.startsWith('ihbarname');
+      const { id, borclular } = await dosya(ihbarname ? {} : { daire: hesapsiz });
+      const no = (n: number) => String(n).padStart(2, '0');
+      for (let n = 1; n <= SAYI; n += 1) {
+        const ad = `Sentetik Alacaklı ${no(n)} Uluslararası Sanayi ve Ticaret Anonim Şirketi`;
+        const { id: muvekkil } = await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: ad, displayName: ad, address: `Sentetik Uzun Mahalle Adı, Sentetik Organize Sanayi Bölgesi, Sentetik Cadde No:${no(n)}A Kat 4`, city: 'İzmir' } as never });
+        await grantClientFinance(db, tenantId, admin, muvekkil);
+        await db.caseClient.create({ data: { caseId: id, clientId: muvekkil } as never });
+      }
+      const govde = await govdeOf(uc, ham, borclular[0]);
+      await onayli(async () => {
+        const pdf = await post(`/documents/case/${id}/${uc}`, govde);
+        const word = await post(`/documents/case/${id}/${uc}/word`, govde);
+        expect([pdf.status, word.status]).toEqual([201, 201]);
+        const { text, pages } = extractPdfText(pdf.body);
+        const metin = duz(text);
+        expect(metin).toBe(duz(wordMetni(word.body)));
+        const sonSayfa = duz(pages[pages.length - 1]);
+        if (ihbarname) {
+          expect(Array.from({ length: SAYI }, (_, i) => no(i + 1)).filter((n) => !metin.includes(`CaddeNo:${n}AKat4`))).toEqual([]);
+          expect([sonSayfa.includes('IBAN:'), sonSayfa.includes('İmza-Mühür')]).toEqual([true, true]); // hesap ve imza ayrılmaz
+        } else {
+          expect(Array.from({ length: SAYI }, (_, i) => no(i + 1)).filter((n) => metin.split(`SentetikAlacaklı${n}`).length < 3)).toEqual([]); // metinde ve dosya bilgisinde
+          expect([sonSayfa.includes(duz('Gereğini saygılarımla arz ederim.')), sonSayfa.includes('12345')]).toEqual([true, true]);
+        }
+      }, anahtar);
+    });
+  });
+
+  describe('tutarın kapsamı kalan borçtan okunur', () => {
+    const kalem = (caseId: string, itemType: string, amount: number) => db.claimItem.create({ data: {
+      tenantId, caseId, itemType, status: 'ACTIVE', originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: itemType, dueDate: day('2026-01-20'), issueDate: day('2026-01-20'),
+      interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin, noInterestConfirmedAt: new Date(),
+    } as never });
+    it.each<[string, number, Array<[string, number]>, string]>([
+      ['masrafın tamamı ödendi, diğer alacak duruyor', 100, [['EXPENSE', 100], ['OTHER', 50]], 'faiz ve diğer alacaklar dahil'],
+      ['masrafın tamamı ödendi, cezai şart duruyor', 100, [['EXPENSE', 100], ['CONTRACTUAL_PENALTY', 50]], 'faiz ve diğer alacaklar dahil'],
+      ['masrafın bir kısmı ödendi', 40, [['EXPENSE', 100], ['OTHER', 50]], 'faiz, giderler ve diğer alacaklar dahil'],
+      ['masraf ve diğer alacağın tamamı ödendi', 150, [['EXPENSE', 100], ['OTHER', 50]], 'faiz dahil'],
+      ['ödeme yok, çek tazminatının tutarı sıfır', 0, [['EXPENSE', 100], ['CHECK_PENALTY', 0]], 'faiz ve giderler dahil'],
+    ])('%s', async (_ad, odeme, kalemler, kapsam) => {
+      const { id, borclular } = await dosya();
+      await db.claimItem.updateMany({ where: { caseId: id }, data: { interestAccrualStatus: 'ACCRUES', noInterestReason: null, interestStartDate: day('2026-02-01'), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' } as never });
+      for (const [tur, tutar] of kalemler) await kalem(id, tur, tutar);
+      if (odeme > 0) {
+        const tahsilat = await request(app.getHttpServer()).post('/collections').set('x-test-user-id', admin).send({ caseId: id, idempotencyKey: randomUUID(), caseDebtorId: borclular[0], amount: odeme, currency: 'TRY', type: 'BANK_TRANSFER', date: '2026-02-01', sourceType: 'MANUAL' });
+        expect(tahsilat.status).toBe(201);
+      }
+      await onayli(async () => {
+        const res = await post(`/documents/case/${id}/seizure-notice`, { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } });
+        expect({ status: res.status, soz: duz(extractPdfText(res.body).text).match(/Borçlunun(.*?)₺/)?.[1] }).toEqual({ status: 201, soz: duz(kapsam) });
+      }, 'HACIZ_BANKA');
+    });
   });
 });
