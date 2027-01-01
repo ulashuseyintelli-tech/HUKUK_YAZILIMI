@@ -17,7 +17,7 @@ import { PrismaClient } from '@prisma/client';
 import * as AdmZip from 'adm-zip';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
-import { SABIT_METINLER, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { DEGISKEN_METINLER, SABIT_METINLER, metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
 import { tebligliUcuncuKisi, ucuncuKisiNo } from '../../../../test/tebligli-ucuncu-kisi';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
@@ -765,6 +765,43 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
         await db.rateSchedule.delete({ where: { id: esit } });
         await db.rateSchedule.update({ where: { id: rateIds.avans3975 }, data: { validTo: SENTETIK_ORAN_SONU } });
       }
+    });
+
+    describe('bitiş günü, dönemli oran ve kalem farkı (cümleleri onaylı büro)', () => {
+      beforeAll(() => metinOnayla(db, t.a, admin.a, ...DEGISKEN_METINLER));
+      afterAll(() => metinOnayiniGeriAl(db, t.a, admin.a, ...DEGISKEN_METINLER));
+      const cizelge = (...oranlar: number[]) => oranlar.map((annualRatePercent, i) => ({ kind: 'AKDI', currency: 'TRY', validFrom: ['2026-08-15', '2026-11-01'][i], validTo: i < oranlar.length - 1 ? '2026-10-31' : null, annualRatePercent, sourceReference: 'Sentetik sözleşme m. 5' }));
+      const akdi = (...oranlar: number[]): ItemInput => ({ amount: 777.43, type: 'SABIT', code: 'CONTRACTUAL', rate: oranlar[0], schedule: cizelge(...oranlar) });
+
+      it.each<[string, ItemInput[], object, object, string, string]>([
+        ['bitiş günü eklendi', [legal({ amount: 777.43 })], {}, { interestEndDate: day('2026-12-01') }, `faiz isteği (takip talebi: ${YASAL}`, `bugün: ${YASAL}, 01.12.2026 gününe kadar)`],
+        ['bitiş günü kaldırıldı', [legal({ amount: 777.43, end: '2026-12-01' })], {}, { interestEndDate: null }, `faiz isteği (takip talebi: ${YASAL}, 01.12.2026 gününe kadar`, `bugün: ${YASAL})`],
+        ['bitiş günü değişti', [legal({ amount: 777.43, end: '2026-12-01' })], {}, { interestEndDate: day('2027-06-01') }, `faiz isteği (takip talebi: ${YASAL}, 01.12.2026 gününe kadar`, `bugün: ${YASAL}, 01.06.2027 gününe kadar)`],
+        ['sonraki dönemin oranı değişti', [akdi(30, 35)], {}, { interestRateSchedule: cizelge(30, 60) }, 'faiz isteği (takip talebi: 777,43 TRY (%30, 01.11.2026 gününden %35) için ', 'bugün: 777,43 TRY (%30, 01.11.2026 gününden %60) için '],
+        ['sonraki dönem eklendi', [akdi(30)], {}, { interestRateSchedule: cizelge(30, 35) }, 'faiz isteği (takip talebi: 777,43 TRY (%30) için ', 'bugün: 777,43 TRY (%30, 01.11.2026 gününden %35) için '],
+        ['sonraki dönem kaldırıldı', [akdi(30, 35)], {}, { interestRateSchedule: cizelge(30) }, 'faiz isteği (takip talebi: 777,43 TRY (%30, 01.11.2026 gününden %35) için ', 'bugün: 777,43 TRY (%30) için '],
+        ['yan kalemin türü değişti', [legal({ amount: 777.43 }), recorded('YARGILAMA_GIDERI', 77)], { itemType: 'YARGILAMA_GIDERI' }, { itemType: 'ATTORNEY_FEE' }, 'alacak kalemi (takip talebi: Yargılama Gideri 77,00 TRY', 'bugün: Vekalet Ücreti 77,00 TRY)'],
+        ['vade değişti', [legal({ amount: 777.43, due: '2026-05-01' })], {}, { dueDate: day('2026-06-01') }, 'alacak kalemi (takip talebi: Asıl Alacak (01.05.2026) 777,43 TRY', 'bugün: Asıl Alacak (01.06.2026) 777,43 TRY)'],
+      ])('%s', async (_ad, kalemler, hangisi, degisiklik, eski, yeni) => {
+        for (const [tur, ek] of [['odeme-emri', {}], ['icra-emri', { proceedingType: 'JUDGMENT_ENFORCEMENT' }]] as const) {
+          const caseId = await mkCase('a', FILED, kalemler, ek);
+          expect((await takip(caseId)).status).toBe(200);
+          expect(new Set(await emirler(caseId, tur))).toEqual(new Set([200]));
+          await db.claimItem.updateMany({ where: { caseId, ...hangisi }, data: degisiklik as never });
+          for (const emir of await emirler(caseId, tur)) expect({ tur, emir }).toEqual({ tur, emir: { code: 'TAKIP_TALEBI_DEGISTI', farklar: [expect.stringContaining(eski)] } });
+          for (const emir of (await emirler(caseId, tur)) as Array<{ farklar: string[] }>) expect(emir.farklar[0]).toContain(yeni);
+          expect((await takip(caseId)).status).toBe(200);
+          expect(new Set(await emirler(caseId, tur))).toEqual(new Set([200]));
+        }
+      });
+
+      it('aynı oranların bölünmüş yazılışı emri durdurmaz', async () => {
+        const caseId = await mkCase('a', FILED, [akdi(30, 35)]);
+        expect((await takip(caseId)).status).toBe(200);
+        const [ilk, son] = cizelge(30, 35);
+        await db.claimItem.updateMany({ where: { caseId }, data: { interestRateSchedule: [ilk, { ...son, validTo: '2026-12-31' }, { ...son, validFrom: '2027-01-01', sourceReference: 'Sentetik ek protokol' }] } });
+        expect(await emirler(caseId)).toEqual([200, 200, 200, 200]);
+      });
     });
 
     it('faiz bilgisi hiç tutulmamış eski hesap kaydı fark sayılmaz; aynı isteğin başka yazılışı da fark değildir', async () => {
