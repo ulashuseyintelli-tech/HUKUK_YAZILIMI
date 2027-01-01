@@ -24,11 +24,15 @@ const JOINT = String.raw`\s:=()\[\]\u2012-\u2015\u2212-`;
 /** Aradaki sözcük. Ayırıcıyla ortak karakteri yalnız iç tiredir ve sayısı sınırlıdır: uzun girdide süre büyümez. */
 const WORD = String.raw`[^.!?${JOINT}]+(?:-[^.!?${JOINT}]+){0,2}`;
 const GAP = `[${JOINT}]+`;
-const TAIL = String.raw`(?:[.,]\d)?(?![\d/:-]|[.,]\d)${NOT_MONEY_UNIT}(?!\s*(?:klasor|koli|kutu|evrak|belge|dosya(?!\s+alaca))(?![a-z]))`;
-/** Yıla benzeyen sayı ("Kalan 2000"). Tutar mı yıl mı olduğu belirsizse gizlenir; "2025'ten", "Mayıs 2025" ve "2025 yılı" yıldır. */
-const YEAR_LIKE = String.raw`(?<!(?:ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik)\s)(?:19|20)\d\d(?!['\u2019][dt][ae]|\s*(?:dosya|evrak|belge)l[ae]r)${TAIL}`;
-/** Yıl, tarih, esas numarası ya da birimli sayının parçası olmayan, sıfırla başlamayan, en az üç haneli çıplak sayı; tek haneli kuruş ("777.4") olabilir. */
-const NUMBER = String.raw`(?!0|(?:19|20)\d\d(?!\d))\d{3,}${TAIL}`;
+const TAIL = String.raw`(?:[.,]\d)?(?![\d/:-]|[.,]\d)${NOT_MONEY_UNIT}(?!\s*(?:klasor|koli|kutu|evrak|belge|dosya(?!\s+alaca)|ada|parsel)(?![a-z]))`;
+/** Yıla benzeyen sayı ("Kalan 2000"). Tutar mı yıl mı olduğu belirsizse gizlenir; "2025'ten", "Mayıs 2025", "2025 yılı", "2025 tarihli", "2025 kalan evrak" yıldır. */
+const YEAR_LIKE = String.raw`(?<!(?:ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik|durusma)\s)(?:19|20)\d\d(?!['\u2019][dt][ae]|\s*(?:dosya|evrak|belge)l[ae]r|\s+tarihli|\s+kalan\s+(?:evrak|belge|dosya(?!\s+alaca)|is(?:ler[a-z]*)?(?![a-z])))${TAIL}`;
+/** Yıl, tarih, esas numarası ya da birimli sayının parçası olmayan, sıfırla başlamayan, en az üç haneli çıplak sayı; tek haneli kuruş ("777.4") ve boşluklu binlik ("45 000") olabilir. */
+const NUMBER = String.raw`(?:(?!0|(?:19|20)\d\d(?!\d))\d{3,}|[1-9]\d{0,2}(?:\s\d{3}){1,3}(?!\s\d{3}(?!\d)))${TAIL}`;
+/** Sayıya gelen iyelik / belirtme eki ("45000'i", "45000'im"); "2025'ten", "2026'ya", "2025'in" bu değildir. */
+const SUFFIX = String.raw`(?:['\u2018\u2019]?[ys]?[iu](?:m|mi|mu|miz|ni|nu)?(?![a-z]))?`;
+/** Yıla benzeyen sayı ile "kalan / kaldı" arasında onu tutar olmaktan çıkarmayan sözcük. */
+const FILLER = String.raw`(?:(?:daha|miktar[a-z]*|toplam[a-z]*|sadece|yalniz(?:ca)?|hala|net|tam)${GAP}){0,2}`;
 /** "Randevu / evrak alacağım" almak eylemidir, alacak değildir. "Belgede / evraktaki alacağım" ve "dosya alacağım" mali kalır. */
 const TAKEN = String.raw`(?<!(?<![a-z])(?:randevu|evrak|belge|dilekce|tebligat|vekaletname|fotokopi)(?:l[ae]r)?(?:imiz|im|m)?(?:y?[iu])?\s{1,3})`;
 const CLAIM = String.raw`${TAKEN}alaca[gk](?!li)[a-z]*`;
@@ -36,18 +40,18 @@ const REMAINING = String.raw`kalan(?:i(?:m|n|miz|niz|mi|ni)?)?`;
 /** "45000 kaldı / kalmış"; "kaldırın" ve kişi çekimi ("305'te kaldım") değildir. */
 const LEFT = String.raw`(?:kaldi(?:lar|ysa)?|kalmis(?:lar|ti|tir|sa)?|kaliyor(?:du|mus)?|kalir|kalacak(?:ti|tir|mis)?|kalmakta(?:dir|ydi)?)(?![a-z])`;
 /** Süre tutar değildir ("100 saat kaldı"). */
-const NOT_DURATION = String.raw`(?!\s*(?:saat|dakika|saniye|hafta|ay(?![a-z])))`;
+const NOT_DURATION = String.raw`(?!\s*(?:saat|dakika|saniye|hafta|ay(?![a-z])|(?:dk|sn|m)(?![a-z])))`;
 const PORTAL_AMOUNT = new RegExp([
   // "777.43"; yıl.ay ("2025.11") ve saat / gün.ay olabilecek iki haneli sayı ("14.30", "12.05") tutar sayılmaz
   String.raw`(?<![\d.,/:-])(?!(?:19|20)\d\d\.(?:0[1-9]|1[0-2])(?!\d))\d{3,}\.\d{2}(?![\d/]|[.,]\d)${NOT_MONEY_UNIT}`,
   // Tire yalnız "kalan / alacak" sözcüğünün hemen ardındaysa ayırıcıdır: "E-12345" belge numarasıdır
   String.raw`(?<![a-z])(?:${REMAINING}|${CLAIM}(?!\s+kisi))(?![a-z])(?:[${JOINT}]*|${GAP}(?:${WORD}${GAP}){1,2})(?<![\d.,/]|\d[:-]|(?<!(?:kalan|alaca[gk])[a-z]{0,9})[a-z]-)${NUMBER}`,
-  String.raw`(?<![\d.,/:-])${NUMBER}${GAP}(?:${WORD}${GAP})?(?<![a-z])(?:${REMAINING}|${CLAIM})(?![a-z])`,
-  String.raw`(?<![\d.,/:-])${NUMBER}${NOT_DURATION}${GAP}(?:${WORD}${GAP})?(?<![a-z])${LEFT}`,
+  String.raw`(?<![\d.,/:-])${NUMBER}${SUFFIX}${GAP}(?:${WORD}${GAP})?(?<![a-z])(?:${REMAINING}|${CLAIM})(?![a-z])`,
+  String.raw`(?<![\d.,/:-])${NUMBER}${NOT_DURATION}${SUFFIX}${GAP}(?:${WORD}${GAP})?(?<![a-z])${LEFT}`,
   String.raw`(?<![a-z])${LEFT}${GAP}${NUMBER}${NOT_DURATION}`,
-  // Yıla benzeyen sayı yalnız sözcüğe bitişikse tutar sayılır: "2026 başında kalan işler" açık kalır
-  String.raw`(?<![a-z])(?:${REMAINING}|${CLAIM}(?!\s+kisi)|${LEFT})(?![a-z])[${JOINT}]*${YEAR_LIKE}`,
-  String.raw`(?<![\d.,/:-])${YEAR_LIKE}${GAP}(?:${REMAINING}|alacag[a-z]*|${LEFT})(?![a-z])`,
+  // Yıla benzeyen sayı yalnız sözcüğe bitişikse ya da arada "daha / miktar" gibi bir sözcük varsa tutar sayılır: "2026 başında kalan işler" açık kalır
+  String.raw`(?<![a-z])(?:${REMAINING}|${CLAIM}(?!\s+kisi)|${LEFT})(?![a-z])[${JOINT}]*${FILLER}${YEAR_LIKE}`,
+  String.raw`(?<![\d.,/:-])${YEAR_LIKE}${SUFFIX}${GAP}${FILLER}(?:${REMAINING}|alacag[a-z]*|${LEFT})(?![a-z])`,
 ].join("|"));
 
 /** Numaranın yerine geçen tek hane: tutar sayılmaz, ama ardında "bin" ya da para birimi varsa ("Dosya_250_bin") ortak ölçü onu yine tanır. */
@@ -58,8 +62,10 @@ const REFERENCE = [
   PHONE,
   String.raw`(?<![\d.,/])[1-9]\d{10}(?:\d\d)?(?!\d|[.,]\d)`,
   String.raw`(?<![a-z])(?:no|numara[a-z]{0,6}|esas|oda|barkod[a-z]{0,6})[\s:]{0,3}\d+(?:[/-]\d+)*`,
-  // Yalın "dosya 12345": "Dosya 45000 alacak görünüyor" ve "Kalan dosya 45000" mali kalır
-  String.raw`(?<![a-z])(?<!kalan\s)dosya[\s:]{1,3}\d+(?![\d/-]|\s+alaca(?!k\s+dava))`,
+  // Yalın "dosya 12345": "Dosya 45000 alacak görünüyor", "Dosya 45000 kaldı" ve "Kalan dosya 45000" mali kalır
+  String.raw`(?<![a-z])(?<!kalan\s)dosya[\s:]{1,3}\d+(?![\d/-]|\s+alaca(?!k\s+dava)|${SUFFIX}${GAP}${FILLER}(?:${LEFT}|kalan(?![a-z]|\s+(?:evrak|belge|dosya|is(?![a-z])|isler))))`,
+  // Taşınmaz ve salon numarası kısadır: "Daire 45000 kaldı" mali kalır
+  String.raw`(?<![a-z])(?<!kalan\s)(?:(?:ada|parsel)[\s:]{1,3}\d{1,5}|(?:salon|daire)[\s:]{1,3}\d{1,3})(?!\d|[.,]\d|\s+alaca(?!k\s+dava))`,
 ];
 const MESSAGE_REFERENCE = new RegExp(REFERENCE.join("|"), "g");
 /** Belge adında dava / dilekçe sözcüğünün ardındaki ve barkod sözcüğünün önündeki sayı da numaradır; iletide bunlar tutar olabilir. */
@@ -67,8 +73,12 @@ const NAME_REFERENCE = new RegExp([...REFERENCE, String.raw`(?<![a-z])(?:dava|di
 /** Adın özgün yazımında aranır: tarih (ve saat) damgası, "2025-1234" esas numarası. */
 const NAME_STAMP = /(?<!\d)(?:19|20)\d\d(?:([-_.]?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:[-_ ]?(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)?|-\d{1,6})(?!\d)/g;
 
+/** Araç plakası ("34 ABC 123"). Özgün yazımda aranır; tümü büyük harfli metinde sözcükten ayırt edilemez, sayı açık kalıp gizlenir. */
+const PLATE = /(?<![\p{L}\d.,])(?:0[1-9]|[1-7]\d|8[01])[\s_-]?(?!(?:AY|VE|DE|DA|EK|YIL|TAM|NET|SON|VAR|TEK|TL|TRY|USD|EUR|GBP|CHF)(?![A-Z]))(?:[A-PR-VYZ][\s_-]?\d{4,5}|[A-PR-VYZ]{2}[\s_-]?\d{3,4}|[A-PR-VYZ]{3}[\s_-]?\d{2,3})(?![\p{L}\d]|[.,]\d)/gu;
+const withoutPlate = (text: string): string => (/\p{Ll}/u.test(text) ? text.replace(PLATE, MASK) : text);
+
 const hasPortalAmount = (text: string, reference: RegExp): boolean =>
-  [withoutTags(text, ""), text].some((variant) => PORTAL_AMOUNT.test(plainText(variant).replace(reference, MASK)));
+  [withoutTags(text, ""), text].some((variant) => PORTAL_AMOUNT.test(plainText(withoutPlate(variant)).replace(reference, MASK)));
 
 const describesPortalFinance = (text: string | null): boolean => !!text && (describesFinance(text) || hasPortalAmount(text, MESSAGE_REFERENCE));
 
@@ -82,7 +92,7 @@ const spacedName = (name: string): string => name.normalize("NFC")
 
 const describesName = (name: string): boolean => {
   const unstamped = name.replace(NAME_STAMP, MASK);
-  const spaced = plainText(spacedName(unstamped)).replace(NAME_REFERENCE, MASK);
+  const spaced = plainText(spacedName(withoutPlate(unstamped))).replace(NAME_REFERENCE, MASK);
   return describesFinance(name, spaced) || JOINED_NAME.test(spaced) || PORTAL_AMOUNT.test(spaced) || hasPortalAmount(unstamped, NAME_REFERENCE);
 };
 

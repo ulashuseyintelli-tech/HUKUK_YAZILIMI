@@ -171,10 +171,28 @@ export class ESignService {
       await this.updateLogEntry(logEntry.id, result);
     } catch (error: any) {
       this.logger.error(`E-imza sonucu kayda yazılamadı: ${logEntry.id}`, error);
-      const track = result.success ? ` Belgeyi yeniden imzalatmayın.${result.transactionId ? ` İşlem numarası: ${result.transactionId}` : ''}` : '';
+      const number = result.transactionId;
+      const queryable = !!number && (await this.keepTransactionId(logEntry.id, number));
+      const trackNumber = number ? ` İşlem numarası: ${number}${queryable ? '' : '. Bu numara buradan sorgulanamaz; imzayı sağlayıcının kendi ekranından izleyin.'}` : '';
+      const track = result.success ? ` Belgeyi yeniden imzalatmayın.${trackNumber}` : '';
       return { ...result, recordWarning: `E-imza sonucu kayda yazılamadı.${track}` };
     }
     return result;
+  }
+
+  /**
+   * Sonuç yazılamadıysa yalnız işlem numarası yazılır: kayıt bekliyor kalır, durum sorgusu onu bulur ve sonuçlandırır.
+   *
+   * <remarks>Çağrıldığı yerler: ESignService.requestSignature().</remarks>
+   */
+  private async keepTransactionId(logId: string, transactionId: string): Promise<boolean> {
+    try {
+      await this.prisma.esignLog.update({ where: { id: logId }, data: { transactionId } });
+      return true;
+    } catch (error: any) {
+      this.logger.error(`E-imza işlem numarası kayda yazılamadı: ${logId}`, error);
+      return false;
+    }
   }
 
   private requireProvider(): ESignProvider {

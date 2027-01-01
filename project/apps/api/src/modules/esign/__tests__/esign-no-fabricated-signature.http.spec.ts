@@ -16,7 +16,8 @@ const REAL = { ESIGN_API_URL: 'https://imza.test.invalid', ESIGN_API_KEY: 'sente
 describe('E-imza — imza, durum ve doğrulama uydurulmaz', () => {
   let app: INestApplication | undefined;
   let rows: { status: string; provider: string; tenantId?: string; transactionId?: string; signedAt?: Date; completedAt?: Date; errorCode?: string; errorMessage?: string }[];
-  let writeFails = false;
+  /** 'sonuc': yalnız sonucun tamamını yazan güncelleme düşer. */
+  let writeFails: boolean | 'sonuc' = false;
   let errorLog: unknown[];
   const nodeEnv = process.env.NODE_ENV;
   const realFetch = global.fetch;
@@ -27,7 +28,7 @@ describe('E-imza — imza, durum ve doğrulama uydurulmaz', () => {
       create: async ({ data }: any) => { rows.push({ ...data }); return { id: String(rows.length - 1) }; },
       update: async ({ where, data }: any) => {
         // Prisma gibi: geçersiz tarih ya da bağlantı hatası, sunucu yolunu da içeren ham iletiyle düşer.
-        if (writeFails || (data.signedAt && Number.isNaN(data.signedAt.getTime()))) throw new Error('Invalid `this.prisma.esignLog.update()` invocation in D:\\sunucu\\esign.service.ts');
+        if (writeFails === true || (writeFails && data.status) || (data.signedAt && Number.isNaN(data.signedAt.getTime()))) throw new Error('Invalid `this.prisma.esignLog.update()` invocation in D:\\sunucu\\esign.service.ts');
         return Object.assign(rows[Number(where.id)], data);
       },
       updateMany: async ({ where, data }: any) => {
@@ -156,6 +157,26 @@ describe('E-imza — imza, durum ve doğrulama uydurulmaz', () => {
     const body = await sign('etugra', { basarili: true, islemId: 'T-1', imzaliPdf: 'UERG' });
     expect(body).toMatchObject({ success: true, status: 'SIGNED', signedDocument: 'UERG', transactionId: 'T-1', recordWarning: expect.stringContaining('kayda yazılamadı') });
     expect(JSON.stringify(body)).not.toMatch(/prisma|sunucu|esign\.service/i);
+  });
+
+  it('sonuç yazılamazsa işlem numarası ayrıca yazılır: kullanıcıya verilen numara sorgulanabilir ve kayıt sorguyla sonuçlanır', async () => {
+    writeFails = 'sonuc';
+    const body = await sign('eguven', { success: true, transactionId: 'T-9' });
+    expect(body.recordWarning).toBe('E-imza sonucu kayda yazılamadı. Belgeyi yeniden imzalatmayın. İşlem numarası: T-9');
+    writeFails = false;
+    providerAnswers({ status: 'SIGNED', signedDocument: 'UERG' });
+    const status = await request(app!.getHttpServer()).get('/esign/status/T-9');
+    expect([status.status, status.body.status]).toEqual([200, 'SIGNED']);
+    expect(rows).toEqual([expect.objectContaining({ status: 'SUCCESS', transactionId: 'T-9' })]);
+  });
+
+  it('işlem numarası da yazılamazsa uyarı numaranın buradan sorgulanamayacağını söyler', async () => {
+    writeFails = true;
+    const body = await sign('eguven', { success: true, transactionId: 'T-9' });
+    expect(body).toMatchObject({ success: true, status: 'PENDING', transactionId: 'T-9' });
+    expect(body.recordWarning).toContain('Belgeyi yeniden imzalatmayın. İşlem numarası: T-9');
+    expect(body.recordWarning).toContain('buradan sorgulanamaz; imzayı sağlayıcının kendi ekranından izleyin');
+    expect((await request(app!.getHttpServer()).get('/esign/status/T-9')).status).toBe(404);
   });
 
   const STATUS_ANSWERS: [string, string, object, object][] = [
