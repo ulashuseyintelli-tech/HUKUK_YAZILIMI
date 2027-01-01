@@ -24,6 +24,8 @@
  * Dayanak: RECEIVABLE-GOVERNANCE REC-FX-002 (yetkili kur sözleşmesi olmadan çevirme yok), REC-FEE-003 (eksik hukuki /
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
+import { DueCanonicalViewUnsafeError, type DueCanonicalUnsafeCode } from '@/modules/case/due-canonical-overlay';
+import { readCasePrincipal, type CaseDebtDue, type CaseDebtItem } from './case-principal';
 import {
   describeExpenseBasisCurrencies,
   OPENING_EXPENSE_TARIFF_CURRENCY,
@@ -84,13 +86,33 @@ export type StageExpenseBasisDecision = OpeningExpenseBasisCalculable | StageExp
  *
  * <remarks>
  * Çağrıldığı yerler:
- * - evaluateStageExpenseBasis()
+ * - evaluateStageExpenseBasis(), stageBasisUnreadable()
  * </remarks>
  */
 export function basisDependentItemsOfTemplate(template: StageExpenseTemplate): OpeningExpenseNotCalculableItem[] {
   return template.items
     .filter((item) => !BASIS_INDEPENDENT_CALCULATORS.has(item.calculator))
     .map((item) => ({ itemCode: item.code, label: item.label }));
+}
+
+/**
+ * Asıl alacağın borç satırıyla bağı okunamıyorsa oranlı kalemi olan aşama seti oluşturulmaz: aynı borca bağlı iki kalem toplanırsa
+ * harç iki kat çıkar. Oranlı kalemi olmayan set (yeniden tebligat) etkilenmez. Engel yoksa null.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.createStageExpenseSet() (yazım) ve getAutomaticExpenseSetStatus() (durum)</remarks>
+ */
+export function stageBasisUnreadable(
+  template: StageExpenseTemplate,
+  caseItem: { id?: string; dues?: CaseDebtDue[]; claimItems?: CaseDebtItem[] },
+): { code: DueCanonicalUnsafeCode; message: string } | null {
+  if (basisDependentItemsOfTemplate(template).length === 0) return null;
+  try {
+    readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
+    return null;
+  } catch (error) {
+    if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
+    return { code: error.code, message: `${template.name} talebi oluşturulmadı. ${error.message}` };
+  }
 }
 
 /**

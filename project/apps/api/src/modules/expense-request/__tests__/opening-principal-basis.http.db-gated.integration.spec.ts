@@ -23,6 +23,7 @@ import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 import { TariffModule } from '../../tariff/tariff.module';
 import { UyapModule } from '../../uyap/uyap.module';
+import { automationExpenseSetMetadata } from '../automatic-stage-expense-set';
 import { ExpenseRequestModule } from '../expense-request.module';
 import { appointWorldFinanceAuthority, createRemainingWorld, grantWorldFinance, RemainingWorld } from './expense-remaining-world.fixture';
 
@@ -255,6 +256,55 @@ describeDb('Peşin harcın matrahı (gerçek HTTP + PostgreSQL)', () => {
       expect((await openSet(id)).body.code).toBe('OPENING_EXPENSE_PRINCIPAL_CONFLICT');
       await credit(id, 5000);
       expect((await prepare(id)).action).toBe('BLOCKED');
+    });
+  });
+
+  describe('borç satırı ile kalemin bağı okunamayan dosya (B-3)', () => {
+    const bound = async (caseId: string, amount: number, dueId: string, extra: object = {}) => debt(caseId, 'PRINCIPAL', amount, { metadata: { dueSync: { sourceDueId: dueId } }, ...extra });
+    const transition = (caseId: string, stageCode: string) =>
+      db.caseLifecycle.create({ data: { caseId, stage: 'SEIZURE', action: 'test', description: 'sentetik geçiş', triggeredBy: 'AUTO', metadata: automationExpenseSetMetadata(stageCode) as never } });
+    const broken: Array<[string, string, (id: string) => Promise<unknown>]> = [
+      ['aynı borca iki kalem bağlı', 'DUE_CANONICAL_BINDING_AMBIGUOUS', async (id) => { const source = await due(id, 'PRINCIPAL', 10000); await bound(id, 10000, source); await bound(id, 500, source); }],
+      ['para birimi uyuşmuyor', 'DUE_CANONICAL_CURRENCY_MISMATCH', async (id) => bound(id, 10000, await due(id, 'PRINCIPAL', 10000), { currency: 'USD' })],
+    ];
+
+    it.each(broken)('%s: durum uçları 200 döner ve nedeni söyler; öteki aşama setleri görünür, açılış seti yazılmaz', async (_name, code, seed) => {
+      const id = await newCase(10000);
+      await seed(id);
+      await transition(id, 'RE_NOTIFICATION');
+      await transition(id, 'SEIZURE');
+      const status = await call('get', `/expense-requests/case/${id}/opening-status`);
+      expect([status.status, status.body.automaticCalculation?.calculable, status.body.automaticCalculation?.reasonCode]).toEqual([200, false, code]);
+      expect(status.body.automaticCalculation.message).toMatch(/^Açılış masraf talebi oluşturulmadı\. .*bağlı/);
+      const sets = await call('get', `/expense-requests/case/${id}/automatic-sets`);
+      expect(sets.status).toBe(200);
+      const gaps = Object.fromEntries(sets.body.gaps.map((gap: any) => [gap.stageCode, gap]));
+      expect(Object.keys(gaps).sort()).toEqual(['OPENING', 'RE_NOTIFICATION', 'SEIZURE']);
+      expect([gaps.OPENING.reasonCode, gaps.OPENING.creatable, gaps.RE_NOTIFICATION.creatable, gaps.SEIZURE.creatable]).toEqual([code, false, true, false]);
+      // Nedeni söyleyen yanıt tutar taşımaz
+      expect(JSON.stringify([status.body, sets.body])).not.toMatch(/amount|10000|10500|"total/i);
+
+      const opening = await openSet(id);
+      expect([opening.status, opening.body.code]).toEqual([409, code]);
+      // Haciz harcı aynı okunamayan asıl alacağın oranıdır: iki kez sayılmış matrahla talep yazılmaz. Yeniden tebligat matraha bağlı değildir
+      const seizure = await call('post', `/expense-requests/case/${id}/stage/SEIZURE`, { automationTransitionId: gaps.SEIZURE.transitionId });
+      expect([seizure.status, seizure.body.code, seizure.body.message]).toEqual([409, gaps.SEIZURE.reasonCode, gaps.SEIZURE.message]);
+      expect(await db.expenseRequest.count({ where: { caseId: id } })).toBe(0);
+      expect((await call('post', `/expense-requests/case/${id}/stage/RE_NOTIFICATION`, { automationTransitionId: gaps.RE_NOTIFICATION.transitionId })).status).toBe(201);
+    });
+
+    it('açılış seti varken bağ sonradan bozulursa durum yine okunur, ikinci set yazılmaz', async () => {
+      const id = await newCase(10000);
+      const source = await due(id, 'PRINCIPAL', 10000);
+      await bound(id, 10000, source);
+      expect((await openSet(id)).status).toBe(201);
+      await bound(id, 500, source);
+      const status = await call('get', `/expense-requests/case/${id}/opening-status`);
+      expect([status.status, status.body.openingRequestExists]).toEqual([200, true]);
+      const sets = await call('get', `/expense-requests/case/${id}/automatic-sets`);
+      expect([sets.status, sets.body.gaps]).toEqual([200, []]);
+      expect((await openSet(id)).status).toBe(400); // zaten oluşturulmuş
+      expect(await db.expenseRequest.count({ where: { caseId: id } })).toBe(1);
     });
   });
 

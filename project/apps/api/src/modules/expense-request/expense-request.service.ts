@@ -78,12 +78,14 @@ import {
 import {
   readOpeningBasis,
   openingInterestUnavailable,
+  openingLinkUnreadable,
   OpeningExpenseAutomationStatus,
   OpeningExpenseBasisDecision,
   OpeningExpenseBasisNotCalculable,
   openingPrincipalGap,
 } from './opening-expense-basis';
-import { evaluateStageExpenseBasis } from './stage-expense-basis';
+import { evaluateStageExpenseBasis, stageBasisUnreadable } from './stage-expense-basis';
+import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
 import {
   checkStageExpenseIdempotencyKey,
   decideStageExpenseIdempotency,
@@ -105,6 +107,10 @@ import {
 import { AUTOMATION_IDEMPOTENCY_KEY_PREFIX, fingerprintDueDate, manualExpenseRequestFingerprint, packageExpenseRequestFingerprint } from './user-expense-idempotency';
 import { clientOffsetLockKey } from '@/modules/client-settlement/expense-remaining-lock';
 import { assertClientFinanceVisibleInTx, assertFinanceDecisionInTx, clientFinanceHiddenInTx, financeApprovers, isStaffSecondFinanceApprover, lockFinanceAuthorityInTx, staffSecondFinanceApproverId } from '../work-scope-permission/second-finance-approver';
+
+/** Dosyanın iptal / feragat edilmemiş asıl alacak kalemleri. <remarks>Çağrıldığı yerler: createStageExpenseSet(), getAutomaticExpenseSetStatus()</remarks> */
+const activePrincipalItems = <T extends { itemType: string; status: string }>(items: readonly T[]): T[] =>
+  items.filter((item) => item.itemType === 'PRINCIPAL' && !['CANCELLED', 'WAIVED'].includes(item.status));
 
 const OPENING_EXPENSE_ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
@@ -1285,7 +1291,16 @@ export class ExpenseRequestService {
       throw new NotFoundException('Takip bulunamadı');
     }
 
-    const { basis, principal } = readOpeningBasis(caseItem);
+    const read = (() => {
+      try {
+        return readOpeningBasis(caseItem);
+      } catch (error) {
+        if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
+        return openingLinkUnreadable(error);
+      }
+    })();
+    if ('calculable' in read) return read;
+    const { basis, principal } = read;
     if (!basis.calculable) return basis;
     const caseType = feeCaseTypeOfCase(caseItem);
     const message = this.missingTariffMessage(() => this.expenseCalculator.calculateOpeningExpenses({
@@ -1418,12 +1433,13 @@ export class ExpenseRequestService {
   async getAutomaticExpenseSetStatus(caseId: string, tenantId: string): Promise<AutomaticExpenseSetStatus> {
     const caseItem = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
-      select: { currency: true, type: true, proceedingType: true, caseStatus: true, isArchived: true, claimItems: { where: { itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { currency: true } } },
+      select: { currency: true, type: true, proceedingType: true, caseStatus: true, isArchived: true, id: true, dues: true, claimItems: true },
     });
     if (!caseItem) {
       throw new NotFoundException('Takip bulunamadı');
     }
     const closedCaseMessage = closedCaseExpenseSetNotice(caseItem);
+    const principalItems = activePrincipalItems(caseItem.claimItems);
 
     const [target, lifecycles, openingRequest, activeExpenseRequestCount, openingBasis] = await Promise.all([
       loadExpenseTargetStatus(this.prisma, caseId, tenantId),
@@ -1475,11 +1491,13 @@ export class ExpenseRequestService {
       if (!template || template.code === 'OPENING') continue;
       const basis = evaluateStageExpenseBasis(template, {
         caseCurrency: caseItem.currency,
-        basisRecordCurrencies: caseItem.claimItems.map((item) => item.currency),
+        basisRecordCurrencies: principalItems.map((item) => item.currency),
       });
+      const unreadable = basis.calculable ? stageBasisUnreadable(template, caseItem) : null;
       const tariffMessage = this.missingTariffMessage(() => this.expenseCalculator.calculateStageExpenses(template.code, { principalAmount: 0, caseType: feeCaseTypeOfCase(caseItem) }));
       const gap = missingTarget
         ?? (basis.calculable ? null : { reasonCode: basis.reasonCode, message: basis.message, creatable: false })
+        ?? (unreadable && { reasonCode: unreadable.code, message: unreadable.message, creatable: false })
         ?? (tariffMessage === null ? null : { reasonCode: TARIFF_ITEM_MISSING, message: tariffMessage, creatable: false })
         ?? selectTarget
         ?? closedCase
@@ -1897,15 +1915,13 @@ export class ExpenseRequestService {
       // Case bilgilerini al
       const caseItem = await tx.case.findFirst({
         where: { id: caseId, tenantId },
-        include: {
-          claimItems: { where: { itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } },
-        },
+        include: { claimItems: true, dues: true },
       });
 
       if (!caseItem) {
         throw new NotFoundException('Takip bulunamadı');
       }
-
+      const principalItems = activePrincipalItems(caseItem.claimItems);
 
       const requestFingerprint = stageExpenseRequestFingerprint({ caseId, stageCode: template.code, clientId });
       if (idempotencyKey) {
@@ -1918,7 +1934,7 @@ export class ExpenseRequestService {
       // olmayan set (yeniden tebligat) etkilenmez.
       const basis = evaluateStageExpenseBasis(template, {
         caseCurrency: caseItem.currency,
-        basisRecordCurrencies: caseItem.claimItems.map((item) => item.currency),
+        basisRecordCurrencies: principalItems.map((item) => item.currency),
       });
       if (!basis.calculable) {
         throw new ConflictException({
@@ -1932,10 +1948,12 @@ export class ExpenseRequestService {
           tariffCurrency: basis.tariffCurrency,
         });
       }
+      const unreadable = stageBasisUnreadable(template, caseItem);
+      if (unreadable) throw new ConflictException(unreadable);
       const closedCase = await requireClosedCaseReason(tx, tenantId, caseId, options?.closedCaseReason);
 
       // Anapara hesapla
-      const principalAmount = caseItem.claimItems.reduce(
+      const principalAmount = principalItems.reduce(
         (sum, item) => sum + (item.amount?.toNumber() || 0),
         0
       );
