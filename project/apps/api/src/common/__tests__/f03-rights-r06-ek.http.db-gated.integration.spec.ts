@@ -160,6 +160,45 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
     expect((await answers()).at(-1)).toMatch(/^hesap kaydı 200 .*"odemeKurlari":\[\{/);
   });
 
+  it('borcu kapanmış dosyada kapanış okuması avansın denetlenemediğini söyler, veri sorunu uydurmaz; gerçek engel varsa onu yazar', async () => {
+    const caseId = seeded.debtCaseId;
+    const completion = async () => { const { status, body } = await w.get(w.admin, `/collections/check-completion/${caseId}`); expect(status).toBe(200); return body; };
+    const item = await db.claimItem.findFirstOrThrow({ where: { caseId, description: 'Sentetik alacak' } });
+    const extra = [
+      ...['id', 'version'].map((column) => ({ operation: 'SELECT', table: 'BalanceLedgerOwner', column })),
+      ...['id', 'tenantId', 'balanceLedgerId', 'freeAmount', 'closedAmount'].map((column) => ({ operation: 'SELECT', table: 'AdvanceOffsetSplit', column })),
+    ];
+    const before = await actual();
+    const advance = await db.caseBalance.findUniqueOrThrow({ where: { caseId } });
+    try {
+      await db.claimItem.update({ where: { id: item.id }, data: { amount: item.collectedAmount!, originalAmount: item.collectedAmount!, demandedAmount: item.collectedAmount! } });
+      const limited = await completion();
+      expect(limited).toEqual({ canClose: false, remainingDebt: 0, message: expect.stringContaining('sınırlı kurulumun veritabanı yetkisi avans hareketlerini denetlemeye yetmiyor') });
+      expect(limited.message).not.toMatch(/para birimi|okunamayan hareket|[0-9]/);
+      // Avans gerçekten tutarsızken de yanıt aynıdır: ne kapatılabilir denir ne avansın durumu sızar
+      await db.caseBalance.update({ where: { caseId }, data: { balance: advance.balance.plus(1) } });
+      expect(await completion()).toEqual(limited);
+      await db.caseBalance.update({ where: { caseId }, data: { balance: advance.balance } });
+      // Nedenin gerçekten hak olduğu: eksik haklar verilince aynı dosya kapatılabilir
+      for (const right of extra) await grantOne(right);
+      expect((await completion()).canClose).toBe(true);
+      for (const right of extra) await revokeOne(right);
+      // Rolün okuyabildiği gerçek engel, yetki eksiğinin arkasında kalmaz
+      const entry = await db.ledgerEntry.findFirstOrThrow({ where: { caseId, entryType: 'PAYMENT', status: 'CONFIRMED', collectionId: { not: null } } });
+      const surplus = await db.collectionOverpayment.create({
+        data: { tenantId: w.tenantId, caseId, collectionId: entry.collectionId!, sourceLedgerEntryId: entry.id, amount: 77.43, remainingAmount: 77.43, status: 'HELD', currency: 'TRY' } as never,
+      });
+      const held = await completion();
+      await db.collectionOverpayment.delete({ where: { id: surplus.id } });
+      expect(held).toMatchObject({ canClose: false, message: expect.stringContaining('borçtan fazla tahsil edilmiş') });
+    } finally {
+      for (const right of extra) await revokeOne(right);
+      await db.caseBalance.update({ where: { caseId }, data: { balance: advance.balance } });
+      await db.claimItem.update({ where: { id: item.id }, data: { amount: item.amount, originalAmount: item.originalAmount, demandedAmount: item.demandedAmount } });
+    }
+    expect(await actual()).toEqual(before);
+  });
+
   it('fazla hak yok: verilen her sütun tek başına geri alınınca en az bir hedef yanıt değişir', async () => {
     const full = await answers();
     expect(await answers()).toEqual(full);

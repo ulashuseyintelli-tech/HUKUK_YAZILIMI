@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { roleRefusal } from '../../common/f03-role-refusal';
 import { ADVANCE_SURPLUS_NEXT_STEP } from '../case-balance/advance-sufficiency';
 import { toCents } from '../interest-engine/allocation/minor-unit';
 import { LIVE_LEDGER_PAYMENT, type CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
@@ -18,6 +19,8 @@ import { FINANCIAL_CASE_CLOSE_STATUSES, INTEREST_GATED_CLOSE_STATUSES } from './
 export const CASE_CLOSE_FINANCE_BLOCKED = 'CASE_CLOSE_FINANCE_BLOCKED';
 const REFUSED = 'Dosya kapatılamaz: ';
 const UNREADABLE_ADVANCE = 'avans hesabının bakiyesi hareketleriyle karşılaştırılamadı (para birimi farklı ya da okunamayan hareket var). Avans hareketlerini büronun mali yetkilisiyle inceleyin.';
+/** Kısıtlı kurulumda veritabanı rolü avans kayıtlarını okuyamaz: veri sorunu değil yetki sınırıdır; avansın durumu hiç söylenmez. */
+const ADVANCE_NOT_PERMITTED = 'sınırlı kurulumun veritabanı yetkisi avans hareketlerini denetlemeye yetmiyor. Bu ileti avans kayıtlarında sorun bulunduğu anlamına gelmez; gerekiyorsa sistem yöneticinize başvurun.';
 
 const HELD_SURPLUS = 'borçtan fazla tahsil edilmiş ve ne olacağı sonuçlanmamış tutar var. Tutar yanlış girildiyse ya da dosyada eksik alacak kalemi varsa tahsilatı iptal edip doğru kayıtlarla yeniden girin. ' +
   'Para gerçekten fazla ödendiyse iadesi ya da başka borca sayılması bu sürümde ekrandan kaydedilemiyor; büronun mali yetkilisine başvurun.';
@@ -71,6 +74,7 @@ async function collectionSurplusProblem(db: Prisma.TransactionClient, tenantId: 
 /**
  * Dosyanın avans bakiyesi kendi hareketleriyle açıklanmıyorsa nedeni ve gerçekten açık olan yolu söyler; açıklanıyorsa null. Yalnız eksik fark
  * belgeyle kaydedilebilir. Para birimi tutarsız ya da okunamayan hesap açıklanmamış sayılır.
+ * Veritabanı rolü okumayı reddettiyse neden yetkidir (`ADVANCE_NOT_PERMITTED`).
  */
 async function advanceProblem(db: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<string | null> {
   const accounts = await db.caseBalance.findMany({ where: { tenantId, caseId }, select: { id: true, balance: true, currency: true } });
@@ -81,8 +85,8 @@ async function advanceProblem(db: Prisma.TransactionClient, tenantId: string, ca
       if (!difference) return UNREADABLE_ADVANCE;
       if (difference.gt(0)) return `avans hesabının bakiyesi kayıtlı avans hareketlerinin toplamından yüksek. ${ADVANCE_SURPLUS_NEXT_STEP}`;
       if (!difference.isZero()) return 'avans hesabının bakiyesi kayıtlı avans hareketleriyle uyuşmuyor. Önce Masraf Avansı Hareketleri bölümünde farkın nedenini kaydedin.';
-    } catch {
-      return UNREADABLE_ADVANCE;
+    } catch (error) {
+      return roleRefusal(error) === null ? UNREADABLE_ADVANCE : ADVANCE_NOT_PERMITTED;
     }
   }
   return null;
@@ -104,7 +108,8 @@ export async function closeFinanceBlock(db: Prisma.TransactionClient, balances: 
   if ((await findActiveCollectionAllocationHolds(db, tenantId, caseId)).length > 0) return `${REFUSED}mahsubu bekleyen tahsilat var. Önce tahsilatın mahsubunu tamamlayın ya da tahsilatı iptal edin.`;
   if (await hasUnledgeredCollection(db, { tenantId, caseIds: [caseId] })) return `${REFUSED}bakiye açıklanamıyor. ${UNLEDGERED_COLLECTION_REASON}`;
   const advance = await advanceProblem(db, tenantId, caseId);
-  if (advance) return `${REFUSED}${advance}`;
+  // Yetki eksiği de kapanışı durdurur ama en son söylenir: okunabilen gerçek bir engel varsa önce o yazılır
+  if (advance && advance !== ADVANCE_NOT_PERMITTED) return `${REFUSED}${advance}`;
   const surplus = await collectionSurplusProblem(db, tenantId, caseId);
   if (surplus) return `${REFUSED}${surplus}`;
   let explained = false;
@@ -113,7 +118,8 @@ export async function closeFinanceBlock(db: Prisma.TransactionClient, balances: 
   } catch {
     explained = false;
   }
-  return explained ? null : `${REFUSED}bakiye açıklanamıyor; tahsilatların mahsubu alacak kalemleriyle ya da faiz hesabıyla uyuşmuyor. Önce Hesap Özeti ve Ödemeler bölümünden kayıtları düzeltin.`;
+  if (!explained) return `${REFUSED}bakiye açıklanamıyor; tahsilatların mahsubu alacak kalemleriyle ya da faiz hesabıyla uyuşmuyor. Önce Hesap Özeti ve Ödemeler bölümünden kayıtları düzeltin.`;
+  return advance ? `${REFUSED}${advance}` : null;
 }
 
 export async function assertCloseFinanceClear(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }): Promise<void> {
