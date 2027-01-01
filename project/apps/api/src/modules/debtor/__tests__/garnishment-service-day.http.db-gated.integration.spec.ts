@@ -59,8 +59,9 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     }
     const mkUser = async (name: string, tenant: string) => (await db.user.create({ data: { tenantId: tenant, email: `${name}-${suffix}@example.test`, name: 'Sentetik', surname: name, role: 'ADMIN' } })).id;
     Object.assign(user, { sahip: await mkUser('sahip', tenantId), baska: await mkUser('baska', other) });
-    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })).id;
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890', address: 'Sentetik Cadde No:7', city: 'İzmir' } as never })).id;
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
+    await db.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
     await appointFinanceManager(db, tenantId, user.sahip);
     await appointFinanceManager(db, other, user.baska);
     await grantClientFinance(db, tenantId, user.sahip, clientId);
@@ -89,6 +90,7 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
   /** Aynı dosyaya ikinci borçlu ve (verilirse) onun üçüncü kişisi. */
   async function ikinciBorclu(caseId: string, uc?: Record<string, unknown>) {
     const d = await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik İkinci Borçlu ${seq}` } as never });
+    await db.debtorAddress.create({ data: { debtorId: d.id, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
     const cd = await db.caseDebtor.create({ data: { caseId, debtorId: d.id, role: 'ASIL_BORCLU' } as never });
     return { cdId: cd.id, ad: d.name, ucId: uc && (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd.id, type: 'BANKA', address: 'Sentetik adres', ...uc } as never })).id };
   }
@@ -127,7 +129,7 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect(await kod(belge(caseId, id, 2))).toBe('ÇIKTI');
   });
 
-  it('89/3 için iki tebliğ günü de aranır; belge muhatabı ve günleri kayıttan basar', async () => {
+  it('89/3 için iki tebliğ günü de aranır; belge muhatabı ve önceki ihbarnamenin tebliğ gününü kayıttan basar', async () => {
     const { caseId, id, name } = await mkThird({ ihbarname89_1_date: new Date(once(100)), ihbarname89_1_served_on: new Date(once(95)), ihbarname89_2_date: new Date(once(70)) });
     expect(await kod(belge(caseId, id, 3))).toBe('TEBLIG_GUNU_EKSIK');
     expect(await kaydet(id, { ihbarnameType: '89_3', date: once(50) })).toBe('TEBLIG_GUNU_EKSIK');
@@ -136,8 +138,11 @@ describeDb('89 ihbarnamesi tebliğ günü (gerçek HTTP + PostgreSQL)', () => {
     expect(res.status).toBe(201);
     const text = stripWhitespace(extractPdfText(res.body as Buffer).text);
     const goster = (iso: string) => iso.split('-').reverse().join('.');
-    for (const part of [name, goster(once(100)), goster(once(70))]) expect(text).toContain(stripWhitespace(part));
-    expect(text).not.toContain(goster(once(60))); // istekteki gün basılmaz
+    // Süre tebliğden işler: belge hazırlanma gününü değil, kayıtlı tebliğ gününü yazar (İİK m. 89/3)
+    for (const part of [name, goster(once(65))]) expect(text).toContain(stripWhitespace(part));
+    for (const day of [once(70), once(60)]) expect(text).not.toContain(goster(day)); // hazırlanma günü de istekteki gün de basılmaz
+    const ikinci = stripWhitespace(extractPdfText((await belge(caseId, id, 2)).body as Buffer).text);
+    expect([ikinci.includes(goster(once(95))), ikinci.includes(goster(once(100)))]).toEqual([true, false]);
   });
 
   it('tebliğ günü ileri tarihli, ihbarnameden önce ya da takvimde olmayan gün olamaz; sonraki ihbarname varken silinemez', async () => {

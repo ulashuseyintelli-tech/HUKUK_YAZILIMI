@@ -68,6 +68,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   let tenantId: string;
   let adminId: string;
   let clientId: string;
+  let daireId: string;
   let debtorId: string;
   let sequence = 0;
   const suffix = randomUUID().slice(0, 8);
@@ -106,9 +107,10 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     ).id;
     await metinOnayla(prisma, tenantId, adminId); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     clientId = (
-      await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890' } as never })
+      await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890', address: 'Sentetik Cadde No:7', city: 'İzmir' } as never })
     ).id;
     await grantClientFinance(prisma, tenantId, adminId, clientId); // kalan borç yazan yazılar mali izin ister (soru 61-A)
+    daireId = (await prisma.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir' } as never })).id; // alacak haczi talebinin muhatabı
     debtorId = (await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik Borçlu Ltd.' } as never })).id;
     await prisma.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1 İstanbul' } });
   });
@@ -134,7 +136,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   async function seedCase(data: Record<string, unknown>, items: Array<Record<string, unknown>>, extra: { instrument?: string } = {}): Promise<string> {
     const { id: caseId } = await prisma.case.create({
       data: {
-        tenantId, fileNumber: `ESB-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId,
+        tenantId, fileNumber: `ESB-${suffix}-${++sequence}`, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION', currency: 'TRY', clientId, executionOfficeId: daireId,
         startDate: new Date('2026-02-01'), caseDate: new Date('2026-02-01'), interestType: 'YASAL', ...data,
       } as never,
     });
@@ -165,18 +167,17 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
   /** Borçluya ait taşınmazda m. 149/b ipoteği: ödeme emri gönderilir. */
   const seedMortgage = (caseId: string) => prisma.caseCollateral.create({ data: { tenantId, caseId, collateralType: 'IPOTEK', description: 'Sentetik taşınmaz', registrationDate: new Date('2025-01-05'), mortgageDeedNature: 'DIGER', ownerStatus: 'BORCLU' } });
 
-  const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', firstIhbarnameDate: '01.02.2026', secondIhbarnameDate: '01.03.2026' };
+  const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres', firstIhbarnameDate: '01.02.2026', secondIhbarnameDate: '01.03.2026' };
   /** Tutar basan eski uçlar (UYAP XML ayrıca: asıl alacaklı dosyada kendi nedeniyle durur). */
   const legacy = (caseId: string, thirdParty: object = UCUNCU): Record<string, () => request.Test> => ({
     'ödeme emri': () => get(`/documents/case/${caseId}/payment-order`),
     haciz: () => post(`/documents/case/${caseId}/seizure-notice`, { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }),
-    'satış talebi': () => post(`/documents/case/${caseId}/sale-request`, { assetDetails: { items: ['Sentetik hacizli mal'] } }),
+    'satış talebi': () => post(`/documents/case/${caseId}/sale-request`, { assetDetails: { items: ['Sentetik hacizli mal'], assetKind: 'DIGER' } }),
     '89/1': () => post(`/documents/case/${caseId}/ihbarname-89-1`, thirdParty),
+    '89/2': () => post(`/documents/case/${caseId}/ihbarname-89-2`, { ...thirdParty, thirdPartyId: ucuncuKisiNo(caseId) }),
     '89/3': () => post(`/documents/case/${caseId}/ihbarname-89-3`, { ...thirdParty, thirdPartyId: ucuncuKisiNo(caseId) }),
     'alacak haczi': () => post(`/documents/case/${caseId}/alacak-haczi-talebi`, { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency: 'EUR' }),
   });
-  /** 89/2 tutar basmaz; tutara bağlı nedenlerle durmaz. */
-  const second = (caseId: string, thirdParty: object = UCUNCU) => ({ '89/2': () => post(`/documents/case/${caseId}/ihbarname-89-2`, { ...thirdParty, thirdPartyId: ucuncuKisiNo(caseId) }) });
   async function run(calls: Record<string, () => request.Test>) {
     const out: Record<string, { status: number; code?: string; text: string }> = {};
     for (const [name, send] of Object.entries(calls)) {
@@ -202,7 +203,6 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     ])('%s: bütün uçlar aynı nedenle durur; önizleme verisinde faiz ve toplam boştur', async (_ad, data, items) => {
       const caseId = await seedCase({ ...ORANLI, ...data }, items);
       expect(await codes(legacy(caseId))).toEqual(each(legacy(caseId), KOD));
-      expect(await codes(second(caseId))).toEqual({ '89/2': 200 });
       expect(await prisma.auditLog.count({ where: { tenantId, entityId: caseId } })).toBe(0);
       expect(await amounts(caseId)).toMatchObject({ principal: 1000, interest: null, total: null }); // hesaplanamadı, 0 değildir
     });
@@ -243,12 +243,12 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       'ödeme emri': 'ÖDEME EMRİ', haciz: 'HACİZ MÜZEKKERESİ', 'satış talebi': 'SATIŞ TALEBİ', '89/1': 'BİRİNCİ HACİZ İHBARNAMESİ (89/1)',
       '89/2': 'İKİNCİ HACİZ İHBARNAMESİ (89/2)', '89/3': 'ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)', 'alacak haczi': 'ALACAK HACZİ TALEBİ',
     };
-    for (const [name, send] of Object.entries({ ...legacy(caseId), ...second(caseId) })) {
+    for (const [name, send] of Object.entries(legacy(caseId))) {
       const body = (await send().responseType('blob')).body as Buffer;
       const pdf = body.subarray(0, 5).toString('latin1') === '%PDF-' ? extractPdfText(body) : null;
       const text = readableDocumentText(body);
       expect({ name, sayfa: (pdf?.pageCount ?? 0) > 0, gomulu: pdf?.fonts.every((font) => !font.standard), baslik: text.includes(BASLIK[name]), borclu: text.includes('Sentetik Borçlu Ltd.'), tutar: text.includes('₺777,43'), ham: /"text":|undefined/.test(text) })
-        .toEqual({ name, sayfa: true, gomulu: true, baslik: true, borclu: true, tutar: name !== '89/2', ham: false });
+        .toEqual({ name, sayfa: true, gomulu: true, baslik: true, borclu: true, tutar: true, ham: false });
     }
   });
 
@@ -268,7 +268,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     expect(kambiyo).not.toMatch(/7 GÜN|icra dairesine bildir/);
 
     const uc = await metin(ilamsiz, '89/3');
-    expect(uc).toMatch(/15 \(onbeş\) gün içinde parayı icra dairesine ödemeniz, yedinizdeki malı icra dairesine teslim etmeniz ya da .*menfi tespit davası açmanız/);
+    expect(uc).toMatch(/15 \(onbeş\) gün içinde borcu icra dairesinin banka hesabına yatırmanız, yedinizde sayılan malı icra dairesine teslim etmeniz ya da .*menfi tespit davası açmanız/);
     expect(uc).toContain('bu ihbarnamenin tebliğinden itibaren 20 (yirmi) gün içinde');
     expect(uc).not.toMatch(/belgeyi 15 gün/);
   });
@@ -363,11 +363,14 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     for (const assetDetails of [{}, { items: [] }, { items: ['Sentetik', ' '] }, { items: [{ ad: 'x' }] }, { items: 'metin' }, { type: 'ARAC', description: 'Sentetik' }]) {
       expect({ assetDetails, kod: await codes(satis({ assetDetails })) }).toEqual({ assetDetails, kod: { x: 'SATILACAK_MAL_EKSIK' } });
     }
+    for (const assetKind of [undefined, '', 'TAŞIT', 'arac']) { // araçta muhafaza da istenir (İİK m. 106): tür tahmin edilmez
+      expect({ assetKind, kod: await codes(satis({ assetDetails: { items: ['Sentetik'], assetKind } })) }).toEqual({ assetKind, kod: { x: 'MAL_TURU_EKSIK' } });
+    }
     const metin = async (calls: Record<string, () => request.Test>) => (await run(calls)).x.text;
     expect(await metin(haciz({ targetType: 'VEHICLE', targetDetails: { plate: '00 SNT 00' } }))).toContain('adına kayıtlı 00 SNT 00 üzerine');
     expect(await metin(haciz({ targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşyeri' } }))).toContain('Sentetik İşyeri');
     expect(await codes(haciz({ targetType: 'PROPERTY' }))).toEqual({ x: 200 });
-    expect(await metin(satis({ assetDetails: { items: ['Sentetik hacizli mal'] } }))).toContain('Sentetik hacizli mal');
+    expect(await metin(satis({ assetDetails: { items: ['Sentetik hacizli mal'], assetKind: 'DIGER' } }))).toContain('Sentetik hacizli mal');
   });
 
   it('dış dosyanın bilgisi eksikse alacak haczi talebi nedeniyle durur, sunucu hatası vermez', async () => {
@@ -424,7 +427,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
 
   it.each([[{}], [{ name: '' }], [{ name: '   ' }], [{ name: 5 }]])('89 ihbarnamesi üçüncü kişinin adı olmadan üretilmez: %j', async (thirdParty) => {
     const caseId = await seedCase({}, [FAIZSIZ]);
-    const { '89/1': bir, '89/2': iki, '89/3': uc } : Record<string, () => request.Test> = { ...legacy(caseId, thirdParty), ...second(caseId, thirdParty) };
+    const { '89/1': bir, '89/2': iki, '89/3': uc } : Record<string, () => request.Test> = legacy(caseId, thirdParty);
     expect(await codes({ bir, iki, uc })).toEqual({ bir: 'UCUNCU_KISI_ADI_EKSIK', iki: 'UCUNCU_KISI_ADI_EKSIK', uc: 'UCUNCU_KISI_ADI_EKSIK' });
   });
 
@@ -441,7 +444,7 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
     ])('%s', async (_ad, tarihler, iki, uc) => {
       const caseId = await seedCase({}, [FAIZSIZ]);
       const govde = { ...ad, ...tarihler };
-      expect(await codes({ ...second(caseId, govde), '89/3': legacy(caseId, govde)['89/3'] })).toEqual({ '89/2': iki, '89/3': uc });
+      expect(await codes({ '89/2': legacy(caseId, govde)['89/2'], '89/3': legacy(caseId, govde)['89/3'] })).toEqual({ '89/2': iki, '89/3': uc });
     });
 
     it('ileti hangi tarihin eksik olduğunu söyler', async () => {
@@ -461,7 +464,6 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await codes(calls(bos))).toEqual(each(calls(bos), 'ALACAK_KALEMI_YOK'));
       const iptal = await seedCase({}, [{ ...FAIZSIZ, status: 'CANCELLED', itemType: 'PRINCIPAL' }]);
       expect(await codes(calls(iptal))).toEqual(each(calls(iptal), 'UYAP_ETKIN_ALACAK_YOK'));
-      expect(await codes(second(bos))).toEqual({ '89/2': 200 });
     });
 
     it('ödeme emri ve takip şablonu UYAP ile aynı nedenle durur; önizleme verisi okunur', async () => {

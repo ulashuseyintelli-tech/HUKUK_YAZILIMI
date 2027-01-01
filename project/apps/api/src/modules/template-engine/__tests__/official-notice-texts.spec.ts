@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { ThirdPartyService } from '../../debtor/third-party.service';
 import { TemplateService } from '../../document/template.service';
 import { OFFICIAL_TEXT_VERSIONS, officialText, officialTextDigest, officialTextNotice, type OfficialTextKey } from '../official-notice-texts';
+import { AMOUNT_SCOPES, amountScope } from '../enforcement-letter-texts';
 import { resolveLegalPeriodRule } from '../../legal-deadline/legal-period-rule-matrix';
 import { assertStoredPeriodsMatch, paymentOrderNoticeText, resolveExecutionOrderPath, resolvePaymentOrderPath, type PaymentOrderPath, type PaymentOrderSource } from '../payment-order-notice';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
@@ -17,8 +18,8 @@ const veri = (over: Partial<TemplateData>): TemplateData => ({
   debtors: [{ type: 'COMPANY', name: 'Sentetik Ltd.' }], claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 777.43, currency: 'TRY' }],
   totals: { principal: 777.43, interest: 0, fees: 0, total: 777.43, currency: 'TRY' }, interestInfo: { type: 'YOK', description: '', variableRate: false, demanded: false }, caseType: '', subCategory: '', executionPath: 'HACIZ', ...over,
 });
-const belge = { fileNumber: 'T', creditor: { name: 'Sentetik A' }, debtor: { name: 'Sentetik B' }, amounts: { principal: 777.43, total: 777.43, currency: 'TRY' }, dates: { created: new Date() } } as never;
-const ucuncu = { name: 'Sentetik Banka', type: 'BANKA' as const, firstIhbarnameDate: '01.02.2026', secondIhbarnameDate: '01.03.2026' };
+const belge = { fileNumber: 'T', creditor: { name: 'Sentetik A' }, debtor: { name: 'Sentetik B' }, amounts: { principal: 777.43, total: 777.43, currency: 'TRY', scope: 'yalnız asıl alacaktan oluşan' }, dates: { created: new Date() } } as never;
+const ucuncu = { name: 'Sentetik Banka', type: 'BANKA' as const, firstServedOn: '03.02.2026', secondServedOn: '03.03.2026' };
 
 /** pdfmake tanımındaki bütün yazı, sırasıyla. */
 function yazi(node: unknown): string {
@@ -73,6 +74,39 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
     expect(metin).toMatch(/süresi içinde itiraz edilmediğinden borç zimmetinizde, mal yedinizde sayılmıştır/);
     expect(metin).toMatch(/7 \(yedi\) gün içinde.*itirazda bulunmadığınız takdirde zimmetinizde sayılan borcu.*yedinizde sayılan malı/);
     expect(metin).toMatch(/15 \(onbeş\) gün içinde.*menfi tespit davası/);
+    // Yönetmelik m. 43: ödeme ve teslim de aynı yedi gün içindedir
+    expect(metin).toMatch(/zimmetinizde sayılan borcu aynı 7 \(yedi\) gün içinde icra dairesinin banka hesabına yatırmanız/);
+  });
+
+  it('89/2 ve 89/3 önceki ihbarnamenin TEBLİĞ gününü, haczin konusunu ve tutarını yazar; 89/3 itirazsızlığın yanında ödememeyi de sayar (Yönetmelik m. 43, 44)', () => {
+    const [iki, uc] = [belgeler.getIhbarname89_2Template(belge, { ...ucuncu, type: 'ISVEREN' }), belgeler.getIhbarname89_3Template(belge, ucuncu)].map((d) => duz(yazi(d)));
+    expect(iki).toContain('(İİK m. 89/3)');
+    expect(iki).toMatch(/yalnız asıl alacaktan oluşan ₺777,43 tutarındaki borcu için tarafınız nezdinde bulunan maaş ve ücret alacaklarının 1\/4'ü üzerine konulan hacze ilişkin Birinci Haciz İhbarnamesi \(89\/1\) size 03\.02\.2026 tarihinde tebliğ edilmiştir/);
+    expect(uc).toMatch(/₺777,43 tutarındaki borcu için tarafınız nezdinde bulunan mevduat, hak ve alacakları üzerine konulan hacze ilişkin İkinci Haciz İhbarnamesi \(89\/2\) size 03\.03\.2026 tarihinde tebliğ edilmiş; süresi içinde itiraz etmediğiniz, borcu ödemediğiniz veya malı teslim etmediğiniz için/);
+    expect(uc).toMatch(/15 \(onbeş\) gün içinde borcu icra dairesinin banka hesabına yatırmanız/);
+  });
+
+  it('üç ihbarname tarafların ve vekillerin adını ve adresini yazar (Yönetmelik m. 42/2)', () => {
+    const taraflar = { ...(belge as object), creditors: [{ name: 'Alacaklı Bir', address: 'Adres 1' }, { name: 'Alacaklı İki', address: 'Adres 2' }], debtor: { name: 'Sentetik B', address: 'Adres 3' }, lawyers: [{ name: 'Av. Sentetik Vekil', address: 'Adres 4' }], debtorLawyer: { name: 'Av. Karşı Vekil', address: 'Adres 5' } } as never;
+    for (const belgeTanimi of [belgeler.getIhbarname89_1Template(taraflar, ucuncu), belgeler.getIhbarname89_2Template(taraflar, ucuncu), belgeler.getIhbarname89_3Template(taraflar, ucuncu)]) {
+      const metin = duz(yazi(belgeTanimi));
+      for (const satir of ['Alacaklı: Alacaklı Bir, Adres: Adres 1', 'Alacaklı: Alacaklı İki, Adres: Adres 2', 'Alacaklı vekili: Av. Sentetik Vekil, Adres: Adres 4', 'Borçlu: Sentetik B, Adres: Adres 3', 'Borçlu vekili: Av. Karşı Vekil, Adres: Adres 5']) expect(metin).toContain(satir);
+    }
+  });
+
+  it('tutarın kapsamı hesabın içeriğinden yazılır: "faiz ve giderler dahil" yalnız ikisi de varsa', () => {
+    const k = (principal: number, interest: number, expenses: number, ...turler: string[]) => amountScope({ principal, interest, expenses }, ['PRINCIPAL', ...turler]);
+    expect([k(100, 5, 7, 'EXPENSE'), k(100, 5, 0), k(100, 0, 7, 'ATTORNEY_FEE'), k(100, 0, 0), k(100, 5, 7, 'CHECK_PENALTY'), k(100, 5, 7, 'FEE', 'CONTRACTUAL_PENALTY'), k(0, 5, 0), k(0, 5, 7, 'YARGILAMA_GIDERI'), k(100, 5, 0, 'EXPENSE')])
+      .toEqual(['faiz ve giderler dahil', 'faiz dahil', 'giderler dahil', 'yalnız asıl alacaktan oluşan', 'faiz ve diğer alacaklar dahil', 'faiz, giderler ve diğer alacaklar dahil', 'yalnız faizden oluşan', 'faiz ve giderlerden oluşan', 'faiz dahil']);
+    expect(new Set(AMOUNT_SCOPES).size).toBe(15);
+    for (const key of ['HACIZ_BANKA', 'IHBARNAME_89_1', 'IHBARNAME_89_2', 'IHBARNAME_89_3', 'ALACAK_HACZI_TALEBI'] as const) for (const soz of AMOUNT_SCOPES) expect(officialText(key)).toContain(`"${soz}"`);
+  });
+
+  it('satış talebi: araçta muhafaza, kıymet takdiri ve satış birlikte istenir; gider cümlesi yalnız bildirildiyse basılır (İİK m. 106)', () => {
+    const s = (assetKind: 'ARAC' | 'DIGER', expensesPaid?: unknown) => duz(yazi(belgeler.getSaleRequestTemplate(belge, { items: ['mal'], assetKind, expensesPaid: expensesPaid as never })));
+    expect(s('ARAC', true)).toMatch(/aracın muhafaza altına alınmasını, kıymet takdirinin yapılmasını ve satışını talep ediyorum\..*Muhafaza, kıymet takdiri ve satış giderlerinin tamamı peşin olarak yatırılmıştır/);
+    expect(s('DIGER', true)).toMatch(/malların kıymet takdirinin yapılmasını ve satışını talep ediyorum\. +Kıymet takdiri ve satış giderlerinin tamamı peşin olarak yatırılmıştır/);
+    for (const bildirim of [undefined, false, 'true']) for (const tur of ['ARAC', 'DIGER'] as const) expect(s(tur, bildirim)).not.toContain('yatırılmıştır');
   });
 
   it('89/1 ve 89/2 kanunun 2-5., 89/3 ise 3-5. fıkralarını muhataba bildirir', () => {
@@ -85,26 +119,27 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
 describe('S44: haciz, satış ve 89 belgelerinde onaya sunulmamış sabit cümle yoktur', () => {
   const sablon = new TemplateService();
   // Dosyadan dolan yerler kendi adlarıyla doldurulur: belgedeki satır onay metnindeki satırla doğrudan karşılaştırılır
-  const veriler = { ...(belge as object), executionOffice: 'Sentetik Daire', creditor: { name: '{alacaklı}' }, debtor: { name: '{borçlu}' } } as never;
-  const kisi = { name: 'Sentetik Banka', firstIhbarnameDate: '{birinci ihbarname tarihi}', secondIhbarnameDate: '{ikinci ihbarname tarihi}' };
-  const dis = { externalOffice: 'Sentetik', externalCaseNo: '{öteki dosya no}', counterpartyName: '{karşı borçlu}', claimAmount: 61.17 };
+  const veriler = { ...(belge as object), executionOffice: 'Sentetik Daire', creditor: { name: '{alacaklı}', address: '{alacaklı adresi}' }, debtor: { name: '{borçlu}' }, amounts: { principal: 777.43, total: 777.43, currency: 'TRY', scope: '{kapsam}' } } as never;
+  const kisi = { name: 'Sentetik Banka', firstServedOn: '{birinci ihbarnamenin tebliğ tarihi}', secondServedOn: '{ikinci ihbarnamenin tebliğ tarihi}' };
+  const dis = { externalOffice: '{öteki icra dairesi}', externalCaseNo: '{öteki dosya no}', counterpartyName: '{karşı borçlu}', claimAmount: 61.17 };
   const haciz = (tur: string) => sablon.getSeizureNoticeTemplate(veriler, tur, { bankName: 'X', employer: 'X', plate: '{araç}' });
   const BELGELER: Array<[string, OfficialTextKey, () => { content: unknown }]> = [
     ['banka haczi', 'HACIZ_BANKA', () => haciz('BANK')], ['araç haczi', 'HACIZ_ARAC', () => haciz('VEHICLE')], ['taşınmaz haczi', 'HACIZ_TASINMAZ', () => haciz('PROPERTY')], ['maaş haczi', 'MAAS_HACZI', () => haciz('SALARY')],
-    ['satış talebi', 'SATIS_TALEBI', () => sablon.getSaleRequestTemplate(veriler, { items: ['mal'] })], ['alacak haczi', 'ALACAK_HACZI_TALEBI', () => sablon.getAlacakHacziTalebiTemplate(veriler, dis)],
+    ...(['ARAC', 'DIGER'] as const).map((assetKind): [string, OfficialTextKey, () => { content: unknown }] => [`satış talebi ${assetKind}`, 'SATIS_TALEBI', () => sablon.getSaleRequestTemplate(veriler, { items: ['mal'], assetKind, expensesPaid: true })]),
+    ['alacak haczi', 'ALACAK_HACZI_TALEBI', () => sablon.getAlacakHacziTalebiTemplate(veriler, dis)],
     ...(['BANKA', 'ISVEREN', 'KIRACI', 'DIGER'] as const).map((type): [string, OfficialTextKey, () => { content: unknown }] => [`89/1 ${type}`, 'IHBARNAME_89_1', () => sablon.getIhbarname89_1Template(veriler, { ...kisi, type })]),
     ['89/2', 'IHBARNAME_89_2', () => sablon.getIhbarname89_2Template(veriler, { ...kisi, type: 'BANKA' })], ['89/3', 'IHBARNAME_89_3', () => sablon.getIhbarname89_3Template(veriler, { ...kisi, type: 'BANKA' })],
   ];
   /** Tablo, imza sütunu ve mal listesi dışındaki satırlar. */
   const satirlar = (node: any): string[] => (Array.isArray(node) ? node.flatMap(satirlar) : node?.stack ? satirlar(node.stack) : node?.text !== undefined ? [duz(yazi(node.text)).trim()] : []);
   const ETIKET = /^(|T\.C\.|Sentetik Daire|(Dosya No|Tarih|Sayın): .*|[A-ZÇĞİÖŞÜ ]+:|₺777,43)$/;
-  const HAKLAR = /nezdinde bulunan (mevduat, hak ve|maaş ve ücret|kira|hak ve) alacakları/;
+  const HAKLAR = /nezdinde bulunan (mevduat, hak ve|maaş ve ücret|kira|hak ve) alacakları(nın 1\/4'ü)?/;
 
   it.each(BELGELER)('%s', (_ad, key, kur) => {
     const onay = officialText(key).split('\n').map((satir) => duz(satir).trim());
     const basilan = satirlar(kur().content).filter((satir) => !ETIKET.test(satir));
     expect(basilan.length).toBeGreaterThan(2);
-    const eksik = basilan.map((satir) => satir.replace('₺777,43', '{tutar}').replace('₺61,17', '{öteki dosyadaki alacak}').replace(' kayıtlı taşınmaz ', ' kayıtlı {taşınmaz} ').replace(HAKLAR, '{hak ve alacak}'))
+    const eksik = basilan.map((satir) => satir.replace('₺777,43', '{tutar}').replace('₺61,17', '{öteki dosyadaki alacak}').replace(' kayıtlı taşınmaz ', ' kayıtlı {taşınmaz} ').replace(HAKLAR, '{hak ve alacak}').replace(/\d{2}\.\d{2}\.\d{4} günü itibarıyla/, '{gün} günü itibarıyla'))
       .filter((satir) => !onay.includes(satir));
     expect(eksik).toEqual([]);
     for (const satir of basilan) { const hak = HAKLAR.exec(satir); if (hak) expect(officialText(key)).toContain(`"${hak[0]}"`); } // türe göre değişen söz de onaya sunulur

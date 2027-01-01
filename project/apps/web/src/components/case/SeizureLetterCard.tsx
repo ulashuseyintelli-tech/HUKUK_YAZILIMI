@@ -27,6 +27,8 @@ export function SeizureLetterCard({ caseId, debtors }: { caseId: string; debtors
   const [kind, setKind] = useState<Kind>("BANK");
   const [detail, setDetail] = useState("");
   const [debtorId, setDebtorId] = useState("");
+  const [assetKind, setAssetKind] = useState("");
+  const [expensesPaid, setExpensesPaid] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const { label, field, question, required } = KINDS[kind];
@@ -34,7 +36,7 @@ export function SeizureLetterCard({ caseId, debtors }: { caseId: string; debtors
   const caseDebtorId = active.length === 1 ? active[0].id : debtorId;
   const value = detail.trim();
   const target = kind === "SALE"
-    ? { assetDetails: { items: value.split("\n").map((item) => item.trim()).filter(Boolean) } }
+    ? { assetDetails: { items: value.split("\n").map((item) => item.trim()).filter(Boolean), assetKind, expensesPaid } }
     : { targetType: kind, targetDetails: value ? { [field]: value } : {} };
   const change = (apply: () => void) => { setError(null); apply(); };
 
@@ -52,7 +54,7 @@ export function SeizureLetterCard({ caseId, debtors }: { caseId: string; debtors
         <div className="mt-2 space-y-2 text-xs text-gray-700">
           <label className="flex flex-wrap items-center gap-2">
             Belge
-            <select value={kind} onChange={(e) => change(() => { setKind(e.target.value as Kind); setDetail(""); })} className="rounded border px-2 py-1">
+            <select value={kind} onChange={(e) => change(() => { setKind(e.target.value as Kind); setDetail(""); setAssetKind(""); setExpensesPaid(false); })} className="rounded border px-2 py-1">
               {(Object.keys(KINDS) as Kind[]).map((key) => <option key={key} value={key}>{KINDS[key].title}</option>)}
             </select>
           </label>
@@ -71,13 +73,30 @@ export function SeizureLetterCard({ caseId, debtors }: { caseId: string; debtors
               ? <textarea value={detail} onChange={(e) => change(() => setDetail(e.target.value))} rows={3} className="w-full rounded border px-2 py-1" />
               : <input value={detail} onChange={(e) => change(() => setDetail(e.target.value))} className="min-w-0 flex-1 rounded border px-2 py-1" />}
           </label>
+          {kind === "SALE" && (
+            <>
+              <label className="flex flex-wrap items-center gap-2">
+                Malın türü
+                <select value={assetKind} onChange={(e) => change(() => { setAssetKind(e.target.value); setExpensesPaid(false); })} className="rounded border px-2 py-1">
+                  <option value="">Seçin</option>
+                  <option value="DIGER">Araç dışındaki mallar</option>
+                  <option value="ARAC">Araç (ayrı talep hazırlayın)</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={expensesPaid} onChange={(e) => change(() => setExpensesPaid(e.target.checked))} />
+                {assetKind === "ARAC" ? "Muhafaza, kıymet takdiri ve satış giderlerinin tamamı peşin yatırıldı" : "Kıymet takdiri ve satış giderlerinin tamamı peşin yatırıldı"}
+              </label>
+              {!expensesPaid && <p className="text-[10px] text-gray-500">İşaretlenmezse belgeye giderlerin yatırıldığı yazılmaz.</p>}
+            </>
+          )}
           <LetterDownloadButtons
             caseId={caseId}
             letter={kind === "SALE" ? "sale-request" : "seizure-notice"}
             body={{ ...target, caseDebtorId }}
             filename={kind === "SALE" ? "satis-talebi" : "haciz-muzekkeresi"}
             label={label}
-            disabled={!caseDebtorId || (required && !value)}
+            disabled={!caseDebtorId || (required && !value) || (kind === "SALE" && !assetKind)}
             onError={setError}
           />
           {error && <p role="alert" className="text-red-700">{error}</p>}

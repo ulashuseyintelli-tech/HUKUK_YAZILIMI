@@ -306,9 +306,10 @@ export class DocumentController {
       thirdPartyId?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateLetter("ihbarname-89-2", caseId, body, tenantId);
+    const pdf = await this.documentService.generateLetter("ihbarname-89-2", caseId, body, tenantId, userId);
     res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",

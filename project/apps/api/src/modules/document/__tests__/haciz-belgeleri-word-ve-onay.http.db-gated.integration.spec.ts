@@ -51,6 +51,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     const borclular: string[] = [];
     for (const name of o.borclular ?? ['Sentetik Borçlu Çelik & Oğulları Ltd. Şti.']) {
       const debtor = await db.debtor.create({ data: { tenantId, type: 'COMPANY', name, vkn: '1112223334', identityNo: '1112223334' } as never });
+      await db.debtorAddress.create({ data: { debtorId: debtor.id, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
       borclular.push((await db.caseDebtor.create({ data: { caseId: row.id, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never })).id);
     }
     await db.claimItem.create({ data: { tenantId, caseId: row.id, itemType: 'PRINCIPAL', status: 'ACTIVE', originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: 'TRY', description: 'Asıl alacak', dueDate: day('2026-01-05'), interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin, noInterestConfirmedAt: new Date() } as never });
@@ -68,7 +69,8 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     ['araç haczi', 'seizure-notice', { targetType: 'VEHICLE', targetDetails: { plate: '35 SNT 777' } }, 'HACIZ_ARAC'],
     ['taşınmaz haczi', 'seizure-notice', { targetType: 'PROPERTY', targetDetails: { description: 'Sentetik ilçe 7774 ada 3 parsel' } }, 'HACIZ_TASINMAZ'],
     ['maaş haczi', 'seizure-notice', { targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşveren <A&B>' } }, 'MAAS_HACZI'],
-    ['satış talebi', 'sale-request', { assetDetails: { items: ['Sentetik hacizli mal', '35 SNT 777 plakalı araç'] } }, 'SATIS_TALEBI'],
+    ['satış talebi', 'sale-request', { assetDetails: { items: ['Sentetik hacizli mal', 'Sentetik tezgâh'], assetKind: 'DIGER' } }, 'SATIS_TALEBI'],
+    ['araç satış talebi', 'sale-request', { assetDetails: { items: ['35 SNT 777 plakalı araç'], assetKind: 'ARAC', expensesPaid: true } }, 'SATIS_TALEBI'],
     ['89/1', 'ihbarname-89-1', { name: 'Sentetik Banka A.Ş.', type: 'BANKA', address: 'Sentetik Bulvar 9' }, 'IHBARNAME_89_1'],
     ['89/2', 'ihbarname-89-2', { name: 'Sentetik Banka A.Ş.', type: 'BANKA', firstIhbarnameDate: '02.03.2026' }, 'IHBARNAME_89_2'],
     ['89/3', 'ihbarname-89-3', { name: 'Sentetik Banka A.Ş.', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026' }, 'IHBARNAME_89_3'],
@@ -178,11 +180,11 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     it('beş belgenin metni Belge Metinleri ekranının listesindedir ve onay bekler', async () => {
       const { metinler } = (await get('/document-texts')).body as { metinler: Array<{ anahtar: string; durum?: string; ornek?: string; baslik: string }> };
       for (const [anahtar, soz] of [
-        ['HACIZ_BANKA', 'borçlu adına bankanızda bulunan tüm hesaplara haciz konulması rica olunur.'],
+        ['HACIZ_BANKA', 'borçlu adına bankanızda bulunan hesaplara bu tutarla sınırlı olarak haciz konulması rica olunur.'],
         ['HACIZ_ARAC', 'üzerine haciz şerhi konulması rica olunur.'],
-        ['HACIZ_TASINMAZ', 'üzerine haciz şerhi konulması rica olunur.'],
-        ['SATIS_TALEBI', 'haczedilen ve aşağıda belirtilen malların satışını talep ediyorum.'],
-        ['ALACAK_HACZI_TALEBI', 've tahsil edilecek paranın dairemize gönderilmesini talep ederiz.'],
+        ['HACIZ_TASINMAZ', 'Alacaklının tebliğe yarar adresi: '],
+        ['SATIS_TALEBI', 'haczedilen ve aşağıda belirtilen malların kıymet takdirinin yapılmasını ve satışını talep ediyorum.'],
+        ['ALACAK_HACZI_TALEBI', 'tahsil edilecek paranın dairenizin banka hesabına gönderilmesini talep ederim.'],
       ]) {
         const satir = metinler.find((m) => m.anahtar === anahtar);
         expect({ anahtar, var: Boolean(satir), soz: JSON.stringify(satir ?? {}).includes(soz) }).toEqual({ anahtar, var: true, soz: true });
@@ -195,6 +197,117 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       await db.documentTemplate.create({ data: { code, name: code, title: 'BANKA HACİZ MÜZEKKERESİ', category: 'HACIZ_MUZEKKERESI', templateContent: 'Borçlu {{debtor.name}} hesaplarına haciz konulması' } as never });
       const { status, body } = await get(`/documents/case/${id}/generate/${code}`);
       expect([status, String(body.content).split('\n')[0]]).toEqual([200, PREVIEW_NOTICE]);
+    });
+  });
+
+  describe('zorunlu bilgi eksikse belge boş yer bırakmaz, durur', () => {
+    const IHBAR = ['IHBARNAME_89_1', 'IHBARNAME_89_2', 'IHBARNAME_89_3'];
+    const ihbar = (id: string, n: number, ek: object = {}) => post(`/documents/case/${id}/ihbarname-89-${n}`, { name: 'Sentetik Banka A.Ş.', type: 'BANKA', address: 'Sentetik Bulvar 9', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026', ...ek });
+    const kayitSayisi = (caseId: string) => db.interestCalculationRecord.count({ where: { caseId } });
+    const adressizMuvekkil = async (caseId: string) => {
+      const { id } = await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Adressiz A.Ş.', displayName: 'Sentetik Adressiz A.Ş.' } as never });
+      await grantClientFinance(db, tenantId, admin, id);
+      await db.case.update({ where: { id: caseId }, data: { clientId: id } });
+      await db.caseClient.updateMany({ where: { caseId }, data: { clientId: id } });
+    };
+    const adressizVekil = async (caseId: string) => {
+      const { id } = await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname: 'Adressiz', barNumber: '777', barCity: 'İzmir' } as never });
+      await db.caseLawyer.updateMany({ where: { caseId }, data: { lawyerId: id } });
+    };
+    const adressizBorclu = async (_caseId: string, caseDebtorId: string) => {
+      const { debtorId } = await db.caseDebtor.findUniqueOrThrow({ where: { id: caseDebtorId } });
+      await db.debtorAddress.deleteMany({ where: { debtorId } });
+    };
+
+    it.each<[string, (caseId: string, caseDebtorId: string) => Promise<void>, string]>([
+      ['alacaklı', adressizMuvekkil, 'alacaklı (Sentetik Adressiz A.Ş.)'],
+      ['alacaklı vekili', adressizVekil, 'alacaklı vekili (Av. Sentetik Adressiz)'],
+      ['borçlu', adressizBorclu, 'borçlu (Sentetik Borçlu Çelik & Oğulları Ltd. Şti.)'],
+    ])('89 ihbarnameleri: %s adresi kayıtlı değilse üçü de durur, hesap kaydı kalmaz (Yönetmelik m. 42/2, 43, 44)', async (_ad, boz, eksik) => {
+      const { id, borclular } = await dosya();
+      const thirdPartyId = await ucuncu(borclular[0]);
+      await boz(id, borclular[0]);
+      await onayli(async () => {
+        for (const n of [1, 2, 3]) {
+          const res = await ihbar(id, n, { thirdPartyId });
+          expect({ n, status: res.status, code: hata(res).code, eksik: hata(res).message?.includes(eksik) }).toEqual({ n, status: 400, code: 'TARAF_ADRESI_EKSIK', eksik: true });
+        }
+      }, ...IHBAR);
+      expect(await kayitSayisi(id)).toBe(0);
+    });
+
+    it('üçüncü kişinin adresi 89/1 de istekten, 89/2 ve 89/3 te kayıttan aranır', async () => {
+      const { id, borclular } = await dosya();
+      const thirdPartyId = await ucuncu(borclular[0]);
+      await db.thirdParty.update({ where: { id: thirdPartyId }, data: { address: '' } });
+      await onayli(async () => {
+        for (const [n, ek] of [[1, { address: ' ' }], [2, { thirdPartyId }], [3, { thirdPartyId }]] as Array<[number, object]>) {
+          expect({ n, code: hata(await ihbar(id, n, ek)).code }).toEqual({ n, code: 'TARAF_ADRESI_EKSIK' });
+        }
+      }, ...IHBAR);
+    });
+
+    it('kayıtlı borçlu vekilinin adresi istekte bildirilmezse ihbarname durur; bildirilirse adı ve adresi yazılır', async () => {
+      const { id, borclular } = await dosya();
+      await db.caseDebtor.update({ where: { id: borclular[0] }, data: { debtorLawyerName: 'Sentetik Borçluvekili' } });
+      const thirdPartyId = await ucuncu(borclular[0]);
+      await onayli(async () => {
+        for (const n of [1, 2, 3]) {
+          const yok = await ihbar(id, n, { thirdPartyId });
+          expect({ n, code: hata(yok).code, kim: hata(yok).message?.includes('borçlu vekili (Av. Sentetik Borçluvekili)') }).toEqual({ n, code: 'TARAF_ADRESI_EKSIK', kim: true });
+          const res = await ihbar(id, n, { thirdPartyId, debtorLawyerAddress: 'Vekil Sokak 77' });
+          const metin = duz(extractPdfText(res.body).text);
+          expect({ n, status: res.status, ad: metin.includes(duz('Av. Sentetik Borçluvekili')), adres: metin.includes(duz('Vekil Sokak 77')) }).toEqual({ n, status: 201, ad: true, adres: true });
+        }
+      }, ...IHBAR);
+    });
+
+    it('89/2 ve 89/3 önceki ihbarnamenin kayıtlı tebliğ gününü ve borcu yazar; mali izni olmayana çıkmaz', async () => {
+      const { id, borclular } = await dosya();
+      const thirdPartyId = await ucuncu(borclular[0]);
+      await onayli(async () => {
+        for (const [n, teblig, hazirlik] of [[2, '04.03.2026', '02.03.2026'], [3, '03.04.2026', '01.04.2026']] as Array<[number, string, string]>) {
+          const res = await ihbar(id, n, { thirdPartyId });
+          const metin = duz(extractPdfText(res.body).text);
+          expect({ n, teblig: metin.includes(`${teblig}tarihindetebliğedil`), hazirlik: metin.includes(hazirlik), borc: metin.includes(duz('yalnız asıl alacaktan oluşan ₺777,43 tutarındaki borcu için')) }).toEqual({ n, teblig: true, hazirlik: false, borc: true });
+          const once = await kayitSayisi(id);
+          expect((await post(`/documents/case/${id}/ihbarname-89-${n}`, { name: 'x', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026', thirdPartyId }, izinsiz)).status).toBe(403);
+          expect(await kayitSayisi(id)).toBe(once);
+        }
+      }, ...IHBAR);
+    });
+
+    it('taşınmaz müzekkeresi alacaklının adresini yazar, adres yoksa durur (İİK m. 91/1)', async () => {
+      const govde = { targetType: 'PROPERTY', targetDetails: { description: 'Sentetik ilçe 7774 ada 3 parsel' } };
+      const { id } = await dosya();
+      await onayli(async () => {
+        expect(duz(extractPdfText((await post(`/documents/case/${id}/seizure-notice`, govde)).body).text)).toContain(duz('Alacaklının tebliğe yarar adresi: Çınarlı Mah. No:7'));
+        await adressizMuvekkil(id);
+        expect(hata(await post(`/documents/case/${id}/seizure-notice`, govde)).code).toBe('TARAF_ADRESI_EKSIK');
+      }, 'HACIZ_TASINMAZ');
+    });
+
+    it('alacak haczi talebi takibin yürüdüğü icra dairesine yazılır; daire kayıtlı değilse durur', async () => {
+      const { id } = await dosya();
+      await onayli(async () => {
+        const metin = duz(extractPdfText((await post(`/documents/case/${id}/alacak-haczi-talebi`, ALACAK_HACZI)).body).text);
+        const [takip, oteki] = ['Sentetik 3. İcra Müdürlüğü', ALACAK_HACZI.externalOffice].map((ad) => metin.toLocaleUpperCase('tr').indexOf(duz(ad).toLocaleUpperCase('tr')));
+        expect([takip >= 0, oteki > takip, metin.includes('Sayın')]).toEqual([true, true, false]);
+        await db.case.update({ where: { id }, data: { executionOfficeId: null } });
+        expect(hata(await post(`/documents/case/${id}/alacak-haczi-talebi`, ALACAK_HACZI)).code).toBe('ICRA_DAIRESI_EKSIK');
+      }, 'ALACAK_HACZI_TALEBI');
+    });
+
+    it('satış talebi: araçta muhafaza, kıymet takdiri ve satış birlikte istenir; gider cümlesi yalnız açık bildirimle basılır (İİK m. 106)', async () => {
+      const { id } = await dosya();
+      const metin = async (ek: object) => duz(extractPdfText((await post(`/documents/case/${id}/sale-request`, { assetDetails: { items: ['Sentetik mal'], ...ek } })).body).text);
+      await onayli(async () => {
+        for (const expensesPaid of [undefined, false, 'evet']) expect(await metin({ assetKind: 'DIGER', expensesPaid })).not.toContain(duz('peşin olarak yatırılmıştır'));
+        const diger = await metin({ assetKind: 'DIGER', expensesPaid: true });
+        expect([diger.includes(duz('Kıymet takdiri ve satış giderlerinin tamamı peşin olarak yatırılmıştır.')), diger.toLocaleLowerCase('tr').includes('muhafaza')]).toEqual([true, false]);
+        const arac = await metin({ assetKind: 'ARAC', expensesPaid: true });
+        for (const soz of ['aracın muhafaza altına alınmasını, kıymet takdirinin yapılmasını ve satışını talep ediyorum', 'Muhafaza, kıymet takdiri ve satış giderlerinin tamamı peşin olarak yatırılmıştır.']) expect(arac).toContain(duz(soz));
+      }, 'SATIS_TALEBI');
     });
   });
 
@@ -223,7 +336,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     const uzun = (adet: number) => 'Sentetik Uzun Unvanlı '.repeat(adet);
     /** [ad, uç, içeriği uzatan gövde, metin anahtarı, son sayfada imzayla birlikte bulunması gerekenler] */
     const IMZALI: Array<[string, string, (adet: number) => object, string, string[]]> = [
-      ['satış talebi', 'sale-request', (n) => ({ assetDetails: { items: Array.from({ length: n + 20 }, (_, i) => `Sentetik hacizli mal ${i + 1}`) } }), 'SATIS_TALEBI', ['ALACAKMİKTARI:', 'arzederim', 'BaroSicilNo']],
+      ['satış talebi', 'sale-request', (n) => ({ assetDetails: { items: Array.from({ length: n + 20 }, (_, i) => `Sentetik hacizli mal ${i + 1}`), assetKind: 'DIGER' } }), 'SATIS_TALEBI', ['ALACAKMİKTARI:', 'arzederim', 'BaroSicilNo']],
       ['banka haczi', 'seizure-notice', (n) => ({ targetType: 'BANK', targetDetails: { bankName: `${uzun(n * 8)}Banka` } }), 'HACIZ_BANKA', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],
       ['araç haczi', 'seizure-notice', (n) => ({ targetType: 'VEHICLE', targetDetails: { plate: `35 SNT 777 ${uzun(n * 8)}` } }), 'HACIZ_ARAC', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],
       ['taşınmaz haczi', 'seizure-notice', (n) => ({ targetType: 'PROPERTY', targetDetails: { description: uzun(n * 8) } }), 'HACIZ_TASINMAZ', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],

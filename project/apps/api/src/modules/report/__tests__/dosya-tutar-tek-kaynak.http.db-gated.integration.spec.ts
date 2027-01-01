@@ -96,6 +96,7 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
   let userId: string;
   let debtorId: string;
   let lawyerId: string;
+  let daireId: string;
   let bugun: string;
 
   beforeAll(async () => {
@@ -107,7 +108,9 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
     userId = (await db.user.create({ data: { tenantId, email: `${ek}@example.test`, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN' } })).id;
     await metinOnayla(db, tenantId, userId, ...SABIT_METINLER); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
     debtorId = (await db.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never })).id;
-    lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara' } as never })).id;
+    await db.debtorAddress.create({ data: { debtorId, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
+    daireId = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir' } as never })).id; // alacak haczi talebinin muhatabı
+    lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Vekil', barNumber: '1', barCity: 'Ankara', address: 'Büro Adresi 1' } as never })).id;
     await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.31, validFrom: gun('2026-01-01'), validTo: gun('2099-12-31'), source: 'TCMB', sourceRef: 'sentetik', versionHash: ek } });
   });
   afterAll(async () => {
@@ -122,10 +125,10 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
 
   async function dosyaKur(o: Ornek, i: number) {
     const paraBirimi = o.paraBirimi ?? 'TRY';
-    const clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: `Sentetik ${i}`, name: `Sentetik ${i}`, firstName: 'Sentetik', lastName: String(i) } as never })).id;
+    const clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: `Sentetik ${i}`, name: `Sentetik ${i}`, firstName: 'Sentetik', lastName: String(i), address: 'Sentetik Cadde No:7', city: 'İzmir' } as never })).id;
     await grantClientFinance(db, tenantId, userId, clientId); // mali izin kapısı (soru 61-A) burada ölçülmez
     const caseId = (await db.case.create({ data: {
-      tenantId, clientId, fileNumber: `TEK-${i}-${ek}`, type: 'GENERAL_EXECUTION', currency: paraBirimi, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
+      tenantId, clientId, executionOfficeId: daireId, fileNumber: `TEK-${i}-${ek}`, type: 'GENERAL_EXECUTION', currency: paraBirimi, interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' },
       principalAmount: o.kalemler[0].tutar, caseDate: gun(TAKIP), startDate: gun(TAKIP), ...o.dosya,
     } as never })).id;
     await db.caseClient.create({ data: { caseId, clientId } as never });
@@ -242,10 +245,6 @@ dbDescribe('dosya tutarı bütün uçlarda aynı hesaptan gelir', () => {
       belgeler[ad] = belgeTutari(await al(yol).responseType('blob'), takipBelgesi);
     }
     for (const [ad, yol, istek] of GUN_BELGELERI) belgeler[ad] = belgeTutari(await gonder(`/documents/case/${caseId}/${yol}`, { ...istek, thirdPartyId: ucuncuKisiNo(caseId) }).responseType('blob'), tekToplam ? kalan : null);
-    // 89/2 tutar basmaz: bilinen borcu da, hesabın durduğunu da sessizce yanlış yazamaz
-    const ikinci = await gonder(`/documents/case/${caseId}/ihbarname-89-2`, { ...UCUNCU, thirdPartyId: ucuncuKisiNo(caseId) }).responseType('blob');
-    expect(ikinci.status).toBe(201);
-    if (kalan !== null) expect(belgeTutari(ikinci, kalan)).toMatch(/^tutar yok/);
     // Faiz isteyen dosyada /documents UYAP dosyası her zaman durur: biçim faizin türünü, oranını ve gününü yazamıyor
     const gunKapisi = ornek.kapilar?.['89/1'];
     const kapilar: Record<string, string | undefined> = {
@@ -616,9 +615,10 @@ const UCUNCU = { name: 'Sentetik Banka', type: 'BANKA', address: 'Sentetik adres
 /** Belge gününün kalan borcunu basan belgeler. */
 const GUN_BELGELERI: ReadonlyArray<[string, string, object]> = [
   ['89/1', 'ihbarname-89-1', UCUNCU],
+  ['89/2', 'ihbarname-89-2', UCUNCU],
   ['89/3', 'ihbarname-89-3', UCUNCU],
   ['haciz müzekkeresi', 'seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }],
-  ['satış talebi', 'sale-request', { assetDetails: { items: ['Sentetik hacizli mal'] } }],
+  ['satış talebi', 'sale-request', { assetDetails: { items: ['Sentetik hacizli mal'], assetKind: 'DIGER' } }],
   ['alacak haczi', 'alacak-haczi-talebi', { externalOffice: 'Sentetik İcra', externalCaseNo: '2026/1', counterpartyName: 'Sentetik', claimAmount: 500, claimCurrency: 'EUR' }],
 ];
 

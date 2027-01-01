@@ -26,18 +26,35 @@ describe("dosya sayfasında haciz müzekkeresi ve satış talebi", () => {
     ["Banka haczi", "Banka adı", "Sentetik Banka", "seizure-notice", { targetType: "BANK", targetDetails: { bankName: "Sentetik Banka" } }, /^Haciz müzekkeresi$/],
     ["Araç haczi", "Araç plakası", "00 SNT 01", "seizure-notice", { targetType: "VEHICLE", targetDetails: { plate: "00 SNT 01" } }, /^Haciz müzekkeresi$/],
     ["Maaş haczi", "İşverenin adı", "Sentetik İşveren", "seizure-notice", { targetType: "SALARY", targetDetails: { employer: "Sentetik İşveren" } }, /^Haciz müzekkeresi$/],
-    ["Satış talebi", /Satışı istenen mallar/, "Birinci mal\n\n İkinci mal ", "sale-request", { assetDetails: { items: ["Birinci mal", "İkinci mal"] } }, /^Satış talebi$/],
+    ["Satış talebi", /Satışı istenen mallar/, "Birinci mal\n\n İkinci mal ", "sale-request", { assetDetails: { items: ["Birinci mal", "İkinci mal"], assetKind: "DIGER", expensesPaid: false } }, /^Satış talebi$/],
   ])("%s: bilgi yazılmadan düğmeler kapalıdır; PDF ve Word aynı bilgiyle istenir", async (tur, alan, deger, belge, govde, dugme) => {
     render(<SeizureLetterCard caseId="c1" debtors={[borclu("cd-1", "Sentetik Borçlu"), borclu("cd-9", "Pasif Borçlu", "PASSIVE")]} />);
     ac();
     fireEvent.change(screen.getByLabelText("Belge"), { target: { value: { "Banka haczi": "BANK", "Araç haczi": "VEHICLE", "Maaş haczi": "SALARY", "Satış talebi": "SALE" }[tur] } });
     expect(screen.getByRole("button", { name: "Word" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText(alan), { target: { value: deger } });
+    if (tur === "Satış talebi") fireEvent.change(screen.getByLabelText("Malın türü"), { target: { value: "DIGER" } });
     for (const [name, format] of [[dugme, "pdf"], ["Word", "docx"]] as const) {
       fireEvent.click(screen.getByRole("button", { name }));
       await waitFor(() => expect(indir).toHaveBeenLastCalledWith("c1", belge, { ...govde, caseDebtorId: "cd-1" }, format, false));
       await waitFor(() => expect(screen.getByRole("button", { name: "Word" })).toBeEnabled());
     }
+  });
+
+  it("satışta malın türü seçilmeden belge istenmez; gider bildirimi yalnız işaretlenince gider ve tür değişince silinir", async () => {
+    render(<SeizureLetterCard caseId="c1" debtors={[borclu("cd-1", "Sentetik Borçlu")]} />);
+    ac();
+    fireEvent.change(screen.getByLabelText("Belge"), { target: { value: "SALE" } });
+    fireEvent.change(screen.getByLabelText(/Satışı istenen mallar/), { target: { value: "00 SNT 01" } });
+    expect(screen.getByRole("button", { name: "Word" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Malın türü"), { target: { value: "DIGER" } });
+    fireEvent.click(screen.getByLabelText(/^Kıymet takdiri ve satış giderlerinin tamamı peşin yatırıldı/));
+    fireEvent.change(screen.getByLabelText("Malın türü"), { target: { value: "ARAC" } });
+    const kutu = screen.getByLabelText(/^Muhafaza, kıymet takdiri ve satış giderlerinin tamamı peşin yatırıldı/);
+    expect(kutu).not.toBeChecked();
+    fireEvent.click(kutu);
+    fireEvent.click(screen.getByRole("button", { name: "Word" }));
+    await waitFor(() => expect(indir).toHaveBeenCalledWith("c1", "sale-request", { assetDetails: { items: ["00 SNT 01"], assetKind: "ARAC", expensesPaid: true }, caseDebtorId: "cd-1" }, "docx", false));
   });
 
   it("taşınmazda açıklama isteğe bağlıdır; birden çok borçluda seçim yapılmadan belge istenmez", async () => {
