@@ -464,6 +464,21 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     expect(stripWhitespace(sozlesmeli.body.content)).toContain(aciklama);
   });
 
+  it('S19: faizi takipten önce biten, oranı ise sonra değişen kalemin oranı kendi dönemiyle yazılır; "takip gününe kadar değişmeyen" denmez', async () => {
+    await metinOnayla(db, tenantId, user.sahip);
+    const id = await mkCase([{ amount: 777.43, ad: 'A faturası', start: '2026-06-01', end: '2026-07-20' }, { amount: 61.17, ad: 'B faturası', start: '2026-08-01' }]);
+    const pdf = await get(`/template-engine/case/${id}/pdf`).responseType('blob');
+    const emir = await get(`/template-engine/odeme-emri/case/${id}`);
+    const claim = await takip(id);
+    expect([claim.status, pdf.status, emir.status]).toEqual([200, 200, 200]);
+    for (const metin of [stripWhitespace(claim.body.content), readable(pdf.body as Buffer), stripWhitespace(emir.body.content)]) {
+      expect(metin).toContain(stripWhitespace('777,43 TL (A faturası) için 01.06.2026 - 20.07.2026 arasında yıllık %24,00.'));
+      expect(metin).toContain(stripWhitespace('Takip gününe kadar oranı değişmeyen işlemiş faizin yıllık oranı: 61,17 TL (B faturası) için 01.08.2026 gününden itibaren %31,00.'));
+      expect(metin).not.toContain(stripWhitespace('01.06.2026 gününden itibaren'));
+    }
+    expect(stripWhitespace(claim.body.content)).toContain(stripWhitespace('İşlemiş faiz (01.06.2026 - 20.07.2026)'));
+  });
+
   it('S6: takip kuruyla çevrilen ve faizi takip gününde başlayan döviz alacağı Türk Lirası faiziyle çıkar; UYAP dosyası kapalı kalır', async () => {
     await sabitOnayli();
     const id = await mkCase([{ amount: 1_000, ad: 'İhracat faturası', schedule: USD }], { ...CEVRILEN, fxTlEquivalent: 41_250 });

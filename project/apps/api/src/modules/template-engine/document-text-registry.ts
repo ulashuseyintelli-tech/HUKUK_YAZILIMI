@@ -81,13 +81,18 @@ export const DOCUMENT_TEXTS = define({
     },
   },
   FAIZ_BITIS_GUNU: {
-    version: '2026-12-31.1',
+    version: '2027-01-01.1',
     title: 'Faizi belirli bir günde biten kalem',
     usedWhen: 'Kalemin kayıtlı faiz bitiş günü varsa',
     basis: 'Soru 19-A',
     parts: {
       line: ' {sira}) {tutar} ({kalem}) için {baslangic} tarihinden {bitis} tarihine kadar (bu gün hariç) {oran} faiz',
       ended: ' {sira}) {tutar} ({kalem}) için {bitis} tarihinden sonra faiz istenmemektedir',
+      accrued: ' Faizi takip gününden önce biten alacağın işlemiş faizinde uygulanan oran: {liste}.',
+      accruedItem: '{tutar} ({kalem}) için {donemler}',
+      accruedPeriod: '{gun} - {bitis} arasında yıllık %{oran}',
+      separator: ', ',
+      itemSeparator: '; ',
     },
   },
   FAIZ_DONEMLI_ORAN: {
