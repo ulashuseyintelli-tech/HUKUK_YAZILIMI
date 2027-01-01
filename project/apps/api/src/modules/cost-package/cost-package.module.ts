@@ -4,10 +4,11 @@ import { CostPackageController } from './cost-package.controller';
 import { PrismaModule } from '@/prisma/prisma.module';
 import { ExpenseCalculatorService } from '../expense-request/expense-calculator.service';
 import { TariffModule } from '../tariff/tariff.module';
+import { AuditModule } from '../audit/audit.module';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
 
 @Module({
-  imports: [CaseViewScopeModule, PrismaModule, TariffModule],
+  imports: [AuditModule, CaseViewScopeModule, PrismaModule, TariffModule],
   controllers: [CostPackageController],
   providers: [CostPackageService, ExpenseCalculatorService],
   exports: [CostPackageService],

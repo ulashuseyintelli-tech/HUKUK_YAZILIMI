@@ -24,7 +24,7 @@ function makeService(caseRow: unknown = { id: 'case-1', tenantId: 'tenant-1', pr
     due: { findMany: jest.fn().mockResolvedValue([]) },
     claimItem: { findMany: jest.fn().mockResolvedValue([]) },
   };
-  return { svc: new CostPackageService(prisma as never, {} as never), prisma };
+  return { svc: new CostPackageService(prisma as never, {} as never, {} as never), prisma };
 }
 
 describe('CostPackageService.computeExpenseRequest — büro (tenant) sınırı', () => {

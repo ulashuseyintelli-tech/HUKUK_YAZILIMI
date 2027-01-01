@@ -73,6 +73,6 @@ export class CostPackageController {
     },
     @Req() req: AuthRequest,
   ) {
-    return this.costPackageService.create(req.user.tenantId, body);
+    return this.costPackageService.create(req.user.tenantId, body, req.user.id);
   }
 }

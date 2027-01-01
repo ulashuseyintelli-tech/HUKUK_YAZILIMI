@@ -263,6 +263,8 @@ src/modules/case/__tests__/case-calculation-summary-currency.http.db-gated.integ
 #   (ADMIN / USER yazar, VIEWER 403 ve bos tutar 400: olculdu). Duzeltmesiz servis koduyla 53 testin 33'u DUSER, TL
 #   kontrolleri, oranli kalemi olmayan paketler ve elle giris yolu GECER (RED kanitlandi).
 src/modules/cost-package/__tests__/cost-package-compute-fx-basis.http.db-gated.integration.spec.ts
+# Buroya ozel masraf paketi tanimi denetim kaydi birakir (paketle ayni islemde) - gercek HTTP + disposable PostgreSQL.
+src/modules/cost-package/__tests__/cost-package-audit.http.db-gated.integration.spec.ts
 
 # Otomatik acilis masraf talebi — dovizli dosyada pesin harc matrahi, GERCEK HTTP + disposable PostgreSQL. Olculen kusur
 #   (main 6917e8aa): muvekkilli dosya acilinca arka planda olusan acilis masraf seti pesin harci (TL tarifesi orani) anapara

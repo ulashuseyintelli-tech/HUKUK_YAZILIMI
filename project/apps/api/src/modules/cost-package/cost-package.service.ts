@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
+import { AuditService } from '@/modules/audit/audit.service';
 import { ExpenseCalculatorService } from '@/modules/expense-request/expense-calculator.service';
 import { loadCasePrincipal, type CasePrincipal } from '@/modules/expense-request/case-principal';
 import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
@@ -39,6 +40,7 @@ export class CostPackageService {
   constructor(
     private prisma: PrismaService,
     private readonly expenseCalculator: ExpenseCalculatorService,
+    private readonly audit: AuditService,
   ) {}
 
   /**
@@ -243,7 +245,9 @@ export class CostPackageService {
   }
 
   /**
-   * Paket oluştur (tenant'a özel)
+   * Paket oluştur (tenant'a özel). Kim, hangi paketi, hangi kalem ve tutarlarla tanımladı: denetim kaydı aynı işlemde yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: CostPackageController.create() → POST /cost-packages</remarks>
    */
   async create(tenantId: string, data: {
     code: string;
@@ -258,41 +262,54 @@ export class CostPackageService {
       isRequired?: boolean;
       calcRule?: any;
     }>;
-  }) {
-    return this.prisma.costPackage.create({
-      data: {
-        tenantId,
-        code: data.code,
-        name: data.name,
-        description: data.description,
-        caseTypes: data.caseTypes || undefined,
-        isSystem: false,
-        items: {
-          create: data.items.map((item, index) => ({
-            itemCode: item.itemCode,
-            label: item.label,
-            defaultAmount: item.defaultAmount,
-            isEditable: item.isEditable ?? true,
-            isRequired: item.isRequired ?? true,
-            calcRule: item.calcRule || undefined,
-            sortOrder: index,
-          })),
+  }, actorUserId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.costPackage.create({
+        data: {
+          tenantId,
+          code: data.code,
+          name: data.name,
+          description: data.description,
+          caseTypes: data.caseTypes || undefined,
+          isSystem: false,
+          items: {
+            create: data.items.map((item, index) => ({
+              itemCode: item.itemCode,
+              label: item.label,
+              defaultAmount: item.defaultAmount,
+              isEditable: item.isEditable ?? true,
+              isRequired: item.isRequired ?? true,
+              calcRule: item.calcRule || undefined,
+              sortOrder: index,
+            })),
+          },
         },
-      },
-      include: {
-        items: true,
-      },
+        include: {
+          items: true,
+        },
+      });
+      await this.audit.logInTransaction(tx, {
+        tenantId, userId: actorUserId, action: 'COST_PACKAGE_CREATE', entityType: 'CostPackage', entityId: created.id,
+        description: 'Büroya özel masraf paketi tanımlandı',
+        newValues: {
+          code: created.code, name: created.name, description: data.description, caseTypes: data.caseTypes,
+          items: created.items.map(({ itemCode, label, defaultAmount, calcRule }) => ({ itemCode, label, defaultAmount: defaultAmount.toString(), ...(calcRule ? { calcRule } : {}) })),
+        },
+      });
+      return created;
     });
   }
 
   /**
-   * Paket güncelle
+   * Paket güncelle; değişen alanların eski ve yeni değeri denetim kaydına aynı işlemde yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: yok (HTTP ucu tanımlı değildir)</remarks>
    */
   async update(id: string, tenantId: string, data: {
     name?: string;
     description?: string;
     isActive?: boolean;
-  }) {
+  }, actorUserId: string) {
     const pkg = await this.prisma.costPackage.findFirst({
       where: { id, tenantId, isSystem: false },
     });
@@ -301,9 +318,17 @@ export class CostPackageService {
       throw new NotFoundException('Paket bulunamadı veya sistem paketi');
     }
 
-    return this.prisma.costPackage.update({
-      where: { id },
-      data,
+    const changed = (['name', 'description', 'isActive'] as const).filter((key) => data[key] !== undefined && data[key] !== pkg[key]);
+    const pick = (source: typeof data | typeof pkg) => Object.fromEntries(changed.map((key) => [key, source[key]]));
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.costPackage.update({ where: { id }, data });
+      if (changed.length) {
+        await this.audit.logInTransaction(tx, {
+          tenantId, userId: actorUserId, action: 'COST_PACKAGE_UPDATE', entityType: 'CostPackage', entityId: id,
+          description: 'Büroya özel masraf paketi güncellendi', oldValues: pick(pkg), newValues: pick(data),
+        });
+      }
+      return updated;
     });
   }
 }

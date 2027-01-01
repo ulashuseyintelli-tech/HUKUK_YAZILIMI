@@ -103,6 +103,8 @@ const ACTIONS: Record<string, string> = {
   PASSWORD_RESET_REQUESTED: 'Parola sıfırlama istendi',
   PASSWORD_RESET_COMPLETED: 'Parola sıfırlandı',
   REPORTING_LINE_ASSIGNED: 'Bağlı olunan yönetici belirlendi',
+  COST_PACKAGE_CREATE: 'Masraf paketi tanımlandı',
+  COST_PACKAGE_UPDATE: 'Masraf paketi güncellendi',
   REPORTING_LINE_ENDED: 'Yönetici bağı sona erdi',
 };
 
@@ -152,6 +154,7 @@ const ENTITIES: Record<string, string> = {
   TEBLIGAT: 'Tebligat',
   REPORTING_LINE: 'Yönetici bağı',
   PERSON_ABSENCE: 'İzin kaydı',
+  COSTPACKAGE: 'Masraf paketi',
   ASSIGNMENT_POOL: 'Atama havuzu',
 };
 
