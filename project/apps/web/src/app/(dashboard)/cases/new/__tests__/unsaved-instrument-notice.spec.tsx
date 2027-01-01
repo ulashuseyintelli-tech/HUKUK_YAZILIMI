@@ -139,7 +139,7 @@ describe('sihirbaz — kaydedilmeyen çek / senet bilgisi', () => {
     await waitFor(() => expect(mocked.createCase).toHaveBeenCalledTimes(1));
     const sent = JSON.stringify(mocked.createCase.mock.calls[0]);
     expect(sent).toContain('10000');
-    for (const lost of ['SENTETIK-CEK-7', 'Sentetik Bankası', 'sentetik banka şerhi', 'SENTETIK-SENET-9', '2026-02-03']) expect([lost, sent.includes(lost)]).toEqual([lost, false]);
+    for (const lost of ['SENTETIK-CEK-7', 'Sentetik Bankası', 'sentetik banka şerhi', 'SENTETIK-SENET-9', '2026-02-03', '2026-01-05']) expect([lost, sent.includes(lost)]).toEqual([lost, false]);
     expect(notice).toContain('KAYDEDİLMEYECEK: çekte çek seri no, banka ve şube, ibraz günü, ibraz gününün dayanağı; senette senet no, düzenleme tarihi.');
   });
 
