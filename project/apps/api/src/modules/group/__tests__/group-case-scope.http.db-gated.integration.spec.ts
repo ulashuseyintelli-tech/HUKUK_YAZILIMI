@@ -160,9 +160,50 @@ describeDb("K-EK-09 — dosya grubu atama ve grup tanımındaki dosya satırlar�
       expect([created.status, created.body.data.clientId]).toEqual([201, seen]);
       const path = `/groups/${created.body.data.id}`;
       expect((await send("put", w.u.link, path, { name: "Yeni ad", clientId: seen })).body.data).toMatchObject({ name: "Yeni ad", clientId: seen });
-      expect((await send("put", w.u.nobody, path, { name: "Öteki ad" })).body.data).toMatchObject({ name: "Öteki ad", clientId: seen });
+      const renamed = (await send("put", w.u.nobody, path, { name: "Öteki ad" })).body.data;
+      expect(renamed.name).toBe("Öteki ad");
+      expect(renamed).not.toHaveProperty("clientId");
+      expect((await db.groupDefinition.findUnique({ where: { id: created.body.data.id } }))?.clientId).toBe(seen);
       expect((await send("put", w.u.nobody, path, { clientId: null })).body.data).toMatchObject({ clientId: null });
       expect((await send("post", w.u.nobody, "/groups", { name: `Genel ${w.suffix}` })).status).toBe(201);
+    });
+
+    it.each(["KAPALI", "AÇIK"] as const)("dosya kapsamı bayrağı %s: okuma uçları görülmeyen müvekkili vermez; süzgeç onu var olmayandan ayırmaz", async (state) => {
+      if (state === "AÇIK") flag.on(); else flag.off();
+      const ids: string[] = [];
+      try {
+        const own: Record<string, string> = {};
+        for (const [key, clientId] of Object.entries({ seen, hidden, inactive })) {
+          for (const isGlobal of [true, false]) {
+            const { id } = await db.groupDefinition.create({ data: { tenantId: w.tA, name: `Okuma ${key} ${isGlobal}`, clientId, isGlobal } });
+            ids.push(id); if (!isGlobal) own[key] = id;
+          }
+        }
+        const list = async (actor: string, query = "") => { const r = await http.get(actor, `/groups${query}`); expect(r.status).toBe(200); return r.body.data as Array<{ id: string; clientId?: string | null }>; };
+        for (const actor of [w.u.link, w.u.nobody, w.u.admin, w.u.viewer]) {
+          const sees = actor === w.u.link;
+          const rows = await list(actor);
+          // Tanım satırı büro düzeyidir ve kalır; yalnız görülmeyen müvekkilin kimliği çıkar.
+          expect(ids.every((id) => rows.some((row) => row.id === id))).toBe(true);
+          for (const leak of [hidden, inactive, ...(sees ? [] : [seen])]) expect(JSON.stringify(rows)).not.toContain(leak);
+          expect(rows.find((row) => row.id === own.seen)?.clientId).toBe(sees ? seen : undefined);
+          expect(rows.find((row) => row.id === groupId || row.id === otherGroupId)).toMatchObject({ clientId: null });
+          const absent = await list(actor, `?clientId=${w.missing}`);
+          for (const clientId of [hidden, inactive, foreign, ...(sees ? [] : [seen])]) expect(await list(actor, `?clientId=${clientId}`)).toEqual(absent);
+          expect((await list(actor, `?clientId=${seen}`)).some((row) => row.id === own.seen)).toBe(sees);
+          const detail = await http.get(actor, `/groups/${own.hidden}`);
+          expect([detail.status, detail.body.data.id]).toEqual([200, own.hidden]);
+          expect(JSON.stringify(detail.body)).not.toContain(hidden);
+          expect((await http.get(actor, `/groups/${own.seen}`)).body.data.clientId).toBe(sees ? seen : undefined);
+          // Süzgeç yalnız düz kimlik alır; nesne / dizi biçimi sorgu işlecine dönüşmez.
+          for (const query of [`?clientId[equals]=${hidden}`, `?clientId[not]=${w.missing}`, `?clientId=${hidden}&clientId=${w.missing}`]) {
+            const bad = await http.get(actor, `/groups${query}`);
+            expect([bad.status, bad.body.message]).toEqual([400, "Geçersiz müvekkil"]);
+          }
+        }
+      } finally {
+        await db.groupDefinition.deleteMany({ where: { id: { in: ids } } });
+      }
     });
   });
 });
