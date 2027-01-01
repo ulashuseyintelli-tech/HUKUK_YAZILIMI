@@ -13,23 +13,52 @@ import { describesFinance, NOT_MONEY_UNIT, plainText, withoutTags } from "./noti
  * izin yeter, dosyanın öteki müvekkillerinin izni aranmaz. Dosyanın kendi mali ekranları ise bütün müvekkillerin iznini ister.
  *
  * Metnin mali olup olmadığına `describesFinance` karar verir; yalnız burada eklenen iki ölçü vardır: noktalı kuruş ya da "kalan / alacak"
- * yanında çıplak sayı (`PORTAL_AMOUNT`) ve bitişik yazılmış belge adı (`describesDocumentFinance`). Ortak ölçü genişletilmedi: o, iletiyi
- * avukat onayına bağlar; burada ise yalnız izinsiz kişinin gördüğü metin gizlenir.
+ * yanında çıplak sayı (`PORTAL_AMOUNT`) ve bitişik ya da alt çizgiyle yazılmış belge adı (`describesDocumentFinance`). Ortak ölçü değişmez:
+ * o, iletiyi avukat onayına bağlar; burada ise yalnız izinsiz kişinin gördüğü metin gizlenir. Telefon, kimlik, barkod, dosya / oda numarası
+ * yalnız bu iki ölçüde sayı olmaktan çıkar; ortak ölçünün mali saydığı metin yine gizlenir.
  */
 type Hidden = { contentHidden?: true };
 
-/** Yıl, tarih, esas numarası ya da birimli sayının parçası olmayan, en az üç haneli çıplak sayı. */
-const BARE_NUMBER = String.raw`(?<![\d.,/:-])(?!(?:19|20)\d\d(?!\d))\d{3,}(?![\d/:-]|[.,]\d)${NOT_MONEY_UNIT}`;
-const REMAINDER = String.raw`(?<![a-z])(?:kalan|alaca[gk](?!li)[a-z]*)(?![a-z])`;
+/** Sözcük ile sayı arasında boşluk, iki nokta, eşittir, tire ve ayraç bulunabilir ("Kalan: 45000", "Kalan (45000)"). Tire sınıfın sonundadır. */
+const JOINT = String.raw`\s:=()\[\]\u2012-\u2015\u2212-`;
+/** Aradaki sözcük. Ayırıcıyla ortak karakteri yalnız iç tiredir ve sayısı sınırlıdır: uzun girdide süre büyümez. */
+const WORD = String.raw`[^.!?${JOINT}]+(?:-[^.!?${JOINT}]+){0,2}`;
+const GAP = `[${JOINT}]+`;
+/** Yıl, tarih, esas numarası ya da birimli sayının parçası olmayan, sıfırla başlamayan, en az üç haneli çıplak sayı. */
+const NUMBER = String.raw`(?!0|(?:19|20)\d\d(?!\d))\d{3,}(?![\d/:-]|[.,]\d)${NOT_MONEY_UNIT}(?!\s*(?:klasor|koli|kutu|evrak|belge|dosya(?!\s+alaca))(?![a-z]))`;
+/** "Randevu / evrak alacağım" almak eylemidir, alacak değildir. "Belgede / evraktaki alacağım" ve "dosya alacağım" mali kalır. */
+const TAKEN = String.raw`(?<!(?<![a-z])(?:randevu|evrak|belge|dilekce|tebligat|vekaletname|fotokopi)(?:l[ae]r)?(?:imiz|im|m)?(?:y?[iu])?\s{1,3})`;
+const CLAIM = String.raw`${TAKEN}alaca[gk](?!li)[a-z]*`;
+const REMAINING = String.raw`kalan(?:i(?:m|n|miz|niz|mi|ni)?)?`;
 const PORTAL_AMOUNT = new RegExp([
   // "777.43"; yıl.ay ("2025.11") ve saat / gün.ay olabilecek iki haneli sayı ("14.30", "12.05") tutar sayılmaz
   String.raw`(?<![\d.,/:-])(?!(?:19|20)\d\d\.(?:0[1-9]|1[0-2])(?!\d))\d{3,}\.\d{2}(?![\d/]|[.,]\d)${NOT_MONEY_UNIT}`,
-  String.raw`${REMAINDER}\s+(?:[^\s.!?]+\s+){0,2}${BARE_NUMBER}`,
-  String.raw`${BARE_NUMBER}\s+(?:[^\s.!?]+\s+)?${REMAINDER}`,
+  // Tire yalnız "kalan / alacak" sözcüğünün hemen ardındaysa ayırıcıdır: "E-12345" belge numarasıdır
+  String.raw`(?<![a-z])(?:${REMAINING}|${CLAIM}(?!\s+kisi))(?![a-z])(?:[${JOINT}]*|${GAP}(?:${WORD}${GAP}){1,2})(?<![\d.,/]|\d[:-]|(?<!(?:kalan|alaca[gk])[a-z]{0,9})[a-z]-)${NUMBER}`,
+  String.raw`(?<![\d.,/:-])${NUMBER}${GAP}(?:${WORD}${GAP})?(?<![a-z])(?:${REMAINING}|${CLAIM})(?![a-z])`,
 ].join("|"));
 
-const describesPortalFinance = (...texts: (string | null | undefined)[]): boolean =>
-  describesFinance(...texts) || texts.some((text) => !!text && [withoutTags(text, ""), text].some((variant) => PORTAL_AMOUNT.test(plainText(variant))));
+/** Numaranın yerine geçen tek hane: tutar sayılmaz, ama ardında "bin" ya da para birimi varsa ("Dosya_250_bin") ortak ölçü onu yine tanır. */
+const MASK = "1";
+/** Tutar olamayacak numaralar: telefon, 11 haneli kimlik no, 13 haneli barkod ve önünde ne olduğu yazan numara ("esas no 12345", "oda 305"). */
+const PHONE = String.raw`(?<![\d.,/])(?:(?:(?:\+\s?|00)90|0)[\s.()-]{0,3}[2-58]\d\d[\s.()-]{0,3}\d{3}[\s.-]?\d{2}[\s.-]?\d{2}|[2-58]\d\d[\s.)-]{1,2}\d{3}[\s.-]\d{2}[\s.-]\d{2})(?!\d)`;
+const REFERENCE = [
+  PHONE,
+  String.raw`(?<![\d.,/])[1-9]\d{10}(?:\d\d)?(?!\d|[.,]\d)`,
+  String.raw`(?<![a-z])(?:no|numara[a-z]{0,6}|esas|oda|barkod[a-z]{0,6})[\s:]{0,3}\d+(?:[/-]\d+)*`,
+  // Yalın "dosya 12345": "Dosya 45000 alacak görünüyor" ve "Kalan dosya 45000" mali kalır
+  String.raw`(?<![a-z])(?<!kalan\s)dosya[\s:]{1,3}\d+(?![\d/-]|\s+alaca(?!k\s+dava))`,
+];
+const MESSAGE_REFERENCE = new RegExp(REFERENCE.join("|"), "g");
+/** Belge adında dava / dilekçe sözcüğünün ardındaki ve barkod sözcüğünün önündeki sayı da numaradır; iletide bunlar tutar olabilir. */
+const NAME_REFERENCE = new RegExp([...REFERENCE, String.raw`(?<![a-z])(?:dava|dilekce)[a-z]{0,6}[\s-]{1,3}\d+`, String.raw`(?<!\d)\d+(?=\s(?:gonderi\s)?barkod)`].join("|"), "g");
+/** Adın özgün yazımında aranır: tarih (ve saat) damgası, "2025-1234" esas numarası. */
+const NAME_STAMP = /(?<!\d)(?:19|20)\d\d(?:([-_.]?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:[-_ ]?(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)?|-\d{1,6})(?!\d)/g;
+
+const hasPortalAmount = (text: string, reference: RegExp): boolean =>
+  [withoutTags(text, ""), text].some((variant) => PORTAL_AMOUNT.test(plainText(variant).replace(reference, MASK)));
+
+const describesPortalFinance = (text: string | null): boolean => !!text && (describesFinance(text) || hasPortalAmount(text, MESSAGE_REFERENCE));
 
 /** Belge adında sözcük bitişik de yazılır ("garantidekont"); bu kökler sözcük başı aranmadan tanınır. */
 const JOINED_NAME = /dekont|makbuz|ekstre|tahsilat|bakiye|havale|hesap\s*(?:ozet|hareket|dokum)/;
@@ -39,10 +68,15 @@ const spacedName = (name: string): string => name.normalize("NFC")
   .replace(/[_.\-]+/g, " ")
   .replace(/(\p{Ll})(?=\p{Lu})|(\p{Lu})(?=\p{Lu}\p{Ll})|(\p{L})(?=\d)/gu, "$& ");
 
+const describesName = (name: string): boolean => {
+  const unstamped = name.replace(NAME_STAMP, MASK);
+  const spaced = plainText(spacedName(unstamped)).replace(NAME_REFERENCE, MASK);
+  return describesFinance(name, spaced) || JOINED_NAME.test(spaced) || PORTAL_AMOUNT.test(spaced) || hasPortalAmount(unstamped, NAME_REFERENCE);
+};
+
 /** Başlık da ad gibi okunur: yükleyen başlık yazmazsa başlık dosya adıdır (`PortalController.uploadDocument`). */
 const describesDocumentFinance = (doc: { title: string; description: string | null; fileName: string }): boolean =>
-  describesPortalFinance(doc.title, doc.description, doc.fileName)
-  || [doc.title, doc.fileName].some((name) => { const spaced = spacedName(name); return describesFinance(spaced) || JOINED_NAME.test(plainText(spaced)); });
+  describesPortalFinance(doc.description) || describesName(doc.title) || describesName(doc.fileName);
 
 /** İzin yalnız mali metin varsa sorulur; sonuç: verilen müvekkillerden mali bilgisi gizlenecekler. */
 async function hiddenClients(db: Prisma.TransactionClient, tenantId: string, userId: string, financeOwners: string[]): Promise<Set<string>> {

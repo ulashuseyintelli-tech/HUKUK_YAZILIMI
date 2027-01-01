@@ -10,6 +10,7 @@ describe('portal mali metin ölçüsü', () => {
   it.each([
     'Hesap_Ozeti.pdf', 'hesap-ozeti.pdf', 'HesapOzeti.pdf', 'HesapÖzeti.pdf', 'hesapozeti.pdf', 'HESAPOZETI.PDF', 'Hesap.Hareketleri.pdf', 'BankaDekontu.pdf', 'GarantiDekont.pdf', 'garantidekont.pdf',
     'EFTDekontu.pdf', 'Banka_Hesap_Hareketleri.pdf', 'BankaHesapHareketleri.pdf', '12500.00.pdf', 'Evrak_777.43.pdf', 'KiraOdemesi.pdf', 'IMG_Masraf2025.jpg', 'HesapO\u0308zeti.pdf',
+    'Kalan_45000.pdf', 'Alacak_45000.pdf', 'Kalan45000.pdf', 'Alacak-45000.pdf', '45000_kalan.pdf', 'Evrak_45000_TL.pdf', 'Dava_45000_TL.pdf', 'Dosya_250_bin.pdf', 'Dilekce_45000_EUR.pdf', 'Banka_45000_geldi.pdf', 'Evrak_20260512_45000_gonderildi.pdf',
   ])('belge adı mali: %s', async (name) => {
     expect(await documentHidden('Evrak', name)).toBe(true);
     expect(await documentHidden(name, 'evrak.pdf')).toBe(true);
@@ -18,19 +19,29 @@ describe('portal mali metin ölçüsü', () => {
   it.each([
     'Kimlik.pdf', 'Kimlik_Fotokopisi.pdf', 'VekaletnameSureti.pdf', 'Tebligat_12.05.2026.pdf', 'Tutanak-2025.11.pdf', '2025.11.14-Tutanak.pdf', 'IMG_20260512_143055.jpg', 'Scan 14.30.pdf', 'İmzaSirküleri.pdf',
     'Esas_2025-1234.pdf', 'BorcluAdresi.pdf', 'belge (2).pdf', 'TCKimlik.pdf',
+    'Evrak_20260512_gonderildi.pdf', 'Evrak_20260512_143055_gonderildi.pdf', 'PTT_1234567890123_gonderi.pdf', '12345678_gonderi_barkodu.pdf', 'Alacak davası dilekçesi 20260512.pdf', 'Alacak davasi 12345.pdf',
+    'AlacakDavasi_2025-1234.pdf', 'Alacak_2025-1234.pdf', 'Alacak_2026-05-12_143055.pdf', 'Alacak_Davasi_Esas_No_12345.pdf', 'Evrak_alacak_kisi_0532_111_22_33.pdf',
   ])('belge adı mali değil: %s', async (name) => expect(await documentHidden(name, name)).toBe(false));
 
-  it.each(['Dosyada kalan 77743 göründü, doğru mu?', 'Kalan alacağım 777.43 mü?', '45000 alacağım vardı', 'Alacak 777 olarak mı yazıldı?', '777<b>.43</b> doğru mu?', 'Kalan borç ne kadar?'])(
+  it.each(['Dosyada kalan 77743 göründü, doğru mu?', 'Kalan alacağım 777.43 mü?', '45000 alacağım vardı', 'Alacak 777 olarak mı yazıldı?', '777<b>.43</b> doğru mu?', 'Kalan borç ne kadar?',
+    'Kalan: 77743', 'Kalan:77743', 'Kalan = 45000', 'Alacağım: 45000', 'Alacak: 45000 olarak mı yazıldı?', 'Kalan (45000) doğru mu?', 'Kalan -45000', 'Kalan – 45000', 'Kalan45000', 'Kalanı 45000 göründü', 'Kalanım 45000 mi?',
+    '45000 (kalan) doğru mu?', 'Dosya alacağım 45000', 'Belgede alacağım 45000 görünüyor', 'Evraktaki alacak 45000 mi?', '45000 dosya alacağı var', 'Kalan dosya 45000 mi?', 'Dosya 45000 alacak görünüyor', '45000 alacak kişi benim', 'Alacak davası 45000 olarak mı açıldı?',
+    'Evrakı alacağım, kalan 45000 mi?', 'Telefonum 0532 111 22 33, alacağım 45000', 'Kalan evrak için 0532 111 22 33 arayın, alacağım: 45000'])(
     'ileti mali: %s', async (text) => expect(await messageHidden(text)).toBe(true));
 
   it.each([
     'Kalan 2 evrak ne zaman hazır olur?', 'Kalan 120 gün içinde', 'Duruşma 12.05 günü saat 14.30 mu?', 'Duruşma 12.05.2026 günü', '2025/12345 esas alacak davası', 'Alacak davası 2025/12345', '2026 yılında kalan işler',
     'Randevu alacağımız gün', '12345 sayılı dosyadan kalan evrak', 'Alacaklı 12345 numaralı kişi', 'Daire 120.50 m2', 'Duruşma günü belli oldu mu?',
+    'Kalan evrak için 0532 111 22 33 arayabilirsiniz', 'Kalan evrak için 05321112233 arayın', 'Kalan evrak için +90 532 111 22 33', 'Kalan evrak: 0 (212) 555 44 33', 'Kalan evrak için 532 111 22 33 arayın',
+    'Randevu alacağım telefonum 0532 111 22 33', 'Randevu alacağım oda 305', 'Randevu alacağım 305 mi?', 'Belgelerimi alacağım saat 305', 'Evrakı alacak kişi 0532 111 22 33', 'Evrakı alacak kişi 305 içinde', 'Belgeleri alacak kişinin telefonu 05321112233',
+    'Esas no 12345 alacak davası ne durumda?', 'Esas no: 12345 alacak davası', 'Dosya no 12345 alacak davası', 'Dosya 12345 alacak davası', 'Alacak dilekçesi 10000000146 TC ile verildi', 'Kalan evrak barkodu 1234567890123',
+    'Kalan 150 klasör evrak var', 'Alacak davası (2025/12345)', 'Alacak davası E-12345', 'Kalan süre: 120 gün',
   ])('ileti mali değil: %s', async (text) => expect(await messageHidden(text)).toBe(false));
 
   it('uzun girdide süre büyümez', async () => {
     const started = Date.now();
-    for (const text of ['kalan '.repeat(20_000), '9'.repeat(100_000), `kalan ${'a '.repeat(50_000)}`, 'aB'.repeat(50_000)]) { await messageHidden(text); await documentHidden(text, text); }
+    for (const text of ['kalan '.repeat(20_000), '9'.repeat(100_000), `kalan ${'a '.repeat(50_000)}`, 'aB'.repeat(50_000), `kalan ${'a-'.repeat(50_000)}`, `kalan${' -('.repeat(30_000)}`,
+      '123 - a '.repeat(12_000), 'evrak '.repeat(15_000), '0532 111 '.repeat(10_000), 'dosya 1/'.repeat(12_000), 'no 1-1'.repeat(15_000), `no 1${'-1'.repeat(50_000)}`]) { await messageHidden(text); await documentHidden(text, text); }
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
