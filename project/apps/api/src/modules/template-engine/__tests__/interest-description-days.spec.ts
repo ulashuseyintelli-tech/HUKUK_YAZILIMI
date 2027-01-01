@@ -291,7 +291,35 @@ it('"<gün> ile … arası": araya hangi söz girerse girsin gün aralığın il
   ])).toEqual([]);
 });
 
-it('çok uzun açıklama sunucuyu meşgul etmez: süre uzunlukla doğru orantılı kalır', () => {
+it('"Takip / bitiş tarihi <gün> ile … arası" aralığın başlangıcı değildir: takip ve bitiş günü kayıtla karşılaştırılır', () => {
+  const ARA = ['temerrüt tarihi arasında', 'vade tarihi arası', 'başlangıç tarihi arasında', 'ihtarın tebliğ tarihi arasındaki dönem için', 'icra müdürlüğüne başvuru tarihi arasında', 'hesap tarihi arası'];
+  const kur = (ad: string, g: string) => ARA.flatMap((ara) => [`${ad} ${g} ile ${ara} işlemiş faiz`, `${ad} (${g}) ile ${ara} işlemiş faiz`]);
+  // Kayıttaki başlangıç günü takip günü diye yazılmışsa belge yanlış takip tarihiyle basılmaz
+  for (const ad of ['Takip tarihi', 'İcra takip tarihi', 'Takip günü']) {
+    expect(kur(ad, '15.11.2026').filter((m) => !/takip günü için 15\.11\.2026, kayıt ise 15\.12\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
+    expect(duran(kur(ad, '15.12.2026'))).toEqual([]);
+  }
+  expect(kur('Bitiş tarihi', '15.11.2026').filter((m) => !/bitişi için 15\.11\.2026, kayıt ise 15\.12\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
+  expect(duran(kur('Bitiş tarihi', '15.12.2026'))).toEqual([]);
+  expect(duran(kur('Takip tarihi olan', '15.12.2026'))).toEqual([]);
+  expect(duran(ARA.flatMap((ara) => [`15.12.2026 takip tarihi ile ${ara} işlemiş faiz`]))).toEqual([]);
+  expect(duran(['15.12.2026 tarihi ile temerrüt tarihi arasında işlemiş faiz', 'Hesap tarihi 15.12.2026 ile vade tarihi arasında işlemiş faiz'])).toEqual([]);
+});
+
+it('"<gün> ile … arasındaki" kişileri ya da yalnız alacağı anlatıyorsa gün alacağın kalır', () => {
+  expect(duran([
+    ...['borçlu', 'müvekkil şirket', 'banka', 'alıcı firma', 'başvuran borçlu', 'başvurucu', 'taraflar'].map((kisi) => `Fatura tarihi 01.10.2026 ile ${kisi} arasındaki cari hesap alacağının işlemiş faizi`),
+    'Fatura tarihi 01.10.2026 ile sabit alacağın temerrüt tarihi/takip tarihi arası işlemiş faizi',
+    'Fatura tarihi 01.10.2026 ile belirli alacağın takip öncesi 30 gün arası işlemiş faizi',
+    'Fatura tarihi 01.10.2026 ile teslim tarihi arasında fark bulunan alacağın işlemiş faizi',
+    'Fatura tarihi 01.10.2026 ile cari hesap arasındaki fark alacağının işlemiş faizi',
+    'Fatura tarihi 01.10.2026 ile icra müdürlüğüne başvuru tarihi arasında ödenmeyen alacağın işlemiş faizi',
+    ...['vade', 'başvuru'].map((olay) => `Fatura tarihi 01.10.2026 ile ${olay} tarihi arasında ödenmeyen alacağın 15.11.2026 tarihinden itibaren işlemiş faizi`),
+    'Karar tarihi 01.10.2026 ile kesinleşen ilamın taraflarının arasındaki alacağın işlemiş faizi',
+  ])).toEqual([]);
+});
+
+it('ölçülen çok uzun metinler sunucuyu meşgul etmez', () => {
   const N = 64_000;
   const doldur = (s: string) => s.repeat(Math.ceil(N / s.length)).slice(0, N);
   const F = '01.10.2026 tarihli faturanın işlemiş faizi ';
@@ -308,6 +336,18 @@ it('çok uzun açıklama sunucuyu meşgul etmez: süre uzunlukla doğru orantıl
   });
   expect(yavas).toEqual([]);
 }, 600_000);
+
+it('en uzun kabul edilen açıklamada (2000 karakter) iki parçalı birleşimler de hızlı okunur', () => {
+  const PARCA = ['01.10.2026 tarihli fatura ', '01.10.2026, ', '01.10.2026 ', 'vadeden itibaren ', 'vade tarihine kadar ', 'bu tarihten itibaren ', 'vade itibarıyla ', 'fatura ', '1 Ekim ', 'ile ', 'arası ', 'faiz '];
+  const doldur = (s: string, n: number) => s.repeat(Math.ceil(n / s.length)).slice(0, n);
+  const yavas = PARCA.flatMap((a) => PARCA.flatMap((b) => [doldur(a + b, 2_000), doldur(a, 1_000) + doldur(b, 1_000)])).flatMap((metin) => {
+    const bas = performance.now();
+    sonuc(metin);
+    const ms = performance.now() - bas;
+    return ms > 500 ? [`${metin.slice(0, 60)}…: ${ms.toFixed(0)} ms`] : [];
+  });
+  expect(yavas).toEqual([]);
+}, 120_000);
 
 it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın açıklaması durmaz', () => {
   const kalemler = REFERANS_SENARYOLARI.flatMap((s) => {

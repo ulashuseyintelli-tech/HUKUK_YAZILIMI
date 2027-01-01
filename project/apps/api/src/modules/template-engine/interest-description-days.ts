@@ -69,8 +69,15 @@ const PERIOD_OF = /^(?: tarihleri)?(?: aras[a-z]+)?(?:(?: [a-z]+)? donem[a-z]*| 
 const FILING_AFTER = /^(?: takip (?:tarihli|gunlu)\b| (?:tarihli|gunlu) (?:icra )?taki[bp])/;
 const FILING_BEFORE = /\btakip (?:tarihi|gunu) ?[:=(]? ?$/;
 const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:(?:[-/]|ile|ila) ?\(?(?:icra )?(?:takip|dava) (?:tarih|gun)(?!inden|unden)|(?:[-/]|ile|ila|ve) ?(?:[a-z]+ ){0,2}(?:taki[pb]|dava)[a-z]*(?: [a-z]+){0,2} aras)|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
-/** "01.11.2026 ile … arası": gün, başka "ile / ve" araya girmeden kapanan aralığın ilk ucudur. "Taraflar arasındaki" dönem değildir. */
-const SPAN_START = /^\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:ile|ila) (?:(?!(?:ile|ila|ve|-|faiz[a-z]*) )[^ ,;-]+ )+(?<!(?<!tarih|gun)l[ae]r )aras[a-z]*/;
+/**
+ * "Fatura tarihi 01.11.2026 ile icra müdürlüğüne başvuru tarihi arasında": gün, faizi bitiren bir olayla kapanan aralığın ilk ucudur. Dar
+ * tutulur: "arası" sözünün hemen önünde başvuru, müracaat, dosya açılışı, hesap ya da karar günü durmalıdır. Kişi ("borçlu arasındaki") ya da
+ * faizi başlatan olay ("temerrüt tarihi arasında") günü başlangıç yapmaz.
+ */
+const SPAN_END = `(?:(?:basvuru(?:su|nun|muz)?|muracaat(?:i|in|imiz)?|acilis(?:i|in)?)(?:(?: [a-z]+[dt][iu]gi)? (?:tarih|gun)[a-z]*)?|(?:basvurul|acil)[a-z]+ (?:tarih|gun)[a-z]*|(?:hesap|karar) (?:tarih|gun)[a-z]*)(?: olan)?(?: (?:${FULL_NUMERIC}|${DD} ${NAME} \\d{4})(?: (?:tarihi|gunu))?)?`;
+const SPAN_START = new RegExp(`^\\)?(?: (?!takip|bitis|hesap)[a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:ile|ila) (?:(?!(?:ile|ila|ve|-|faiz[a-z]*) )[^ ,;-]+ ){0,12}?${SPAN_END} aras[a-z]*\\b(?! (?:odenme|odenmis|dogan|dogmus|kaynaklanan|duzenlenen|kesilen|fark))`);
+/** Önünde bu adlardan biri yazan gün aralığın öteki ucudur. */
+const SPAN_LAST_DAY = /\b(?:takip|bit(?:is|im)i?|hesap) (?:tarihi|gunu)(?: olan)? ?[:=(]? ?$/;
 const START_BEFORE = /(?:\bbasl(?:a[a-z]*|\.)?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:=(,-]? ?(?:[a-z]+ ){0,3}(?:tarihi|gunu|vadesi)(?: olan)? ?[:=(]? ?|(?:tarihinden|gununden) ?[:(] ?)$/;
 /** "… itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; "itibarıyla işleyen" o günden başlar; "vade tarihi itibarıyla" belirsizdir. */
 const END_AFTER = /^(?:(?:'? ?[dt][ae]n| tarihinden| gununden) once\b|\)?(?: takip)?(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile)(?! (?:isle(?:y|t|me)|basla))|'? ?y?[ae]\b(?! ait)|(?: tarihine| gunune)(?! ait)| (?:kadar|dek|degin)\b|(?! (?:dahil|uzerinden)\b)(?: [a-z]+){1,2} (?:tarihine|gunune) (?:kadar|dek|degin)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? (?:biten|sona eren)\b)/;
@@ -110,13 +117,13 @@ function opensPeriod(before: string, after: string): boolean {
 function roleAlone(before: string, after: string, laterStart: boolean, namesClaim: boolean): DayRole {
   if (belongsToClaim(after)) return 'ALACAK';
   if (FILING_AFTER.test(after)) return 'TAKIP';
-  if (START_AFTER.test(after) || SPAN_START.test(after)) return 'BASLANGIC';
+  if (START_AFTER.test(after)) return 'BASLANGIC';
   if (END_AFTER.test(after)) return 'BITIS';
   if (START_BEFORE.test(before)) return 'BASLANGIC';
   if (END_BEFORE.test(before)) return 'BITIS';
   if (BARE_IN_PARENS.test(before) && after.startsWith(')')) return UNTIL_FILING.test(before) ? 'BITIS' : 'BASLANGIC';
   if (FILING_BEFORE.test(before)) return 'TAKIP';
-  if (!laterStart && opensPeriod(before, after)) return 'BASLANGIC';
+  if (!laterStart && ((!SPAN_LAST_DAY.test(before) && SPAN_START.test(after)) || opensPeriod(before, after))) return 'BASLANGIC';
   if (CLAIM_LABEL.test(before) || (PAYMENT_LABEL.test(before) && namesClaim)) return 'ALACAK';
   return 'BELIRSIZ';
 }
