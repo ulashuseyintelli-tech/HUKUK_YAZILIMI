@@ -170,7 +170,7 @@ export function recordInstallmentPayment(
   const updatedSchedule = plan.schedule.map(entry => {
     if (entry.installmentNo === installmentNo) {
       const newPaidAmount = entry.paidAmount + paidAmount;
-      const status = newPaidAmount >= entry.amount ? 'PAID' : 'PARTIAL';
+      const status: InstallmentScheduleEntry['status'] = newPaidAmount >= entry.amount ? 'PAID' : 'PARTIAL';
       return {
         ...entry,
         paidAmount: newPaidAmount,
