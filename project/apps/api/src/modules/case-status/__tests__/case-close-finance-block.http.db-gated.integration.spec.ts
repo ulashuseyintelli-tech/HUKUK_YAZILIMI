@@ -97,6 +97,8 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     return id;
   };
 
+  /** Feragat edilen kaleme sayılmış ödeme: ileti tahsilatı iptal ettirmez, önce mali yetkiliye yönlendirir. */
+  const FERAGAT_NEDENI = /sonradan feragat edilmiş(?!.*iptal edip yeniden girin).*fazla ödemeye ya da mahsubu bekleyen tahsilata çevirebilir.*önce büronun mali yetkilisine başvurun/;
   const ENGELLER: Array<[string, RegExp, () => Promise<unknown>]> = [
     ['iptali onay bekleyen tahsilat', /iptali onay bekliyor/, async () => { await item('PRINCIPAL', 10_000, INTEREST_FREE); await requestVoid(await collect()); }],
     ['mahsubu bekleyen tahsilat', /mahsubu bekleyen tahsilat/, async () => { await item('PRINCIPAL', 10_000, accruing('2026-09-01')); await collect(); }],
@@ -115,8 +117,8 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
       await collect();
       expect(await heldSurplus()).toEqual([]);
     }],
-    ['sayıldığı kalem sonradan iptal edilen tahsilat', /sonradan iptal ya da feragat edilmiş/, () => endedAfterCollection('CANCELLED')],
-    ['sayıldığı kalemden sonradan feragat edilen tahsilat', /sonradan iptal ya da feragat edilmiş/, () => endedAfterCollection('WAIVED')],
+    ['sayıldığı kalem sonradan iptal edilen tahsilat', /sonradan iptal edilmiş.*iptal edip yeniden girin/, () => endedAfterCollection('CANCELLED')],
+    ['sayıldığı kalemden sonradan feragat edilen tahsilat', FERAGAT_NEDENI, () => endedAfterCollection('WAIVED')],
     ['tahsilat kaydına bağlı olmayan defter ödemesinin artığı', /tahsilat kaydına bağlı olmayan/, async () => {
       const id = await item('PRINCIPAL', 500, { ...INTEREST_FREE, collectedAmount: 500 });
       await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z'), allocations: { create: { claimItemId: id, amount: 500, allocationOrder: 1 } } } });
@@ -184,12 +186,32 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
   });
 
-  it('tahsil edilmiş tek alacaktan feragat edilirse de neden açıkça söylenir', async () => {
+  it('tahsil edilmiş tek alacaktan feragat edilirse neden açıkça söylenir, gerçek tahsilat iptal ettirilmez', async () => {
     const id = await item('PRINCIPAL', 1_000, INTEREST_FREE);
     await collect();
     await endItem(id, 'WAIVED');
     const res = await change('FERAGAT');
-    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(/iptal ya da feragat edilmiş/), OPEN]);
+    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(FERAGAT_NEDENI), OPEN]);
+  });
+
+  it('iki alacağa bölünen kısmi ödemeden sonra birinin kalanından feragat edilirse ileti gerçek tahsilatı iptal ettirmez', async () => {
+    const first = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    const second = await item('PRINCIPAL', 500, INTEREST_FREE);
+    await collect();
+    const paid = async (id: string) => Number((await db.claimItem.findUniqueOrThrow({ where: { id } })).collectedAmount);
+    expect([await paid(first), await paid(second)]).toEqual([518.29, 259.14]);
+    await endItem(first, 'WAIVED');
+    const res = await change('SULH');
+    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(FERAGAT_NEDENI), OPEN]);
+  });
+
+  it('aynı tahsilat hem iptal hem feragat edilen kaleme sayılıysa ileti tahsilatı iptal ettirmez', async () => {
+    const first = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    const second = await item('PRINCIPAL', 500, INTEREST_FREE);
+    await collect();
+    await endItem(second, 'CANCELLED');
+    await endItem(first, 'WAIVED');
+    expect((await change('SULH')).body.message).toMatch(FERAGAT_NEDENI);
   });
 
   it('tahsilat kaydına bağlı olmayan defter ödemesinin tamamı kaleme yazılıysa dosya kapanır', async () => {
