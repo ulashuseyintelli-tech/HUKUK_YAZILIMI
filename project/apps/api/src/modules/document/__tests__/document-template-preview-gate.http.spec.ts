@@ -8,6 +8,7 @@ import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
 import { DocumentController } from '../document.controller';
 import { DocumentService } from '../document.service';
 import { DocumentTemplateService } from '../document-template.service';
+import { PREVIEW_NOTICE } from '../../template-engine/approval-preview';
 
 /**
  * Şablon önizlemesi istekteki serbest değişkenleri basar: ilam / kira bilgisi, elle yazılan kimlik numarası ve erişim izi
@@ -17,7 +18,7 @@ describe('POST /documents/templates/:code/preview — takip belgeleri kapalı (H
   const CONTENT = '{{creditor.name}} {{creditor.identityNo}}';
   const category: Record<string, string> = {
     TAKIP_TALEBI_GENEL: 'TAKIP_TALEBI', TAKIP_TALEBI_NAFAKA: 'TAKIP_TALEBI', ODEME_EMRI_NAFAKA: 'ODEME_EMRI', OZEL_1: 'TAKIP_TALEBI', OZEL_ICRA_EMRI: 'DIGER',
-    HACIZ_BANKA: 'HACIZ_MUZEKKERESI',
+    HACIZ_BANKA: 'HACIZ_MUZEKKERESI', SATIS_1: 'SATIS_ILANI', REDDIYAT_1: 'REDDIYAT',
   };
   let app: INestApplication;
   let role = 'USER';
@@ -52,9 +53,15 @@ describe('POST /documents/templates/:code/preview — takip belgeleri kapalı (H
       expect(JSON.stringify(res.body)).not.toContain('10000000146');
     });
 
+  it.each(['VIEWER', 'USER'].flatMap((who) => ['HACIZ_BANKA', 'SATIS_1'].map((code) => [who, code])))('%s: %s önizlemesi, üretilen belge gibi taslak ibaresiyle başlar', async (who, code) => {
+    role = who;
+    const res = await preview(code);
+    expect([res.status, res.body.content]).toEqual([201, `${PREVIEW_NOTICE}\n\nSentetik Kişi 10000000146`]);
+  });
+
   it('öteki şablonların önizlemesi değişmez', async () => {
     role = 'VIEWER';
-    const res = await preview('HACIZ_BANKA');
+    const res = await preview('REDDIYAT_1');
     expect([res.status, res.body.content]).toEqual([201, 'Sentetik Kişi 10000000146']);
   });
 });

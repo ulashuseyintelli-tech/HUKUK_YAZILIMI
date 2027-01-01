@@ -13,7 +13,7 @@ import {
 } from "@nestjs/common";
 import { Response } from "express";
 import { DocumentService, LETTER_FILES, type DocumentTarget, type LetterFormat, type LetterName } from "./document.service";
-import { DocumentTemplateService, isCaseProceedingTemplate } from "./document-template.service";
+import { DocumentTemplateService, isCaseProceedingTemplate, storedTemplateDraftNotice } from "./document-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -254,7 +254,7 @@ export class DocumentController {
     return {
       templateCode: code,
       templateName: template.name,
-      content,
+      content: [storedTemplateDraftNotice(template.category), content].filter(Boolean).join("\n\n"),
     };
   }
 
