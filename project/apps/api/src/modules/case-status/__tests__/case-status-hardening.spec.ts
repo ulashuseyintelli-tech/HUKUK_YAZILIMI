@@ -145,7 +145,7 @@ describe("H5 — CaseStatusService.getStatusHistory tenant hardening", () => {
     expect((prisma as any).caseStatusHistory.findMany).not.toHaveBeenCalled();
   });
 
-  it("same-tenant: history döner; sorgu şekli (caseId + changedBy include + desc) korunur", async () => {
+  it("same-tenant: history döner; sorgu şekli (caseId + changedBy include + desc, eşitlikte id) korunur", async () => {
     const rows = [{ id: "h1", fromStatus: "DERDEST", toStatus: "ISLEMDE" }];
     const { prisma } = mkPrisma({ caseStatus: "DERDEST", isAutomationEnabled: true }, rows);
     const result = await new CaseStatusService(prisma).getStatusHistory("t1", "c1");
@@ -153,7 +153,7 @@ describe("H5 — CaseStatusService.getStatusHistory tenant hardening", () => {
     expect((prisma as any).caseStatusHistory.findMany).toHaveBeenCalledWith({
       where: { caseId: "c1" },
       include: { changedBy: { select: { name: true, surname: true } } },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
   });
 });

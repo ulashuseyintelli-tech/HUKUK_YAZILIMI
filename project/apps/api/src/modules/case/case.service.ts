@@ -731,6 +731,7 @@ function buildDosyaFaizTuru(interestType: unknown, metadata: unknown): {
 const DUE_DELETE_INSTEAD = "Kalem yanlışsa düzeltin; istenmeyecekse alacak kalemini iptal edin.";
 
 const ADDED_ORDER = [{ createdAt: "asc" as const }, { id: "asc" as const }];
+const NEWEST_FIRST = [{ createdAt: "desc" as const }, { id: "desc" as const }];
 
 @Injectable()
 export class CaseService {
@@ -1843,24 +1844,24 @@ export class CaseService {
           sorumluPersonel: { select: { id: true, name: true, surname: true } },
           lifecycleEvents: {
             where: { action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'TAHSILAT', 'STATUS_CHANGE'] } },
-            orderBy: { createdAt: 'desc' },
+            orderBy: NEWEST_FIRST,
             take: 1,
             select: { createdAt: true, action: true },
           },
           collections: {
-            orderBy: { date: 'desc' },
+            orderBy: [{ date: 'desc' }, { id: 'desc' }],
             take: 1,
             select: { date: true },
           },
           expenseRequests: {
             where: expenseScope ?? undefined,
-            orderBy: { createdAt: 'desc' },
+            orderBy: NEWEST_FIRST,
             take: 1,
             select: { id: true, status: true, totalAmount: true, dueDate: true, sentAt: true },
           },
           _count: { select: { tasks: { where: await this.embeddedTaskWhere(tenantId, actorUserId) } } },
         },
-        orderBy: { updatedAt: "desc" },
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -1882,7 +1883,7 @@ export class CaseService {
         // Son işlem tarihi (izinsiz dosyada son işlem tahsilatsa ondan önceki işlem)
         const lastEvent = recoveryHidden && RECOVERY_LIFECYCLE_ACTIONS.includes(c.lifecycleEvents?.[0]?.action)
           ? await this.prisma.caseLifecycle.findFirst({
-              where: { caseId: c.id, action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'STATUS_CHANGE'] } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true },
+              where: { caseId: c.id, action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'STATUS_CHANGE'] } }, orderBy: NEWEST_FIRST, select: { createdAt: true },
             })
           : c.lifecycleEvents?.[0];
         const lastActionDate = lastEvent?.createdAt || null;
@@ -2101,13 +2102,13 @@ export class CaseService {
         collections: { orderBy: [{ date: "desc" }, { id: "desc" }] },
         dues: { orderBy: [{ sortOrder: "asc" }, ...ADDED_ORDER] },
         claimItems: { orderBy: [{ sortOrder: "asc" }, ...ADDED_ORDER] },
-        lifecycleEvents: { orderBy: { createdAt: "desc" }, take: 20 },
+        lifecycleEvents: { orderBy: NEWEST_FIRST, take: 20 },
         statusHistory: { 
-          orderBy: { createdAt: "desc" }, 
+          orderBy: NEWEST_FIRST,
           take: 10,
           include: { changedBy: { select: { name: true, surname: true } } }
         },
-        riskReports: { orderBy: { createdAt: "desc" }, take: 1 },
+        riskReports: { orderBy: NEWEST_FIRST, take: 1 },
         // Lookup ilişkileri
         takipTuru: { select: { id: true, code: true, name: true } },
         asama: { select: { id: true, code: true, name: true } },
@@ -2140,7 +2141,7 @@ export class CaseService {
         bankName: true,
         bankBranch: true,
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: NEWEST_FIRST,
     });
 
     // Raporlama özeti oluştur
@@ -4566,7 +4567,7 @@ export class CaseService {
         caseId,
         action: "NOTE_ADDED",
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: NEWEST_FIRST,
     });
 
     return events.map((e) => ({
@@ -4639,7 +4640,7 @@ export class CaseService {
     const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
     const events = await this.prisma.caseLifecycle.findMany({
       where: { caseId, ...(recoveryHidden ? { action: { notIn: RECOVERY_LIFECYCLE_ACTIONS } } : {}) },
-      orderBy: { createdAt: "desc" },
+      orderBy: NEWEST_FIRST,
     });
 
     return events.map((e) => ({
@@ -5255,7 +5256,7 @@ export class CaseService {
           },
         },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: ADDED_ORDER,
     });
 
     return caseStaff;

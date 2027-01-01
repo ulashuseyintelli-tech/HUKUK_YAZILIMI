@@ -252,7 +252,7 @@ export class ReportService {
         asama: { select: { name: true } },
         durumEtiketi: { select: { name: true, color: true } },
       },
-      orderBy: byScore ? { riskScore: { sort: 'desc', nulls: 'last' } } : [{ fileNumber: 'asc' }, { id: 'asc' }],
+      orderBy: byScore ? [{ riskScore: { sort: 'desc', nulls: 'last' } }, { id: 'asc' }] : [{ fileNumber: 'asc' }, { id: 'asc' }],
       take: 100,
     });
 
@@ -351,7 +351,7 @@ export class ReportService {
         sorumluPersonel: { select: { name: true, surname: true } },
         updatedAt: true,
       },
-      orderBy: { updatedAt: 'desc' },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     });
 
     // Durum etiketine göre grupla
@@ -442,7 +442,7 @@ export class ReportService {
         sorumluPersonel: { select: { name: true, surname: true } },
         groups: { select: { id: true } },
       },
-      orderBy: { updatedAt: 'desc' },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
       // Numara deseni fazladan dosya getirebilir; sınır kesin eşleşmeden sonra uygulanır
       ...(fileNo ? {} : { take: 200 }),
     });
@@ -484,7 +484,7 @@ export class ReportService {
     // Risk sınıflarını al
     const riskler = await this.prisma.lookupRisk.findMany({
       where: { tenantId, isActive: true },
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     });
 
     // Risk dağılımını hesapla
@@ -1121,7 +1121,7 @@ export class ReportService {
     const cases = await this.prisma.case.findMany({
       where: { ...caseWhere(tenantId, caseFilter), caseStatus: { in: statuses as any } },
       select: { id: true },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit,
     });
 

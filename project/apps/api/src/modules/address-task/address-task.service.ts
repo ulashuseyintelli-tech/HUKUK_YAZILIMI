@@ -3,7 +3,6 @@ import { maskEmail } from '../../common/pii-mask.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClientNotificationService } from '../client-notification/client-notification.service';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
-import { maskPhone } from '../../common/pii-mask.util';
 // C15 PR-4A: tenantId'siz (cron / cross-tenant) dal QUERY-LEVEL olarak ACTIVE tenant'a
 // daraltılır; HTTP tenant-scoped dal DEĞİŞMEZ.
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
@@ -63,6 +62,26 @@ function maskEmailsInValue(value: unknown): unknown {
   }
   return value;
 }
+
+/** Adres talebi / hatırlatması sonucu. `channelUsed` yalnız gerçekten gönderilen kanaldır; gönderilmeyenler nedeniyle `notSent` içindedir. */
+export interface AddressMessageResult {
+  success: boolean;
+  channelUsed: 'EMAIL' | 'NONE';
+  notificationId?: string;
+  error?: string;
+  notSent: { channel: 'WHATSAPP' | 'SMS'; reason: string }[];
+}
+
+const unavailableChannels = (selected: string): AddressMessageResult['notSent'] => {
+  if (selected === 'WHATSAPP' || selected === 'BOTH') return [{ channel: 'WHATSAPP', reason: 'WhatsApp iletisi gönderilmedi: WhatsApp bağlantısı kurulu değil.' }];
+  return selected === 'SMS' ? [{ channel: 'SMS', reason: 'SMS gönderilmedi: bu işlemde SMS bağlantısı kurulu değil.' }] : [];
+};
+
+/** E-posta yalnız servis başarı ve kayıt numarası döndürdüyse gönderilmiş sayılır. */
+const emailReceipt = (result: { success?: boolean; notificationId?: string } | undefined): string => {
+  if (result?.success !== true || !result.notificationId) throw new Error('E-posta gönderimi doğrulanamadı; gönderilmiş sayılmadı.');
+  return result.notificationId;
+};
 
 @Injectable()
 export class AddressTaskService {
@@ -1174,7 +1193,7 @@ export class AddressTaskService {
 
   /**
    * Adres talebi mesajı gönder
-   * Seçilen kanala göre e-posta ve/veya WhatsApp gönderir
+   * E-posta varsa e-posta gönderir. WhatsApp ve SMS bağlantısı yoktur: gönderilmedikleri sonuçtaki `notSent` ile söylenir.
    */
   async sendAddressRequest(
     tenantId: string,
@@ -1182,7 +1201,7 @@ export class AddressTaskService {
     clientId: string,
     debtorNames: string[],
     caseFileNumber: string,
-  ): Promise<{ success: boolean; channelUsed: string; error?: string }> {
+  ): Promise<AddressMessageResult> {
     const channels = await this.getClientContactChannels(clientId);
     const selectedChannel = this.selectCommunicationChannel(channels);
 
@@ -1191,40 +1210,37 @@ export class AddressTaskService {
         success: false,
         channelUsed: 'NONE',
         error: 'Müvekkilin iletişim bilgisi bulunamadı',
+        notSent: [],
       };
     }
+    const notSent = unavailableChannels(selectedChannel);
+    if (selectedChannel !== 'EMAIL' && selectedChannel !== 'BOTH') {
+      return { success: false, channelUsed: 'NONE', error: notSent.map((item) => item.reason).join(' '), notSent };
+    }
 
+    let notificationId: string | undefined;
     try {
-      // E-posta gönder
-      if (selectedChannel === 'EMAIL' || selectedChannel === 'BOTH') {
-        const debtorList = debtorNames.map(name => `<li><strong>${name}</strong></li>`).join('');
-        const emailBody = `
-          <p>Sayın Müvekkilimiz,</p>
-          <p><strong>${caseFileNumber}</strong> numaralı dosyanız kapsamında aşağıdaki borçlulara ait güncel adres bilgilerinin tarafımıza iletilmesi gerekmektedir:</p>
-          <ul>${debtorList}</ul>
-          <p><strong>Yanıt süresi:</strong> 3 gün</p>
-          <p>Saygılarımızla</p>
-        `;
+      const debtorList = debtorNames.map(name => `<li><strong>${name}</strong></li>`).join('');
+      const emailBody = `
+        <p>Sayın Müvekkilimiz,</p>
+        <p><strong>${caseFileNumber}</strong> numaralı dosyanız kapsamında aşağıdaki borçlulara ait güncel adres bilgilerinin tarafımıza iletilmesi gerekmektedir:</p>
+        <ul>${debtorList}</ul>
+        <p><strong>Yanıt süresi:</strong> 3 gün</p>
+        <p>Saygılarımızla</p>
+      `;
 
-        await this.clientNotificationService.sendEmail(tenantId, 'system', {
-          clientId,
-          type: 'ADRES_TALEBI',
-          subject: `${caseFileNumber} - Borçlu Adres Bilgisi Talebi`,
-          body: emailBody,
-        });
-      }
+      notificationId = emailReceipt(await this.clientNotificationService.sendEmail(tenantId, 'system', {
+        clientId,
+        type: 'ADRES_TALEBI',
+        subject: `${caseFileNumber} - Borçlu Adres Bilgisi Talebi`,
+        body: emailBody,
+      }));
 
-      // WhatsApp gönder (şimdilik simüle - gerçek implementasyon için WhatsApp Business API gerekir)
-      if (selectedChannel === 'WHATSAPP' || selectedChannel === 'BOTH') {
-        // TODO: WhatsApp Business API entegrasyonu
-        this.logger.log(`WhatsApp mesajı gönderilecek: ${maskPhone(channels.phone)}`);
-      }
-
-      // Task'ı güncelle - channelUsed kaydet
+      // Görev yalnız gerçekten gönderilen kanalla "yanıt bekleniyor" olur
       await this.prisma.addressTask.update({
         where: { id: taskId },
         data: {
-          channelUsed: selectedChannel,
+          channelUsed: 'EMAIL',
           status: 'WAITING_EXTERNAL',
           lastRunAt: new Date(),
         },
@@ -1232,13 +1248,17 @@ export class AddressTaskService {
 
       return {
         success: true,
-        channelUsed: selectedChannel,
+        channelUsed: 'EMAIL',
+        notificationId,
+        notSent,
       };
     } catch (error: any) {
       return {
         success: false,
-        channelUsed: selectedChannel,
-        error: error.message,
+        // E-posta çıktıktan sonra görev yazılamadıysa iletinin gittiği gizlenmez; yoksa aynı ileti yeniden gönderilir.
+        ...(notificationId ? { channelUsed: 'EMAIL' as const, notificationId } : { channelUsed: 'NONE' as const }),
+        error: notificationId ? `E-posta gönderildi, görev güncellenemedi: ${error.message}` : error.message,
+        notSent,
       };
     }
   }
@@ -1253,7 +1273,7 @@ export class AddressTaskService {
     debtorNames: string[],
     caseFileNumber: string,
     attemptNumber: number,
-  ): Promise<{ success: boolean; channelUsed: string; error?: string }> {
+  ): Promise<AddressMessageResult> {
     const channels = await this.getClientContactChannels(clientId);
     const selectedChannel = this.selectCommunicationChannel(channels);
 
@@ -1262,39 +1282,45 @@ export class AddressTaskService {
         success: false,
         channelUsed: 'NONE',
         error: 'Müvekkilin iletişim bilgisi bulunamadı',
+        notSent: [],
       };
     }
+    const notSent = unavailableChannels(selectedChannel);
+    if (selectedChannel !== 'EMAIL' && selectedChannel !== 'BOTH') {
+      return { success: false, channelUsed: 'NONE', error: notSent.map((item) => item.reason).join(' '), notSent };
+    }
 
+    let notificationId: string | undefined;
     try {
-      // E-posta hatırlatması gönder
-      if (selectedChannel === 'EMAIL' || selectedChannel === 'BOTH') {
-        const debtorList = debtorNames.map(name => `<li><strong>${name}</strong></li>`).join('');
-        const emailBody = `
-          <p>Sayın Müvekkilimiz,</p>
-          <p><strong>HATIRLATMA (${attemptNumber}. bildirim)</strong></p>
-          <p><strong>${caseFileNumber}</strong> numaralı dosyanız için daha önce talep ettiğimiz borçlu adres bilgilerini henüz almadık:</p>
-          <ul>${debtorList}</ul>
-          <p>Lütfen en kısa sürede bilgileri iletiniz.</p>
-          <p>Saygılarımızla</p>
-        `;
+      const debtorList = debtorNames.map(name => `<li><strong>${name}</strong></li>`).join('');
+      const emailBody = `
+        <p>Sayın Müvekkilimiz,</p>
+        <p><strong>HATIRLATMA (${attemptNumber}. bildirim)</strong></p>
+        <p><strong>${caseFileNumber}</strong> numaralı dosyanız için daha önce talep ettiğimiz borçlu adres bilgilerini henüz almadık:</p>
+        <ul>${debtorList}</ul>
+        <p>Lütfen en kısa sürede bilgileri iletiniz.</p>
+        <p>Saygılarımızla</p>
+      `;
 
-        await this.clientNotificationService.sendEmail(tenantId, 'system', {
-          clientId,
-          type: 'ADRES_HATIRLATMA',
-          subject: `HATIRLATMA: ${caseFileNumber} - Borçlu Adres Bilgisi`,
-          body: emailBody,
-        });
-      }
+      notificationId = emailReceipt(await this.clientNotificationService.sendEmail(tenantId, 'system', {
+        clientId,
+        type: 'ADRES_HATIRLATMA',
+        subject: `HATIRLATMA: ${caseFileNumber} - Borçlu Adres Bilgisi`,
+        body: emailBody,
+      }));
 
       return {
         success: true,
-        channelUsed: selectedChannel,
+        channelUsed: 'EMAIL',
+        notificationId,
+        notSent,
       };
     } catch (error: any) {
       return {
         success: false,
-        channelUsed: selectedChannel,
+        channelUsed: 'NONE',
         error: error.message,
+        notSent,
       };
     }
   }

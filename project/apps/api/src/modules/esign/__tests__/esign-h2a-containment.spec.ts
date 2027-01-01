@@ -105,10 +105,10 @@ describe('CLIENT-SEC-H2A — EsignLog fail-closed containment', () => {
       expect(esignService.requestBulkSignature).toHaveBeenCalledWith([], 'tenant-A');
     });
 
-    it('GET /esign/status/:transactionId davranışı değişmedi', async () => {
+    it('GET /esign/status/:transactionId: kayıt yalnız kimliği doğrulanmış büroda sonuçlansın diye tenantId geçer', async () => {
       const { controller, esignService } = buildController();
-      await controller.checkSignatureStatus('tx-1');
-      expect(esignService.checkStatus).toHaveBeenCalledWith('tx-1');
+      await controller.checkSignatureStatus('tx-1', 'tenant-A');
+      expect(esignService.checkStatus).toHaveBeenCalledWith('tx-1', 'tenant-A');
     });
 
     it('POST /esign/verify davranışı değişmedi', async () => {

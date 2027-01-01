@@ -2,7 +2,8 @@
  * Aynı anda (ya da aynı günle) yazılmış satırların listedeki sırası PostgreSQL'in satır yerine bağlıydı: herhangi bir güncelleme listeyi
  * karıştırıyordu. Burada satırlar kimlik sırasına aykırı eklenir, ölçüden sonra biri güncellenip yeri değiştirilir; liste hep aynı gelmelidir.
  * Ölçülen listeler: dosya grupları, borçlu paneli, tahsilatlar, tahsilat geçmişi raporu, dosya ayrıntısındaki alacak kalemleri, dekont
- * müvekkilleri, UYAP doğrulama uyarıları, UYAP iç yapısı ve UYAP takip talebi eşleyicisi.
+ * müvekkilleri, UYAP doğrulama uyarıları, UYAP iç yapısı, UYAP takip talebi eşleyicisi; dosya geçmişi, durum geçmişi, notlar, risk
+ * raporları, kambiyo evrakı ve dosya / risk raporları.
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
@@ -72,9 +73,9 @@ dbDescribe('Aynı anda yazılmış satırlar sabit sırayla listelenir (gerçek 
   afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
   /** Ölçü iki kez alınır: eklendiği hâliyle ve satırların yeri güncellemeyle değiştirildikten sonra. */
-  const stable = async (table: string, read: () => Promise<unknown>, expected: unknown) => {
+  const stable = async (table: string, read: () => Promise<unknown>, expected: unknown, column = 'caseId') => {
     expect(await read()).toEqual(expected);
-    for (const n of [1, 4]) await db.$executeRawUnsafe(`UPDATE "${table}" SET "caseId" = "caseId" WHERE id LIKE $1`, `%-${n}-${w.suffix}`);
+    for (const n of [1, 4]) await db.$executeRawUnsafe(`UPDATE "${table}" SET "${column}" = "${column}" WHERE id LIKE $1`, `%-${n}-${w.suffix}`);
     expect(await read()).toEqual(expected);
   };
   const rowIds = (rows: { id: string }[]) => rows.map((row) => row.id).filter((value) => value.endsWith(w.suffix));
@@ -129,5 +130,47 @@ dbDescribe('Aynı anda yazılmış satırlar sabit sırayla listelenir (gerçek 
     const mapper = w.app.get(UyapCaseMapperService, { strict: false }) as unknown as { readExportableCase(caseId: string, tenantId: string): Promise<{ caseData: { dues: { id: string }[] } }> };
     for (const n of INSERTED) await db.due.create({ data: { id: id('vd', n), caseId: twinId, type: 'PRINCIPAL', amount: D(777.43), dueDate: AT, createdAt: AT } as never });
     await stable('Due', async () => rowIds((await mapper.readExportableCase(twinId, w.tenantId)).caseData.dues), ids('vd'));
+  });
+
+  describe('geçmiş ve raporlar', () => {
+    const REVERSED = [...SORTED].reverse();
+    const last = (kind: string) => id(kind, 5);
+    beforeAll(async () => {
+      const allowed = (await db.caseClient.findUniqueOrThrow({ where: { id: id('Amv', 1) } })).clientId;
+      for (const n of INSERTED) {
+        await db.caseLifecycle.create({ data: { id: id('gc', n), caseId, stage: 'INITIAL', action: 'NOTE_ADDED', description: `Not No${n}`, createdAt: AT } as never });
+        await db.caseStatusHistory.create({ data: { id: id('dg', n), caseId, toStatus: 'DERDEST', createdAt: AT } });
+        await db.riskReport.create({ data: { id: id('rr', n), caseId, overallScore: 40 + n, createdAt: AT } });
+        await db.caseInstrument.create({ data: { id: id('ke', n), tenantId: w.tenantId, caseId, instrumentType: 'CEK', serialNo: `EV${n}`, issueDate: AT, amount: D(n), currency: 'TRY', createdAt: AT } as never });
+        await db.lookupRisk.create({ data: { id: id('rs', n), tenantId: w.tenantId, code: `RS${n}`, name: `Risk No${n}`, sortOrder: 0 } });
+        await db.case.create({ data: {
+          id: id('ds', n), tenantId: w.tenantId, createdById: w.admin.userId, fileNumber: `DS${n}-${w.suffix}`, type: 'GENERAL_EXECUTION', status: 'ACTIVE',
+          caseStatus: 'DERDEST', riskScore: 91, principalAmount: D(n), currency: 'TRY', caseDate: AT, startDate: AT, createdAt: AT,
+        } as never });
+        // Yüksek risk listesi yalnız mali kayıtları görülebilen dosyaları taşır
+        await db.caseClient.create({ data: { caseId: id('ds', n), clientId: allowed, role: 'ALACAKLI' } });
+      }
+      await db.$executeRawUnsafe(`UPDATE "Case" SET "updatedAt" = $1 WHERE id LIKE $2`, AT, `ds-%-${w.suffix}`);
+    });
+    const only = (kind: string, rows: { id: string }[]) => rowIds(rows).filter((value) => value.startsWith(`${kind}-`));
+    const detail = (field: string) => async () => rowIds((await get(`/cases/${caseId}`))[field]);
+
+    it('dosya ayrıntısı: işlem geçmişi', () => stable('CaseLifecycle', detail('lifecycleEvents'), ids('gc', REVERSED)));
+    it('dosya ayrıntısı: durum geçmişi', () => stable('CaseStatusHistory', detail('statusHistory'), ids('dg', REVERSED)));
+    it('dosya ayrıntısı: son risk raporu', () => stable('RiskReport', detail('riskReports'), [last('rr')]));
+    it('dosya ayrıntısı: kambiyo evrakı', () => stable('CaseInstrument', detail('instruments'), ids('ke', REVERSED)));
+    it('dosya notları', () => stable('CaseLifecycle', async () => only('gc', await get(`/cases/${caseId}/notes`)), ids('gc', REVERSED)));
+    it('dosya zaman çizelgesi', () => stable('CaseLifecycle', async () => only('gc', await get(`/cases/${caseId}/timeline`)), ids('gc', REVERSED)));
+    it('durum geçmişi ucu', () => stable('CaseStatusHistory', async () => rowIds(await get(`/case-status/${caseId}/history`)), ids('dg', REVERSED)));
+    it('risk raporu: son ve geçmiş', () => stable('RiskReport', async () => [(await get(`/risk/case/${caseId}/latest`)).id, rowIds(await get(`/risk/case/${caseId}/history`))], [last('rr'), ids('rr', REVERSED)]));
+
+    const cases = (rows: { id: string }[]) => only('ds', rows);
+    it('yüksek riskli dosyalar', () => stable('Case', async () => cases(await get('/risk/high-risk?limit=50')), ids('ds'), 'fileNumber'));
+    it('durum etiketi raporu', () => stable('Case', async () =>
+      cases((await get('/reports/durum-etiketi')).flatMap((group: { cases: { id: string }[] }) => group.cases)), ids('ds', REVERSED), 'fileNumber'));
+    it('özetli dosya listesi raporu', () => stable('Case', async () => cases(await get('/reports/cases-with-summary')), ids('ds', REVERSED), 'fileNumber'));
+    it('dosya listesi', () => stable('Case', async () => cases(await get('/cases?limit=100')), ids('ds', REVERSED), 'fileNumber'));
+    it('risk özeti: aynı sıra numaralı risk sınıfları', () => stable('LookupRisk', async () =>
+      order(JSON.stringify(await get('/reports/risk-summary')), 'Risk'), SORTED, 'code'));
   });
 });

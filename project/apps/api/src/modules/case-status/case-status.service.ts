@@ -282,7 +282,7 @@ export class CaseStatusService {
       include: {
         changedBy: { select: { name: true, surname: true } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
   }
 

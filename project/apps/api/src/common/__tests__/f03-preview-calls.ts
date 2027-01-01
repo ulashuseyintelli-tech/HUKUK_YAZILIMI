@@ -46,7 +46,7 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
     'POST /debtors/check-duplicate': { body: { type: 'INDIVIDUAL', tckn: '10000000146' } },
     'POST /documents/templates/:code/preview': { path: `/documents/templates/${ids.code}/preview`, body: { ad: 'Sentetik' } },
     'POST /expense-requests/calculate-preview': { body: { principalAmount: 1000 } },
-    'POST /icrabot/v28/compute/:engineName': { path: '/icrabot/v28/compute/RecoverySimulator', body: { enforcementRank: 1 }, status: 200 },
+    'POST /icrabot/v28/compute/:engineName': { path: '/icrabot/v28/compute/SettlementCalculator', body: { totalDebt: 1000, riskScore: 60, debtorBehavior: 'NEUTRAL' }, status: 200 },
     'POST /interest-engine/preview': { body: { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }, status: 200 },
     'POST /limitation-engine/check': { body: { caseType: 'GENERAL_EXECUTION', startDate: '2026-01-01' } },
     'POST /limitation-engine/recommend': { body: { hasInstrument: true, instrumentType: 'CHECK', instrumentStartDate: '2026-01-01' } },

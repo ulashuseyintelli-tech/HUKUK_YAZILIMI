@@ -46,7 +46,7 @@ export class RiskService {
           },
         },
         enforcementActions: true,
-        lifecycleEvents: { orderBy: { createdAt: "desc" } },
+        lifecycleEvents: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
         notifications: { where: { status: "DELIVERED" } },
       },
     });
@@ -305,7 +305,7 @@ export class RiskService {
   async getLatestReport(tenantId: string, caseId: string) {
     return this.prisma.riskReport.findFirst({
       where: { caseId, case: { tenantId } },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
   }
 
@@ -313,7 +313,7 @@ export class RiskService {
   async getReportHistory(tenantId: string, caseId: string) {
     return this.prisma.riskReport.findMany({
       where: { caseId, case: { tenantId } },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 10,
     });
   }
@@ -328,7 +328,7 @@ export class RiskService {
         riskScore: { gte: 50 },
         ...(caseFilter ? { AND: [caseFilter] } : {}),
       },
-      orderBy: { riskScore: "desc" },
+      orderBy: [{ riskScore: "desc" }, { id: "asc" }],
       take: limit,
       include: {
         client: { select: { name: true } },

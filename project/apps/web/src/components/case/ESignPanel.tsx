@@ -41,6 +41,7 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
   const [loading, setLoading] = useState(true);
   // WSMR-A3e: okuma hatasi sessizce yutulmuyor; gorunur + tekrar denenebilir.
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [signing, setSigning] = useState(false);
   
   // Form state
@@ -57,16 +58,23 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
 
   const loadData = async () => {
     setLoadError(null);
+    setHistoryError(null);
     setLoading(true);
     try {
-      const [statusRes, historyRes] = await Promise.all([
+      // Geçmiş ayrı okunur: alınamaması bağlantı durumunu ve imza formunu gizlemez.
+      const [statusRes] = await Promise.all([
         api.get("/esign/status"),
-        api.get(`/esign/history?documentId=${documentId || caseId}&limit=20`),
+        api.get(`/esign/history?documentId=${documentId || caseId}&limit=20`).then(
+          (res) => setHistory(res.data || []),
+          (error) => {
+            setHistory([]);
+            setHistoryError(toActionErrorMessage(error, "İmza geçmişi alınamadı"));
+          },
+        ),
       ]);
-      
+
       setProviderStatus(statusRes.data);
       setStats(statusRes.data?.stats);
-      setHistory(historyRes.data || []);
     } catch (error) {
       console.error("E-imza verisi yüklenemedi:", error);
       setLoadError(toActionErrorMessage(error, "E-imza verisi alınamadı"));
@@ -74,6 +82,9 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
       setLoading(false);
     }
   };
+
+  // Sağlayıcı yoksa sunucu imzayı reddeder; ekran bunu baştan söyler.
+  const signingUnavailable = providerStatus?.configured === false && providerStatus.provider !== "mock";
 
   const handleSign = async () => {
     if (!signerName || !signerTcNo) {
@@ -114,7 +125,8 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
       });
 
       if (result.data?.success) {
-        alert("İmza isteği başarıyla gönderildi");
+        const outcome = result.data.status === "SIGNED" ? "Belge imzalandı" : "İmza isteği gönderildi; belge henüz imzalanmadı";
+        alert([outcome, result.data.recordWarning].filter(Boolean).join("\n\n"));
         onSigned?.(result.data);
         loadData();
         // Formu temizle
@@ -133,7 +145,11 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
     }
   };
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string, provider: string) => {
+    // Eski taklit sağlayıcı kayıtları "başarılı" yazılmıştı; ortada imza yoktur.
+    if (provider === "mock") {
+      return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700">Test kaydı, imza değil</span>;
+    }
     const styles: Record<string, { bg: string; text: string; icon: any }> = {
       SUCCESS: { bg: "bg-green-100", text: "text-green-700", icon: CheckCircle },
       PENDING: { bg: "bg-yellow-100", text: "text-yellow-700", icon: Clock },
@@ -185,7 +201,7 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
             <span className={`px-2 py-1 rounded-full text-xs font-medium ${
               providerStatus?.configured ? "bg-green-100 text-green-700" : "bg-yellow-100 text-yellow-700"
             }`}>
-              {providerStatus?.provider === "mock" ? "Test Modu" : providerStatus?.provider?.toUpperCase()}
+              {signingUnavailable ? "Bağlı değil" : providerStatus?.provider === "mock" ? "Test Modu" : providerStatus?.provider?.toUpperCase()}
             </span>
             <button onClick={loadData} className="p-1 hover:bg-gray-100 rounded">
               <RefreshCw className="h-4 w-4 text-gray-500" />
@@ -220,6 +236,11 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
         {/* Sign Form */}
         <div className="border rounded-lg p-4 space-y-4">
           <h4 className="font-medium text-gray-900">Yeni İmza İsteği</h4>
+          {signingUnavailable && (
+            <p role="status" className="text-sm text-yellow-800 bg-yellow-50 rounded-lg p-3">
+              E-imza bağlantısı kurulu değil. Belgeyi kendi e-imza uygulamanızla imzalayın.
+            </p>
+          )}
           
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -303,7 +324,7 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
 
           <button
             onClick={handleSign}
-            disabled={signing || !signerName || !signerTcNo}
+            disabled={signing || signingUnavailable || !signerName || !signerTcNo}
             className="w-full py-2 px-4 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {signing ? (
@@ -323,7 +344,9 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
         {/* History */}
         <div>
           <h4 className="font-medium text-gray-900 mb-3">İmza Geçmişi</h4>
-          {history.length === 0 ? (
+          {historyError ? (
+            <p role="alert" className="text-center text-sm text-red-600 py-8">{historyError}</p>
+          ) : history.length === 0 ? (
             <p className="text-center text-gray-500 py-8">Henüz imza kaydı yok</p>
           ) : (
             <div className="space-y-2">
@@ -338,7 +361,7 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
                       <div className="text-xs text-red-600 mt-1">{log.errorMessage}</div>
                     )}
                   </div>
-                  {getStatusBadge(log.status)}
+                  {getStatusBadge(log.status, log.provider)}
                 </div>
               ))}
             </div>

@@ -15,7 +15,7 @@ import { Prisma } from "@prisma/client";
 import type { AddressJustificationInput } from "../debtor/foreign-address-selection";
 import { TebligatService } from "./tebligat.service";
 import { PttTrackingService } from "./ptt-tracking.service";
-import { UetsService, UetsSendRequest } from "./uets.service";
+import { UetsService, UetsSendRequest, uetsStatusUnavailable } from "./uets.service";
 import {
   CloseRecipientReviewDto,
   CorrectServiceDateDto,
@@ -431,8 +431,10 @@ export class TebligatController {
    * GET /tebligat/uets-status/:uetsNo
    */
   @Get("uets-status/:uetsNo")
-  checkUetsDeliveryStatus(@Param("uetsNo") uetsNo: string) {
-    return this.uetsService.checkDeliveryStatus(uetsNo);
+  async checkUetsDeliveryStatus(@Param("uetsNo") uetsNo: string) {
+    const delivery = await this.uetsService.checkDeliveryStatus(uetsNo);
+    if (delivery.status === "BILINMIYOR") throw uetsStatusUnavailable(delivery.errorMessage!);
+    return delivery;
   }
 
   /**

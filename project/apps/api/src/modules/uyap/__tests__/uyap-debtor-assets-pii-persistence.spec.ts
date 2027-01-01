@@ -6,7 +6,7 @@ import { UyapService } from '../uyap.service';
  * Kapsam (yalnız durable persistence sink'i):
  * - `UyapRequestLog.requestData` ve `UyapRequestLog.responseData` içinde ham `debtorIdentityNo`
  *   (veya masked/last-four/reversible fragment) KALMAZ.
- * - Caller'a dönen public/runtime response shape/value DEĞİŞMEZ (masked/kırık değil).
+ * - Sorgu yapılamadığı için çağırana boş mal varlığı listesi değil, açık ret döner (R06j); ret ham kimlik taşımaz.
  * - stdout masked log (`maskIdentity`) ve tenant/case davranışı DEĞİŞMEZ.
  * - Başka UYAP capability'lerinin durable log payload'ı DEĞİŞMEZ.
  * - schema/migration DEĞİŞMEZ; historical rows / backfill / delete YOK.
@@ -72,10 +72,10 @@ describe('UYAP-EVIDENCE-PII-PERSISTENCE-P01 — queryDebtorAssets durable PII co
 
     expect(updateCalls).toHaveLength(1);
     const responseData = updateCalls[0].data.responseData;
-    expect(responseData.data.debtorIdentityNo).toBeUndefined();
-    // non-sensitive sonuç özeti korunur (assets/message stub truthfulness)
-    expect(responseData.data.message).toContain('STUB');
-    expect(responseData.success).toBe(true);
+    expect(JSON.stringify(updateCalls[0].data)).not.toContain(RAW_IDENTITY);
+    // Sorgu yapılmadı: günlükte başarı ve sonuç alanı yok, neden var
+    expect(responseData.data).toBeUndefined();
+    expect(responseData).toMatchObject({ success: false, errorCode: 'UYAP_QUERY_UNAVAILABLE' });
   });
 
   it('T3 — persist edilen JSON stringify sonucu identity/last-four substring TAŞIMAZ', async () => {
@@ -97,19 +97,17 @@ describe('UYAP-EVIDENCE-PII-PERSISTENCE-P01 — queryDebtorAssets durable PII co
     expect(persisted).not.toContain(RAW_IDENTITY.slice(0, 3));
   });
 
-  it('T5 — caller’a dönen public/runtime response shape/value DEĞİŞMEZ (ham identity döner)', async () => {
+  it('T5 — çağırana boş mal varlığı listesi değil açık ret döner; ret ham kimlik taşımaz', async () => {
     const { service } = buildService();
     const res = await service.queryDebtorAssets(RAW_IDENTITY, CASE_ID, TENANT_ID);
 
-    expect(res.success).toBe(true);
-    expect((res.data as any).debtorIdentityNo).toBe(RAW_IDENTITY); // maskelenmez/kırılmaz
-    expect((res.data as any).assets).toEqual({
-      bankAccounts: [],
-      vehicles: [],
-      properties: [],
-      companies: [],
+    expect(res).toEqual({
+      success: false,
+      requestId: expect.any(String),
+      errorCode: 'UYAP_QUERY_UNAVAILABLE',
+      errorMessage: expect.stringContaining('sorgulanamadı'),
     });
-    expect((res.data as any).message).toContain('STUB');
+    expect(JSON.stringify(res)).not.toContain(RAW_IDENTITY);
   });
 
   it('T6 — tenantId ve caseId durable davranışı DEĞİŞMEZ', async () => {

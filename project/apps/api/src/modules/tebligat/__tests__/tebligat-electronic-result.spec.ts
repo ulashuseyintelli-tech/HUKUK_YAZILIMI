@@ -180,6 +180,19 @@ describe("TebligatService.recordElectronicResult", () => {
     expect(res.synced).toBe(false);
   });
 
+  it("BILINMIYOR (bağlantı yok) → hiçbir kayıt değişmez, neden aynen iletilir", async () => {
+    const { svc, prisma, debtorService } = build(
+      { id: "tb6", channel: "UETS", barcodeNo: "UETS9", caseDebtorId: "cd1", addressId: "a1" },
+      { uetsNo: "UETS9", status: "BILINMIYOR", errorMessage: "Durum sorgulanamadı" }
+    );
+
+    const res = await svc.recordElectronicResult("t1", "tb6");
+
+    expect(prisma.tebligat.update).not.toHaveBeenCalled();
+    expect(debtorService.syncServiceStatusInTx).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ synced: false, message: "Durum sorgulanamadı" });
+  });
+
   it("ara durum (GONDERILDI) → durum değiştirilmez, no-op", async () => {
     const { svc, prisma, debtorService } = build(
       { id: "tb5", channel: "UETS", barcodeNo: "UETS8", caseDebtorId: "cd1", addressId: "a1" },
