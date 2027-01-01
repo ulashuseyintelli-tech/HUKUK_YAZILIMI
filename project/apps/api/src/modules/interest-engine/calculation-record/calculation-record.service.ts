@@ -21,6 +21,8 @@ export interface RecordCalculationInput {
   /** Üretilen belgenin ya da raporun kimliği. */
   referansId?: string;
   actorUserId?: string;
+  /** Takip talebinde yazan, hesabın okumadığı istek bilgisi; girdide `talep` adıyla durur, bugünkü hesapla farkta aranmaz. */
+  talep?: Readonly<Record<string, string>>;
 }
 
 export interface CalculationDiffReport {
@@ -99,7 +101,7 @@ export class CalculationRecordService {
           engineVersion: account.motorSurumu,
           ruleVersion: account.kuralSurumu,
           rateTableVersion: account.oranTablosuSurumu,
-          input: input as Prisma.InputJsonObject,
+          input: { ...input, ...(request.talep ? { talep: request.talep } : {}) } as Prisma.InputJsonObject,
           rateRows: rateRows as Prisma.InputJsonArray,
           result: plain<Prisma.InputJsonObject>(account),
           createdById: request.actorUserId,

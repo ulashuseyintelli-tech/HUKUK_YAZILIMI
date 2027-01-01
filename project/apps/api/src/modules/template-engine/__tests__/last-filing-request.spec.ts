@@ -1,5 +1,5 @@
 import type { EngineAccount } from '../../interest-engine/engine-account/engine-account';
-import { filingRequestChanges, fxRequestOf, interestRequestOf, requestedClaimsOf } from '../last-filing-request';
+import { filingBasisChanges, filingBasisOf, filingRequestChanges, fxRequestOf, interestRequestOf, requestedClaimsOf } from '../last-filing-request';
 
 /** Soru 12-A: ödeme emri son üretilen takip talebinden farklı alacak yazmaz. Değerler sentetik. */
 describe('son takip talebinden sonra değişen alacak', () => {
@@ -138,6 +138,32 @@ describe('son takip talebinden sonra değişen alacak', () => {
       for (const once of [undefined, null, {}, [], [{ demandedAmount: 5 }]]) expect(fark(once, [asil])).toEqual([]);
       expect(fark([asil], [kalem('ASIL_ALACAK', 60), kalem('PRINCIPAL', 40), kalem('MASRAF', 9, { status: 'CANCELLED' }), kalem('MASRAF', 9, { isVirtual: true })])).toEqual([]);
       expect(fark([asil], [kalem('PRINCIPAL', 200)], [hesap(), hesap({ asilAlacak: 877.43 })])).toEqual([expect.stringContaining('asıl alacak')]);
+    });
+  });
+
+  describe('hesabın okumadığı istek bilgisi: takip yolu, dayanak belge, çek tazminatı', () => {
+    const ilam = { name: 'Sentetik 1. Mahkeme', caseNumber: '2025/101', decisionNumber: '2026/202', decisionDate: '2026-01-20', summary: 'özet' };
+    const senet = (...lines: string[]) => ({ ...ilam, decisionNumber: '', basis: { kind: 'NOTER_SENEDI', label: 'Noter senedi', lines } });
+    const taban = { kind: 'ILAMLI', executionPath: 'HACIZ', cambioBankruptcy: false, total: { amount: 100, currency: 'TRY' } } as const;
+    const fark = (once: object, simdi: object) => filingBasisChanges(filingBasisOf({ ...taban, ...once }), filingBasisOf({ ...taban, ...simdi }));
+
+    it('yol, ilam ve tazminatın istendiği borçlu değişirse yazılır', () => {
+      expect(fark({ kind: 'ILAMSIZ' }, {})).toEqual(['takip yolu (takip talebi: ilamsız takip, HACİZ; bugün: ilamlı takip, HACİZ)']);
+      expect(fark({ courtInfo: ilam }, { courtInfo: { ...ilam, caseNumber: '2024/9' } })).toEqual([expect.stringMatching(/^dayanak belge .*2025\/101 E\..*bugün: .*2024\/9 E\./)]);
+      expect(fark({ penalty: { drawerOnly: false } }, { penalty: { drawerOnly: true } })).toEqual([expect.stringContaining('yalnız keşideci ile onun avalisti')]);
+    });
+
+    it('yazım biçimi, ilam özeti ve çek ile senet ayrımı fark değildir; bir tarafta bilinmeyen bilgi fark üretmez', () => {
+      expect(fark({ courtInfo: ilam }, { courtInfo: { ...ilam, name: 'SENTETİK 1.  MAHKEME', caseNumber: '2025/101 E.', summary: 'başka' } })).toEqual([]);
+      expect(fark({ kind: 'KAMBIYO_CEK' }, { kind: 'KAMBIYO_SENET' })).toEqual([]);
+      expect(fark({}, { courtInfo: ilam, penalty: { drawerOnly: true } })).toEqual([]);
+      expect(filingBasisChanges(undefined, filingBasisOf({ ...taban, courtInfo: ilam }))).toEqual([]);
+    });
+
+    it('belgedeki taraf adı ve şerh kayda düz yazılmaz; değişirse eski metin gösterilmeden söylenir', () => {
+      const once = filingBasisOf({ ...taban, courtInfo: senet('Yevmiye: 77', 'Taraf: Sentetik Kişi') });
+      expect(JSON.stringify(once)).not.toContain('Sentetik Kişi');
+      expect(filingBasisChanges(once, filingBasisOf({ ...taban, courtInfo: senet('Yevmiye: 78', 'Taraf: Sentetik Kişi') }))).toEqual(['dayanak belgenin yevmiye, taraf ya da şerh bilgisi (takip talebinden sonra değişti)']);
     });
   });
 });

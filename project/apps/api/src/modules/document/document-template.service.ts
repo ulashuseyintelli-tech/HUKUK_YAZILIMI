@@ -3,7 +3,7 @@ import { PREVIEW_NOTICE } from '../template-engine/approval-preview';
 import { assertTextsApproved } from '../template-engine/document-text-approval';
 import { officialTextNotice, type OfficialTextNotice } from '../template-engine/official-notice-texts';
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath, readPaymentOrderPledge } from '../template-engine/case-output-boundary';
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { assertActiveClaim, resolveDocumentAmounts } from './document-amounts';
@@ -541,6 +541,7 @@ export class DocumentTemplateService {
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
     const isProceeding = isCaseProceedingTemplate(template);
     let outputStop: { code: string; message: string } | null = null;
+    let orderStop: HttpException | null = null;
     let periods: Pick<TemplateVariables, 'paymentDays' | 'objectionDays' | 'paymentOrderNotice' | 'pledgeInfo'> | undefined;
     let officialText: Parameters<typeof assertTextsApproved>[2] = [];
     if (isProceeding) {
@@ -564,6 +565,7 @@ export class DocumentTemplateService {
       if (tenantId) {
         if (!this.templateEngine) throw new BadRequestException('Takip talebi ve UYAP dosyasıyla karşılaştırma yapılamadı; belge oluşturulmadı.');
         outputStop = await this.templateEngine.readTakipOutputStop(caseId, tenantId, actorUserId);
+        if (!isTakipTalebiTemplate(template)) orderStop = await this.templateEngine.readOrderOutputStop(caseId, tenantId, /ICRA_EMRI/.test(template.code) ? 'icra-emri' : 'odeme-emri', actorUserId);
       }
     }
     if (!periods && PERIOD_PLACEHOLDER.test(template.templateContent)) throw templateNotSuitable('ödeme ve itiraz süresi alanları yalnız ödeme emri şablonunda kullanılabilir.');
@@ -582,6 +584,7 @@ export class DocumentTemplateService {
     // Buraya yalnız faiz istenmeyen dosya gelir: şablondaki sabit faiz sözü çıkar (soru 55-A)
     const storedContent = printsInterestDemand(template) ? withoutStoredInterestWording(template.templateContent) : template.templateContent;
     if (carriesInterestDemand(storedContent, isTakipTalebiTemplate(template))) throw storedTemplateInterestError(false);
+    if (orderStop) throw orderStop; // şablonun kendi eksiği, emrin engelinden önce söylenir
     // Alacak tutarı dışındaki sabit "TL" (ör. nafaka) da yalnız TL dosyada doğrudur; alacak tutarında belge yukarıda durdu
     const templateContent = variables.currency === 'TRY' ? storedContent : storedContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');
     const counts = variables.partyCounts as Record<PartyKey, number>;
