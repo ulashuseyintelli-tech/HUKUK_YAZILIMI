@@ -9,6 +9,7 @@ import { AdminGuard } from '../auth/guards/admin.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { GuidedOpenObserveService } from '../permission-diagnostics/guided-open-observe.service';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
+import { instantInput } from '../../common/calendar-day.validator';
 import { getRequestId } from '../../common/request-id.middleware';
 import {
   RECEIPT_AUTHORIZATION_SURFACES,
@@ -138,8 +139,8 @@ export class BankController {
     return this.bankService.syncTransactions(
       id,
       tenantId,
-      body.startDate ? new Date(body.startDate) : undefined,
-      body.endDate ? new Date(body.endDate) : undefined,
+      instantInput(body.startDate, 'Başlangıç tarihi'),
+      instantInput(body.endDate, 'Bitiş tarihi'),
       await this.accountScope(tenantId, actorUserId),
     );
   }

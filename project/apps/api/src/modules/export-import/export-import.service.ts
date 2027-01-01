@@ -15,6 +15,7 @@ import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-sc
 import { AuditService } from "../audit/audit.service";
 import { genericExportCaseScope, genericExportClientNames } from './generic-export-access';
 import { generalClientExportFilterSubtitle, presentGeneralClientExport } from './client-export.presenter';
+import { dayInput } from "../../common/calendar-day.validator";
 
 // PR-D5-e borçlu export etiketleri.
 const DEBTOR_TYPE_LABELS: Record<string, string> = {
@@ -376,10 +377,10 @@ export class ExportImportService {
       return String(val).trim() || null;
     };
     
-    const parseDate = (val: string | null): Date | null => {
-      if (!val) return null;
-      const date = new Date(val);
-      return isNaN(date.getTime()) ? null : date;
+    // Tarih hücresi Date gelir; metin YYYY-AA-GG olmalıdır (bilgi sayfasında yazar), değilse satır hata olarak bildirilir.
+    const parseDate = (row: ExcelJS.Row, col: number, label: string): Date | null => {
+      const val = row.getCell(col).value;
+      return dayInput(val instanceof Date ? val : getCellValue(row, col), label) ?? null;
     };
     
     const parseBoolean = (val: string | null, defaultVal: boolean = false): boolean => {
@@ -402,7 +403,7 @@ export class ExportImportService {
           lastName: getCellValue(row, 3),
           tckn: getCellValue(row, 4),
           gender: getCellValue(row, 5),
-          birthDate: parseDate(getCellValue(row, 6)),
+          birthDate: parseDate(row, 6, "Doğum tarihi"),
           isForeigner: parseBoolean(getCellValue(row, 7)),
           nationality: getCellValue(row, 8),
           // Kurum bilgileri
@@ -412,7 +413,7 @@ export class ExportImportService {
           companyType: getCellValue(row, 12),
           mersisNo: getCellValue(row, 13),
           ticaretSicilNo: getCellValue(row, 14),
-          foundingDate: parseDate(getCellValue(row, 15)),
+          foundingDate: parseDate(row, 15, "Kuruluş tarihi"),
           // İletişim
           phone: getCellValue(row, 16),
           email: getCellValue(row, 17),

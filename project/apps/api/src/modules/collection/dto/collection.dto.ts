@@ -7,7 +7,7 @@ import {
   IsBoolean,
   IsObject,
   ValidateNested,
-  Min, MaxLength } from 'class-validator';
+  Min, MaxLength, ValidateIf } from 'class-validator';
 import { Type } from "class-transformer";
 import { IsIsoCalendarDay } from "../../../common/calendar-day.validator";
 import type { DebtDesignation } from "../debt-designation";
@@ -190,7 +190,7 @@ export class UpdateCollectionDto {
   @Min(0.01)
   amount?: number;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined) // null, zorunlu günü boşaltmaz: 400
   @IsIsoCalendarDay('Tahsilat tarihi')
   date?: string;
 

@@ -682,6 +682,7 @@ src/modules/portal/__tests__/portal-document-transitions.db-gated.integration.sp
 src/modules/client-notification/__tests__/notification-history-permission.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/case-recovery-finance-scope.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/case-recovery-staff-scope.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/case-day-input.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/money-day-input.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-scope.http.db-gated.integration.spec.ts
 src/modules/work-scope-permission/__tests__/client-finance-traces.http.db-gated.integration.spec.ts

@@ -25,6 +25,7 @@ import {
   type ClientDsarChannel,
   type ClientDsarType,
 } from './client-data-subject-request.service';
+import { IsIsoCalendarDayAsWritten } from '../../common/calendar-day.validator';
 
 /**
  * C3-B02 (§13/6) — aydınlatma + ilgili kişi başvurusu uçları (OFİS kanalı).
@@ -51,7 +52,7 @@ class CreateDisclosureTextDto {
   title?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   effectiveFrom?: string;
 }
 
@@ -62,7 +63,7 @@ class RecordDisclosureDeliveryDto {
   @IsIn(CLIENT_DISCLOSURE_DELIVERY_METHODS as unknown as string[])
   method!: ClientDisclosureDeliveryMethod;
 
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   deliveredAt!: string;
 
   @IsOptional()
@@ -78,7 +79,7 @@ class CreateDsarDto {
   @IsIn(CLIENT_DSAR_CHANNELS as unknown as string[])
   channel!: ClientDsarChannel;
 
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   receivedAt!: string;
 
   @IsOptional()

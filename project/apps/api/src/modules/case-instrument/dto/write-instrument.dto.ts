@@ -1,7 +1,7 @@
 import { InstrumentType } from '@prisma/client';
 import { Transform, type TransformFnParams } from 'class-transformer';
 import { Allow, IsArray, IsBoolean, IsEnum, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateBy, ValidateIf } from 'class-validator';
-import { IsCalendarDay } from '../../../common/calendar-day.validator';
+import { IsIsoCalendarDay } from '../../../common/calendar-day.validator';
 import { Currency } from '../../case/dto/case.dto';
 import { IsKurusAmount } from '../../claim-item/claim-amount.validator';
 
@@ -25,7 +25,7 @@ const IfGiven = () => ValidateIf((_, value) => value !== undefined);
 
 /** Yeni kayıt ve düzeltmenin ortak alanları. */
 class InstrumentFields {
-  @ValidateIf(isFilled) @IsCalendarDay('Vade tarihi') maturityDate?: string | null;
+  @ValidateIf(isFilled) @IsIsoCalendarDay('Vade tarihi') maturityDate?: string | null;
 
   @IfGiven() @IsEnum(Currency, { message: 'Para birimi TRY, USD, EUR, GBP ya da CHF olmalı.' }) currency?: Currency;
 
@@ -42,10 +42,10 @@ class InstrumentFields {
   @IsOptional() @IsArray({ message: 'Aval bilgisi liste olmalı.' }) avals?: unknown[] | null;
 
   @IfGiven() @IsBoolean({ message: 'Protesto bilgisi evet ya da hayır olmalı.' }) isProtested?: boolean;
-  @ValidateIf(isFilled) @IsCalendarDay('Protesto tarihi') protestDate?: string | null;
+  @ValidateIf(isFilled) @IsIsoCalendarDay('Protesto tarihi') protestDate?: string | null;
   @Text('Protesto no') protestNo?: string | null;
   @IfGiven() @IsBoolean({ message: 'Karşılıksız bilgisi evet ya da hayır olmalı.' }) isBounced?: boolean;
-  @ValidateIf(isFilled) @IsCalendarDay('Karşılıksız tarihi') bounceDate?: string | null;
+  @ValidateIf(isFilled) @IsIsoCalendarDay('Karşılıksız tarihi') bounceDate?: string | null;
   @Text('Karşılıksız nedeni') bounceReason?: string | null;
   @Text('Notlar', 5000) notes?: string | null;
 
@@ -73,7 +73,7 @@ export class CreateInstrumentDto extends InstrumentFields {
   @IsString({ message: 'Dosya seçilmedi.' }) caseId: string;
   @Type() instrumentType: InstrumentType;
   @Serial() serialNo: string;
-  @IsCalendarDay('Düzenleme tarihi') issueDate: string;
+  @IsIsoCalendarDay('Düzenleme tarihi') issueDate: string;
   @Amount() amount: number;
 }
 
@@ -83,6 +83,6 @@ export class UpdateInstrumentDto extends InstrumentFields {
   @Allow() caseId?: unknown;
   @IfGiven() @Type() instrumentType?: InstrumentType;
   @IfGiven() @Serial() serialNo?: string;
-  @IfGiven() @IsCalendarDay('Düzenleme tarihi') issueDate?: string;
+  @IfGiven() @IsIsoCalendarDay('Düzenleme tarihi') issueDate?: string;
   @IfGiven() @Amount() amount?: number;
 }

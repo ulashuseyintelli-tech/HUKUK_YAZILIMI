@@ -2,13 +2,13 @@ import {
   IsString,
   IsOptional,
   IsEnum,
-  IsDateString,
   IsBoolean,
   IsInt,
   Max,
   Min,
   MaxLength,
 } from "class-validator";
+import { IsIsoCalendarDay, IsIsoCalendarDayAsWritten } from "../../../common/calendar-day.validator";
 
 // Tebligat Türü
 export enum TebligatType {
@@ -203,7 +203,7 @@ export class RecordPttResultDto {
   caseDebtorId?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   pttResultDate?: string;
 
   @IsOptional()
@@ -221,12 +221,12 @@ export class RecordPttResultDto {
 
   /** Evrakın muhtara / kolluğa bırakıldığı gün; tebliğ günü değildir (soru 57). */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   muhtarlikDate?: string;
 
   /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde son ilan günü. */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   ilanDate?: string;
 
   /** Kullanıcının açık işareti: ihbarname, evrakın muhtara bırakıldığı gün kapıya yapıştırıldı (soru 57). */
@@ -243,7 +243,7 @@ export class RecordPttResultDto {
   tk20CompletionMode?: Tk20CompletionMode;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   tk20CompletionDate?: string;
 
   // Yalnız tk20CompletionMode=DELIVERED_TO_AUTHORIZED_PERSON için ZORUNLU (bkz. determinePttResultAction).
@@ -271,26 +271,26 @@ export class CorrectServiceDateDto {
 
   /** Yalnız elektronik tebligat: evrak elektronik adrese ulaşmadı; sonuç kaydındaki gün. Tebliğ günü doğurmaz. */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   notDeliveredDate?: string;
 
   /** Evrakın çıkarıldığı gün; yanlış yazılmışsa tebliğ günüyle çelişir ve süre hesaplanmaz. */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   sentDate?: string;
 
   /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   deliveredDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   muhtarlikDate?: string;
 
   /** Kapıya yapıştırma günü; ilanen tebligatta son ilan günü (birden çok ilanda sonuncusu). */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   ilanDate?: string;
 
   /** İlanen tebligatta merciin belirlediği süre (TK 31): yedi gün olağandır, en çok on beş gün. Uzun sürede `evidence` karardır. */
@@ -305,7 +305,7 @@ export class CorrectServiceDateDto {
   noticeSameDay?: boolean;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   pttResultDate?: string;
 
   @IsOptional()
@@ -313,7 +313,7 @@ export class CorrectServiceDateDto {
   tk20CompletionMode?: Tk20CompletionMode;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   tk20CompletionDate?: string;
 
   @IsOptional()
@@ -327,7 +327,7 @@ export class CorrectServiceDateDto {
 
   /** Muhatabın öğrendiğini beyan ettiği gün; yalnız usulsüz tebliğde. */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   declaredDate?: string;
 }
 
@@ -338,11 +338,11 @@ export class UpdateTebligatDto {
   status?: TebligatStatus;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay("Gönderim tarihi")
   sentAt?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   deliveredAt?: string;
 
   @IsOptional()

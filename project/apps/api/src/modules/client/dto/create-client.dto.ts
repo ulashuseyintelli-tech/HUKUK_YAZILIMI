@@ -121,7 +121,7 @@ export class CreateClientDto {
 
   @IsOptional() @IsString() @MaxLength(5000) notes?: string;
 
-  // Tarihler string olarak gelir; service new Date() yapar → lenient @IsString (sıkı tarih = audit task).
+  // Tarihler string olarak gelir; gün ölçüsü serviste uygulanır (`dayInput`): boş değer yok sayılır, geçersiz gün 400.
   @IsOptional() @IsString() birthDate?: string;
   @IsOptional() @IsString() foundingDate?: string;
   @IsOptional() @IsString() poaStartDate?: string;

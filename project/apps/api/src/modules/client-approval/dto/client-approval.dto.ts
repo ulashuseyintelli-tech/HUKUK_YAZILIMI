@@ -4,6 +4,7 @@ import {
   ClientApprovalDecision,
   ClientApprovalSubjectType,
 } from '@prisma/client';
+import { IsIsoCalendarDayAsWritten } from '../../../common/calendar-day.validator';
 
 /**
  * Müvekkil onay talebi oluşturma DTO'su (status=DRAFT).
@@ -38,7 +39,7 @@ export class CreateClientApprovalRequestDto {
   @IsOptional()
   channel?: ClientApprovalChannel;
 
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   @IsOptional()
   expiresAt?: string;
 }

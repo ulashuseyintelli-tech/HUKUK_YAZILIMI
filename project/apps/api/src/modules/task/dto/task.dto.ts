@@ -1,5 +1,6 @@
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsUUID, IsString, IsOptional, IsEnum, IsDateString, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsUUID, IsString, IsOptional, IsEnum, IsInt, Min, Max, IsNotEmpty, MaxLength, IsBoolean, Matches, ValidateIf } from "class-validator";
 import { Transform, Type } from "class-transformer";
+import { IsIsoCalendarDayAsWritten } from '../../../common/calendar-day.validator';
 
 export enum TaskStatus {
   PENDING = "PENDING",
@@ -163,7 +164,7 @@ export class CreateTaskDto extends ManualAssignmentDto {
    * envanter SQL'i `AT TIME ZONE 'UTC'` ile tutarlı). `strict`: takvimde olmayan gün (`2026-02-30`) 400 döner
    * (önceden Prisma'ya ulaşıp 500 veriyordu). `null` = tarihi temizle; alan yoksa dokunulmaz.
    */
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDayAsWritten('Son tarih')
   @IsOptional()
   dueDate?: string | null;
 
@@ -242,7 +243,7 @@ export class UpdateTaskDto extends ManualAssignmentDto {
    * envanter SQL'i `AT TIME ZONE 'UTC'` ile tutarlı). `strict`: takvimde olmayan gün (`2026-02-30`) 400 döner
    * (önceden Prisma'ya ulaşıp 500 veriyordu). `null` = tarihi temizle; alan yoksa dokunulmaz.
    */
-  @IsDateString({ strict: true })
+  @IsIsoCalendarDayAsWritten('Son tarih')
   @IsOptional()
   dueDate?: string | null;
 

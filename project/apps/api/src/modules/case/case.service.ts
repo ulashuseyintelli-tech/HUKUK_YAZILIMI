@@ -244,6 +244,7 @@ import {
   type HistoricalImportSource,
 } from "./historical-import/case-historical-import";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
+import { dayInput } from "../../common/calendar-day.validator";
 
 /** CaseService.create() seçenekleri. Boş → bugünkü yeni takip açılışı AYNEN. */
 export interface CaseCreateOptions {
@@ -4685,8 +4686,8 @@ export class CaseService {
       where: { id: caseDebtorId },
       data: {
         notificationBarcode: data.notificationBarcode || null,
-        notificationSentDate: data.notificationSentDate ? new Date(data.notificationSentDate) : null,
-        notificationDeliveredDate: data.notificationDeliveredDate ? new Date(data.notificationDeliveredDate) : null,
+        notificationSentDate: dayInput(data.notificationSentDate, "Gönderim tarihi") ?? null,
+        notificationDeliveredDate: dayInput(data.notificationDeliveredDate, "Tebliğ tarihi") ?? null,
         notificationStatus: data.notificationStatus || null,
         notificationNote: data.notificationNote || null,
       },

@@ -2,6 +2,7 @@ import * as f03 from '../../common/f03-read-fields';
 import type { Prisma } from "@prisma/client";
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import { TURKEY_CALENDAR_TIME_ZONE } from "../../common/turkey-calendar";
 import {
   NotificationType,
   NotificationChannel,
@@ -100,7 +101,7 @@ export class NotificationService {
           caseId: notification.case.id,
           stage: notification.case.workflowStage,
           action: "Tebligat teslim edildi",
-          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' }) ?? "belirtilmedi"}`,
+          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR", { timeZone: TURKEY_CALENDAR_TIME_ZONE }) ?? "belirtilmedi"}`,
           triggeredBy: TriggerType.SYSTEM,
         },
       });

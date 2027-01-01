@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { removeCaseRecord } from '../case/case-permanent-delete';
 import { PropertyType, EvictionReason } from '@prisma/client';
+import { dayInput, requiredDayInput } from '../../common/calendar-day.validator';
 
 export interface CreateLeaseDto {
   caseId: string;
@@ -52,14 +53,14 @@ export class CaseLeaseService {
         propertyAddress: dto.propertyAddress,
         propertyCity: dto.propertyCity,
         propertyDistrict: dto.propertyDistrict,
-        startDate: new Date(dto.startDate),
-        endDate: dto.endDate ? new Date(dto.endDate) : null,
+        startDate: requiredDayInput(dto.startDate, 'Sözleşme başlangıç tarihi'),
+        endDate: dayInput(dto.endDate, 'Sözleşme bitiş tarihi'),
         monthlyRent: dto.monthlyRent,
         currency: dto.currency || 'TRY',
         paymentDay: dto.paymentDay,
         evictionReason: dto.evictionReason,
-        evictionNoticeDate: dto.evictionNoticeDate ? new Date(dto.evictionNoticeDate) : null,
-        evictionCommitmentDate: dto.evictionCommitmentDate ? new Date(dto.evictionCommitmentDate) : null,
+        evictionNoticeDate: dayInput(dto.evictionNoticeDate, 'Tahliye ihtarı tarihi'),
+        evictionCommitmentDate: dayInput(dto.evictionCommitmentDate, 'Tahliye taahhüdü tarihi'),
         landlordName: dto.landlordName,
         landlordIdentity: dto.landlordIdentity,
         tenantName: dto.tenantName,
@@ -96,14 +97,14 @@ export class CaseLeaseService {
         ...(dto.propertyAddress && { propertyAddress: dto.propertyAddress }),
         ...(dto.propertyCity !== undefined && { propertyCity: dto.propertyCity }),
         ...(dto.propertyDistrict !== undefined && { propertyDistrict: dto.propertyDistrict }),
-        ...(dto.startDate && { startDate: new Date(dto.startDate) }),
-        ...(dto.endDate !== undefined && { endDate: dto.endDate ? new Date(dto.endDate) : null }),
+        ...(dto.startDate && { startDate: dayInput(dto.startDate, 'Sözleşme başlangıç tarihi')! }),
+        ...(dto.endDate !== undefined && { endDate: dayInput(dto.endDate, 'Sözleşme bitiş tarihi') }),
         ...(dto.monthlyRent !== undefined && { monthlyRent: dto.monthlyRent }),
         ...(dto.currency && { currency: dto.currency }),
         ...(dto.paymentDay !== undefined && { paymentDay: dto.paymentDay }),
         ...(dto.evictionReason !== undefined && { evictionReason: dto.evictionReason }),
-        ...(dto.evictionNoticeDate !== undefined && { evictionNoticeDate: dto.evictionNoticeDate ? new Date(dto.evictionNoticeDate) : null }),
-        ...(dto.evictionCommitmentDate !== undefined && { evictionCommitmentDate: dto.evictionCommitmentDate ? new Date(dto.evictionCommitmentDate) : null }),
+        ...(dto.evictionNoticeDate !== undefined && { evictionNoticeDate: dayInput(dto.evictionNoticeDate, 'Tahliye ihtarı tarihi') }),
+        ...(dto.evictionCommitmentDate !== undefined && { evictionCommitmentDate: dayInput(dto.evictionCommitmentDate, 'Tahliye taahhüdü tarihi') }),
         ...(dto.landlordName !== undefined && { landlordName: dto.landlordName }),
         ...(dto.landlordIdentity !== undefined && { landlordIdentity: dto.landlordIdentity }),
         ...(dto.tenantName !== undefined && { tenantName: dto.tenantName }),

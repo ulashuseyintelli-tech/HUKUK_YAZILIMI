@@ -101,7 +101,7 @@ dbDescribe('para günü girdisi', () => {
     await db.collection.update({ where: { id }, data: { status: 'PENDING' } });
     for (const day of [...BAD, '', null]) for (const field of ['date', 'valueDate'])
       expect([day, field, (await send('patch', `/cases/${w.own.id}/collections/${id}`, { [field]: day })).status]).toEqual([day, field, 400]);
-    for (const day of BAD) expect([day, (await send('put', `/collections/${id}`, { date: day })).status]).toEqual([day, 400]);
+    for (const day of [...BAD, '', null]) expect([day, (await send('put', `/collections/${id}`, { date: day })).status]).toEqual([day, 400]);
     expect((await send('patch', `/cases/${w.own.id}/collections/${id}`, { date: '2026-01-19T23:30:00Z' })).status).toBe(200);
     expect(iso((await db.collection.findUnique({ where: { id } }))?.date)).toBe(midnight('2026-01-20'));
     expect((await send('put', `/collections/${id}`, { date: '2026-01-20T23:30:00Z' })).status).toBe(200);

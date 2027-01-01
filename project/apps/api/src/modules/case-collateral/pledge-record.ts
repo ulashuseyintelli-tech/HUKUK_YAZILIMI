@@ -1,5 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { collateralRows } from '../../common/f03-read-fields';
+import { isoCalendarDay } from '../../common/calendar-day.validator';
+import { turkeyToday } from '../../common/turkey-calendar';
 
 /**
  * Rehinli takipte belgeye yazılacak rehin bilgisi (S45-A, owner 31.12.2026). SAF çözücü; yalnız `readPledgeRows` veritabanı okur.
@@ -204,9 +206,10 @@ export function pledgeWriteData(dto: PledgeFields, collateralType: string, curre
     if (dto[key] !== undefined) data[key] = text(dto[key]) || null;
   }
   if (dto.accountStatementServedAt !== undefined) {
-    const served = dto.accountStatementServedAt ? new Date(dto.accountStatementServedAt) : null;
-    if (served && (Number.isNaN(served.getTime()) || served.getTime() > Date.now())) throw invalid('Noterden tebliğ günü geçerli bir tarih olmalı ve ileri tarih olmamalıdır.');
-    data.accountStatementServedAt = served;
+    const given = dto.accountStatementServedAt;
+    const day = given ? isoCalendarDay(given instanceof Date ? given.toISOString() : given) : null;
+    if (given && (!day || day > turkeyToday())) throw invalid('Noterden tebliğ günü geçerli bir tarih olmalı ve ileri tarih olmamalıdır.');
+    data.accountStatementServedAt = day ? new Date(`${day}T00:00:00.000Z`) : null;
   }
   if (data.mortgageDeedNature && !isNature(String(data.mortgageDeedNature))) throw invalid('İpotek akit tablosunun niteliği listeden seçilmelidir.');
   if (data.ownerStatus && !(PLEDGE_OWNER_STATUSES as readonly unknown[]).includes(data.ownerStatus)) throw invalid('Rehnedilenin maliki listeden seçilmelidir.');

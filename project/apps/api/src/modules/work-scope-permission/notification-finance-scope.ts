@@ -92,16 +92,49 @@ const plainText = (text: string): string => text
   .normalize('NFKD').replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
   .replace(/ı/g, 'i').toLowerCase();
 
-/** Biçim değerindeki ölçü, renk ve hareket eğrisi. Birimi olmayan sayı yalnız satır yüksekliği, saydamlık ve esneklikte ölçüdür. */
+/** Biçim değerindeki sayılar. Bütün tekrarlar üst sınırlıdır: uzun rakam ya da boşluk dizisi süreyi büyütmez. */
+const GAP = String.raw`\s{0,9}`;
+const STYLE_NUMBER = String.raw`(?:\d{1,6}(?:\.\d{1,8})?|\.\d{1,8})`;
+const COLOR_NUMBER = String.raw`\d{1,3}(?:\.\d{1,8})?`;
+const CURVE_NUMBER = String.raw`-?(?:\d(?:\.\d{1,8})?|\.\d{1,8})`;
+/** Oran ("1.125"); "5.000" gibi binlik yazım oran sayılmaz. */
+const RATIO = String.raw`-?(?:\d(?!\.000)(?:\.\d{1,8})?|\.\d{1,8})`;
+/** Biçim değerindeki ölçü, renk ve hareket eğrisi. Birimi olmayan sayı yalnız satır yüksekliği, saydamlık, esneklik ve ölçeklemede ölçüdür. */
 const LAYOUT_VALUE = new RegExp([
-  String.raw`(?:rgba?|hsla?)\(\s*\d{1,3}(?:\.\d+)?(?:deg)?(?:\s*[,\s]\s*\d{1,3}(?:\.\d+)?%?){2}(?:\s*[,/]\s*[\d.]+%?)?\s*\)`,
-  String.raw`cubic-bezier\((?:\s*-?\d?\.?\d+\s*,?){4}\)`,
-  String.raw`(?<![\w.,])-?\d*\.?\d+(?:px|pt|pc|r?em|ex|ch|cm|mm|in|v[hw]|vmin|vmax|deg|m?s|fr|%)(?![\w%])`,
-  String.raw`(?:(?:line-height|opacity|flex-grow|flex-shrink)\s*:|/)\s*[0-2]?\.?\d+(?=\s*(?:[;!"']|$|\s[a-z]))`,
-  String.raw`(?<![\w-])mso-para-`, // Word'ün paragraf ölçüsü
+  String.raw`(?:rgba?|hsla?)\(${GAP}${COLOR_NUMBER}(?:deg)?(?:(?:${GAP},${GAP}|\s{1,9})${COLOR_NUMBER}%?){2}(?:${GAP}[,/]${GAP}[\d.]{1,10}%?)?${GAP}\)`,
+  String.raw`cubic-bezier\(${GAP}${CURVE_NUMBER}(?:${GAP},${GAP}${CURVE_NUMBER}){3}${GAP}\)`,
+  String.raw`(?<![\w-])scale(?:x|y|z|3d)?\(${GAP}${RATIO}(?:${GAP},${GAP}${RATIO}){0,2}${GAP}\)`,
+  String.raw`(?<![\w.,])-?${STYLE_NUMBER}(?:px|pt|pc|r?em|ex|ch|cm|mm|in|v[hw]|vmin|vmax|deg|m?s|fr|%)(?![\w%])`,
+  String.raw`(?:(?:line-height|opacity|flex-grow|flex-shrink)${GAP}:|/)${GAP}(?:[0-2](?:\.\d{1,20})?|\.\d{1,20})(?=${GAP}(?:[;!"',]|$|\s[a-z]))`,
+  String.raw`(?<![\w-])mso-para-`, String.raw`(?<![\w-])mso-element${GAP}:${GAP}para-border-div(?![\w-])`, // Word'ün paragraf ölçüsü ve kenarlıklı paragrafı
+  String.raw`(?<![\w-])(?<!\d\s{0,9})euro(?:stile|\s{1,3}sans)(?![\w-])`, // yazı tipi adı
 ].join('|'), 'gi');
+
 /** Sınıf adı olarak yaygın, para sözcüğüne benzeyen kısaltmalar ("top-left", "paragraph"). */
-const LAYOUT_CLASS = /(?<=^|\s)(?:tl|para)(?=\s|$)/g;
+const LAYOUT_CLASS = new Set(['tl', 'para']);
+/** Sınıf adlarının yaygın parçaları. Türkçe sözcük ya da sayı olarak okunabilen parça ("on", "bin", "alt") bilerek yoktur. */
+const CLASS_PART = String.raw`(?:left|right|top|bottom|center|middle|start|end|row|col|column|cell|grid|table|tbody|td|tr|th|bl|br|tl|head|header|foot|footer|body|main|content|container|wrapper|wrap|inner|outer|box|block|inline|flex|item|list|card|panel|section|title|subtitle|heading|text|font|bold|italic|small|large|medium|normal|lead|intro|first|last|odd|even|dark|light|white|black|gray|grey|blue|red|green|yellow|primary|secondary|muted|border|rounded|shadow|bg|btn|button|link|icon|img|image|logo|spacer|gutter|hidden|mobile|desktop|full|half|auto|fluid|responsive|align|corner|paragraph|para|default|leading|tracking|mso(?:normal|normaltable|tablegrid|listparagraph|plaintext|title|nospacing|header|footer)|[whpm]|[pm][xytblr]|xs|sm|md|lg|xl|\dxl)`;
+const CLASS_NAME = new RegExp(String.raw`^${CLASS_PART}\d{0,2}(?:[-_](?:${CLASS_PART}|\d{1,3}))*$`, 'i');
+
+/**
+ * Sınıf değeri yalnız tanınan sınıf adlarından oluşuyorsa `tl` ile `para` çıkarılır. Yanında tek başına sayı, yüz ve üstü sayıyla biten ad
+ * ya da tanınmayan sözcük varsa değer olduğu gibi kalır ve mali sayılır ("750 tl", "para geldi"): kuşkuda avukat onayı istenir.
+ */
+const withoutLayoutClass = (value: string): string => {
+  const names = value.split(/\s+/).filter(Boolean);
+  const isLayout = names.every((name, i) => CLASS_NAME.test(name) && !(LAYOUT_CLASS.has(names[i + 1]) && /\d{3}$/.test(name)));
+  return isLayout ? names.filter((name) => !LAYOUT_CLASS.has(name)).join(' ') : value;
+};
+
+/** Saat, tarih ve esas numarası: ardından gelen sınıf adı onları tutara çevirmez ("14:30 <span class="tl">"). */
+const NOT_AMOUNT_END = /(?:^|[^\d.,:/])(?:(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}[./]\d{1,2}[./](?:19|20)\d\d|(?:19|20)\d\d\/\d{1,6})$/;
+/** `at` konumundan önceki yazı tutar olabilecek bir sayıyla mı bitiyor? Yalnız sondaki boşluk ve kısa bir parça okunur. */
+const endsWithAmount = (text: string, at: number): boolean => {
+  let end = at;
+  while (end > 0 && /\s/.test(text[end - 1])) end--;
+  const tail = text.slice(Math.max(0, end - 20), end);
+  return /\d$/.test(tail) && !NOT_AMOUNT_END.test(tail);
+};
 
 /**
  * Etiketin `style` ve `class` değerinden yalnız biçim parçaları ("16,24", "0.875rem", "tl") çıkarılır; kalan yazı taranır. Değerin tamamı
@@ -111,7 +144,7 @@ const withoutLayout = (text: string): string =>
   text.replace(/<[a-z][^<>]*>/gi, (tag, at: number) => tag.replace(/(\s(?:style|class)\s*=\s*)("[^"]*"|'[^']*')/gi, (_all, name: string, quoted: string) => {
     const value = quoted.slice(1, -1);
     if (/style/i.test(name)) return `${name}"${value.replace(LAYOUT_VALUE, ' ')}"`;
-    return /\d\s*$/.test(text.slice(0, at)) ? `${name} ${value}` : `${name}"${value.replace(LAYOUT_CLASS, '')}"`; // "500 <x class="tl">" tutardır
+    return endsWithAmount(text, at) ? `${name} ${value}` : `${name}"${withoutLayoutClass(value)}"`; // "500 <x class="tl">" tutardır
   }));
 
 /** `<` ile onu izleyen ilk `>` arasını `gap` ile değiştirir. Tek geçişte tarar: kapanmamış çok sayıda `<` süreyi büyütmez. */

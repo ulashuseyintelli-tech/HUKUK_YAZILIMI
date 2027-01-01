@@ -9,17 +9,17 @@ import { KEP_ARRIVED, publishedCode, TK_32_DECLARED, TK_32_UNDECLARED } from "..
 import { PUBLICATION_DELAY_DAYS } from "../legal-deadline/legal-service-date-rule-core";
 import { legalServiceDayOf, type Notice } from "../debtor/service-term";
 import { type CorrectServiceDateDto, Tk20CompletionMode } from "./dto/tebligat.dto";
+import { isoCalendarDay } from "../../common/calendar-day.validator";
 
 export const isoDay = (day: Date | null | undefined) => (day ? calendarDay(day).toISOString().slice(0, 10) : null);
 
 /** Girilen gün (Türkiye takvimi); boşsa undefined. İleri bir gün kabul edilmez. */
 export function enteredDay(label: string, value: string | null | undefined): string | undefined {
   if (!value) return undefined;
-  const instant = new Date(value);
-  if (Number.isNaN(instant.getTime())) throw new BadRequestException(`${label} geçerli bir tarih değil.`);
-  const day = calendarDay(instant);
-  if (day > calendarDay(new Date())) throw new BadRequestException(`${label} ileri bir gün olamaz; mazbatadaki günü yazın.`);
-  return isoDay(day)!;
+  const day = isoCalendarDay(value);
+  if (!day) throw new BadRequestException(`${label} geçerli bir tarih değil.`);
+  if (day > isoDay(new Date())!) throw new BadRequestException(`${label} ileri bir gün olamaz; mazbatadaki günü yazın.`);
+  return day;
 }
 
 /** Kullanıcının açık "aynı gün" işareti; tek türetme yolu budur (soru 57). */

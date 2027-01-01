@@ -1,5 +1,6 @@
 import { ArrayNotEmpty, IsArray, IsDateString, IsEnum, IsInt, IsOptional, IsString, Min, MinLength } from 'class-validator';
 import { ClientIntakeFieldCategory } from '@prisma/client';
+import { IsIsoCalendarDayAsWritten } from '../../../common/calendar-day.validator';
 
 /**
  * Müvekkil dış-form intake linki üretimi (personel/JWT).
@@ -16,7 +17,7 @@ export class CreateClientIntakeLinkDto {
   @IsEnum(ClientIntakeFieldCategory, { each: true })
   scope: ClientIntakeFieldCategory[];
 
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   @IsOptional()
   expiresAt?: string;
 
@@ -37,7 +38,7 @@ export class CreateClientWorkspaceIntakeLinkDto {
   @IsEnum(ClientIntakeFieldCategory, { each: true })
   scope: ClientIntakeFieldCategory[];
 
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   @IsOptional()
   expiresAt?: string;
 

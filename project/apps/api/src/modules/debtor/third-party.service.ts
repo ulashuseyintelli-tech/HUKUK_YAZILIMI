@@ -92,7 +92,7 @@ function attachmentDay(value: string | null | undefined): Date | null | undefine
   const day = toTurkeyCalendarDay(value);
   if (!day) throw refuse("Haciz tarihi takvimde yok.");
   if (day > turkeyToday()) throw refuse("Haciz tarihi ileri tarihli olamaz.");
-  return new Date(value);
+  return new Date(`${day}T00:00:00.000Z`);
 }
 
 @Injectable()
