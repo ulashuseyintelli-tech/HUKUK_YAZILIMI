@@ -1,9 +1,9 @@
 import type { CaseLawyerRole, Prisma } from "@prisma/client";
 import type { PrismaService } from "../../prisma/prisma.service";
+import { notIntern } from "../lawyer/not-intern";
 import { CASE_ASSIGNMENT_COUNTED_ROLES, type ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
 
 const countsForCase = { role: { in: [...CASE_ASSIGNMENT_COUNTED_ROLES] as CaseLawyerRole[] } };
-const notIntern = { lawyerRank: { not: "INTERN" }, role: { not: "INTERN" } } satisfies Prisma.LawyerWhereInput;
 
 /** Dosyada görevli sayılan en az bir avukat var mı (isAssignedLawyer ile aynı kural, kullanıcıdan bağımsız). */
 export async function hasAssignedLawyer(tx: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<boolean> {

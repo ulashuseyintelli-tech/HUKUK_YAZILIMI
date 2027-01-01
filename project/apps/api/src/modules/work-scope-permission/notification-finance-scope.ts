@@ -1,5 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { notIntern } from '../lawyer/not-intern';
 
 /**
  * Soru 17 (B) — bildirim kaydında müvekkil mali izni. Müvekkili izinli bildirim bu kuralla daralmaz; izinsiz müvekkilde:
@@ -43,9 +44,12 @@ export const approvalRequestMessageKey = (requestId: string): string => `${APPRO
 /** Caller: NotificationDispatcherService.dispatch */
 export const isClientApprovalMessage = (...codes: string[]): boolean => codes.some((code) => [CLIENT_APPROVAL_MESSAGE_TYPE, 'APPROVAL_REQUEST', 'APPROVAL_RESULT'].includes(code));
 
-/** Etkin hesap ve etkin avukat kartı. Callers: assertFinanceMessageLawyer; NotificationDispatcherService.dispatch (müvekkil onayı iletisi). */
+/**
+ * Etkin hesap ve etkin avukat kartı; stajyer avukat sayılmaz (`notIntern`: görevli avukatla aynı kural).
+ * Callers: assertFinanceMessageLawyer; assertFinanceTextLawyer; NotificationDispatcherService.dispatch (müvekkil onayı iletisi).
+ */
 export async function isFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<boolean> {
-  return !!(await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true } }, select: { id: true } }));
+  return !!(await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true, ...notIntern } }, select: { id: true } }));
 }
 
 /**

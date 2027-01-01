@@ -6,6 +6,7 @@ import { clientCaseObjectScope } from '../client/client-object-scope';
 import { heldFinanceNotice } from '../message-template/message-template-defaults';
 import { isOutboundMessagingDisabled, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
+import { notIntern } from '../lawyer/not-intern';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import { financeClientIds } from '../work-scope-permission/client-finance-scope';
 import { APPROVAL_REQUEST_TEMPLATE, CLIENT_APPROVAL_MESSAGE_TYPE, LAWYER_APPROVED_MESSAGE_TYPES } from '../work-scope-permission/notification-finance-scope';
@@ -138,9 +139,10 @@ export class HeldClientMessageService {
     }
   }
 
+  /** Dosyanın sorumlu avukatı; stajyer, dosyada sorumlu yazılsa da mali iletiyi onaylayamaz (S34-A). Callers: list; send. */
   private async isResponsible(db: Db, { tenantId, userId }: HeldMessageActor, caseId: string): Promise<boolean> {
     return !!(await db.caseLawyer.findFirst({
-      where: { caseId, isResponsible: true, case: { tenantId }, lawyer: { tenantId, isActive: true, userId } }, select: { id: true },
+      where: { caseId, isResponsible: true, case: { tenantId }, lawyer: { tenantId, isActive: true, userId, ...notIntern } }, select: { id: true },
     }));
   }
 

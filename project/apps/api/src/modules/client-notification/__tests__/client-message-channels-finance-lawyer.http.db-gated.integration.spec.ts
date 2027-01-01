@@ -147,4 +147,46 @@ dbDescribe('S34 (A) — müvekkile giden her kanalda mali metin avukat ister', (
       expect(provider).toHaveBeenCalledTimes(1);
     } finally { provider.mockRestore(); }
   });
+
+  // S34 (A): stajyer, avukat kartı olsa da avukat sayılmaz (görevli avukat ve vekâlet onayıyla aynı kural); kartın rütbesi de türü de ölçülür.
+  it.each([['rütbesi stajyer', { lawyerRank: 'INTERN' }], ['türü stajyer', { role: 'INTERN' }]])('avukat kartlı stajyer (%s) hiçbir kanalda mali metin gönderemez; olağan iletisi gider', async (_ad, kind) => {
+    const intern = await staff(`stajyer-${randomUUID().slice(0, 6)}`, 'ADMIN');
+    await db.staffMember.deleteMany({ where: { tenantId: w.tenantId, userId: intern.userId } });
+    const { id: lawyerId } = await db.lawyer.create({ data: { tenantId: w.tenantId, userId: intern.userId, name: 'Sentetik', surname: 'Stajyer', canApproveOfficeActions: true, ...kind } as never });
+    await db.caseLawyer.create({ data: { caseId: w.own.id, lawyerId } });
+    const provider = jest.spyOn(EmailProviderService.prototype, 'send').mockResolvedValue({ success: true, messageId: 'sentetik', provider: 'mock' } as never);
+    try {
+      const today = new Date();
+      const day = (greetingMessage: string) => ({ name: 'Sentetik Gün', type: 'NATIONAL', month: today.getMonth() + 1, day: today.getDate(), greetingMessage });
+      const saved = await w.post(w.second, '/greetings/special-days', day(MONEY));
+      const document = async () => (await db.portalDocument.create({ data: {
+        tenantId: w.tenantId, clientId: w.a, caseId: w.own.id, type: 'DIGER', title: 'Sentetik', fileName: 's.pdf', filePath: `yok-${randomUUID()}`, fileSize: 1, mimeType: 'application/pdf',
+      } as never })).id;
+      const channels: [string, (text: string) => Promise<[string, object]>][] = [
+        ['portal iletisi', async (content) => [`/portal/admin/messages/${w.a}`, { content }]],
+        ['belge ret gerekçesi', async (clientRejectionReason) => [`/portal/admin/documents/${await document()}/reject`, { clientRejectionReason }]],
+        ['özel gün metni', async (text) => ['/greetings/special-days', day(text)]],
+        ['borçlu bilgi talebi', async (emailBody) => ['/address-discovery/client-info-request', { caseId: w.own.id, clientId: w.a, debtorId: w.own.debtorId, emailSubject: 'Bilgi', emailBody }]],
+        ['e-posta', async (body) => ['/client-notifications/send-email', { clientId: w.a, type: 'DIGER', subject: 'Bilgi', body }]],
+        ['toplu e-posta', async (message) => ['/client-notifications/bulk-email', { recipients: [w.a], type: 'clients', subject: 'Bilgi', message }]],
+      ];
+      const ask = async (text: string, extra: [string, string, object][] = []) => {
+        const seen: unknown[] = [];
+        for (const [name, build] of channels) { const res = await w.post(intern, ...(await build(text))); seen.push([name, res.status, res.body.code]); }
+        for (const [name, path, body] of extra) { const res = await w.post(intern, path, body); seen.push([name, res.status, res.body.code]); }
+        return seen;
+      };
+      const rows = async () => [await db.portalMessage.count({ where: { clientId: w.a, senderType: 'OFFICE' } }), await db.clientNotification.count({ where: { tenantId: w.tenantId } }), await db.clientInfoRequest.count({ where: { tenantId: w.tenantId } })];
+      const before = await rows();
+      const only: [string, string, object][] = [
+        ['SMS', '/client-notifications/send-sms', { clientId: w.a, type: 'DIGER', body: MONEY }],
+        ['kayıtlı mali tebrik', '/greetings/send', { clientId: w.a, type: 'HOLIDAY', channel: 'EMAIL', specialDayId: saved.body.id }],
+        ['mali türde e-posta', '/client-notifications/send-email', { clientId: w.a, type: 'HATIRLATMA', subject: 'Bilgi', body: PLAIN }],
+        ['yeniden gönderim', '/client-notifications/resend', { clientId: w.a, caseId: w.own.id, templateCode: 'CASE_OPENED', type: 'CLIENT_INFO', refType: 'Case', refId: randomUUID(), tokens: { clientName: 'B', debtorName: MONEY } }],
+      ];
+      expect(await ask(MONEY, only)).toEqual([...channels, ...only].map(([name]) => [name, ...REFUSED]));
+      expect([await rows(), sendMail.mock.calls.length, provider.mock.calls.length]).toEqual([before, 0, 0]);
+      expect(await ask(PLAIN)).toEqual(channels.map(([name]) => [name, 201, undefined]));
+    } finally { provider.mockRestore(); }
+  });
 });
