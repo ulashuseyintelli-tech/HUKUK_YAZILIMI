@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { PrismaClient } from '@prisma/client';
+import { turkeyToday } from '../../../common/turkey-calendar';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { GreetingService } from '../../greeting/greeting.service';
 import { EmailProviderService } from '../../notification/email-provider.service';
@@ -92,8 +93,9 @@ dbDescribe('S34 (A) — müvekkile giden her kanalda mali metin avukat ister', (
   });
 
   it('özel gün metni ve elle tebrik: avukat olmayan mali metni kaydedemez, kayıtlı mali metni de gönderemez', async () => {
-    const today = new Date();
-    const day = (who: Person, extra: object) => w.post(who, '/greetings/special-days', { name: 'Sentetik Gün', type: 'NATIONAL', month: today.getMonth() + 1, day: today.getDate(), ...extra });
+    // Tebrik Türkiye takvimine bakar; sunucunun saat dilimi UTC ise gece yarısından sonra gün farklıdır
+    const [, month, dayOfMonth] = turkeyToday().split('-').map(Number);
+    const day = (who: Person, extra: object) => w.post(who, '/greetings/special-days', { name: 'Sentetik Gün', type: 'NATIONAL', month, day: dayOfMonth, ...extra });
     for (const extra of [{ greetingMessage: MONEY }, { smsMessage: MONEY }, { name: '5.000 liranız yatırıldı' }]) {
       const res = await day(clerk, extra);
       expect([extra, res.status, res.body.code]).toEqual([extra, ...REFUSED]);
@@ -118,8 +120,9 @@ dbDescribe('S34 (A) — müvekkile giden her kanalda mali metin avukat ister', (
     await db.clientNotification.deleteMany({ where: { tenantId, type: 'TEBRIK' } });
     await db.client.updateMany({ where: { tenantId }, data: { sendHolidayGreeting: false } });
     await db.client.update({ where: { id: w.a }, data: { sendHolidayGreeting: true, greetingChannel: 'EMAIL' } });
-    const today = new Date();
-    const base = { tenantId, type: 'NATIONAL', month: today.getMonth() + 1, day: today.getDate(), isActive: true, sendGreeting: true };
+    // Tebrik Türkiye takvimine bakar; sunucunun saat dilimi UTC ise gece yarısından sonra gün farklıdır
+    const [, month, dayOfMonth] = turkeyToday().split('-').map(Number);
+    const base = { tenantId, type: 'NATIONAL', month, day: dayOfMonth, isActive: true, sendGreeting: true };
     await db.specialDay.create({ data: { ...base, name: 'Mali Gün', greetingMessage: MONEY } as never });
     await db.specialDay.create({ data: { ...base, name: 'Sentetik Bayram', greetingMessage: 'Bayramınız kutlu olsun.' } as never });
     for (const admin of await db.user.findMany({ where: { tenantId, role: 'ADMIN', lawyer: null } })) await db.lawyer.create({ data: { tenantId, userId: admin.id, name: 'Sentetik', surname: 'Avukat' } as never });
@@ -156,8 +159,9 @@ dbDescribe('S34 (A) — müvekkile giden her kanalda mali metin avukat ister', (
     await db.caseLawyer.create({ data: { caseId: w.own.id, lawyerId } });
     const provider = jest.spyOn(EmailProviderService.prototype, 'send').mockResolvedValue({ success: true, messageId: 'sentetik', provider: 'mock' } as never);
     try {
-      const today = new Date();
-      const day = (greetingMessage: string) => ({ name: 'Sentetik Gün', type: 'NATIONAL', month: today.getMonth() + 1, day: today.getDate(), greetingMessage });
+      // Tebrik Türkiye takvimine bakar; sunucunun saat dilimi UTC ise gece yarısından sonra gün farklıdır
+    const [, month, dayOfMonth] = turkeyToday().split('-').map(Number);
+      const day = (greetingMessage: string) => ({ name: 'Sentetik Gün', type: 'NATIONAL', month, day: dayOfMonth, greetingMessage });
       const saved = await w.post(w.second, '/greetings/special-days', day(MONEY));
       const document = async () => (await db.portalDocument.create({ data: {
         tenantId: w.tenantId, clientId: w.a, caseId: w.own.id, type: 'DIGER', title: 'Sentetik', fileName: 's.pdf', filePath: `yok-${randomUUID()}`, fileSize: 1, mimeType: 'application/pdf',
