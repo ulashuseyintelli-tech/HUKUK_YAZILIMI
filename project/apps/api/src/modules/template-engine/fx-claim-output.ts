@@ -98,6 +98,11 @@ export function fxClaimLines(fx: FxClaimOutput, currency: string): string[] {
   ];
 }
 
+/** Belgede yazılan kur ve karşılık: aynı değer her yerde aynı yazılır. */
+export const fxRateLabel = (rate: number): string => `${trNumber(rate, 4, 6)} TL`;
+export const fxRateTypeLabel = (type: unknown): string => RATE_TYPE_NAMES[type as FxRateType] ?? '';
+export const fxClaimFormLabel = (form: unknown): string => FX_CLAIM_FORM_OPTIONS.find((option) => option.kod === form)?.ad ?? '';
+
 /** Taslakta kur kaydı yoktur; karşılık uydurulmaz ve yeri boş bırakılmaz. */
 export const DRAFT_FX_NOTICE = 'Taslakta Türk Lirası karşılığı yoktur; dosyaya kaydedilen kur bilgisiyle takip talebine yazılır.';
 

@@ -751,6 +751,22 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
       }
     });
 
+    it.each<[string, object, string]>([
+      ['kur', { fxRate: 50, fxTlEquivalent: 50_000 }, 'kur (takip talebi: 41,2500 TL; bugün: 50,0000 TL)'],
+      ['talep biçimi', { fxClaimForm: 'AYNEN_ODEME' }, 'döviz talep biçimi (takip talebi: Fiilî ödeme günündeki kur; bugün: '],
+      ['kur türü', { fxRateType: 'DOVIZ_SATIS' }, 'kur türü (takip talebi: efektif satış kuru; bugün: döviz satış kuru)'],
+      ['kur günü', { exchangeDate: day('2026-08-14') }, 'kur günü (takip talebi: 15.08.2026; bugün: 14.08.2026)'],
+    ])('dövizli talepte %s değişirse de durur; takip talebi yenilenince çıkar', async (_ad, degisiklik, beklenen) => {
+      const caseId = await mkCase('a', FILED, [{ amount: 1_000, code: 'CONTRACTUAL', schedule: [{ kind: 'AKDI', currency: 'USD', validFrom: '2026-01-01', validTo: null, annualRatePercent: 9, sourceReference: 'Sentetik sözleşme m.1' }] }],
+        { currency: 'USD', fxClaimForm: 'FIILI_ODEME_KURU', fxRateType: 'EFEKTIF_SATIS', fxRate: 41.25, exchangeDate: day(FILED), fxRateSource: 'Sentetik bülten', fxTlEquivalent: 41_250 });
+      expect((await takip(caseId)).status).toBe(200);
+      expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+      await db.case.update({ where: { id: caseId }, data: degisiklik as never });
+      for (const emir of await emirler(caseId)) expect(emir).toEqual({ code: 'TAKIP_TALEBI_DEGISTI', farklar: [expect.stringContaining(beklenen)] });
+      expect((await takip(caseId)).status).toBe(200);
+      expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+    });
+
     it('oran aynı kalıp yalnız faiz türü değişirse de durur', async () => {
       const avansGun = '2026-08-01'; // avans oranını o günden sonra kanuni faizle eşitle
       await db.rateSchedule.updateMany({ where: { id: rateIds.avans3975 }, data: { validTo: day('2026-07-31') } });

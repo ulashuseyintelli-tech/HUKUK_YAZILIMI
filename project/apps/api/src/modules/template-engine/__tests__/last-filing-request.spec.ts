@@ -1,5 +1,5 @@
 import type { EngineAccount } from '../../interest-engine/engine-account/engine-account';
-import { filingRequestChanges, interestRequestOf, requestedClaimsOf } from '../last-filing-request';
+import { filingRequestChanges, fxRequestOf, interestRequestOf, requestedClaimsOf } from '../last-filing-request';
 
 /** Soru 12-A: ödeme emri son üretilen takip talebinden farklı alacak yazmaz. Değerler sentetik. */
 describe('son takip talebinden sonra değişen alacak', () => {
@@ -27,6 +27,32 @@ describe('son takip talebinden sonra değişen alacak', () => {
   it('takip günü değiştiyse yalnız o yazılır; bilinmeyen tutar sıfır sayılıp fark üretilmez', () => {
     expect(filingRequestChanges(hesap(), hesap({ asilAlacak: 1 }, '2026-07-21'))).toEqual(['takip günü (takip talebi: 15.08.2026; bugün: 20.07.2026)']);
     expect(filingRequestChanges(hesap({ takipOncesiFaiz: null }), hesap())).toEqual([]);
+  });
+
+  describe('döviz talep bilgisi', () => {
+    const bos = { before: null, now: null };
+    const dosya = (alan: object = {}) => ({ fxClaimForm: 'FIILI_ODEME_KURU', fxRateType: 'EFEKTIF_SATIS', fxRate: '41.250000', exchangeDate: '2026-08-15T00:00:00.000Z', fxRateSource: 'Bülten 1', fxTlEquivalent: '41250.00', ...alan });
+    const usd = [{ itemType: 'PRINCIPAL', status: 'ACTIVE', isVirtual: false, currency: 'USD', demandedAmount: 1000 }];
+    const fark = (once: object, simdi: object, kalemler: unknown = usd, [a, b] = [hesap(), hesap()]) => filingRequestChanges(a, b, bos, bos, { before: fxRequestOf(once, kalemler), now: fxRequestOf(simdi, kalemler) });
+
+    it.each([
+      ['kur', { fxRate: 50, fxTlEquivalent: 50_000 }, 'kur (takip talebi: 41,2500 TL; bugün: 50,0000 TL)'],
+      ['kur türü', { fxRateType: 'DOVIZ_SATIS' }, 'kur türü (takip talebi: efektif satış kuru; bugün: döviz satış kuru)'],
+      ['kur günü', { exchangeDate: new Date('2026-08-14') }, 'kur günü (takip talebi: 15.08.2026; bugün: 14.08.2026)'],
+      ['yalnız karşılık', { fxTlEquivalent: 41_250.01 }, 'Türk Lirası karşılığı (takip talebi: 41.250,00 TRY; bugün: 41.250,01 TRY)'],
+    ])('%s değişirse yazılır', (_ad, alan, beklenen) => expect(fark(dosya(), dosya(alan))).toEqual([beklenen]));
+
+    it('talep biçimi değişirse yazılır', () => expect(fark(dosya(), dosya({ fxClaimForm: 'AYNEN_ODEME' }))).toEqual([expect.stringMatching(/^döviz talep biçimi \(takip talebi: Fiilî ödeme günündeki kur; bugün: .+\)$/)]));
+
+    it('aynı değerin başka yazılışı, kaynak metni, dövizsiz talep ve kur bilgisi tutulmamış eski kayıt fark değildir', () => {
+      expect(fark(dosya(), dosya({ fxRate: 41.25, fxTlEquivalent: 41_250, exchangeDate: new Date('2026-08-15'), fxRateSource: 'Bülten 1 (TCMB)' }))).toEqual([]);
+      expect(fark(dosya(), dosya({ fxRate: 50 }), [{ ...usd[0], currency: 'TRY' }])).toEqual([]);
+      expect(fark({}, dosya())).toEqual([]);
+    });
+
+    it('asıl alacak değiştiyse karşılık ikinci kez yazılmaz', () => {
+      expect(fark(dosya(), dosya({ fxTlEquivalent: 82_500 }), usd, [hesap(), hesap({ asilAlacak: 800 })])).toEqual([expect.stringContaining('asıl alacak')]);
+    });
   });
 
   describe('faiz isteği', () => {

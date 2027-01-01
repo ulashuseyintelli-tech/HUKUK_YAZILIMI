@@ -16,6 +16,7 @@ import { INTEREST_TYPE_NAMES } from '../interest-engine/rates/interest-rate-unav
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { calculationRecordRefusal } from './document-calculation-record';
+import { fxClaimFormLabel, fxRateLabel, fxRateTypeLabel, isForeignCurrency } from './fx-claim-output';
 import { convertsToTry, tryInterestCodeOf } from './filing-claims';
 import { agreedPeriodsOf } from './filing-output-gates';
 import { itemDemandsInterest } from './interest-rate-gate';
@@ -87,6 +88,32 @@ export function requestedClaimsOf(caseRow: any, claimItems: unknown): ReadonlyMa
   return new Map([...sums].map(([label, amounts]) => [label, [...amounts].sort().map(([currency, amount]) => amountLabel(amount, currency)).join(' + ')]));
 }
 
+/**
+ * Dövizli talepte belgeye basılan kur bilgisi (ad → yazılışı). Dövizli kalem yoksa ya da kur bilgisi tutulmamış eski kayıtta `null`.
+ * Kurun kaynağı istenen alacağı değiştirmez, karşılaştırılmaz.
+ */
+/// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest() (iki taraf da bu işlevle okunur).</remarks>
+export function fxRequestOf(caseRow: any, claimItems: unknown): ReadonlyMap<string, string> | null {
+  if (!caseRow?.fxClaimForm || !Array.isArray(claimItems)) return null;
+  if (!claimItems.some((item) => item && isTemplateEligibleClaimItem(item) && isForeignCurrency(item.currency))) return null;
+  const day = toISO(caseRow.exchangeDate);
+  return new Map([
+    ['döviz talep biçimi', fxClaimFormLabel(caseRow.fxClaimForm)],
+    ['kur türü', fxRateTypeLabel(caseRow.fxRateType)],
+    ['kur günü', day ? trDay(day) : ''],
+    ['kur', Number(caseRow.fxRate) > 0 ? fxRateLabel(Number(caseRow.fxRate)) : ''],
+    ['Türk Lirası karşılığı', Number(caseRow.fxTlEquivalent) > 0 ? amountLabel(Number(caseRow.fxTlEquivalent), 'TRY') : ''],
+  ]);
+}
+
+/** Karşılık kur ya da talep tutarı değişince kendiliğinden değişir; yalnız başka fark yoksa (`alone`) ayrıca yazılır. */
+function fxRequestChange(before: ReadonlyMap<string, string> | null, now: ReadonlyMap<string, string> | null, alone: boolean): string[] {
+  if (!before || !now) return [];
+  const changed = [...before].filter(([name, value]) => value && now.get(name) && now.get(name) !== value);
+  const own = changed.filter(([name]) => name !== 'Türk Lirası karşılığı');
+  return (own.length > 0 ? own : alone ? changed : []).map(([name, value]) => `${name} (takip talebi: ${value}; bugün: ${now.get(name)})`);
+}
+
 /** Yalnız farklı kalemler yazılır. Kalemler aynı, yalnız tutarları değiştiyse toplam farkı zaten söyler (`withAmounts` değilse yazılmaz). */
 function requestedClaimsChange(before: ReadonlyMap<string, string> | null, now: ReadonlyMap<string, string> | null, withAmounts: boolean): string[] {
   if (!before || !now) return [];
@@ -114,6 +141,7 @@ function interestRequestChange(before: InterestRequest | null, now: InterestRequ
 export function filingRequestChanges(
   before: EngineAccount, now: EngineAccount, interest: { before: InterestRequest | null; now: InterestRequest | null } = { before: null, now: null },
   claims: { before: ReadonlyMap<string, string> | null; now: ReadonlyMap<string, string> | null } = { before: null, now: null },
+  fx: { before: ReadonlyMap<string, string> | null; now: ReadonlyMap<string, string> | null } = { before: null, now: null },
 ): string[] {
   const line = (name: string, old: string, current: string): string => `${name} (takip talebi: ${old}; bugün: ${current})`;
   if (before.hesapGunu !== now.hesapGunu) return [line('takip günü', trDay(addDays(before.hesapGunu, -1)), trDay(addDays(now.hesapGunu, -1)))];
@@ -128,7 +156,8 @@ export function filingRequestChanges(
     const [oldRates, rates] = [ratesOf(old), ratesOf(current)];
     return oldRates && rates && oldRates !== rates ? [...amounts, line('faiz oranı', oldRates, rates)] : amounts;
   });
-  const changes = [...amountChanges, ...requestedClaimsChange(claims.before, claims.now, amountChanges.length === 0)];
+  const claimChanges = [...amountChanges, ...requestedClaimsChange(claims.before, claims.now, amountChanges.length === 0)];
+  const changes = [...claimChanges, ...fxRequestChange(fx.before, fx.now, claimChanges.length === 0)];
   return [...changes, ...interestRequestChange(interest.before, interest.now, changes.length === 0)];
 }
 
@@ -152,7 +181,8 @@ export async function assertMatchesLastFilingRequest(
   const eski = { ...dosya, metadata: { interestTypeSource: dosya?.faizTuruKaynagi } };
   const farklar = filingRequestChanges(last.result as unknown as EngineAccount, await loadEngineAccount(prisma, { tenantId, caseId, balance }), {
     before: interestRequestOf(eski, alacaklar), now: interestRequestOf(caseRecord, caseRecord.claimItems),
-  }, { before: requestedClaimsOf(eski, alacaklar), now: requestedClaimsOf(caseRecord, caseRecord.claimItems) });
+  }, { before: requestedClaimsOf(eski, alacaklar), now: requestedClaimsOf(caseRecord, caseRecord.claimItems) },
+  { before: fxRequestOf(eski, alacaklar), now: fxRequestOf(caseRecord, caseRecord.claimItems) });
   if (farklar.length === 0) return;
   // Takip gününden önceki bir ödeme işlemiş faizi değiştirebilir: mali izni olmayan kişiye fark dökülmez (soru 61-A)
   const hidden = await isClientFinanceHidden(prisma, tenantId, actorUserId, { cases: { id: caseId } });
