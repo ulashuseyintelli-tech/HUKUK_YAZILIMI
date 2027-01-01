@@ -63,6 +63,12 @@ describe('F03 kısıtlı profil — yazma izin matrisi ile rotaların karşıla�
     expect(open.map((route) => `${route.key} → ${verdict(route)}`)).toEqual([]);
   });
 
+  // S49-A: dosya satırı bu profilde kilitlenemez; iptal talebi ile kapatmanın yarışı, uçların hepsi kapalı olduğu için doğmaz.
+  it('tahsilat iptali ve dosya kapatma uçlarının hiçbiri kısıtlı profilde çalışmaz', () => {
+    const keys = ['POST /collections/:id/cancel', 'POST /cases/:id/collections/:collectionId/cancel', 'POST /case-status/:caseId/change', 'PUT /cases/:id', 'PATCH /cases/:id'];
+    expect(keys.map((key) => { const route = writeRoutes.find((row) => row.key === key); return [key, route && verdict(route)]; })).toEqual(keys.map((key) => [key, 'F03_READ_ONLY']));
+  });
+
   it('matristeki her uç ve belgeli her önizleme açık kalır', () => {
     const closed = writeRoutes.filter((route) => listed(route) && verdict(route) !== 'GECER');
     expect(closed.map((route) => `${route.key} → ${verdict(route)}`)).toEqual([]);

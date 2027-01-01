@@ -72,7 +72,7 @@ import { caseAllocationVerified } from '../interest-engine/orchestration/collect
 import { assertNotSecurityDeposit, assertUpdateNotSecurityDeposit } from '../case-security-deposit/security-deposit-text';
 import { debtSideAmount, DEBT_SIDE_LEDGER } from '../../common/collection-confirmed.util';
 import { closeFinanceBlock } from '../case-status/case-close-finance-block';
-import { CASE_CLOSURE_FIELDS, collectionCancelCaseClosed, isCaseClosedUnderLock, isClosedForCancel, isClosedForCollection } from './collection-case-status';
+import { collectionCancelCaseClosed, isCaseClosedUnderLock, isClosedForCancel, isClosedForCollection, readCaseClosureUnderLock } from './collection-case-status';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { turkeyCalendarDate, turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
@@ -2125,7 +2125,8 @@ export class CollectionService {
       if (collection.status !== CollectionStatus.CONFIRMED) {
         throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
       }
-      const file = await tx.case.findFirst({ where: { id: collection.caseId, tenantId }, select: CASE_CLOSURE_FIELDS });
+      // S49-A: dosyayı kapatan işlem bekleyen iptali dosya satırının kilidinde arar. Durum aynı kilitte okunur; biri ötekinin sonucunu görür.
+      const file = await readCaseClosureUnderLock(tx, tenantId, collection.caseId);
       if (isClosedForCancel(file)) throw new ConflictException(collectionCancelCaseClosed(file));
       return officeApproval.createPendingRequestInTransaction({
         tenantId,

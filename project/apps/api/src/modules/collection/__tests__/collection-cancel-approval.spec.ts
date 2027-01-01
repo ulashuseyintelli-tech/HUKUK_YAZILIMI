@@ -67,9 +67,9 @@ describe('OWN-29-B CollectionService.requestCancel', () => {
       idempotencyKey: 'collection-void:col-1',
     }, prisma);
     expect(prisma.collection.update).not.toHaveBeenCalled();
-    // Talep, mali iznin yeniden okunduğu tek işlemin içinde açılır: önce izin kilidi, sonra aynı tahsilatın talep sırası.
+    // Talep, mali iznin yeniden okunduğu tek işlemin içinde açılır: önce izin kilidi, sonra aynı tahsilatın talep sırası, en son dosya (S49-A: kapatma ile sıralanır).
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(lockKeys(prisma)).toEqual(['finance-authority:tenant-1', 'collection-void-request:tenant-1:col-1']);
+    expect(lockKeys(prisma)).toEqual(['finance-authority:tenant-1', 'collection-void-request:tenant-1:col-1', ['case-1']]);
   });
 
   it('route caseId/tenant guard fail-closed kalir', async () => {

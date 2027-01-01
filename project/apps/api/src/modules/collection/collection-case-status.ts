@@ -9,7 +9,7 @@ const CLOSED_STATUSES = ['HITAM', 'INFAZ'];
 
 export const isClosedForCollection = (status: unknown): boolean => CLOSED_STATUSES.includes(String(status));
 
-export const CASE_CLOSURE_FIELDS = { caseStatus: true, status: true, isArchived: true } as const;
+const CASE_CLOSURE_FIELDS = { caseStatus: true, status: true, isArchived: true } as const;
 type CaseClosure = { caseStatus?: unknown; status?: unknown; isArchived?: boolean | null };
 
 /**
@@ -50,7 +50,7 @@ export async function isCaseClosedUnderLock(
   return isClosedForCollection((await readCaseClosureUnderLock(tx, tenantId, caseId))?.caseStatus);
 }
 
-/** `isCaseClosedUnderLock` ile aynı kilit ve okuma; satırın kendisi. Çağrıldığı yerler: executeCollectionCancelInTransaction(). */
+/** `isCaseClosedUnderLock` ile aynı kilit ve okuma; satırın kendisi. Çağrıldığı yerler: CollectionService.requestCancel(), executeCollectionCancelInTransaction(). */
 export async function readCaseClosureUnderLock(tx: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<CaseClosure | null> {
   if (limited) return tx.case.findFirst({ where: { id: caseId, tenantId }, select: CASE_CLOSURE_FIELDS });
   await lockCaseOrderForChange(tx, [caseId]);

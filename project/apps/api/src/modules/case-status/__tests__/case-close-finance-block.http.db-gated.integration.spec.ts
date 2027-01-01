@@ -198,6 +198,55 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
   });
 
+  describe('iptal talebi ile kapatma aynı anda', () => {
+    const CLOSED_CODE = 'COLLECTION_CANCEL_CASE_CLOSED';
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const askVoid = (id: string) => http.post(w.u.resp, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
+    const pendingVoids = (id: string) => db.officeApprovalRequest.count({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
+    /** `table` tablosuna yazım bekletilir: `first` orada durur, sonra `second` başlar; ikincisi biter ya da kilitte bekler, kapı ondan sonra açılır. */
+    const ordered = async (table: string, first: () => PromiseLike<request.Response>, second: () => PromiseLike<request.Response>) => {
+      let release!: () => void;
+      let ready!: () => void;
+      const open = new Promise<void>((resolve) => { release = resolve; });
+      const taken = new Promise<void>((resolve) => { ready = resolve; });
+      const gate = db.$transaction(async (tx) => { await tx.$executeRawUnsafe(`LOCK TABLE public."${table}" IN SHARE MODE`); ready(); await open; }, { timeout: 60_000 });
+      const waiting = async () => {
+        const [{ c }] = await db.$queryRaw<{ c: bigint }[]>`
+          SELECT count(DISTINCT l.pid) AS c FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`;
+        return Number(c);
+      };
+      try {
+        await taken;
+        const ilk = Promise.resolve(first());
+        for (let i = 0; i < 500 && (await waiting()) < 1; i++) await pause(20);
+        expect(await waiting()).toBe(1); // ilk istek denetimini yaptı, yazmak için bekliyor
+        let bitti = false;
+        const ikinci = Promise.resolve(second()).then((res) => { bitti = true; return res; });
+        for (let i = 0; i < 500 && !bitti && (await waiting()) < 2; i++) await pause(20);
+        release();
+        return await Promise.all([ilk, ikinci]);
+      } finally {
+        release();
+        await gate;
+      }
+    };
+
+    it('kapatma öndeyse iptal talebi onun sonucunu bekler ve reddedilir', async () => {
+      await item('PRINCIPAL', 1_000, INTEREST_FREE);
+      const id = await collect();
+      const [kapat, iptal] = await ordered('CaseStatusHistory', () => change('SULH'), () => askVoid(id));
+      expect([kapat.status, iptal.status, iptal.body.code, (await row()).caseStatus, await pendingVoids(id)]).toEqual([201, 409, CLOSED_CODE, 'SULH', 0]);
+    });
+
+    const HEMEN_KAPATANLAR = ['SULH', 'eski durum alanı CLOSED', 'arşive kaldırma'];
+    it.each(YOLLAR.filter(([yol]) => HEMEN_KAPATANLAR.includes(yol)))('iptal talebi öndeyse kapatma (%s) onun sonucunu bekler ve reddedilir', async (_yol, kapatan) => {
+      await item('PRINCIPAL', 1_000, INTEREST_FREE);
+      const id = await collect();
+      const [iptal, kapat] = await ordered('OfficeApprovalRequest', () => askVoid(id), kapatan);
+      expect([iptal.status, kapat.status, kapat.body.code, await row(), await pendingVoids(id)]).toEqual([201, 409, CODE, OPEN, 1]);
+    });
+  });
+
   it('onaylanmış statü talebinin yürütücüsü de engeli aşamaz', async () => {
     await item('PRINCIPAL', 10_000, INTEREST_FREE);
     await requestVoid(await collect());

@@ -4298,16 +4298,22 @@ export class CaseService {
     }
 
     // Soru 19-A: arşive kaldırma da dosyayı kapalı sayar; işlemiş faizi yazılmamış dosya önce onaylı kapanıştan geçer.
-    if (data.isArchived === true && !(existing as any).isArchived) {
-      await assertLegacyCloseAllowed(this.prisma, this.canonicalCaseBalance, { tenantId, caseId: id, actorUserId: actor?.userId, status: "ARCHIVED", currentCaseStatus: String((existing as any).caseStatus) });
-    }
+    // S49-A: denetim, yazımla aynı işlemde dosya kilidi altındadır; o sırada açılan iptal talebi görülür.
+    const archiving = data.isArchived === true && !(existing as any).isArchived;
+    const assertArchivable = async (tx: Prisma.TransactionClient) => {
+      if (!archiving) return;
+      const { caseStatus } = await lockCaseStatus(tx, tenantId, id);
+      await assertLegacyCloseAllowed(tx, this.canonicalCaseBalance, { tenantId, caseId: id, actorUserId: actor?.userId, status: "ARCHIVED", currentCaseStatus: caseStatus });
+    };
 
-    if (data.showToClient !== undefined) return this.withoutRiskScore(tenantId, actor?.userId, await this.patchClientVisibility(tenantId, id, data, actor?.userId));
+    if (data.showToClient !== undefined) return this.withoutRiskScore(tenantId, actor?.userId, await this.patchClientVisibility(tenantId, id, data, actor?.userId, assertArchivable));
 
-    const updated = await writeCaseInOrder(this.prisma, [id], this.prisma.case.update({
-      where: { id },
-      data,
-    }));
+    const updated = archiving
+      ? await this.prisma.$transaction(async (tx) => {
+          await assertArchivable(tx);
+          return tx.case.update({ where: { id }, data });
+        })
+      : await writeCaseInOrder(this.prisma, [id], this.prisma.case.update({ where: { id }, data }));
 
     // CS2: flag değişimi audit'i — standalone log() (update() ile aynı desen; tek update, tx yok).
     // oldValues/newValues yalnız gerçekten yazılan alanlar (ham dto değil, filtrelenmiş data).
@@ -4338,7 +4344,7 @@ export class CaseService {
    * - CaseService.patchFlags() → PATCH /cases/:id
    * </remarks>
    */
-  private async patchClientVisibility(tenantId: string, id: string, data: Record<string, unknown>, actorUserId?: string) {
+  private async patchClientVisibility(tenantId: string, id: string, data: Record<string, unknown>, actorUserId: string | undefined, assertArchivable: (tx: Prisma.TransactionClient) => Promise<void>) {
     if (typeof data.showToClient !== "boolean") {
       throw new BadRequestException("Müvekkile gösterim değeri true ya da false olmalıdır.");
     }
@@ -4353,6 +4359,7 @@ export class CaseService {
       const visible = await tx.case.findFirst({ where: { id, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } });
       if (!visible) throw new NotFoundException("Dosya bulunamadı");
       if (!(await canChangeCaseClientVisibility(tx, tenantId, id, actorUserId))) throw forbidden();
+      await assertArchivable(tx);
 
       const current = await tx.case.findUniqueOrThrow({ where: { id } });
       const { showToClient, ...rest } = data;
