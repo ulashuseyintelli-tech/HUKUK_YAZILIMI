@@ -86,7 +86,8 @@ export class CaseController {
     // CS4: "Arşiv dahil" checkbox'ı bu parametre olmadığı için hiç okunmuyordu (no-op).
     @Query("includeArchived") includeArchived?: string,
     @Query("page") page?: string,
-    @Query("limit") limit?: string
+    @Query("limit") limit?: string,
+    @Query("search") search?: unknown,
   ) {
     return this.caseService.findAll(tenantId, {
       status,
@@ -98,6 +99,7 @@ export class CaseController {
       responsibleLawyerId,
       responsibleStaffId,
       includeArchived: includeArchived === "1" || includeArchived === "true",
+      ...(search === undefined ? {} : { search }),
       page: page ? parseInt(page) : undefined,
       limit: limit ? parseInt(limit) : undefined,
     }, userId);
