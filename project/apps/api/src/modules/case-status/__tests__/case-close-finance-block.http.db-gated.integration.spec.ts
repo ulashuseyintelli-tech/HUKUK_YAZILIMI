@@ -97,6 +97,8 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     return id;
   };
 
+  /** Feragat edilen kaleme sayılmış ödeme: ileti tahsilatı iptal ettirmez, önce mali yetkiliye yönlendirir. */
+  const FERAGAT_NEDENI = /sonradan feragat edilmiş(?!.*iptal edip yeniden girin).*fazla ödemeye ya da mahsubu bekleyen tahsilata çevirebilir.*önce büronun mali yetkilisine başvurun/;
   const ENGELLER: Array<[string, RegExp, () => Promise<unknown>]> = [
     ['iptali onay bekleyen tahsilat', /iptali onay bekliyor/, async () => { await item('PRINCIPAL', 10_000, INTEREST_FREE); await requestVoid(await collect()); }],
     ['mahsubu bekleyen tahsilat', /mahsubu bekleyen tahsilat/, async () => { await item('PRINCIPAL', 10_000, accruing('2026-09-01')); await collect(); }],
@@ -115,8 +117,8 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
       await collect();
       expect(await heldSurplus()).toEqual([]);
     }],
-    ['sayıldığı kalem sonradan iptal edilen tahsilat', /sonradan iptal ya da feragat edilmiş/, () => endedAfterCollection('CANCELLED')],
-    ['sayıldığı kalemden sonradan feragat edilen tahsilat', /sonradan iptal ya da feragat edilmiş/, () => endedAfterCollection('WAIVED')],
+    ['sayıldığı kalem sonradan iptal edilen tahsilat', /sonradan iptal edilmiş.*iptal edip yeniden girin/, () => endedAfterCollection('CANCELLED')],
+    ['sayıldığı kalemden sonradan feragat edilen tahsilat', FERAGAT_NEDENI, () => endedAfterCollection('WAIVED')],
     ['tahsilat kaydına bağlı olmayan defter ödemesinin artığı', /tahsilat kaydına bağlı olmayan/, async () => {
       const id = await item('PRINCIPAL', 500, { ...INTEREST_FREE, collectedAmount: 500 });
       await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z'), allocations: { create: { claimItemId: id, amount: 500, allocationOrder: 1 } } } });
@@ -184,18 +186,87 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
   });
 
-  it('tahsil edilmiş tek alacaktan feragat edilirse de neden açıkça söylenir', async () => {
+  it('tahsil edilmiş tek alacaktan feragat edilirse neden açıkça söylenir, gerçek tahsilat iptal ettirilmez', async () => {
     const id = await item('PRINCIPAL', 1_000, INTEREST_FREE);
     await collect();
     await endItem(id, 'WAIVED');
     const res = await change('FERAGAT');
-    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(/iptal ya da feragat edilmiş/), OPEN]);
+    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(FERAGAT_NEDENI), OPEN]);
+  });
+
+  it('iki alacağa bölünen kısmi ödemeden sonra birinin kalanından feragat edilirse ileti gerçek tahsilatı iptal ettirmez', async () => {
+    const first = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    const second = await item('PRINCIPAL', 500, INTEREST_FREE);
+    await collect();
+    const paid = async (id: string) => Number((await db.claimItem.findUniqueOrThrow({ where: { id } })).collectedAmount);
+    expect([await paid(first), await paid(second)]).toEqual([518.29, 259.14]);
+    await endItem(first, 'WAIVED');
+    const res = await change('SULH');
+    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(FERAGAT_NEDENI), OPEN]);
+  });
+
+  it('aynı tahsilat hem iptal hem feragat edilen kaleme sayılıysa ileti tahsilatı iptal ettirmez', async () => {
+    const first = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    const second = await item('PRINCIPAL', 500, INTEREST_FREE);
+    await collect();
+    await endItem(second, 'CANCELLED');
+    await endItem(first, 'WAIVED');
+    expect((await change('SULH')).body.message).toMatch(FERAGAT_NEDENI);
   });
 
   it('tahsilat kaydına bağlı olmayan defter ödemesinin tamamı kaleme yazılıysa dosya kapanır', async () => {
     const id = await item('PRINCIPAL', 777.43, { ...INTEREST_FREE, collectedAmount: 777.43 });
     await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z'), allocations: { create: { claimItemId: id, amount: 777.43, allocationOrder: 1 } } } });
     expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
+  });
+
+  describe('iptal talebi ile kapatma aynı anda', () => {
+    const CLOSED_CODE = 'COLLECTION_CANCEL_CASE_CLOSED';
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const askVoid = (id: string) => http.post(w.u.resp, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
+    const pendingVoids = (id: string) => db.officeApprovalRequest.count({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
+    /** `table` tablosuna yazım bekletilir: `first` orada durur, sonra `second` başlar; ikincisi biter ya da kilitte bekler, kapı ondan sonra açılır. */
+    const ordered = async (table: string, first: () => PromiseLike<request.Response>, second: () => PromiseLike<request.Response>) => {
+      let release!: () => void;
+      let ready!: () => void;
+      const open = new Promise<void>((resolve) => { release = resolve; });
+      const taken = new Promise<void>((resolve) => { ready = resolve; });
+      const gate = db.$transaction(async (tx) => { await tx.$executeRawUnsafe(`LOCK TABLE public."${table}" IN SHARE MODE`); ready(); await open; }, { timeout: 60_000 });
+      const waiting = async () => {
+        const [{ c }] = await db.$queryRaw<{ c: bigint }[]>`
+          SELECT count(DISTINCT l.pid) AS c FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`;
+        return Number(c);
+      };
+      try {
+        await taken;
+        const ilk = Promise.resolve(first());
+        for (let i = 0; i < 500 && (await waiting()) < 1; i++) await pause(20);
+        expect(await waiting()).toBe(1); // ilk istek denetimini yaptı, yazmak için bekliyor
+        let bitti = false;
+        const ikinci = Promise.resolve(second()).then((res) => { bitti = true; return res; });
+        for (let i = 0; i < 500 && !bitti && (await waiting()) < 2; i++) await pause(20);
+        release();
+        return await Promise.all([ilk, ikinci]);
+      } finally {
+        release();
+        await gate;
+      }
+    };
+
+    it('kapatma öndeyse iptal talebi onun sonucunu bekler ve reddedilir', async () => {
+      await item('PRINCIPAL', 1_000, INTEREST_FREE);
+      const id = await collect();
+      const [kapat, iptal] = await ordered('CaseStatusHistory', () => change('SULH'), () => askVoid(id));
+      expect([kapat.status, iptal.status, iptal.body.code, (await row()).caseStatus, await pendingVoids(id)]).toEqual([201, 409, CLOSED_CODE, 'SULH', 0]);
+    });
+
+    const HEMEN_KAPATANLAR = ['SULH', 'eski durum alanı CLOSED', 'arşive kaldırma'];
+    it.each(YOLLAR.filter(([yol]) => HEMEN_KAPATANLAR.includes(yol)))('iptal talebi öndeyse kapatma (%s) onun sonucunu bekler ve reddedilir', async (_yol, kapatan) => {
+      await item('PRINCIPAL', 1_000, INTEREST_FREE);
+      const id = await collect();
+      const [iptal, kapat] = await ordered('OfficeApprovalRequest', () => askVoid(id), kapatan);
+      expect([iptal.status, kapat.status, kapat.body.code, await row(), await pendingVoids(id)]).toEqual([201, 409, CODE, OPEN, 1]);
+    });
   });
 
   it('onaylanmış statü talebinin yürütücüsü de engeli aşamaz', async () => {

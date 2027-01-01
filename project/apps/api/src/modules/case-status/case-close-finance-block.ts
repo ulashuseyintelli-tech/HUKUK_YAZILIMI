@@ -22,8 +22,11 @@ const UNREADABLE_ADVANCE = 'avans hesabının bakiyesi hareketleriyle karşıla�
 const HELD_SURPLUS = 'borçtan fazla tahsil edilmiş ve ne olacağı sonuçlanmamış tutar var. Tutar yanlış girildiyse ya da dosyada eksik alacak kalemi varsa tahsilatı iptal edip doğru kayıtlarla yeniden girin. ' +
   'Para gerçekten fazla ödendiyse iadesi ya da başka borca sayılması bu sürümde ekrandan kaydedilemiyor; büronun mali yetkilisine başvurun.';
 const UNPLACED_SURPLUS = 'bakiye açıklanamıyor; tahsilatın bir bölümü hiçbir alacak kalemine ya da fazla ödeme kaydına yazılmamış. Mahsup dışında kalan alacak kalemini düzeltin, sonra tahsilatı iptal edip yeniden girin.';
-const ENDED_ITEM_PAID = 'bir tahsilatın sayıldığı alacak kalemi sonradan iptal ya da feragat edilmiş; para istenen bir alacağa karşılık gelmiyor. Tahsilatı iptal edip yeniden girin; tutar kalan alacaklara sayılır. ' +
+const CANCELLED_ITEM_PAID = 'bir tahsilatın sayıldığı alacak kalemi sonradan iptal edilmiş; para istenen bir alacağa karşılık gelmiyor. Tahsilatı iptal edip yeniden girin; tutar kalan alacaklara sayılır. ' +
   'Dosyada başka alacak kalmadıysa büronun mali yetkilisine başvurun.';
+/** Feragat ödenmemiş kalandan da olabilir: gerçek ödemeyi iptal ettirmek onu fazla ödemeye ya da bekleyen tahsilata çevirir. Ödemenin sayılıp sayılmayacağı owner kararıdır. */
+const WAIVED_ITEM_PAID = 'bir tahsilatın sayıldığı alacak kaleminden sonradan feragat edilmiş. Tahsilatı iptal edip yeniden girmek, gerçekten alınmış ödemeyi fazla ödemeye ya da mahsubu bekleyen tahsilata çevirebilir; ' +
+  'bunu yapmadan önce büronun mali yetkilisine başvurun.';
 const UNLINKED_SURPLUS = 'bakiye açıklanamıyor; tahsilat kaydına bağlı olmayan eski bir defter ödemesinin bir bölümü hiçbir alacak kalemine yazılmamış. Bu kaydı düzelten bir ekran yok; defter kaydını büronun mali yetkilisiyle inceleyin.';
 
 /** Dosyayı kapatan bütün statüler. */
@@ -47,7 +50,10 @@ async function collectedAmountsExplained(db: Prisma.TransactionClient, tenantId:
  */
 async function collectionSurplusProblem(db: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<string | null> {
   if (await db.collectionOverpayment.findFirst({ where: { tenantId, caseId, status: 'HELD', remainingAmount: { gt: 0 } }, select: { id: true } })) return HELD_SURPLUS;
-  if (await db.ledgerAllocation.findFirst({ where: { amount: { gt: 0 }, claimItem: { status: { in: ['CANCELLED', 'WAIVED'] } }, ledgerEntry: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT } }, select: { id: true } })) return ENDED_ITEM_PAID;
+  const paidTo = (status: 'WAIVED' | 'CANCELLED') =>
+    db.ledgerAllocation.findFirst({ where: { amount: { gt: 0 }, claimItem: { status }, ledgerEntry: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT } }, select: { id: true } });
+  if (await paidTo('WAIVED')) return WAIVED_ITEM_PAID; // önce feragat: iki neden birlikteyse de tahsilat iptal ettirilmez
+  if (await paidTo('CANCELLED')) return CANCELLED_ITEM_PAID;
   const entries = await db.ledgerEntry.findMany({
     where: {
       tenantId, caseId, ...LIVE_LEDGER_PAYMENT,
