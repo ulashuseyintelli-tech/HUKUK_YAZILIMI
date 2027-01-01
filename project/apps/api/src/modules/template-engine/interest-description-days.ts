@@ -109,7 +109,7 @@ export function describedDays(description: string, recorded: readonly string[]):
   const found = [...text.matchAll(WRITTEN_DAY)].map((m) => {
     const g = m.groups!;
     const name = g.n3 ?? g.n4;
-    const year = g.y1 ?? g.y2?.replace(/\D/g, '') ?? g.y3?.replace("'", '');
+    const year = g.y1 ?? g.y2?.replace(/\D/g, '') ?? g.y3?.replace(/\D/g, '');
     const month = g.m1 ?? g.m2 ?? g.m5 ?? g.m7 ?? (name && String(SHORT.indexOf(name.slice(0, 3)) + 1));
     return { year: year && (year.length === 2 ? `20${year}` : year), month: month?.padStart(2, '0'), day: (g.d1 ?? g.d2 ?? g.d3 ?? g.d4 ?? g.d5 ?? g.d6 ?? g.d7).padStart(2, '0'), from: m.index!, to: m.index! + m[0].length };
   });
