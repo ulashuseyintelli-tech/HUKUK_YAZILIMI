@@ -11,6 +11,14 @@ const open = (provider: string, configured: boolean, history: object[] = []) => 
   mocked.get.mockImplementation(async (path: string) => ({ data: path === '/esign/status' ? { provider, configured, stats } : history }));
   render(<ESignPanel caseId="c" documentId="d" />);
 };
+/** Sunucunun bugünkü hâli: /esign/history her zaman 503. */
+const openWithoutHistory = (provider: string, configured: boolean) => {
+  mocked.get.mockImplementation(async (path: string) => {
+    if (path === '/esign/status') return { data: { provider, configured, stats } };
+    throw new Error('503');
+  });
+  render(<ESignPanel caseId="c" documentId="d" />);
+};
 const fill = async () => {
   fireEvent.change(await screen.findByPlaceholderText('12345678901'), { target: { value: '10000000146' } });
   fireEvent.change(screen.getByPlaceholderText(/^Av\./), { target: { value: 'Sentetik İmzacı' } });
@@ -26,6 +34,34 @@ describe('E-imza paneli yapılmamış imzayı yapılmış göstermez', () => {
     expect((await fill()).disabled).toBe(true);
     expect(screen.getByRole('status').textContent).toContain('E-imza bağlantısı kurulu değil');
     expect(screen.getByText('Bağlı değil')).toBeTruthy();
+  });
+
+  it('geçmiş alınamazsa (503) bağlantı durumu ve form yine çizilir; neden yalnız geçmiş bölümünde, "kayıt yok" denmez', async () => {
+    openWithoutHistory('none', false);
+    expect((await fill()).disabled).toBe(true);
+    expect(screen.getByText('Bağlı değil')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('E-imza bağlantısı kurulu değil');
+    expect(screen.getByRole('alert').textContent).toContain('İmza geçmişi alınamadı');
+    expect(screen.queryByText('Henüz imza kaydı yok')).toBeNull();
+  });
+
+  it('geçmiş 503 iken bağlı sağlayıcıyla imza istenebilir', async () => {
+    openWithoutHistory('eguven', true);
+    expect((await fill()).disabled).toBe(false);
+  });
+
+  it('durum alınamazsa form çizilmez', async () => {
+    mocked.get.mockImplementation(async (path: string) => { if (path === '/esign/status') throw new Error('500'); return { data: [] }; });
+    render(<ESignPanel caseId="c" documentId="d" />);
+    expect((await screen.findByRole('alert')).textContent).toContain('E-imza verisi alınamadı');
+    expect(screen.queryByRole('button', { name: 'İmzala' })).toBeNull();
+  });
+
+  it('sonuç kayda yazılamadıysa kullanıcıya söylenir', async () => {
+    open('eguven', true);
+    mocked.post.mockResolvedValue({ data: { success: true, status: 'SIGNED', recordWarning: 'Sonuç kayda yazılamadı.' } });
+    fireEvent.click(await fill());
+    await vi.waitFor(() => expect(window.alert).toHaveBeenCalledWith(expect.stringMatching(/Belge imzalandı[\s\S]*kayda yazılamadı/)));
   });
 
   it('eski taklit kayıt "İmzalandı" görünmez; gerçek kayıt görünür', async () => {

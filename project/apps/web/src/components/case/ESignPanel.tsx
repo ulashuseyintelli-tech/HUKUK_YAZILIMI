@@ -41,6 +41,7 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
   const [loading, setLoading] = useState(true);
   // WSMR-A3e: okuma hatasi sessizce yutulmuyor; gorunur + tekrar denenebilir.
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [signing, setSigning] = useState(false);
   
   // Form state
@@ -57,16 +58,23 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
 
   const loadData = async () => {
     setLoadError(null);
+    setHistoryError(null);
     setLoading(true);
     try {
-      const [statusRes, historyRes] = await Promise.all([
+      // Geçmiş ayrı okunur: alınamaması bağlantı durumunu ve imza formunu gizlemez.
+      const [statusRes] = await Promise.all([
         api.get("/esign/status"),
-        api.get(`/esign/history?documentId=${documentId || caseId}&limit=20`),
+        api.get(`/esign/history?documentId=${documentId || caseId}&limit=20`).then(
+          (res) => setHistory(res.data || []),
+          (error) => {
+            setHistory([]);
+            setHistoryError(toActionErrorMessage(error, "İmza geçmişi alınamadı"));
+          },
+        ),
       ]);
-      
+
       setProviderStatus(statusRes.data);
       setStats(statusRes.data?.stats);
-      setHistory(historyRes.data || []);
     } catch (error) {
       console.error("E-imza verisi yüklenemedi:", error);
       setLoadError(toActionErrorMessage(error, "E-imza verisi alınamadı"));
@@ -117,7 +125,8 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
       });
 
       if (result.data?.success) {
-        alert(result.data.status === "SIGNED" ? "Belge imzalandı" : "İmza isteği gönderildi; belge henüz imzalanmadı");
+        const outcome = result.data.status === "SIGNED" ? "Belge imzalandı" : "İmza isteği gönderildi; belge henüz imzalanmadı";
+        alert([outcome, result.data.recordWarning].filter(Boolean).join("\n\n"));
         onSigned?.(result.data);
         loadData();
         // Formu temizle
@@ -335,7 +344,9 @@ export function ESignPanel({ caseId, documentId, documentName, onSigned }: ESign
         {/* History */}
         <div>
           <h4 className="font-medium text-gray-900 mb-3">İmza Geçmişi</h4>
-          {history.length === 0 ? (
+          {historyError ? (
+            <p role="alert" className="text-center text-sm text-red-600 py-8">{historyError}</p>
+          ) : history.length === 0 ? (
             <p className="text-center text-gray-500 py-8">Henüz imza kaydı yok</p>
           ) : (
             <div className="space-y-2">

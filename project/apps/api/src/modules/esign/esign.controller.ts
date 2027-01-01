@@ -50,8 +50,8 @@ export class ESignController {
    * İmza durumunu sorgula
    */
   @Get('status/:transactionId')
-  async checkSignatureStatus(@Param('transactionId') transactionId: string) {
-    return this.esignService.checkStatus(transactionId);
+  async checkSignatureStatus(@Param('transactionId') transactionId: string, @CurrentUser('tenantId') tenantId: string) {
+    return this.esignService.checkStatus(transactionId, tenantId);
   }
 
   /**

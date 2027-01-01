@@ -1,5 +1,6 @@
 import { Injectable, Logger, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isISO8601 } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { fetchWithTimeout } from '../../common/fetch-with-timeout.util';
 
@@ -30,6 +31,15 @@ const esignUnavailable = () => new ConflictException({
   code: ESIGN_UNAVAILABLE,
   message: 'E-imza bağlantısı kurulu değil: belge imzalanmadı, imza durumu ve geçerliliği sorgulanmadı. Belgeyi kendi e-imza uygulamanızla imzalayın.',
 });
+
+/**
+ * Sağlayıcının bildirdiği an: yalnız saat dilimi yazılı ISO 8601. Başka biçim ("05.01.2026 10:00") `new Date` ile ya geçersiz olur ya da
+ * gün ile ay yer değiştirir; belirsiz değer yazılmaz.
+ *
+ * <remarks>Çağrıldığı yerler: ESignService imza, durum ve doğrulama yanıtları.</remarks>
+ */
+const providerInstant = (value: unknown): Date | undefined =>
+  typeof value === 'string' && /T\d{2}:\d{2}.*(Z|[+-]\d{2}:\d{2})$/.test(value) && isISO8601(value, { strict: true }) ? new Date(value) : undefined;
 
 export interface ESignRequest {
   documentId: string;
@@ -63,6 +73,8 @@ export interface ESignResult {
   };
   errorCode?: string;
   errorMessage?: string;
+  /** Sağlayıcı yanıt verdi ama sonuç e-imza kaydına yazılamadı; `status` yine sağlayıcının sonucudur. */
+  recordWarning?: string;
   provider: string;
 }
 
@@ -71,7 +83,7 @@ export interface ESignVerifyResult {
   signerInfo?: {
     name: string;
     tcNo?: string;
-    signedAt: Date;
+    signedAt?: Date;
     certificateSerial?: string;
     certificateIssuer?: string;
     certificateValidUntil?: Date;
@@ -124,9 +136,8 @@ export class ESignService {
     // İsteği logla
     const logEntry = await this.logRequest(request, tenantId, provider);
 
+    let result: ESignResult;
     try {
-      let result: ESignResult;
-
       switch (provider) {
         case 'eguven':
           result = await this.signViaEGuven(request);
@@ -141,22 +152,26 @@ export class ESignService {
           result = await this.signViaMock(request);
       }
       result = this.withEvidence(result);
-
-      // Sonucu logla
-      await this.updateLogEntry(logEntry.id, result);
-
-      return result;
     } catch (error: any) {
-      const errorResult: ESignResult = {
+      this.logger.error('E-imza isteği tamamlanamadı:', error);
+      result = {
         success: false,
         status: 'FAILED',
         errorCode: 'ESIGN_ERROR',
-        errorMessage: error.message,
+        errorMessage: 'E-imza isteği tamamlanamadı; belge imzalanmış sayılmadı.',
         provider,
       };
-      await this.updateLogEntry(logEntry.id, errorResult);
-      return errorResult;
     }
+
+    // Kayıt hatası sağlayıcının sonucunu değiştirmez: imzalanmış belge "başarısız" denip yeniden imzalatılmaz.
+    try {
+      await this.updateLogEntry(logEntry.id, result);
+    } catch (error: any) {
+      this.logger.error(`E-imza sonucu kayda yazılamadı: ${logEntry.id}`, error);
+      const track = result.success ? ` Belgeyi yeniden imzalatmayın.${result.transactionId ? ` İşlem numarası: ${result.transactionId}` : ''}` : '';
+      return { ...result, recordWarning: `E-imza sonucu kayda yazılamadı.${track}` };
+    }
+    return result;
   }
 
   private requireProvider(): ESignProvider {
@@ -181,10 +196,38 @@ export class ESignService {
   /**
    * İmza durumunu sorgula
    */
-  async checkStatus(transactionId: string): Promise<ESignStatus> {
+  async checkStatus(transactionId: string, tenantId?: string): Promise<ESignStatus> {
     const provider = this.requireProvider();
     this.logger.log(`E-imza durumu sorgulanıyor: ${transactionId}`);
+    const result = await this.queryStatus(provider, transactionId);
+    if (tenantId) await this.settlePendingEntry(provider, transactionId, tenantId, result);
+    return result;
+  }
 
+  /**
+   * Sağlayıcı imzayı sonuçlandırdıysa bekleyen kayıt da sonuçlanır (bildirim ucu yoktur; sonuç yalnız bu sorguyla öğrenilir).
+   * Yalnız isteyenin bürosunun, aynı sağlayıcıdaki, hâlâ bekleyen kaydı değişir. Kayıt hatası durum yanıtını bozmaz.
+   *
+   * <remarks>Çağrıldığı yerler: ESignService.checkStatus().</remarks>
+   */
+  private async settlePendingEntry(provider: ESignProvider, transactionId: string, tenantId: string, result: ESignStatus): Promise<void> {
+    const outcome =
+      result.status === 'SIGNED' ? { status: 'SUCCESS', signedAt: result.signedAt }
+      : result.status === 'REJECTED' ? { status: 'FAILED', errorCode: 'ESIGN_REJECTED', errorMessage: result.errorMessage || 'İmzacı imza isteğini reddetti.' }
+      : result.status === 'EXPIRED' ? { status: 'FAILED', errorCode: 'ESIGN_EXPIRED', errorMessage: result.errorMessage || 'İmza isteğinin süresi doldu.' }
+      : null;
+    if (!outcome) return;
+    try {
+      await this.prisma.esignLog.updateMany({
+        where: { tenantId, provider, transactionId, status: 'PENDING' },
+        data: { ...outcome, completedAt: new Date() },
+      });
+    } catch (error: any) {
+      this.logger.error('E-imza durumu kayda yazılamadı:', error);
+    }
+  }
+
+  private queryStatus(provider: ESignProvider, transactionId: string): Promise<ESignStatus> {
     switch (provider) {
       case 'eguven':
         return this.checkStatusEGuven(transactionId);
@@ -267,7 +310,7 @@ export class ESignService {
           success: true,
           transactionId: data.transactionId,
           signedDocument: data.signedDocument,
-          signatureInfo: data.signatureInfo,
+          signatureInfo: data.signatureInfo ? { ...data.signatureInfo, signedAt: providerInstant(data.signatureInfo.signedAt) } : undefined,
           provider: 'eguven',
         };
       }
@@ -314,7 +357,7 @@ export class ESignService {
         transactionId,
         status: (['PENDING', 'SIGNED', 'REJECTED', 'EXPIRED'] as const).find((status) => status === data.status) ?? 'ERROR',
         signedDocument: data.signedDocument,
-        signedAt: data.signedAt ? new Date(data.signedAt) : undefined,
+        signedAt: providerInstant(data.signedAt),
         errorMessage: data.errorMessage,
       };
     } catch (error: any) {
@@ -419,7 +462,7 @@ export class ESignService {
         transactionId,
         status: statusMap[data.status] || 'ERROR',
         signedDocument: data.signedDocument,
-        signedAt: data.signedAt ? new Date(data.signedAt) : undefined,
+        signedAt: providerInstant(data.signedAt),
         errorMessage: data.errorMessage,
       };
     } catch (error: any) {
@@ -481,13 +524,14 @@ export class ESignService {
       const data = await response.json();
 
       if (data.basarili) {
+        const signedAt = providerInstant(data.imzaTarihi);
         return {
           success: true,
           transactionId: data.islemId,
           signedDocument: data.imzaliPdf,
-          // İmza zamanı yalnız sağlayıcının bildirdiğidir; bildirmediyse yazılmaz.
-          signatureInfo: data.imzaTarihi ? {
-            signedAt: new Date(data.imzaTarihi),
+          // İmza zamanı yalnız sağlayıcının bildirdiğidir; bildirmediyse ya da biçimi belirsizse yazılmaz.
+          signatureInfo: signedAt ? {
+            signedAt,
             signerName: request.signerName,
             signerTcNo: request.signerTcNo,
             signatureType: request.signatureType,
@@ -534,7 +578,7 @@ export class ESignService {
         transactionId,
         status: statusMap[data.durum] || 'ERROR',
         signedDocument: data.imzaliPdf,
-        signedAt: data.imzaTarihi ? new Date(data.imzaTarihi) : undefined,
+        signedAt: providerInstant(data.imzaTarihi),
         errorMessage: data.hataMesaji,
       };
     } catch (error: any) {
@@ -563,10 +607,10 @@ export class ESignService {
         signerInfo: data.imzaciBilgisi ? {
           name: data.imzaciBilgisi.adSoyad,
           tcNo: data.imzaciBilgisi.tcKimlikNo,
-          signedAt: new Date(data.imzaciBilgisi.imzaTarihi),
+          signedAt: providerInstant(data.imzaciBilgisi.imzaTarihi),
           certificateSerial: data.imzaciBilgisi.sertifikaSeriNo,
           certificateIssuer: data.imzaciBilgisi.sertifikaVeren,
-          certificateValidUntil: data.imzaciBilgisi.sertifikaGecerlilik ? new Date(data.imzaciBilgisi.sertifikaGecerlilik) : undefined,
+          certificateValidUntil: providerInstant(data.imzaciBilgisi.sertifikaGecerlilik),
         } : undefined,
         errorMessage: data.hataMesaji,
       };
