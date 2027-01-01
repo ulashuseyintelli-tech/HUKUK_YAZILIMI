@@ -117,7 +117,7 @@ describe('kayıtlı işlemiş faizin dönemi belgelerde', () => {
   ])('açıklama "%s": yalnız yazılı olmayan gün eklenir (N-2)', (aciklama, ikisi, yalnizBaslangic) => {
     const [start, end] = [gun('2026-11-15'), gun('2026-12-15')];
     for (const [row, ek] of [[{ interestStartDate: start, interestEndDate: end }, ikisi], [{ interestStartDate: start }, yalnizBaslangic]] as const) {
-      expect(() => assertDescribedPeriodMatches(aciklama, 'INTEREST', row)).not.toThrow();
+      expect(() => assertDescribedPeriodMatches(aciklama, 'INTEREST', row, '2026-12-15')).not.toThrow();
       expect(describeWithInterestPeriod(aciklama, 'INTEREST', row, '2026-12-15')).toBe(aciklama + ek);
     }
   });
@@ -136,8 +136,8 @@ describe('kayıtlı işlemiş faizin dönemi belgelerde', () => {
 
   it('kayıtta gün yoksa ya da satır faiz değilse açıklamadaki gün çelişki sayılmaz', () => {
     const aciklama = 'İşlemiş faiz (01.10.2026 tarihinden itibaren)';
-    expect(() => assertDescribedPeriodMatches(aciklama, 'INTEREST', {})).not.toThrow();
-    expect(() => assertDescribedPeriodMatches(aciklama, 'PRINCIPAL', { interestStartDate: gun('2026-11-15') })).not.toThrow();
+    expect(() => assertDescribedPeriodMatches(aciklama, 'INTEREST', {}, '2026-12-15')).not.toThrow();
+    expect(() => assertDescribedPeriodMatches(aciklama, 'PRINCIPAL', { interestStartDate: gun('2026-11-15') }, '2026-12-15')).not.toThrow();
   });
 
   it('kaydedilmemiş taslakta da çelişen açıklama belgeyi durdurur', () => {

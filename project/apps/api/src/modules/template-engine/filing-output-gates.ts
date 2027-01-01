@@ -183,7 +183,7 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
   const { caseRecord, claims, demanded, printsInterest, engine, kind } = input;
   const records = eligibleRecords(caseRecord);
   assertNoDroppedInterest(caseRecord, records);
-  for (const item of records) assertDescribedPeriodMatches(item.description, typeOf(item), item);
+  for (const item of records) assertDescribedPeriodMatches(item.description, typeOf(item), item, claims.filingDate);
   const principalDueDates = records.filter((item: any) => isPrincipalClaimType(typeOf(item))).map((item: any) => toISO(item.dueDate));
   const fx = readFxClaimOutput(caseRecord, claims, principalDueDates);
   if (demanded) assertNoFxInterestBeforeFiling(input.interestInfo, input.texts);

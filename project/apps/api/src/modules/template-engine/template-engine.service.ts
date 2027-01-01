@@ -2488,7 +2488,7 @@ Borçlu: ............................    Yediemin: .............................
   private normalizeClientDraft(data: TemplateData): TemplateData {
     const { cekFormationPreview, ...rest } = data;
     const draft = normalizeClientTemplateData(rest, this.resolveServerDraftPenalty(cekFormationPreview));
-    for (const item of draft.claimItems) assertDescribedPeriodMatches(item.description, item.type, item);
+    for (const item of draft.claimItems) assertDescribedPeriodMatches(item.description, item.type, item, data.filingDate);
     return { ...draft, claimItems: draft.claimItems.map((item) => withRecordedInterestPeriod(item, data.filingDate)) };
   }
 
