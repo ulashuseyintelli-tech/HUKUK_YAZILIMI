@@ -34,6 +34,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
 import { documentedPresentmentDay, withoutCopiedPresentmentDay } from "@/lib/presentment-day";
+import { unsavedInstrumentNotice } from "@/lib/unsaved-instrument-fields";
 import { assertNafakaMonth, assertPresentmentDay, ClaimPresentmentDayError, buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
 import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
@@ -1829,6 +1830,8 @@ export default function NewCasePage() {
     }
   };
 
+  const unsavedInstrumentText = unsavedInstrumentNotice([...claimDraftItems.map((item) => item.raw), claimFormBuffer], FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
+
   // Takip oluştur butonuna basınca - önce validasyon, sonra modal
   const handleSubmitClick = () => {
     setError("");
@@ -3272,6 +3275,13 @@ export default function NewCasePage() {
             </div>
           );
         })()}
+
+        {/* Çek / senet kaydı kapalıyken kaydedilmeyecek bilgiler: düğmenin hemen üstünde, kaydetmeden önce (henüz eklenmemiş kalem dahil) */}
+        {currentStep === steps.length - 1 && unsavedInstrumentText && (
+          <p role="status" data-testid="unsaved-instrument-notice" className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+            {unsavedInstrumentText}
+          </p>
+        )}
 
         {/* Wizard açıkken ana sayfa butonlarını gizle - wizard kendi butonlarını kullanır */}
         {!(currentStep === 0 && showWizard && !showDocumentSelector) && (
