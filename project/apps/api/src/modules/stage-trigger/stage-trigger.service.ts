@@ -7,7 +7,7 @@ import { readCaseAdvance } from '../case-balance/case-advance-reader';
 import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CostPackageService } from '@/modules/cost-package/cost-package.service';
-import { COST_PACKAGE_PRINCIPAL_MISSING, COST_PACKAGE_TARIFF_MISSING } from '@/modules/cost-package/cost-package-basis';
+import { COST_PACKAGE_PRINCIPAL_BASIS_UNDECIDED, COST_PACKAGE_PRINCIPAL_CONFLICT, COST_PACKAGE_PRINCIPAL_MISSING, COST_PACKAGE_TARIFF_MISSING } from '@/modules/cost-package/cost-package-basis';
 import { ExpenseGateService } from '@/modules/expense-request/expense-gate.service';
 import type { OpeningExpenseNotDetermined, OpeningExpenseRequirement } from '@/modules/expense-request/opening-expense-requirement';
 import { CasePolicyEngine } from '@/modules/policy-engine/case-policy-engine.service';
@@ -398,6 +398,7 @@ export class StageTriggerService {
     }).catch((error: unknown) => {
       const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; message?: string; tariffReason?: string }) : null;
       if (body?.code === COST_PACKAGE_PRINCIPAL_MISSING) return { principalMissing: true as const };
+      if (body?.code === COST_PACKAGE_PRINCIPAL_BASIS_UNDECIDED || body?.code === COST_PACKAGE_PRINCIPAL_CONFLICT) return { principalGap: String(body.message) };
       if (error instanceof DueCanonicalViewUnsafeError) return { unsafeRecords: String(body?.message) };
       if (body?.code !== COST_PACKAGE_TARIFF_MISSING) throw error;
       return { tariffReason: body.tariffReason };
@@ -406,6 +407,12 @@ export class StageTriggerService {
       return this.notReady(
         'Asıl alacak tutarı eksik',
         "UYAP'a gönderim hazırlığı yapılamaz: dosyada asıl alacak tutarı kayıtlı değil. Peşin harç hesaplanamadığı için avans yeterli sayılmadı. Önce asıl alacak tutarını kaydedin.",
+      );
+    }
+    if ('principalGap' in computed) {
+      return this.notReady(
+        'Peşin harç matrahı belirlenmedi',
+        `UYAP'a gönderim hazırlığı yapılamaz: ${computed.principalGap} Avans yeterli sayılmadı; "Peşin Harç" kalemini içeren talep elle girilerek oluşturulup karşılandığında (ödeme alındı ya da avukat karşıladı) bu engel kalkar.`,
       );
     }
     if ('unsafeRecords' in computed) {

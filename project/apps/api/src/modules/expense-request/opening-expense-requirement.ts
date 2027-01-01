@@ -140,25 +140,23 @@ export function openingExpenseBlocksExpenseGate(requirement: OpeningExpenseRequi
 }
 
 /**
- * Şartın matrah kararı, açılış setiyle aynı ölçüden. Matrahı belirlenmemiş ya da çelişkili borçta şart elle girilen peşin harçla
- * sağlanabilir. Hiç asıl alacağı ve borcu olmayan dosya burada durmaz; UYAP hazırlığı onu paket hesabında durdurur. Kayıtların bağı
- * okunamıyorsa da karar paket hesabına kalır: masraf durumu uçları bu yüzden hata vermez.
+ * Şartın matrah kararı, açılış setiyle aynı ölçüden. Matrahı belirlenmemiş, çelişkili ya da iptal edilmiş asıl alacakta karar paket
+ * hesabınındır: pakette oranlı kalem yoksa engel doğmaz. Yalnız peşin harç elle kaydedilmişse (`manual`) şart kayıtlı kalemden okunur.
+ * Kayıtların bağı okunamıyorsa da karar paket hesabına kalır: masraf durumu uçları bu yüzden hata vermez.
  *
  * <remarks>Çağrıldığı yerler: loadOpeningExpenseRequirement()</remarks>
  */
 function openingBasisOfRequirement(caseItem: Parameters<typeof feeCaseTypeOfCase>[0] & {
   currency?: string | null; principalAmount?: unknown; dues: CaseDebtDue[]; claimItems: CaseDebtItem[];
-}): OpeningExpenseBasisDecision {
-  let read: ReturnType<typeof readOpeningBasis>;
+}): { basis: OpeningExpenseBasisDecision; manual: boolean } {
   try {
-    read = readOpeningBasis(caseItem);
+    const { basis, principal } = readOpeningBasis(caseItem);
+    const gap = basis.calculable && principal.state !== 'MISSING' ? openingPrincipalGap(principal, feeCaseTypeOfCase(caseItem)) : null;
+    return { basis: gap ?? basis, manual: gap !== null };
   } catch (error) {
     if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
-    return evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: [] });
+    return { basis: evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: [] }), manual: false };
   }
-  const { basis, principal } = read;
-  if (!basis.calculable || (principal.state !== 'UNDECIDED' && principal.state !== 'CONFLICT')) return basis;
-  return openingPrincipalGap(principal, feeCaseTypeOfCase(caseItem)) ?? basis;
 }
 
 /** Şartın okunması için gereken en küçük okuma yüzeyi (PrismaService ve işlem istemcisi bu şekle uyar). */
@@ -199,12 +197,12 @@ export async function loadOpeningExpenseRequirement(
     return null;
   }
 
-  const basis = openingBasisOfRequirement(caseItem);
+  const { basis, manual } = openingBasisOfRequirement(caseItem);
   if (basis.calculable) {
     // Matrahı okunan TL dosya: sonuç masraf hedefinden bağımsızdır (TARIFF_CALCULABLE); hedef okunmaz, tek sorgu kalır.
     return { status: 'TARIFF_CALCULABLE' };
   }
-  const clientAssigned = (await loadExpenseTargetStatus(client, caseId, tenantId)).available;
+  const clientAssigned = !manual && (await loadExpenseTargetStatus(client, caseId, tenantId)).available;
 
   // Tutarı 0 olan satır "kayıtlı" sayılmaz: eksik tutar 0 kabul edilmez.
   const recorded = await client.expenseRequestItem.findMany({
@@ -217,5 +215,6 @@ export async function loadOpeningExpenseRequirement(
     distinct: ['itemCode'],
   });
 
+  if (manual && recorded.length < basis.notCalculableItems.length) return { status: 'TARIFF_CALCULABLE' };
   return evaluateOpeningExpenseRequirement({ basis, clientAssigned, recordedItemCodes: recorded.map((row) => row.itemCode) });
 }

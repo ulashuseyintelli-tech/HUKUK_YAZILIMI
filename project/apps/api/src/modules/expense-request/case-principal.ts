@@ -80,6 +80,8 @@ export function readCasePrincipal<D extends CaseDebtDue>(
 ): CasePrincipal<D> {
   const isPrincipalDue = (due: D) => PRINCIPAL_DUE_TYPES.includes(due.type ?? PRINCIPAL);
   const principalDues = allDues.filter(isPrincipalDue);
+  // Asıl alacak dışı borç satırına bağlı asıl alacak kalemi, kendi değeriyle sayılır
+  const principalDueIds = new Set(principalDues.map((due) => due.id));
   const dueIds = new Set(allDues.map((due) => due.id));
   const sourceOf = (item: CaseDebtItem) => {
     const source = dueSyncSourceDueId(item.metadata);
@@ -87,7 +89,7 @@ export function readCasePrincipal<D extends CaseDebtDue>(
   };
   const boundDueIds = new Set(allItems.map(sourceOf).filter(Boolean));
   const principalItems = allItems.filter((item) => item.itemType === PRINCIPAL);
-  const looseItems = principalItems.filter((item) => !sourceOf(item) && !isExcluded(item));
+  const looseItems = principalItems.filter((item) => !principalDueIds.has(sourceOf(item) ?? '') && !isExcluded(item));
 
   const dues = overlayDuesWithCanonicalItems(principalDues, allItems, { caseId: row.id }).dues as D[];
   const unbound = dues.filter((due) => !boundDueIds.has(due.id));
@@ -101,6 +103,8 @@ export function readCasePrincipal<D extends CaseDebtDue>(
   const card = Number(row.principalAmount ?? 0);
   if (!hasPrincipalRecord && card > 0) return { ...records, state: 'RECORDED', principal: card };
 
+  // İptal / feragat edilmiş asıl alacak: geriye başka borç kalsa da eksik olan asıl alacaktır
+  if (principalItems.some(isExcluded)) return { ...records, state: 'EXCLUDED', principal: 0 };
   const typeOfDue = new Map(allDues.map((due) => [due.id, due.type]));
   const others = [
     ...allItems.filter((item) => item.itemType !== PRINCIPAL && !isExcluded(item) && cents(item.amount) > 0).map((item) => typeOfDue.get(sourceOf(item) ?? '') ?? item.itemType),
@@ -109,7 +113,7 @@ export function readCasePrincipal<D extends CaseDebtDue>(
   if (others.length > 0) {
     return { ...records, state: 'UNDECIDED', principal: 0, debtLabels: [...new Set(others.map((type) => DEBT_LABELS[type] ?? OTHER_DEBT))] };
   }
-  return { ...records, state: hasPrincipalRecord && principalItems.some(isExcluded) ? 'EXCLUDED' : 'MISSING', principal: 0 };
+  return { ...records, state: 'MISSING', principal: 0 };
 }
 
 /**

@@ -345,11 +345,12 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect((await computeLegacy(withFxExpense, OPENING)).body).toEqual(tlOpeningResponse());
     });
 
-    it('anapara kalemi (Due) varsa matrah ondan okunur; alacak kalemindeki farklı para birimi dikkate alınmaz (açılış setiyle aynı kural)', async () => {
+    it('bağlı alacak kaleminin para birimi anapara kaleminden (Due) farklıysa uyuşmazlık söylenir, öneri hesaplanmaz (açılış setiyle aynı kural)', async () => {
       const caseId = await openCase('try-due-oncelikli', { ...inCurrency('TRY'), dues: [principal(1_000_000)] });
       expect(await prisma.claimItem.updateMany({ where: { caseId, itemType: 'PRINCIPAL' }, data: { currency: 'USD' } })).toEqual({ count: 1 });
 
-      expect((await computeLegacy(caseId, OPENING)).body).toEqual(tlOpeningResponse());
+      const res = await computeLegacy(caseId, OPENING);
+      expect({ status: res.status, code: res.body.code }).toEqual({ status: 409, code: 'DUE_CANONICAL_CURRENCY_MISMATCH' });
     });
 
     it('kural sınıfları: üst sınır, adet tabanı, bilinmeyen taban ve bilinmeyen kural türü bugünkü tutarları verir', async () => {
@@ -664,12 +665,13 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect(await stripFootprint(caseId)).toEqual(NOTHING_WRITTEN);
     });
 
-    it('paket kodu tanınmıyorsa eksik-öneri denetimi yapılamaz: bugünkü davranış (kayıt) DEĞİŞMEDİ — elle girişle aynı sonuç', async () => {
+    it('paket kodu tanınmıyorsa tarifeden denetlenemeyen kalem öneri diye kaydedilmez', async () => {
       const caseId = await openCase('fp-bilinmeyen', { ...inCurrency('USD'), ...withClient(), dues: [principal(1_000_000)] });
 
       const res = await fromPackage(caseId, packageItems(false), {}, `CPFX_YOK_${suffix}`);
 
-      expect(res.status).toBe(201);
+      expect({ status: res.status, code: res.body?.code }).toEqual({ status: 409, code: 'COST_PACKAGE_ITEM_NOT_IN_PACKAGE' });
+      expect(await stripFootprint(caseId)).toEqual(NOTHING_WRITTEN);
     });
 
     describe('boş / eksik tutar (TL dosyada da): 400, hiçbir kayıt yazılmaz', () => {
