@@ -472,12 +472,34 @@ describeDb('Belge metni onayı (gerçek HTTP + PostgreSQL)', () => {
     const emir = await get(`/template-engine/odeme-emri/case/${id}`);
     const claim = await takip(id);
     expect([claim.status, pdf.status, emir.status]).toEqual([200, 200, 200]);
-    for (const metin of [stripWhitespace(claim.body.content), readable(pdf.body as Buffer), stripWhitespace(emir.body.content)]) {
-      expect(metin).toContain(stripWhitespace('777,43 TL (A faturası) için 01.06.2026 - 20.07.2026 arasında yıllık %24,00.'));
+    const bicim = async (path: string) => readable((await get(path).responseType('blob')).body as Buffer);
+    const dosyalar = [await bicim(`/template-engine/case/${id}/word`), await bicim(`/template-engine/case/${id}/pdf?type=odeme-emri`), await bicim(`/template-engine/case/${id}/word?type=odeme-emri`)];
+    for (const metin of [stripWhitespace(claim.body.content), readable(pdf.body as Buffer), stripWhitespace(emir.body.content), ...dosyalar]) {
+      expect(metin).toContain(stripWhitespace('1) 777,43 TL (A faturası) için 20.07.2026 tarihinden itibaren (bu gün dahil) faiz istenmemektedir;'));
+      expect(metin).not.toContain(stripWhitespace('tarihinden sonra faiz'));
+      expect(metin).toContain(stripWhitespace('777,43 TL (A faturası) için 01.06.2026 - 20.07.2026 arasında (son gün hariç) yıllık %24,00.'));
       expect(metin).toContain(stripWhitespace('Takip gününe kadar oranı değişmeyen işlemiş faizin yıllık oranı: 61,17 TL (B faturası) için 01.08.2026 gününden itibaren %31,00.'));
       expect(metin).not.toContain(stripWhitespace('01.06.2026 gününden itibaren'));
     }
     expect(stripWhitespace(claim.body.content)).toContain(stripWhitespace('İşlemiş faiz (01.06.2026 - 20.07.2026)'));
+  });
+
+  it('önceki sürüme verilmiş onay yeni faiz bitiş ve Örnek 7 metnini açmaz; belge hiçbir biçimde kesin çıkmaz', async () => {
+    await metinOnayla(db, tenantId, user.sahip);
+    const eski = { FAIZ_BITIS_GUNU: ['2027-01-01.1', '0d3ebf9a475f166177a6223a2a64a03dea73ff41aacba9ed5f37b0941934cfe0'], ODEME_EMRI_ILAMSIZ: ['2026-12-31.1', '3228484805c0677e8107120413b18a7644e99787f694ad5572b86675aec50513'] };
+    await db.documentTextApproval.createMany({
+      data: Object.entries(eski).map(([textKey, [version, digest]]) => ({ tenantId, textKey, version, digest, decision: 'ONAY', fullText: 'eski metin', decidedById: user.sahip, createdAt: new Date(Date.now() + 5) })),
+    });
+    const bitisli = await mkCase([{ amount: 777.43, ad: 'A faturası', end: '2026-12-01' }, { amount: 61.17, ad: 'B faturası' }]);
+    for (const path of [`/template-engine/takip-talebi/case/${bitisli}`, `/template-engine/case/${bitisli}/pdf`, `/template-engine/case/${bitisli}/word`]) {
+      const res = await get(path).responseType('blob');
+      expect({ path, status: res.status, bekleyen: waitingFor(bodyOf(res)).bekleyen }).toEqual({ path, status: 400, bekleyen: expect.arrayContaining(['FAIZ_BITIS_GUNU']) });
+    }
+    const olagan = await mkCase([{ amount: 777.43, ad: 'A faturası' }]);
+    for (const path of [`/template-engine/odeme-emri/case/${olagan}`, `/template-engine/case/${olagan}/pdf?type=odeme-emri`, `/template-engine/case/${olagan}/word?type=odeme-emri`, `/documents/case/${olagan}/payment-order`]) {
+      const res = await get(path).responseType('blob');
+      expect({ path, status: res.status, bekleyen: waitingFor(bodyOf(res)).bekleyen }).toEqual({ path, status: 400, bekleyen: ['ODEME_EMRI_ILAMSIZ'] });
+    }
   });
 
   it('S6: takip kuruyla çevrilen ve faizi takip gününde başlayan döviz alacağı Türk Lirası faiziyle çıkar; UYAP dosyası kapalı kalır', async () => {

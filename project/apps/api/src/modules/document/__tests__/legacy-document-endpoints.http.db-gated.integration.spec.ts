@@ -501,6 +501,16 @@ describeWithDisposableDb('Eski belge uçları (HTTP + disposable PostgreSQL)', (
       expect(await codes({ sablon: () => uret(caseId, code) })).toEqual({ sablon: KAPALI });
     });
 
+    it('faizin istenmediğini söyleyen cümle istek sayılmaz (eski ve yeni yazılışı aynı); yanındaki gerçek istek yine belgeyi durdurur', async () => {
+      const caseId = await seedCase({}, [FAIZSIZ]);
+      for (const [no, soz] of ['itibaren (bu gün dahil) faiz istenmemektedir', 'sonra faiz istenmemektedir'].entries()) {
+        const sade = await template(`SENTETIK_BITIS_${no}`, 'DIGER', `Alacak için 15.12.2026 tarihinden ${soz}.`);
+        expect((await uret(caseId, sade).expect(200)).body.content).toContain(`15.12.2026 tarihinden ${soz}.`);
+        const istekli = await template(`SENTETIK_BITIS_ISTEK_${no}`, 'DIGER', `Alacak için 15.12.2026 tarihinden ${soz}; 01.11.2026 gününden itibaren yasal faiz istenir.`);
+        expect(await codes({ sablon: () => uret(caseId, istekli) })).toEqual({ sablon: KAPALI });
+      }
+    });
+
     it('faiz istenen dosyada sabit metin de, faizi hiç yazmayan takip talebi de çıkmaz; ödeme emri şablonu da faizi düşürerek çıkmaz', async () => {
       const kurulum = await template('TAKIP_TALEBI_KURULUM2', 'TAKIP_TALEBI', kurulumMetni());
       const sessiz = await template('TAKIP_TALEBI_SESSIZ', 'TAKIP_TALEBI', 'Tutar: {{principal}} TL');

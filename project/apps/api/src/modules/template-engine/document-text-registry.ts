@@ -81,16 +81,16 @@ export const DOCUMENT_TEXTS = define({
     },
   },
   FAIZ_BITIS_GUNU: {
-    version: '2027-01-01.1',
+    version: '2027-01-01.2',
     title: 'Faizi belirli bir günde biten kalem',
     usedWhen: 'Kalemin kayıtlı faiz bitiş günü varsa',
     basis: 'Soru 19-A',
     parts: {
       line: ' {sira}) {tutar} ({kalem}) için {baslangic} tarihinden {bitis} tarihine kadar (bu gün hariç) {oran} faiz',
-      ended: ' {sira}) {tutar} ({kalem}) için {bitis} tarihinden sonra faiz istenmemektedir',
+      ended: ' {sira}) {tutar} ({kalem}) için {bitis} tarihinden itibaren (bu gün dahil) faiz istenmemektedir',
       accrued: ' Faizi takip gününden önce biten alacağın işlemiş faizinde uygulanan oran: {liste}.',
       accruedItem: '{tutar} ({kalem}) için {donemler}',
-      accruedPeriod: '{gun} - {bitis} arasında yıllık %{oran}',
+      accruedPeriod: '{gun} - {bitis} arasında (son gün hariç) yıllık %{oran}',
       separator: ', ',
       itemSeparator: '; ',
     },
@@ -163,7 +163,7 @@ export const DOCUMENT_TEXTS = define({
     version: '2026-12-31.1',
     title: 'Çek tazminatının kimden istendiği',
     usedWhen: 'Çek tazminatı istenen dosyada çeki düzenleyen ile onun avalisti dışında bir borçlu da (ciranta, kefil, müşterek borçlu, lehdar ya da düzenleyen olduğu belirlenemeyen borçlu) takip ediliyorsa; takip talebi ve ödeme emrinde',
-    basis: 'TTK m. 783/3 ve m. 810; Yargıtay 12. HD, 2022/10853 E., 2023/3478 K.',
+    basis: 'TTK m. 783/3, 810, 702/1 ve 818/1-g; Yargıtay 12. HD, 2022/10853 E., 2023/3478 K.',
     parts: { note: 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir; öteki borçlulardan istenmemektedir.' },
   },
 });

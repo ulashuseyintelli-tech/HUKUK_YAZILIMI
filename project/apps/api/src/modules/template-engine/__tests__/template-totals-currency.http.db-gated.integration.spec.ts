@@ -149,6 +149,7 @@ type Fingerprints = Record<string, string>;
 // Birleştirme (28.12.2026): anahtar hem takip seçiminin dayanağını hem oran satırını taşır; YALNIZ iki `dataHash` yenilendi, belgeler aynıdır.
 // R06 BELGE (28.12.2026, H-05): döviz belgesine kur, Türk Lirası karşılığı ve talep biçimi girdi. Yenilenen: USD PDF değerleri (akış geri
 // çevrilemez) ve iki `dataHash`; metin / XML / UDF / Word değerleri DEĞİŞMEDİ, eklenen satırlar `previousInterest` ile çıkarılıp karşılaştırılır.
+// 01.01.2027: Örnek 7 ihtarına Yönetmelik m. 29/1-b, d ve f eklendi; yalnız iki ödeme emri PDF değeri yenilendi, öteki biçimler ihtar geri çevrilince eski değeriyle aynı.
 // S44 (31.12.2026): ihtar paragrafı ve icra emri örnek numarası değişti. Yenilenen: ödeme / icra emri PDF'leri (4 değer; akış geri çevrilemez);
 // metin ve Word değerleri DEĞİŞMEDİ, yeni paragraf `previousNotice` ile eski yazımına çevrilip karşılaştırılır.
 // R06i (31.12.2026): şablonlar Türkçe harfle yazıldı, imza bölünmez, dilekçe tutarı kuruşuyla ve icra dosya numarası boş yeriyle basılır. Yenilenen:
@@ -166,7 +167,7 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:odeme-emri': '90e84aa80dd755cd24ca2abb3dd4d300e11f5b6abcd882535ff5b3b47050af42',
     'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
     'word:odeme-emri': 'a4668c55d17dd50e8df8d4be4e1417496c27f8c7e648a228d658184c9561aa83',
-    'pdf:odeme-emri': '8e1f9e105f5c2a16920d6716b7f644f042e402c0d72d9de8dbb3b3f5d75e735a',
+    'pdf:odeme-emri': '58ecd9fe39af940a8979ac5df079f14762465cb5300e15f7d3e91a26b2323dc4',
     'metin:icra-emri isteksiz': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
     'metin:icra-emri': '4aaa26c7246b8222db15924ded4229615ef4d2eee9996bca1bcedf7c787d3d7f',
     'xml:icra-emri': '0c3c5d4180bf7ba8a9de12023b4f198c5d90326ffe4c539654e9ac97240bcedc',
@@ -190,7 +191,7 @@ const GOLDEN: Record<string, Fingerprints> = {
     'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
     'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
     'word:odeme-emri': 'cff890a1b7e08dac57cbf24f914cd91f6faeda68c71507303b42dd1daabc0574',
-    'pdf:odeme-emri': '1e3d6f8faa7e63f0b44a72edf56b615a750b495a828a3d5a213e53fd35066b5e',
+    'pdf:odeme-emri': '7e602883fa56f6c9e9ec3b2ca6f4feae58053bf3053b60d132db25fcdfa36ac9',
     'metin:icra-emri isteksiz': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
     'metin:icra-emri': 'e1d9d20a797b7a0b384b7cf67766252f05bf7f889d0f1a621fbd1bbd8cb30a54',
     'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',

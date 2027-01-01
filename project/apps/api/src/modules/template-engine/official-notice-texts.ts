@@ -174,7 +174,7 @@ const NOTICE_PARTIES = 'taraf ve vekil adresleri belgede ayrıca yazılır';
  * `DocumentTextApproval` kaydıdır ve onay yokken metin hiçbir yoldan basılmaz.
  */
 export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTextVersion>> = Object.freeze({
-  ODEME_EMRI_ILAMSIZ: pending('2026-12-31.1', 'b3e97aa706d95b4a', 'İİK m. 60, 62, 74, 76; Yönetmelik Örnek 7'),
+  ODEME_EMRI_ILAMSIZ: pending('2027-01-01.1', '8f6fcec1ea0fe501', 'İİK m. 60, 62, 74, 76; Yönetmelik m. 29, Örnek 7'),
   ODEME_EMRI_KAMBIYO: pending('2026-12-31.2', '2478d03c5a290007', 'İİK m. 74, 75, 76, 168; Yönetmelik Örnek 10'),
   ODEME_EMRI_TASINIR_REHNI: pending('2026-12-31.2', '68e2eb7ab6191508', 'İİK m. 146, 147; Yönetmelik Örnek 8'),
   ODEME_EMRI_IPOTEK: pending('2026-12-31.2', '7023fd23e0de673e', 'İİK m. 149/b, 150; Yönetmelik Örnek 9'),

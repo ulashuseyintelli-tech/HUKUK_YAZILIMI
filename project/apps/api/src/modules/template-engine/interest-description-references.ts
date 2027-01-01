@@ -22,6 +22,15 @@ const REFERENCES: Array<[Bound | null, RegExp]> = [
   ['BITIS', new RegExp(`${WORDS_BEFORE}\\b(?:${DATE_NOUN}[ae]|[a-z]{2,}[ae])(?= (?:kadar|dek|degin)\\b)${NOT_INTEREST}`, 'g')],
   [null, /(?<![a-z])(?:[a-z]+ ){0,3}\b[a-z]+ itibar(?:iyl[ae]|i ile)\b/g],
 ];
+/**
+ * "… tarihinden itibaren (bu gün dahil) faiz istenmemektedir" ve eski yazılışı "… tarihinden sonra faiz istenmemektedir": gün ikinci bir
+ * başlangıç değil, faizin bitişidir. "Faize faiz istenmemektedir" ve "faiz istenmesi" bu söz değildir. Araya yalnız aşağıdaki sözler girebilir:
+ * "… tarihinden itibaren hesaplanmış olup ayrıca faiz istenmemektedir" ve "… tarihinden önceki dönem için faiz istenmemektedir" faizi bitirmez.
+ * Tek bir faiz türü istenmeyip başkası isteniyorsa da gün bitiş değildir.
+ */
+const DECLINED_KIND = '(?: (?:yasal|ticari|avans|reeskont|akdi|temerrut|gecikme)(?![^\\d#]*\\bfaizi? (?:isten|talep edil)(?:ir|mekte|iyor|ecek)))';
+export const INTEREST_DECLINED = new RegExp('^ (?:itibaren|sonra|sonrasi icin|sonraki (?:donem|sure|gunler) icin)(?: (?:ayrica|artik|baska|herhangi bir|hicbir|bir|(?:bu |asil )?alacaga|anaparaya)){0,3}'
+  + `${DECLINED_KIND}{0,3} faizi? (?:istenm|talep edilm|isletilm|yurutulm|islem)(?:e(?:me|yecek|di|z)|iyor|uyor)`);
 const SAME_DAY = /\b(?:bu|ayni|anilan|belirtilen|sozu edilen|soz konusu) [a-z]+$/;
 /** Belgenin gününden ayrı bir olay: adı günün yanında geçmiyorsa o olayın günü açıklamada yazılı değildir. */
 const LATER_EVENTS = ['vade|odeme(?!y)|odenmesi', 'teblig|tebellug', 'temerru', 'kesinles', 'muaccel', 'ibraz', 'teslim', 'fesi?h', 'protesto', 'kat(?= tarih)', 'sure(?!kli)', 'ihtar|ihbar', 'fatura'];
@@ -47,9 +56,10 @@ export function applyReferences(text: string, days: Placed[], isClaimName: RegEx
   if (!claims.length) return;
   const masked = days.map(({ from, to }, i) => text.slice(days[i - 1]?.to ?? 0, from) + '#'.repeat(to - from)).join('') + text.slice(days[days.length - 1].to);
   const marks: Array<[Placed[], DescribedDay['role'], boolean]> = [];
-  for (const [bound, pattern] of REFERENCES) for (const match of masked.matchAll(pattern)) {
+  for (const [said, pattern] of REFERENCES) for (const match of masked.matchAll(pattern)) {
     const [phrase, from] = [match[0], match.index!];
     const end = from + phrase.length;
+    const bound = said === 'BASLANGIC' && INTEREST_DECLINED.test(masked.slice(end, end + 120)) ? 'BITIS' : said;
     const event = SAME_DAY.test(phrase) ? null : eventIn(phrase);
     if (event && OTHER_EVENTS.includes(event.name)) continue;
     if (!bound && !event && !SAME_DAY.test(phrase)) continue;
