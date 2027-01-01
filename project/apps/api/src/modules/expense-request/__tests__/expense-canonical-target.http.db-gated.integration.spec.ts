@@ -51,7 +51,7 @@ dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
   };
   const footprint = async (caseId: string) => ({
     requests: await db.expenseRequest.findMany({ where: { caseId }, include: { requestItems: true, auditLogs: true }, orderBy: { id: 'asc' } }),
-    journals: await db.accountingJournalEntry.findMany({ where: { caseId }, include: { lines: true }, orderBy: { id: 'asc' } }),
+    journals: await db.accountingJournalEntry.findMany({ where: { caseId }, include: { lines: { orderBy: { lineNo: 'asc' } } }, orderBy: { id: 'asc' } }),
     notifications: await db.clientNotification.count({ where: { tenantId } }),
     tasks: await db.task.count({ where: { tenantId } }),
     dispatches: transport.dispatch.mock.calls.length + transport.sendEmail.mock.calls.length,

@@ -1,3 +1,4 @@
+import { ForbiddenException, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 /**
@@ -44,4 +45,31 @@ export function caseViewScopeWhere(tenantId: string, actorUserId: string): Prism
 /** ALLOW (DENY yoksa) → büro geneli (kapsam YOK → null). DENY ya da NONE → varsayılan kapsam. */
 export function caseViewWhereFor(resolution: CaseViewResolution, tenantId: string, actorUserId: string): Prisma.CaseWhereInput | null {
   return resolution === "ALLOW" ? null : caseViewScopeWhere(tenantId, actorUserId);
+}
+
+/** `WorkScopePermissionService.resolve` sözleşmesinin burada kullanılan kısmı (modül bağımlılığı doğurmamak için yapısal tip). */
+export interface CaseViewScopeResolver {
+  resolve(db: unknown, tenantId: string, userId: string, permissionKey: string): Promise<CaseViewResolution>;
+}
+export const CASE_VIEW_SCOPE_UNRESOLVED = { code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" } as const;
+
+/**
+ * Dosya kimliği alan mali uçların ORTAK ilk sorusu: bu dosya kişiye görünüyor mu? Mali izinden ÖNCE sorulur; görünmeyen, başka
+ * bürodaki ve olmayan dosya aynı 404'ü alır. Mali izin önce sorulsaydı "izniniz yok" yanıtı dosyanın var olduğunu söylerdi.
+ * Yeni kural değildir (bkz. `caseViewScopeWhere`). Bayrak kapalı → dosya bütün büroya açıktır: sorgu yok, geçer. Bayrak açık +
+ * aktör / çözücü yok → 403 (kapalı-hata).
+ *
+ * <remarks>Çağrıldığı yerler: CaseViewScopeService.assertCaseVisible, ClientFinanceScopeGuard (`case` türü), assertExpenseCaseKnown</remarks>
+ */
+export async function assertCaseInViewScope(
+  db: Prisma.TransactionClient | undefined, resolver: CaseViewScopeResolver | undefined, tenantId: string, actorUserId: string | null | undefined,
+  caseId: unknown, notFoundMessage = "Dosya bulunamadı",
+): Promise<void> {
+  if (!isCaseViewScopeEnabled()) return;
+  if (!db || !resolver || typeof tenantId !== "string" || !tenantId || typeof actorUserId !== "string" || !actorUserId) throw new ForbiddenException(CASE_VIEW_SCOPE_UNRESOLVED);
+  const scope = caseViewWhereFor(await resolver.resolve(db, tenantId, actorUserId, CASE_VIEW_ALL_KEY), tenantId, actorUserId);
+  const found = typeof caseId === "string" && caseId
+    ? await db.case.findFirst({ where: { id: caseId, tenantId, ...(scope ? { AND: [scope] } : {}) }, select: { id: true } })
+    : null;
+  if (!found) throw new NotFoundException(notFoundMessage);
 }

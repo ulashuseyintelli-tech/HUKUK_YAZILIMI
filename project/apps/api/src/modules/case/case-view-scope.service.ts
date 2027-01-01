@@ -1,10 +1,10 @@
-import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { ForbiddenException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { EXPENSE_VIEW_SCOPE_UNRESOLVED, expenseFlagScopeWhere, resolveExpenseViewWhere } from "../expense-request/expense-view-scope";
 import { assertClientFinanceVisible } from "../work-scope-permission/client-finance-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
-import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
+import { assertCaseInViewScope, CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -75,14 +75,7 @@ export class CaseViewScopeService {
    * (kapsam dışı ya da yok) 404 — dosya içeriği, önizleme ya da indirme üretilmeden ÖNCE.
    */
   async assertCaseVisible(tenantId: string, actorUserId: string | null | undefined, caseId: unknown): Promise<void> {
-    if (!isCaseViewScopeEnabled()) return;
-    const scope = await this.scopeWhere(tenantId, actorUserId);
-    if (typeof caseId !== "string" || !caseId) throw new NotFoundException("Dosya bulunamadı");
-    const found = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId, ...(scope ? { AND: [scope] } : {}) },
-      select: { id: true },
-    });
-    if (!found) throw new NotFoundException("Dosya bulunamadı");
+    await assertCaseInViewScope(this.prisma, this.workScope as never, tenantId, actorUserId, caseId);
   }
 
   /**

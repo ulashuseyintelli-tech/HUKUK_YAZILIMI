@@ -5,6 +5,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { journalFinanceSubject } from '../accounting-journal/accounting-journal-case-scope';
 import { assertClientFinanceVisible, CLIENT_FINANCE_SCOPE_DENIED, CLIENT_FINANCE_SCOPE_META, type FinanceSubject } from './client-finance-scope';
 import { lockFinanceAuthorityInTx } from './second-finance-approver';
+import { assertCaseInViewScope } from '../case/case-view-scope';
+import { resolveWorkScope } from './work-scope-permission.service';
 
 type Db = Prisma.TransactionClient;
 type Resolver = (db: Db, tenantId: string, id: string) => Promise<FinanceSubject | null>;
@@ -78,6 +80,8 @@ type Meta = { kind: ClientFinanceSubjectKind; param: string; from: 'params' | 'q
  * yazılır: önce kapsam (kapsam dışı dosya kendi 404'ünü alır), sonra mali izin. Kayıttan çözülen türde bulunamayan kayıt ile izinsiz
  * kayıt AYNI 403'ü alır; dosya ve müvekkil kimliği kişinin zaten gördüğü kayıtlardır. Büronun bütün müvekkillerine izinli kişiden
  * gizlenecek kayıt yoktur: bulunamayan kayıtta ona "izniniz yok" denmez, uç kendi 404'ünü verir (kapsam dışı kayıtla aynı yanıt).
+ * Dosya kimliği alan uçta dosyanın görünürlüğünü bu kapı da mali izinden önce sorar: dekoratör sırası ya da eksik kapsam dekoratörü
+ * dosyanın varlığını ele veremez.
  * Kendi kimliğiyle açılan kayıtta kapsam kapısı (`CaseObjectViewScopeGuard`) aynı ayrımı 404'ten önce sorar.
  */
 @Injectable()
@@ -89,6 +93,9 @@ export class ClientFinanceScopeGuard implements CanActivate {
     const req = context.switchToHttp().getRequest();
     const id = meta && req[meta.from]?.[meta.param];
     const tenantId = req.user?.tenantId;
+    if (meta?.kind === 'case' && tenantId && typeof id === 'string' && id) {
+      await assertCaseInViewScope(this.prisma, { resolve: resolveWorkScope as never }, tenantId, req.user?.id, id);
+    }
     const subject = this.prisma && meta && tenantId && typeof id === 'string' && id
       ? await (CLIENT_FINANCE_SUBJECTS[meta.kind] as Resolver)(this.prisma, tenantId, id) : null;
     if (!subject && !(this.prisma && meta && tenantId && typeof id === 'string' && id)) throw new ForbiddenException(CLIENT_FINANCE_SCOPE_DENIED);

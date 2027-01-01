@@ -1,6 +1,7 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { assertClientFinanceVisible, financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { assertCaseInViewScope, isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { assertClientFinanceVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 
 /**
  * F02-B dilim 2 (owner kararı 29–30.10.2026, geçiş G3 "önce masraf"): masraf talebi LİSTE ve İSTATİSTİK görünüm kapsamı.
@@ -90,6 +91,7 @@ export async function resolveExpenseViewWhere(
  * var olmayan dosyayla AYNI 404 (eksik taleplerle özet üretilmez). Bayrak kapalı → geçer (ek sorgu yok). Bayrak açık + aktör
  * ya da çözücü yok → 403 (fail-closed; liste kapsamıyla aynı gövde). Onaylama yetkisi büro geneli görüntüleme izni SAYILMAZ:
  * yalnız `office.expenses.view_all` ALLOW büro genelidir.
+ * Dosyanın bilinirliği mali izinden ÖNCE aranır (`assertExpenseCaseKnown`).
  * Soru 17: dosyanın bütün müvekkillerinin mali bilgisi de görülebilmelidir; değilse 403 (dosyayı gören kişiye varlığı zaten açıktır).
  */
 export async function assertCaseExpensesVisible(
@@ -106,7 +108,27 @@ export async function assertCaseExpensesVisible(
         : null;
     if (!linked) throw new NotFoundException('Takip bulunamadı');
   }
+  await assertExpenseCaseKnown(db, resolver, tenantId, actorUserId, caseId);
   await assertClientFinanceVisible(db, tenantId, actorUserId, { cases: { id: typeof caseId === 'string' ? caseId : '' } });
+}
+
+/**
+ * Dosya kimliğiyle sorulan masraf okumasının mali izinden ÖNCEKİ sorusu: kişi bu dosyayı biliyor mu? Bilmiyorsa dosya, olmayan dosyayla
+ * aynı 404'ü alır. Dosya bayrağı kapalı → dosya büroya açıktır, geçer. Masraf bayrağı açıkken okumada masraf kapsamı belirleyicidir (S2):
+ * dosyayı görmese de talebini okuyabilen ya da büro geneli masraf izni ile müvekkilin mali izni tam olan kişi bugünkü yanıtı alır.
+ *
+ * <remarks>Çağrıldığı yerler: assertCaseExpensesVisible, ExpenseRequestService.assertCaseFinanceVisible</remarks>
+ */
+export async function assertExpenseCaseKnown(
+  db: Prisma.TransactionClient, resolver: ExpenseViewScopeResolver | undefined, tenantId: string, actorUserId: string | undefined, caseId: unknown,
+): Promise<void> {
+  if (isCaseViewScopeEnabled() && isExpenseViewScopeEnabled() && typeof caseId === 'string' && caseId) {
+    const readable = await resolveExpenseViewWhere(db, resolver, tenantId, actorUserId);
+    if (await db.expenseRequest.findFirst({ where: { tenantId, caseId, AND: [readable ?? {}] }, select: { id: true } })) return;
+    if (!(await expenseFlagScopeWhere(db, resolver, tenantId, actorUserId)) && (await db.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } }))
+      && !(await isClientFinanceHidden(db, tenantId, actorUserId, { cases: { id: caseId } }))) return;
+  }
+  await assertCaseInViewScope(db, resolver, tenantId, actorUserId, caseId, 'Takip bulunamadı');
 }
 
 /** ALLOW (DENY yoksa) → büro geneli (kapsam YOK → null). DENY ya da NONE → varsayılan kapsam. */

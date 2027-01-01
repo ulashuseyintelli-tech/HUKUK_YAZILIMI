@@ -16,7 +16,7 @@ import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
-import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere, resolveExpenseViewWhere } from './expense-view-scope';
+import { assertCaseExpensesVisible, assertExpenseCaseKnown, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseViewScopeEnabled, resolveExpenseViewWhere } from './expense-view-scope';
 import { assertClientFinanceVisible, isClientFinanceHidden, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
@@ -277,7 +277,7 @@ export class ExpenseRequestService {
     private readonly officeApproval?: OfficeApprovalService,
     @Optional() private readonly sendApproval?: ExpenseSendApprovalService,
     @Optional() @Inject(ClientSettlementReadService) private readonly settlementRead?: ClientSettlementReadService,
-    // K-EK-01: yazma kapısının dosya kapsamı kuralı (dosya bayrağı açıkken zorunlu; bkz. caseWriteScopeWhere)
+    // K-EK-01: yazma kapısının dosya kapsamı kuralı (dosya bayrağı açıkken zorunlu; bkz. caseViewScopeWhere)
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     // Takip öncesi faiz: oran yalnız merkezî kaynaktan; servis yoksa talep oluşturulmaz (tahmini oran yok)
     @Optional() private readonly interestEngine?: InterestEngineService,
@@ -290,6 +290,8 @@ export class ExpenseRequestService {
     if (params?.status) where.status = params.status;
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
     if (scope) where.AND = [scope];
+    // Dosya kimliğiyle sorulan liste: görünmeyen dosya, olmayan dosyayla aynı boş listeyi alır.
+    if (params?.caseId) where.AND = [await this.caseListScopeWhere(tenantId, actorUserId)];
 
     return this.prisma.expenseRequest.findMany({
       where,
@@ -323,6 +325,15 @@ export class ExpenseRequestService {
   }
 
   /**
+   * Dosya kimlikleriyle sorulan okumanın satır süzgeci: masraf bayrağı açıkken masraf kapsamı (S2: okumada o belirleyicidir), kapalıyken
+   * dosya görünüm kapsamı. Görünmeyen dosya olmayan dosya gibi satırsızdır. Çağıranlar: findAll, ExpenseRequestController.getCaseBuckets.
+   */
+  async caseListScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput> {
+    const caseScope = isExpenseViewScopeEnabled() ? null : await this.caseViewScopeWhere(tenantId, actorUserId);
+    return { AND: [(await this.viewScopeWhere(tenantId, actorUserId)) ?? {}, caseScope ? { case: { tenantId, AND: [caseScope] } } : {}] };
+  }
+
+  /**
    * S2 — tek masraf talebi OKUMASI: kapsam dışı talep var olmayan taleple AYNI 404'ü alır (içerik üretilmeden önce).
    * Yazma işlemleri bu kapıyı KULLANMAZ: `assertRequestWritable` (FINAL R03 K-EK-01).
    */
@@ -334,10 +345,11 @@ export class ExpenseRequestService {
   }
 
   /**
-   * FINAL R03 K-EK-01 (R03 §3 K-EK-09: "yazma daima dosya kapsamı + işlem yetkisi") — masrafa YAZMANIN dosya süzgeci. `null` →
-   * dosya görünüm bayrağı kapalı ya da büro geneli dosya izni. Kural `CaseViewScopeService`'indir; servis yoksa kapalı-hata.
+   * FINAL R03 K-EK-01 (R03 §3 K-EK-09: "yazma daima dosya kapsamı + işlem yetkisi") — masrafa YAZMANIN ve dosya kimliğiyle sorulan
+   * listenin dosya süzgeci. `null` → dosya görünüm bayrağı kapalı ya da büro geneli dosya izni. Kural `CaseViewScopeService`'indir;
+   * servis yoksa kapalı-hata. Callers: caseListScopeWhere, requestWriteScopeWhere, assertCaseInWriteScope.
    */
-  private async caseWriteScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.CaseWhereInput | null> {
+  private async caseViewScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.CaseWhereInput | null> {
     if (!isCaseViewScopeEnabled()) return null;
     if (!this.caseViewScope) {
       throw new ForbiddenException({ code: 'CASE_VIEW_SCOPE_UNRESOLVED', message: 'Dosya görünüm kapsamı çözümlenemedi' });
@@ -354,7 +366,7 @@ export class ExpenseRequestService {
     const filters: Prisma.ExpenseRequestWhereInput[] = [];
     const expense = await this.viewScopeWhere(tenantId, actorUserId);
     if (expense) filters.push(expense);
-    const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
+    const caseScope = await this.caseViewScopeWhere(tenantId, actorUserId);
     if (caseScope) filters.push({ case: { tenantId, AND: [caseScope] } });
     return filters.length ? { AND: filters } : null;
   }
@@ -407,7 +419,7 @@ export class ExpenseRequestService {
       const opened: Prisma.CaseWhereInput = { tenantId, createdBy: { id: actorUserId, tenantId, isActive: true } };
       filters.push({ OR: [expenseCaseLinkWhere(tenantId, actorUserId), opened] });
     }
-    const caseScope = await this.caseWriteScopeWhere(tenantId, actorUserId);
+    const caseScope = await this.caseViewScopeWhere(tenantId, actorUserId);
     if (caseScope) filters.push(caseScope);
     if (filters.length) {
       const target = typeof caseId === 'string' && caseId
@@ -464,7 +476,16 @@ export class ExpenseRequestService {
     return request;
   }
 
-  /** Soru 17 (B): bir dosyanın ya da müvekkilin listesi istenirse süzülmüş liste yerine ret döner. Çağıran: ExpenseRequestController. */
+  /**
+   * Bir dosyanın masraf listesi: önce dosya görünürlüğü (görünmeyen = olmayan, aynı 404), sonra mali izin. Çağıran:
+   * ExpenseRequestController.findByCaseId.
+   */
+  async assertCaseFinanceVisible(tenantId: string, actorUserId: string, caseId: string): Promise<void> {
+    await assertExpenseCaseKnown(this.prisma, this.workScope as never, tenantId, actorUserId, caseId);
+    await this.assertFinanceVisible(tenantId, actorUserId, { cases: { id: caseId } });
+  }
+
+  /** Soru 17 (B): süzülmüş liste yerine ret döner. Çağıranlar: assertCaseFinanceVisible, ExpenseRequestController.getClientRequests. */
   assertFinanceVisible(tenantId: string, actorUserId: string, subject: FinanceSubject): Promise<void> {
     return assertClientFinanceVisible(this.prisma, tenantId, actorUserId, subject);
   }

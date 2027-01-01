@@ -501,12 +501,12 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       const current = await http.get(w.u.nobody, url(w.c.c4, selectedClient, 'TRY'));
       expect([legacy.status, current.status, current.body]).toEqual([404, 404, legacy.body]);
       // Existing GLOBAL expense permission short-circuits the visibility check in the actor's own tenant.
-      // Cross-tenant aggregate reads therefore retain legacy empty 200, indistinguishable from a missing case.
+      // Dosya görünüm bayrağı da açıkken başka büronun dosyası ile olmayan dosya aynı 404'ü alır (eskiden ikisi de boş 200).
       const foreignLegacy = await http.get(expAllB, url());
       const foreign = await http.get(expAllB, url(w.c.c4, selectedClient, 'TRY'));
       const missing = await http.get(expAllB, url('missing-clr12-case', selectedClient, 'TRY'));
-      expect([foreignLegacy.status, foreignLegacy.body.totalRequested, foreignLegacy.body.requestCount]).toEqual([200, 0, 0]);
-      expect([foreign.status, foreign.body]).toEqual([200, { ...foreignLegacy.body, expenseUnpaid: '0', expenseUnpaidCurrency: 'TRY' }]);
+      expect([foreignLegacy.status, foreignLegacy.body]).toEqual([404, CASE_EXPENSE_NOT_FOUND]);
+      expect([foreign.status, foreign.body]).toEqual([404, CASE_EXPENSE_NOT_FOUND]);
       expect([missing.status, missing.body]).toEqual([foreign.status, foreign.body]);
       const wrongCase = await http.get(w.u.link, url(w.c.c6, selectedClient, 'TRY'));
       expect(wrongCase.status).toBe(404);

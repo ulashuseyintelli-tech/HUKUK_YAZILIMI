@@ -38,3 +38,10 @@ it('her kaynak kendi etiketini alır; kullanıcının kapattığı / iptal etti�
   expect((await label('iptal'))[1]).toBeNull();
   expect((await label('acik'))[1]).toBeNull();
 });
+
+it('dar ekranda durum etiketi alt satıra geçer: başlık satırı yatay taşmaz', async () => {
+  api.get.mockImplementation(async (path: string) => ({ data: { data: path.startsWith('/tasks?') ? [{ id: 'g1', title: 'Uzun görev', priority: 'MEDIUM', status: 'COMPLETED' }] : [] } }));
+  render(<TasksPage />);
+  // Ölçü birimi jsdom'da yoktur; 320 pikselde taşan, sarılmayan esnek satırın kendisiydi.
+  expect((await screen.findByTestId('task-status-label')).parentElement!.className.split(' ')).toContain('flex-wrap');
+});

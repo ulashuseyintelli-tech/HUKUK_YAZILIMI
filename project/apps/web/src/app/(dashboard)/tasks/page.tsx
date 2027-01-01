@@ -1021,7 +1021,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                 {awaiting ? <ShieldCheck className="h-5 w-5 text-amber-500" /> : statusIcons[task.status] ?? <Circle className="h-5 w-5 text-muted-foreground" />}
               </button>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
+                <div className="flex flex-wrap items-center gap-2 mb-1">
                   <h3
                     className={`font-medium ${
                       task.status === "COMPLETED" || task.status === "CANCELLED" ? "line-through text-muted-foreground" : ""

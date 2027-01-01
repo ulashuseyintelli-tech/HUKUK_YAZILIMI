@@ -64,7 +64,7 @@ export class ExpenseRequestController {
   @Get('by-case/:caseId')
   async findByCaseId(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     // S2: dosyanın talep listesi aktörün masraf kapsamıyla daralır (GET /expense-requests ile aynı kural).
-    await this.service.assertFinanceVisible(req.user.tenantId, req.user.id, { cases: { id: caseId } }); // boş liste "kayıt yok" gibi okunurdu
+    await this.service.assertCaseFinanceVisible(req.user.tenantId, req.user.id, caseId); // boş liste "kayıt yok" gibi okunurdu
     return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id), req.user.id);
   }
 
@@ -120,8 +120,8 @@ export class ExpenseRequestController {
   @Get('case-buckets')
   async getCaseBuckets(@Req() req: AuthRequest, @Query('caseIds') caseIds?: string | string[]) {
     const ids = (Array.isArray(caseIds) ? caseIds : [caseIds ?? '']).flatMap((value) => String(value).split(',')).map((value) => value.trim()).filter(Boolean);
-    // Satır süzgeci büro sınırı + aktörün masraf kapsamıdır (GET /expense-requests ile aynı kural).
-    return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
+    // Satır süzgeci büro sınırı + aktörün masraf ve dosya kapsamıdır (GET /expense-requests?caseId ile aynı kural).
+    return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.caseListScopeWhere(req.user.tenantId, req.user.id));
   }
 
   @Get(':id')
