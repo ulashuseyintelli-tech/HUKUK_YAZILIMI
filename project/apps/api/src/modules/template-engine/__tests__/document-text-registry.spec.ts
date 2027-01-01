@@ -17,6 +17,11 @@ const BUGUNKU: Record<WrittenTextKey, [surum: string, ozet: string]> = {
   CEK_TAZMINATI_SORUMLUSU: ['2026-12-31.1', '0ef13e4357bc6567'],
 };
 
+/** Yönetmelikte örnek numarası olmayan belgeler. */
+const ORNEKSIZ: Partial<Record<string, RegExp>> = {
+  MAAS_HACZI: /^Maaş ve ücret haczi/, HACIZ_BANKA: /^Banka haczi/, HACIZ_ARAC: /^Araç haczi/, HACIZ_TASINMAZ: /^Taşınmaz haczi/, SATIS_TALEBI: /^Satış talebi/, ALACAK_HACZI_TALEBI: /^Alacak haczi/,
+};
+
 /** Belge metinlerinin kaydı (owner kararları 31.12.2026, sorular 6-B, 11, 19-A, 43). */
 describe('belge metni kaydı', () => {
   // Metni değiştiren sürümü de artırır ve bu satırı yeniler; verilmiş onay kendiliğinden düşer
@@ -24,16 +29,16 @@ describe('belge metni kaydı', () => {
     expect({ surum: documentText(key).version, ozet: documentTextDigest(key).slice(0, 16) }).toEqual({ surum: BUGUNKU[key][0], ozet: BUGUNKU[key][1] });
   });
 
-  it('S44: resmî ihtarların on dördü de onay listesindedir; onay ekranı ihtarın tamamını gösterir', () => {
+  it('S44: resmî ihtarlar ile haciz ve satış belgelerinin on dokuzu da onay listesindedir; onay ekranı ihtarın tamamını gösterir', () => {
     const resmi = DOCUMENT_TEXT_KEYS.filter(isOfficialTextKey);
     expect(resmi).toEqual(Object.keys(OFFICIAL_TEXT_VERSIONS));
-    expect([resmi.length, DOCUMENT_TEXT_KEYS.length]).toEqual([14, Object.keys(BUGUNKU).length + 14]);
+    expect([resmi.length, DOCUMENT_TEXT_KEYS.length]).toEqual([19, Object.keys(BUGUNKU).length + 19]);
     for (const key of resmi) {
-      expect(documentText(key)).toMatchObject({ version: OFFICIAL_TEXT_VERSIONS[key].version, basis: OFFICIAL_TEXT_VERSIONS[key].basis, title: expect.stringMatching(key === 'MAAS_HACZI' ? /^Maaş ve ücret haczi/ : /Örnek \d+/) });
+      expect(documentText(key)).toMatchObject({ version: OFFICIAL_TEXT_VERSIONS[key].version, basis: OFFICIAL_TEXT_VERSIONS[key].basis, title: expect.stringMatching(ORNEKSIZ[key] ?? /Örnek \d+/) });
       expect(documentText(key).explanationOnly).toBeUndefined();
       expect(documentTextSample(key)).toBe(officialText(key));
     }
-    expect(new Set(resmi.map(documentTextDigest)).size).toBe(14);
+    expect(new Set(resmi.map(documentTextDigest)).size).toBe(19);
   });
 
   it('onay yalnız aynı sürüm ve özetin son olayı ONAY ise geçerlidir', async () => {

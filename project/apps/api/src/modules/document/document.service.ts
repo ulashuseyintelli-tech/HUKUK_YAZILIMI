@@ -20,7 +20,11 @@ import { effectiveClientIdentityNo } from "../client/client-effective-identity";
 import { uyapFileNotAvailableError } from "../uyap/uyap-file-gate";
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from "../client/client-document-identity";
 import { AuditService } from "../audit/audit.service";
-import { assertTextsApproved } from "../template-engine/document-text-approval";
+import { withPdfPreviewMark } from "../template-engine/approval-preview";
+import { assertTextsApproved, readApprovedTexts } from "../template-engine/document-text-approval";
+import type { DocumentTextKey } from "../template-engine/document-text-registry";
+import { noPendingTextError } from "../template-engine/interest-text-plan";
+import { DEFAULT_PAGE_MARGINS, definitionToWord } from "./definition-to-word";
 import { fxClaimLines } from "../template-engine/fx-claim-output";
 import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from "../template-engine/template-pdf-fonts";
 import { CalculationRecordService } from "../interest-engine/calculation-record/calculation-record.service";
@@ -53,6 +57,21 @@ const DOCUMENT_TYPES = [
 /** Tek borçluya ilişkin belgenin hangi borçlu için istendiği. */
 export interface DocumentTarget { caseDebtorId?: string; thirdPartyId?: string }
 
+/** Haciz, satış ve 89 belgeleri: adresteki adı ve inen dosyanın adı. PDF, Word ve taslak aynı listeden üretilir. */
+export const LETTER_FILES = {
+  "seizure-notice": "haciz-muzekkeresi",
+  "sale-request": "satis-talebi",
+  "ihbarname-89-1": "89-1-ihbarname",
+  "ihbarname-89-2": "89-2-ihbarname",
+  "ihbarname-89-3": "89-3-ihbarname",
+  "alacak-haczi-talebi": "alacak-haczi-talebi",
+} as const;
+export type LetterName = keyof typeof LETTER_FILES;
+export type LetterFormat = "pdf" | "docx";
+
+/** Haciz müzekkeresinin hedefine göre onaylı olması gereken metin. */
+const SEIZURE_TEXTS: Readonly<Record<string, DocumentTextKey>> = { BANK: "HACIZ_BANKA", VEHICLE: "HACIZ_ARAC", PROPERTY: "HACIZ_TASINMAZ", SALARY: "MAAS_HACZI" };
+
 type DocumentTypeCode = (typeof DOCUMENT_TYPES)[number]["code"];
 const interestCutoffOf = (code: DocumentTypeCode): InterestCutoff => DOCUMENT_TYPES.find((type) => type.code === code)!.interestCutoff;
 
@@ -71,7 +90,7 @@ function noticeDay(value: unknown): string | null {
  */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - DocumentService.generateIhbarname89_2() / 89_3()
+/// - DocumentService.ihbarname89_2() / ihbarname89_3()
 /// </remarks>
 function assertPreviousNoticeDates(first: unknown, second?: { value: unknown }): void {
   const firstDay = noticeDay(first);
@@ -89,7 +108,7 @@ function assertPreviousNoticeDates(first: unknown, second?: { value: unknown }):
 /** Üçüncü kişinin adı olmadan ihbarname üretilmez ("Sayın: undefined" basılmasın). */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - DocumentService.generateIhbarname89_1() / 89_2() / 89_3()
+/// - DocumentService.ihbarname89_1() / ihbarname89_2() / ihbarname89_3()
 /// </remarks>
 function assertThirdPartyName(details: { name?: unknown } | undefined): void {
   if (typeof details?.name !== 'string' || !details.name.trim()) {
@@ -107,7 +126,7 @@ const SEIZURE_TARGETS = new Map<string, readonly [field: string, label: string] 
 /** Kime ve neye yazıldığı belli olmayan haciz müzekkeresi üretilmez (yer tutucu ya da boş muhatap basılmasın). */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - DocumentService.generateSeizureNotice()
+/// - DocumentService.seizureNotice()
 /// </remarks>
 function assertSeizureTarget(targetType: unknown, details: Record<string, unknown> | null | undefined): void {
   const required = SEIZURE_TARGETS.get(String(targetType));
@@ -122,7 +141,7 @@ function assertSeizureTarget(targetType: unknown, details: Record<string, unknow
 /** Haciz konulacak dış dosyanın bilgisi eksikse talep üretilmez (boş ya da "undefined" satır basılmasın). */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - DocumentService.generateAlacakHacziTalebi()
+/// - DocumentService.alacakHacziTalebi()
 /// </remarks>
 function assertExternalCaseDetails(details: { externalOffice?: unknown; externalCaseNo?: unknown; counterpartyName?: unknown; claimAmount?: unknown } | undefined): void {
   const missing = [
@@ -138,7 +157,7 @@ function assertExternalCaseDetails(details: { externalOffice?: unknown; external
 /** Dış dosyanın para birimi serbest metin saklanır; tanınmayan kod tahmin edilmez. Verilmezse TL. */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - DocumentService.generateAlacakHacziTalebi()
+/// - DocumentService.alacakHacziTalebi()
 /// </remarks>
 function externalClaimCurrency(value: unknown): Currency {
   const code = String(value ?? '').trim().toUpperCase() || Currency.TRY;
@@ -172,7 +191,7 @@ export class DocumentService {
   /// </remarks>
   // Y-60 (16-A): `identityAccess` yalnız alacaklı numarasını basan belgede verilir; verilmezse numara maskeli kalır.
   // `printed`: üretilecek belge; faiz ya da toplam bilinemiyorsa durulur. Verilmezse (önizleme) takip talebinin tutarları döner.
-  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, printed?: DocumentTypeCode, actorUserId?: string, caseDebtorId?: string): Promise<PreparedDocumentData> {
+  async prepareDocumentData(caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, printed?: DocumentTypeCode, actorUserId?: string, caseDebtorId?: string, preview = false): Promise<PreparedDocumentData> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni). Opsiyonel-tenantId fail-open fallback KALDIRILDI; tüm production çağıranlar
     // zaten zorunlu tenantId geçiriyor (doğrulandı) — bu yalnız gelecekteki bir çağıran unutursa
@@ -240,7 +259,7 @@ export class DocumentService {
     const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData);
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && printed !== "IHBARNAME_89_2" && amounts.stop) throw amounts.stop.error; // 89/2 tutar basmaz
-    if (printed && printed !== "IHBARNAME_89_2") {
+    if (printed && printed !== "IHBARNAME_89_2" && !preview) { // taslak belge değildir: hesap kaydı bırakmaz
       await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: printed === "PAYMENT_ORDER" ? "ODEME_EMRI" : printed, actorUserId: actorUserId ?? identityAccess?.actorUserId ?? undefined }, amounts);
     }
 
@@ -329,10 +348,10 @@ export class DocumentService {
    * <remarks>Çağrıldığı yerler: ödeme emri, haciz müzekkeresi, satış talebi, UYAP XML, 89/1-2-3, alacak haczi talebi.</remarks>
    */
   private async printableDocumentData(
-    code: DocumentTypeCode, caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, actorUserId?: string, target?: DocumentTarget,
+    code: DocumentTypeCode, caseId: string, tenantId?: string, identityAccess?: CaseDocumentIdentityAccess, actorUserId?: string, target?: DocumentTarget, preview = false,
   ): Promise<DocumentData> {
     const caseDebtorId = await this.documentDebtorId(caseId, tenantId, target);
-    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, code, actorUserId, caseDebtorId)) as DocumentData;
+    return (await this.prepareDocumentData(caseId, tenantId, identityAccess, code, actorUserId, caseDebtorId, preview)) as DocumentData;
   }
 
   /** Belgenin borçlusu: kayıtlı üçüncü kişi verilmişse onun bağlı olduğu borçlu, yoksa istekte seçilen borçlu. */
@@ -365,44 +384,61 @@ export class DocumentService {
     return this.generatePdf(docDefinition);
   }
 
-  // Haciz müzekkeresi PDF oluştur
+  /**
+   * Haciz, satış ve 89 belgelerinin üreticisi. Word ve taslak ayrı kural taşımaz: tanım, kapılar ve metin PDF'inkidir. Taslakta yalnız
+   * metin onayı aranmaz; her sayfa taslak ibaresi taşır ve hesap kaydı oluşmaz.
+   */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - DocumentController.getSeizureNotice() → POST /documents/case/:caseId/seizure-notice (haciz müzekkeresi PDF)
+  /// - DocumentController: POST /documents/case/:caseId/{seizure-notice, sale-request, ihbarname-89-1/2/3, alacak-haczi-talebi} (PDF)
+  /// - DocumentController.getLetterWord() → .../word; DocumentController.getLetterDraft() → .../taslak
   /// </remarks>
-  async generateSeizureNotice(
-    caseId: string,
-    targetType: string,
-    targetDetails: any,
-    tenantId?: string,
-    actorUserId?: string,
-    target?: DocumentTarget,
-  ): Promise<Buffer> {
-    assertSeizureTarget(targetType, targetDetails);
-    if (targetType === "SALARY") await assertTextsApproved(this.prisma, tenantId, ["MAAS_HACZI"]); // işverenin ödevleri resmî metindir (S44)
-    // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
-    const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId, target);
-    const docDefinition = this.templateService.getSeizureNoticeTemplate(
-      data,
-      targetType,
-      targetDetails ?? {}
-    );
-    return this.generatePdf(docDefinition);
+  async generateLetter(name: LetterName, caseId: string, body: any, tenantId?: string, actorUserId?: string, { format = "pdf", preview = false }: { format?: LetterFormat; preview?: boolean } = {}): Promise<Buffer> {
+    const definition = await this.letterDefinition(name, caseId, body ?? {}, preview, tenantId, actorUserId);
+    if (format === "docx") return definitionToWord(definition, preview);
+    return this.generatePdf(preview ? withPdfPreviewMark(definition) : definition);
   }
 
-  // Satış talebi PDF oluştur
-  /// <remarks>
-  /// Çağrıldığı yerler:
-  /// - DocumentController.getSaleRequest() → POST /documents/case/:caseId/sale-request (satış talebi PDF)
-  /// </remarks>
-  async generateSaleRequest(caseId: string, assetDetails: any, tenantId?: string, actorUserId?: string, target?: DocumentTarget): Promise<Buffer> {
+  private letterDefinition(name: LetterName, caseId: string, body: any, preview: boolean, tenantId?: string, actorUserId?: string): Promise<TDocumentDefinitions> {
+    switch (name) {
+      case "seizure-notice": return this.seizureNotice(caseId, body, preview, tenantId, actorUserId);
+      case "sale-request": return this.saleRequest(caseId, body, preview, tenantId, actorUserId);
+      case "ihbarname-89-1": return this.ihbarname89_1(caseId, body, preview, tenantId, actorUserId);
+      case "ihbarname-89-2": return this.ihbarname89_2(caseId, body, preview, tenantId);
+      case "ihbarname-89-3": return this.ihbarname89_3(caseId, body, preview, tenantId, actorUserId);
+      case "alacak-haczi-talebi": return this.alacakHacziTalebi(caseId, body, preview, tenantId, actorUserId);
+    }
+  }
+
+  /** Metin onaysızsa kesin belge durur; taslak ise yalnız onay beklerken verilir (S5-A, S44-A). Yetki reddi bundan önce gelir. */
+  /// <remarks>Çağrıldığı yerler: DocumentService'in haciz, satış, 89 ve alacak haczi tanımları.</remarks>
+  private async assertLetterText(key: DocumentTextKey, preview: boolean, tenantId?: string): Promise<void> {
+    if (!preview) return assertTextsApproved(this.prisma, tenantId, [key]);
+    if (tenantId && (await readApprovedTexts(this.prisma, tenantId)).has(key)) throw noPendingTextError();
+  }
+
+  // Haciz müzekkeresi
+  /// <remarks>Çağrıldığı yerler: DocumentService.letterDefinition().</remarks>
+  private async seizureNotice(caseId: string, body: { targetType: string; targetDetails: any } & DocumentTarget, preview: boolean, tenantId?: string, actorUserId?: string): Promise<TDocumentDefinitions> {
+    const { targetType, targetDetails } = body;
+    assertSeizureTarget(targetType, targetDetails);
+    // Bütün haciz müzekkerelerinin kesim günü aynıdır; hedef türü (banka, araç, taşınmaz, maaş) tutarı değiştirmez
+    const data = await this.printableDocumentData("SEIZURE_BANK", caseId, tenantId, undefined, actorUserId, body, preview);
+    await this.assertLetterText(SEIZURE_TEXTS[targetType], preview, tenantId);
+    return this.templateService.getSeizureNoticeTemplate(data, targetType, targetDetails ?? {});
+  }
+
+  // Satış talebi
+  /// <remarks>Çağrıldığı yerler: DocumentService.letterDefinition().</remarks>
+  private async saleRequest(caseId: string, body: { assetDetails: any } & DocumentTarget, preview: boolean, tenantId?: string, actorUserId?: string): Promise<TDocumentDefinitions> {
+    const { assetDetails } = body;
     // Belgeye yalnız `items` satırları yazılır; başka alanda gelen bilgi sessizce düşmesin
     if (!Array.isArray(assetDetails?.items) || assetDetails.items.length === 0 || !assetDetails.items.every(isText)) {
       throw new BadRequestException({ code: "SATILACAK_MAL_EKSIK", message: "Satışı istenen hacizli mal yazılmadığı için satış talebi üretilmedi." });
     }
-    const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId, undefined, actorUserId, target);
-    const docDefinition = this.templateService.getSaleRequestTemplate(data, assetDetails);
-    return this.generatePdf(docDefinition);
+    const data = await this.printableDocumentData("SALE_REQUEST", caseId, tenantId, undefined, actorUserId, body, preview);
+    await this.assertLetterText("SATIS_TALEBI", preview, tenantId);
+    return this.templateService.getSaleRequestTemplate(data, assetDetails);
   }
 
   /** Belge tanımından gerçek PDF: takip talebiyle aynı gömülü yazı tipi (Türkçe harfler ve ₺ işareti sayfaya basılır). */
@@ -414,7 +450,7 @@ export class DocumentService {
     const pdfmake = await import("pdfmake");
     const PdfPrinter = (pdfmake as any).default || pdfmake;
     const document = new PdfPrinter(getTemplatePdfFonts()).createPdfKitDocument({
-      pageSize: "A4", pageMargins: [40, 60, 40, 60], ...docDefinition, defaultStyle: { ...docDefinition.defaultStyle, font: TEMPLATE_PDF_FONT },
+      pageSize: "A4", pageMargins: DEFAULT_PAGE_MARGINS, ...docDefinition, defaultStyle: { ...docDefinition.defaultStyle, font: TEMPLATE_PDF_FONT },
     });
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -471,12 +507,9 @@ export class DocumentService {
     await this.templateEngine.assertTakipUyapSettled(caseId, tenantId);
   }
 
-  // 89/1 Haciz İhbarnamesi PDF oluştur
-  /// <remarks>
-  /// Çağrıldığı yerler:
-  /// - DocumentController.getIhbarname89_1() → POST /documents/case/:caseId/ihbarname-89-1 (89/1 ihbarname PDF)
-  /// </remarks>
-  async generateIhbarname89_1(
+  // 89/1 Haciz İhbarnamesi
+  /// <remarks>Çağrıldığı yerler: DocumentService.letterDefinition().</remarks>
+  private async ihbarname89_1(
     caseId: string,
     thirdPartyDetails: {
       name: string;
@@ -484,22 +517,19 @@ export class DocumentService {
       identityNo?: string;
       address?: string;
     } & DocumentTarget,
+    preview: boolean,
     tenantId?: string,
     actorUserId?: string,
-  ): Promise<Buffer> {
+  ): Promise<TDocumentDefinitions> {
     assertThirdPartyName(thirdPartyDetails);
-    const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId, undefined, actorUserId, thirdPartyDetails);
-    await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_1"]);
-    const docDefinition = this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
-    return this.generatePdf(docDefinition);
+    const data = await this.printableDocumentData("IHBARNAME_89_1", caseId, tenantId, undefined, actorUserId, thirdPartyDetails, preview);
+    await this.assertLetterText("IHBARNAME_89_1", preview, tenantId);
+    return this.templateService.getIhbarname89_1Template(data, thirdPartyDetails);
   }
 
-  // 89/2 Haciz İhbarnamesi PDF oluştur
-  /// <remarks>
-  /// Çağrıldığı yerler:
-  /// - DocumentController.getIhbarname89_2() → POST /documents/case/:caseId/ihbarname-89-2 (89/2 ihbarname PDF)
-  /// </remarks>
-  async generateIhbarname89_2(
+  // 89/2 Haciz İhbarnamesi
+  /// <remarks>Çağrıldığı yerler: DocumentService.letterDefinition().</remarks>
+  private async ihbarname89_2(
     caseId: string,
     thirdPartyDetails: {
       name: string;
@@ -509,23 +539,20 @@ export class DocumentService {
       firstIhbarnameDate: string;
       thirdPartyId?: string;
     },
+    preview: boolean,
     tenantId?: string,
-  ): Promise<Buffer> {
+  ): Promise<TDocumentDefinitions> {
     assertThirdPartyName(thirdPartyDetails);
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate);
-    const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId, undefined, undefined, thirdPartyDetails);
-    await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_2"]);
+    const data = await this.printableDocumentData("IHBARNAME_89_2", caseId, tenantId, undefined, undefined, thirdPartyDetails, preview);
+    await this.assertLetterText("IHBARNAME_89_2", preview, tenantId);
     const recorded = await this.servedThirdParty(caseId, thirdPartyDetails.thirdPartyId, "89_2", tenantId);
-    const docDefinition = this.templateService.getIhbarname89_2Template(data, { ...thirdPartyDetails, ...recorded });
-    return this.generatePdf(docDefinition);
+    return this.templateService.getIhbarname89_2Template(data, { ...thirdPartyDetails, ...recorded });
   }
 
-  // 89/3 Haciz İhbarnamesi PDF oluştur
-  /// <remarks>
-  /// Çağrıldığı yerler:
-  /// - DocumentController.getIhbarname89_3() → POST /documents/case/:caseId/ihbarname-89-3 (89/3 ihbarname PDF)
-  /// </remarks>
-  async generateIhbarname89_3(
+  // 89/3 Haciz İhbarnamesi
+  /// <remarks>Çağrıldığı yerler: DocumentService.letterDefinition().</remarks>
+  private async ihbarname89_3(
     caseId: string,
     thirdPartyDetails: {
       name: string;
@@ -536,23 +563,23 @@ export class DocumentService {
       secondIhbarnameDate: string;
       thirdPartyId?: string;
     },
+    preview: boolean,
     tenantId?: string,
     actorUserId?: string,
-  ): Promise<Buffer> {
+  ): Promise<TDocumentDefinitions> {
     assertThirdPartyName(thirdPartyDetails);
     assertPreviousNoticeDates(thirdPartyDetails.firstIhbarnameDate, { value: thirdPartyDetails.secondIhbarnameDate });
-    const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId, undefined, actorUserId, thirdPartyDetails);
-    await assertTextsApproved(this.prisma, tenantId, ["IHBARNAME_89_3"]);
+    const data = await this.printableDocumentData("IHBARNAME_89_3", caseId, tenantId, undefined, actorUserId, thirdPartyDetails, preview);
+    await this.assertLetterText("IHBARNAME_89_3", preview, tenantId);
     const recorded = await this.servedThirdParty(caseId, thirdPartyDetails.thirdPartyId, "89_3", tenantId);
-    const docDefinition = this.templateService.getIhbarname89_3Template(data, { ...thirdPartyDetails, ...recorded });
-    return this.generatePdf(docDefinition);
+    return this.templateService.getIhbarname89_3Template(data, { ...thirdPartyDetails, ...recorded });
   }
 
   /**
    * 89/2 ve 89/3 belgesinin dayandığı üçüncü kişi kaydı: önceki ihbarname tebliğ edilmiş ve süresi dolmuş olmalıdır (İİK m. 89). Muhatap ve
    * önceki ihbarname günleri istekten değil kayıttan basılır.
    *
-   * <remarks>Çağrıldığı yerler: generateIhbarname89_2(), generateIhbarname89_3().</remarks>
+   * <remarks>Çağrıldığı yerler: ihbarname89_2(), ihbarname89_3().</remarks>
    */
   private async servedThirdParty(caseId: string, thirdPartyId: string | undefined, stage: "89_2" | "89_3", tenantId?: string) {
     const record = tenantId && typeof thirdPartyId === "string" && thirdPartyId
@@ -570,12 +597,9 @@ export class DocumentService {
     };
   }
 
-  // Alacak Haczi Talebi (Dosya Haczi) PDF oluştur
-  /// <remarks>
-  /// Çağrıldığı yerler:
-  /// - DocumentController.getAlacakHacziTalebi() → POST /documents/case/:caseId/alacak-haczi-talebi (alacak haczi talebi PDF)
-  /// </remarks>
-  async generateAlacakHacziTalebi(
+  // Alacak Haczi Talebi (Dosya Haczi)
+  /// <remarks>Çağrıldığı yerler: DocumentService.letterDefinition().</remarks>
+  private async alacakHacziTalebi(
     caseId: string,
     externalCaseDetails: {
       externalOffice: string;
@@ -585,14 +609,15 @@ export class DocumentService {
       /** Öteki dosyadaki alacağın para birimi; boşsa TRY. */
       claimCurrency?: string;
     } & DocumentTarget,
+    preview: boolean,
     tenantId?: string,
     actorUserId?: string,
-  ): Promise<Buffer> {
+  ): Promise<TDocumentDefinitions> {
     assertExternalCaseDetails(externalCaseDetails);
     const claimCurrency = externalClaimCurrency(externalCaseDetails?.claimCurrency);
-    const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId, undefined, actorUserId, externalCaseDetails);
-    const docDefinition = this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });
-    return this.generatePdf(docDefinition);
+    const data = await this.printableDocumentData("ALACAK_HACZI_TALEBI", caseId, tenantId, undefined, actorUserId, externalCaseDetails, preview);
+    await this.assertLetterText("ALACAK_HACZI_TALEBI", preview, tenantId);
+    return this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });
   }
 
   // Belge listesi

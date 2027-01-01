@@ -28,6 +28,7 @@ import type { DocumentTextKey } from '../document-text-registry';
 import { paymentOrderNoticeText } from '../payment-order-notice';
 import { grantClientFinance } from '../../../../test/finance-access';
 import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { PREVIEW_NOTICE } from '../approval-preview';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { turkeyToday } from '../../../common/turkey-calendar';
@@ -1278,7 +1279,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
     it('kambiyo senet dosyasında haciz müzekkeresi vadeden istenen faizi de taşır', async () => {
       const caseId = await mkCase('a', '2025-01-01', [{ code: 'CONTRACTUAL', rate: 36.5, start: '2024-12-22', due: '2024-12-22' }], { type: 'BOND', proceedingType: 'CAMBIO', principalAmount: 36_500 });
       const total = 36_500 + 36.5 * ((Date.parse(turkeyToday()) - Date.parse('2024-12-22')) / 86_400_000);
-      expect((await generate(caseId, 'bank')).body.content).toBe(`ALACAK MİKTARI: ${total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
+      expect((await generate(caseId, 'bank')).body.content).toBe(`${PREVIEW_NOTICE}\n\nALACAK MİKTARI: ${total.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
     });
 
     it('ödeme emri takip talebinin tutarını, haciz müzekkeresi belge gününün tutarını taşır', async () => {
@@ -1288,7 +1289,7 @@ describeDb('Faiz oranı tek kaynak — belge = ekran = hesap motoru (gerçek HTT
       const faizsiz = await mkCase('a', '2025-01-01', [{ noInterest: true }, { itemType: 'INTEREST', amount: 400, noInterest: true }], { principalAmount: 36_500 });
       expect((await generate(faizsiz, 'order')).body.content).toBe(`Asıl 36.500,00 TL Faiz 400,00 TL Masraf 0,00 TL TOPLAM 36.900,00 TL ${paymentOrderNoticeText('ILAMSIZ')}`);
       const today = 36_900 + 36.5 * ((Date.parse(turkeyToday()) - Date.parse('2025-01-01')) / 86_400_000);
-      expect((await generate(caseId, 'bank')).body.content).toBe(`ALACAK MİKTARI: ${today.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
+      expect((await generate(caseId, 'bank')).body.content).toBe(`${PREVIEW_NOTICE}\n\nALACAK MİKTARI: ${today.toLocaleString('tr-TR', { minimumFractionDigits: 2 })} TL`);
     });
 
     it.each<[string, () => ItemInput[]]>([

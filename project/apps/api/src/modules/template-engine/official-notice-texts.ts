@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { GARNISHMENT_NOTICE_PERIODS, PLEDGE_PERIOD_TYPES, resolveLegalPeriodRule } from '../legal-deadline/legal-period-rule-matrix';
+import { enforcementLetterText, isEnforcementLetterKey, type EnforcementLetterKey } from './enforcement-letter-texts';
 import { DECLARATION_OF_ASSETS, paymentOrderNoticeText, type NoticePart, type PaymentOrderPath } from './payment-order-notice';
 
 /**
@@ -116,7 +117,7 @@ export const garnishmentStatute = (stage: GarnishmentNoticeStage): { readonly ti
     ? { title: 'İcra ve İflas Kanunu m. 89, 3-5. fıkralar', paragraphs: ARTICLE_89_PARAGRAPHS.slice(1) }
     : { title: 'İcra ve İflas Kanunu m. 89, 2-5. fıkralar', paragraphs: ARTICLE_89_PARAGRAPHS };
 
-export type OfficialTextKey = `ODEME_EMRI_${PaymentOrderPath}` | 'ICRA_EMRI_PARA' | 'ICRA_EMRI_NAFAKA' | 'ICRA_EMRI_IPOTEK' | 'ICRA_EMRI_TASINIR_REHNI' | `IHBARNAME_${GarnishmentNoticeStage}` | 'MAAS_HACZI';
+export type OfficialTextKey = `ODEME_EMRI_${PaymentOrderPath}` | 'ICRA_EMRI_PARA' | 'ICRA_EMRI_NAFAKA' | 'ICRA_EMRI_IPOTEK' | 'ICRA_EMRI_TASINIR_REHNI' | `IHBARNAME_${GarnishmentNoticeStage}` | 'MAAS_HACZI' | EnforcementLetterKey;
 
 export interface OfficialTextVersion {
   /** Metin değişince artar; `digest` uymuyorsa test düşer. */
@@ -128,6 +129,8 @@ export interface OfficialTextVersion {
 }
 
 const pending = (version: string, digest: string, basis: string): OfficialTextVersion => Object.freeze({ version, digest, approval: 'ONAY_BEKLIYOR', basis });
+
+const LETTER_BASIS = 'Belgenin bugünkü metni; metinde kanun maddesi yazılı değil';
 
 /**
  * Resmî ihtar metinlerinin sürüm kaydı. Depoda hiçbiri onaylı değildir (S44-A: "Nihai metinler onayıma sunulsun"); onay büro başına
@@ -148,6 +151,12 @@ export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTe
   IHBARNAME_89_2: pending('2026-12-31.1', '60147d9b275007da', 'İİK m. 89/3; Yönetmelik m. 43, Örnek 21'),
   IHBARNAME_89_3: pending('2026-12-31.1', '638c1a2f11fb6e35', 'İİK m. 89/3; Yönetmelik m. 44, Örnek 21/a'),
   MAAS_HACZI: pending('2027-01-01.1', 'a0421d9d45e29a0c', 'İİK m. 355, 356'),
+  // Metinleri değişmedi; onay kaydına ilk kez girdiler. Metin bir kanun maddesine dayandığını yazmıyorsa burada da dayanak gösterilmez
+  HACIZ_BANKA: pending('2027-01-01.1', '0cdcba70e3d835f5', LETTER_BASIS),
+  HACIZ_ARAC: pending('2027-01-01.1', '74cc9e43d8b74857', LETTER_BASIS),
+  HACIZ_TASINMAZ: pending('2027-01-01.1', 'e2e2cf54f8879639', LETTER_BASIS),
+  SATIS_TALEBI: pending('2027-01-01.1', '10d91af6eaea0fa8', LETTER_BASIS),
+  ALACAK_HACZI_TALEBI: pending('2027-01-01.1', '0efd858007525091', 'Metinde yazılı: İİK m. 89'),
 });
 
 /** Sürüm kaydının kapsadığı tam metin. */
@@ -157,6 +166,7 @@ export const OFFICIAL_TEXT_VERSIONS: Readonly<Record<OfficialTextKey, OfficialTe
 /// </remarks>
 export function officialText(key: OfficialTextKey): string {
   if (key === 'MAAS_HACZI') return salarySeizureNoticeText();
+  if (isEnforcementLetterKey(key)) return enforcementLetterText(key);
   if (key === 'ICRA_EMRI_PARA') return executionOrderNoticeText('PARA');
   if (key === 'ICRA_EMRI_NAFAKA') return executionOrderNoticeText('NAFAKA');
   if (key === 'ICRA_EMRI_IPOTEK') return pledgeExecutionOrderNoticeText('IPOTEK');
@@ -186,6 +196,11 @@ const TITLES: Readonly<Record<OfficialTextKey, string>> = Object.freeze({
   IHBARNAME_89_2: '89/2 haciz ihbarnamesi ihtarı (Örnek 21)',
   IHBARNAME_89_3: '89/3 haciz ihbarnamesi ihtarı (Örnek 21/a)',
   MAAS_HACZI: 'Maaş ve ücret haczi müzekkeresi: işverenin ödevleri',
+  HACIZ_BANKA: 'Banka haczi müzekkeresi',
+  HACIZ_ARAC: 'Araç haczi müzekkeresi',
+  HACIZ_TASINMAZ: 'Taşınmaz haczi müzekkeresi',
+  SATIS_TALEBI: 'Satış talebi',
+  ALACAK_HACZI_TALEBI: 'Alacak haczi talebi (dosya haczi)',
 });
 
 /// <remarks>Çağrıldığı yerler: documentText() → Ayarlar > Belge Metinleri ve onay bekleyen metin uyarıları.</remarks>

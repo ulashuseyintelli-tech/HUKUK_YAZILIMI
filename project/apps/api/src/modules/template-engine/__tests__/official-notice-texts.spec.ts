@@ -117,7 +117,7 @@ describe('S44: metin sürümü', () => {
   });
 
   it('depoda hiçbir metin onaylı değildir; ekran büronun onayına göre konuşur', () => {
-    expect(anahtarlar).toHaveLength(14);
+    expect(anahtarlar).toHaveLength(19);
     for (const key of anahtarlar) {
       expect(OFFICIAL_TEXT_VERSIONS[key].approval).toBe('ONAY_BEKLIYOR');
       expect(officialTextNotice(key, false)).toMatchObject({ key, approval: 'ONAY_BEKLIYOR', message: expect.stringMatching(new RegExp(`sürüm ${OFFICIAL_TEXT_VERSIONS[key].version.replace('.', '\\.')}\\).*onay bekliyor`)) });

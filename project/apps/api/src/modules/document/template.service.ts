@@ -3,6 +3,7 @@ import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
 import { BLANK_EXECUTION_NUMBER, executionOfficeAccount } from "../template-engine/document-party";
 import { formatLawyerTitled } from "../template-engine/template-case-classification";
+import { letterParts, letterText, RECEIVABLE_SEIZURE_LETTER, SALE_REQUEST_LETTER, SEIZURE_LETTERS, type SeizureTarget } from "../template-engine/enforcement-letter-texts";
 import { garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentParty {
@@ -187,27 +188,29 @@ export class TemplateService {
   ): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
-    let targetText = "";
     let recipientText = "";
-
     switch (targetType) {
       case "BANK":
         recipientText = targetDetails.bankName;
-        targetText = "borçlu adına bankanızda bulunan tüm hesaplara haciz konulması";
         break;
       case "VEHICLE":
         recipientText = "TRAFİK TESCİL ŞUBE MÜDÜRLÜĞÜ";
-        targetText = `borçlu adına kayıtlı ${targetDetails.plate} üzerine haciz şerhi konulması`;
         break;
       case "PROPERTY":
         recipientText = "TAPU MÜDÜRLÜĞÜ";
-        targetText = `borçlu adına kayıtlı ${typeof targetDetails.description === "string" && targetDetails.description.trim() ? `${targetDetails.description.trim()} taşınmaz` : "taşınmaz"} üzerine haciz şerhi konulması`;
         break;
       case "SALARY":
         recipientText = targetDetails.employer;
-        targetText = "borçluya ödenen maaş ve ücretin 1/4'üne haciz konulması";
         break;
     }
+    const letter = SEIZURE_LETTERS[targetType as SeizureTarget]; // hedef türü DocumentService'te doğrulanır
+    const values = {
+      alacaklı: data.creditor.name,
+      borçlu: data.debtor.name,
+      tutar: this.formatCurrency(data.amounts.total, data.amounts.currency),
+      araç: String(targetDetails.plate),
+      taşınmaz: typeof targetDetails.description === "string" && targetDetails.description.trim() ? `${targetDetails.description.trim()} taşınmaz` : "taşınmaz",
+    };
 
     return {
       content: [
@@ -217,20 +220,16 @@ export class TemplateService {
         { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
-        { text: "HACİZ MÜZEKKERESİ", style: "title", alignment: "center" },
+        { text: letter.title, style: "title", alignment: "center" },
         { text: "\n\n" },
 
         { text: `Sayın: ${recipientText}`, style: "label" },
         { text: "\n" },
 
-        {
-          text: `Dairemizin yukarıda numarası yazılı dosyasından alacaklı ${data.creditor.name} tarafından borçlu ${data.debtor.name} aleyhine başlatılan icra takibinde;`,
-        },
+        { text: letterText(letter.intro, values) },
         { text: "\n" },
 
-        {
-          text: `Borçlunun ${this.formatCurrency(data.amounts.total, data.amounts.currency)} tutarındaki borcundan dolayı ${targetText} rica olunur.`,
-        },
+        { text: letterText(letter.request, values) },
         ...(targetType === "SALARY" ? [{ text: "\n" }, { text: salarySeizureNoticeText() }] : []),
         { text: "\n\n" },
 
@@ -288,12 +287,10 @@ export class TemplateService {
         { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
-        { text: "SATIŞ TALEBİ", style: "title", alignment: "center" },
+        { text: SALE_REQUEST_LETTER.title, style: "title", alignment: "center" },
         { text: "\n\n" },
 
-        {
-          text: `Dairenizin yukarıda numarası yazılı dosyasından alacaklı ${data.creditor.name} vekili olarak, borçlu ${data.debtor.name} hakkında haczedilen ve aşağıda belirtilen malların satışını talep ediyorum.`,
-        },
+        { text: letterText(SALE_REQUEST_LETTER.request, { alacaklı: data.creditor.name, borçlu: data.debtor.name }) },
         { text: "\n\n" },
 
         { text: "HACİZLİ MALLAR:", style: "label" },
@@ -306,7 +303,7 @@ export class TemplateService {
         { text: this.formatCurrency(data.amounts.total, data.amounts.currency) },
         { text: "\n\n" },
 
-        { text: "Gereğini saygılarımla arz ederim.", margin: [0, 20, 0, 0] },
+        { text: SALE_REQUEST_LETTER.closing, margin: [0, 20, 0, 0] },
         { text: "\n\n" },
 
         // İmza (sayfa sonunda bölünmez)
@@ -656,6 +653,15 @@ export class TemplateService {
   ): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
+    const values = {
+      alacaklı: data.creditor.name,
+      borçlu: data.debtor.name,
+      tutar: this.formatCurrency(data.amounts.total, data.amounts.currency),
+      "öteki dosya no": externalCaseDetails.externalCaseNo,
+      "karşı borçlu": externalCaseDetails.counterpartyName,
+      "öteki dosyadaki alacak": this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency),
+    };
+
     return {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
@@ -664,50 +670,20 @@ export class TemplateService {
         { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
-        { text: "ALACAK HACZİ TALEBİ", style: "title", alignment: "center" },
-        { text: "(Dosya Haczi - İİK m. 89)", style: "subtitle", alignment: "center" },
+        { text: RECEIVABLE_SEIZURE_LETTER.title, style: "title", alignment: "center" },
+        { text: RECEIVABLE_SEIZURE_LETTER.subtitle, style: "subtitle", alignment: "center" },
         { text: "\n\n" },
 
         { text: `Sayın: ${externalCaseDetails.externalOffice}`, style: "label" },
         { text: "\n" },
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
-            { text: data.creditor.name, bold: true },
-            ` tarafından borçlu `,
-            { text: data.debtor.name, bold: true },
-            ` aleyhine başlatılan icra takibinde;`,
-          ],
-        },
+        { text: letterParts(RECEIVABLE_SEIZURE_LETTER.intro, values) },
         { text: "\n\n" },
 
-        {
-          text: [
-            `Borçlumuz `,
-            { text: data.debtor.name, bold: true },
-            ` hakkında, dairenizin `,
-            { text: externalCaseDetails.externalCaseNo, bold: true },
-            ` sayılı dosyasında `,
-            { text: "ALACAKLI", bold: true },
-            ` sıfatıyla kayıtlı olduğu ve `,
-            { text: externalCaseDetails.counterpartyName, bold: true },
-            ` tarafından ödenecek `,
-            { text: this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency), bold: true },
-            ` tutarında alacağı bulunduğu tespit edilmiştir.`,
-          ],
-        },
+        { text: letterParts(RECEIVABLE_SEIZURE_LETTER.finding, values) },
         { text: "\n\n" },
 
-        {
-          text: [
-            `Borçlumuzun `,
-            { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
-            ` tutarındaki borcundan dolayı, yukarıda belirtilen dosyadaki alacağı üzerine `,
-            { text: "HACİZ KONULMASINI", bold: true },
-            ` ve tahsil edilecek paranın dairemize gönderilmesini talep ederiz.`,
-          ],
-        },
+        { text: letterParts(RECEIVABLE_SEIZURE_LETTER.request, values) },
         { text: "\n\n" },
 
         // Haciz Konulacak Dosya Bilgileri
@@ -762,7 +738,7 @@ export class TemplateService {
         {
           unbreakable: true,
           stack: [
-          { text: "Gereğini saygılarımla arz ederim.", margin: [0, 10, 0, 0] },
+          { text: RECEIVABLE_SEIZURE_LETTER.closing, margin: [0, 10, 0, 0] },
           { text: "\n\n" },
           {
           columns: [

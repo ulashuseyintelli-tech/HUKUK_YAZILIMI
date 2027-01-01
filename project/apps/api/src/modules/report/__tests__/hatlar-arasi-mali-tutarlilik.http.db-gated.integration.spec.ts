@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
 import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CancelFile, CollectionCancelWorld } from '../../collection/__tests__/collection-cancel-world.fixture';
@@ -23,7 +24,10 @@ if (process.env.CI && !url) throw new Error('Hatlar arası mali tutarlılık tes
   const PAID = '2026-11-10';
   const day = (value: string) => new Date(`${value}T00:00:00Z`);
   const today = new Date().toISOString().slice(0, 10);
-  beforeAll(() => w.start());
+  beforeAll(async () => {
+    await w.start();
+    await metinOnayla(db, w.tenantId, w.admin.userId, 'HACIZ_BANKA'); // müzekkere onaysız metinle çıkmaz (S5-A, S44-A)
+  });
   afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
   const read = async (path: string) => {

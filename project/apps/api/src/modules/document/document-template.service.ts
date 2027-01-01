@@ -1,4 +1,5 @@
 import { assertStoredPeriodsMatch, paymentOrderPeriodVariables, PERIOD_PLACEHOLDER } from '../template-engine/payment-order-notice';
+import { PREVIEW_NOTICE } from '../template-engine/approval-preview';
 import { assertTextsApproved } from '../template-engine/document-text-approval';
 import { officialTextNotice, type OfficialTextNotice } from '../template-engine/official-notice-texts';
 import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDeclaration, readPaymentOrderPath, readPaymentOrderPledge } from '../template-engine/case-output-boundary';
@@ -581,6 +582,8 @@ export class DocumentTemplateService {
     const withParties = withCreditors && repeatPartyBlocks(withCreditors, 'debtor', counts.debtor);
     if (!withParties) throw templateNotSuitable('dosyada birden çok taraf var; şablon kimlik ya da adresi taraf adının altında yazmadığı için hepsini yazamıyor.');
     const content = this.renderTemplate(withParties, variables);
-    return variables.identityNotice ? `${variables.identityNotice}\n\n${content}` : content;
+    // Kayıtlı haciz ve satış şablonunun metni onay listesinde değildir; içeriği kesin belge sayılmasın diye taslak ibaresiyle verilir (S5-A, S44-A)
+    const draftNotice = ['HACIZ_MUZEKKERESI', 'SATIS_ILANI'].includes(String(template.category)) ? PREVIEW_NOTICE : null;
+    return [draftNotice, variables.identityNotice, content].filter(Boolean).join('\n\n');
   }
 }

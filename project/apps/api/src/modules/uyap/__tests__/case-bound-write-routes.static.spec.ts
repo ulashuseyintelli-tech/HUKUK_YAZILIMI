@@ -152,6 +152,8 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /documents/case/:caseId/ihbarname-89-2", "KAPILI", ""],
     ["POST /documents/case/:caseId/ihbarname-89-3", "KAPILI", ""],
     ["POST /documents/case/:caseId/alacak-haczi-talebi", "KAPILI", ""],
+    ["POST /documents/case/:caseId/:belge/word", "KAPILI", ""],
+    ["POST /documents/case/:caseId/:belge/taslak", "KAPILI", ""],
   ],
   "ocr/ocr.controller.ts": [
     ["POST /ocr/extraction-feedback", "DOSYA_DISI", "alan düzeltme oranı (değer ve dosya kimliği taşımaz; beyaz listeli gövde)"],

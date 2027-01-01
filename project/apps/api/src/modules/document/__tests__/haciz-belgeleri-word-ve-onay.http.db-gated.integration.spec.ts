@@ -1,0 +1,197 @@
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('stub'); } }));
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { metinOnayiniGeriAl, metinOnayla } from '../../../../test/belge-metni-onayi';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { CaseModule } from '../../case/case.module';
+import { PREVIEW_MARK, PREVIEW_NOTICE } from '../../template-engine/approval-preview';
+import type { DocumentTextKey } from '../../template-engine/document-text-registry';
+import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
+import { TemplateEngineModule } from '../../template-engine/template-engine.module';
+import { DocumentModule } from '../document.module';
+
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const ISARET: Record<string, string> = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>' };
+const duz = (text: string): string => text.replace(/\s+/g, '');
+const parca = (file: Buffer, ad: string): string => new AdmZip(file).readAsText(ad);
+const wordMetni = (file: Buffer): string =>
+  Array.from(parca(file, 'word/document.xml').matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), ([, t]) => t.replace(/&(amp|apos|quot|lt|gt);/g, (_, ad: string) => ISARET[ad])).join('');
+
+/**
+ * Haciz müzekkeresi, satış talebi, 89 ihbarnameleri ve alacak haczi talebi: Word çıktısı PDF ile aynı metni taşır (talimat bölüm 10);
+ * metni onaylanmamış belge kesin belge olarak çıkmaz (S5-A, S44-A). Bütün veriler sentetiktir.
+ */
+const URL_ = resolveTestDatabaseUrl(process.env);
+(URL_ ? describe : describe.skip)('haciz ve satış belgeleri: Word, metin onayı, taslak (HTTP)', () => {
+  jest.setTimeout(300_000);
+  const s = randomUUID().slice(0, 8);
+  const tenantId = `test-haciz-${s}`;
+  const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+  let db: PrismaClient;
+  let app: INestApplication;
+  let admin: string; let izinsiz: string; let izleyici: string; let clientId: string; let hesapli: string; let hesapsiz: string; let lawyerId: string;
+  const post = (path: string, body: object, who = admin) => request(app.getHttpServer()).post(path).set('x-test-user-id', who).send(body).responseType('blob');
+  const get = (path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', admin);
+  const hata = (res: request.Response): { code?: string; message?: string; onayBekleyenMetinler?: Array<{ anahtar: string }> } => JSON.parse((res.body as Buffer).toString('utf8'));
+
+  async function dosya(o: { borclular?: string[]; daire?: string } = {}) {
+    const row = await db.case.create({ data: {
+      tenantId, clientId, fileNumber: `BURO-${randomUUID().slice(0, 6)}`, executionFileNumber: '2026/4377', executionOfficeId: o.daire ?? hesapli, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION',
+      currency: 'TRY', interestType: 'YASAL', caseDate: day('2026-02-01'), startDate: day('2026-02-01'), caseStatus: 'DERDEST',
+    } as never });
+    await db.caseClient.create({ data: { caseId: row.id, clientId } as never });
+    await db.caseLawyer.create({ data: { caseId: row.id, lawyerId } as never });
+    const borclular: string[] = [];
+    for (const name of o.borclular ?? ['Sentetik Borçlu Çelik & Oğulları Ltd. Şti.']) {
+      const debtor = await db.debtor.create({ data: { tenantId, type: 'COMPANY', name, vkn: '1112223334', identityNo: '1112223334' } as never });
+      borclular.push((await db.caseDebtor.create({ data: { caseId: row.id, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never })).id);
+    }
+    await db.claimItem.create({ data: { tenantId, caseId: row.id, itemType: 'PRINCIPAL', status: 'ACTIVE', originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: 'TRY', description: 'Asıl alacak', dueDate: day('2026-01-05'), interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin, noInterestConfirmedAt: new Date() } as never });
+    return { id: row.id, borclular };
+  }
+  const ucuncu = async (caseDebtorId: string) => (await db.thirdParty.create({ data: {
+    tenantId, caseDebtorId, type: 'BANKA', name: 'Sentetik Banka A.Ş.', address: 'Sentetik Bulvar 9', ihbarname89_1_date: day('2026-03-02'), ihbarname89_1_served_on: day('2026-03-04'),
+    ihbarname89_2_date: day('2026-04-01'), ihbarname89_2_served_on: day('2026-04-03'),
+  } as never })).id;
+
+  const ALACAK_HACZI = { externalOffice: 'Sentetik 9. İcra Müdürlüğü', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Lojistik A.Ş.', claimAmount: 88_777.43 };
+  /** [ad, uç, gövde, metin anahtarı] */
+  const BELGELER: Array<[string, string, object, string]> = [
+    ['banka haczi', 'seizure-notice', { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } }, 'HACIZ_BANKA'],
+    ['araç haczi', 'seizure-notice', { targetType: 'VEHICLE', targetDetails: { plate: '35 SNT 777' } }, 'HACIZ_ARAC'],
+    ['taşınmaz haczi', 'seizure-notice', { targetType: 'PROPERTY', targetDetails: { description: 'Sentetik ilçe 7774 ada 3 parsel' } }, 'HACIZ_TASINMAZ'],
+    ['maaş haczi', 'seizure-notice', { targetType: 'SALARY', targetDetails: { employer: 'Sentetik İşveren <A&B>' } }, 'MAAS_HACZI'],
+    ['satış talebi', 'sale-request', { assetDetails: { items: ['Sentetik hacizli mal', '35 SNT 777 plakalı araç'] } }, 'SATIS_TALEBI'],
+    ['89/1', 'ihbarname-89-1', { name: 'Sentetik Banka A.Ş.', type: 'BANKA', address: 'Sentetik Bulvar 9' }, 'IHBARNAME_89_1'],
+    ['89/2', 'ihbarname-89-2', { name: 'Sentetik Banka A.Ş.', type: 'BANKA', firstIhbarnameDate: '02.03.2026' }, 'IHBARNAME_89_2'],
+    ['89/3', 'ihbarname-89-3', { name: 'Sentetik Banka A.Ş.', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026' }, 'IHBARNAME_89_3'],
+    ['alacak haczi', 'alacak-haczi-talebi', ALACAK_HACZI, 'ALACAK_HACZI_TALEBI'],
+  ];
+  const govdeOf = async (uc: string, govde: object, caseDebtorId: string) => (/89-[23]$/.test(uc) ? { ...govde, thirdPartyId: await ucuncu(caseDebtorId) } : govde);
+  const onayli = async (is: () => Promise<void>, ...keys: string[]) => {
+    await metinOnayla(db, tenantId, admin, ...(keys as DocumentTextKey[]));
+    try { await is(); } finally { await metinOnayiniGeriAl(db, tenantId, admin, ...(keys as DocumentTextKey[])); }
+  };
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: URL_ } } });
+    await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } as never });
+    const user = async (role: string) => (await db.user.create({ data: { tenantId, email: `${role}-${randomUUID().slice(0, 6)}@example.test`, name: 'Sentetik', surname: 'Kullanıcı', role } as never })).id;
+    admin = await user('ADMIN'); izinsiz = await user('USER'); izleyici = await user('VIEWER');
+    const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } });
+    await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.24, validFrom: day('2020-01-01'), validTo: SENTETIK_ORAN_SONU, source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: s } as never });
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890', address: 'Çınarlı Mah. No:7', city: 'İzmir' } as never })).id;
+    await grantClientFinance(db, tenantId, admin, clientId);
+    lawyerId = (await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname: 'Örnekvekil', barNumber: '12345', barCity: 'İzmir', address: 'Büro Adresi 1' } as never })).id;
+    hesapli = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir', bankName: 'Sentetik Kamu Bankası', branchName: 'Adliye Şubesi', iban: 'TR00 0000 0000 0000 0000 0000 77' } as never })).id;
+    hesapsiz = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 8. İcra Müdürlüğü', city: 'İzmir' } as never })).id;
+    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule]);
+    app.useLogger(false);
+  });
+  afterAll(async () => { await app?.close(); await db?.$disconnect(); });
+
+  describe('Word çıktısı (talimat bölüm 10)', () => {
+    it.each(BELGELER)('%s: Word iner ve metni PDF ile birebir aynıdır', async (_ad, uc, ham, anahtar) => {
+      const { id, borclular } = await dosya();
+      const govde = await govdeOf(uc, ham, borclular[0]);
+      await onayli(async () => {
+        const pdf = await post(`/documents/case/${id}/${uc}`, govde);
+        const word = await post(`/documents/case/${id}/${uc}/word`, govde);
+        expect({ pdf: pdf.status, word: word.status, tur: word.headers['content-type'], ad: word.headers['content-disposition'] })
+          .toEqual({ pdf: 201, word: 201, tur: DOCX, ad: String(pdf.headers['content-disposition']).replace('.pdf', '.docx') });
+        const metin = duz(wordMetni(word.body));
+        expect(metin.length).toBeGreaterThan(200);
+        expect(metin).toBe(duz(extractPdfText(pdf.body).text));
+        expect(metin).not.toContain(duz(PREVIEW_MARK));
+      }, anahtar);
+    });
+
+    it('Word da PDF ile aynı kapılardan geçer: borçlu seçimi, mali izin, izleyici, yabancı dosya, eksik bilgi', async () => {
+      await onayli(async () => {
+        const { id } = await dosya({ borclular: ['Sentetik Bir A.Ş.', 'Sentetik İki A.Ş.'] });
+        const tek = await dosya();
+        const banka = { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } };
+        const sonuc = async (path: string, body: object, who?: string) => { const res = await post(path, body, who); return [res.status, hata(res).code]; };
+        for (const ek of ['', '/word']) {
+          expect(await sonuc(`/documents/case/${id}/seizure-notice${ek}`, banka)).toEqual([400, 'BORCLU_SECILMEDI']);
+          expect(await sonuc(`/documents/case/${tek.id}/seizure-notice${ek}`, { targetType: 'BANK' })).toEqual([400, 'HACIZ_HEDEFI_EKSIK']);
+          expect(await sonuc(`/documents/case/${tek.id}/sale-request${ek}`, {})).toEqual([400, 'SATILACAK_MAL_EKSIK']);
+          expect((await sonuc(`/documents/case/${tek.id}/seizure-notice${ek}`, banka, izleyici))[0]).toBe(403);
+          expect((await sonuc(`/documents/case/${randomUUID()}/seizure-notice${ek}`, banka))[0]).toBe(404);
+        }
+        const [pdf, word] = await Promise.all(['', '/word'].map((ek) => sonuc(`/documents/case/${tek.id}/seizure-notice${ek}`, banka, izinsiz)));
+        expect(word).toEqual(pdf);
+        expect(word[0]).toBe(403);
+        expect((await post(`/documents/case/${tek.id}/payment-order/word`, {})).status).toBe(404);
+      }, 'HACIZ_BANKA', 'SATIS_TALEBI');
+    });
+  });
+
+  describe('metin onayı (S5-A, S44-A)', () => {
+    it.each(BELGELER)('%s: metni onaylı değilse kesin belge hiçbir biçimde çıkmaz; yalnız taslak ibareli önizleme verilir, kayıt oluşmaz', async (_ad, uc, ham, anahtar) => {
+      const { id, borclular } = await dosya();
+      const govde = await govdeOf(uc, ham, borclular[0]);
+      const path = `/documents/case/${id}/${uc}`;
+      for (const ek of ['', '/word']) {
+        const res = await post(`${path}${ek}`, govde);
+        expect({ ek, status: res.status, pdf: (res.body as Buffer).subarray(0, 4).toString('latin1') === '%PDF' }).toEqual({ ek, status: 400, pdf: false });
+        expect({ ek, code: hata(res).code, bekleyen: hata(res).onayBekleyenMetinler?.map((m) => m.anahtar) }).toEqual({ ek, code: 'RESMI_METIN_ONAY_BEKLIYOR', bekleyen: [anahtar] });
+      }
+      const once = await db.interestCalculationRecord.count({ where: { caseId: id } });
+      const pdf = await post(`${path}/taslak?format=pdf`, govde);
+      const word = await post(`${path}/taslak?format=docx`, govde);
+      expect([pdf.status, word.status, pdf.headers['cache-control'], word.headers['cache-control']]).toEqual([201, 201, 'no-store', 'no-store']);
+      for (const res of [pdf, word]) expect(res.headers['content-disposition']).toContain('ONAY-BEKLEYEN-TASLAK-');
+      const sayfalar = extractPdfText(pdf.body).pages;
+      expect(sayfalar.every((sayfa) => duz(sayfa).includes(duz(PREVIEW_NOTICE)))).toBe(true);
+      const ustBilgi = new AdmZip(word.body as Buffer).getEntries().filter(({ entryName }) => /^word\/header\d+\.xml$/.test(entryName)).map((e) => e.getData().toString('utf8')).join('');
+      expect([ustBilgi.includes(PREVIEW_NOTICE.replace("'", '&apos;')), ustBilgi.includes('OnayBekleyenTaslak')]).toEqual([true, true]);
+      expect(duz(wordMetni(word.body))).toContain(duz('Sentetik Borçlu Çelik & Oğulları Ltd. Şti.'));
+      expect(await db.interestCalculationRecord.count({ where: { caseId: id } })).toBe(once);
+      await onayli(async () => {
+        const kesin = await post(path, govde);
+        expect(kesin.status).toBe(201);
+        expect(duz(extractPdfText(kesin.body).text)).not.toContain(duz(PREVIEW_MARK));
+        const gereksiz = await post(`${path}/taslak?format=pdf`, govde);
+        expect([gereksiz.status, hata(gereksiz).code]).toEqual([400, 'ONAY_BEKLEYEN_METIN_YOK']);
+      }, anahtar);
+    });
+
+    it('taslak metin onayı dışındaki kapıları aşmaz: mali izin, izleyici, eksik bilgi; biçim yalnız PDF ve Word', async () => {
+      const { id } = await dosya();
+      const banka = { targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' } };
+      const uc = `/documents/case/${id}/seizure-notice/taslak`;
+      for (const who of [izinsiz, izleyici]) expect((await post(uc, banka, who)).status).toBe(403);
+      expect((await post(uc, { targetType: 'BANK' })).status).toBe(400);
+      expect((await post(`${uc}?format=xml`, banka)).status).toBe(400);
+    });
+
+    it('beş belgenin metni Belge Metinleri ekranının listesindedir ve onay bekler', async () => {
+      const { metinler } = (await get('/document-texts')).body as { metinler: Array<{ anahtar: string; durum?: string; ornek?: string; baslik: string }> };
+      for (const [anahtar, soz] of [
+        ['HACIZ_BANKA', 'borçlu adına bankanızda bulunan tüm hesaplara haciz konulması rica olunur.'],
+        ['HACIZ_ARAC', 'üzerine haciz şerhi konulması rica olunur.'],
+        ['HACIZ_TASINMAZ', 'üzerine haciz şerhi konulması rica olunur.'],
+        ['SATIS_TALEBI', 'haczedilen ve aşağıda belirtilen malların satışını talep ediyorum.'],
+        ['ALACAK_HACZI_TALEBI', 've tahsil edilecek paranın dairemize gönderilmesini talep ederiz.'],
+      ]) {
+        const satir = metinler.find((m) => m.anahtar === anahtar);
+        expect({ anahtar, var: Boolean(satir), soz: JSON.stringify(satir ?? {}).includes(soz) }).toEqual({ anahtar, var: true, soz: true });
+      }
+    });
+
+    it('kayıtlı haciz şablonunun metni onay listesinde olmadığından içeriği yalnız taslak ibaresiyle verilir', async () => {
+      const { id } = await dosya();
+      const code = `SNT_HACIZ_${s}`;
+      await db.documentTemplate.create({ data: { code, name: code, title: 'BANKA HACİZ MÜZEKKERESİ', category: 'HACIZ_MUZEKKERESI', templateContent: 'Borçlu {{debtor.name}} hesaplarına haciz konulması' } as never });
+      const { status, body } = await get(`/documents/case/${id}/generate/${code}`);
+      expect([status, String(body.content).split('\n')[0]]).toEqual([200, PREVIEW_NOTICE]);
+    });
+  });
+});

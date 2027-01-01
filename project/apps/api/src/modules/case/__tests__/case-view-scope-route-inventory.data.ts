@@ -649,6 +649,8 @@ export const CASE_RELATED_CONTROLLERS: Readonly<Record<string, readonly RouteEnt
     ["POST /documents/case/:caseId/ihbarname-89-2", "KAPILI", ""],
     ["POST /documents/case/:caseId/ihbarname-89-3", "KAPILI", ""],
     ["POST /documents/case/:caseId/alacak-haczi-talebi", "KAPILI", ""],
+    ["POST /documents/case/:caseId/:belge/word", "KAPILI", ""],
+    ["POST /documents/case/:caseId/:belge/taslak", "KAPILI", ""],
   ],
   "expense-block-reason/expense-block-reason.controller.ts": [
     ["POST /expense-block-reasons/case/:caseId", "KAPILI", ""],
