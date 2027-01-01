@@ -45,6 +45,8 @@ const REASON_LABEL: Record<string, string> = {
   OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED: "Peşin harç matrahı belirlenmedi",
   OPENING_EXPENSE_PRINCIPAL_CONFLICT: "Alacak kayıtları uyuşmuyor",
   INTEREST_RATE_UNAVAILABLE: "Faiz oranı eksik",
+  DUE_CANONICAL_BINDING_AMBIGUOUS: "Alacak kaydının bağı okunamadı",
+  DUE_CANONICAL_CURRENCY_MISMATCH: "Alacak kaydının bağı okunamadı",
   AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE: "Beklenmeyen hata",
 };
 

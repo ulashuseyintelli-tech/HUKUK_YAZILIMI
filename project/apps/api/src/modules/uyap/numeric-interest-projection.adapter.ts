@@ -1,5 +1,6 @@
 import { InterestAccrualStatus, InterestTypeCode } from '@prisma/client';
 
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import {
   resolveUyapInterestProjection,
   type UyapFaiztInterestCode,
@@ -129,7 +130,7 @@ function numericRate(value: NumericInterestRateInput): number | null {
 function canonicalDate(value: Date | string | null): string | null {
   if (value === null) return null;
   if (value instanceof Date) {
-    return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : null;
+    return Number.isFinite(value.getTime()) ? turkeyCalendarDate(value) : null;
   }
 
   const match = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(value);

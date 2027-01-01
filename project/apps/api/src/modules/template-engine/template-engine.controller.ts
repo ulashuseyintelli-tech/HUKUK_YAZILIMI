@@ -18,7 +18,7 @@ import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
 
 /** Belgeye basılan gün: boş değeri belgenin kendi kuralı karşılar; dolu değer takvimde olan bir gün olmalı, saatli gün Türkiye gününe iner. */
-/// <remarks>Çağrıldığı yerler: GenerateTakipTalebiDto.filingDate, ClaimItemDto.dueDate, SourceDocumentDto.date.</remarks>
+/// <remarks>Çağrıldığı yerler: GenerateTakipTalebiDto.filingDate, ClaimItemDto günleri, SourceDocumentDto.date.</remarks>
 const PrintedDay = () => applyDecorators(ValidateIf((_, value) => value !== ''), IsIsoCalendarDay());
 
 // Nested DTO'lar
@@ -166,6 +166,15 @@ class ClaimItemDto {
   @IsOptional()
   @PrintedDay()
   dueDate?: string;
+
+  /** İşlemiş faiz satırının dönemi; öteki satırlarda kullanılmaz. */
+  @IsOptional()
+  @PrintedDay()
+  interestStartDate?: string;
+
+  @IsOptional()
+  @PrintedDay()
+  interestEndDate?: string;
 }
 
 class TotalsDto {

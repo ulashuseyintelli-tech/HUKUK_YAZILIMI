@@ -1,5 +1,6 @@
 import type { Due } from '@prisma/client';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
+import { toISO } from '../interest-engine/orchestration/claim-item-input';
 import { dueSyncSourceDueId } from '../case/due-canonical-overlay';
 import { isUyapCodeUnverified } from './interest-code-gate';
 import { isAccruedInterestPeriod, itemDemandsInterest } from './interest-rate-gate';
@@ -83,8 +84,8 @@ export interface InterestDifference {
   readonly uyap: string;
 }
 
-/** Kayıtlı gün (YYYY-AA-GG); kayıt yoksa null, vade / açılış gününe düşülmez. */
-export const interestDay = (value: Date | null | undefined): string | null => value?.toISOString().split('T')[0] ?? null;
+/** Kayıtlı gün (YYYY-AA-GG, Türkiye takvimi); kayıt yoksa null, vade / açılış gününe düşülmez. */
+export const interestDay = (value: Date | null | undefined): string | null => toISO(value);
 /** Kayıtlı oran; kayıt yoksa null (0 oranla karışmaz). */
 export const interestRateOf = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 

@@ -57,7 +57,9 @@
           "type": "INTEREST",
           "description": "İşlemiş Faiz (YASAL)",
           "amount": 10,
-          "currency": "TRY"
+          "currency": "TRY",
+          "interestStartDate": "2026-08-05",
+          "interestEndDate": "2026-08-15"
         },
         {
           "type": "COMMISSION",
@@ -138,7 +140,9 @@
           "type": "INTEREST",
           "description": "İşlemiş Faiz (YASAL)",
           "amount": 10,
-          "currency": "TRY"
+          "currency": "TRY",
+          "interestStartDate": "2026-08-05",
+          "interestEndDate": "2026-08-15"
         },
         {
           "type": "COMMISSION",
@@ -219,7 +223,9 @@
           "type": "INTEREST",
           "description": "İşlemiş Faiz (YASAL)",
           "amount": 10,
-          "currency": "TRY"
+          "currency": "TRY",
+          "interestStartDate": "2026-08-05",
+          "interestEndDate": "2026-08-15"
         },
         {
           "type": "COMMISSION",
@@ -302,7 +308,9 @@
           "type": "INTEREST",
           "description": "İşlemiş Faiz (YASAL)",
           "amount": 10,
-          "currency": "TRY"
+          "currency": "TRY",
+          "interestStartDate": "2026-08-05",
+          "interestEndDate": "2026-08-15"
         }
       ],
       "totals": {
@@ -376,7 +384,9 @@
           "type": "INTEREST",
           "description": "İşlemiş Faiz (YASAL)",
           "amount": 10,
-          "currency": "TRY"
+          "currency": "TRY",
+          "interestStartDate": "2026-08-05",
+          "interestEndDate": "2026-08-15"
         }
       ],
       "totals": {
@@ -450,7 +460,9 @@
           "type": "INTEREST",
           "description": "İşlemiş Faiz (YASAL)",
           "amount": 10,
-          "currency": "TRY"
+          "currency": "TRY",
+          "interestStartDate": "2026-08-05",
+          "interestEndDate": "2026-08-15"
         }
       ],
       "totals": {

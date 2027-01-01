@@ -17,7 +17,7 @@
  * Dayanak: RECEIVABLE-GOVERNANCE REC-FX-002 (yetkili kur sözleşmesi olmadan çevirme yok), REC-FEE-003 (eksik hukuki /
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
-import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
+import { DueCanonicalViewUnsafeError, type DueCanonicalUnsafeCode } from '@/modules/case/due-canonical-overlay';
 import { principalRequiredFor, readCasePrincipal, type CaseDebtDue, type CaseDebtItem, type CasePrincipal } from './case-principal';
 
 import type { OpeningExpenseEmailNotSentStatus } from './opening-expense-email-outcome';
@@ -57,7 +57,7 @@ export interface OpeningExpenseBasisCalculable {
 export interface OpeningExpenseBasisNotCalculable {
   readonly calculable: false;
   readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | typeof OPENING_EXPENSE_PRINCIPAL_MISSING
-    | typeof OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED | typeof OPENING_EXPENSE_PRINCIPAL_CONFLICT | 'TARIFF_ITEM_MISSING' | 'INTEREST_RATE_UNAVAILABLE';
+    | typeof OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED | typeof OPENING_EXPENSE_PRINCIPAL_CONFLICT | 'TARIFF_ITEM_MISSING' | 'INTEREST_RATE_UNAVAILABLE' | DueCanonicalUnsafeCode;
   /** Kullanıcıya gösterilecek neden. */
   readonly message: string;
   /** Talebin oluşturulabilmesi için tamamlanması gereken bilgi. */
@@ -255,6 +255,25 @@ export function openingInterestUnavailable(message: string): OpeningExpenseBasis
     reasonCode: 'INTEREST_RATE_UNAVAILABLE',
     message,
     requiredInfo: ['Takip öncesi dönemin faiz oranı'],
+    notCalculableItems: RATE_BASED_OPENING_ITEMS,
+    caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+  };
+}
+
+/**
+ * Borç satırı ile kaleminin bağı okunamayan dosyanın kararı: hangi tutarın doğru olduğu belli değildir, tutar üretilmez. Durum uçları
+ * nedeni bununla söyler; yazan yol aynı kodla (409) durmaya devam eder.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.evaluateOpeningExpenseBasisForCase()</remarks>
+ */
+export function openingLinkUnreadable(error: DueCanonicalViewUnsafeError): OpeningExpenseBasisNotCalculable {
+  return {
+    calculable: false,
+    reasonCode: error.code,
+    message: `Açılış masraf talebi oluşturulmadı. ${error.message}`,
+    requiredInfo: ['Borç kaydına bağlı tek ve aynı para biriminde alacak kalemi'],
     notCalculableItems: RATE_BASED_OPENING_ITEMS,
     caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
     basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],

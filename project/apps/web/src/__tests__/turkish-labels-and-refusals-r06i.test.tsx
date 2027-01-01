@@ -23,6 +23,11 @@ describe('ham kod ve İngilizce metin ekrana çıkmaz', () => {
     expect([auditActionLabel('CLAIM_ITEM_SYSTEM_CREATED'), auditDescription('ClaimItem lifecycle continuity audit'), auditDescription('Dekont yüklendi')]).toEqual(['Alacak kalemi sistemce eklendi', null, 'Dekont yüklendi']);
   });
 
+  it('tarife işlemleri "Diğer işlem" değil kendi adıyla görünür', () => {
+    expect(['TARIFF_CREATE', 'TARIFF_UPDATE', 'TARIFF_IMPORT', 'TARIFF_RETIRE'].map(auditActionLabel)).toEqual(['Tarife eklendi', 'Tarife güncellendi', 'Tarife içe aktarıldı', 'Tarife yürürlükten kaldırıldı']);
+    expect(auditEntityLabel('TARIFF')).toBe('Tarife');
+  });
+
   it('pano aktivite satırı kod değil ad gösterir', async () => {
     vi.spyOn(api, 'get').mockResolvedValue({ data: { logs: [{ id: 'k1', action: 'OFFICE_APPROVAL_REQUESTED', entityType: 'OFFICE_APPROVAL', createdAt: '2026-12-01T10:00:00.000Z' }] } } as never);
     render(<ActivityFeed />);

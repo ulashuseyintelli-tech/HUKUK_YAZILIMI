@@ -8,16 +8,21 @@ import { requiresFixedRate } from '@shared/types';
 import { dueSyncSourceDueId, overlayDuesWithCanonicalItems, type DueCanonicalView } from '../case/due-canonical-overlay';
 import { mapDueTypeToClaimItemType } from '../case/due-to-claim-item.mapper';
 import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
+import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
 import { INTEREST_TYPE_NAMES } from '../interest-engine/rates/interest-rate-unavailable';
 import { filingInterestStartOf, type FilingInterestStart } from '../template-engine/filing-claims';
 import { isAccruedInterestPeriod } from '../template-engine/interest-rate-gate';
-import { getClaimItemTypeLabel, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
+import { describeWithInterestPeriod } from '../template-engine/recorded-interest-period';
+import { getClaimItemTypeLabel, isInterestClaimType, isTemplateEligibleClaimItem, templateTotalsBucket } from '../template-engine/template-case-classification';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 
 export type ExportedClaimRow = Pick<Due, 'type' | 'description' | 'amount' | 'currency' | 'interestType' | 'interestTypeCode' | 'interestStartDate' | 'interestRate'> & {
   /** Satırın kaynağı (dosya satırı ya da kalem); takip talebindeki kalemle eşleme bundan yapılır. */
   id?: string;
   dueDate: Date | null;
+  interestEndDate?: Date | null;
+  /** Satırın bağlı olduğu kalemin türü (Due'da işlemiş faizin takip öncesi / sonrası ayrımı yoktur). */
+  claimItemType?: ClaimItemType;
   interestStartDateProvenance?: ClaimItem['interestStartDateProvenance'];
   /** Üzerinde faiz istenmeyen satır. */
   noInterest?: boolean;
@@ -57,12 +62,14 @@ const rowOfItem = (item: ClaimItem): ExportedClaimRow => ({
   interestType: item.interestType,
   interestTypeCode: item.interestTypeCode,
   interestStartDate: item.interestStartDate,
+  interestEndDate: item.interestEndDate,
   interestRate: item.interestRate,
   ...interestStateOf(item),
 });
 
 /** Due satırında bulunmayan faiz bilgisi. */
 const interestStateOf = (item: ClaimItem) => ({
+  claimItemType: item.itemType,
   interestStartDateProvenance: item.interestStartDateProvenance,
   noInterest: item.interestAccrualStatus === 'NO_INTEREST' || isAccruedInterestPeriod({ ...item, type: item.itemType }),
 });
@@ -182,9 +189,12 @@ export function exportedClaimRows<T extends Due>(view: DueCanonicalView<T>, clai
  * - UyapCaseMapperService.readExportableCase() → XML satırları
  * </remarks>
  */
-export function exportedClaims<T extends Due>(caseRecord: { id: string; dues: T[]; claimItems: ClaimItem[] }): ExportedClaimRow[] {
+export function exportedClaims<T extends Due>(caseRecord: { id: string; caseDate?: Date | null; startDate?: Date | null; dues: T[]; claimItems: ClaimItem[] }): ExportedClaimRow[] {
   const view = overlayDuesWithCanonicalItems(caseRecord.dues, caseRecord.claimItems, { caseId: caseRecord.id });
-  return exportedClaimRows(view, caseRecord.claimItems, filingInterestStartOf(caseRecord));
+  const filingDate = filingDayOf(caseRecord.caseDate ?? caseRecord.startDate);
+  // İşlemiş faizin dönemi takip talebindeki satırla aynı biçimde adına yazılır
+  return exportedClaimRows(view, caseRecord.claimItems, filingInterestStartOf(caseRecord)).map((row) =>
+    isInterestClaimType(row.type) ? { ...row, description: describeWithInterestPeriod(row.description || getClaimItemTypeLabel('INTEREST'), row.claimItemType ?? row.type, row, filingDate) } : row);
 }
 
 /** Satırların hepsi okunur ama eski kayıtla kalemin faizi ayrışıyorsa hangisinin esas alındığı söylenir. */

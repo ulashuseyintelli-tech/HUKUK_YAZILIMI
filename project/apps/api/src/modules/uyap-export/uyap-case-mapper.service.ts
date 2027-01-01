@@ -6,6 +6,7 @@ import { interestDay, interestRateOf, type UyapInterestLine } from '../template-
 import { isPrincipalClaimType } from '../template-engine/template-case-classification';
 import { exportedClaims, interestConflictError, interestNameOf, knownInterestNameOf, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
+import { toISO } from '../interest-engine/orchestration/claim-item-input';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -342,7 +343,7 @@ export class UyapCaseMapperService {
       kisi.soyad = debtor.lastName || '';
       kisi.babaAdi = debtor.fatherName || undefined;
       kisi.anneAdi = debtor.motherName || undefined;
-      kisi.dogumTarihi = debtor.birthDate?.toISOString().split('T')[0];
+      kisi.dogumTarihi = toISO(debtor.birthDate) ?? undefined;
       kisi.dogumYeri = debtor.birthPlace || undefined;
     } else if (debtor.type === 'COMPANY') {
       kisi.unvan = debtor.companyName || debtor.name || '';
@@ -420,7 +421,7 @@ export class UyapCaseMapperService {
 
       const faizTuru = knownInterestNameOf(due);
       // Dayanağı takip tarihi olan kalemde gün takip günüdür: eksik sayılmaz
-      const baslangicTarihi = due.interestStart ?? due.interestStartDate?.toISOString().split('T')[0];
+      const baslangicTarihi = due.interestStart ?? interestDay(due.interestStartDate);
       // Bilginin bir parçası yazılıysa faiz istenmiştir: eksiğiyle sessizce faizsiz yazılmaz, çıktı durur.
       const eksik = [
         ...(faizTuru ? [] : ['faiz türü']),
@@ -542,8 +543,8 @@ export class UyapCaseMapperService {
       seriNo: inst.serialNo || '',
       bankaAdi: inst.bankName || '',
       subeAdi: inst.branchName || undefined,
-      kesideTarihi: inst.issueDate?.toISOString().split('T')[0] || '',
-      ibrazTarihi: documentedPresentmentDate(inst)?.toISOString().split('T')[0],
+      kesideTarihi: toISO(inst.issueDate) ?? '',
+      ibrazTarihi: toISO(documentedPresentmentDate(inst)) ?? undefined,
       tutar: Number(inst.amount),
       paraBirimi: this.mapCurrency(inst.currency),
       alacakKalemleri,
@@ -559,8 +560,8 @@ export class UyapCaseMapperService {
   ): UyapSenetBilgisi {
     return {
       senetNo: inst.serialNo || undefined,
-      duzenlemeTarihi: inst.issueDate?.toISOString().split('T')[0] || '',
-      vadeTarihi: inst.maturityDate?.toISOString().split('T')[0] || '',
+      duzenlemeTarihi: toISO(inst.issueDate) ?? '',
+      vadeTarihi: toISO(inst.maturityDate) ?? '',
       duzenlemeYeri: inst.issuePlace || undefined,
       odemeYeri: inst.paymentPlace || undefined,
       tutar: Number(inst.amount),

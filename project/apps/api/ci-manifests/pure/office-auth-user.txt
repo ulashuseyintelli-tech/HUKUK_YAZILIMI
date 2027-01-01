@@ -175,6 +175,8 @@ src/scripts/__tests__/office-runtime-release-readiness.core.spec.ts
 # Fresh inventory at base 6c8e77ca: these current, DB-free OFFICE specs had no
 # manifest owner. Keep them in the existing OFFICE process; do not add a Jest step.
 src/modules/audit/__tests__/audit-confirm-token-replay.spec.ts
+# Sunucunun yazdığı her denetim eylem / varlık kodunun ekranda Türkçe adı var (yalnız kaynak okur)
+src/modules/audit/__tests__/audit-label-coverage.static.spec.ts
 src/modules/audit/__tests__/audit-safe-projection.spec.ts
 src/modules/audit/__tests__/audit.service.safe-projection.spec.ts
 src/modules/lawyer/__tests__/lawyer-deactivate-lifecycle.spec.ts

@@ -421,6 +421,8 @@ interface HesapOzetiSatir {
    * kısa neden yazılır; `tutar` 0 yer tutucudur ve toplamlara eklenmemiştir.
    */
   kapsamDisi?: string;
+  /** İşlemiş faiz satırında hesabın dayandığı dönem; taslak belgeye bu yazılır. */
+  donem?: { interestStartDate: string; interestEndDate: string };
 }
 
 interface Props {
@@ -646,7 +648,7 @@ const taslakAlacagi = (kalem: AlacakKalemi, hesapOzeti: HesapOzetiSatir[]) => {
       currency,
       dueDate: kalem.vadeTarihi,
     },
-    { type: "INTEREST", description: `İşlemiş Faiz (${islemisFaizEtiketi(kalem.takipOncesiFaiz || "YOK")})`, amount: tutar("takip_oncesi_faiz"), currency },
+    { type: "INTEREST", description: `İşlemiş Faiz (${islemisFaizEtiketi(kalem.takipOncesiFaiz || "YOK")})`, amount: tutar("takip_oncesi_faiz"), currency, ...hesapOzeti.find((h) => h.key === "takip_oncesi_faiz")?.donem },
     { type: "COMMISSION", description: "Komisyon alacağı", amount: tutar("komisyon"), currency, dueDate: kalem.vadeTarihi },
   ];
   const claimItems = satirlar.filter((satir) => satir.amount > 0);
@@ -1099,6 +1101,7 @@ export function ProfessionalClaimItemForm({
     const faizKapsamDisi = faizHukmu === "HESAPLANIR" ? null : OPENING_INTEREST_DISPOSITION_NOTES[faizHukmu];
 
     // S41: çekte dayanaklı ibraz günü yoksa faiz vadeden başlatılmaz; hesap durur ve nedeni yazılır
+    let takipOncesiDonem: HesapOzetiSatir["donem"];
     const ibrazBekliyor = kalem.kalemTuru === "CEK" && !documentedPresentmentDay(kalem.cekBilgileri);
     if (isIlamsizTakip && faizBaslangicTercih === "TAKIP") {
       // Takip tarihinden başlat - takip öncesi faiz yok
@@ -1114,6 +1117,7 @@ export function ProfessionalClaimItemForm({
       
       if (result.success && result.data) {
         takipOncesiFaiz = result.data.estimatedInterest;
+        if (faizBaslangic && takipTarihi) takipOncesiDonem = { interestStartDate: faizBaslangic, interestEndDate: takipTarihi };
         donemler.takipOncesi = onIzlemeDonemleri(result);
       } else {
         // API erişilemez - UNAVAILABLE state
@@ -1128,7 +1132,7 @@ export function ProfessionalClaimItemForm({
     } else if (takipOncesiUnavailable) {
       satirlar.push({ key: "takip_oncesi_faiz", label: "Takip Öncesi Faiz (Hesaplanamadı)", tutar: 0, color: "red", hesaplanamadi: true });
     } else if (takipOncesiFaiz > 0) {
-      satirlar.push({ key: "takip_oncesi_faiz", label: "Takip Öncesi Faiz", tutar: takipOncesiFaiz });
+      satirlar.push({ key: "takip_oncesi_faiz", label: "Takip Öncesi Faiz", tutar: takipOncesiFaiz, donem: takipOncesiDonem });
     }
 
     // 6. Takip Tutarı (asıl alacak + yan alacaklar + komisyon + faiz). K3-L Faz 2b: taslak çek tazminatı DAHİL DEĞİL —

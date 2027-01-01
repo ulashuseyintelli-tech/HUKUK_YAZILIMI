@@ -323,6 +323,7 @@ src/modules/interest-engine/__tests__/golden-fixture-matrix.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.static.spec.ts
 src/modules/interest-engine/__tests__/scenario-evidence.spec.ts
 src/modules/interest-engine/__tests__/scenario-materializer.static.spec.ts
+src/modules/interest-engine/__tests__/timed-record-turkey-day.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/payment-mapper.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-principal-free.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance.service.spec.ts
@@ -374,6 +375,7 @@ src/modules/template-engine/__tests__/template-engine-claim-item-guard.spec.ts
 src/modules/template-engine/__tests__/template-engine-endorsers-compat.spec.ts
 src/modules/template-engine/__tests__/template-engine-multi-instrument.spec.ts
 src/modules/template-engine/__tests__/word-alacak-satirlari.spec.ts
+src/modules/template-engine/__tests__/recorded-interest-period.spec.ts
 src/modules/template-engine/__tests__/template-engine-passive-policy.spec.ts
 # K3-L Faz 2 (owner GO 2026-09-29 §5): şablon seçimi takip yolu + belge türü, kalem filtresi/toplamlar, çok borçlu,
 # rol/unvan, DocumentArtifact + denetim, istemci önizlemesi TASLAK; controller PII-log statik guard'ı.

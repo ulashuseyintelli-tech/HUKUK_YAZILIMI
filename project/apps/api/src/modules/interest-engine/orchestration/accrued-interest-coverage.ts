@@ -143,7 +143,7 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
 
   // Motor, faizi henüz başlamamış kalemi hesaplamayı reddeder. Bütün anaparanın kayıtlı başlangıcı ödeme gününde ya da sonraysa faiz yoktur.
   if (hasPrincipal && items.every((item) => classifyClaimItemType(item.itemType).category !== 'PRINCIPAL' || (item.interestAccrualStatus === 'ACCRUES' &&
-    item.interestStartDate !== null && item.interestStartDate.toISOString().slice(0, 10) >= scope.day))) return { resolved: true, accruedCents: 0n, claimedCents, interestBearing: true };
+    item.interestStartDate !== null && turkeyCalendarDate(item.interestStartDate) >= scope.day))) return { resolved: true, accruedCents: 0n, claimedCents, interestBearing: true };
 
   const balance = await balances.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db, { excludeCollectionId: scope.excludeCollectionId });
   // Anaparanın tamamı kayıtlı ve denetimi tam faizsizlik beyanı taşıyor: motor çalışmaz, işleyen faiz yoktur.

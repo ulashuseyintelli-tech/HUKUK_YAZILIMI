@@ -68,6 +68,8 @@ describe("AutomaticExpenseSetNotice", () => {
     ["OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED", "Peşin harç matrahı belirlenmedi"],
     ["OPENING_EXPENSE_PRINCIPAL_CONFLICT", "Alacak kayıtları uyuşmuyor"],
     ["INTEREST_RATE_UNAVAILABLE", "Faiz oranı eksik"],
+    ["DUE_CANONICAL_BINDING_AMBIGUOUS", "Alacak kaydının bağı okunamadı"],
+    ["DUE_CANONICAL_CURRENCY_MISMATCH", "Alacak kaydının bağı okunamadı"],
   ])("oluşturulamayan neden (%s): sunucu metni ve neden etiketi görünür, oluşturma düğmesi YOK", async (reasonCode, label) => {
     apiGet.mockResolvedValue(durum([stageGap({ reasonCode, message: "Sunucu nedeni.", creatable: false })], { available: reasonCode !== "EXPENSE_TARGET_MISSING", selectionRequired: false, candidates: [] }));
     render(<AutomaticExpenseSetNotice caseId="case-1" />);
