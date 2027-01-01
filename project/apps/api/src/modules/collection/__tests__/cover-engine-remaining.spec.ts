@@ -17,7 +17,7 @@ function setup(dossier: Dossier, collections: Row[] = [], engine = true, verifie
     collection: { findMany: async () => collections, findFirst: async () => null },
     collectionOverpayment: { findFirst: async () => null }, // sonuçlanmamış fazla ödeme yok
     collectionAllocationHold: { findMany: async () => [] },
-    ledgerAllocation: { findMany: async () => [] },
+    ledgerAllocation: { findMany: async () => [], findFirst: async () => null },
     ledgerEntry: { count: async () => 0, findMany: async () => [], findFirst: async () => null },
     claimItem: { findMany: async () => [] },
     collectionAllocation: { findMany: async () => [] },

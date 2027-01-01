@@ -348,6 +348,26 @@ describeDb('canlı etki sayımı — sentetik kayıtla beklenen sayılar', () =>
     expect(Object.values(added('MAHSUP'))).toEqual([6, 1, 1, 1, 3, 1, 1]);
   });
 
+  it('S14, S49: kapanışı durduran eski defter ödemeleri; tam dağıtılmış ve geri alınmış ödeme durdurmaz', async () => {
+    const baseline = (await count()).KAPANIS;
+    const seed = async (linked: boolean, allocated: number, status: string) => {
+      const caseId = await mkCase();
+      const row = await payment(caseId, linked ? (await collection(caseId)).id : null);
+      const line = await item(caseId, { status });
+      await allocate(row.id, line.id, allocated);
+      return { caseId, row };
+    };
+    await seed(false, 777.43, 'ACTIVE');
+    await seed(false, 500, 'ACTIVE');
+    await seed(true, 777.43, 'CANCELLED');
+    await seed(false, 500, 'CANCELLED'); // iki neden birden: dosya bir kez sayılır
+    await seed(true, 777.43, 'WAIVED');
+    const reversed = await seed(false, 500, 'ACTIVE');
+    await db.ledgerEntry.create({ data: { tenantId, caseId: reversed.caseId, entryType: 'REVERSAL', amount: -777.43, reversesLedgerEntryId: reversed.row.id } });
+    const now = (await count()).KAPANIS;
+    expect(Object.entries(now).map(([label, value]) => value - baseline[label])).toEqual([3, 2, 3, 4]);
+  });
+
   it('S14: müvekkil bağı eksik dosyalar', () => {
     const own = added('MUVEKKIL');
     expect(own).toMatchObject({

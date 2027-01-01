@@ -22,6 +22,9 @@ const UNREADABLE_ADVANCE = 'avans hesabının bakiyesi hareketleriyle karşıla�
 const HELD_SURPLUS = 'borçtan fazla tahsil edilmiş ve ne olacağı sonuçlanmamış tutar var. Tutar yanlış girildiyse ya da dosyada eksik alacak kalemi varsa tahsilatı iptal edip doğru kayıtlarla yeniden girin. ' +
   'Para gerçekten fazla ödendiyse iadesi ya da başka borca sayılması bu sürümde ekrandan kaydedilemiyor; büronun mali yetkilisine başvurun.';
 const UNPLACED_SURPLUS = 'bakiye açıklanamıyor; tahsilatın bir bölümü hiçbir alacak kalemine ya da fazla ödeme kaydına yazılmamış. Mahsup dışında kalan alacak kalemini düzeltin, sonra tahsilatı iptal edip yeniden girin.';
+const ENDED_ITEM_PAID = 'bir tahsilatın sayıldığı alacak kalemi sonradan iptal ya da feragat edilmiş; para istenen bir alacağa karşılık gelmiyor. Tahsilatı iptal edip yeniden girin; tutar kalan alacaklara sayılır. ' +
+  'Dosyada başka alacak kalmadıysa büronun mali yetkilisine başvurun.';
+const UNLINKED_SURPLUS = 'bakiye açıklanamıyor; tahsilat kaydına bağlı olmayan eski bir defter ödemesinin bir bölümü hiçbir alacak kalemine yazılmamış. Bu kaydı düzelten bir ekran yok; defter kaydını büronun mali yetkilisiyle inceleyin.';
 
 /** Dosyayı kapatan bütün statüler. */
 export const isCaseCloseStatus = (status: unknown): boolean => FINANCIAL_CASE_CLOSE_STATUSES.has(String(status)) || INTEREST_GATED_CLOSE_STATUSES.has(String(status));
@@ -40,17 +43,23 @@ async function collectedAmountsExplained(db: Prisma.TransactionClient, tenantId:
 /**
  * Geçerli tahsilatın borca sayılmayan artanı: sonucu belli olmayan fazla ödeme ya da hiç kaydı bulunmayan artık (mahsup dışı kalan kalem
  * varken yalnız tanı olayı yazılır). Kurla sayılan ödemede artan, yuvarlama farkını ayıran kur kaydından okunur. Artan yoksa null.
+ * İptal ya da feragat edilen kalem borç hesabına girmez; ona sayılmış para da karşılıksız kalır.
  */
 async function collectionSurplusProblem(db: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<string | null> {
   if (await db.collectionOverpayment.findFirst({ where: { tenantId, caseId, status: 'HELD', remainingAmount: { gt: 0 } }, select: { id: true } })) return HELD_SURPLUS;
+  if (await db.ledgerAllocation.findFirst({ where: { amount: { gt: 0 }, claimItem: { status: { in: ['CANCELLED', 'WAIVED'] } }, ledgerEntry: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT } }, select: { id: true } })) return ENDED_ITEM_PAID;
   const entries = await db.ledgerEntry.findMany({
-    where: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT, collection: { is: { status: 'CONFIRMED', overpayment: { is: null } } } },
-    select: { amount: true, allocations: { select: { amount: true, debtAmount: true } }, fxConversion: { select: { remainderAmount: true } } },
+    where: {
+      tenantId, caseId, ...LIVE_LEDGER_PAYMENT,
+      OR: [{ collection: { is: { status: 'CONFIRMED', overpayment: { is: null } } } }, { collectionId: null }], // ikincisi: tahsilat kaydı olmayan eski ödeme
+    },
+    select: { collectionId: true, amount: true, allocations: { select: { amount: true, debtAmount: true } }, fxConversion: { select: { remainderAmount: true } } },
   });
-  const unplaced = entries.some((entry) => entry.fxConversion
+  const unplaced = entries.filter((entry) => entry.fxConversion
     ? toCents(Number(entry.fxConversion.remainderAmount)) > 0n
     : toCents(Number(entry.amount)) > entry.allocations.reduce((sum, row) => sum + toCents(debtShareOf(row)), 0n));
-  return unplaced ? UNPLACED_SURPLUS : null;
+  if (unplaced.length === 0) return null;
+  return unplaced.some((entry) => entry.collectionId) ? UNPLACED_SURPLUS : UNLINKED_SURPLUS;
 }
 
 /**

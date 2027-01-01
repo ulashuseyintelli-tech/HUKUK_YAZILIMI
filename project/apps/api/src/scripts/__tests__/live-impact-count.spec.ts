@@ -7,7 +7,7 @@ describe('canlı etki sayımı — üretilen psql dosyası', () => {
   const withoutComments = file.split('\n').filter((line) => !line.startsWith('--') && !line.startsWith('\\')).join('\n');
 
   it('talimattaki sekiz konuyu ve FAIZ / BELGE yayın notlarının istediği iki sayımı kapsar', () => {
-    expect(items.map((item) => item.key)).toEqual(['ORAN', 'ORAN_HESAP', 'BAKIYE', 'IPTAL', 'ESKI_TAHSILAT', 'MAHSUP', 'MUVEKKIL', 'TK21', 'CELISKILI_FAIZ', 'FAIZ_DURUS', 'KART_KALEM']);
+    expect(items.map((item) => item.key)).toEqual(['ORAN', 'ORAN_HESAP', 'BAKIYE', 'IPTAL', 'ESKI_TAHSILAT', 'MAHSUP', 'KAPANIS', 'MUVEKKIL', 'TK21', 'CELISKILI_FAIZ', 'FAIZ_DURUS', 'KART_KALEM']);
   });
 
   it('her ölçüt sabit ad ve tek sayımdır; sütun değeri döndüren ölçüt yazılamaz', () => {
