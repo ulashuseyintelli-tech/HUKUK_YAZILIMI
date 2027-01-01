@@ -31,7 +31,7 @@ import {
   requirePortalAccountScope,
   requirePortalOfficeAccess,
 } from "./portal-office-scope";
-import { hidePortalDocumentFinance, hidePortalMessageFinance } from "../work-scope-permission/portal-finance-text";
+import { assertPortalMessageFinanceVisible, hidePortalDocumentFinance, hidePortalMessageFinance } from "../work-scope-permission/portal-finance-text";
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
@@ -1700,8 +1700,10 @@ export class PortalService {
         ? await requirePortalOfficeAccess(tx, tenantId, readerId, clientId, this.portalAuthority(readerId, tenantId, tx))
         : undefined;
       const where = { id: messageId, clientId, tenantId, senderType };
-      const message = await tx.portalMessage.findFirst({ where, select: { id: true, caseId: true } });
+      const message = await tx.portalMessage.findFirst({ where, select: { id: true, caseId: true, content: true } });
       if (!message || (access && !isPortalRowVisible(access, message.caseId))) throw new NotFoundException("Mesaj bulunamadı");
+      // S40-A: metnini göremeyen kişi iletiyi açmış sayılmaz.
+      if (reader.type === "OFFICE") await assertPortalMessageFinanceVisible(tx, tenantId, readerId, clientId, message.content);
       if (reader.type === "CLIENT") {
         const account = await tx.clientPortalUser.findFirst({
           where: { id: readerId, clientId, isActive: true, client: { tenantId } }, select: { id: true },

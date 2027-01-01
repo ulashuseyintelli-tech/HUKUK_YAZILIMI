@@ -19,7 +19,7 @@ import { CredentialRecoveryRateLimitGuard } from '../../auth/guards/credential-r
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PortalLoginRateLimitGuard } from '../../auth/guards/login-rate-limit.guard';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
-import { CLIENT_FINANCE_HIDDEN_NOTICE } from '../../work-scope-permission/client-finance-scope';
+import { CLIENT_FINANCE_HIDDEN_NOTICE, CLIENT_FINANCE_SCOPE_DENIED } from '../../work-scope-permission/client-finance-scope';
 import { ClientFinancialDisclosurePortalService } from '../client-financial-disclosure-portal.service';
 import { PortalAuthGuard } from '../portal-auth.guard';
 import { PortalController } from '../portal.controller';
@@ -165,5 +165,42 @@ dbDescribe('S40-A — portal mali metni müvekkilin mali iznine bağlıdır (HTT
       ['Kimlik', 'kimlik.pdf', null, false], ['777,43 TL dekont', 'belge-1.pdf', 'Açıklama', false],
       ['Evrak', 'banka-dekontu-777,43-TL.PDF', null, false], ['Evrak', 'evrak.pdf', 'Tahsilat 777,43 TL', false],
     ]);
+  });
+
+  it('bitişik, alt çizgili ya da noktalı kuruşlu belge adı da mali sayılır; mali olmayan ad açık kalır', async () => {
+    const hidden = ['Hesap_Ozeti_777.43.pdf', 'hesap-ozeti.pdf', 'HesapOzeti.pdf', 'BankaDekontu777.43.pdf', 'GarantiDekont.pdf', 'EFTDekontu.pdf', 'Banka_Hesap_Hareketleri.pdf', '777.43.pdf'];
+    const open = ['Kimlik_Fotokopisi.pdf', 'VekaletnameSureti.pdf', 'Tebligat_12.05.2026.pdf', 'Tutanak-2025.11.pdf'];
+    const rows = new Map<string, string>();
+    for (const name of [...hidden, ...open]) rows.set(await document(name, name), name); // başlık yazılmazsa başlık da dosya adıdır
+    const shownTo = async (who: string) => (await get(who, '/admin/documents/pending').expect(200)).body.filter((doc: any) => rows.has(doc.id));
+    const seen = await shownTo(clerk);
+    expect(seen.map((doc: any) => [rows.get(doc.id), doc.title, doc.fileName, doc.contentHidden])).toEqual([
+      ...hidden.map((name) => [name, CLIENT_FINANCE_HIDDEN_NOTICE, 'belge.pdf', true]), ...open.map((name) => [name, name, name, undefined]),
+    ]);
+    expect((await shownTo(permitted)).map((doc: any) => doc.fileName)).toEqual([...hidden, ...open]);
+  });
+
+  it('okundu: metni gizli iletide kayıt yazılmaz ve neden açıkça söylenir; izinli kişi ve mali olmayan ileti eskisi gibidir', async () => {
+    const read = (who: string, id: string) => http(app.getHttpServer()).post(`/portal/admin/messages/${clientId}/${id}/read`).set('x-test-actor-id', who);
+    const state = async (id: string) => [(await db.portalMessage.findUniqueOrThrow({ where: { id } })).isRead, await db.auditLog.count({ where: { tenantId, entityType: 'PortalMessage', entityId: id } })];
+    const denied = await read(clerk, ids.money).expect(403);
+    expect(denied.body).toMatchObject(CLIENT_FINANCE_SCOPE_DENIED);
+    expect(await state(ids.money)).toEqual([false, 0]);
+    await read(clerk, 'bulunmayan-ileti').expect(404);
+    await read(clerk, ids.plain).expect(201);
+    expect(await state(ids.plain)).toEqual([true, 1]);
+    await read(permitted, ids.money).expect(201);
+    expect(await state(ids.money)).toEqual([true, 1]);
+    await read(clerk, ids.money).expect(403); // başkasının okuması metni ona açmaz
+  });
+
+  it('yazışma: "kalan" ya da "alacak" yanındaki çıplak sayı da mali sayılır', async () => {
+    const hidden = ['Dosyada kalan 77743 göründü, doğru mu?', 'Kalan alacağım 777.43 mü?'];
+    const open = ['Dosyada kalan 2 evrak ne zaman hazır olur?', 'Duruşma 12.05 günü saat 14.30 mu?'];
+    const mine: string[] = [];
+    for (const text of [...hidden, ...open]) mine.push(await message(clientId, 'CLIENT', text));
+    const texts = async (who: string) => (await get(who, `/admin/messages/${clientId}`).expect(200)).body.messages.filter((row: any) => mine.includes(row.id)).map((row: any) => row.content);
+    expect(await texts(clerk)).toEqual([...hidden.map(() => CLIENT_FINANCE_HIDDEN_NOTICE), ...open]);
+    expect(await texts(permitted)).toEqual([...hidden, ...open]);
   });
 });
