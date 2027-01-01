@@ -40,7 +40,7 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
     await tx.$queryRaw`SELECT set_config('f03.app_role', ${role}, true)`;
     await tx.$executeRawUnsafe(sql('f03-rights-r06.sql'));
   });
-  const run = async (statements: string) => { for (const line of statements.split('\n').filter(Boolean)) await db.$executeRawUnsafe(line); };
+  const run = async (statements: string) => { for (const line of statements.split('\n').filter((row) => row.startsWith('REVOKE '))) await db.$executeRawUnsafe(line); };
   /** Rolün BÜTÜN tablolardaki sütun hakları ile tablo ve sıra hakları, veritabanı kataloğundan. */
   const actual = async () => (await db.$queryRaw<{ item: string }[]>`
     SELECT c.relname || '.' || a.attname || ':' || o.name AS item
@@ -84,6 +84,8 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
 
   it('dosyanın başında owner izni şartı yazar; hiçbir betik, paket komutu ya da kaynak onu çalıştırmaz', () => {
     expect(sql('f03-rights-r06-ek.sql').split('\n')[0]).toBe('-- OWNER İZNİ OLMADAN ÇALIŞTIRILMAZ');
+    // Çıktı doğrudan çalıştırılacak geri alma dosyasıdır: -q olmadan araya komut adları girer
+    expect(sql('f03-rights-r06-ek.sql')).toContain('--   psql -q -v ON_ERROR_STOP=1 -At -o ek-hak-geri-al-<tarih-saat>.sql ');
     for (const file of ['f03-rights-r06.sql', 'f03-guard-v1.sql']) expect(sql(file)).not.toContain('f03-rights-r06-ek');
     expect(readFileSync(resolve(__dirname, '../../../package.json'), 'utf8')).not.toContain('f03-rights-r06-ek');
   });
@@ -119,7 +121,10 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
     const now = await actual();
     expect(now.filter((item) => !start.includes(item))).toEqual(given.map((right) => `${right.table}.${right.column}:SELECT`).sort());
     expect(start.filter((item) => !now.includes(item))).toEqual([]);
-    expect(await apply('OKUMA')).toBe('');
+    // İkinci koşu hak vermez ve boş liste yerine ilk koşunun dosyasının saklanacağını söyler
+    expect(undo).toMatch(/^REVOKE /);
+    expect(await apply('OKUMA')).toMatch(/^-- Ek haklar daha önce verilmişti; .*O dosyayı saklayın\.\n$/);
+    expect(await actual()).toEqual(now);
 
     for (const path of reads()) expect([path, (await w.get(w.admin, path)).status]).toEqual([path, 200]);
     expect((await w.get(w.admin, reads()[0])).body.sends).toEqual([expect.objectContaining({ state: 'CLOSED', reason: 'Sentetik kapatma' })]);
@@ -181,6 +186,7 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
 
     const before = await actual();
     const extra = await apply('OKUMA_VE_YAZMA');
+    expect(extra).toMatch(/^-- Ek haklar daha önce verilmişti;.*\nREVOKE /);
     const given = named(extra);
     expect((await actual()).filter((item) => !before.includes(item))).toEqual([...given.map((right) => `${right.table}.${right.column}:${right.operation}`), 'OwnerConfirmation_sequence_seq:USAGE'].sort());
     expect([...new Set(given.map((right) => `${right.operation} ${right.table}`))].sort()).toEqual([

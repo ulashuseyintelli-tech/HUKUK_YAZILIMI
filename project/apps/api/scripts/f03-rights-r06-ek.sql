@@ -3,18 +3,44 @@
 -- F03 KISITLI PROFİL — isteğe bağlı EK haklar (r06j, KURULUM madde 2)
 --
 -- Bu dosya sürümün kurulum adımı DEĞİLDİR; hiçbir betik ve migration onu çalıştırmaz. scripts/f03-rights-r06.sql'in verdiği haklara ek
--- olarak, kısıtlı kurulumda bugün 403 (F03_ROLE_DENIED) dönen okumaları açar. Owner iki noktayı bilerek onaylamalıdır:
+-- olarak, kısıtlı kurulumda bugün 403 (F03_ROLE_DENIED) dönen okumaları açar. Owner şu noktaların her birini bilerek onaylamalıdır:
 --   1. Mahsup satırlarının (LedgerAllocation) okunması kararda KAPALI tutulmuştu; bu dosya onu açar.
 --   2. Avans sahibi, mahsup ayrımı, dosya / portal belgelerinin başlığı ve masraf denetim izinin ayrıntısı uygulama rolüne okunur olur.
+--   3. Elle muhasebe fişleri tutarı ve gerekçesiyle görünür. Ayrı kapatılamaz: masraf ödemesi geri alma seçenekleri aynı iki tabloyu okur.
+--   4. Masraf ödemesi geri alma seçenekleri müvekkilin avansını düzeltmeden önceki ve sonraki TUTARIYLA yazar. Dosyanın avans ekranı ise
+--      kısıtlı kurulumda tutarı ve hareketleri göstermemeye devam eder.
+-- Müvekkil ayrımı korunur: sahip okunur olunca, dosyada izinli olunmayan bir müvekkilin avans hareketi varsa dosya düzeyindeki bütün bu
+-- uçlar tam kurulumdaki gibi kapanır (CLIENT_FINANCE_SCOPE_DENIED). Bu koşulu taşımayan eski bir uygulama sürümüne bu dosya uygulanmaz.
 --
--- Kurulum (veritabanı yöneticisiyle, f03-rights-r06.sql'den SONRA). Üç ayar tek oturumda yazılır; son satır geri alma deyimlerini basar,
--- çıktı saklanır:
---   psql -v ON_ERROR_STOP=1 -At -c "SET f03.app_role = '<uygulamanın veritabanı rolü>'" -c "SET f03.owner_izni = '<izin tarihi ve kaydı>'" \
---        -c "SET f03.ek_hak_bolum = 'OKUMA'" -f scripts/f03-rights-r06-ek.sql -c "SELECT current_setting('f03.ek_hak_geri_al')"
+-- AÇILAN UÇLAR (403 iken yanıt verir; otomatik test bütün GET rotalarını tarayıp bu listeyle birebir karşılaştırır)
+--   GET /expense-requests/:id/send-closure                       gönderim kapanışı
+--   GET /expense-requests/:id/payments/reversal-options          masraf ödemesi geri alma seçenekleri (avans tutarıyla)
+--   GET /cases/:caseId/balance/expense-actual-summary            gerçekleşen masraf özeti
+--   GET /cases/:id/finance-summary                               mali özet
+--   GET /cases/:caseId/security-deposits                         teminat listesi
+--   GET /cases/:id/debtor-balances                               borçlu başına bakiye
+--   GET /cases/:id/claim-liability                               borçluların alacak kalemlerinden sorumluluğu
+--   GET /collections/cover/:caseId                               kapak hesabı
+--   GET /collections/check-completion/:caseId                    borcun tahsilatla kapanıp kapanmadığı
+--   GET /interest-engine/case/:caseId/balance                    faizli bakiye hesabı
+--   GET /interest-engine/case/:caseId/balance/display            faizli bakiye görünümü
+--   GET /reports/case-debt/:caseId                               dosya borç raporu
+--   GET /accounting-journal/cases/:caseId/manual-adjustments     elle muhasebe fişleri (tutar ve gerekçe)
+-- İÇERİĞİ DEĞİŞEN UÇLAR (önceden de yanıt veriyordu; "mahsup doğrulanamadı" yerine hesaplanan tutarları yazar)
+--   GET /cases/:id/calculation-summary                           hesap özeti (kalan borç, faiz, vekâlet ücreti)
+--   GET /interest-engine/case/:caseId/balance/display/shadow-diff   iki hesabın karşılaştırması
+-- Ayrıca çevrilmiş ödemeli dosyada hesap kaydı (kur dayanağı) yazılabilir olur.
+--
+-- Kurulum (veritabanı yöneticisiyle, f03-rights-r06.sql'den SONRA). Üç ayar tek oturumda yazılır. Çıktı dosyası geri alma betiğidir, olduğu
+-- gibi çalışır; her koşuda YENİ ad verilir (psql var olan dosyanın üzerine yazar) ve hepsi saklanır:
+--   psql -q -v ON_ERROR_STOP=1 -At -o ek-hak-geri-al-<tarih-saat>.sql -c "SET f03.app_role = '<uygulamanın veritabanı rolü>'" \
+--        -c "SET f03.owner_izni = '<izin tarihi ve kaydı>'" -c "SET f03.ek_hak_bolum = 'OKUMA'" -f scripts/f03-rights-r06-ek.sql \
+--        -c "SELECT current_setting('f03.ek_hak_geri_al')"
+-- Geri alma (birden çok koşu varsa hepsinin dosyası):
+--   psql -1 -v ON_ERROR_STOP=1 -f ek-hak-geri-al-<tarih-saat>.sql
 --
 -- Bölümler:
---   OKUMA            gönderim kapanışı, masraf ödemesi geri alma seçenekleri, kapak, dosya borç raporu, mali özet (bakiye), gerçekleşen
---                    masraf özeti, teminat listesi ve çevrilmiş ödemeli dosyada hesap kaydının kur dayanağı.
+--   OKUMA            yukarıdaki uçlar ve çevrilmiş ödemeli dosyada hesap kaydının kur dayanağı.
 --   OKUMA_VE_YAZMA   üstekiler + belge metni onayı, takvim onayı ve teminat kaydının veritabanı hakkı. Bu hak TEK BAŞINA hiçbir ekranı açmaz:
 --                    uygulamanın kısıtlı profil listesi bu yazmaları ayrıca reddeder (F03_READ_ONLY; takvim onayında 409). Ürün kararı
 --                    verilip o liste değişene kadar yalnız OKUMA yeterlidir.
@@ -22,7 +48,8 @@
 --
 -- Hiçbir tabloda DELETE / TRUNCATE, hiçbir defter ve denetim tablosunda UPDATE vermez; rolde böyle bir hak zaten varsa hiçbir hak
 -- verilmeden durur. Dosya tek deyimdir: bir denetim tutmazsa bütünüyle geri alınır. Yeniden çalıştırılabilir; ikinci koşu yeni hak vermez.
--- Geri alma listesi yalnız bu koşunun verdiği haklardır: rolde önceden bulunan hak geri alınmaz.
+-- Geri alma listesi yalnız bu koşunun verdiği haklardır: rolde önceden bulunan hak geri alınmaz. Haklar önceki bir koşuda verilmişse çıktı
+-- bunu yazar ve uyarı verir: o hakları geri alacak satırlar yalnız önceki koşunun dosyasındadır.
 -- f03-rights-r06.sql yeniden çalıştırılacaksa ÖNCE geri alma deyimleri çalıştırılır; o dosya buradaki bazı tabloları kapalı ister ve durur.
 DO $rights$
 DECLARE
@@ -64,6 +91,8 @@ DECLARE
   target        text;
   columns       text;
   undo          text := '';
+  -- Avans sahibini yalnız bu dosya okunur yapar: okunuyorsa daha önce çalıştırılmıştır
+  repeated      boolean;
 BEGIN
   IF permission IS NULL OR length(permission) < 10 THEN
     RAISE EXCEPTION 'F03_EK_HAK verilmedi: owner izninin tarihi ve kaydı yazılmadı. İzin yoksa bu dosya çalıştırılmaz.';
@@ -78,6 +107,8 @@ BEGIN
   ELSIF NOT has_column_privilege(app_role, 'public."DocumentTextApproval"', 'textKey', 'SELECT') THEN
     RAISE EXCEPTION 'F03_EK_HAK verilmedi: % rolünde sürümün kendi hakları yok. Önce f03-rights-r06.sql çalıştırın.', app_role;
   END IF;
+
+  repeated := has_any_column_privilege(app_role, 'public."BalanceLedgerOwner"', 'SELECT');
 
   FOREACH item IN ARRAY extra_rights LOOP
     part := string_to_array(item, '|');
@@ -110,7 +141,11 @@ BEGIN
     END IF;
   END LOOP;
 
+  IF repeated THEN
+    RAISE WARNING 'F03_EK_HAK daha önce verilmiş. Bu koşunun geri alma listesi önceki hakları İÇERMEZ; önceki koşunun geri alma dosyasını saklayın.';
+    undo := '-- Ek haklar daha önce verilmişti; onları geri alan satırlar burada YOKTUR, önceki koşunun geri alma dosyasındadır. O dosyayı saklayın.' || chr(10) || undo;
+  END IF;
   PERFORM set_config('f03.ek_hak_geri_al', undo, false);
-  RAISE NOTICE 'F03_EK_HAK (%) verildi. Uygulama rolü: %. Owner izni: %. Geri alma: %', section, app_role, permission, coalesce(nullif(undo, ''), 'yeni hak yok');
+  RAISE NOTICE 'F03_EK_HAK (%) verildi. Uygulama rolü: %. Owner izni: %. Geri alma: %', section, app_role, permission, undo;
 END
 $rights$;

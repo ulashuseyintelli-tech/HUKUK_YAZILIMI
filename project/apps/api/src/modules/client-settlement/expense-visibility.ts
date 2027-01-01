@@ -248,7 +248,7 @@ async function assertExpensesVisible(
     throw new ForbiddenException(denied);
   }
   if (!cases || !actorUserId) return; // aktör yoksa kapsam yukarıda zaten 403 verdi
-  // Kısıtlı profil satırın kaynağını ve yazanını okuyamaz: orada her hareket sayılır, yalnız dosya bağı geçer (kısıtlayıcı yön).
+  // Kısıtlı profil satırın kaynağını ve yazanını okuyamaz: orada her hareket sayılır, yalnız dosya bağı geçer (kısıtlayıcı yön). Ek hak dosyası bu sütunları açsa da sıkı ölçü kalır.
   const manual: Prisma.BalanceLedgerWhereInput = {
     tenantId, caseBalance: { case: { AND: [{ tenantId }, cases] } },
     ...(limited ? {} : { NOT: { OR: [{ source: { startsWith: 'expense_request:' } }, { source: { startsWith: 'expense_payment:' } }] } }),
