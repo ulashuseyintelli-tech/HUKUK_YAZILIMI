@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
-import { BLANK_EXECUTION_NUMBER, executionOfficeAccount } from "../template-engine/document-party";
+import { BLANK_EXECUTION_NUMBER, executionOfficeAccount, hasVisibleText } from "../template-engine/document-party";
 import { formatLawyerTitled } from "../template-engine/template-case-classification";
 import { letterParts, letterText, RECEIVABLE_SEIZURE_LETTER, SALE_REQUEST_LETTER, SEIZURE_LETTERS, type SaleAssetKind, type SeizureTarget } from "../template-engine/enforcement-letter-texts";
 import { garnishedRights, GARNISHMENT_LETTERS, garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
@@ -218,7 +218,7 @@ export class TemplateService {
       ...this.amountValues(data),
       "alacaklı adresi": this.creditorAddresses(data),
       araç: String(targetDetails.plate),
-      taşınmaz: typeof targetDetails.description === "string" && targetDetails.description.trim() ? `${targetDetails.description.trim()} taşınmaz` : "taşınmaz",
+      taşınmaz: hasVisibleText(targetDetails.description) ? `${targetDetails.description.trim()} taşınmaz` : "taşınmaz",
     };
 
     return {
@@ -640,6 +640,8 @@ export class TemplateService {
     ] : [];
 
     return {
+      // Bölüm başlığı sayfanın son satırı olmaz. Başlık ile tablo bölünmez blok yapılmaz: bir sayfayı aşan blok PDF'ten düşer
+      pageBreakBefore: (node, followingNodesOnPage) => node.style === "label" && followingNodesOnPage.length === 0,
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
@@ -657,7 +659,7 @@ export class TemplateService {
         { text: letterParts(RECEIVABLE_SEIZURE_LETTER.request, values) },
         { text: "\n\n" },
 
-        // Haciz Konulacak Dosya Bilgileri
+        // Haciz Konulacak Dosya Bilgileri; başlık ayrı kalırsa pageBreakBefore onu tablosunun sayfasına taşır
         { text: "HACİZ KONULACAK DOSYA BİLGİLERİ:", style: "label" },
         {
           table: {

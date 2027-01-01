@@ -6,7 +6,7 @@ import { assertCaseOutputAllowed, findIlamRecordWarning, hasPendingInterestDecla
 import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
-import { assertActiveClaim, resolveDocumentAmounts } from './document-amounts';
+import { assertActiveClaim, assertRemainingDebt, resolveDocumentAmounts } from './document-amounts';
 import { CalculationRecordService } from '../interest-engine/calculation-record/calculation-record.service';
 import { keepAmountsCalculation, readCaseDocumentAmounts, type CaseDocumentAmounts } from './case-document-amounts';
 import { resolveClientAddress } from '../client/client-address-resolver';
@@ -100,12 +100,16 @@ export function isCaseProceedingTemplate({ code, category }: { code: string; cat
   return ['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(code);
 }
 
+const isEnforcementCategory = (category: unknown): boolean => ['HACIZ_MUZEKKERESI', 'SATIS_ILANI'].includes(String(category));
+/** Borç isteyen haciz ya da satış şablonu; aynı türde saklanan haczin kaldırılması yazısı borç bitince de gerekir. */
+const demandsRemainingDebt = ({ code, category }: StoredTemplate): boolean => isEnforcementCategory(category) && !/FEK|KALDIR/i.test(code);
+
 /**
  * Kayıtlı haciz ve satış şablonunun metni onay listesinde değildir; içeriği kesin belge sayılmasın diye taslak ibaresiyle verilir
  * (S5-A, S44-A). Öteki şablonda null.
  */
 /// <remarks>Çağrıldığı yerler: DocumentTemplateService.generateDocument(), DocumentController.previewTemplate().</remarks>
-export const storedTemplateDraftNotice = (category: unknown): string | null => (['HACIZ_MUZEKKERESI', 'SATIS_ILANI'].includes(String(category)) ? PREVIEW_NOTICE : null);
+export const storedTemplateDraftNotice = (category: unknown): string | null => (isEnforcementCategory(category) ? PREVIEW_NOTICE : null);
 
 /** Üretilecek kayıtlı şablon. */
 interface StoredTemplate {
@@ -354,6 +358,7 @@ export class DocumentTemplateService {
     if (template) {
       assertAmountsFit(template.templateContent, amounts);
       assertFxValuesKnown(template.templateContent, amounts);
+      if (printsAmounts(template.templateContent) && demandsRemainingDebt(template)) assertRemainingDebt(amounts);
     }
     // Yalnız başlangıç günü basan şablonda okunur: belge türü belirsiz dosya öteki şablonları durdurmaz
     const startDays = !template || template.templateContent.includes('interestStartDate')
