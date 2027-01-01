@@ -17,7 +17,8 @@
  * Dayanak: RECEIVABLE-GOVERNANCE REC-FX-002 (yetkili kur sözleşmesi olmadan çevirme yok), REC-FEE-003 (eksik hukuki /
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
-import { principalRequiredFor, type CasePrincipal } from './case-principal';
+import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
+import { principalRequiredFor, readCasePrincipal, type CaseDebtDue, type CaseDebtItem, type CasePrincipal } from './case-principal';
 
 import type { OpeningExpenseEmailNotSentStatus } from './opening-expense-email-outcome';
 
@@ -197,6 +198,27 @@ export function describePrincipalGap(basis: Pick<CasePrincipal, 'state' | 'debtL
     remedy: 'Önce asıl alacağı kaydedin ya da masraf talebini kalemleri elle girerek oluşturun.',
     requiredInfo: ['Asıl alacak tutarı (TL)'],
   };
+}
+
+/**
+ * Açılış setinin matrahı ve matrahın para birimi kararı. Borç satırının dövizi kararı tek başına veriyorsa, kalemle bağı uyuşmasa da
+ * neden döviz gerekçesidir; öteki uyuşmazlık okuyucunun kendi hatasıyla (409) durur.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase(), loadOpeningExpenseRequirement()</remarks>
+ */
+export function readOpeningBasis<D extends CaseDebtDue>(caseItem: {
+  id?: string; currency?: string | null; principalAmount?: unknown; dues?: D[]; claimItems?: CaseDebtItem[];
+}): { basis: OpeningExpenseBasisDecision; principal: CasePrincipal<D> } {
+  const decide = (currencies: OpeningExpenseBasisInput['basisRecordCurrencies']) => evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: currencies });
+  try {
+    const principal = readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
+    return { basis: decide(principal.currencies), principal };
+  } catch (error) {
+    const currencies = (caseItem.dues ?? []).filter((due) => (due.type ?? 'PRINCIPAL') === 'PRINCIPAL').map((due) => due.currency);
+    const basis = decide(currencies);
+    if (!(error instanceof DueCanonicalViewUnsafeError) || basis.calculable) throw error;
+    return { basis, principal: { state: 'CONFLICT', principal: 0, dues: [], currencies, debtLabels: [] } };
+  }
 }
 
 const PRINCIPAL_GAP_CODES = { UNDECIDED: OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED, CONFLICT: OPENING_EXPENSE_PRINCIPAL_CONFLICT } as const;

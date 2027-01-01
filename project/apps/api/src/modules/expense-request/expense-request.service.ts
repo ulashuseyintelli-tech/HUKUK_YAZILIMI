@@ -63,7 +63,7 @@ import { INTEREST_RATE_UNAVAILABLE_CODE } from '@/modules/interest-engine/rates/
 import { InterestTypeCode } from '@/modules/interest-engine/types/domain.types';
 import { incompleteSuggestionConflictBody, loadIncompleteSuggestion } from '@/modules/cost-package/cost-package-basis';
 import { isOfficialTariffItem, staleOfficialItems } from '@/modules/cost-package/cost-package-official-items';
-import { loadCasePrincipal, readCasePrincipal, type CasePrincipal } from './case-principal';
+import { loadCasePrincipal, type CasePrincipal } from './case-principal';
 import {
   buildExpenseEmailAcceptedOutcome,
   buildExpenseEmailNotResentOutcome,
@@ -76,7 +76,7 @@ import {
   OpeningExpenseEmailReasonCode,
 } from './opening-expense-email-outcome';
 import {
-  evaluateOpeningExpenseBasis,
+  readOpeningBasis,
   openingInterestUnavailable,
   OpeningExpenseAutomationStatus,
   OpeningExpenseBasisDecision,
@@ -1285,8 +1285,7 @@ export class ExpenseRequestService {
       throw new NotFoundException('Takip bulunamadı');
     }
 
-    const principal = readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
-    const basis = evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: principal.currencies });
+    const { basis, principal } = readOpeningBasis(caseItem);
     if (!basis.calculable) return basis;
     const caseType = feeCaseTypeOfCase(caseItem);
     const message = this.missingTariffMessage(() => this.expenseCalculator.calculateOpeningExpenses({
@@ -1700,8 +1699,7 @@ export class ExpenseRequestService {
     // Peşin harç TL tarifesi oranıdır: matrahı oluşturan tutarlar TL değilse hesaplanamaz (kur / matrah sözleşmesi yok).
     // Eksik tutar 0 sayılmaz ve talep tamamlanmış gibi kayda geçmez (PENDING talep muhasebe günlüğüne de yazılır,
     // UYAP kapısını kilitler) → hiçbir kayıt yazılmadan gerekçesiyle reddedilir.
-    const principal = readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
-    const basis = evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: principal.currencies });
+    const { basis, principal } = readOpeningBasis(caseItem);
     const refuse = ({ calculable: _calculable, reasonCode, ...detail }: OpeningExpenseBasisNotCalculable) => new ConflictException({ code: reasonCode, ...detail });
     if (!basis.calculable) throw refuse(basis);
 

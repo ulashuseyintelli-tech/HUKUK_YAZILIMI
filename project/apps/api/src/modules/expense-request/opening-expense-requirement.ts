@@ -24,11 +24,12 @@
 import type { PrismaClient } from '@prisma/client';
 import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
 import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
-import { CASE_DEBT_ITEM_SELECT, readCasePrincipal, type CaseDebtDue, type CaseDebtItem, type CasePrincipal } from './case-principal';
+import { CASE_DEBT_ITEM_SELECT, type CaseDebtDue, type CaseDebtItem } from './case-principal';
 import { loadExpenseTargetStatus } from './expense-target';
 import {
   evaluateOpeningExpenseBasis,
   openingPrincipalGap,
+  readOpeningBasis,
   OPENING_EXPENSE_TARIFF_CURRENCY,
   type OpeningExpenseBasisDecision,
   type OpeningExpenseNotCalculableItem,
@@ -148,14 +149,14 @@ export function openingExpenseBlocksExpenseGate(requirement: OpeningExpenseRequi
 function openingBasisOfRequirement(caseItem: Parameters<typeof feeCaseTypeOfCase>[0] & {
   currency?: string | null; principalAmount?: unknown; dues: CaseDebtDue[]; claimItems: CaseDebtItem[];
 }): OpeningExpenseBasisDecision {
-  let principal: CasePrincipal;
+  let read: ReturnType<typeof readOpeningBasis>;
   try {
-    principal = readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
+    read = readOpeningBasis(caseItem);
   } catch (error) {
     if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
-    return evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: caseItem.dues.map((due) => due.currency) });
+    return evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: [] });
   }
-  const basis = evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: principal.currencies });
+  const { basis, principal } = read;
   if (!basis.calculable || (principal.state !== 'UNDECIDED' && principal.state !== 'CONFLICT')) return basis;
   return openingPrincipalGap(principal, feeCaseTypeOfCase(caseItem)) ?? basis;
 }

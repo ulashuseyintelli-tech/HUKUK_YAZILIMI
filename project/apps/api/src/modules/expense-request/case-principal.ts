@@ -71,7 +71,7 @@ export function principalRequiredFor(feeCaseType: string): boolean {
  * Borç satırlarından biri kaleme bağlı değilken bağlı olmayan kalem de varsa ikisi aynı alacağı gösterebilir: tutarlar eşitse bir kez
  * sayılır, farklıysa CONFLICT döner. Dosya kartındaki özet yalnız hiç asıl alacak kaydı yokken okunur. Hesap ve yazım yapmaz.
  *
- * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() / evaluateOpeningExpenseBasisForCase(), loadOpeningExpenseRequirement(), loadCasePrincipal()</remarks>
+ * <remarks>Çağrıldığı yerler: readOpeningBasis() (opening-expense-basis.ts), loadCasePrincipal()</remarks>
  */
 export function readCasePrincipal<D extends CaseDebtDue>(
   row: { id?: string; principalAmount?: unknown },
