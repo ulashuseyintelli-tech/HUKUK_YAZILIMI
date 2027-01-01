@@ -41,6 +41,10 @@ const REASON_LABEL: Record<string, string> = {
   OPENING_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
   EXPENSE_CLOSED_CASE_REASON_REQUIRED: "Gerekçe gerekli",
   TARIFF_ITEM_MISSING: "Tarife kayıtlı değil",
+  OPENING_EXPENSE_PRINCIPAL_MISSING: "Asıl alacak kayıtlı değil",
+  OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED: "Peşin harç matrahı belirlenmedi",
+  OPENING_EXPENSE_PRINCIPAL_CONFLICT: "Alacak kayıtları uyuşmuyor",
+  INTEREST_RATE_UNAVAILABLE: "Faiz oranı eksik",
   AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE: "Beklenmeyen hata",
 };
 
