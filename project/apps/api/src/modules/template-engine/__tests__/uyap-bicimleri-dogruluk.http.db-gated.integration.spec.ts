@@ -189,7 +189,7 @@ describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () =
     const govde = async (yol: string) => {
       const res = await get(yol).responseType('blob');
       const ham = res.body as Buffer;
-      const text = ham.subarray(0, 4).toString('latin1') === '%PDF' ? readableDocumentText(ham) : ham.subarray(0, 2).toString('latin1') === 'PK' ? new AdmZip(ham).readAsText('word/document.xml').replace(/<[^>]*>/g, '') : ham.toString('utf8');
+      const text = ham.subarray(0, 4).toString('latin1') === '%PDF' ? readableDocumentText(ham) : ham.subarray(0, 2).toString('latin1') === 'PK' ? Array.from(new AdmZip(ham).readAsText('word/document.xml').matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (m) => m[1]).join('') : ham.toString('utf8');
       return { durum: res.status, text: text.replace(/\s+/g, '') };
     };
     const yollar = ['takip-talebi', 'odeme-emri'].flatMap((tur) => [`/template-engine/${tur}/case/${id}`, ...['pdf', 'word', 'xml', 'udf'].map((bicim) => `/template-engine/case/${id}/${bicim}?type=${tur}`)]);
