@@ -15,6 +15,12 @@ describe('belgeye basılan isteğin karşılaştırılması', () => {
     ['yolun ve dayanak belgenin yazım biçimi', istek([kalem()], { dayanak: { 'dayanak belge': 'Mahkeme ilamı, 1. Asliye' } }), istek([kalem()], { yol: 'İLAMSIZ  takip, HACİZ', dayanak: { 'dayanak belge': 'mahkeme İLAMI, 1.asliye' } })],
     ['boş vadenin yazılması', istek(iki), istek([iki[0], kalem({ ozet: 'b', vade: '2026-06-01' })])],
     ['aynı açıklamalı kalemlerden boş vadenin yazılması', istek([kalem({ vade: '2026-05-01' }), kalem()]), istek([kalem({ vade: '2026-06-01' }), kalem({ vade: '2026-05-01' })])],
+    ['aynı açıklamaya bir satırın daha eklenmesi ya da çıkması', istek([kalem({ ozet: 'a' }), kalem({ ozet: 'b', tutar: 5 }), kalem({ ozet: 'b' })]), istek([kalem({ ozet: 'a' }), kalem({ ozet: 'a', tutar: 5 }), kalem({ ozet: 'b' })])],
+    ['düzenleyeni belirsiz çekte düzenleyenin yazılması', istek([kalem()], { tazminatSorumlulari: [[]] }), istek([kalem()], { tazminatSorumlulari: [['x']] })],
+    ['bilinen düzenleyenin yanına borçlu eklenince belirsizleşmesi', istek([kalem()], { tazminatSorumlulari: [['x', 'y']] }), istek([kalem()], { tazminatSorumlulari: [[]], tazminatOlasi: ['x', 'y', 'z'] })],
+    ['çeklerden birinin düzenleyeninin yazılması', istek([kalem()], { tazminatSorumlulari: [[], ['x']] }), istek([kalem()], { tazminatSorumlulari: [['x'], ['y']] })],
+    ['öteki senetlerin sırası ve boş alanının tamamlanması', istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [{ tur: 'SENET', tutar: 5 }, { tur: 'SENET', tutar: 5, vade: '2026-08-01' }] }), istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [{ tur: 'SENET', tutar: 5, vade: '2026-08-01' }, { tur: 'SENET', tutar: 5, vade: '2026-09-01' }] })],
+    ['öteki senetleri basmayan biçim', istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [{ tur: 'SENET', tutar: 5 }] }), istek([kalem()], { senet: { tur: 'SENET' } })],
     ['tazminat bilgisi yalnız bir tarafta', istek([kalem()], { tazminatSorumlulari: [['x']] }), istek([kalem()])],
   ])('fark değildir: %s', (_ad, once, bugun) => {
     expect(filingRequestDifferences(once, bugun)).toEqual([]);
@@ -28,6 +34,11 @@ describe('belgeye basılan isteğin karşılaştırılması', () => {
     ['yalnız toplam', istek([kalem()]), istek([kalem()], { toplam: { tutar: 1100, paraBirimi: 'TRY' } }), 'istenen toplam (takip talebi: 1.000,00 TRY; bugün: 1.100,00 TRY)'],
     ['takip günü', istek([kalem()]), istek([kalem({ tutar: 5 })], { takipGunu: '2026-08-16' }), 'takip günü (takip talebi: 15.08.2026; bugün: 16.08.2026)'],
     ['tazminattan sorumlu borçlu', istek([kalem()], { tazminatSorumlulari: [['x']] }), istek([kalem()], { tazminatSorumlulari: [['x', 'y']] }), 'çek tazminatından sorumlu tutulan borçlu'],
+    ['düzenleyenin başka kişi olması', istek([kalem()], { tazminatSorumlulari: [['x']] }), istek([kalem()], { tazminatSorumlulari: [['y']] }), 'çek tazminatından sorumlu tutulan borçlu'],
+    ['bilinen düzenleyenin artık düzenleyen olamaması', istek([kalem()], { tazminatSorumlulari: [['x']] }), istek([kalem()], { tazminatSorumlulari: [[]], tazminatOlasi: ['y'] }), 'çek tazminatından sorumlu tutulan borçlu'],
+    ['öteki senedin tutarı', istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [{ tur: 'SENET', tutar: 5 }] }), istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [{ tur: 'SENET', tutar: 6 }] }), 'senet ya da çek listesi'],
+    ['ikinci senedin silinmesi', istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [{ tur: 'SENET', tutar: 5 }] }), istek([kalem()], { senet: { tur: 'SENET' }, digerSenetler: [] }), 'senet ya da çek listesi'],
+    ['oranların yer değiştirirken üçüncü kalemin aynı açıklamayı alması', istek([kalem({ ozet: 'a' }), kalem({ ozet: 'b', faiz: faiz({ oranlar: [{ oran: 31 }] }) }), kalem({ ozet: 'b', tutar: 5 })]), istek([kalem({ ozet: 'a', faiz: faiz({ oranlar: [{ oran: 31 }] }) }), kalem({ ozet: 'b' }), kalem({ ozet: 'a', tutar: 5 })]), 'hangi kalemin ne kadar'],
     ['oranların eşit tutarlı kalemler arasında yer değiştirmesi', istek([kalem({ ozet: 'a' }), kalem({ ozet: 'b', faiz: faiz({ oranlar: [{ oran: 31 }] }) })]), istek([kalem({ ozet: 'a', faiz: faiz({ oranlar: [{ oran: 31 }] }) }), kalem({ ozet: 'b' })]), 'hangi kalemin ne kadar'],
   ])('farktır, bir kez yazılır: %s', (_ad, once, bugun, beklenen) => {
     expect(filingRequestDifferences(once, bugun)).toEqual([expect.stringContaining(beklenen)]);

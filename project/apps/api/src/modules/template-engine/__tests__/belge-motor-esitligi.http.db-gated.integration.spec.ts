@@ -1195,6 +1195,20 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
           await YENIDEN(caseId);
         });
 
+        it.each<[string, boolean, (caseId: string, ciranta: string) => Promise<unknown>]>([
+          ['rolün keşideci yapılması', true, (caseId) => db.caseDebtor.updateMany({ where: { caseId, role: 'ASIL_BORCLU' }, data: { role: 'KESIDECI' } as never })],
+          ['çekteki boş keşideci adının yazılması', true, async (caseId) => db.caseInstrument.updateMany({ where: { caseId }, data: { drawerName: (await db.caseDebtor.findFirstOrThrow({ where: { caseId, role: 'ASIL_BORCLU' }, include: { debtor: true } })).debtor.name } })],
+          ['cirantanın pasife alınması', true, (_caseId, ciranta) => db.caseDebtor.update({ where: { id: ciranta }, data: { lifecycleStatus: 'PASSIVE' } as never })],
+          ['tek borçlunun yanına ciranta eklenmesi', false, (caseId) => borclu(caseId, 'CIRANTA')],
+        ])('düzenleyeni kayıttan belirlenemeyen çekte %s durdurmaz', async (_ad, cirantali, degistir) => {
+          const caseId = await cekDosyasi();
+          await db.caseDebtor.updateMany({ where: { caseId }, data: { role: 'ASIL_BORCLU' } as never });
+          const ciranta = cirantali ? (await borclu(caseId, 'CIRANTA')).id : '';
+          await YENIDEN(caseId);
+          await degistir(caseId, ciranta);
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        });
+
         it('ara biçimli kayıt: sorumlu borçlu değiştiyse durur, yalnız sorumlu olmayan yeniden aktif edildiyse durmaz', async () => {
           const HEPSI = { 'çek tazminatının istendiği borçlu': 'bütün borçlular' };
           const YALNIZ = { 'çek tazminatının istendiği borçlu': 'yalnız keşideci ile onun avalisti' };
@@ -1317,6 +1331,19 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
           await YENIDEN(caseId);
         });
 
+        it('oranlar yer değişirken üçüncü kalem birincinin açıklamasını alırsa durur; yalnız açıklama taşınırsa durmaz', async () => {
+          for (const oranlar of [[60, 30], [30, 60]]) {
+            const caseId = await mkCase('a', FILED, [sabit(30, '2026-06-01'), sabit(60, '2026-06-01'), sabit(60, '2026-06-01', 500)]);
+            const kayitli = (await db.claimItem.findMany({ where: { caseId } })).sort((a, b) => Number(b.amount) - Number(a.amount) || Number(a.interestRate) - Number(b.interestRate));
+            for (const [index, no] of [1, 2, 2].entries()) await kalemYaz(caseId, { id: kayitli[index].id }, { description: `SNT-${no} no.lu fatura`, sortOrder: index });
+            await YENIDEN(caseId);
+            for (const [index, interestRate] of oranlar.entries()) await kalemYaz(caseId, { id: kayitli[index].id }, { interestRate });
+            await kalemYaz(caseId, { id: kayitli[2].id }, SNT1);
+            if (oranlar[0] === 60) await durur(caseId, [YER]);
+            else expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          }
+        });
+
         it('yalnız açıklamaların düzeltilmesi ya da aynı kalemin silinip yeniden girilmesi durdurmaz', async () => {
           const caseId = await mkCase('a', FILED, [sabit(30, '2026-06-01'), sabit(60, '2026-07-01'), sabit(60)]);
           await YENIDEN(caseId);
@@ -1349,6 +1376,20 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
           expect((await order(caseId)).status).toBe(200);
           expect((await takip(caseId)).status).toBe(200);
           expect(await uyap(caseId, 'odeme-emri')).toEqual([200, 200]);
+        });
+        it('ikinci senet değişir, silinir ya da yenisi eklenirse hepsini basan UDF durur, yalnız ilkini basan XML çıkar', async () => {
+          const caseId = await senetli();
+          const ekle = (amount: number) => db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'SENET', serialNo: '', issueDate: day('2026-02-02'), maturityDate: day('2026-08-02'), drawerName: 'Sentetik Borçlu A.Ş.', amount, currency: 'TRY' } as never });
+          const durdu = { code: 'TAKIP_TALEBI_DEGISTI', farklar: ['senet ya da çek listesi (takip talebinden sonra değişti)'] };
+          const { id } = await ekle(500);
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, expect.objectContaining(durdu)]);
+          expect((await takip(caseId)).status).toBe(200);
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, 200]);
+          await db.caseInstrument.update({ where: { id }, data: { amount: 900 } });
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, expect.objectContaining(durdu)]);
+          expect((await order(caseId)).status).toBe(200);
+          await db.caseInstrument.delete({ where: { id } });
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, expect.objectContaining(durdu)]);
         });
         it('boş olan senet numarasının sonradan yazılması durdurmaz; değişmesi durdurur ve kayda düz yazılmaz', async () => {
           const caseId = await senetli();

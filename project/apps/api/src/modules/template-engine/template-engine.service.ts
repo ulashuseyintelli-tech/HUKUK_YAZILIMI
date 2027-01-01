@@ -974,8 +974,8 @@ export class TemplateEngineService {
       const requestLines = interestLines.length === 0 && interestDemanded && !engine?.stop ? await readInterestLines() : interestLines;
       const penalty = penaltyLiability(claimItems, caseRecord.debtors, penaltyChecks);
       const cambioBankruptcy = isCambioBankruptcy(classificationSource);
-      filingRequest = filingRequestOf({ filed: filed.claims, rows: filedRows, lines: requestLines, kind: selection.kind, executionPath, cambioBankruptcy, courtInfo, fx: fxClaim, ...(penalty ? { liable: penalty.liable } : {}),
-        ...(document.type === 'takip-talebi' || isUyapFileFormat(document.format) ? { uyapParts: { instrument: instrumentInfo, instrumentAmount: Number(instruments[0]?.amount ?? 0) } } : {}),
+      filingRequest = filingRequestOf({ filed: filed.claims, rows: filedRows, lines: requestLines, kind: selection.kind, executionPath, cambioBankruptcy, courtInfo, fx: fxClaim, ...(penalty ? { liable: penalty.liable, possible: penalty.possible } : {}),
+        ...(document.type === 'takip-talebi' || isUyapFileFormat(document.format) ? { uyapParts: { instruments: instrumentInfos.map((info, index) => ({ ...info, amount: Number(instruments[index].amount ?? 0) })), printsAll: document.format !== 'XML' } } : {}),
         ...(document.nafaka ? { nafaka: {
           ...(document.nafaka.monthly ? { aylik: caseRecord.monthlyNafakaAmount ? Number(caseRecord.monthlyNafakaAmount) : null } : {}), ...(document.nafaka.start ? { baslangic: toISO(caseRecord.nafakaStartDate) } : {}),
         } } : {}) });
