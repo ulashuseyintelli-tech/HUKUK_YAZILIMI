@@ -279,8 +279,9 @@ export async function loadCaseOwnership(
     where: { id: caseId, tenantId },
     select: {
       clientId: true,
-      caseClients: { select: { id: true, clientId: true } },
-      expenseRequests: { where: { tenantId }, select: { clientId: true }, distinct: ['clientId'] },
+      // Müvekkiller bu sırayla listelenir (dekont ekranı): satırın veritabanındaki yerine bağlı kalmaz
+      caseClients: { select: { id: true, clientId: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+      expenseRequests: { where: { tenantId }, select: { clientId: true }, distinct: ['clientId'], orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
     },
   });
   if (!file) return null;

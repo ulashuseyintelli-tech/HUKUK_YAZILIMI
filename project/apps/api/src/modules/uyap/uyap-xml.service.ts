@@ -43,6 +43,9 @@ type KalemKaydi = Omit<UyapCheckKalem, 'kalemKodu'> & { itemType: ClaimItemType;
 /** Y-60: XML bir kişiye değil gönderim işlemine verilir. */
 export const UYAP_SUBMISSION_IDENTITY = 'UYAP_SUBMISSION' as const;
 
+/** Aynı anda eklenen satırlar da hep aynı sırayla yazılır. */
+const ADDED_ORDER = [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
+
 @Injectable()
 export class UyapXmlService {
   constructor(
@@ -86,27 +89,29 @@ export class UyapXmlService {
         // C2-I08 E2: adres tek kanonik kaynaktan (resolveClientAddress) — I01/I03 sözleşmesi:
         // yalnız isCurrent=true, isPrimary desc + createdAt asc sıralı.
         caseClients: {
+          orderBy: ADDED_ORDER,
           include: {
             client: {
               include: {
                 addresses: {
                   where: { isCurrent: true },
-                  orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+                  orderBy: [{ isPrimary: 'desc' }, ...ADDED_ORDER],
                 },
               },
             },
           },
         },
-        lawyers: { include: { lawyer: true } },
+        lawyers: { orderBy: ADDED_ORDER, include: { lawyer: true } },
         debtors: { 
           where: { lifecycleStatus: 'ACTIVE' },
+          orderBy: ADDED_ORDER,
           include: { 
             debtor: { include: { debtorAddresses: addressRows(true) } },
             selectedAddress: addressRows(true),
           } 
         },
-        claimItems: true,
-        dues: true, // kalem kaydı olmayan eski dosyada faiz oranı kapısı
+        claimItems: { orderBy: [{ sortOrder: 'asc' }, ...ADDED_ORDER] }, // takip talebiyle aynı sıra
+        dues: { orderBy: ADDED_ORDER }, // kalem kaydı olmayan eski dosyada faiz oranı kapısı
         caseInstruments: { select: { id: true } },
         formType: true,
         mahiyetTipi: true,

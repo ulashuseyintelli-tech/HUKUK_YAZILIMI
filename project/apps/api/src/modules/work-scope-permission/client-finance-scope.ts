@@ -50,10 +50,10 @@ export async function financeClientIds(
 
 /**
  * Bütün mali ilgilileri verilen müvekkillerden olan dosyalar: dosyanın müvekkilleri, masraf talebi olanlar ve avans hareketi olanlar.
- * Dosya ekstresinin müvekkili de sayılır. Müvekkili bilinmeyen dosya eşleşmez (kapalı). Kısıtlı profil hareket sahibini okuyamaz; orada öteki üç iz aranır
- * ve sahibi okunamayan avansın tutarı ile hareketleri dosyayı görene de verilmez (`shared-case-advance.ts`).
+ * Dosya ekstresinin müvekkili de sayılır. Müvekkili bilinmeyen dosya eşleşmez (kapalı). `advanceOwners` kapalıysa (kısıtlı rol hareketin sahibini
+ * okuyamıyor) öteki üç iz aranır ve avansın tutarı ile hareketleri dosyayı görene de verilmez (`shared-case-advance.ts`).
  */
-export function financeCaseWhere(ids: string[]): Prisma.CaseWhereInput {
+export function financeCaseWhere(ids: string[], advanceOwners = !limited): Prisma.CaseWhereInput {
   const known = { clientId: { in: ids } };
   return {
     AND: [
@@ -61,9 +61,23 @@ export function financeCaseWhere(ids: string[]): Prisma.CaseWhereInput {
       { caseClients: { every: known } },
       { expenseRequests: { every: known } },
       { clientStatements: { every: known } },
-      ...(limited ? [] : [{ OR: [{ caseBalance: { is: null } }, { caseBalance: { is: { ledger: { every: { owners: { every: known } } } } } }] }]),
+      ...(!advanceOwners ? [] : [{ OR: [{ caseBalance: { is: null } }, { caseBalance: { is: { ledger: { every: { owners: { every: known } } } } } }] }]),
     ],
   };
+}
+
+/**
+ * Avans hareketinin sahibi aranacak mı? Tam profilde hep. Kısıtlı profilde rolün bugünkü hakkına bakılır: ek hak dosyası
+ * (`scripts/f03-rights-r06-ek.sql`) sahibi ya da hareketin türünü okunur yaptıysa tam profilin koşulu uygulanır. Tür okunuyor ama sahip
+ * okunamıyorsa koşulu veritabanı reddeder ve yanıt kapalı kalır; sahibi bilinmeyen tutar gösterilmez.
+ *
+ * <remarks>Çağrıldığı yerler: isClientFinanceHidden(), financeCaseFilter().</remarks>
+ */
+async function checksAdvanceOwners(db: Db): Promise<boolean> {
+  if (!limited) return true;
+  const [row] = await db.$queryRaw<{ open: boolean }[]>`
+    SELECT has_any_column_privilege('public."BalanceLedgerOwner"', 'SELECT') OR has_column_privilege('public."BalanceLedger"', 'entryKind', 'SELECT') AS "open"`;
+  return row?.open !== false;
 }
 
 /**
@@ -103,12 +117,12 @@ export async function isClientFinanceHidden(
     const cases: Prisma.CaseWhereInput = { AND: [{ tenantId }, subject.cases] };
     // Sayım farkı: `NOT` süzgeci müvekkili boş dosyayı düşürürdü.
     const total = await db.case.count({ where: cases });
-    if (total && (await db.case.count({ where: { AND: [cases, financeCaseWhere(ids)] } })) !== total) return true;
+    if (total && (await db.case.count({ where: { AND: [cases, financeCaseWhere(ids, await checksAdvanceOwners(db))] } })) !== total) return true;
     const unlinked = total ? await caseIdsWithUnlinkedShare(db, tenantId) : [];
     if (unlinked.length && (await db.case.count({ where: { AND: [cases, { id: { in: unlinked } }] } })) && (await lacksAnyClient(db, tenantId, ids))) return true;
   }
   if (!subject.office) return false;
-  // Kısıtlı profilde avans hareketinin, her profilde bağı silinmiş payın sahibi hiçbir dosyada görünmeyen bir müvekkil olabilir → bütün
+  // Kısıtlı profilde (ek hak verilmiş olsa da: hazır ekstre kümelerinin sahibi yine okunamaz) avans hareketinin, her profilde bağı silinmiş payın sahibi hiçbir dosyada görünmeyen bir müvekkil olabilir → bütün
   // müvekkillerin izni aranır.
   const ownerUnreadable = (limited && !!(await db.balanceLedger.findFirst({ where: { tenantId }, select: { id: true } })))
     || (await caseIdsWithUnlinkedShare(db, tenantId)).length > 0;
@@ -188,7 +202,7 @@ export async function financeCaseFilter(db: Db | undefined, tenantId: string, us
   const ids = await financeClientIds(db, tenantId, userId);
   const unlinked = db && ids.length ? await caseIdsWithUnlinkedShare(db, tenantId) : [];
   const closed = db && unlinked.length && (await lacksAnyClient(db, tenantId, ids)) ? [{ id: { notIn: unlinked } }] : [];
-  return { tenantId, AND: [financeCaseWhere(ids), ...closed] };
+  return { tenantId, AND: [financeCaseWhere(ids, db && ids.length ? await checksAdvanceOwners(db) : undefined), ...closed] };
 }
 
 /** Var olan bir dosya süzgecini mali izinle daraltır. */
