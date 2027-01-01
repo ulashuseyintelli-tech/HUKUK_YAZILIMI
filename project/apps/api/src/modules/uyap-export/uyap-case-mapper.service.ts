@@ -118,6 +118,9 @@ function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
   return 'GENEL_HACIZ';
 }
 
+/** Aynı anda eklenen satırlar da hep aynı sırayla yazılır (UyapXmlService ve UyapExportService ile aynı sıra). */
+const ADDED_ORDER = [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
+
 @Injectable()
 export class UyapCaseMapperService {
   constructor(
@@ -144,12 +147,13 @@ export class UyapCaseMapperService {
         // I07: resmi UYAP çıktısı yapısal ClientAddress'i (varsa) OKUR. I01/I03 ile AYNI
         // sözleşme: yalnız isCurrent=true, isPrimary desc sıralı.
         caseClients: {
+          orderBy: ADDED_ORDER,
           include: {
             client: {
               include: {
                 addresses: {
                   where: { isCurrent: true },
-                  orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+                  orderBy: [{ isPrimary: 'desc' }, ...ADDED_ORDER],
                 },
               },
             },
@@ -157,12 +161,13 @@ export class UyapCaseMapperService {
         },
         debtors: {
           where: { lifecycleStatus: 'ACTIVE' },
+          orderBy: ADDED_ORDER,
           include: { debtor: true },
         },
-        lawyers: { include: { lawyer: true } },
-        claimItems: true,
+        lawyers: { orderBy: ADDED_ORDER, include: { lawyer: true } },
+        claimItems: { orderBy: [{ sortOrder: 'asc' }, ...ADDED_ORDER] }, // takip talebiyle aynı sıra
         caseInstruments: { select: { id: true } },
-        dues: true,
+        dues: { orderBy: ADDED_ORDER },
       },
     });
 

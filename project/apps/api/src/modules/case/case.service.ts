@@ -2095,7 +2095,7 @@ export class CaseService {
         } : false,
         collections: { orderBy: [{ date: "desc" }, { id: "desc" }] },
         dues: { orderBy: [{ sortOrder: "asc" }, ...ADDED_ORDER] },
-        claimItems: { orderBy: { sortOrder: "asc" } },
+        claimItems: { orderBy: [{ sortOrder: "asc" }, ...ADDED_ORDER] },
         lifecycleEvents: { orderBy: { createdAt: "desc" }, take: 20 },
         statusHistory: { 
           orderBy: { createdAt: "desc" }, 

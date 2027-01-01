@@ -915,7 +915,7 @@ export class ReportService {
         case: { select: { fileNumber: true } },
         allocations: true,
       },
-      orderBy: { date: 'desc' },
+      orderBy: [{ date: 'desc' }, { id: 'desc' }], // aynı günlü tahsilatlar tahsilat listesiyle aynı sırada
     });
 
     const currency = collectionReportCurrency(collections.map(c => c.currency), filters?.currency);

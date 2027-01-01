@@ -1,7 +1,8 @@
 /**
  * Aynı anda (ya da aynı günle) yazılmış satırların listedeki sırası PostgreSQL'in satır yerine bağlıydı: herhangi bir güncelleme listeyi
  * karıştırıyordu. Burada satırlar kimlik sırasına aykırı eklenir, ölçüden sonra biri güncellenip yeri değiştirilir; liste hep aynı gelmelidir.
- * Ölçülen listeler: dosya grupları, borçlu paneli, tahsilatlar, dekont müvekkilleri, UYAP doğrulama uyarıları ve UYAP iç yapısı.
+ * Ölçülen listeler: dosya grupları, borçlu paneli, tahsilatlar, tahsilat geçmişi raporu, dosya ayrıntısındaki alacak kalemleri, dekont
+ * müvekkilleri, UYAP doğrulama uyarıları, UYAP iç yapısı ve UYAP takip talebi eşleyicisi.
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
@@ -90,6 +91,12 @@ dbDescribe('Aynı anda yazılmış satırlar sabit sırayla listelenir (gerçek 
   it('dosya ayrıntısındaki tahsilatlar', () =>
     stable('Collection', async () => rowIds((await get(`/cases/${caseId}`)).collections), ids('th', [...SORTED].reverse())));
 
+  it('tahsilat geçmişi raporu', () =>
+    stable('Collection', async () => rowIds((await get(`/reports/collection-history?caseId=${caseId}`)).collections), ids('th', [...SORTED].reverse())));
+
+  it('dosya ayrıntısındaki alacak kalemleri', () =>
+    stable('ClaimItem', async () => rowIds((await get(`/cases/${caseId}`)).claimItems), ids('Aal')));
+
   it('dekont listesindeki müvekkiller', () =>
     stable('CaseClient', async () => (await get(`/cases/${caseId}/receipts`)).clients.map((row: { name: string }) => row.name), SORTED.map((n) => `Muvekkil No${n}`)));
 
@@ -108,5 +115,19 @@ dbDescribe('Aynı anda yazılmış satırlar sabit sırayla listelenir (gerçek 
       const { xml } = await service.buildInternalCheckXml(twinId, w.tenantId, { actorUserId: w.admin.userId });
       return ['Muvekkil', 'Borclu', 'Vekil', 'Alacak'].map((kind) => order(xml, kind));
     }, [SORTED, SORTED, SORTED, SORTED]);
+  });
+
+  it.each(['CaseClient', 'CaseDebtor', 'CaseLawyer', 'ClaimItem'])('UYAP takip talebi eşleyicisi: %s', async (table) => {
+    const { UyapCaseMapperService } = await import('../../uyap-export/uyap-case-mapper.service');
+    const mapper = w.app.get(UyapCaseMapperService, { strict: false }) as unknown as { readExportableCase(caseId: string, tenantId: string): Promise<{ caseData: Record<string, { id: string }[]> }> };
+    const [field, kind] = { CaseClient: ['caseClients', 'Bmv'], CaseDebtor: ['debtors', 'Bbo'], CaseLawyer: ['lawyers', 'Bav'], ClaimItem: ['claimItems', 'Bal'] }[table]!;
+    await stable(table, async () => rowIds((await mapper.readExportableCase(twinId, w.tenantId)).caseData[field]), ids(kind));
+  });
+
+  it('UYAP takip talebi eşleyicisi: vade satırları', async () => {
+    const { UyapCaseMapperService } = await import('../../uyap-export/uyap-case-mapper.service');
+    const mapper = w.app.get(UyapCaseMapperService, { strict: false }) as unknown as { readExportableCase(caseId: string, tenantId: string): Promise<{ caseData: { dues: { id: string }[] } }> };
+    for (const n of INSERTED) await db.due.create({ data: { id: id('vd', n), caseId: twinId, type: 'PRINCIPAL', amount: D(777.43), dueDate: AT, createdAt: AT } as never });
+    await stable('Due', async () => rowIds((await mapper.readExportableCase(twinId, w.tenantId)).caseData.dues), ids('vd'));
   });
 });
