@@ -727,6 +727,8 @@ function buildDosyaFaizTuru(interestType: unknown, metadata: unknown): {
 /** Mali hareketi olan dosyada kalem silmenin yerine geçen yol (soru 68). */
 const DUE_DELETE_INSTEAD = "Kalem yanlışsa düzeltin; istenmeyecekse alacak kalemini iptal edin.";
 
+const ADDED_ORDER = [{ createdAt: "asc" as const }, { id: "asc" as const }];
+
 @Injectable()
 export class CaseService {
   private readonly logger = new Logger(CaseService.name);
@@ -2007,12 +2009,14 @@ export class CaseService {
     const caseItem = await this.prisma.case.findFirst({
       where: { id, tenantId, ...(viewScope ? { AND: [viewScope] } : {}) },
       include: {
+        // Sıra yazılmazsa PostgreSQL satırları her okumada başka sırada verebilir; listeler eklenme sırasıyla gelir.
         client: true,
         court: true,
         formType: { select: { id: true, name: true, code: true } },
         executionOffice: true,
-        debtors: { include: { debtor: true } },
-        lawyers: { 
+        debtors: { orderBy: ADDED_ORDER, include: { debtor: true } },
+        lawyers: {
+          orderBy: ADDED_ORDER,
           include: { 
             lawyer: {
               select: {
@@ -2035,6 +2039,7 @@ export class CaseService {
           }
         },
         staff: {
+          orderBy: ADDED_ORDER,
           include: {
             staffMember: {
               select: {
@@ -2051,6 +2056,7 @@ export class CaseService {
           }
         },
         caseClients: {
+          orderBy: ADDED_ORDER,
           include: {
             client: {
               select: {
@@ -2069,6 +2075,7 @@ export class CaseService {
                 // RFA-010: pasif müvekkil gizlenmez; detayda [Pasif] etiketi için bayrak taşınır.
                 isActive: true,
                 bankAccounts: {
+                  orderBy: ADDED_ORDER,
                   select: {
                     id: true,
                     bankName: true,
@@ -2087,7 +2094,7 @@ export class CaseService {
           select: { id: true, status: true },
         } : false,
         collections: { orderBy: { date: "desc" } },
-        dues: true,
+        dues: { orderBy: [{ sortOrder: "asc" }, ...ADDED_ORDER] },
         claimItems: { orderBy: { sortOrder: "asc" } },
         lifecycleEvents: { orderBy: { createdAt: "desc" }, take: 20 },
         statusHistory: { 

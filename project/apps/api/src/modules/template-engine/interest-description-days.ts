@@ -91,14 +91,16 @@ function belongsToClaim(after: string): boolean {
   return Boolean(period && claimNamed(after, period[1] ? CLAIM : PERIODIC));
 }
 
-/** "Fatura tarihi (gün)" yalnız alacağı anlatıyorsa alacağın günüdür; "faiz" sözüne kadar dönem bildiren söz varsa ve dönem başka güne ya da olaya ("temerrütten", "vade sonrası") bağlanmamışsa başlangıçtır. */
-const PERIOD_WORD = /\b(?:aras[a-z]+|kadar|dek|degin|itibaren|beri|basla[a-z]*|sonra[a-z]*|arada[a-z]*|(?:baz|esas|temel) al[a-z]*|alinarak)\b/;
-const OTHER_START = /\b(?!uzerinden)[a-z]{3,}[dt][ae]n\b|\bvade sonras/;
+/** Gün ile dönem sözü arasında durabilen sözler: takip, hesap günü ve ekleri. Başka her söz ("temerrüt", "oran", "alacağın") dönemi günden ayırır. */
+const SPAN_WORD = new RegExp(`^(?:ile|ila|ve|icra|taki[pb][a-z]*|dava[a-z]*|hesap[a-z]*|odeme|emri(?:nin)?|dosya[a-z]*|acil[a-z]*|basla[a-z]*|bugun|tarih[a-z]*|gun[a-z]{0,4}|olan|dahil|haric|uzerinden|y?[ae]|${MONTHS.join('|')})$`);
+const PERIOD_WORD = /^(?:aras[a-z]+|arada[a-z]*|kadar|dek|degin|itibaren|beri|sonra[a-z]*)$/;
 const NAMED_DAY = /\b(?:tarihi|gunu|vade|vadesi) ?[:=(]? ?$/;
-const opensPeriod = (before: string, after: string): boolean => {
-  const until = after.split(/\bfaiz/)[0];
-  return NAMED_DAY.test(before) && PERIOD_WORD.test(until) && !OTHER_START.test(until) && !claimNamed(after);
-};
+/** "Fatura tarihi (gün)" yalnız alacağı anlatıyorsa alacağın günüdür; hemen ardından "baz alınarak", "takip tarihine kadar" gibi dönem geliyorsa başlangıçtır. */
+function opensPeriod(before: string, after: string): boolean {
+  const words = after.split(/\bfaiz/)[0].match(/[a-z]+|%/g) ?? [];
+  const at = words.findIndex((word) => !SPAN_WORD.test(word));
+  return NAMED_DAY.test(before) && at >= 0 && (PERIOD_WORD.test(words[at]) || (/^(?:baz|esas|temel|dikkate|milat)$/.test(words[at]) && /^al/.test(words[at + 1] ?? '')));
+}
 
 function roleAlone(before: string, after: string, laterStart: boolean): DayRole {
   if (belongsToClaim(after)) return 'ALACAK';

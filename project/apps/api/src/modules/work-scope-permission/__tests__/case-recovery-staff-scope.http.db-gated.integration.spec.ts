@@ -67,6 +67,14 @@ dbDescribe('S40 — mali izni olmayan personel yalnız takip tutarını görür 
     expect(changed[name]).toEqual([]);
   });
 
+  it('dosya ayrıntısındaki avukatlar eklenme sırasıyla gelir, satırın veritabanındaki yeriyle değil', async () => {
+    const order = async (): Promise<string[]> => JSON.parse([...(await w.snapshot(clerk, [{ route: '/api/cases/:id', url: `/cases/${w.only.id}` }])).values()][0].slice(4)).lawyers.map((row: { id: string }) => row.id);
+    const [first, ...rest] = await order();
+    const row = await db.caseLawyer.findUniqueOrThrow({ where: { id: first } });
+    await db.caseLawyer.update({ where: { id: first }, data: { createdAt: new Date(row.createdAt.getTime() + 60_000) } });
+    try { expect(await order()).toEqual([...rest, first]); } finally { await db.caseLawyer.update({ where: { id: first }, data: { createdAt: row.createdAt } }); }
+  });
+
   it('takip tutarı görünür; tahsil edilen, risk puanı ve son tahsilat yerine gizlendiği yazar', async () => {
     for (const who of [clerk, wide]) {
       const row = (await w.get(who, '/cases')).body.data.find((item: { id: string }) => item.id === w.shared.id);
