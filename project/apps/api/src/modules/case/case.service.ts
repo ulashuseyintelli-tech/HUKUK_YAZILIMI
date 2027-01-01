@@ -144,6 +144,7 @@ import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, CASE_DELETE
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { caseListSearchWhere } from "./case-list-search";
+import { isActorOnCaseTeam } from "../client/client-object-scope";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -2843,7 +2844,7 @@ export class CaseService {
       }
     } catch (emailErr: any) {
       this.logger.warn(`Masraf maili gönderilemedi: ${emailErr?.message ?? emailErr}`);
-      fallbackReason = 'SEND_ERROR';
+      fallbackReason = emailErr instanceof NotFoundException && (await this.openerOutsideCaseTeam(tenantId, caseId, requesterUserId)) ? 'SENDER_NOT_ON_CASE_TEAM' : 'SEND_ERROR';
     }
 
     // Gönderilemedi: neden son e-posta denemesinin denetim kaydından okunur ve takip görevi yazılır. Okuma / görev
@@ -2857,6 +2858,21 @@ export class CaseService {
     }
     this.logger.warn(`Masraf talebi maili GÖNDERİLEMEDİ: ${fileNumber} (neden: ${failure.reasonCode})`);
     return buildOpeningExpenseEmailNotSentOutcome(failure);
+  }
+
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - runOpeningExpenseAutomation() → gönderim onayı kapısı "bulunamadı" dediğinde neden adlandırması
+  /// </remarks>
+  /// Dosyayı açan kişi dosya ekibinin dışında mı? Yalnız okur; okunamazsa neden tahmin edilmez (false). Gönderim kuralını değiştirmez.
+  private async openerOutsideCaseTeam(tenantId: string, caseId: string, requesterUserId?: string): Promise<boolean> {
+    if (!requesterUserId) return false;
+    try {
+      return !(await isActorOnCaseTeam(this.prisma, tenantId, requesterUserId, caseId));
+    } catch (error) {
+      this.logger.warn(`Dosya ekibi okunamadı (case=${caseId}): ${(error as Error)?.message ?? error}`);
+      return false;
+    }
   }
 
   /// <remarks>

@@ -50,6 +50,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'DELIVERY_UNCERTAIN',
   'DELIVERY_NOT_CONFIRMED',
   'OPENING_REQUEST_NOT_CREATED',
+  // Gönderim onayı yalnız dosya ekibindeki kişiye açıktır; dosyayı ekipte yer almadan açan kişinin gönderimi durur (kesin gönderilmedi).
+  'SENDER_NOT_ON_CASE_TEAM',
   'SEND_ERROR',
 ] as const;
 
@@ -216,6 +218,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
   OPENING_REQUEST_NOT_CREATED: {
     message: 'Açılış masraf talebi oluşturulamadı; masraf e-postası gönderilmedi.',
     requiredInfo: [],
+    taskTitle: TITLE_NOT_SENT,
+  },
+  SENDER_NOT_ON_CASE_TEAM: {
+    message: `Dosyayı açan kişi dosyanın ekibinde olmadığı için masraf e-postası gönderilmedi; masraf talebini müvekkile yalnız dosya ekibindeki kişi gönderebilir. ${NOT_RESENT}`,
+    requiredInfo: ['Dosyayı açan kişinin dosya ekibine eklenmesi ya da ekipteki bir avukatın masraf talebini dosyanın Finans bölümünden göndermesi'],
     taskTitle: TITLE_NOT_SENT,
   },
   SEND_ERROR: {
