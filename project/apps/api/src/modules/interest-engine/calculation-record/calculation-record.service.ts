@@ -21,7 +21,7 @@ export interface RecordCalculationInput {
   /** Üretilen belgenin ya da raporun kimliği. */
   referansId?: string;
   actorUserId?: string;
-  /** Takip talebine basılan istek (`FilingRequest`); girdide `talep` adıyla durur, bugünkü hesapla farkta aranmaz. */
+  /** Takip talebine basılan istek (`{ istek: FilingRequest }`); girdide `talep` adıyla durur, bugünkü hesapla farkta aranmaz. */
   talep?: object;
 }
 

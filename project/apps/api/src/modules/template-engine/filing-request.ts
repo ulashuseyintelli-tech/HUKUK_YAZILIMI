@@ -1,6 +1,6 @@
 /**
  * Takip belgesine BASILAN istek (owner kararı 31.12.2026, soru 12-A). Takip talebi, ödeme emri ve icra emri aynı veri nesnesinden basılır;
- * istek de o nesneden, üçünde de bu işlevle çıkarılır. Takip talebinde hesap kaydının `talep` alanında saklanır, emirde karşılaştırılır.
+ * istek de o nesneden, üçünde de bu işlevle çıkarılır. Takip talebinde hesap kaydının `talep.istek` alanında saklanır, emirde karşılaştırılır.
  * SAF: tutar, oran ve gün hesaplanmaz, belgeye giden değer olduğu gibi okunur. Kayıt değiştirilemez: kişi adı, adres ve serbest
  * açıklama yazılmaz, yalnız özeti tutulur.
  */
@@ -40,10 +40,25 @@ export interface RequestedClaim {
   readonly vade?: string;
   /** Yalnız işlemiş faiz satırında. */
   readonly donem?: { readonly baslangic: string; readonly bitis: string };
+  /** Alacak kaydının kimliği; açıklaması da değişen kalem bununla eşlenir. */
+  readonly kimlik?: string;
   /** Satır açıklamasının özeti; programın eklediği işlemiş faiz satırında yoktur. */
   readonly ozet?: string;
   /** Yoksa bu kaleme faiz istenmiyor. */
   readonly faiz?: RequestedInterest;
+}
+
+/** UYAP biçiminin bastığı senet / çek (dosyadaki ilk evrak). Numara ve banka serbest metindir: yalnız özeti tutulur. */
+export interface RequestedInstrument {
+  readonly tur?: string;
+  readonly tutar?: number;
+  readonly paraBirimi?: string;
+  readonly duzenleme?: string;
+  readonly vade?: string;
+  readonly ibraz?: string;
+  readonly no?: string;
+  readonly banka?: string;
+  readonly sube?: string;
 }
 
 export interface FilingRequest {
@@ -56,6 +71,12 @@ export interface FilingRequest {
   readonly dayanak?: FilingBasis;
   /** Çek tazminatı isteniyorsa: tazminatı istenen çeklerden sorumlu tutulan borçluların kimlikleri (ad yazılmaz). */
   readonly tazminatSorumlulari?: ReadonlyArray<readonly string[]>;
+  /** Dayanak belge özetinin sha256 özeti; boşsa ''. Emirde yalnız onu basan biçimde bulunur. */
+  readonly dayanakOzeti?: string;
+  /** Emirde yalnız onu basan biçimde bulunur. */
+  readonly senet?: RequestedInstrument;
+  /** Yalnız kayıtlı şablon basar; belgenin bastığı ama kayıtta boş olan alan null. Dönemin sonu bugüne göre yazılır, istek değildir. */
+  readonly nafaka?: { readonly aylik?: number | null; readonly baslangic?: string | null };
 }
 
 /** Ad → yazılışı. */
@@ -66,6 +87,9 @@ export const percent = (rate: unknown): string => `%${String(Number(rate)).repla
 /** Boşluk ile büyük / küçük harf fark sayılmaz. */
 export const folded = (value: string): string => value.toLocaleLowerCase('tr-TR').replace(/\s+/g, '');
 export const digestOf = (text: string): string => createHash('sha256').update(folded(text)).digest('hex');
+const digestOrNone = (text: string | null | undefined): string | undefined => (text?.trim() ? digestOf(text) : undefined);
+/** Boş alan kayda yazılmaz. */
+const withoutBlanks = <T extends object>(value: T): T => Object.fromEntries(Object.entries(value).filter(([, own]) => own !== undefined && own !== null)) as T;
 export const changeLine = (name: string, old: string, current: string): string => `${name} (takip talebi: ${old}; bugün: ${current})`;
 
 export interface LabelledAmount { amount: number; currency: string; rate?: string }
@@ -112,9 +136,12 @@ function interestOf(line: FilingInterestLine | undefined, record: any, filingDat
  * `rows` boşsa alacak yalnız dosya kartındadır: satırın günü takip günüdür, kayıtlı vade değildir ve saklanmaz.
  */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService.getCaseData() (takip talebinde saklanır, ödeme / icra emrinde karşılaştırılır).</remarks>
-export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambioBankruptcy, courtInfo, fx, liable }: {
+export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambioBankruptcy, courtInfo, fx, liable, uyapParts, nafaka }: {
   filed: FilingClaims; rows: readonly FiledRow[]; lines: readonly FilingInterestLine[];
   kind: ProceedingKind; executionPath: string; cambioBankruptcy: boolean; courtInfo?: CourtInfo; fx: FxClaimOutput | null; liable?: ReadonlyArray<readonly string[]>;
+  /** Takip talebinde ve UYAP biçimli emirde: metin, PDF ve Word emri senedi ve dayanak belgenin özetini basmaz. */
+  uyapParts?: { instrument?: { type: string; serialNo?: string; bankName?: string; branchName?: string; issueDate?: string; dueDate?: string; presentationDate?: string; currency?: string }; instrumentAmount?: number };
+  nafaka?: FilingRequest['nafaka'];
 }): FilingRequest {
   const { filingDate, totals } = filed;
   const recorded = Math.max(rows.length, 1); // kartın anaparası da bir satırdır
@@ -127,7 +154,7 @@ export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambi
     return {
       tur: item.type, tutar: item.amount, paraBirimi: item.currency,
       ...(!interestRow && record && item.dueDate ? { vade: item.dueDate } : {}), ...(donem ? { donem } : {}),
-      ...(added ? {} : { ozet: digestOf(item.description) }), ...(faiz ? { faiz } : {}),
+      ...(record?.id ? { kimlik: String(record.id) } : {}), ...(added ? {} : { ozet: digestOf(item.description) }), ...(faiz ? { faiz } : {}),
     };
   };
   return {
@@ -136,8 +163,15 @@ export function filingRequestOf({ filed, rows, lines, kind, executionPath, cambi
     ...(fx ? { kur: { bicim: fx.form, tur: fx.rateType, gun: fx.rateDay, kur: fx.rate, karsilik: fx.tlEquivalent } } : {}),
     ...(courtInfo ? { dayanak: basisDocumentOf(courtInfo) } : {}),
     ...(liable ? { tazminatSorumlulari: liable } : {}),
+    ...(uyapParts ? { dayanakOzeti: digestOrNone(courtInfo?.summary) ?? '', senet: instrumentOf(uyapParts) } : {}),
+    ...(nafaka ? { nafaka } : {}),
   };
 }
+
+const instrumentOf = ({ instrument, instrumentAmount }: NonNullable<Parameters<typeof filingRequestOf>[0]['uyapParts']>): RequestedInstrument => (instrument ? withoutBlanks({
+  tur: instrument.type, tutar: instrumentAmount, paraBirimi: instrument.currency, duzenleme: instrument.issueDate, vade: instrument.dueDate, ibraz: instrument.presentationDate,
+  no: digestOrNone(instrument.serialNo), banka: digestOrNone(instrument.bankName), sube: digestOrNone(instrument.branchName),
+}) : {});
 
 /** Kayıtta bu biçimde istek var mı? Alanı olmayan ya da eski biçimli kayıt yedek karşılaştırmaya gider. */
 /// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest().</remarks>
@@ -256,36 +290,68 @@ function interestChange(before: FilingRequest, now: FilingRequest, alone: boolea
 }
 
 export const MOVED_BETWEEN_ITEMS = 'hangi kalemin ne kadar ve hangi faizle istendiği (takip talebinden sonra değişti)';
-/** Açıklaması iki tarafta da bulunan kalemin günü, tutarı ya da faizi değişmiş mi? Yalnız açıklamanın değişmesi fark değildir. */
+/**
+ * Aynı toplamların altında satırlar değişmiş mi? SAF. Üç ölçü: (1) açıklamalar bir yana, satırların kendisi (tür, gün, tutar, faiz) aynı
+ * olmalıdır; (2) açıklaması iki tarafta da bulunan satır aynı içeriği taşımalıdır; (3) açıklaması yenilenen satır aynı alacak kaydıysa
+ * tutarı ve faizi aynı olmalıdır. Yalnız açıklamanın değişmesi fark değildir.
+ */
 function movedBetweenItems(before: FilingRequest, now: FilingRequest): boolean {
-  const byDigest = ({ kalemler, takipGunu }: FilingRequest) => {
-    const all = new Map<string, string[]>();
-    for (const row of kalemler) {
-      if (!row.ozet) continue;
-      const early = row.faiz?.baslangic && row.faiz.baslangic < takipGunu ? row.faiz.baslangic : '';
-      const own = [claimLabel(row), amountLabel(row.tutar, row.paraBirimi), ...(row.faiz ? [interestLabel(row.faiz, takipGunu), early, ratesLabel(row.faiz)] : [])].join('|');
-      all.set(row.ozet, [...(all.get(row.ozet) ?? []), own].sort());
-    }
-    return all;
-  };
-  const [old, current] = [byDigest(before), byDigest(now)];
-  return [...current].some(([digest, rows]) => old.get(digest)?.length === rows.length && old.get(digest)!.join('||') !== rows.join('||'));
+  const rowsOf = ({ kalemler, takipGunu }: FilingRequest) => kalemler.filter(({ ozet }) => ozet).map((row) => {
+    const early = row.faiz?.baslangic && row.faiz.baslangic < takipGunu ? row.faiz.baslangic : '';
+    const demand = [row.tur, amountLabel(row.tutar, row.paraBirimi), ...(row.faiz ? [interestLabel(row.faiz, takipGunu), early, ratesLabel(row.faiz)] : [])].join('|');
+    return { ozet: row.ozet!, kimlik: row.kimlik, demand, content: `${claimLabel(row)}|${demand}` };
+  });
+  const [old, current] = [rowsOf(before), rowsOf(now)];
+  const contents = (rows: typeof old) => rows.map(({ content }) => content).sort().join('||');
+  if (contents(old) !== contents(current)) return true;
+  return current.some(({ ozet, kimlik, demand }) => {
+    const [named, own] = [old, current].map((rows) => rows.filter((row) => row.ozet === ozet));
+    if (named.length > 0) return named.length === own.length && contents(named) !== contents(own);
+    const same = kimlik ? old.find((row) => row.kimlik === kimlik) : undefined;
+    return same !== undefined && same.demand !== demand;
+  });
+}
+
+const DIGESTS = ['numarası', 'bankası', 'şubesi'];
+const instrumentLabels = ({ tur, tutar, paraBirimi, duzenleme, vade, ibraz, no, banka, sube }: RequestedInstrument): Array<[string, string]> => [
+  ['türü', tur ? INSTRUMENT_NAMES[tur] ?? tur : ''], ['tutarı', tutar === undefined ? '' : amountLabel(tutar, paraBirimi ?? 'TRY')],
+  ['düzenleme günü', duzenleme ? trDay(duzenleme) : ''], ['vadesi', vade ? trDay(vade) : ''], ['ibraz günü', ibraz ? trDay(ibraz) : ''],
+  ['numarası', no ?? ''], ['bankası', banka ?? ''], ['şubesi', sube ?? ''],
+];
+const INSTRUMENT_NAMES: Readonly<Record<string, string>> = { CEK: 'çek', SENET: 'senet', BONO: 'bono', POLICE: 'poliçe' };
+const CHANGED = '(takip talebinden sonra değişti)';
+
+/** Yalnız belgenin bazı biçimlerinde basılan bilgi: iki tarafta da basılıyorsa karşılaştırılır; kayıtta boş olanın tamamlanması fark değildir. */
+function partlyPrintedChanges(before: FilingRequest, now: FilingRequest): string[] {
+  const current = now.senet && new Map(instrumentLabels(now.senet));
+  const instrument = current && before.senet ? instrumentLabels(before.senet).filter(([name, value]) => value && current.get(name) !== value) : [];
+  const [old, own] = [before.nafaka, now.nafaka];
+  const currency = now.toplam.paraBirimi;
+  return [
+    ...(before.dayanakOzeti && now.dayanakOzeti !== undefined && before.dayanakOzeti !== now.dayanakOzeti ? [`dayanak belgenin özeti ${CHANGED}`] : []),
+    ...instrument.map(([name, value]) => (DIGESTS.includes(name) ? `senet ya da çek ${name} ${CHANGED}` : changeLine(`senet ya da çek ${name}`, value, current!.get(name) || 'yok'))),
+    ...(old?.aylik && own?.aylik !== undefined && old.aylik !== own.aylik ? [changeLine('aylık nafaka', amountLabel(old.aylik, currency), own.aylik === null ? 'yok' : amountLabel(own.aylik, currency))] : []),
+    ...(old?.baslangic && own?.baslangic !== undefined && old.baslangic !== own.baslangic ? [changeLine('nafaka başlangıcı', trDay(old.baslangic), own.baslangic ? trDay(own.baslangic) : 'yok')] : []),
+  ];
 }
 
 /** Saklanan istek ile bugün belgeye basılacak istek arasındaki farklar. SAF; hangisinin doğru olduğunu seçmez. */
 /// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest().</remarks>
 export function filingRequestDifferences(before: FilingRequest, today: FilingRequest): string[] {
-  const dueKey = (withDigest: boolean) => ({ tur, tutar, paraBirimi, ozet }: RequestedClaim) => `${getClaimItemTypeLabel(tur)}|${Math.round(tutar * 100)}|${paraBirimi}${withDigest ? `|${ozet}` : ''}`;
-  const dueOf = ({ vade }: RequestedClaim) => vade ?? null;
-  const withoutDue = ({ vade: _vade, ...row }: RequestedClaim): RequestedClaim => row;
-  // Önce aynı açıklamalı kalem eşlenir: hangi kalemin vadesinin boş olduğu açıklamadan bilinir
-  const named = withKnownDueDays(before.kalemler, today.kalemler, dueKey(true), dueOf, withoutDue);
-  const now: FilingRequest = { ...today, kalemler: withKnownDueDays(before.kalemler, named, dueKey(false), dueOf, withoutDue) };
+  const plain = ({ tur, tutar, paraBirimi }: RequestedClaim) => `${getClaimItemTypeLabel(tur)}|${Math.round(tutar * 100)}|${paraBirimi}`;
+  const interest = ({ faiz }: RequestedClaim) => (faiz ? `${interestLabel(faiz, before.takipGunu)}|${faiz.baslangic}|${ratesLabel(faiz)}` : '');
+  // Hangi kalemin vadesinin boş olduğu en çok uyan özellikten bilinir: önce açıklaması ve faizi aynı olan, sonra yalnız biri, en son tutarı
+  const keys = [
+    (row: RequestedClaim) => `${plain(row)}|${row.ozet}|${interest(row)}`, (row: RequestedClaim) => `${plain(row)}|${interest(row)}`, (row: RequestedClaim) => `${plain(row)}|${row.ozet}`, plain,
+  ];
+  const kalemler = keys.reduce((rows, key) => withKnownDueDays(before.kalemler, rows, key, ({ vade }) => vade ?? null, ({ vade: _vade, ...row }) => row), [...today.kalemler]);
+  const now: FilingRequest = { ...today, kalemler };
   const basis = [
     ...(folded(before.yol) === folded(now.yol) ? [] : [changeLine('takip yolu', before.yol, now.yol)]),
     ...basisDocumentChange(before.dayanak, now.dayanak),
     ...(before.tazminatSorumlulari && now.tazminatSorumlulari && JSON.stringify(before.tazminatSorumlulari) !== JSON.stringify(now.tazminatSorumlulari)
       ? ['çek tazminatından sorumlu tutulan borçlu (takip talebinden sonra değişti)'] : []),
+    ...partlyPrintedChanges(before, now),
   ];
   if (before.takipGunu !== now.takipGunu) return [changeLine('takip günü', trDay(before.takipGunu), trDay(now.takipGunu)), ...basis];
   const totals = bucketChanges(before.kalemler, now.kalemler);

@@ -80,7 +80,7 @@ import { DOCUMENT_TEXTS, DOCUMENT_TEXT_KEYS, documentTextDigest, type DocumentTe
 import { printedUnderApproval, readApprovedTexts } from './document-text-approval';
 import { comparedDemands, demandItemOf, filedInterestText, filingRows, interestLinesOf, withFiledInterest } from './filing-interest-text';
 import { noPendingTextError, pendingTexts, textPendingError } from './interest-text-plan';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertUyapFormatCarriesInterest, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop } from './filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertUyapFormatCarriesInterest, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop, withoutHiddenFxAmounts } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
 import { filingRequestOf, type FilingRequest } from './filing-request';
@@ -117,6 +117,9 @@ import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adap
 /** Faiz istenmeyen dosya: tür ve oran belgeye taşınmaz. */
 const NO_INTEREST_DEMAND: TemplateData['interestInfo'] = { type: 'YOK', description: '', variableRate: false, accrual: 'NO_INTEREST', demanded: false };
 
+/** Kayıtlı şablonun metninde bulunan nafaka alanları. */
+export type PrintedNafaka = { readonly monthly: boolean; readonly start: boolean };
+
 /**
  * `getCaseData()` verisinin kullanımı. Nesne: takip belgesi (zorunlu bilgi, faiz, kod ve fark kapıları uygulanır). 'PETITION': dava
  * dilekçesi (TL toplam kapısı; faiz aranmaz). 'CASE': takip talebinin istediği faiz, belge üretmeden (UYAP karşılaştırması); oran
@@ -130,8 +133,13 @@ type CaseDataPurpose = {
   readonly demandOnly?: boolean;
   /** Onay bekleyen metnin ön izlemesi: metin onayı aranmaz, hesap kaydı ve kimlik erişimi oluşmaz; öteki bütün kapılar geçerlidir. */
   readonly preview?: boolean;
-  /** Belgeye basılacak istek; yalnız `readFilingRequest()` okur, belge verisine girmez. */
+  /**
+   * Kayıtlı takip talebi şablonunun isteğini `readFilingRequest()` okur; belge verisine girmez. Şablon ilam, kira ve rehin bilgisini basmaz ve
+   * onlar eksikken de üretilir: o kapılar burada aranmaz, istek eksik bilgiyle de saklanır.
+   */
   readonly onRequest?: (request: FilingRequest) => void;
+  /** Kayıtlı şablonun bastığı nafaka alanları; dosyanın kendi belgeleri aylık tutarı basmaz. */
+  readonly nafaka?: PrintedNafaka;
 } | 'PETITION' | 'CASE';
 
 /** Şablon metnindeki faiz yerleri (interestClause / interestStatement). */
@@ -793,10 +801,11 @@ export class TemplateEngineService {
     });
     const instrumentInfo = instrumentInfos[0];
     const pledges = documentType && pledgePathOf(classificationSource) ? await readPledgeRows(this.prisma, tenantId, caseId) : [];
-    if (documentType) {
+    const readsRequestOnly = Boolean(document?.onRequest);
+    if (documentType && !readsRequestOnly) {
       assertCaseDocumentRequirements({ selection, source: classificationSource, documentType, court, pledges, evidence: { judgments, claimItems: caseRecord.claimItems, leaseCount } });
     }
-    const collateralInfo = (documentType && casePledgeInfo(classificationSource, pledges, documentType)) || undefined;
+    const collateralInfo = (documentType && !readsRequestOnly && casePledgeInfo(classificationSource, pledges, documentType)) || undefined;
     const paymentOrderPath = documentType === 'odeme-emri' ? resolvePaymentOrderPath(classificationSource, selection) : undefined;
     if (paymentOrderPath && isSpecialPaymentOrderPath(paymentOrderPath) && ['XML', 'UDF'].includes(document!.format)) {
       throw new BadRequestException({ code: 'ODEME_EMRI_BELGE_KODU_YOK', message: 'Rehin, ipotek ve iflas yolundaki ödeme emrinin bu biçimdeki belge kodu doğrulanmadı; belge üretilmedi. Metin, PDF ya da Word biçimini alın.' });
@@ -893,7 +902,7 @@ export class TemplateEngineService {
     const interestLines = printsInterest && interestDemanded && !engine?.stop && !isUyapFileFormat(document!.format) ? await readInterestLines() : [];
     // Çevrilen dövizin takip öncesi faizi Türk Lirası karşılığına girer: UYAP biçiminde satır basılmaz ama kur bilgisi onunla doğrulanır
     const fxLines = async () => (interestLines.length === 0 && interestDemanded && !engine?.stop && interestInfo.fxInterestBeforeFiling && approved.has('DOVIZ_TL_IKI_DONEM') ? readInterestLines() : interestLines);
-    const outputGates = (prints: boolean, lines: Awaited<ReturnType<typeof readInterestLines>>) => {
+    const readOutputGates = (prints: boolean, lines: Awaited<ReturnType<typeof readInterestLines>>) => {
       if (collectionStop) throw engineStopError(collectionStop);
       if (interestDemanded) {
         assertNoInterestOnInterest(caseRecord);
@@ -904,6 +913,13 @@ export class TemplateEngineService {
       const fx = assertFilingOutput({ caseRecord, claims: written.claims, kind: selection.kind, interestInfo: written.interestInfo, demanded: interestDemanded, printsInterest: prints, engine, texts: approved });
       if (document) filed = written;
       return fx;
+    };
+    const outputGates = async (...args: Parameters<typeof readOutputGates>) => {
+      try {
+        return readOutputGates(...args);
+      } catch (error) {
+        throw await withoutHiddenFxAmounts(error, { prisma: this.prisma, actorUserId: actorUserId ?? document?.actorUserId ?? identityAccess?.actorUserId }, tenantId, caseId);
+      }
     };
     // Takip talebinin metni onay bekliyorsa aynı alacağı taşıyan UYAP dosyası da durur
     const assertUyapTextsApproved = async () => {
@@ -920,7 +936,7 @@ export class TemplateEngineService {
     const penaltyNote = document && needsPenaltyNote(claimItems, caseRecord.debtors, penaltyChecks) ? DOCUMENT_TEXTS.CEK_TAZMINATI_SORUMLUSU.parts.note : undefined;
     const fixedTexts: DocumentTextKey[] = [...(officialTextKey ? [officialTextKey] : []), ...(penaltyNote ? (['CEK_TAZMINATI_SORUMLUSU'] as const) : [])];
     const officialPending = fixedTexts.filter((key) => document!.preview || !approved.has(key));
-    let fxClaim = document ? outputGates(printsInterest, await fxLines()) : null;
+    let fxClaim = document ? await outputGates(printsInterest, await fxLines()) : null;
     let writtenSplit = interestSplit;
     if (interestLines.length > 0) {
       const plan = filedInterestText({ filed, raw: { claims, interestInfo }, lines: interestLines, rows: filedRows, engine, split: interestSplit }, texts);
@@ -941,7 +957,7 @@ export class TemplateEngineService {
     let outputStop: TemplateData['outputStop'];
     if (purpose === 'CASE' && totals.total > 0) {
       try {
-        fxClaim = outputGates(true, await fxLines());
+        fxClaim = await outputGates(true, await fxLines());
         await assertUyapTextsApproved();
         if (interestDemanded) assertUyapFormatCarriesInterest(caseRecord, interestInfo, filingDate);
       } catch (error) {
@@ -958,7 +974,11 @@ export class TemplateEngineService {
       const requestLines = interestLines.length === 0 && interestDemanded && !engine?.stop ? await readInterestLines() : interestLines;
       const penalty = penaltyLiability(claimItems, caseRecord.debtors, penaltyChecks);
       const cambioBankruptcy = isCambioBankruptcy(classificationSource);
-      filingRequest = filingRequestOf({ filed: filed.claims, rows: filedRows, lines: requestLines, kind: selection.kind, executionPath, cambioBankruptcy, courtInfo, fx: fxClaim, ...(penalty ? { liable: penalty.liable } : {}) });
+      filingRequest = filingRequestOf({ filed: filed.claims, rows: filedRows, lines: requestLines, kind: selection.kind, executionPath, cambioBankruptcy, courtInfo, fx: fxClaim, ...(penalty ? { liable: penalty.liable } : {}),
+        ...(document.type === 'takip-talebi' || isUyapFileFormat(document.format) ? { uyapParts: { instrument: instrumentInfo, instrumentAmount: Number(instruments[0]?.amount ?? 0) } } : {}),
+        ...(document.nafaka ? { nafaka: {
+          ...(document.nafaka.monthly ? { aylik: caseRecord.monthlyNafakaAmount ? Number(caseRecord.monthlyNafakaAmount) : null } : {}), ...(document.nafaka.start ? { baslangic: toISO(caseRecord.nafakaStartDate) } : {}),
+        } } : {}) });
       document.onRequest?.(filingRequest);
       if (document.type !== 'takip-talebi') {
         const basis = filingBasisOf({
@@ -991,7 +1011,7 @@ export class TemplateEngineService {
         ? await keepDocumentCalculation(
             this.prisma,
             this.calculationRecords,
-            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(filingRequest && document.type === 'takip-talebi' ? { talep: filingRequest } : {}) },
+            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(filingRequest && document.type === 'takip-talebi' ? { talep: { istek: filingRequest } } : {}) },
             ({ paraBirimleri }) => usedRateIds.every((id) => paraBirimleri.some((row) => row.donemler.some((period) => period.oranSatiriId === id))),
           )
         : undefined;
@@ -1260,9 +1280,9 @@ export class TemplateEngineService {
    * verir, emrin öteki engelini döner. Hesap kaydı ve kimlik erişim izi bırakmaz.
    */
   /// <remarks>Çağrıldığı yerler: DocumentTemplateService.generateDocument().</remarks>
-  async readOrderOutputStop(caseId: string, tenantId: string, type: 'odeme-emri' | 'icra-emri', actorUserId?: string): Promise<HttpException | null> {
+  async readOrderOutputStop(caseId: string, tenantId: string, type: 'odeme-emri' | 'icra-emri', actorUserId?: string, nafaka?: PrintedNafaka): Promise<HttpException | null> {
     try {
-      await this.getCaseDataForOfficialTotals(caseId, tenantId, type, 'TEXT', undefined, actorUserId, true);
+      await this.getCaseDataForOfficialTotals(caseId, tenantId, type, 'TEXT', undefined, actorUserId, true, { nafaka });
       return null;
     } catch (error) {
       if (!(error instanceof HttpException) || error.getStatus() >= 500 || (error.getResponse() as { code?: string }).code === FILING_REQUEST_CHANGED_CODE) throw error;
@@ -1271,17 +1291,13 @@ export class TemplateEngineService {
   }
 
   /**
-   * Dosyanın takip talebine bugün basılacak istek; kayıtlı takip talebi şablonunun hesap kaydında saklanır. İstek okunamadan duran
-   * dosyada null. Hesap kaydı ve kimlik erişim izi bırakmaz.
+   * Dosyanın takip talebine bugün basılacak istek; kayıtlı takip talebi şablonunun hesap kaydında saklanır. İstek okunamıyorsa neden hata
+   * olarak döner ve şablon da üretilmez: isteği saklanmamış talep sonraki emirle karşılaştırılamaz. Hesap kaydı ve kimlik erişim izi bırakmaz.
    */
   /// <remarks>Çağrıldığı yerler: DocumentTemplateService.prepareVariablesFromCase() → kayıtlı takip talebi şablonu.</remarks>
-  async readFilingRequest(caseId: string, tenantId: string, actorUserId?: string): Promise<FilingRequest | null> {
-    let request: FilingRequest | null = null;
-    try {
-      await this.getCaseDataForOfficialTotals(caseId, tenantId, 'takip-talebi', 'TEXT', undefined, actorUserId, true, (own) => { request = own; });
-    } catch (error) {
-      if (!(error instanceof BadRequestException)) throw error;
-    }
+  async readFilingRequest(caseId: string, tenantId: string, actorUserId?: string, nafaka?: PrintedNafaka): Promise<FilingRequest | undefined> {
+    let request: FilingRequest | undefined;
+    await this.getCaseDataForOfficialTotals(caseId, tenantId, 'takip-talebi', 'TEXT', undefined, actorUserId, true, { onRequest: (own) => { request = own; }, nafaka });
     return request;
   }
 
@@ -1315,10 +1331,10 @@ export class TemplateEngineService {
     identityAccess?: CaseDocumentIdentityAccess,
     actorUserId?: string,
     demandOnly = false,
-    onRequest?: (request: FilingRequest) => void,
+    stored: Pick<Extract<CaseDataPurpose, object>, 'onRequest' | 'nafaka'> = {},
   ): Promise<TemplateData> {
     // Zorunlu bilgi denetimi (ilam) yalnız takip belgelerinde; dava dilekçeleri bu bilgileri basmaz
-    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format, actorUserId, demandOnly, ...(onRequest ? { onRequest } : {}) });
+    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format, actorUserId, demandOnly, ...stored });
   }
 
   private assertTotalsCurrencyValid(

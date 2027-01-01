@@ -5,7 +5,6 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import { requiresFixedRate } from '@shared/types';
-import { roleRefusal } from '../../common/f03-role-refusal';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { EngineAccount, EngineAccountCurrency } from '../interest-engine/engine-account/engine-account';
 import { loadEngineAccount } from '../interest-engine/engine-account/load-engine-account';
@@ -110,11 +109,19 @@ function describedClaimsOf(caseRow: any, claimItems: readonly any[]): string {
   return JSON.stringify(Object.fromEntries(Object.entries(byDescription).map(([key, list]) => [key, list.sort()])));
 }
 
-/** Açıklaması iki tarafta da bulunan kalemin tutarı ya da faizi değişmiş mi? Açıklaması değişen ya da kayıtta olmayan kalem bilinmiyor sayılır. */
-function describedClaimsMoved(before: string | undefined, now: string | undefined): boolean {
-  if (!before || !now) return false;
+/**
+ * Açıklaması iki tarafta da bulunan kalemin tutarı ya da faizi değişmiş mi? Açıklaması değişen ya da kayıtta olmayan kalem bilinmiyor sayılır;
+ * kayıtta günü olmayan kalemin bugünkü günü fark değildir.
+ */
+function describedClaimsMoved(before: unknown, now: string | undefined): boolean {
+  if (typeof before !== 'string' || !now) return false;
   const [old, current] = [before, now].map((value) => JSON.parse(value) as Record<string, string[]>);
-  return Object.entries(current).some(([key, list]) => old[key]?.length === list.length && old[key].join('|') !== list.join('|'));
+  return Object.entries(current).some(([key, list]) => {
+    if (old[key]?.length !== list.length) return false;
+    const left = [...old[key]];
+    const taken = (claim: string) => { const index = left.indexOf(claim); return index >= 0 && left.splice(index, 1).length > 0; };
+    return list.filter((claim) => !taken(claim)).some((claim) => !taken(withoutDays(claim)));
+  });
 }
 
 /**
@@ -218,34 +225,37 @@ export function filingRequestChanges(
 
 interface StoredCalculation { result: unknown; input: unknown; createdAt: Date }
 
-/** Kayıtlı takip talebi şablonunun hesap kaydı `SABLON:<kod>` amacıyla durur; istek bilgisini taşıyan kayıt şablon sonradan değişse de bulunur. */
+/**
+ * Son üretilen takip talebinin kaydı. Kayıtlı takip talebi şablonu `SABLON:<kod>` amacıyla durur ve isteği taşır; isteği taşımayan eski şablon
+ * kaydı sayılmaz: önceki sürüm reddettiği şablonun hesabını da saklıyordu, belgenin üretildiği ondan anlaşılamaz.
+ */
 /// <remarks>Çağrıldığı yerler: assertMatchesLastFilingRequest().</remarks>
 async function lastFilingRecord(prisma: PrismaService, tenantId: string, caseId: string): Promise<StoredCalculation | null> {
-  const templates: Array<{ code: string }> = (await prisma.documentTemplate?.findMany({
-    where: { OR: [{ category: 'TAKIP_TALEBI' }, { code: { contains: 'TAKIP_TALEBI' } }] }, select: { code: true },
-  }).catch((error: unknown) => { if (roleRefusal(error)) return []; throw error; })) ?? [];
   return prisma.interestCalculationRecord.findFirst({
     where: {
       tenantId, caseId,
-      OR: [
-        { purpose: { in: ['TAKIP_TALEBI', ...templates.map(({ code }) => `SABLON:${code}`)] } },
-        { purpose: { startsWith: 'SABLON:' }, input: { path: ['talep', 'surum'], gte: 1 } },
-      ],
+      OR: [{ purpose: 'TAKIP_TALEBI' }, { purpose: { startsWith: 'SABLON:' }, input: { path: ['talep', 'istek', 'surum'], gte: 1 } }],
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { result: true, input: true, createdAt: true },
   }).catch((error: unknown) => { throw calculationRecordRefusal(error); });
 }
 
+interface PenaltyDebtorRow { readonly debtorId: string; readonly createdAt?: Date | null; readonly updatedAt?: Date | null }
 /** Tazminattan sorumlu olmayan, emrin yazıldığı gün dosyada aktif borçlular. */
-export interface PenaltyDebtors { readonly unliable: ReadonlyArray<{ readonly createdAt?: Date | null }> }
+export interface PenaltyDebtors { readonly unliable: ReadonlyArray<PenaltyDebtorRow> }
 
 /**
- * Eski biçimli kayıt sorumluları değil "öteki borçlular da var mı" bilgisini tutar; o bilgi sorumlu olmayan borçlunun eklenmesi ya da pasife
- * alınmasıyla da değişir, istenen tazminat değişmez. Değişikliği bu açıklıyorsa fark sayılmaz.
+ * Eski biçimli kayıt sorumluları değil "öteki borçlular da var mı" bilgisini tutar; o bilgi sorumlu olmayan borçlunun eklenmesi, pasife
+ * alınması ya da yeniden aktif edilmesiyle de değişir, istenen tazminat değişmez. Değişiklik yalnız bundan doğmuşsa fark sayılmaz:
+ * keşideci ile avalistinin kaydı takip talebinden beri değişmemiş olmalıdır.
  */
-async function penaltyFlagExplained(prisma: PrismaService, caseId: string, before: string | undefined, { unliable }: PenaltyDebtors, since: Date): Promise<boolean> {
-  if (before === 'bütün borçlular') return unliable.length > 0 && unliable.every(({ createdAt }) => createdAt && createdAt > since);
-  return (await prisma.caseDebtor.count({ where: { caseId, lifecycleStatus: { not: 'ACTIVE' }, updatedAt: { gt: since } } })) > 0;
+async function penaltyFlagExplained(prisma: PrismaService, caseId: string, before: string | undefined, { unliable }: PenaltyDebtors, debtors: readonly PenaltyDebtorRow[], since: Date): Promise<boolean> {
+  const changed = ({ createdAt, updatedAt }: PenaltyDebtorRow) => [createdAt, updatedAt].some((at) => at && at > since);
+  const liable = debtors.filter(({ debtorId }) => !unliable.some((row) => row.debtorId === debtorId));
+  if (liable.length === 0 || liable.some(changed)) return false;
+  const left = await prisma.caseDebtor.findMany({ where: { caseId, lifecycleStatus: { not: 'ACTIVE' }, updatedAt: { gt: since } }, select: { role: true } });
+  if (left.some(({ role }) => ['KESIDECI', 'AVAL', 'ASIL_BORCLU'].includes(role))) return false;
+  return before === 'bütün borçlular' ? unliable.length > 0 && unliable.every(changed) : left.length > 0;
 }
 
 /** İstek bilgisi yapısal tutulmamış eski kayıt: saklanan hesap ve (varsa) eski biçimli bilgi bugünküyle karşılaştırılır. */
@@ -273,7 +283,7 @@ async function legacyRecordChanges(
   const hasItems = caseRecord.claimItems?.length > 0;
   const skipped = [
     ...(hadItems && hasItems ? [BASIS_TOTAL, ...FX_NAMES] : []),
-    ...(penaltyDebtors && basis[BASIS_PENALTY] && talep?.[BASIS_PENALTY] !== basis[BASIS_PENALTY] && (await penaltyFlagExplained(prisma, caseId, talep?.[BASIS_PENALTY], penaltyDebtors, last.createdAt)) ? [BASIS_PENALTY] : []),
+    ...(penaltyDebtors && basis[BASIS_PENALTY] && talep?.[BASIS_PENALTY] !== basis[BASIS_PENALTY] && (await penaltyFlagExplained(prisma, caseId, talep?.[BASIS_PENALTY], penaltyDebtors, caseRecord.debtors ?? [], last.createdAt)) ? [BASIS_PENALTY] : []),
   ];
   const own = Object.fromEntries(Object.entries(basis).filter(([name]) => !skipped.includes(name)));
   const farklar = [...(hadItems === hasItems ? await accountChanges() : []), ...filingBasisChanges(talep, own)];
@@ -309,6 +319,8 @@ const EXITS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(döviz talep biçimi|kur türü|kur günü|kur|Türk Lirası karşılığı) \(/, 'döviz talep bilgisini'],
   [/^takip yolu/, 'takip yolunu'],
   [/^dayanak belge/, 'dayanak belge kaydını'],
+  [/^senet ya da çek/, 'senet ya da çek kaydını'],
+  [/^(aylık nafaka|nafaka başlangıcı)/, 'aylık nafaka bilgisini'],
   [/^çek tazminatı/, 'keşideci ve keşidecinin avalisti olan borçlu kaydını'],
 ];
 const joined = (names: readonly string[]): string => [names.slice(0, -1).join(', '), names[names.length - 1]].filter(Boolean).join(' ve ');
@@ -317,7 +329,7 @@ export interface FilingComparison {
   tenantId: string;
   caseId: string;
   filingDate: string;
-  /** `claimItems` ve `dues` ile yüklenmiş dosya. */
+  /** `claimItems`, `dues` ve aktif `debtors` ile yüklenmiş dosya. */
   caseRecord: any;
   /** Emre basılacak istek. */
   request: FilingRequest;
@@ -339,7 +351,7 @@ export async function assertMatchesLastFilingRequest(
   const { tenantId, caseId, filingDate, caseRecord, request } = comparison;
   const last = await lastFilingRecord(prisma, tenantId, caseId);
   if (!last) return;
-  const stored = (last.input as { talep?: unknown } | null)?.talep;
+  const stored = (last.input as { talep?: { istek?: unknown } } | null)?.talep?.istek;
   const farklar = isFilingRequest(stored) ? filingRequestDifferences(stored, request) : await legacyRecordChanges(prisma, caseBalance, last, comparison);
   if (farklar.length === 0) return;
   // Takip gününden önceki bir ödeme işlemiş faizi değiştirebilir: mali izni olmayan kişiye fark dökülmez (soru 61-A)

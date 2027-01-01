@@ -13,7 +13,7 @@ import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveClientIdentityNo } from '../client/client-effective-identity';
 import { protectCaseDocumentClients, type CaseDocumentIdentityAccess } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
-import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { TemplateEngineService, type PrintedNafaka } from '../template-engine/template-engine.service';
 import { interestDeclarationPendingError, interestUndecidedError, itemDemandsInterest } from '../template-engine/interest-rate-gate';
 import { carriesInterestDemand, isTakipTalebiTemplate, storedTemplateInterestError, withoutStoredInterestWording } from './stored-template-interest';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
@@ -123,6 +123,13 @@ const storedNoticeUnapprovedError = (): BadRequestException =>
     code: 'SABLON_IHTARI_ONAYSIZ',
     message: 'Belge üretilmedi: kayıtlı şablonun yasal ihtarı elle yazılmış; bu metin onaylı belge metinleri arasında değil. Belgeyi dosya sayfasından alın ya da ödeme emri şablonunda elle yazılmış ihtarın yerine {{paymentOrderNotice}} alanını kullanın.',
   });
+
+/** Şablonun bastığı nafaka alanları (soru 12-A); dönemin başı ya da başlangıç günü aynı bilgidir. */
+/// <remarks>Çağrıldığı yerler: DocumentTemplateService.generateDocument(), prepareVariablesFromCase().</remarks>
+const printedNafaka = (content: string): PrintedNafaka | undefined => {
+  const [monthly, start] = [/\{\{\s*monthlyAmount\b/, /\{\{\s*nafaka(?:Period|StartDate)\b/].map((field) => field.test(content));
+  return monthly || start ? { monthly, start } : undefined;
+};
 
 const printsAmounts = (content: string): boolean => /\{\{(?:principal|interest|expenses|total)\b/.test(content);
 
@@ -373,11 +380,12 @@ export class DocumentTemplateService {
     const printedDebtors = isProceeding ? caseData.debtors : [caseDebtor];
     const partyCounts = { creditor: creditorRows.length, debtor: printedDebtors.length };
     gate?.({ currency: amounts.currency, partyCounts });
-    if (template && printsAmounts(template.templateContent)) {
+    const nafaka = template && isTakipTalebiTemplate(template) ? printedNafaka(template.templateContent) : undefined;
+    if (template && (printsAmounts(template.templateContent) || nafaka)) {
       const actor = actorUserId ?? identityAccess?.actorUserId ?? undefined;
       // Soru 12-A: kayıtlı şablonla üretilen takip talebi de sonraki emrin karşılaştırıldığı son taleptir
-      const talep = isTakipTalebiTemplate(template) ? await this.templateEngine?.readFilingRequest(caseId, tenantId, actor) : undefined;
-      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actor, ...(talep ? { talep } : {}) }, amounts);
+      const talep = isTakipTalebiTemplate(template) ? await this.templateEngine?.readFilingRequest(caseId, tenantId, actor, nafaka) : undefined;
+      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actor, ...(talep ? { talep: { istek: talep } } : {}) }, amounts);
     }
     const interestStart = startDays.length === 1 ? startDays[0] : undefined;
     const { clients: creditorClients, notice: identityNotice } = await protectCaseDocumentClients(
@@ -573,7 +581,7 @@ export class DocumentTemplateService {
       if (tenantId) {
         if (!this.templateEngine) throw new BadRequestException('Takip talebi ve UYAP dosyasıyla karşılaştırma yapılamadı; belge oluşturulmadı.');
         outputStop = await this.templateEngine.readTakipOutputStop(caseId, tenantId, actorUserId);
-        if (!isTakipTalebiTemplate(template)) orderStop = await this.templateEngine.readOrderOutputStop(caseId, tenantId, /ICRA_EMRI/.test(template.code) ? 'icra-emri' : 'odeme-emri', actorUserId);
+        if (!isTakipTalebiTemplate(template)) orderStop = await this.templateEngine.readOrderOutputStop(caseId, tenantId, /ICRA_EMRI/.test(template.code) ? 'icra-emri' : 'odeme-emri', actorUserId, printedNafaka(template.templateContent));
       }
     }
     if (!periods && PERIOD_PLACEHOLDER.test(template.templateContent)) throw templateNotSuitable('ödeme ve itiraz süresi alanları yalnız ödeme emri şablonunda kullanılabilir.');

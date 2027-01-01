@@ -30,7 +30,7 @@ import { readApprovedTexts } from '../template-engine/document-text-approval';
 import { feePartsOf, type FeeParts } from '../template-engine/enforcement-letter-texts';
 import { filedRowsOf, interestLinesOf, withFiledInterest } from '../template-engine/filing-interest-text';
 import { splitInterestDemand } from '../template-engine/split-interest-sentence';
-import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop } from '../template-engine/filing-output-gates';
+import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, unledgeredCollectionStop, withoutHiddenFxAmounts } from '../template-engine/filing-output-gates';
 import { isConvertingForm, isForeignCurrency, type FxClaimOutput } from '../template-engine/fx-claim-output';
 import type { TemplateInterestInfo } from '../template-engine/template-interest-info';
 import { buildTemplateTotalsCurrencyStatus, templateTotalsCurrencyRejection } from '../template-engine/template-totals-currency';
@@ -131,7 +131,8 @@ export async function readCaseDocumentAmounts(
         return { ...amounts, ...(fx ? { fx } : {}), ...(claims.filingDate ? { calculation: { hesapGunu: addDays(claims.filingDate, 1) } } : {}) };
       } catch (error) {
         // Takip günündeki tutarlar bilinir; önizleme onları ve nedeni gösterir, belge durur
-        if (error instanceof BadRequestException) return { ...amounts, stop: stopOf(error) };
+        const shown = await withoutHiddenFxAmounts(error, { prisma: deps.prisma, actorUserId }, tenantId, caseRecord.id);
+        if (shown instanceof BadRequestException) return { ...amounts, stop: stopOf(shown) };
         throw error;
       }
     }
