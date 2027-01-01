@@ -266,7 +266,7 @@ describe("Eskalasyon şablon yardımcıları (PR-3b.1)", () => {
   });
 
   it("formatTrDateTime: gg.aa.yyyy ss:dd", () => {
-    expect(formatTrDateTime(new Date(2026, 5, 15, 14, 7))).toBe("15.06.2026 14:07");
+    expect(formatTrDateTime(new Date('2026-06-15T14:07:00+03:00'))).toBe("15.06.2026 14:07");
     expect(formatTrDateTime(null)).toBe("Belirtilmemiş");
   });
 
