@@ -8,7 +8,7 @@ import { applyReferences } from './interest-description-references';
 export type DayRole = 'BASLANGIC' | 'BITIS' | 'TAKIP' | 'ALACAK' | 'BELIRSIZ';
 export interface DescribedDay { iso: string; role: DayRole; /** "gün - gün" aralığının sırası; aralık değilse yok. */ range?: number; /** Alacağın günü faizin bu sınırından sonra olamaz: cümle faizi belgeden sonraki bir olaya bağlıyor. */ notAfter?: 'BASLANGIC' | 'BITIS'; /** Günün önündeki "fatura tarihi" gibi ad. */ label?: string }
 
-const FOLDS: Record<string, string> = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u', â: 'a', î: 'i', û: 'u', '’': "'", '‘': "'", '`': "'", '´': "'", '–': '-', '—': '-', '−': '-' };
+const FOLDS: Record<string, string> = { ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u', â: 'a', î: 'i', û: 'u', '’': "'", '‘': "'", '`': "'", '´': "'", '–': '-', '—': '-', '−': '-', '→': '-' };
 /** Küçük harf, tek boşluk, Türkçe harfsiz: "01.11.2026’DAN" ile "01.11.2026'dan" aynı okunur. */
 const fold = (text: string): string => text.normalize('NFC').toLocaleLowerCase('tr-TR').replace(/[^ -~]/g, (c) => FOLDS[c] ?? (/\s/.test(c) ? ' ' : c)).split(/\s+/).join(' ');
 
@@ -66,10 +66,10 @@ const PERIOD_OF = /^(?: tarihleri)?(?: aras[a-z]+)?(?:(?: [a-z]+)? donem[a-z]*| 
 
 const FILING_AFTER = /^(?: takip (?:tarihli|gunlu)\b| (?:tarihli|gunlu) (?:icra )?taki[bp])/;
 const FILING_BEFORE = /\btakip (?:tarihi|gunu) ?[:=(]? ?$/;
-const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:[-/]|ile|ila|ve) ?\(?(?:[\d./-]+\)? ?)?(?:[a-z]+ ){0,2}(?:taki[pb]|dava)(?! eden)|\)?(?: tarihi| gunu)?, ?(?:icra )?(?:takip|dava) (?:tarihine|gunune) (?:kadar|dek|degin)\b|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
+const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:(?:[-/]|ile|ila) ?\(?(?:icra )?(?:takip|dava) (?:tarih|gun)(?!inden|unden)|(?:[-/]|ile|ila|ve) ?(?:[a-z]+ ){0,2}(?:taki[pb]|dava)[a-z]*(?: [a-z]+){0,2} aras)|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
 const START_BEFORE = /(?:\bbasl(?:a[a-z]*|\.)?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:=(,-]? ?(?:[a-z]+ ){0,3}(?:tarihi|gunu|vadesi)(?: olan)? ?[:=(]? ?|(?:tarihinden|gununden) ?[:(] ?)$/;
 /** "… itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; "itibarıyla işleyen" o günden başlar; "vade tarihi itibarıyla" belirsizdir. */
-const END_AFTER = /^(?:(?:'? ?[dt][ae]n| tarihinden| gununden) once\b|\)?(?: takip)?(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile)(?! (?:isle(?:y|t|me)|basla))|'? ?y?[ae]\b(?! ait)|(?: tarihine| gunune)(?! ait)| (?:kadar|dek|degin)\b|(?: [a-z]+){1,2} (?:tarihine|gunune) (?:kadar|dek|degin)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? (?:biten|sona eren)\b)/;
+const END_AFTER = /^(?:(?:'? ?[dt][ae]n| tarihinden| gununden) once\b|\)?(?: takip)?(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile)(?! (?:isle(?:y|t|me)|basla))|'? ?y?[ae]\b(?! ait)|(?: tarihine| gunune)(?! ait)| (?:kadar|dek|degin)\b|(?! (?:dahil|uzerinden)\b)(?: [a-z]+){1,2} (?:tarihine|gunune) (?:kadar|dek|degin)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? (?:biten|sona eren)\b)/;
 const END_BEFORE = /(?:\bbit(?:is|im)i?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|(?:tarihine|gunune) ?[:(] ?)$/;
 /** "İşlemiş faiz (gün)" başlangıçtır; önünde "takip tarihine kadar / itibarıyla" varsa bitiştir. */
 const BARE_IN_PARENS = /faizi? ?\($/;
@@ -91,7 +91,16 @@ function belongsToClaim(after: string): boolean {
   return Boolean(period && claimNamed(after, period[1] ? CLAIM : PERIODIC));
 }
 
-function roleAlone(before: string, after: string): DayRole {
+/** "Fatura tarihi (gün)" yalnız alacağı anlatıyorsa alacağın günüdür; "faiz" sözüne kadar dönem bildiren söz varsa ve dönem başka güne ya da olaya ("temerrütten", "vade sonrası") bağlanmamışsa başlangıçtır. */
+const PERIOD_WORD = /\b(?:aras[a-z]+|kadar|dek|degin|itibaren|beri|basla[a-z]*|sonra[a-z]*|arada[a-z]*|(?:baz|esas|temel) al[a-z]*|alinarak)\b/;
+const OTHER_START = /\b(?!uzerinden)[a-z]{3,}[dt][ae]n\b|\bvade sonras/;
+const NAMED_DAY = /\b(?:tarihi|gunu|vade|vadesi) ?[:=(]? ?$/;
+const opensPeriod = (before: string, after: string): boolean => {
+  const until = after.split(/\bfaiz/)[0];
+  return NAMED_DAY.test(before) && PERIOD_WORD.test(until) && !OTHER_START.test(until) && !claimNamed(after);
+};
+
+function roleAlone(before: string, after: string, laterStart: boolean): DayRole {
   if (belongsToClaim(after)) return 'ALACAK';
   if (FILING_AFTER.test(after)) return 'TAKIP';
   if (START_AFTER.test(after)) return 'BASLANGIC';
@@ -100,6 +109,7 @@ function roleAlone(before: string, after: string): DayRole {
   if (END_BEFORE.test(before)) return 'BITIS';
   if (BARE_IN_PARENS.test(before) && after.startsWith(')')) return UNTIL_FILING.test(before) ? 'BITIS' : 'BASLANGIC';
   if (FILING_BEFORE.test(before)) return 'TAKIP';
+  if (!laterStart && opensPeriod(before, after)) return 'BASLANGIC';
   if (CLAIM_LABEL.test(before) || (PAYMENT_LABEL.test(before) && CLAIM.test(before + after))) return 'ALACAK';
   return 'BELIRSIZ';
 }
@@ -143,7 +153,7 @@ export function describedDays(description: string, recorded: readonly string[]):
       Object.assign(nextDay, { role: 'BITIS', range: i });
       days.unshift({ ...place, role: 'BASLANGIC', range: i });
     } else {
-      const role = nextDay?.role === 'ALACAK' && DOCUMENT_DAY.test(link) ? 'ALACAK' : roleAlone(before, after);
+      const role = nextDay?.role === 'ALACAK' && DOCUMENT_DAY.test(link) ? 'ALACAK' : roleAlone(before, after, days.some((later) => later.role === 'BASLANGIC'));
       days.unshift({ ...place, role, label: (CLAIM_LABEL.exec(before) ?? PAYMENT_LABEL.exec(before))?.[0] });
     }
   }
