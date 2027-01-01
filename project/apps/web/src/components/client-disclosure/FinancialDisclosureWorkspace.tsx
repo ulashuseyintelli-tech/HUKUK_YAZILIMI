@@ -13,7 +13,7 @@ import { ClientFinanceScopeNote } from '@/components/scope/ClientFinanceScopeNot
 import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from './disclosure-client-inactive';
-import { DISCLOSURE_FINANCE_AUTHORITY_TEXT, DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from './disclosure-same-person-approval';
+import { DISCLOSURE_FINANCE_AUTHORITY_TEXT, DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_LAWYER_REQUIRED_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from './disclosure-same-person-approval';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
 import { readDisclosureSendClosure } from './disclosure-send-closure';
@@ -296,6 +296,13 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
         <p role="alert" data-testid="financial-disclosure-identity-unproven"
           className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
           {DISCLOSURE_IDENTITY_UNPROVEN_TEXT}
+        </p>
+      ) : null}
+
+      {detail.isSuccess && detail.data.approvalLawyerMissing === true ? (
+        <p role="alert" data-testid="financial-disclosure-lawyer-required"
+          className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          {DISCLOSURE_LAWYER_REQUIRED_TEXT}
         </p>
       ) : null}
 

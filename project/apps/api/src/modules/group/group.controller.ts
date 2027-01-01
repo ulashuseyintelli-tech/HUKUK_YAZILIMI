@@ -15,13 +15,14 @@ export class GroupController {
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
   ) {}
 
-  // Tüm grupları listele
+  // Tüm grupları listele. Kişinin görmediği müvekkilin kimliği yanıtta yoktur; süzgeçte var olmayan müvekkille aynıdır.
   @Get()
   async findAll(
     @CurrentUser('tenantId') tenantId: string,
-    @Query('clientId') clientId?: string,
+    @CurrentUser('id') userId: string,
+    @Query('clientId') clientId?: unknown,
   ) {
-    const data = await this.service.findAll(tenantId, clientId);
+    const data = await this.service.findAll(tenantId, userId, clientId);
     return { success: true, data };
   }
 
@@ -34,7 +35,7 @@ export class GroupController {
     @Param('id') id: string,
   ) {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, userId);
-    const data = await this.service.findOne(tenantId, id, caseFilter);
+    const data = await this.service.findOne(tenantId, userId, id, caseFilter);
     return { success: true, data };
   }
 
@@ -53,10 +54,11 @@ export class GroupController {
   @Put(':id')
   async update(
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const data = await this.service.update(tenantId, id, body);
+    const data = await this.service.update(tenantId, userId, id, body);
     return { success: true, data };
   }
 

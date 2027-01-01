@@ -77,6 +77,10 @@ describeDb('CaseGroup / Task tenant boundary — real HTTP and disposable Postgr
     clientA = (await db.client.create({ data: { tenantId: tenantA, type: 'COMPANY', companyName: 'A', displayName: 'A' } })).id;
     clientB = (await db.client.create({ data: { tenantId: tenantB, type: 'COMPANY', companyName: 'B', displayName: 'B' } })).id;
     caseA = (await db.case.create({ data: { tenantId: tenantA, fileNumber: 'A-' + suffix, type: 'GENERAL_EXECUTION' } })).id;
+    // Gruba müvekkil bağlayan kişi müvekkili görür (dosyadaki avukat); bu testler büro sınırını ölçer.
+    const lawyer = await db.lawyer.create({ data: { tenantId: tenantA, userId: userA, name: 'A', surname: 'Test' } });
+    await db.caseLawyer.create({ data: { caseId: caseA, lawyerId: lawyer.id } });
+    await db.caseClient.create({ data: { caseId: caseA, clientId: clientA } });
     caseB = (await db.case.create({ data: { tenantId: tenantB, fileNumber: 'B-' + suffix, type: 'GENERAL_EXECUTION' } })).id;
     groupA = (await db.groupDefinition.create({ data: { tenantId: tenantA, name: 'A', clientId: clientA } })).id;
     groupB = (await db.groupDefinition.create({ data: { tenantId: tenantB, name: 'B', clientId: clientB } })).id;

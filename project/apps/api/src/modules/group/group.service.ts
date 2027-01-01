@@ -1,17 +1,55 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { clientObjectScope } from '../client/client-object-scope';
 
 @Injectable()
 export class GroupService {
   constructor(private prisma: PrismaService) {}
 
-  /** Çağıranlar: create/update; clientId yalnız aynı kiracıdaki müvekkile bağlanabilir. */
-  private async assertClientTenant(tx: Prisma.TransactionClient, tenantId: string, clientId: unknown) {
+  /**
+   * clientId yalnız kişinin gördüğü müvekkile bağlanabilir (müvekkil kartının kuralı: görünüm kapsamı + etkin kayıt). Görülmeyen müvekkil,
+   * var olmayanla aynı 404'ü alır.
+   * <remarks>Çağrıldığı yerler: create(); update().</remarks>
+   */
+  private async assertClientVisible(tx: Prisma.TransactionClient, tenantId: string, userId: string, clientId: unknown) {
     if (clientId === undefined || clientId === null) return;
     if (typeof clientId !== 'string' || !clientId) throw new BadRequestException('Geçersiz müvekkil');
-    const client = await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
+    const scope = await clientObjectScope(tx, tenantId, userId);
+    const client = await tx.client.findFirst({ where: { id: clientId, tenantId, isActive: true, AND: [scope] }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
+  }
+
+  /**
+   * Verilen kimliklerden kişinin kartını görebildikleri (assertClientVisible ile aynı kural). Müvekkil okuyamayan rol (VIEWER) için boştur:
+   * grup tanımını okumaya devam eder, müvekkil kimliğini almaz.
+   * <remarks>Çağrıldığı yerler: findAll(); hideUnseenClients().</remarks>
+   */
+  private async visibleClientIds(db: Prisma.TransactionClient, tenantId: string, userId: string, clientIds: string[]): Promise<Set<string>> {
+    if (clientIds.length === 0) return new Set();
+    try {
+      const scope = await clientObjectScope(db, tenantId, userId);
+      const rows = await db.client.findMany({ where: { id: { in: clientIds }, tenantId, isActive: true, AND: [scope] }, select: { id: true } });
+      return new Set(rows.map((row) => row.id));
+    } catch (error) {
+      if (error instanceof ForbiddenException) return new Set();
+      throw error;
+    }
+  }
+
+  /**
+   * Tanım satırı büro düzeyidir ve kalır; kişinin görmediği müvekkilin kimliği yanıttan çıkarılır. Alan null yapılmaz, hiç yazılmaz:
+   * yanıtı aynen geri gönderen kişi görmediği bağı bilmeden kaldırmasın.
+   * <remarks>Çağrıldığı yerler: findAll(); findOne(); update().</remarks>
+   */
+  private async hideUnseenClients<T extends { clientId: string | null }>(db: Prisma.TransactionClient, tenantId: string, userId: string, groups: T[]) {
+    const ids = [...new Set(groups.flatMap((group) => (group.clientId ? [group.clientId] : [])))];
+    const visible = await this.visibleClientIds(db, tenantId, userId, ids);
+    return groups.map((group): Omit<T, 'clientId'> & { clientId?: string | null } => {
+      if (!group.clientId || visible.has(group.clientId)) return group;
+      const { clientId: _unseen, ...rest } = group;
+      return rest;
+    });
   }
 
   /** Çağıranlar: getCaseGroups, assignGroupToCase, removeGroupFromCase. */
@@ -20,30 +58,34 @@ export class GroupService {
     if (!record) throw new NotFoundException('Dosya bulunamadı');
   }
 
-  /** Çağıranlar: assignGroupToCase, removeGroupFromCase, assignGroupsToCases. */
+  /** Çağıranlar: delete, assignGroupToCase, removeGroupFromCase, assignGroupsToCases. */
   private async assertGroupTenant(tx: Prisma.TransactionClient, tenantId: string, groupId: string) {
     const group = await tx.groupDefinition.findFirst({ where: { id: groupId, tenantId }, select: { id: true } });
     if (!group) throw new NotFoundException('Grup bulunamadı');
   }
 
   // Çağıran: GroupController.findAll → GET /groups.
-  async findAll(tenantId: string, clientId?: string) {
-    return this.prisma.groupDefinition.findMany({
+  // Süzgeçteki müvekkil görülmüyorsa var olmayanla aynı yanıt: yalnız büro geneli tanımlar.
+  async findAll(tenantId: string, userId: string, clientId?: unknown) {
+    if (clientId && typeof clientId !== 'string') throw new BadRequestException('Geçersiz müvekkil');
+    const visible = typeof clientId === 'string' && clientId ? [...(await this.visibleClientIds(this.prisma, tenantId, userId, [clientId]))] : null;
+    const groups = await this.prisma.groupDefinition.findMany({
       where: {
         tenantId,
         isActive: true,
-        ...(clientId ? { OR: [{ isGlobal: true }, { clientId }] } : {}),
+        ...(visible ? { OR: [{ isGlobal: true }, { clientId: { in: visible } }] } : {}),
       },
       orderBy: { name: 'asc' },
       include: {
         _count: { select: { caseGroups: { where: { case: { tenantId } } } } },
       },
     });
+    return this.hideUnseenClients(this.prisma, tenantId, userId, groups);
   }
 
-  // Çağıranlar: GroupController.findOne → GET /groups/:id; GroupService.delete.
+  // Çağıranlar: GroupController.findOne → GET /groups/:id.
   // `caseFilter` (K-EK-09): gömülü dosya satırları yalnız aktöre görünen dosyalardan; bayrak kapalıyken undefined (bugünkü sorgu).
-  async findOne(tenantId: string, id: string, caseFilter?: Prisma.CaseWhereInput) {
+  async findOne(tenantId: string, userId: string, id: string, caseFilter?: Prisma.CaseWhereInput) {
     const group = await this.prisma.groupDefinition.findFirst({
       where: { id, tenantId },
       include: {
@@ -60,13 +102,13 @@ export class GroupService {
       },
     });
     if (!group) throw new NotFoundException('Grup bulunamadı');
-    return group;
+    return (await this.hideUnseenClients(this.prisma, tenantId, userId, [group]))[0];
   }
 
   // Çağıran: GroupController.create → POST /groups.
   async create(tenantId: string, userId: string, data: any) {
     return this.prisma.$transaction(async (tx) => {
-      await this.assertClientTenant(tx, tenantId, data.clientId);
+      await this.assertClientVisible(tx, tenantId, userId, data.clientId);
       return tx.groupDefinition.create({
         data: {
           tenantId,
@@ -83,12 +125,12 @@ export class GroupService {
 
 
   // Çağıran: GroupController.update → PUT /groups/:id.
-  async update(tenantId: string, id: string, data: any) {
+  async update(tenantId: string, userId: string, id: string, data: any) {
     return this.prisma.$transaction(async (tx) => {
-      await this.assertClientTenant(tx, tenantId, data.clientId);
+      await this.assertClientVisible(tx, tenantId, userId, data.clientId);
       const group = await tx.groupDefinition.findFirst({ where: { id, tenantId }, select: { id: true } });
       if (!group) throw new NotFoundException('Grup bulunamadı');
-      return tx.groupDefinition.update({
+      const updated = await tx.groupDefinition.update({
         where: { id, tenantId },
         data: {
           name: data.name,
@@ -98,12 +140,13 @@ export class GroupService {
           color: data.color,
         },
       });
+      return (await this.hideUnseenClients(tx, tenantId, userId, [updated]))[0];
     });
   }
 
   // Grup sil (soft delete)
   async delete(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
+    await this.assertGroupTenant(this.prisma, tenantId, id);
     return this.prisma.groupDefinition.update({
       where: { id },
       data: { isActive: false },

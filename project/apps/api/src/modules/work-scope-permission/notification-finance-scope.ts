@@ -47,6 +47,7 @@ export const isClientApprovalMessage = (...codes: string[]): boolean => codes.so
 /**
  * Etkin hesap ve etkin avukat kartı; stajyer avukat sayılmaz (`notIntern`: görevli avukatla aynı kural).
  * Callers: assertFinanceMessageLawyer; assertFinanceTextLawyer; NotificationDispatcherService.dispatch (müvekkil onayı iletisi).
+ * ExpenseSendApprovalService.assertDecision; hasDisclosureLawyerApproval (mali bildirim onayları).
  */
 export async function isFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string): Promise<boolean> {
   return !!(await db.user.findFirst({ where: { id: userId, tenantId, isActive: true, lawyer: { tenantId, isActive: true, ...notIntern } }, select: { id: true } }));
@@ -54,7 +55,7 @@ export async function isFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 
 
 /**
  * S34 (A) — elle yazılıp gönderilen mali iletinin onayı, gönderenin avukat olmasıdır: etkin hesap ve etkin avukat kartı ister.
- * Callers: ClientNotificationService.sendEmailForActor / sendSmsForActor; NotificationDispatcherService.resendForActor.
+ * Callers: ClientNotificationService.sendEmailForActor / sendSmsForActor; NotificationDispatcherService.resendForActor; ExpenseSendApprovalService.assertDecision (masraf gönderimi ve hatırlatması).
  */
 export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClient, 'user'>, tenantId: string, userId: string, reason = 'Mali ileti avukat onayı olmadan gönderilmez.'): Promise<void> {
   if (await isFinanceMessageLawyer(db, tenantId, userId)) return;

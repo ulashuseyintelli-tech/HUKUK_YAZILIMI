@@ -14,7 +14,7 @@ import {
   type ApprovalIdentityParty,
 } from '../../common/approval-identity';
 import { canonicalMoney, domainSeparatedHash } from './client-financial-disclosure-canonical';
-import { findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
+import { findDisclosureApprovalSamePerson, findUnprovenDisclosureParties, hasDisclosureLawyerApproval } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -827,6 +827,10 @@ export class ClientFinancialDisclosureApprovalService {
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);
         await assertFinanceDecisionInTx(tx, version.tenantId, input.contentApproverUserId);
         await assertFinanceExecutionInTx(tx, version.tenantId, [{ userId: version.officeApprovedById, decidedAt: version.officeApprovedAt }]);
+        // S34 (A): son onayla birlikte en az bir onay stajyer olmayan etkin avukattan gelmiş olmalı.
+        if (!await hasDisclosureLawyerApproval(tx, version.tenantId, { officeApproverUserId: version.officeApprovedById, contentApproverUserId: input.contentApproverUserId })) {
+          throw new ClientFinancialDisclosureApprovalAuthorizationError('DISCLOSURE_APPROVAL_LAWYER_REQUIRED');
+        }
         // Tercih 4: anlık görüntü + işlem anındaki kaynak.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 

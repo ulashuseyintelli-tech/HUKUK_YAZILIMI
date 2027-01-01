@@ -21,7 +21,7 @@ import {
   isDisclosurePublicationEnabled,
   isDisclosureWriteEnabled,
 } from './client-financial-disclosure-activation';
-import { disclosureParties, findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
+import { disclosureParties, findDisclosureApprovalSamePerson, findUnprovenDisclosureParties, hasDisclosureLawyerApproval } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -160,7 +160,7 @@ const visibleAmountsKey = (version: VisibleAmounts): string => JSON.stringify([
   version.lines.map((line) => `${line.type}:${canonicalMoney(line.amount)}`).sort(),
 ]);
 
-type PeopleBlock = 'SAME_PERSON' | 'IDENTITY_UNPROVEN' | 'FINANCE_AUTHORITY';
+type PeopleBlock = 'SAME_PERSON' | 'IDENTITY_UNPROVEN' | 'FINANCE_AUTHORITY' | 'LAWYER_MISSING';
 
 type ResolvedOfficeScope = {
   readonly approverEligible: boolean;
@@ -370,6 +370,7 @@ export class ClientFinancialDisclosureOfficeService {
       ...(peopleBlock === 'SAME_PERSON' ? { samePersonApproval: true as const } : {}),
       ...(peopleBlock === 'IDENTITY_UNPROVEN' ? { approvalIdentityUnproven: true as const } : {}),
       ...(financeBlock ? { financeAuthorityBlock: financeBlock } : {}),
+      ...(peopleBlock === 'LAWYER_MISSING' ? { approvalLawyerMissing: true as const } : {}),
       sendClosure,
       correctionAmountsUnchanged: await this.correctionAmountsUnchanged(scope.tenantId, version),
     };
@@ -882,7 +883,8 @@ export class ClientFinancialDisclosureOfficeService {
         const parties = { requesterUserId, officeApproverUserId: officeApprovedById, contentApproverUserId: contentApprovedById };
         block = await findDisclosureApprovalSamePerson(this.prisma, tenantId, parties) ? 'SAME_PERSON'
           : (await findUnprovenDisclosureParties(this.prisma, tenantId, disclosureParties(parties))).length ? 'IDENTITY_UNPROVEN'
-          : !(finance.has(officeApprovedById) && finance.has(contentApprovedById)) ? 'FINANCE_AUTHORITY' : null;
+          : !(finance.has(officeApprovedById) && finance.has(contentApprovedById)) ? 'FINANCE_AUTHORITY'
+          : !await hasDisclosureLawyerApproval(this.prisma, tenantId, parties) ? 'LAWYER_MISSING' : null;
         checked.set(key, block);
       }
       if (block) result.set(version.id, block);

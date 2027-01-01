@@ -15,6 +15,7 @@ import { expenseReminderTurn } from '../expense-request/expense-reminder-limit';
 import { ClientSettlementReadService } from '../client-settlement/client-settlement-read.service';
 import { clientEmailRecipient } from './client-email-recipient';
 import { assertClientStillActive } from './inactive-client';
+import { assertFinanceMessageLawyer, isFinanceMessageLawyer } from '../work-scope-permission/notification-finance-scope';
 import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 export const EXPENSE_SEND_ACTION = 'EXPENSE_REQUEST_SEND';
@@ -239,7 +240,8 @@ export class ExpenseSendApprovalService {
     return { request, intent, recipient, locked, legacyClosed: !!legacyClosed };
   }
 
-  private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, current: { contentHash: string; paymentAccountHash: string }, createdById: string, locked: Set<string>) {
+  /** <remarks>Çağrıldığı yerler: prepare(); begin() (taşıyıcıdan hemen önce).</remarks> */
+  private async assertDecision(tx: Prisma.TransactionClient, tenantId: string, row: OfficeApprovalRequest, current: { contentHash: string; paymentAccountHash: string }, createdById: string, locked: Set<string>, senderUserId: string) {
     const intent = row.savedIntent as Record<string, unknown>;
     if (row.actionCode !== EXPENSE_SEND_ACTION || row.targetType !== 'ExpenseRequest'
       || row.tenantId !== tenantId || intent?.version !== EXPENSE_SEND_VERSION || intent.contentHash !== current.contentHash
@@ -270,6 +272,10 @@ export class ExpenseSendApprovalService {
         code: 'SELF_APPROVAL_FORBIDDEN',
         message: 'E-posta gönderilmedi. Gönderimi isteyen ya da masraf talebi oluşturan kişi ile onaylayan aynı kişi; bağımsız bir kişinin onayı gerekir.',
       });
+    }
+    // S34 (A): tutar yazan ileti, onaylayan ya da gönderen stajyer olmayan etkin avukat değilse çıkmaz. Onay korunur; avukat aynı onayla gönderir.
+    if (!await isFinanceMessageLawyer(tx, tenantId, row.approverUserId)) {
+      await assertFinanceMessageLawyer(tx, tenantId, senderUserId, 'Masraf e-postası gönderilmedi. Gönderimi onaylayan kişi avukat değil ya da stajyer avukat.');
     }
   }
 
@@ -458,7 +464,7 @@ export class ExpenseSendApprovalService {
         }
         return { allowed: false as const, outcome };
       }
-      await this.assertDecision(tx, tenantId, row, intent, request.createdById, locked);
+      await this.assertDecision(tx, tenantId, row, intent, request.createdById, locked, userId);
       return { allowed: true as const, context: { expenseRequestId: id, approvalRequestId: row.id } };
     });
   }
@@ -476,7 +482,7 @@ export class ExpenseSendApprovalService {
       const snap = await this.snapshot(tx, tenantId, userId, context.expenseRequestId, content);
       const row = await tx.officeApprovalRequest.findFirst({ where: { id: context.approvalRequestId, tenantId, targetRef: context.expenseRequestId } });
       if (!row || recipient !== snap.recipient) throw new ConflictException({ code: 'EXPENSE_SEND_APPROVAL_STALE', message: APPROVAL_STALE_MESSAGE });
-      await this.assertDecision(tx, tenantId, row, snap.intent, snap.request.createdById, snap.locked);
+      await this.assertDecision(tx, tenantId, row, snap.intent, snap.request.createdById, snap.locked, userId);
       if (row.idempotencyKey && await this.acceptedAfterClosure(tx, tenantId, context.expenseRequestId, row.idempotencyKey, row.id)) {
         throw new ConflictException({
           code: 'EXPENSE_SEND_ALREADY_ACCEPTED',

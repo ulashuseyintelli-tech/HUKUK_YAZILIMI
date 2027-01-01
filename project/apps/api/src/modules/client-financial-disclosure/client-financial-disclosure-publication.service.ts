@@ -8,7 +8,7 @@ import {
   type PrismaClient,
 } from '@prisma/client';
 import { domainSeparatedHash } from './client-financial-disclosure-canonical';
-import { disclosureParties, findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
+import { disclosureParties, findDisclosureApprovalSamePerson, findUnprovenDisclosureParties, hasDisclosureLawyerApproval } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -1001,6 +1001,10 @@ export class ClientFinancialDisclosurePublicationService {
     await assertFinanceExecutionInTx(tx, version.tenantId, [
       { userId: version.officeApprovedById, decidedAt: version.officeApprovedAt }, { userId: version.contentApprovedById, decidedAt: version.contentApprovedAt },
     ]);
+    // S34 (A): onaydan sonra kartı kapanan ya da stajyere düşürülen kişinin onayı avukat onayı sayılmaz.
+    if (!await hasDisclosureLawyerApproval(tx, version.tenantId, parties)) {
+      throw new ClientFinancialDisclosurePublicationAuthorizationError('DISCLOSURE_PUBLICATION_LAWYER_REQUIRED');
+    }
   }
 
   /**
