@@ -122,13 +122,17 @@ const checkedLimitError = (next: WrittenRates, choice: InterestChoice, unknown: 
   const sameKind = checkedLimitExceeded(next.source, choice);
   const over = sameKind ?? (kind && checkedLimitExceeded(next.source, choice, kind));
   if (!over) return null;
-  const basis = checkedLimitText(choice, over);
   return new BadRequestException({
     code: 'EMREDICI_SINIR_ASILAMAZ',
     message: `${sameKind || !kind
-      ? `Oran, kayıtlı faiz seçiminde denetlenen orandan (${basis}) yüksek yazılamaz`
-      : `Oran, kayıtlı faiz seçiminde denetlenen orana (${basis}) göre ${LIMIT_FACTOR[kind].label} faiz sınırını aşıyor`}; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown} ${KEEP_TRUE_DAY}; bu oran sınır ölçülmeden yazılamaz.`,
+      ? `Oran, kayıtlı faiz seçiminde denetlenen orandan (${checkedLimitText(choice, over)}) yüksek yazılamaz`
+      : `Oran, kayıtlı faiz seçiminde denetlenen kanuni orana göre ${LIMIT_FACTOR[kind].label} faiz sınırını (${percentText(over.limit)}) aşıyor`}; iş iki tarafın da ticari işletmesiyle ilgili değil ve Türk Borçlar Kanunu m.88 / m.120 sınırı yeniden ölçülemedi: ${unknown} ${KEEP_TRUE_DAY}; bu oran sınır ölçülmeden yazılamaz.`,
   });
+};
+/** Kalemin sözleşme satırları (tür, dönem, oran) aynen duruyor mu; oran farkı yuvarlanmaz, art arda küçük artışlar da değişikliktir. */
+const contractRowsKept = (before: ClaimRateRow[], after: ClaimRateRow[]): boolean => {
+  const key = (rows: ClaimRateRow[]): string => JSON.stringify(rows.filter((row) => !isBankRate(row.kind)).map((row) => [row.kind, row.validFrom, row.validTo ?? null, row.annualRatePercent]).sort());
+  return key(before) === key(after);
 };
 const sameRate = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_RATE;
 const sameRow = (row: ClaimRateRow) => (own: ClaimRateRow): boolean => own.kind === row.kind && own.validFrom === row.validFrom;
@@ -311,7 +315,8 @@ export class ClaimInterestChoiceService {
    * çıkarılamaz. Sınırın ölçü günü sonradan belirsizleşmişse (ikinci alacak eklendi, işlemiş faiz kaydının günü silindi) seçimin
    * denetlediği orandan yükseği de yazılamaz; belirsizlik sınırı gevşetmez. Ticari iş beyan edilmiş kalemde sınır emredici
    * değildir, yazım durdurulmaz (hesaptaki karşılığı: mandatoryLimitStop). Kalemin türü sabit oran istemese de yazılan akdi ve
-   * temerrüt satırları denetlenir: tür sonra geri çevrilebilir, akdi satır öbür türlerde de işleyebilir.
+   * temerrüt satırları denetlenir: tür sonra geri çevrilebilir, akdi satır öbür türlerde de işleyebilir. O türlerde satırlara
+   * dokunmayan gün ve tür değişikliği serbesttir: işleyen satır sınırı aşıyorsa hesap durur, sözleşme faizine dönüş yine denetlenir.
    *
    * @param patch Kullanıcının değiştirdiği alanlar; denetim yalnız orana, türe, para birimine ya da güne dokunulduğunda yapılır.
    * @param written Kaleme gerçekten yazılacak alanlar (sunucunun türettiği tür ve oran dahil).
@@ -327,13 +332,16 @@ export class ClaimInterestChoiceService {
     // Faizsiz kalemde oran işlemez; yeni satır yazılıyorsa yine denetlenir
     if (next.interestAccrualStatus === 'NO_INTEREST' && !('interestRateSchedule' in patch)) return;
     let rates: WrittenRates;
+    let rowsUntouched: boolean;
     try {
       rates = writtenRatesOf(next);
+      rowsUntouched = item.currency === 'TRY' && contractRowsKept(parseClaimRateSchedule(item.interestRateSchedule, item.currency), rates.rows);
     } catch (error) {
       if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
       throw error;
     }
     if (contractRates(rates.source).length === 0) return;
+    if (rowsUntouched && !requiresFixedRate(rates.source.interestType)) return;
     const measured = await this.legalRateAtBirth(tenantId, next);
     const unknown = measured.unknown;
     const overChecked = unknown ? checkedLimitError(rates, choice, unknown) : null;

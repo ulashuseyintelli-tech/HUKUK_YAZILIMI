@@ -167,6 +167,18 @@ function dayRateOf(bucket: ClaimBucket, ownTypeRates: ReadonlyArray<RateEntry>, 
   };
 }
 
+/**
+ * Kalemin faiz döneminde gerçekten işleyen sözleşme satırları; kural dayRateOf ile aynıdır, çünkü oran çizgisinden okunur. Faiz
+ * dönemine düşmeyen, yerini temerrüt satırına ya da seçilen türün daha yüksek oranına bırakan satır listede yoktur.
+ *
+ * <remarks>Çağrıldığı yerler: mandatoryLimitStop()</remarks>
+ */
+export function appliedContractRows(bucket: ClaimBucket, rates: ReadonlyArray<RateEntry>, asOfDate: string): NonNullable<ClaimBucket['rateSchedule']> {
+  const { start, end } = accrualPeriodOf(bucket, asOfDate);
+  const used = new Set(buildRateLine(bucket, rates, start, end).pieces.flatMap((piece) => piece.rateIds ?? [piece.rateId]));
+  return (bucket.rateSchedule ?? []).filter((row) => !isBankRate(row.kind) && used.has(row.id));
+}
+
 /** Sözleşme oranı (akdi / temerrüt) çizelgede yazılı mı? Yazılıysa kalemin tek oran alanı aranmaz. */
 export function hasContractSchedule(schedule: ClaimBucket['rateSchedule']): boolean {
   return (schedule ?? []).some((row) => !isBankRate(row.kind));

@@ -25,7 +25,9 @@
  */
 import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
 import type { ClaimBucket } from '../types/domain.types';
+import type { RateEntry } from '../rates/rate-entry.entity';
 import { ClaimRateRecordError, day, parseClaimRateSchedule, record, reference, type ClaimRateRow } from './claim-rate-records';
+import { appliedContractRows } from './rate-coverage';
 
 export const INTEREST_CHOICES = ['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI', 'KAYITLI_ORAN', 'KALEMDEKI_ORAN'] as const;
 export type InterestChoiceCode = (typeof INTEREST_CHOICES)[number];
@@ -195,9 +197,9 @@ function checkedLegalRate({ rateKind, maxRatePercent, legalRatePercent, appliedR
 export const checkedLimitExceeded = (bucket: RateSource, choice: CheckedChoice, rateKind = choice.rateKind): ExceededLimit | null =>
   exceededLimits(bucket, checkedLegalRate(choice), rateKind)[0] ?? null;
 
-/** Seçimde denetlenen oranın yazımı; çizelgede hangi satırın en çok ne olabileceği. */
+/** Seçimde denetlenen oranın yazımı; aşan oran seçimdeki tek oranla aynı türde değilse o türde en çok ne yazılabileceği. */
 export const checkedLimitText = (choice: Pick<InterestChoice, 'rateKind' | 'maxRatePercent'>, over: ExceededLimit): string =>
-  (choice.rateKind ? percentText(percentToRate(choice.maxRatePercent ?? 0)) : `${LIMIT_FACTOR[over.kind].label} faizde en çok ${percentText(over.limit)}`);
+  (choice.rateKind === over.kind ? percentText(percentToRate(choice.maxRatePercent ?? 0)) : `${over.kind === 'AKDI' ? 'akdi faizde' : 'temerrüt faizinde'} en çok ${percentText(over.limit)}`);
 
 /**
  * Emredici sınırın geçerli olduğu kalemde (iş iki tarafın ticari işi değil) seçim başka bir güne ya da başka bir kanuni orana göre mi
@@ -221,8 +223,9 @@ export function limitMeasureChanged(choice: Pick<InterestChoice, 'kind' | 'bothM
  *
  * Ölçü günü kesinse ve seçimdekinden başkaysa (`measuredOn`) seçim yenilenene kadar hesap durur (limitMeasureChanged).
  *
- * Kaynak, kalemde geçerli TBK_SINIR kaydıdır (limitChoiceOf); tür başka seçimle değişmiş olsa da. Sözleşme faizinden başka türde de
- * akdi satırlar işlediğinden ticari olmayan işte onlar da denetlenir; orada karşılaştırma yapılamadığından çıkış, oranı indirmektir.
+ * Kaynak, kalemde geçerli TBK_SINIR kaydıdır (limitChoiceOf); tür başka seçimle değişmiş olsa da. Sözleşme faizinden başka türde
+ * ticari olmayan işte yalnız faiz döneminde gerçekten işleyen akdi satır denetlenir (`line`, appliedContractRows): işlemeyen satır
+ * hesabı durdurmaz. Orada karşılaştırma yapılamadığından çıkış, oranı indirmektir.
  * Taşınan kaydı hiç yazılmamış eski TTK 1530 seçiminde önceki sınır seçiminin silinip silinmediği bilinmez: sınırı aşan sözleşme
  * oranı, ticari iş beyanını da soran yeni seçim yapılana kadar işletilmez.
  *
@@ -230,15 +233,14 @@ export function limitMeasureChanged(choice: Pick<InterestChoice, 'kind' | 'bothM
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance()</remarks>
  */
-export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, undecided: { unknown: string; sameDayClaim?: true } | null = null, measuredOn: string | null = null): string | null {
+export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, undecided: { unknown: string; sameDayClaim?: true } | null, measuredOn: string | null, line: { rates: readonly RateEntry[]; asOfDate: string }): string | null {
   const recorded = bucket.interestChoice;
   if (bucket.nonAccruing || !recorded || writtenRateDeclared(bucket)) return null;
   const fixed = requiresFixedRate(bucket.interestType);
   const choice = limitChoiceOf(recorded);
   if (!choice && (!fixed || recorded.limitChoice === null)) return null;
   if (!fixed && choice?.bothMerchants) return null;
-  // Sözleşme faizinden başka türde TL alacağa temerrüt satırı işlemez (dayRateOf)
-  const rated = fixed ? bucket : { ...bucket, rateSchedule: bucket.rateSchedule?.filter((row) => row.kind === 'AKDI') };
+  const rated = fixed ? bucket : { ...bucket, rateSchedule: appliedContractRows(bucket, line.rates, line.asOfDate).filter((row) => row.kind === 'AKDI') };
   const unmeasured = undecided && !undecided.sameDayClaim ? undecided.unknown : null;
   if (choice?.bothMerchants && unmeasured) return null;
   const overChecked = choice && !choice.bothMerchants && undecided ? checkedLimitExceeded(rated, choice) : null;

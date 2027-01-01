@@ -875,7 +875,7 @@ describe('S23-A: ölçü günü belirsizken yeni seçim, önceki seçimde denetl
 
     it('satırlar başka yoldan yükseltilmiş olsa da hesap seçim kaydındaki sınırla durur', async () => {
       const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
-      const raised: Array<[string, Row[]]> = [['CONTRACTUAL', schedule(44.1, 58.8)], ['CONTRACTUAL', schedule(44.1, 48)], ['LEGAL_3095', schedule(48, 48).slice(0, 1)]];
+      const raised: Array<[string, Row[]]> = [['CONTRACTUAL', schedule(44.1, 58.8)], ['CONTRACTUAL', schedule(44.1, 48)], ['LEGAL_3095', [{ ...schedule(48, 48)[0], validTo: '2027-03-31' }]]];
       for (const [interestTypeCode, interestRateSchedule] of raised) {
         const got = await computed([{ ...first, interestTypeCode, interestRateSchedule }, second, recorded]);
         expect([interestTypeCode, got.currencyResults[0].result]).toEqual([interestTypeCode, null]);
@@ -883,6 +883,59 @@ describe('S23-A: ölçü günü belirsizken yeni seçim, önceki seçimde denetl
       }
       // Oran düşürülüp yeniden denetlenen sınıra çıkarılabilir
       expect((await walk(first, [second, recorded], [{ interestRateSchedule: schedule(20, 30) }, { interestRateSchedule: schedule(44.1, 48) }, { interestRateSchedule: schedule(36, 48) }])).log).toEqual(['YAZILDI', refusal, 'YAZILDI']);
+    });
+
+    describe('sözleşme faizi dışındaki türde yalnız gerçekten işleyen akdi satır ölçülür', () => {
+      const avans = (percent: number) => rate('av', '2024-01-01', null, percent, 'COMMERCIAL_AVANS_3095_2_2');
+      const older = rate('k0', '2006-01-01', '2024-05-31', 9);
+      const open = [{ ...schedule(36, 48)[0], validTo: null }];
+      /** İşlemiş faiz kaydı %9 kanuni oranlı güne çekilir; sınır %13,5 / %18'e iner. */
+      const earlier = { ...recorded, interestStartDate: day('2024-05-01') };
+      const read = (item: Row, own: typeof rates, others: Row[] = [earlier]) => balance({ items: [item, ...others], rates: own, caseRow: FILING } as never, '2027-07-15');
+
+      it.each([
+        ['temerrüt satırı varken akdi satır işlemez', 'LEGAL_3095', schedule(36, 48), 0, false],
+        ['akdi dönem faizin başlangıcından önce bitmiş', 'LEGAL_3095', schedule(36, 48).slice(0, 1), 0, false],
+        ['akdi dönem faiz işlerken sürüyor', 'LEGAL_3095', [{ ...schedule(36, 48)[0], validTo: '2027-03-31' }], 0, true],
+        ['bitişi açık akdi satır seçilen türün oranından yüksek (3095 m.2/3)', 'LEGAL_3095', open, 0, true],
+        ['bitişi açık akdi satır seçilen türün oranından düşük', 'COMMERCIAL_AVANS_3095_2_2', open, 40, false],
+        ['bitişi açık akdi satır avans oranından yüksek', 'COMMERCIAL_AVANS_3095_2_2', open, 30, true],
+      ])('%s', async (_ad, interestTypeCode, interestRateSchedule, avansRate, stops) => {
+        const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+        const got = await read({ ...first, interestTypeCode, interestRate: null, interestRateSchedule }, [older, ...rates, avans(avansRate || 1)]);
+        expect([got.currencyResults[0].result === null, codes(got).includes('CONTRACT_RATE_OVER_MANDATORY_LIMIT')]).toEqual([stops, stops]);
+      });
+
+      it('gün değişikliği ve kanuni / avans türüne geçiş, satırlar değişmiyorsa yazılır; satır yazımı ve sözleşme faizine dönüş yine denetlenir', async () => {
+        const first = await firstChoice({ rateKind: undefined }, base({ interestRate: null, interestRateSchedule: schedule(100, 100) }));
+        const own = [older, ...rates];
+        const tries = async (item: Row, patch: Row) => of([item, earlier], own).assertMandatoryLimit('t1', item, patch).then(() => 'YAZILDI', (error) => error.response?.code ?? String(error));
+        for (const interestTypeCode of ['LEGAL_3095', 'COMMERCIAL_AVANS_3095_2_2']) {
+          const moved = { ...first, interestTypeCode, interestRate: null };
+          expect([
+            await tries(first, { interestTypeCode }), await tries(first, { interestTypeCode, interestRateSchedule: schedule(36, 48) }),
+            await tries(moved, { interestStartDate: '2024-05-01' }), await tries(moved, { interestRateSchedule: schedule(13.5, 18) }),
+          ]).toEqual(['YAZILDI', 'YAZILDI', 'YAZILDI', 'YAZILDI']);
+          const longer = [{ ...schedule(36, 48)[0], validTo: '2027-01-10' }, schedule(36, 48)[1]];
+          expect([
+            await tries(moved, { interestRateSchedule: schedule(36.01, 48) }), await tries(moved, { interestRateSchedule: schedule(36, 48.01) }), await tries(moved, { interestRateSchedule: longer }),
+            await tries(moved, { interestRateSchedule: schedule(36, 48).slice(0, 1) }), await tries(moved, { interestTypeCode: 'CONTRACTUAL', interestRate: 48 }), await tries(first, { interestStartDate: '2024-05-01' }),
+          ]).toEqual(Array(6).fill(refusal));
+        }
+      });
+
+      it('tek temerrüt oranı seçilmişken yazılan akdi satırın reddi ve durdurması akdi sınırı söyler', async () => {
+        const first = await firstChoice();
+        const row = { interestTypeCode: 'LEGAL_3095', interestRate: null, interestRateSchedule: [{ ...schedule(44, 0)[0], validTo: null }] };
+        const text = 'denetlenen orandan (akdi faizde en çok %36) yüksek';
+        await expect(of([first, second, recorded]).assertMandatoryLimit('t1', first, row)).rejects.toThrow(text);
+        const got = await computed([{ ...first, ...row }, second, recorded]);
+        expect(got.diagnostics.perCurrency.map((d) => d.message).join()).toContain(text);
+        await expect(of([first, second, recorded]).assertMandatoryLimit('t1', first, { interestRate: 58.8 })).rejects.toThrow('denetlenen orandan (%48) yüksek');
+        // Aynı oran akdi faiz denerek yeniden seçilirse de aşılan sınır söylenir
+        const narrower = [rates[0], rate('k2', '2027-01-01', null, 20)];
+        await expect(pick([first, second, recorded], { chosen: 'KAYITLI_ORAN', rateKind: 'AKDI' }, narrower)).rejects.toThrow('akdi faiz sınırını (%36) aşıyor');
+      });
     });
 
     it('satır dökümü yazılmamış eski çizelge seçiminde sınır, kayıttaki kanuni oranla; o da yoksa en dar okumayla ölçülür', async () => {
