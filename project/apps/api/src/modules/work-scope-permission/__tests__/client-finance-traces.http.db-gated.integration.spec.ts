@@ -72,6 +72,7 @@ dbDescribe('Soru 17 — müvekkil mali kaydının varlığını açan izler (ger
   describe('Y3 — dosya geneli masraf setleri', () => {
     const openingOf = (caseId: string, clientId: string) => ({ tenantId: w.tenantId, caseId, clientId, createdById: w.admin.userId, totalAmount: 10, status: 'PENDING' as const, stageCode: 'OPENING', packageCode: 'OPENING' });
     const clean = () => db.expenseRequest.deleteMany({ where: { tenantId: w.tenantId, stageCode: { not: null } } });
+    beforeAll(() => db.case.updateMany({ where: { id: { in: [w.ka, w.kab] } }, data: { principalAmount: 10_000 } })); // açılış seti asıl alacak ister
     beforeEach(async () => { await clean(); await w.allow(w.partner, w.a); });
     afterAll(clean);
 
