@@ -291,6 +291,41 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
           expect(stopText(await read([renewed, cancelled]))).toBeUndefined();
         });
 
+        it('yeni ölçü gününün kanuni oranı kayıtlı değilse ileti yapılamayacak seçimi değil, oranın kaydını ya da günün düzeltilmesini ister', async () => {
+          const chosen = { ...late(40), ...(await choiceOf([late(40)])) };
+          const moved = { ...chosen, issueDate: day('2005-05-01') };
+          const message = stopText(await read([moved]));
+          expect(message).toContain('01.05.2005 gününün kanuni oranı kayıtlı değil');
+          expect(message).toContain('kanuni oranını kaydedin ya da kalemin gününü düzeltin');
+          expect(message).not.toContain('Alacak kaleminde "Faiz karşılaştırması" ile yeniden seçim yapın');
+          expect(await choices([moved])).toMatchObject({ kind: null, reason: expect.stringContaining('kanuni oranı kayıtlı değil') });
+          // Oran kaydedilince ileti yeniden seçimi gösterir
+          const recordedRate = [...RATES, { ...RATES.find((row) => row.id === 'ya1')!, id: 'ya0', validFrom: '2005-01-01', validTo: '2005-12-31', annualRate: 0.12 }];
+          expect(stopText(await balance({ items: [moved], rates: recordedRate, caseRow: FILING }, '2025-07-01'))).toContain('yeniden seçim yapın');
+        });
+
+        it('iki kalemin seçimi birlikte eskirse her birinin karşılaştırması tutarı gösterir; hesap ikisi de yenilenince açılır', async () => {
+          const other = principal('s2', 100_000, FROM_FILING, { interestTypeCode: 'CONTRACTUAL', interestRate: 40, interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+          const pick = async (items: Array<Record<string, unknown>>, index: number, body: Record<string, unknown> = choiceBody) =>
+            ({ ...items[index], ...(await service({ items, caseRow: FILING }).derivePatch('t1', 'u1', items[index], { interestChoice: body })) });
+          const first = await pick([late(40), other], 0);
+          const second = await pick([first, other], 1);
+          const stale = [first, second].map((item) => ({ ...item, issueDate: day('2024-07-01') }));
+          expect((await read(stale)).currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
+
+          // 177.777,43 × 30 / 365 × %36
+          const compare = (items: Array<Record<string, unknown>>) => service({ items, caseRow: FILING }).alternatives('t1', 's1', '2025-07-01');
+          expect(await compare(stale)).toMatchObject({ alternatives: [{ code: 'YAZILI_ORAN', interest: 5_260.26 }], difference: 0 });
+          const body = { ...choiceBody, chosen: 'YAZILI_ORAN' };
+          const renewed = await pick(stale, 0, body);
+          expect(renewed).toMatchObject({ interestChoice: { compared: [{ code: 'YAZILI_ORAN', interest: expect.any(Number) }] } });
+          // Karşılaştırma ötekinin durmasını kaldırmaz: bir kalem yenilenmeden hesap açılmaz
+          expect((await read([renewed, stale[1]])).currencyResults[0].result).toBeNull();
+          expect((await read([renewed, await pick([renewed, stale[1]], 1, body)])).currencyResults[0].result).not.toBeNull();
+          // Öteki kalemin oranı sınırı aşıyorsa karşılaştırma yine hesaplanmaz
+          expect((await compare([stale[0], { ...stale[1], interestRate: 60 }])).alternatives[0].interest).toBeNull();
+        });
+
         it('iki tarafın ticari işinde sınır emredici olmadığından ve seçim yapılmamış kalemde hesap durmaz', async () => {
           const merchant = { ...late(20), ...(await choiceOf([late(20), recorded], { ...choiceBody, bothMerchants: true })) };
           for (const item of [merchant, late(13.5)]) {

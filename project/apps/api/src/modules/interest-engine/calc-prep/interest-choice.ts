@@ -165,8 +165,15 @@ export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null
   const [over] = legalRate === null ? [] : exceededLimits(bucket, legalRate, choice.rateKind);
   if (!over) {
     if (undecided || !measuredOn || !limitMeasureChanged(choice, measuredOn, legalRate)) return null;
-    const measure = (iso: string, rate: number | null): string => `${iso.split('-').reverse().join('.')} günündeki kanuni orana (${rate === null ? 'kayıtlı değil' : percentText(rate)})`;
-    return `Kayıtlı faiz seçimi, sınırı ${measure(choice.measuredOn as string, percentToRate(choice.legalRatePercent as number))} göre ölçmüş; sınır artık ${measure(measuredOn, legalRate)} göre ölçülüyor ` +
+    const trDay = (iso: string): string => iso.split('-').reverse().join('.');
+    const measure = (iso: string, rate: number): string => `${trDay(iso)} günündeki kanuni orana (${percentText(rate)})`;
+    const before = `Kayıtlı faiz seçimi, sınırı ${measure(choice.measuredOn as string, percentToRate(choice.legalRatePercent as number))} göre ölçmüş; `;
+    // Oranı kayıtlı olmayan günde karşılaştırma da yapılamaz; yeniden seçim istemek kullanıcıyı açılmayan yola gönderir
+    if (legalRate === null) {
+      return `${before}sınır artık ${trDay(measuredOn)} gününe göre ölçülüyor, ama ${trDay(measuredOn)} gününün kanuni oranı kayıtlı değil. ` +
+        'O günün kanuni oranını kaydedin ya da kalemin gününü düzeltin; faiz seçimi sınır ölçülemeden yenilenemez.';
+    }
+    return `${before}sınır artık ${measure(measuredOn, legalRate)} göre ölçülüyor ` +
       '(işlemiş faiz kaydı, kalemin günü ya da kanuni oran değişmiş). Alacak kaleminde "Faiz karşılaştırması" ile yeniden seçim yapın.';
   }
   const { article, label } = LIMIT_FACTOR[over.kind];

@@ -1029,7 +1029,8 @@ export class CaseBalanceService {
         const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
         const overLimit = group.buckets.flatMap((bucket) => {
           const measuredOn = bornOn(bucket.id) ?? bucket.startDate;
-          const message = mandatoryLimitStop(bucket, rateRowOn(measuredOn, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id), measuredOn);
+          // Karşılaştırmada (itemOverrides) öteki kalemin yalnız eskimiş seçimi tutarı gizlemez; sınırı aşan oran yine durdurur
+          const message = mandatoryLimitStop(bucket, rateRowOn(measuredOn, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id), options.itemOverrides ? null : measuredOn);
           return message ? [{ bucket, message }] : [];
         });
         if (overLimit.length > 0) {
