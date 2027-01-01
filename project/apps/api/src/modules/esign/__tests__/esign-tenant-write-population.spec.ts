@@ -20,7 +20,8 @@ describe('CLIENT-SEC-H2C-P02 — EsignLog tenant write population', () => {
         update: jest.fn().mockResolvedValue({}),
       },
     };
-    const configService: any = { get: jest.fn().mockReturnValue(undefined) };
+    // Taklit sağlayıcı yalnız testte ve açıkça istenince çalışır
+    const configService: any = { get: jest.fn((key: string) => (key === 'ESIGN_PROVIDER' ? 'mock' : undefined)) };
     const service = new ESignService(configService, prisma);
     return { service, prisma };
   };

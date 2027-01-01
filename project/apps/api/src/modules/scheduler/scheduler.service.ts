@@ -1,5 +1,6 @@
 import { turkeyDayStart } from '@/common/turkey-calendar';
 import { withSystemCreation } from '../task/task-history';
+import { UYAP_NOT_CONNECTED } from '../uyap/uyap-query-unavailable';
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -791,7 +792,11 @@ export class SchedulerService {
         where: { tenantId, isMtsCase: true, caseStatus: { in: ['DERDEST', 'ISLEMDE'] } },
       }),
       this.db.uyapRequestLog.count({
-        where: { tenantId, status: 'FAILED', retryCount: { lt: 3 } },
+        where: {
+          tenantId, status: 'FAILED', retryCount: { lt: 3 },
+          // Bağlantı olmadığı için hiç yapılmamış sorgu başarısız istek sayılmaz; nedeni boş satır sayımda kalır.
+          OR: [{ errorMessage: null }, { NOT: { errorMessage: { contains: UYAP_NOT_CONNECTED } } }],
+        },
       }),
       this.db.task.count({
         where: {

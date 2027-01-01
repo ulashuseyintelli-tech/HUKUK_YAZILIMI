@@ -1204,7 +1204,7 @@ export class TebligatService {
    * CaseDebtor.serviceStatus AYNI TRANSACTION'da (atomik) güncellenir, commit sonrası istihbarat
    * tetiklenir. Kanal UETS/KEP olarak korunur (D4e-2 [B] e-tebligat fiziksel-teyit tetiği için ŞART).
    * Yalnız terminal sonuçlar (TESLIM_EDILDI→DELIVERED) CaseDebtor'a yansır; ara durumlar no-op.
-   * caseDebtorId yoksa sync NO-OP. NOT: checkDeliveryStatus şu an mock; gerçek UETS/KEP API ile
+   * caseDebtorId yoksa sync NO-OP. NOT: UETS/KEP bağlantısı yoktur, checkDeliveryStatus BILINMIYOR döner; gerçek API ile
    * çalışınca aynı yol kullanılır. Cron entegrasyonu PR-S2'de (burada YOK).
    * <remarks>
    * Çağrıldığı yerler:
@@ -1221,13 +1221,13 @@ export class TebligatService {
       throw new BadRequestException("Elektronik tebligat numarası (UETS/KEP No) bulunamadı");
     }
 
-    // UETS/KEP teslim durumu (mock/gerçek API). Deterministik mock TESLIM_EDILDI döner.
+    // UETS/KEP teslim durumu; bağlantı yokken BILINMIYOR (sonuç uydurulmaz).
     const delivery = await this.uetsService.checkDeliveryStatus(tebligat.barcodeNo);
 
     const tebligatStatus = ELECTRONIC_DELIVERY_TO_TEBLIGAT_STATUS[delivery.status];
     if (!tebligatStatus) {
-      // Ara durum (GONDERILDI/OKUNAMADI) → terminal sonuç değil, durumu değiştirme.
-      return { tebligat, synced: false, message: "Elektronik tebligat henüz sonuçlanmadı" };
+      // Ara durum (GONDERILDI/OKUNAMADI) ya da sorgulanamayan durum (BILINMIYOR) → terminal sonuç değil, durumu değiştirme.
+      return { tebligat, synced: false, message: (delivery.status === "BILINMIYOR" && delivery.errorMessage) || "Elektronik tebligat henüz sonuçlanmadı" };
     }
 
     const alreadyDelivered = tebligat.status === TebligatStatus.TESLIM_EDILDI && !!tebligat.deliveredAt;

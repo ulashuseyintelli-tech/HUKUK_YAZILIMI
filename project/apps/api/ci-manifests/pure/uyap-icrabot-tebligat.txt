@@ -147,6 +147,10 @@
 src/modules/icrabot/admin/__tests__/admin-write-permission-closed.static.spec.ts
 src/modules/icrabot/__tests__/icrabot-digital-twin-tenant-guard.spec.ts
 src/modules/icrabot/__tests__/icrabot-governance-guard.spec.ts
+# R06j: yapilmamis is yapilmis gosterilmez (tiklama testi, hesap motoru, gonderilmeyen eylem; HTTP, DB yok)
+src/modules/icrabot/__tests__/recorder-no-fabricated-click.http.spec.ts
+src/modules/icrabot/v28-engine/__tests__/action-not-performed.spec.ts
+src/modules/icrabot/v28-engine/__tests__/compute-no-fabricated-result.http.spec.ts
 # DEBTOR-ENTERPRISE-APPROVAL-AUTHORIZATION-P0-I01 (R02-F09A): enterprise approval HTTP
 # yuzeyinin trust boundary'si. Bu modulde daha once HIC spec yoktu ve manifestlerde hic
 # enterprise girdisi yoktu -> yuzey CI'da tamamen olculmuyordu.
@@ -197,6 +201,8 @@ src/modules/tebligat/__tests__/tebligat-ptt-result-tk212-regression.spec.ts
 src/modules/tebligat/__tests__/tebligat-service-occurrence-integration.spec.ts
 # R12 Kabul A (09.11.2026): GET /tebligat/summary, GET /tebligat/:id tarafından gölgeleniyordu (404 "Tebligat bulunamadı").
 src/modules/tebligat/__tests__/ptt-tracking-no-fabricated-result.http.spec.ts
+# R06j: UETS baglantisi yokken kayit / adres / durum uydurulmaz (HTTP, DB yok)
+src/modules/tebligat/__tests__/uets-no-fabricated-registration.http.spec.ts
 src/modules/tebligat/__tests__/tebligat-controller-route-order.spec.ts
 # F02 P3 Tebligat (09.11.2026): dosyaya bagli tebligat okuma rota envanteri (fail-closed; kapsam kapisi siniflandirmasi).
 src/modules/tebligat/__tests__/tebligat-case-view-scope-routes.static.spec.ts
@@ -223,6 +229,7 @@ src/modules/uyap/__tests__/uyap-expense-blocking-fact-bridge.spec.ts
 src/modules/uyap/__tests__/numeric-interest-projection.adapter.spec.ts
 src/modules/uyap/__tests__/uyap-case-status-tenant-scope.spec.ts
 src/modules/uyap/__tests__/uyap-debtor-assets-pii-persistence.spec.ts
+src/modules/uyap/__tests__/uyap-query-no-fabricated-result.http.spec.ts
 src/modules/uyap/__tests__/uyap-history-h2a-containment.spec.ts
 src/modules/uyap/__tests__/uyap-legacy-flag-deprecation.spec.ts
 src/modules/uyap/__tests__/uyap-legacy-truthfulness.spec.ts

@@ -671,7 +671,8 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect(validate.status).toBe(201);
       expect(typeof validate.body?.isValid).toBe('boolean');
       const assets = await as(viewerId).post('/uyap/debtor/assets', { debtorIdentityNo: '11111111110', caseId });
-      expect({ status: assets.status, success: assets.body?.success }).toEqual({ status: 201, success: true });
+      // İzin açıktır (403 yok); bağlantı olmadığı için sonuç yerine açık ret döner.
+      expect({ status: assets.status, code: assets.body?.errorCode }).toEqual({ status: 201, code: 'UYAP_QUERY_UNAVAILABLE' });
     });
   });
 

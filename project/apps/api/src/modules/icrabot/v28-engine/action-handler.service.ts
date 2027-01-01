@@ -57,6 +57,7 @@ import {
  * String — bu değer migration gerektirmez.)
  */
 const ICRABOT_NOTIFICATION_NOT_SENT_STATUS = 'NOT_SENT';
+const UYAP_NOT_SUBMITTED = 'Belge UYAP’a gönderilmedi: UYAP bağlantısı kurulu değil.';
 
 /**
  * TM3 M1: handler'a outbox satır bağlamı. Consumer'ın IcrabotOutboxAction.tenantId'yi
@@ -89,6 +90,16 @@ function scopeFromHandlerContext(
   }
   return { kind: 'tenant', tenantId };
 }
+
+/**
+ * Bağlantısı olmayan eylem türleri `{ notPerformed: neden }` döner: kayıt yazılmıştır ama iş yapılmamıştır. Böyle bir eylem tamamlanmış
+ * sayılmaz; yeniden denemek bağlantı kurmayacağı için doğrudan hata kuyruğuna düşer.
+ */
+const assertPerformed = (result: Record<string, any> | void): void => {
+  if (!result?.notPerformed) return;
+  const body = { code: 'TRANSPORT_NOT_CONFIGURED', message: result.notPerformed as string };
+  throw new NonRetryableOutboxError({ reasonCode: body.code, message: body.message, cause: new ConflictException(body) });
+};
 
 export type ActionHandler = (
   payload: Record<string, any>,
@@ -357,6 +368,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         actionType: action.actionType,
         idempotencyKey: action.idempotencyKey,
       });
+      assertPerformed(handlerResult);
       await this.outbox.markDone(actionId);
 
       // Timeline: OUTCOME success
@@ -794,6 +806,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           status: ICRABOT_NOTIFICATION_NOT_SENT_STATUS,
         },
       });
+      return { notPerformed: 'E-posta gönderilmedi: bu eylem türünün e-posta bağlantısı kurulu değil.' };
     });
 
     // Send SMS Handler
@@ -814,6 +827,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           status: ICRABOT_NOTIFICATION_NOT_SENT_STATUS,
         },
       });
+      return { notPerformed: 'SMS gönderilmedi: bu eylem türünün SMS bağlantısı kurulu değil.' };
     });
 
     // Send Notification Handler
@@ -839,9 +853,8 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     this.register('uyap_submit', async (payload, caseId) => {
       const { document_type, document_id } = payload;
 
-      // UYAP submission placeholder
-      // Gerçek implementasyonda UYAP API'sine bağlanılacak
-      this.logger.log(`[UYAP] Submit document: ${document_type} (${document_id}) for case ${caseId}`);
+      // UYAP bağlantısı yok: belge iletilmez, yalnız gönderilmedi kaydı yazılır.
+      this.logger.warn(`[UYAP][NOT_SENT] Submit document: ${document_type} (${document_id}) for case ${caseId}`);
 
       // Log submission attempt
       await (this.prisma as any).icrabotUyapSubmission.create({
@@ -849,10 +862,12 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           caseId,
           documentType: document_type,
           documentId: document_id,
-          status: 'pending',
+          status: 'failed',
+          errorMessage: UYAP_NOT_SUBMITTED,
           payload,
         },
       });
+      return { notPerformed: UYAP_NOT_SUBMITTED };
     });
 
     // Update Case Status Handler
@@ -1118,7 +1133,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       throw new Error(`No handler for action type: ${actionType}`);
     }
     try {
-      await handler(payload, caseId);
+      assertPerformed(await handler(payload, caseId));
     } catch (error) {
       // Kuyruk yok: kalıcı reddin asıl nedeni (ör. mali kapanış, 409) çağırana döner.
       if (error instanceof NonRetryableOutboxError && error.cause instanceof HttpException) throw error.cause;

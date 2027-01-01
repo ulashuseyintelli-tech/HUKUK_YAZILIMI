@@ -209,6 +209,8 @@ src/modules/scheduler/__tests__/scheduler-required-ci-coverage.static.spec.ts
 src/modules/scheduler/__tests__/scheduler-tebligat-synced-path.spec.ts
 src/modules/address-task/address-task.controller.spec.ts
 src/modules/address-task/address-task.service.spec.ts
+# R06j: gonderilmeyen kanal gonderilmis gosterilmez
+src/modules/address-task/__tests__/address-request-channel-truth.spec.ts
 src/modules/ai/ai.service.tenant-boundary.spec.ts
 src/modules/audit/__tests__/audit-metadata-builder.spec.ts
 src/modules/audit/__tests__/audit.service.attribution.spec.ts
@@ -316,6 +318,8 @@ src/modules/error-log/__tests__/public-intake-token-log-redaction.spec.ts
 src/modules/error-log/__tests__/resolve-error-log.dto.spec.ts
 src/modules/error-log/__tests__/server-log.builder.spec.ts
 src/modules/esign/__tests__/esign-h2a-containment.spec.ts
+# R06j: saglayici yokken imza / durum / dogrulama uydurulmaz (HTTP, DB yok)
+src/modules/esign/__tests__/esign-no-fabricated-signature.http.spec.ts
 # R04 CodeQL js/request-forgery: islem numarasi saglayici adresinde tek yol parcasi (fetch taklit; ag yok)
 src/modules/esign/__tests__/esign-status-url-segment.spec.ts
 src/modules/esign/__tests__/esign-tenant-write-population.spec.ts
