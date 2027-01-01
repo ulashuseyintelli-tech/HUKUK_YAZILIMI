@@ -23,10 +23,10 @@ import { assertNoFxInterestBeforeFiling } from '../template-engine/filing-output
 import { isForeignCurrency } from '../template-engine/fx-claim-output';
 
 import { addressRows } from '../../common/f03-read-fields';
-import { BLANK_EXECUTION_NUMBER, pickDocumentDebtor } from '../template-engine/document-party';
+import { BLANK_EXECUTION_NUMBER, pickDocumentDebtor, practisingCaseLawyers } from '../template-engine/document-party';
 import { hasCheckPenaltyItem, needsPenaltyNote } from '../template-engine/kambiyo-text-gate';
 import { printableText } from '../template-engine/structured-output';
-import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
+import { isTemplateEligibleClaimItem, orderLawyersForSignature } from '../template-engine/template-case-classification';
 import { debtorDocumentParty, repeatPartyBlocks, type PartyKey } from './document-parties';
 
 export interface TemplateVariables {
@@ -101,8 +101,16 @@ export function isCaseProceedingTemplate({ code, category }: { code: string; cat
 }
 
 const isEnforcementCategory = (category: unknown): boolean => ['HACIZ_MUZEKKERESI', 'SATIS_ILANI'].includes(String(category));
-/** Borç isteyen haciz ya da satış şablonu; aynı türde saklanan haczin kaldırılması yazısı borç bitince de gerekir. */
-const demandsRemainingDebt = ({ code, category }: StoredTemplate): boolean => isEnforcementCategory(category) && !/FEK|KALDIR/i.test(code);
+/** Ayrı türü olmadığı için başka türde saklanabilen borç belgeleri: 89 ihbarnamesi, alacak haczi, haciz müzekkeresi, satış talebi. */
+const DEBT_DOCUMENT_NAME = / 89 [123] | (haciz|ihbarname\w*|madde) 89 | 89 ihbarname| haciz ihbarname| alaca(k|gin) hacz| haciz muzekkere| satis taleb/;
+/** Aynı adı taşıyan ama borç bitince de gereken yazılar: haczin kaldırılması, geri alma, feragat, iade. */
+const RELEASE_DOCUMENT_NAME = /fek|kaldir| serbest| terkin| feragat| vazgec| iade(si)? | iptal| geri al/;
+/** Borç isteyen haciz, 89 ya da satış şablonu: türü, kodu ya da başlığı öyle söyleyen. */
+const demandsRemainingDebt = ({ code, title, category }: StoredTemplate): boolean => {
+  const folded = `${code} ${title ?? ''}`.toLocaleLowerCase('tr-TR').replace(/ı/g, 'i').normalize('NFD').replace(/\p{M}/gu, '');
+  const name = ` ${folded.replace(/[^a-z0-9]+/g, ' ').replace(/itiraz\w* (kaldir|iptal)\w*/g, '').trim()} `; // itirazın kaldırılması haczin kaldırılması değildir
+  return (isEnforcementCategory(category) || DEBT_DOCUMENT_NAME.test(name)) && !RELEASE_DOCUMENT_NAME.test(name);
+};
 
 /**
  * Kayıtlı haciz ve satış şablonunun metni onay listesinde değildir; içeriği kesin belge sayılmasın diye taslak ibaresiyle verilir
@@ -114,6 +122,7 @@ export const storedTemplateDraftNotice = (category: unknown): string | null => (
 /** Üretilecek kayıtlı şablon. */
 interface StoredTemplate {
   readonly code: string;
+  readonly title?: string | null;
   readonly category: unknown;
   readonly templateContent: string;
 }
@@ -341,7 +350,7 @@ export class DocumentTemplateService {
     // Takip belgesi bütün borçluları yazar; öteki şablon (haciz müzekkeresi) tek borçluya ilişkindir, ilki tahmin edilmez (D04-Y01)
     const isProceeding = !!template && isCaseProceedingTemplate(template);
     const caseDebtor = !template || isProceeding ? caseData.debtors[0] : pickDocumentDebtor(caseData.debtors, caseDebtorId);
-    const lawyer = caseData.lawyers[0]?.lawyer;
+    const lawyer = orderLawyersForSignature(practisingCaseLawyers(caseData.lawyers))[0]?.lawyer;
     const claimItems = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
     // Üretilmeyecek belge kimlik erişim izi bırakmasın diye kapılar alacaklı numarasından ÖNCE
     if (template) await this.assertClaimsPrintable(tenantId, caseData, claimItems, template);
@@ -542,7 +551,7 @@ export class DocumentTemplateService {
   /// </remarks>
   async generateDocument(caseId: string, templateCode: string, tenantId?: string, actorUserId?: string, caseDebtorId?: string): Promise<string> {
     const stored = await this.findByCode(templateCode);
-    const template: StoredTemplate = { code: templateCode, category: stored.category, templateContent: stored.templateContent };
+    const template: StoredTemplate = { code: templateCode, title: stored.title, category: stored.category, templateContent: stored.templateContent };
     // YR-1: takip talebi / ödeme emri / icra emri şablonları ilam bölümü taşımaz; öteki şablonlar etkilenmez
     const isProceeding = isCaseProceedingTemplate(template);
     let outputStop: { code: string; message: string } | null = null;

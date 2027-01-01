@@ -39,26 +39,39 @@ const PROVINCES = new Set(
     Kahramanmaraş Karabük Karaman Kars Kastamonu Kayseri Kırıkkale Kırklareli Kırşehir Kilis Kocaeli Konya Kütahya Malatya Manisa Mardin Mersin Muğla Muş Nevşehir Niğde
     Ordu Osmaniye Rize Sakarya Samsun Siirt Sinop Sivas Şanlıurfa Şırnak Tekirdağ Tokat Trabzon Tunceli Uşak Van Yalova Yozgat Zonguldak`),
 );
-/** Yer adının yanında tek başına adres bilgisi taşımayan sözcükler. */
-const PLACE_FILLERS = new Set(['il', 'ili', 'ilce', 'ilcesi', 'merkez', 'tr', 'turkiye']);
-/** Adı birden çok sözcükten oluşan ilçeler; öteki ilçelerin adı tek sözcüktür. */
-const MULTI_WORD_DISTRICTS = ['19 mayis', 'on dokuz mayis', 'karadeniz eregli', 'karadeniz ereglisi', 'marmara eregli', 'marmara ereglisi'];
+/** Yer adının yanında tek başına adres bilgisi taşımayan sözcükler; "No", "Kat", "PK" gibi sözcükler ancak yanlarındaki rakamla adres olur. */
+const PLACE_FILLERS = new Set([
+  'il', 'ili', 'ilce', 'ilcesi', 'merkez', 'merkezi', 't', 'c', 'tc', 'tr', 'turkiye', 'no', 'kat', 'daire', 'pk', 'posta', 'kutusu',
+]);
+/** Adresin bilinmediğini söyleyen yazı ("Adres yok", "bilinmiyor"). */
+const UNKNOWN_ADDRESS = / (?:adres(?:i|leri)? )?(?:yok|bilinmiyor|belirsiz|girilmedi)(?= )/g;
+/** Adı birden çok sözcükten oluşan ya da ayrı yazılabilen ilçeler; öteki ilçelerin adı tek sözcüktür. */
+const SPLIT_DISTRICTS = [
+  '19 mayis', 'on dokuz mayis', 'karadeniz eregli', 'karadeniz ereglisi', 'marmara eregli', 'marmara ereglisi', 'dogu bayazit', 'dogu beyazit', 'gazi osman pasa', 'gazi osmanpasa',
+  'mustafa kemal pasa', 'mustafa kemalpasa', 'buyuk cekmece', 'kucuk cekmece', 'bayram pasa', 'zeytin burnu', 'bahceli evler', 'sultan beyli', 'sultan gazi',
+];
+/** Önüne yazılan adla adres olan sözcükler ("Ankara Caddesi", "Merkez Köyü"). */
 const ADDRESS_WORD =
-  /^(mah|mh|mahalle\w*|koy|koyu|mezra\w*|belde\w*|mevki\w*|sok|sk|sokak|sokagi|cad|cd|cadde\w*|bulvar\w*|blv|bul|yol|yolu|meydan\w*|pk|posta|site|sitesi|sit|apt|apartman\w*|blok|plaza\w*|osb|sanayi|kampus\w*|kume|no|kat|daire)$/;
+  /^(mah|mh|mahalle\w*|koy|koyu|mezra\w*|belde\w*|mevki\w*|sok|sk|sokak|sokagi|cad|cd|cadde\w*|bulvar\w*|blv|bul|yol|yolu|meydan\w*|site|sitesi|sit|apt|apartman\w*|blok|plaza\w*|osb|sanayi|kampus\w*|kume)$/;
 
 /**
- * Tebliğe yarayabilecek adres mi? Yalnız il ya da ilçe adı, yalnız posta kodu ve yalnız noktalama adres değildir; adres sözcüğü (köy,
- * mahalle, PK, site…), numara ya da birden çok özgün sözcük taşıyan satır adrestir. `places`: kayıtta ayrıca yazılı ilçe ve il.
- * İlçe listesi tutulmaz: geriye tek bir özgün ad kalıyorsa o ad ilçe ya da semt sayılır.
+ * Tebliğe yarayabilecek adres mi? Yalnız il ya da ilçe adı, yalnız posta kodu, içi boş adres kalıbı ("Mah. Sok. No:"), "adres yok" yazısı, yalnız noktalama ve
+ * metin olmayan değer adres değildir; adıyla yazılmış köy, mahalle, sokak ya da site, numara ve birden çok özgün sözcük taşıyan satır
+ * adrestir. `places`: kayıtta ayrıca yazılı ilçe ve il. İlçe listesi tutulmaz: geriye tek bir özgün ad kalıyorsa o ad ilçe ya da semt
+ * sayılır; ilçe ile il ayrıca kayıtlıysa bu ad ikisinden biri olmadığı için adrestir (ör. köy adı).
  */
 /// <remarks>Çağrıldığı yerler: DocumentService'in adres kapıları (89/1-2-3, taşınmaz haczi), hasDebtorStreet().</remarks>
 export function isServableAddress(address: unknown, places: ReadonlyArray<string | null | undefined> = []): address is string {
+  if (!hasVisibleText(address)) return false;
   const words = placeWords(address);
-  if (words.some((word) => ADDRESS_WORD.test(word))) return true;
-  const known = [...places.map((place) => placeWords(place).join(' ')), ...MULTI_WORD_DISTRICTS].filter(Boolean);
-  const rest = known.reduce((text, place) => text.replace(` ${place} `, ' '), ` ${words.join(' ')} `).split(' ')
-    .filter((word) => word && !PROVINCES.has(word) && !PLACE_FILLERS.has(word) && !/^\d{5}$/.test(word));
-  return rest.length > 1 || rest.some((word) => /\d/.test(word));
+  if (words.some((word, index) => index > 0 && ADDRESS_WORD.test(word) && !ADDRESS_WORD.test(words[index - 1]))) return true;
+  const recorded = places.map(placeWords);
+  const known = new Set(recorded.flat());
+  const spaced = SPLIT_DISTRICTS.reduce((text, district) => text.replace(` ${district} `, ' '), ` ${words.join(' ')} `.replace(UNKNOWN_ADDRESS, ''));
+  const own = new Set(spaced.split(' ').filter((word) => word && !known.has(word) && !PROVINCES.has(word) && !PLACE_FILLERS.has(word) && !ADDRESS_WORD.test(word) && !/^\d{5}$/.test(word)));
+  const isProvince = (place: string[]) => place.every((word) => PROVINCES.has(word));
+  const located = recorded.some((place) => place.length > 0 && isProvince(place)) && recorded.some((place) => !isProvince(place));
+  return own.size > (located ? 0 : 1) || [...own].some((word) => /\d/.test(word));
 }
 
 interface CaseLawyerRow { readonly role?: string | null; readonly lawyer?: { readonly isActive?: boolean | null; readonly lawyerRank?: string | null; readonly role?: string | null } | null }
@@ -67,31 +80,42 @@ interface CaseLawyerRow { readonly role?: string | null; readonly lawyer?: { rea
  * Dosyanın vekil olarak yazılabilecek avukatları: kaydı etkin olan ve ne kendi kaydında ne bu dosyada stajyer olanlar, sıraları korunarak.
  * Liste boş dönebilir; avukatı olmayan dosyada olduğu gibi belgede vekil satırı yer almaz.
  */
-/// <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData() (89 ihbarnamelerinin taraf listesi).</remarks>
+/// <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData() (89 taraf listesi ve imza), DocumentTemplateService.prepareVariablesFromCase().</remarks>
 export const practisingCaseLawyers = <T extends CaseLawyerRow>(rows: readonly T[]): T[] =>
   rows.filter(({ role, lawyer }) => lawyer && lawyer.isActive !== false && ![role, lawyer.role, lawyer.lawyerRank].includes('INTERN'));
 
-/** Sokak satırına ilçe ve ili ekler; satırda zaten yazılı olan ya da satırın sonunda duran parça yinelenmez. */
+/**
+ * Sokak satırına ilçe ve ili ekler; satırda zaten yazılı olan ya da satırın sonunda duran parça yinelenmez. Satır, ayırıcısız yazılmış ille
+ * bitiyor ama ilçeyi taşımıyorsa ilçe ilin önüne yazılır. Sondaki posta kodu ve "Türkiye" yerinde kalır, aramada atlanır.
+ */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService (metin ve ödeme / icra emri), estateHeirsOf(), DocumentService.prepareDocumentData().</remarks>
 export function fullAddressLine(party: { address?: string | null; district?: string | null; city?: string | null } | null | undefined): string {
   const fold = (value: string) => value.trim().toLocaleLowerCase('tr-TR');
   const line = String(party?.address ?? '').trim();
   const pieces = (value: string) => value.split(/[,/]/).map(fold).filter(Boolean);
   const present = new Set(pieces(line));
-  // "… Kadıköy İstanbul": il satırın son sözcüğüyse, ilçe de ancak ilden hemen önce duruyorsa yazılmış sayılır
-  const words = placeWords(line);
-  const endsWith = (value: string | null | undefined, before = 0) => {
+  const words = [...line.matchAll(/[\p{L}\p{N}\p{M}\p{Cf}]+/gu)].flatMap(({ 0: text, index }) => placeWords(text).map((word) => ({ word, at: index ?? 0 })));
+  while (words.length > 0 && /^(\d{5}|turkiye|tr)$/.test(words[words.length - 1].word)) words.pop();
+  /** Ad `end` sırasından hemen önce bitiyorsa başladığı sıra; değilse -1. */
+  const startOf = (value: string | null | undefined, end = words.length) => {
     const wanted = placeWords(value);
-    return wanted.length > 0 && wanted.every((word, index) => word === words[words.length - before - wanted.length + index]);
+    const start = end - wanted.length;
+    return wanted.length > 0 && start >= 0 && wanted.every((word, index) => word === words[start + index].word) ? start : -1;
   };
-  const cityAtEnd = endsWith(party?.city);
-  const districtBeforeCity = cityAtEnd && endsWith(party?.district, placeWords(party?.city).length);
-  const extras = [party?.district, party?.city].filter((part, index): part is string => {
-    if (typeof part !== 'string' || !part.trim() || (index === 0 ? districtBeforeCity : cityAtEnd)) return false;
+  const missing = (part: string | null | undefined): part is string => {
+    if (typeof part !== 'string' || !part.trim()) return false;
     const wanted = pieces(part);
     return wanted.length === 0 || !wanted.every((piece) => present.has(piece));
-  });
-  return [line, ...extras].filter(Boolean).join(' / ');
+  };
+  const cityAt = startOf(party?.city);
+  const districtAt = startOf(party?.district);
+  if (districtAt >= 0 && startOf(party?.city, districtAt) >= 0) return line; // "… İstanbul/Kadıköy": ikisi de yazılı
+  if (cityAt >= 0 && (startOf(party?.district, cityAt) >= 0 || !missing(party?.district))) return line;
+  // Virgül ya da eğik çizgiyle ayrılmış ilden sonra ilçe sona eklenir (F08 PR-8 kuralı); ayrılmamış ilde ilçe ilin önüne girer
+  if (cityAt < 0 || !missing(party?.city)) return [line, ...[party?.district, party?.city].filter(missing)].filter(Boolean).join(' / ');
+  const head = line.slice(0, words[cityAt].at);
+  const tail = line.slice(words[cityAt].at);
+  return [head.replace(/[\s,/;(–-]+$/, ''), party?.district, /\(\s*$/.test(head) ? tail.replace(')', '') : tail].filter(Boolean).join(' / ');
 }
 
 /**

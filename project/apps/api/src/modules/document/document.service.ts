@@ -203,7 +203,7 @@ function assertAddresses(rows: ReadonlyArray<readonly [role: string, party: Docu
   if (missing.length > 0) {
     // Borçlu vekilinin adresi kayda değil, belge istenirken yazılır
     const steps = [
-      ...(without.some(([role]) => role !== DEBTOR_LAWYER) ? ["Adresi (sokak ve numarayla) kaydedip yeniden deneyin."] : []),
+      ...(without.some(([role]) => role !== DEBTOR_LAWYER) ? ['Adresi sokak ve numarayla, köy ya da mahalle adını "köyü" ya da "mahallesi" sözüyle birlikte kaydedip yeniden deneyin.'] : []),
       ...(without.some(([role]) => role === DEBTOR_LAWYER) ? ['Borçlu vekilinin adresini "89 İhbarname" sekmesindeki "Borçlu vekilinin adresi" alanına yazın.'] : []),
     ];
     throw new BadRequestException({ code: "TARAF_ADRESI_EKSIK", message: `${document} üretilmedi: belgede yazılması zorunlu adres yok: ${missing.join(", ")}. ${steps.join(" ")}`, eksikler: missing });
@@ -299,7 +299,9 @@ export class DocumentService {
     }
     // Ödeme emri bütün borçluları yazar; öteki belgeler tek borçluya ilişkindir. Önizleme borçlu seçimi istemez
     const caseDebtor = !printed || printed === "PAYMENT_ORDER" ? caseData.debtors[0] : pickDocumentDebtor(caseData.debtors, caseDebtorId);
-    const lawyer = caseData.lawyers[0]?.lawyer;
+    // Stajyer ve pasif avukat ne taraf listesine ne imza yerine yazılır; uygun avukat yoksa imza yerinde ad basılmaz
+    const signingLawyers = orderLawyersForSignature(practisingCaseLawyers(caseData.lawyers));
+    const lawyer = signingLawyers[0]?.lawyer;
     const claimItems = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
     if (printed) await this.assertClaimsPrintable(tenantId, caseData, claimItems);
     const amounts = await readCaseDocumentAmounts(
@@ -326,7 +328,7 @@ export class DocumentService {
       // Yalnız il ya da ilçe tebliğe yarar adres değildir: kapı onu eksik sayar
       creditors: creditorNames.length > 0 ? creditorNames.map(({ name, address, servable }) => ({ name, address: servable ? address : undefined })) : [{ name: "Alacaklı" }],
       debtor: hasDebtorStreet(caseDebtor) ? debtor : { ...debtor, address: undefined }, executionOffice,
-      lawyers: orderLawyersForSignature(practisingCaseLawyers(caseData.lawyers)).flatMap(({ lawyer: row }) => (row ? [{ name: formatLawyerTitled(`${row.name} ${row.surname}`, " "), address: isServableAddress(row.address, [row.district, row.city]) ? fullAddressLine(row) : undefined }] : [])),
+      lawyers: signingLawyers.flatMap(({ lawyer: row }) => (row ? [{ name: formatLawyerTitled(`${row.name} ${row.surname}`, " "), address: isServableAddress(row.address, [row.district, row.city]) ? fullAddressLine(row) : undefined }] : [])),
       ...(debtorLawyerName ? { debtorLawyer: { name: formatLawyerTitled(debtorLawyerName, " "), address: isServableAddress(target?.debtorLawyerAddress) ? target.debtorLawyerAddress.trim() : undefined } } : {}),
     };
     await gate?.(amounts, parties);

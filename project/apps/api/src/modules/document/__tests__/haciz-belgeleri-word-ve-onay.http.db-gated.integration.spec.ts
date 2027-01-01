@@ -495,6 +495,29 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect(await sayi()).toBe(once);
     });
 
+    it('öteki türde saklanan 89, alacak haczi, haciz ve satış şablonu da durur; geri alma, kaldırma ve feragat yazıları durmaz', async () => {
+      const { id, borclular } = await dosya();
+      const sablon = async (ad: string, title: string, category = 'DIGER') => {
+        const code = `${ad}_${randomUUID().slice(0, 6)}`;
+        await db.documentTemplate.create({ data: { code, name: code, title, category, templateContent: 'Borçlu {{debtor.name}}, tutar {{total}} TL' } as never });
+        return code;
+      };
+      const duran = [
+        await sablon('SNT_A', '89/1 HACİZ İHBARNAMESİ'), await sablon('IHBARNAME_89_2', 'Sentetik yazı'), await sablon('ALACAK_HACZI_TALEBI', 'Sentetik yazı'), await sablon('SNT_B', 'Alacağın Haczi Talebi'),
+        await sablon('SNT_C', 'Maaş Haciz Müzekkeresi'), await sablon('SNT_D', 'SATIŞ TALEBİ'), await sablon('SNT_J', 'İtirazın kaldırılması kararı üzerine haciz müzekkeresi', 'HACIZ_MUZEKKERESI'),
+      ];
+      const gecen = [
+        await sablon('HACIZ_SERBEST', 'Sentetik yazı', 'HACIZ_MUZEKKERESI'), await sablon('SNT_E', 'Haczin Kaldırılması', 'HACIZ_MUZEKKERESI'), await sablon('SNT_F', '89/1 haciz ihbarnamesinin geri alınması'),
+        await sablon('SNT_G', 'Alacak haczinden feragat'), await sablon('SNT_H', 'Tahsilat bildirimi'), await sablon('SNT_I', 'Ödeme ihbarnamesi'),
+      ];
+      await tahsil(id, borclular[0], 777.43);
+      const once = await kayitlar(id);
+      const uret = async (kodlar: string[]) => { const sonuc: unknown[] = []; for (const code of kodlar) { const { status, body } = await get(`/documents/case/${id}/generate/${code}`); sonuc.push(status === 200 ? 200 : body.code); } return sonuc; };
+      expect(await uret(duran)).toEqual(Array(7).fill('KALAN_BORC_YOK'));
+      expect(await kayitlar(id)).toBe(once);
+      expect(await uret(gecen)).toEqual(Array(6).fill(200));
+    });
+
     it('bir kuruş borç kaldıysa belge çıkar', async () => {
       const { id, borclular } = await dosya();
       await tahsil(id, borclular[0], 777.42);
@@ -557,6 +580,60 @@ const URL_ = resolveTestDatabaseUrl(process.env);
         await db.caseLawyer.updateMany({ where: { caseId: id }, data: { lawyerId: avukat } });
         expect(await kim(1, { address: 'Sentetik Bulvar 9', debtorLawyerAddress: 'Vekil Sokak 77' })).toEqual(['TARAF_ADRESI_EKSIK', 'alacaklı vekili (Av. Sentetik İlvekil), borçlu (Sentetik Borçlu Çelik & Oğulları Ltd. Şti.)']);
       }, ...IHBAR);
+    });
+
+    it('metin olmayan adres belgeye yazılmaz, istek eksik adresle durur', async () => {
+      const { id, borclular } = await dosya();
+      const sonuc = async (ek: object) => { const res = await ihbar(id, 1, ek); return [res.status, res.status === 400 && hata(res).code]; };
+      await onayli(async () => {
+        for (const address of [{ a: 1 }, 5, ['Sentetik Sokak', 'No:5']]) expect([address, await sonuc({ address })]).toEqual([address, [400, 'TARAF_ADRESI_EKSIK']]);
+        await db.caseDebtor.update({ where: { id: borclular[0] }, data: { debtorLawyerName: 'Sentetik Borçluvekili' } });
+        for (const debtorLawyerAddress of [{ a: 1 }, 5, ['Sentetik Sokak', 'No:5']]) expect([debtorLawyerAddress, await sonuc({ debtorLawyerAddress })]).toEqual([debtorLawyerAddress, [400, 'TARAF_ADRESI_EKSIK']]);
+      }, 'IHBARNAME_89_1');
+    });
+
+    it('sokak alanına köy adı yazılmış borçlunun ilçesi ve ili ayrıca kayıtlıysa belge çıkar', async () => {
+      const { id, borclular } = await dosya();
+      const { debtorId } = await db.caseDebtor.findUniqueOrThrow({ where: { id: borclular[0] } });
+      const adres = (street: string) => db.debtorAddress.updateMany({ where: { debtorId }, data: { street, district: 'Sungurlu', city: 'Çorum' } });
+      await onayli(async () => {
+        await adres('Yukarısentetik');
+        const res = await ihbar(id, 1);
+        expect([res.status, duz(extractPdfText(res.body).text).includes(duz('Yukarısentetik / Sungurlu / Çorum'))]).toEqual([201, true]);
+        await adres('Sungurlu');
+        expect(hata(await ihbar(id, 1))).toMatchObject({ code: 'TARAF_ADRESI_EKSIK', message: expect.stringContaining('"köyü" ya da "mahallesi"') });
+      }, 'IHBARNAME_89_1');
+    });
+
+    it('satış ve alacak haczi taleplerini stajyer ya da pasif avukat imzalamaz; imza yetkilisi önce gelir, uygun avukat yoksa ad yeri boş kalır', async () => {
+      const { id } = await dosya();
+      await db.caseLawyer.deleteMany({ where: { caseId: id } });
+      const ekle = async (surname: string, ek: object, baglanti: object = {}) => {
+        const { id: avukat } = await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname, barNumber: '77', ...ek } as never });
+        await db.caseLawyer.create({ data: { caseId: id, lawyerId: avukat, role: 'ASSIGNED', ...baglanti } as never });
+      };
+      const code = `SNT_IMZA_${randomUUID().slice(0, 6)}`;
+      await db.documentTemplate.create({ data: { code, name: code, title: 'Sentetik yazı', category: 'DIGER', templateContent: 'İmza: {{lawyer.name}}' } as never });
+      const imzalar = async () => {
+        const sonuc: unknown[] = [];
+        for (const [, uc, govde] of BELGELER.filter(([, uc]) => ['sale-request', 'alacak-haczi-talebi'].includes(uc))) {
+          const res = await post(`/documents/case/${id}/${uc}`, govde);
+          const metin = res.status === 201 ? duz(extractPdfText(res.body).text) : '';
+          sonuc.push([res.status, ['Stajyerkişi', 'Pasifkişi', 'Ekipkişi', 'Yetkilikişi', 'AlacaklıVekili'].filter((ad) => metin.includes(ad)), metin.includes('BaroSicilNo')]);
+        }
+        return [...sonuc, String((await get(`/documents/case/${id}/generate/${code}`)).body.content).replace(/^İmza: /, '').trim()];
+      };
+      await onayli(async () => {
+        await ekle('Stajyerkişi', { lawyerRank: 'INTERN', role: 'INTERN' }, { role: 'INTERN' });
+        await ekle('Pasifkişi', { isActive: false });
+        const bos = await imzalar();
+        expect(bos.slice(0, 3)).toEqual(Array(3).fill([201, ['AlacaklıVekili'], false]));
+        expect(bos[3]).not.toMatch(/kişi/);
+        await ekle('Ekipkişi', {});
+        expect(await imzalar()).toEqual([...Array(3).fill([201, ['Ekipkişi'], true]), 'Sentetik Ekipkişi']);
+        await ekle('Yetkilikişi', {}, { hasSignatureAuthority: true });
+        expect(await imzalar()).toEqual([...Array(3).fill([201, ['Yetkilikişi'], true]), 'Sentetik Yetkilikişi']);
+      }, 'SATIS_TALEBI', 'ALACAK_HACZI_TALEBI');
     });
 
     it('il adıyla biten üçüncü kişi adresine il ikinci kez yazılmaz', async () => {
