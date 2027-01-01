@@ -17,6 +17,7 @@ import { closeSettledExpenseApprovals } from '../expense-request/expense-settled
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { actorExpenseScopeWhere } from './expense-visibility';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
 import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { sumOpenReimbursementReservations } from './reimbursement-reservation';
@@ -258,6 +259,16 @@ export class ClientOffsetService {
     return !!(await this.prisma.expenseRequest.findFirst({ where: { id: expenseRequestId, tenantId, AND: [scope] }, select: { id: true } }));
   }
 
+  /**
+   * Masraf görünmüyorsa `refusal`. Uç kapısı müvekkilin mali iznini az önce aradı; izin arada geri alındıysa yanıt kapınınkiyle aynı 403'tür.
+   * Callers: previewOffset, createOffset, reverseOffset, getOffsetDetail.
+   */
+  private async assertExpenseVisible(tenantId: string, actorUserId: string | undefined, clientId: string, expenseRequestId: string, refusal: () => Error): Promise<void> {
+    if (await this.isExpenseVisible(tenantId, actorUserId, expenseRequestId)) return;
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { clientIds: [clientId] });
+    throw refusal();
+  }
+
   // ==================== eligibility ====================
 
   /**
@@ -376,7 +387,7 @@ export class ClientOffsetService {
    */
   async previewOffset(tenantId: string, actorUserId: string, dto: PreviewClientOffsetDto): Promise<OffsetPreview> {
     const amount = this.parsePositiveAmount(dto.amount);
-    if (!(await this.isExpenseVisible(tenantId, actorUserId, dto.expenseRequestId))) throw new BadRequestException(EXPENSE_LEG_INVALID);
+    await this.assertExpenseVisible(tenantId, actorUserId, dto.clientId, dto.expenseRequestId, () => new BadRequestException(EXPENSE_LEG_INVALID));
     const er = await this.validateLegs(this.prisma, tenantId, dto);
     const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(this.prisma, tenantId, dto, er);
     if (amount.gt(max)) {
@@ -415,7 +426,7 @@ export class ClientOffsetService {
     await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_APPLY');
     const amount = this.parsePositiveAmount(dto.amount);
     // Ödemedeki sıra: masraf kapsamı tekrar yanıtından da ÖNCE aranır.
-    if (!(await this.isExpenseVisible(tenantId, actorUserId, dto.expenseRequestId))) throw new BadRequestException(EXPENSE_LEG_INVALID);
+    await this.assertExpenseVisible(tenantId, actorUserId, dto.clientId, dto.expenseRequestId, () => new BadRequestException(EXPENSE_LEG_INVALID));
 
     // Idempotency fast-path (lock öncesi). Gerçek replay → dünya değişse bile validasyondan ÖNCE aynı yanıt.
     const pre = await this.prisma.clientOffset.findUnique({
@@ -555,7 +566,9 @@ export class ClientOffsetService {
       select: { id: true, kind: true, clientId: true, amount: true, currency: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, expenseRequestId: true },
     });
     // Masraf kapsamı dışındaki mahsup, olmayan mahsupla aynı yanıtı alır (tekrar yanıtından önce).
-    if (!original || !(await this.isExpenseVisible(tenantId, actorUserId, original.expenseRequestId))) throw new NotFoundException('Mahsup kaydı bulunamadı');
+    const notFound = () => new NotFoundException('Mahsup kaydı bulunamadı');
+    if (!original) throw notFound();
+    await this.assertExpenseVisible(tenantId, actorUserId, original.clientId, original.expenseRequestId, notFound);
     if (original.kind !== 'APPLY') throw new BadRequestException('Yalnız APPLY mahsubu reverse edilebilir (REVERSAL reverse edilemez)');
 
     // Idempotency fast-path.
@@ -661,7 +674,9 @@ export class ClientOffsetService {
         createdAt: true,
       },
     });
-    if (!offset || !(await this.isExpenseVisible(tenantId, actorUserId, offset.expenseRequestId))) throw new NotFoundException('Mahsup kaydı bulunamadı');
+    const notFound = () => new NotFoundException('Mahsup kaydı bulunamadı');
+    if (!offset) throw notFound();
+    await this.assertExpenseVisible(tenantId, actorUserId, offset.clientId, offset.expenseRequestId, notFound);
 
     const [
       createdBy,

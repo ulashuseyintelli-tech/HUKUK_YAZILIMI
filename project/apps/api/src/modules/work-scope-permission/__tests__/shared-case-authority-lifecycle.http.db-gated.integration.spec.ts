@@ -319,7 +319,9 @@ dbDescribe('Ortak dosyada para işlemi ve yetki değişikliği — tam kurulum (
       const before = await c.trace();
       const [revoked, ...results] = await Promise.all([api.take(w.admin, doer, FINANCE_KEY(c.b)), ...WRITES.map((name) => writes[name](doer))]);
       expect(revoked.status).toBe(201);
-      for (const [index, res] of results.entries()) expect([201, WRITES[index] === 'masraf ödemesi' ? 404 : 403]).toContain(res.status);
+      // Düşen koşuda hangi yazımın ne yanıt verdiği görünsün.
+      const unexpected = results.flatMap((res, index) => ([201, WRITES[index] === 'masraf ödemesi' ? 404 : 403].includes(res.status) ? [] : [{ name: WRITES[index], status: res.status, body: res.body }]));
+      expect(unexpected).toEqual([]);
       const done = (name: (typeof WRITES)[number]) => Number(results[WRITES.indexOf(name)].status === 201);
       const after = await c.trace();
       expect([after.payouts.length, after.allocations.length, after.offsets.length, after.payments.length]).toEqual([done('ödeme kesinleştirme'), done('ödeme kesinleştirme'), done('mahsup'), done('masraf ödemesi')]);

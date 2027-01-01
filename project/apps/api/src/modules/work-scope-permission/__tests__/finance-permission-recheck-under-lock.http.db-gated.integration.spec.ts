@@ -2,15 +2,20 @@
  * Owner kararı 27.12.2026, soru 17 (B) ve 6. başlık — müvekkil mali izni para yazımının işleminde, izin değişikliği kilidi altında yeniden
  * okunur. İstek kapıyı geçtikten sonra izin geri alınırsa:
  *  1. iptal yazımdan ÖNCE sıraya girdiyse yazım reddedilir ve iz bırakmaz;
+ *     Yazımın ilk okumasından önce (kapı ile servis arasında) gelen iptal de aynı yanıtı verir;
  *  2. yazım izni kilit altında okuduysa iptal yazım bitmeden TAMAMLANAMAZ; "izin geri alındı" yanıtından sonra hiçbir para satırı oluşmaz.
  */
 jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu testin kapsamı dışında'); } }));
 
 import { Prisma, PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { CaseBalanceService } from '../../case-balance/case-balance.service';
 import { lockCaseAdvance } from '../../case-balance/advance-sufficiency';
+import { ClientOffsetService } from '../../client-settlement/client-offset.service';
+import { ClientPayoutService } from '../../client-settlement/client-payout.service';
 import { clientOffsetLockKey } from '../../client-settlement/expense-remaining-lock';
 import { payoutLockKey } from '../../client-settlement/payout-lock';
+import { ExpenseRequestService } from '../../expense-request/expense-request.service';
 import { lockFinanceAuthorityInTx, SECOND_FINANCE_APPROVER_KEY } from '../second-finance-approver';
 import { ClientFinanceWorld, Person } from './client-finance-world.fixture';
 import { FINANCE_KEY, permissionApi, Reply, Row, SharedCase } from './shared-case-authority.fixture';
@@ -95,6 +100,32 @@ dbDescribe('Para yazımı müvekkil mali iznini kilit altında yeniden okur (ger
       expect(ended.count).toBe(1);
     }, { timeout: 30_000 });
     expectRefused(name, await writing);
+    expect(await c.trace()).toEqual(before);
+  });
+
+  const SERVICE: Record<Write, [object, string]> = {
+    'ödeme kesinleştirme': [ClientPayoutService.prototype, 'finalize'],
+    mahsup: [ClientOffsetService.prototype, 'createOffset'],
+    'mahsup iptali': [ClientOffsetService.prototype, 'reverseOffset'],
+    'masraf ödemesi': [ExpenseRequestService.prototype, 'recordPayment'],
+    'masraf talebi iptali': [ExpenseRequestService.prototype, 'cancel'],
+    'avans girişi': [CaseBalanceService.prototype, 'credit'],
+    'avans çıkışı': [CaseBalanceService.prototype, 'debit'],
+    'gerçekleşen gider': [CaseBalanceService.prototype, 'postExpenseActual'],
+  };
+  it.each(WRITES)('%s: iptal uç kapısı ile servisin ilk okuması arasına girerse yanıt kapınınkiyle aynıdır ve iz kalmaz', async (name) => {
+    const run = await prepare(name);
+    const before = await c.trace();
+    const [service, method] = SERVICE[name] as [Record<string, (...args: unknown[]) => unknown>, string];
+    const original = service[method];
+    const gate = jest.spyOn(service, method).mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+      expect((await api.take(w.admin, doer, FINANCE_KEY(c.b))).status).toBe(201);
+      return original.apply(this, args);
+    });
+    try {
+      expectRefused(name, await run());
+      expect(gate).toHaveBeenCalledTimes(1);
+    } finally { gate.mockRestore(); }
     expect(await c.trace()).toEqual(before);
   });
 

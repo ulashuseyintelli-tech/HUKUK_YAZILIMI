@@ -8,6 +8,9 @@
 jest.mock('../../auth/guards/login-rate-limit.guard', () => ({ PortalLoginRateLimitGuard: class { canActivate() { return true; } } }));
 jest.mock('../../auth/guards/credential-recovery-rate-limit.guard', () => ({ CredentialRecoveryRateLimitGuard: class { canActivate() { return true; } } }));
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as http from 'supertest';
@@ -45,6 +48,9 @@ dbDescribe('S40-A — portal mali metni müvekkilin mali iznine bağlıdır (HTT
   let permitted: string;
   let clerk: string;
   const ids: Record<string, string> = {};
+  const savedRoot = process.env.HUKUK_DATA_ROOT;
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'hy-s40-portal-')));
+  const CONTENT = '%PDF-1.4 sentetik dekont 777,43 TL';
 
   const user = async (key: string, role: 'ADMIN' | 'USER') =>
     (await db.user.create({ data: { tenantId, role, email: `${key}-${randomUUID()}@example.test`, name: 'Sentetik', surname: key } })).id;
@@ -57,7 +63,7 @@ dbDescribe('S40-A — portal mali metni müvekkilin mali iznine bağlıdır (HTT
     } })).id;
   const document = async (title: string, fileName: string, description?: string) =>
     (await db.portalDocument.create({ data: {
-      tenantId, clientId, type: 'DIGER', title, description, fileName, filePath: `yok-${randomUUID()}`, fileSize: 24, mimeType: 'application/pdf', createdAt: new Date((tick += 1000)),
+      tenantId, clientId, type: 'DIGER', title, description, fileName, filePath: join(root, 'portal-documents', tenantId, 'sentetik.pdf'), fileSize: 24, mimeType: 'application/pdf', createdAt: new Date((tick += 1000)),
     } })).id;
   const get = (who: string, path: string) => http(app.getHttpServer()).get(`/portal${path}`).set('x-test-actor-id', who);
   const asClient = (path: string) => http(app.getHttpServer()).get(`/portal${path}`).set('x-test-client-id', clientId);
@@ -67,6 +73,9 @@ dbDescribe('S40-A — portal mali metni müvekkilin mali iznine bağlıdır (HTT
     await db.$connect();
     tenantId = `s40-portal-${randomUUID()}`;
     await db.tenant.create({ data: { id: tenantId, slug: tenantId, name: 'Sentetik büro' } });
+    process.env.HUKUK_DATA_ROOT = root;
+    mkdirSync(join(root, 'portal-documents', tenantId), { recursive: true });
+    writeFileSync(join(root, 'portal-documents', tenantId, 'sentetik.pdf'), CONTENT);
     clientId = await mkClient('Birinci');
     otherClientId = await mkClient('İkinci');
     permitted = await user('izinli', 'USER');
@@ -108,6 +117,8 @@ dbDescribe('S40-A — portal mali metni müvekkilin mali iznine bağlıdır (HTT
   });
   afterAll(async () => {
     await app?.close();
+    if (savedRoot === undefined) delete process.env.HUKUK_DATA_ROOT; else process.env.HUKUK_DATA_ROOT = savedRoot;
+    rmSync(root, { recursive: true, force: true });
     const where = { tenantId };
     await db.portalMessage.deleteMany({ where });
     await db.portalDocument.deleteMany({ where });
@@ -149,6 +160,29 @@ dbDescribe('S40-A — portal mali metni müvekkilin mali iznine bağlıdır (HTT
     const shown = (id: string) => { const { title, description, fileName, contentHidden } = res.body.find((doc: any) => doc.id === id); return [title, description, fileName, contentHidden]; };
     expect(shown(ids.docPlain)).toEqual(['Kimlik', null, 'kimlik.pdf', undefined]);
     for (const id of [ids.docTitle, ids.docFile, ids.docNote]) expect(shown(id)).toEqual([CLIENT_FINANCE_HIDDEN_NOTICE, null, 'belge.pdf', true]);
+  });
+
+  it('belge içeriği: listede adı gizlenen belge açılmaz; mali olmayan belge, izinli kişi ve müvekkilin kendi indirmesi değişmez', async () => {
+    const open = (who: string, id: string) => get(who, `/admin/documents/${id}/content`);
+    for (const id of [ids.docTitle, ids.docFile, ids.docNote]) {
+      const denied = await open(clerk, id);
+      expect([denied.status, denied.body]).toEqual([403, expect.objectContaining(CLIENT_FINANCE_SCOPE_DENIED)]);
+      expect(JSON.stringify(denied.body)).not.toMatch(LEAK);
+      expect((await open(permitted, id).expect(200)).body.toString()).toBe(CONTENT);
+      expect((await asClient(`/documents/${id}/download`).expect(200)).body.toString()).toBe(CONTENT);
+    }
+    expect((await open(clerk, ids.docPlain).expect(200)).body.toString()).toBe(CONTENT);
+    await open(clerk, 'bulunmayan-belge').expect(404);
+  });
+
+  it('belge kararı: yanıt belgenin adını, açıklamasını ve dosya adını taşımaz', async () => {
+    const decide = (id: string, action: string, body: object) => http(app.getHttpServer()).post(`/portal/admin/documents/${id}/${action}`).set('x-test-actor-id', clerk).send(body);
+    const [first, second] = [await document('777,43 TL dekont', 'dekont-1.pdf'), await document('777,43 TL dekont', 'dekont-2.pdf')];
+    expect((await decide(first, 'approve', {}).expect(201)).body).toEqual({ success: true });
+    expect((await decide(second, 'reject', { clientRejectionReason: 'Belge okunmuyor.' }).expect(201)).body).toEqual({ success: true });
+    const again = await decide(first, 'approve', {}).expect(409);
+    expect(JSON.stringify(again.body)).not.toMatch(LEAK);
+    await db.portalNotification.deleteMany({ where: { clientId } });
   });
 
   it('izinli kişinin ve müvekkilin gördüğü değişmez, yanıta yeni alan eklenmez', async () => {

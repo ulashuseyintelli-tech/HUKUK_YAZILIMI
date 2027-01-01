@@ -85,10 +85,10 @@ describe('CLIENT-SEC-H2A — EsignLog fail-closed containment', () => {
   describe('Kardeş route\'lar DEĞİŞMEDİ (backward-compat)', () => {
     it('GET /esign/status kendi getStats() çağrısını KORUR (yalnız /esign/stats route\'u containment\'ta)', async () => {
       const { controller, esignService } = buildController();
-      const res = await controller.getStatus();
+      const res = await controller.getStatus('tenant-A');
 
       expect(esignService.checkProviderStatus).toHaveBeenCalled();
-      expect(esignService.getStats).toHaveBeenCalled();
+      expect(esignService.getStats).toHaveBeenCalledWith('tenant-A');
       expect(res.stats).toEqual({ total: 1, pending: 0, success: 1, failed: 0 });
     });
 

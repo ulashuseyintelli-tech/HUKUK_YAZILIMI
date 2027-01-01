@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { isISO8601 } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -31,6 +31,9 @@ const esignUnavailable = () => new ConflictException({
   code: ESIGN_UNAVAILABLE,
   message: 'E-imza bağlantısı kurulu değil: belge imzalanmadı, imza durumu ve geçerliliği sorgulanmadı. Belgeyi kendi e-imza uygulamanızla imzalayın.',
 });
+
+/** Ham ağ / ayrıştırma hatası (adres, kapı) yanıta ve e-imza kaydına yazılmaz; yalnız günlükte kalır. */
+const NO_ANSWER = 'E-imza sağlayıcısından yanıt alınamadı';
 
 /**
  * Sağlayıcının bildirdiği an: yalnız saat dilimi yazılı ISO 8601. Başka biçim ("05.01.2026 10:00") `new Date` ile ya geçersiz olur ya da
@@ -168,10 +171,28 @@ export class ESignService {
       await this.updateLogEntry(logEntry.id, result);
     } catch (error: any) {
       this.logger.error(`E-imza sonucu kayda yazılamadı: ${logEntry.id}`, error);
-      const track = result.success ? ` Belgeyi yeniden imzalatmayın.${result.transactionId ? ` İşlem numarası: ${result.transactionId}` : ''}` : '';
+      const number = result.transactionId;
+      const queryable = !!number && (await this.keepTransactionId(logEntry.id, number));
+      const trackNumber = number ? ` İşlem numarası: ${number}${queryable ? '' : '. Bu numara buradan sorgulanamaz; imzayı sağlayıcının kendi ekranından izleyin.'}` : '';
+      const track = result.success ? ` Belgeyi yeniden imzalatmayın.${trackNumber}` : '';
       return { ...result, recordWarning: `E-imza sonucu kayda yazılamadı.${track}` };
     }
     return result;
+  }
+
+  /**
+   * Sonuç yazılamadıysa yalnız işlem numarası yazılır: kayıt bekliyor kalır, durum sorgusu onu bulur ve sonuçlandırır.
+   *
+   * <remarks>Çağrıldığı yerler: ESignService.requestSignature().</remarks>
+   */
+  private async keepTransactionId(logId: string, transactionId: string): Promise<boolean> {
+    try {
+      await this.prisma.esignLog.update({ where: { id: logId }, data: { transactionId } });
+      return true;
+    } catch (error: any) {
+      this.logger.error(`E-imza işlem numarası kayda yazılamadı: ${logId}`, error);
+      return false;
+    }
   }
 
   private requireProvider(): ESignProvider {
@@ -194,13 +215,16 @@ export class ESignService {
   }
 
   /**
-   * İmza durumunu sorgula
+   * İmza durumunu sorgula. Sağlayıcıya yalnız isteyenin bürosunun aynı sağlayıcıdaki işlemi sorulur; gerisi bulunamayan işlemle aynı 404'tür.
    */
-  async checkStatus(transactionId: string, tenantId?: string): Promise<ESignStatus> {
+  async checkStatus(transactionId: string, tenantId: string): Promise<ESignStatus> {
     const provider = this.requireProvider();
+    if (!tenantId) throw new ForbiddenException('Tenant context required');
+    const own = transactionId && (await this.prisma.esignLog.findFirst({ where: { tenantId, provider, transactionId }, select: { id: true } }));
+    if (!own) throw new NotFoundException('E-imza işlemi bulunamadı');
     this.logger.log(`E-imza durumu sorgulanıyor: ${transactionId}`);
     const result = await this.queryStatus(provider, transactionId);
-    if (tenantId) await this.settlePendingEntry(provider, transactionId, tenantId, result);
+    await this.settlePendingEntry(provider, transactionId, tenantId, result);
     return result;
   }
 
@@ -326,7 +350,7 @@ export class ESignService {
       return {
         success: false,
         errorCode: 'NETWORK_ERROR',
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; belge imzalanmış sayılmadı.`,
         provider: 'eguven',
       };
     }
@@ -361,10 +385,11 @@ export class ESignService {
         errorMessage: data.errorMessage,
       };
     } catch (error: any) {
+      this.logger.error('E-imza durumu sorgulanamadı:', error);
       return {
         transactionId,
         status: 'ERROR',
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; imza durumu öğrenilemedi.`,
       };
     }
   }
@@ -388,9 +413,10 @@ export class ESignService {
         errorMessage: data.errorMessage,
       };
     } catch (error: any) {
+      this.logger.error('E-imza doğrulanamadı:', error);
       return {
         isValid: false,
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; imza doğrulanamadı.`,
       };
     }
   }
@@ -435,7 +461,7 @@ export class ESignService {
       return {
         success: false,
         errorCode: 'NETWORK_ERROR',
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; belge imzalanmış sayılmadı.`,
         provider: 'turkcell',
       };
     }
@@ -466,10 +492,11 @@ export class ESignService {
         errorMessage: data.errorMessage,
       };
     } catch (error: any) {
+      this.logger.error('E-imza durumu sorgulanamadı:', error);
       return {
         transactionId,
         status: 'ERROR',
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; imza durumu öğrenilemedi.`,
       };
     }
   }
@@ -492,9 +519,10 @@ export class ESignService {
         errorMessage: data.resultMessage,
       };
     } catch (error: any) {
+      this.logger.error('E-imza doğrulanamadı:', error);
       return {
         isValid: false,
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; imza doğrulanamadı.`,
       };
     }
   }
@@ -551,7 +579,7 @@ export class ESignService {
       return {
         success: false,
         errorCode: 'NETWORK_ERROR',
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; belge imzalanmış sayılmadı.`,
         provider: 'etugra',
       };
     }
@@ -582,10 +610,11 @@ export class ESignService {
         errorMessage: data.hataMesaji,
       };
     } catch (error: any) {
+      this.logger.error('E-imza durumu sorgulanamadı:', error);
       return {
         transactionId,
         status: 'ERROR',
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; imza durumu öğrenilemedi.`,
       };
     }
   }
@@ -615,9 +644,10 @@ export class ESignService {
         errorMessage: data.hataMesaji,
       };
     } catch (error: any) {
+      this.logger.error('E-imza doğrulanamadı:', error);
       return {
         isValid: false,
-        errorMessage: error.message,
+        errorMessage: `${NO_ANSWER}; imza doğrulanamadı.`,
       };
     }
   }
@@ -742,15 +772,17 @@ export class ESignService {
   }
 
   /**
-   * İstatistikleri getir
+   * İsteyenin bürosunun sayaçları. Bürosu yazılmamış eski kayıt hiçbir büroda sayılmaz.
    */
-  async getStats() {
+  async getStats(tenantId: string) {
+    // Prisma tanımsız süzgeci düşürür: bürosuz çağrı bütün büroları sayardı.
+    if (!tenantId) throw new ForbiddenException('Tenant context required');
     const [total, pending, success, failed] = await Promise.all([
       // Taklit sağlayıcının eski kayıtları gerçek imza değildir; hiçbir sayıya girmez.
-      this.prisma.esignLog.count({ where: { provider: { not: 'mock' } } }),
-      this.prisma.esignLog.count({ where: { provider: { not: 'mock' }, status: 'PENDING' } }),
-      this.prisma.esignLog.count({ where: { provider: { not: 'mock' }, status: 'SUCCESS' } }),
-      this.prisma.esignLog.count({ where: { provider: { not: 'mock' }, status: 'FAILED' } }),
+      this.prisma.esignLog.count({ where: { tenantId, provider: { not: 'mock' } } }),
+      this.prisma.esignLog.count({ where: { tenantId, provider: { not: 'mock' }, status: 'PENDING' } }),
+      this.prisma.esignLog.count({ where: { tenantId, provider: { not: 'mock' }, status: 'SUCCESS' } }),
+      this.prisma.esignLog.count({ where: { tenantId, provider: { not: 'mock' }, status: 'FAILED' } }),
     ]);
 
     return { total, pending, success, failed };

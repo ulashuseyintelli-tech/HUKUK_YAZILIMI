@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 
 /**
  * S40-A — sunucu mali metni gizlediğinde (`contentHidden`) ekran genel açıklamayı doğrudan gösterir: açma düğmesi ve okundu kaydı yoktur,
- * belge uzantısıyla açılabilir kalır. Gizlemenin kendisi sunucudadır (`portal-office-finance-text.http.db-gated…`). Veri sentetiktir.
+ * adı gizli belgenin "Aç" düğmesi kapalıdır ve nedeni yazılıdır (sunucu içeriği de 403 ile reddeder). Gizlemenin kendisi sunucudadır (`portal-office-finance-text.http.db-gated…`). Veri sentetiktir.
  */
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn(), post: vi.fn() } }));
 const mocked = api as unknown as { get: ReturnType<typeof vi.fn<(url: string) => Promise<unknown>>>; post: ReturnType<typeof vi.fn> };
@@ -45,8 +45,23 @@ describe('S40-A — portal yönetiminde gizlenen mali metin', () => {
     render(<PortalManagementPage />);
     expect(await screen.findByText(NOTICE)).toBeTruthy();
     expect(screen.getByText('belge.pdf')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Aç/ }).hasAttribute('disabled')).toBe(false);
+    const open = screen.getByRole('button', { name: /Aç/ });
+    expect(open.hasAttribute('disabled')).toBe(true);
+    expect(document.getElementById(open.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Müvekkilin mali bilgilerini görme izniniz olmadığı için belge açılamaz.');
+    fireEvent.click(open);
+    expect(mocked.get.mock.calls.filter(([url]) => String(url).endsWith('/content'))).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: /Reddet/ }));
     expect(screen.getByRole('heading', { name: 'Belgeyi reddet: belge.pdf' })).toBeTruthy();
+  });
+
+  it('izin liste okunduktan sonra geri alınırsa açma reddinin nedeni ekranda yazar', async () => {
+    const shown = { id: 'd1', type: 'DIGER', title: 'Sentetik', fileName: 'belge.docx', fileSize: 10, createdAt: at, client: null, case: null, clientHasCase: true };
+    const message = 'Bu kayıttaki müvekkil mali bilgilerinin tamamını görme izniniz yok.';
+    mocked.get.mockImplementation((url: string) => (url.endsWith('/content')
+      ? Promise.reject(Object.assign(new Error(message), { status: 403, body: { code: 'CLIENT_FINANCE_SCOPE_DENIED', message } }))
+      : Promise.resolve({ data: [shown] })));
+    render(<PortalManagementPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Aç' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
   });
 });

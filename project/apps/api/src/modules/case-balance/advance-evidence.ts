@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { clientObjectScope } from '../client/client-object-scope';
 import { financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { hidePortalDocumentFinance } from '../work-scope-permission/portal-finance-text';
 import { lockCaseReceipts, readCaseReceipt } from './case-receipt';
 
 /** Avans düzeltmesinin dayanağı olabilecek, bu dosyada kayıtlı evrak. Ekrana yalnız başlığı ve tarihi çıkar; dosya yolu çıkmaz. */
@@ -27,7 +28,8 @@ export interface AdvanceEvidenceScope {
 
 /**
  * Dosyanın gerçek evrakı: dosya evrakı (`CaseDocument`) ve bu dosyaya yüklenip büronun ONAYLADIĞI müvekkil belgesi. İncelenmemiş belgeyi
- * müvekkil silebilir, reddedilen belge dayanak değildir. Müvekkil belgesi yalnız kişinin görme kapsamındaki (K16) müvekkilinse listelenir. Sistemin kendi ürettiği çıktı da (`DocumentArtifact`) dayanak sayılmaz.
+ * müvekkil silebilir, reddedilen belge dayanak değildir. Müvekkil belgesi yalnız kişinin görme kapsamındaki (K16) müvekkilinse listelenir;
+ * başlığı mali olan belge, o müvekkile mali izni olmayana dekont gibi yok sayılır (S40-A). Sistemin kendi ürettiği çıktı da (`DocumentArtifact`) dayanak sayılmaz.
  * Callers: requireAdvanceEvidence(); BalanceLedgerOwnerService.list; ExpenseRequestService.getPaymentReversalOptions.
  */
 export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenantId, caseId, userId, clientIds }: AdvanceEvidenceScope, id?: string): Promise<AdvanceEvidence[]> {
@@ -46,7 +48,9 @@ export async function listAdvanceEvidence(db: Prisma.TransactionClient, { tenant
   const visible = new Set((uploads.length === 0 ? [] : await db.client.findMany({
     where: { id: { in: uploads.map((row) => row.clientId) }, tenantId, AND: [await clientObjectScope(db, tenantId, userId, caseId)] }, select: { id: true },
   })).map((client) => client.id));
-  return [...documents, ...uploads.filter((row) => visible.has(row.clientId)).map(({ clientId: _clientId, ...row }) => row)];
+  // Yalnız başlık gösterilir; açıklama ve dosya adı okunmaz (kısıtlı rolün bu sütunlarda hakkı yoktur).
+  const titled = await hidePortalDocumentFinance(db, tenantId, userId, uploads.filter((row) => visible.has(row.clientId)).map((row) => ({ ...row, description: null, fileName: '' })));
+  return [...documents, ...titled.filter((row) => !row.contentHidden).map((row) => ({ id: row.id, title: row.title, createdAt: row.createdAt }))];
 }
 
 /**
