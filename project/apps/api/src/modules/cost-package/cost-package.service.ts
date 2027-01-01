@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ExpenseCalculatorService } from '@/modules/expense-request/expense-calculator.service';
-import { packagePrincipalOf } from '@/modules/expense-request/case-principal';
+import { loadCasePrincipal, type CasePrincipal } from '@/modules/expense-request/case-principal';
 import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
 import { Decimal } from '@prisma/client/runtime/library';
 import {
@@ -147,16 +147,20 @@ export class CostPackageService {
     // Paketi al (çağıranın bürosu = dosyanın bürosu)
     const pkg = await this.findByCode(packageCode, tenantId);
 
+    // Matrah açılış setiyle aynı ölçüdendir; istekte verilen tutar yalnız bu önerinin girdisidir, kayda geçmez
+    const recorded = await loadCasePrincipal(this.prisma, caseData);
+    const principal: CasePrincipal = typeof principalAmount === 'number' && principalAmount > 0 ? { ...recorded, state: 'RECORDED', principal: principalAmount } : recorded;
+
     // Hesaplama parametreleri
     const calcContext = {
       debtorCount: debtorCount ?? caseData.debtors.length,
       tebligatCount: tebligatCount ?? caseData.debtors.length, // Varsayılan: borçlu sayısı kadar
-      principalAmount: await packagePrincipalOf(this.prisma, caseData, principalAmount),
+      principalAmount: principal.principal,
     };
 
     // Matraha bağlı (oranlı) kalemin önerisi yalnız matrah TL iken hesaplanır. Eksik öneri, onu işleyebildiğini beyan
     // etmeyen çağırana verilmez: eksik toplam paket toplamı gibi kullanılamasın diye gerekçesiyle reddedilir.
-    const incompleteSuggestion = await loadIncompleteSuggestion(this.prisma, caseData, pkg, this.expenseCalculator, calcContext.principalAmount);
+    const incompleteSuggestion = loadIncompleteSuggestion(caseData, pkg, this.expenseCalculator, principal);
     if (incompleteSuggestion && params.acceptIncomplete !== true) {
       throw new ConflictException(incompleteSuggestionConflictBody(incompleteSuggestion));
     }

@@ -22,10 +22,13 @@
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
 import type { PrismaClient } from '@prisma/client';
+import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
+import { feeCaseTypeOfCase } from '@/modules/fee-engine/fee-case-type';
+import { CASE_DEBT_ITEM_SELECT, readCasePrincipal, type CaseDebtDue, type CaseDebtItem, type CasePrincipal } from './case-principal';
 import { loadExpenseTargetStatus } from './expense-target';
 import {
   evaluateOpeningExpenseBasis,
-  openingExpenseBasisInputOfCase,
+  openingPrincipalGap,
   OPENING_EXPENSE_TARIFF_CURRENCY,
   type OpeningExpenseBasisDecision,
   type OpeningExpenseNotCalculableItem,
@@ -135,6 +138,28 @@ export function openingExpenseBlocksExpenseGate(requirement: OpeningExpenseRequi
   return requirement.status === 'NOT_DETERMINED' && requirement.clientAssigned;
 }
 
+/**
+ * Şartın matrah kararı, açılış setiyle aynı ölçüden. Matrahı belirlenmemiş ya da çelişkili borçta şart elle girilen peşin harçla
+ * sağlanabilir. Hiç asıl alacağı ve borcu olmayan dosya burada durmaz; UYAP hazırlığı onu paket hesabında durdurur. Kayıtların bağı
+ * okunamıyorsa da karar paket hesabına kalır: masraf durumu uçları bu yüzden hata vermez.
+ *
+ * <remarks>Çağrıldığı yerler: loadOpeningExpenseRequirement()</remarks>
+ */
+function openingBasisOfRequirement(caseItem: Parameters<typeof feeCaseTypeOfCase>[0] & {
+  currency?: string | null; principalAmount?: unknown; dues: CaseDebtDue[]; claimItems: CaseDebtItem[];
+}): OpeningExpenseBasisDecision {
+  let principal: CasePrincipal;
+  try {
+    principal = readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
+  } catch (error) {
+    if (!(error instanceof DueCanonicalViewUnsafeError)) throw error;
+    return evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: caseItem.dues.map((due) => due.currency) });
+  }
+  const basis = evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: principal.currencies });
+  if (!basis.calculable || (principal.state !== 'UNDECIDED' && principal.state !== 'CONFLICT')) return basis;
+  return openingPrincipalGap(principal, feeCaseTypeOfCase(caseItem)) ?? basis;
+}
+
 /** Şartın okunması için gereken en küçük okuma yüzeyi (PrismaService ve işlem istemcisi bu şekle uyar). */
 export type OpeningExpenseRequirementReadClient = Pick<PrismaClient, 'case' | 'expenseRequestItem' | 'caseClient'>;
 
@@ -162,17 +187,20 @@ export async function loadOpeningExpenseRequirement(
     where: { id: caseId, tenantId },
     select: {
       currency: true,
-      claimItems: { where: { itemType: 'PRINCIPAL' }, select: { currency: true } },
-      dues: { where: { type: 'PRINCIPAL' }, select: { currency: true } },
+      type: true,
+      proceedingType: true,
+      principalAmount: true,
+      claimItems: { select: CASE_DEBT_ITEM_SELECT },
+      dues: true,
     },
   });
   if (!caseItem) {
     return null;
   }
 
-  const basis = evaluateOpeningExpenseBasis(openingExpenseBasisInputOfCase(caseItem));
+  const basis = openingBasisOfRequirement(caseItem);
   if (basis.calculable) {
-    // TL dosya: sonuç masraf hedefinden bağımsızdır (TARIFF_CALCULABLE); hedef okunmaz, tek sorgu kalır.
+    // Matrahı okunan TL dosya: sonuç masraf hedefinden bağımsızdır (TARIFF_CALCULABLE); hedef okunmaz, tek sorgu kalır.
     return { status: 'TARIFF_CALCULABLE' };
   }
   const clientAssigned = (await loadExpenseTargetStatus(client, caseId, tenantId)).available;

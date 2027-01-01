@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { isZeroAmount } from './postage-on';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
@@ -58,12 +59,17 @@ const REQUIRED_TARIFF_SECTIONS: Array<keyof TariffData> = [
   'penalties',
 ];
 
+/** Resmî tarifeden gelen harç ve pul kalemleri: türü yanlış (`EXPENSE`) yazılsa da büro tahmini sayılmaz. */
+const OFFICIAL_CHARGE_KEYS: ReadonlySet<string> = new Set(['application_fee', 'poa_copy_fee', 'bar_stamp_fee', 'haciz_harci', 'satis_harci']);
+
 /**
- * Resmî harç / pul 0 mı? Resmî tarifede sıfır tutar yoktur, 0 "girilmedi" demektir. Büro tahmini (`EXPENSE`) 0 olabilir.
+ * Resmî harç / pul 0 mı? Resmî tarifede sıfır tutar yoktur, kuruşa yuvarlanınca 0 kalan tutar "girilmedi" demektir. Büro tahmini
+ * (`EXPENSE`) 0 olabilir; hangi kalemin resmî olduğu türünden değil anahtarından anlaşılır.
  *
  * <remarks>Çağrıldığı yerler: TariffService.toSharedFormat() ve isComplete()</remarks>
  */
-const isZeroCharge = (fee: { amount?: number | null; item_type?: string }): boolean => fee.amount === 0 && fee.item_type !== 'EXPENSE';
+const isZeroCharge = ([key, fee]: [string, { amount?: number | null; item_type?: string }]): boolean =>
+  isZeroAmount(fee.amount) && (fee.item_type !== 'EXPENSE' || OFFICIAL_CHARGE_KEYS.has(key));
 
 export interface TariffSummary {
   year: number;
@@ -112,7 +118,7 @@ export class TariffService implements ITariffRepository {
     }
 
     const stageFees = (section: TariffData['seizure_fees']): Record<string, TariffStageFee> =>
-      Object.fromEntries(Object.entries(section ?? {}).map(([k, v]) => [k, { amount: isZeroCharge(v) ? undefined : v.amount, label: v.label, itemType: v.item_type }]));
+      Object.fromEntries(Object.entries(section ?? {}).map(([k, v]) => [k, { amount: isZeroCharge([k, v]) ? undefined : v.amount, label: v.label, itemType: v.item_type }]));
 
     return {
       version: data.version,
@@ -122,7 +128,7 @@ export class TariffService implements ITariffRepository {
       saleFees: stageFees(data.sale_fees),
       fixedFees: Object.fromEntries(
         // Tutarı girilmemiş ya da 0 girilmiş resmî harç tarifede yok sayılır: hesap "hesaplanamadı" der, sıfır ya da eski yılın tutarını kullanmaz
-        Object.entries(data.fixed_fees).filter(([, v]) => v.amount != null && !isZeroCharge(v)).map(([k, v]) => [k, {
+        Object.entries(data.fixed_fees).filter((entry) => entry[1].amount != null && !isZeroCharge(entry)).map(([k, v]) => [k, {
           amount: v.amount as number,
           label: v.label,
           itemType: v.item_type,
@@ -453,7 +459,7 @@ export class TariffService implements ITariffRepository {
   /** Yıl içi ücret dönemleri okunabilir ve eskiden yeniye sıralı mı; dönem yoksa geçerlidir. Caller: isComplete. */
   private periodsInOrder(fee: { effective_from?: unknown; earlier?: unknown }): boolean {
     if (fee.earlier === undefined) return true;
-    if (!Array.isArray(fee.earlier) || !fee.earlier.every((period) => typeof period?.amount === 'number' && Number.isFinite(period.amount) && period.amount > 0)) return false;
+    if (!Array.isArray(fee.earlier) || !fee.earlier.every((period) => typeof period?.amount === 'number' && Number.isFinite(period.amount) && period.amount > 0 && !isZeroAmount(period.amount))) return false;
     const days = [...fee.earlier.map((period) => period.effective_from), fee.effective_from];
     return days.every((day, index) => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && (index === 0 || days[index - 1] < day));
   }
@@ -465,10 +471,10 @@ export class TariffService implements ITariffRepository {
     const isAmount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
     const [fixed, rates, postage] = [data.fixed_fees, data.rate_fees, data.postage].map((section) => Object.values(section as Record<string, any>));
     if (!fixed.length || !postage.length) return false;
-    if (!fixed.every((fee) => isAmount(fee?.amount) && !isZeroCharge(fee)) || !rates.every((fee) => isAmount(fee?.rate) && fee.rate > 0)) return false;
+    if (!fixed.every((fee) => isAmount(fee?.amount)) || Object.entries(data.fixed_fees).some(isZeroCharge) || !rates.every((fee) => isAmount(fee?.rate) && fee.rate > 0)) return false;
     const stage = [data.seizure_fees, data.sale_fees].filter((section) => section !== undefined);
-    if (!stage.every(isObject) || !stage.flatMap((section) => Object.values(section as Record<string, any>)).every((fee) => isObject(fee) && (fee.amount === undefined || (isAmount(fee.amount) && !isZeroCharge(fee))))) return false;
-    if (!postage.every((fee) => isObject(fee) && (fee.amount === null || (isAmount(fee.amount) && fee.amount > 0)) && this.periodsInOrder(fee))) return false;
+    if (!stage.every(isObject) || !stage.flatMap((section) => Object.entries(section as Record<string, any>)).every((entry) => isObject(entry[1]) && (entry[1].amount === undefined || (isAmount(entry[1].amount) && !isZeroCharge(entry))))) return false;
+    if (!postage.every((fee) => isObject(fee) && (fee.amount === null || (isAmount(fee.amount) && !isZeroAmount(fee.amount))) && this.periodsInOrder(fee))) return false;
     // Tarifedeki eski faiz bölümü hesaba girmez (oran kaynağı `rate_schedule`); gelirse yine okunabilir olmalıdır, bozuk metin yazılmaz.
     const interest = (data as TariffData & { interest_rates?: unknown }).interest_rates;
     const isRateList = (rows: unknown) => Array.isArray(rows) && rows.every((row) => isObject(row) && isAmount(row.rate));

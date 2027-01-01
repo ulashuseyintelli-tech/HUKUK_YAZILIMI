@@ -17,6 +17,7 @@
  * Dayanak: RECEIVABLE-GOVERNANCE REC-FX-002 (yetkili kur sözleşmesi olmadan çevirme yok), REC-FEE-003 (eksik hukuki /
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
+import { principalRequiredFor, type CasePrincipal } from './case-principal';
 
 import type { OpeningExpenseEmailNotSentStatus } from './opening-expense-email-outcome';
 
@@ -27,6 +28,11 @@ export const OPENING_EXPENSE_FX_BASIS_POLICY_MISSING = 'OPENING_EXPENSE_FX_BASIS
 
 /** Dosyada asıl alacak kaydı yok: oranlı harç 0 matrahla hesaplanmaz. */
 export const OPENING_EXPENSE_PRINCIPAL_MISSING = 'OPENING_EXPENSE_PRINCIPAL_MISSING' as const;
+
+/** Borç kayıtlı ama asıl alacak türünde değil: peşin harcın matrahı karara bağlanmamıştır. */
+export const OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED = 'OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED' as const;
+/** Borç satırları ile alacak kalemleri farklı asıl alacak gösteriyor: biri seçilmez. */
+export const OPENING_EXPENSE_PRINCIPAL_CONFLICT = 'OPENING_EXPENSE_PRINCIPAL_CONFLICT' as const;
 
 /** Tarife ORANININ matraha uygulanmasıyla bulunan açılış kalemleri (sabit tutarlı kalemler burada yer almaz). */
 const RATE_BASED_OPENING_ITEMS = [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }] as const;
@@ -49,7 +55,8 @@ export interface OpeningExpenseBasisCalculable {
 
 export interface OpeningExpenseBasisNotCalculable {
   readonly calculable: false;
-  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | typeof OPENING_EXPENSE_PRINCIPAL_MISSING | 'TARIFF_ITEM_MISSING';
+  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | typeof OPENING_EXPENSE_PRINCIPAL_MISSING
+    | typeof OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED | typeof OPENING_EXPENSE_PRINCIPAL_CONFLICT | 'TARIFF_ITEM_MISSING' | 'INTEREST_RATE_UNAVAILABLE';
   /** Kullanıcıya gösterilecek neden. */
   readonly message: string;
   /** Talebin oluşturulabilmesi için tamamlanması gereken bilgi. */
@@ -80,7 +87,7 @@ export interface OpeningExpenseAutomationStatus {
 
 /** Dosya açılış yanıtındaki sonuç: otomatik açılış masraf talebi OLUŞTURULMADI. */
 export interface OpeningExpenseNotCreatedOutcome extends Omit<OpeningExpenseBasisNotCalculable, 'calculable' | 'reasonCode'> {
-  readonly reasonCode: OpeningExpenseBasisNotCalculable['reasonCode'] | 'EXPENSE_TARGET_REQUIRED' | 'EXPENSE_TARGET_MISSING' | 'INTEREST_RATE_UNAVAILABLE' | 'TARIFF_ITEM_MISSING';
+  readonly reasonCode: OpeningExpenseBasisNotCalculable['reasonCode'] | 'EXPENSE_TARGET_REQUIRED' | 'EXPENSE_TARGET_MISSING';
   readonly status: 'NOT_CREATED';
   /** Kullanıcı masraf e-postası istemiş miydi? Talep oluşmadığı için e-posta GÖNDERİLMEZ. */
   readonly expenseEmailRequested: boolean;
@@ -188,18 +195,68 @@ export function evaluateOpeningExpenseBasis(input: OpeningExpenseBasisInput): Op
 }
 
 /**
- * Asıl alacağı kayıtlı olmayan TL dosyanın kararı: peşin harç 0 sayılmaz, talep yazılmaz.
+ * Asıl alacak tutarı okunamıyorsa nedeninin durum cümlesi; açılış seti ile masraf paketi aynı nedeni söyler. Matrah kararı vermez.
  *
- * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase()</remarks>
+ * <remarks>Çağrıldığı yerler: openingPrincipalGap(), describeMissingPrincipal() (cost-package-basis.ts)</remarks>
  */
-export function openingPrincipalMissing(): OpeningExpenseBasisNotCalculable {
+export function describePrincipalGap(basis: Pick<CasePrincipal, 'state' | 'debtLabels'>): { sentence: string; remedy: string; requiredInfo: string[] } {
+  if (basis.state === 'UNDECIDED') {
+    return {
+      sentence: `dosyadaki borç türünde (${basis.debtLabels.join(', ')}) peşin harç matrahı belirlenmedi`,
+      remedy: 'Peşin harcın tutarını belirleyip masraf talebini, "Peşin Harç" dahil kalemleri elle girerek oluşturun. Dosyada ayrıca asıl alacak varsa onu kaydedin.',
+      requiredInfo: ['Peşin harç tutarı (TL)'],
+    };
+  }
+  if (basis.state === 'CONFLICT') {
+    return {
+      sentence: 'dosyanın borç satırları ile alacak kalemlerindeki asıl alacak tutarı uyuşmuyor',
+      remedy: 'Hangisinin doğru olduğu seçilmedi. Kayıtları düzeltin ya da masraf talebini, "Peşin Harç" dahil kalemleri elle girerek oluşturun.',
+      requiredInfo: ['Doğru asıl alacak tutarı (TL)'],
+    };
+  }
+  return {
+    sentence: basis.state === 'EXCLUDED'
+      ? 'dosyada etkin asıl alacak tutarı kayıtlı değil; asıl alacak kalemlerinin tamamı iptal ya da feragat edilmiş'
+      : 'dosyada asıl alacak tutarı kayıtlı değil',
+    remedy: 'Önce asıl alacağı kaydedin ya da masraf talebini kalemleri elle girerek oluşturun.',
+    requiredInfo: ['Asıl alacak tutarı (TL)'],
+  };
+}
+
+const PRINCIPAL_GAP_CODES = { UNDECIDED: OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED, CONFLICT: OPENING_EXPENSE_PRINCIPAL_CONFLICT } as const;
+
+/**
+ * Peşin harcın matrahı okunamayan TL dosyanın kararı: peşin harç 0 sayılmaz, talep yazılmaz. Matrah kayıtlıysa ya da takip türü
+ * asıl alacak gerektirmiyorsa null.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase(), loadOpeningExpenseRequirement()</remarks>
+ */
+export function openingPrincipalGap(basis: CasePrincipal, feeCaseType: string): OpeningExpenseBasisNotCalculable | null {
+  if (basis.state === 'RECORDED' || (basis.state !== 'CONFLICT' && !principalRequiredFor(feeCaseType))) return null;
+  const { sentence, remedy, requiredInfo } = describePrincipalGap(basis);
   return {
     calculable: false,
-    reasonCode: OPENING_EXPENSE_PRINCIPAL_MISSING,
-    message:
-      'Açılış masraf talebi oluşturulmadı: dosyada asıl alacak tutarı kayıtlı değil. Peşin harç asıl alacağa oran uygulanarak hesaplanır; ' +
-      'eksik tutar 0 sayılmadı. Asıl alacak kaydedildikten sonra set oluşturulabilir; beklemeden masraf talebi, kalemler elle girilerek oluşturulabilir.',
-    requiredInfo: ['Asıl alacak tutarı (TL)'],
+    reasonCode: PRINCIPAL_GAP_CODES[basis.state as keyof typeof PRINCIPAL_GAP_CODES] ?? OPENING_EXPENSE_PRINCIPAL_MISSING,
+    message: `Açılış masraf talebi oluşturulmadı: ${sentence}. Peşin harç hesaplanmadı ve 0 sayılmadı. ${remedy}`,
+    requiredInfo,
+    notCalculableItems: RATE_BASED_OPENING_ITEMS,
+    caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+  };
+}
+
+/**
+ * Takip öncesi faizi hesaplanamayan dosyanın kararı: eksik faizle peşin harç yazılmaz. İleti faiz hesabının kendisindendir.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.evaluateOpeningExpenseBasisForCase()</remarks>
+ */
+export function openingInterestUnavailable(message: string): OpeningExpenseBasisNotCalculable {
+  return {
+    calculable: false,
+    reasonCode: 'INTEREST_RATE_UNAVAILABLE',
+    message,
+    requiredInfo: ['Takip öncesi dönemin faiz oranı'],
     notCalculableItems: RATE_BASED_OPENING_ITEMS,
     caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
     basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],

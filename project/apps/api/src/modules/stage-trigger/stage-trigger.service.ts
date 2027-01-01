@@ -1,3 +1,4 @@
+import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
 import { ConflictException, Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { advanceLimits, sharedAdvanceCeiling } from '../case-balance/advance-sufficiency';
@@ -373,7 +374,7 @@ export class StageTriggerService {
     const payerNotice = shared ? SHARED_CASE_PAYER_NOTICE : payer === undefined ? NO_CLIENT_PAYER_NOTICE : null;
     const payerUnknown = () => this.notReady('Masrafı ödeyecek müvekkil belirsiz', payerNotice!);
 
-    // Dövizli / karma dosyada paket toplamı HESAPLANAMAZ (peşin harç oranı TL matraha uygulanır): bakiye bu toplamla
+    // Dövizli / karma dosyada ve peşin harç matrahı belirlenmemiş borçta paket toplamı HESAPLANAMAZ: bakiye bu toplamla
     // karşılaştırılmaz. Peşin harç bir talepte tutarıyla kayıtlıysa şart mevcut masraf kapısıdır — talep karşılanmış olmalı.
     if (openingRequirement?.status === 'RATE_ITEMS_RECORDED') {
       if (payerNotice) return payerUnknown();
@@ -395,8 +396,9 @@ export class StageTriggerService {
       debtorCount: eventParams?.debtorCount || caseData.debtors?.length || 1,
       tebligatCount: eventParams?.tebligatCount || caseData.debtors?.length || 1,
     }).catch((error: unknown) => {
-      const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; tariffReason?: string }) : null;
+      const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; message?: string; tariffReason?: string }) : null;
       if (body?.code === COST_PACKAGE_PRINCIPAL_MISSING) return { principalMissing: true as const };
+      if (error instanceof DueCanonicalViewUnsafeError) return { unsafeRecords: String(body?.message) };
       if (body?.code !== COST_PACKAGE_TARIFF_MISSING) throw error;
       return { tariffReason: body.tariffReason };
     });
@@ -405,6 +407,9 @@ export class StageTriggerService {
         'Asıl alacak tutarı eksik',
         "UYAP'a gönderim hazırlığı yapılamaz: dosyada asıl alacak tutarı kayıtlı değil. Peşin harç hesaplanamadığı için avans yeterli sayılmadı. Önce asıl alacak tutarını kaydedin.",
       );
+    }
+    if ('unsafeRecords' in computed) {
+      return this.notReady('Alacak kayıtları uyuşmuyor', `UYAP'a gönderim hazırlığı yapılamaz: ${computed.unsafeRecords} Peşin harç hesaplanamadığı için avans yeterli sayılmadı.`);
     }
     if ('tariffReason' in computed) {
       return this.notReady(
