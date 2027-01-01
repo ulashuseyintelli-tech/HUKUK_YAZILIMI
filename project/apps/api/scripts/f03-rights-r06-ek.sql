@@ -16,7 +16,7 @@
 --   GET /expense-requests/:id/send-closure                       gönderim kapanışı
 --   GET /expense-requests/:id/payments/reversal-options          masraf ödemesi geri alma seçenekleri (avans tutarı gizli)
 --   GET /cases/:caseId/balance/expense-actual-summary            gerçekleşen masraf özeti
---   GET /cases/:caseId/balance/ledger                            avans hareketi OLMAYAN dosyada boş liste; hareket varsa kapalı kalır
+--   GET /cases/:caseId/balance/ledger                            avans hareketi ve bakiyesi olmayan dosyada boş liste; biri varsa kapalı kalır
 --   GET /cases/:id/finance-summary                               mali özet
 --   GET /cases/:caseId/security-deposits                         teminat listesi
 --   GET /cases/:id/debtor-balances                               borçlu başına bakiye

@@ -200,8 +200,8 @@ describe("faiz karşılaştırması (S23)", () => {
   it("yeniden seçimde sözleşmenin asıl oranı ile kayıtlı oran ayrı adla ve farkıyla görünür", async () => {
     cevap({ ...SINIR, contractRateUnknown: false, difference: 18330.56, alternatives: [hesap("YAZILI_ORAN", 56401.72, null, 20), hesap("KAYITLI_ORAN", 38071.16, null, 13.5)] });
     await ac("sozlesme", "Faiz karşılaştırması");
-    expect(await screen.findByLabelText(/^Sözleşmedeki yazılı oran, en çok %20/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/^Kayıtlı oran \(önceki seçim\), en çok %13,5/)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/^Sözleşmedeki yazılı oran, %20/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Kayıtlı oran \(önceki seçim\), %13,5/)).toBeInTheDocument();
     expect(screen.getByText("18.330,56 TL")).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /Sözleşmedeki oranı denetledim/ })).toBeNull();
   });
@@ -209,7 +209,7 @@ describe("faiz karşılaştırması (S23)", () => {
   it("asıl oranı yazılmamış eski kayıtta oran sözleşme oranı diye gösterilmez; sözleşme denetlenmeden gönderilmez", async () => {
     cevap({ ...SINIR, contractRateUnknown: true, difference: 0, alternatives: [hesap("KAYITLI_ORAN", 38071.16, null, 13.5)] });
     await ac("sozlesme", "Faiz karşılaştırması");
-    fireEvent.click(await screen.findByLabelText(/^Kayıtlı oran \(önceki seçim\), en çok %13,5/));
+    fireEvent.click(await screen.findByLabelText(/^Kayıtlı oran \(önceki seçim\), %13,5/));
     expect(screen.queryByText(/Sözleşmedeki yazılı oran/)).toBeNull();
     expect(screen.getByText(/sözleşmedeki asıl oran yazılı değil/)).toBeInTheDocument();
     yaz(/ticari işletmesiyle ilgili mi/, "HAYIR");
@@ -230,7 +230,7 @@ describe("faiz karşılaştırması (S23)", () => {
     const bilinmiyor = { ...SINIR, contractRateUnknown: true, contractRateInput: "ORAN", earlierRatePercents: [20], difference: 0, alternatives: [hesap("KALEMDEKI_ORAN", 10861.47, null, 10)] };
     cevap(bilinmiyor);
     await ac("sozlesme", "Faiz karşılaştırması");
-    expect(await screen.findByLabelText(/^Kalemdeki oran \(seçimden sonra değiştirilmiş\), en çok %10/)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/^Kalemdeki oran \(seçimden sonra değiştirilmiş\), %10/)).toBeInTheDocument();
     expect(screen.getByText("Önceden yazılı oranlar: %20")).toBeInTheDocument();
     expect(screen.getByText(/yeni sınırı aşan sözleşme oranı kaleme yazılamaz/)).toBeInTheDocument();
     yaz("Sözleşmede yazılı oran (%)", "on");
@@ -241,7 +241,7 @@ describe("faiz karşılaştırması (S23)", () => {
     await hata("yeniden karşılaştırın");
     cevap({ ...bilinmiyor, contractRateUnknown: false, difference: 2715.37, alternatives: [hesap("YAZILI_ORAN", 13576.84, null, 12.5), hesap("KALEMDEKI_ORAN", 10861.47, null, 10)] });
     fireEvent.click(screen.getByRole("button", { name: "Bu oranla karşılaştır" }));
-    fireEvent.click(await screen.findByLabelText(/^Sözleşmedeki yazılı oran, en çok %12,5/));
+    fireEvent.click(await screen.findByLabelText(/^Sözleşmedeki yazılı oran, %12,5/));
     expect(m.get).toHaveBeenLastCalledWith("/claim-items/sozlesme/interest-alternatives?contractRatePercent=12.5");
     yaz(/ticari işletmesiyle ilgili mi/, "HAYIR");
     yaz("Yazılı oranın türü", "AKDI");
@@ -262,6 +262,37 @@ describe("faiz karşılaştırması (S23)", () => {
     yaz("Sözleşmedeki oranlar", "1");
     fireEvent.click(screen.getByRole("button", { name: "Bu oranla karşılaştır" }));
     await waitFor(() => expect(m.get).toHaveBeenLastCalledWith("/claim-items/sozlesme/interest-alternatives?contractRateScheduleIndex=1"));
+  });
+
+  it("karşılaştırma yokken de asıl sözleşme oranının bilinmediği ve sözleşmenin denetlenmesi gerektiği yazılır", async () => {
+    const yok = { kind: null, asOfDate: "2025-01-01", reason: "Kalemdeki oran sınırı aşmıyor.", rateKindRequired: false, contractRateUnknown: true, contractRateInput: "ORAN", earlierRatePercents: [20], alternatives: [], difference: null };
+    cevap(yok);
+    await ac("sozlesme", "Faiz karşılaştırması");
+    expect(await screen.findByText(/asıl oranı bilinmiyor.*Sözleşmeyi denetleyin/)).toBeInTheDocument();
+    // Seçim yapılamayan pencerede denetim işareti istenmez
+    expect(screen.queryByRole("checkbox", { name: /denetledim/ })).toBeNull();
+    cleanup();
+    cevap({ ...yok, contractRateUnknown: false });
+    await ac("sozlesme", "Faiz karşılaştırması");
+    expect(await screen.findByText("Kalemdeki oran sınırı aşmıyor.")).toBeInTheDocument();
+    expect(screen.queryByText(/asıl oranı bilinmiyor/)).toBeNull();
+  });
+
+  it('"en çok" tek oranlı kalemde yalnız kanuni sınırda, çizelgede yalnız dönem oranları farklıysa yazılır', async () => {
+    const satir = (kind: string, annualRatePercent: number, validFrom = "2024-03-17") => ({ kind, validFrom, validTo: null, annualRatePercent, sourceReference: "Sentetik m.7" });
+    const iki = [hesap("YAZILI_ORAN", 56401.72, null, 20), hesap("SINIR_ORANI", 38071.16, null, 13.5)];
+    const adlar = async (ek: Record<string, unknown>, alternatives = iki) => {
+      cleanup();
+      cevap({ ...SINIR, ...ek, alternatives });
+      await ac("sozlesme", "Faiz karşılaştırması");
+      return (await screen.findAllByRole("radio")).map((r) => r.closest("label")?.querySelector("span")?.textContent?.trim());
+    };
+    expect(await adlar({ contractRateInput: null, rateSchedules: [] }, [iki[0], hesap("SINIR_ORANI", 38071.16, "AKDI", 13.5)]))
+      .toEqual(["Sözleşmedeki yazılı oran, %20", "Kanuni sınırdaki oran (akdi faiz, TBK m.88), en çok %13,5"]);
+    // Tek oranlı kalemin önceki kaydında çizelge bulunabilir; kalemin oranı yine tektir
+    expect(await adlar({ contractRateInput: "ORAN", rateSchedules: [[satir("AKDI", 10), satir("AKDI", 20, "2025-01-01")]] })).toContain("Sözleşmedeki yazılı oran, %20");
+    expect(await adlar({ contractRateInput: null, rateSchedules: [[satir("AKDI", 10), satir("AKDI", 20, "2025-01-01")]] })).toContain("Sözleşmedeki yazılı oran, en çok %20");
+    expect(await adlar({ contractRateInput: "CIZELGE", rateSchedules: [[satir("AKDI", 20)], [satir("AKDI", 10)]] })).toContain("Sözleşmedeki yazılı oran, %20");
   });
 
   it("hesaplanamayan tutar sıfır gösterilmez; ikinci hesap yoksa nedeni yazılır; öbür türlerde düğme yoktur", async () => {
