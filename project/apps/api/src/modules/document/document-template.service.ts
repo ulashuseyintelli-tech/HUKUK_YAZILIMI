@@ -283,6 +283,8 @@ export class DocumentTemplateService {
     template?: StoredTemplate,
     actorUserId?: string,
     caseDebtorId?: string,
+    /** Belgenin kalan ret kapıları; hesap kaydından ÖNCE çalışır ki üretilmeyen takip talebi son talep sayılmasın. */
+    gate?: (fields: { currency: string; partyCounts: Record<PartyKey, number> }) => void,
   ): Promise<TemplateVariables> {
     // CLIENT-SEC-H2B: fail-closed (CLIENT-SEC-H1 S2 / template-engine.service.ts::getCaseData'nın
     // aynı deseni, document.service.ts::prepareDocumentData ile tutarlı). Opsiyonel-tenantId
@@ -366,12 +368,18 @@ export class DocumentTemplateService {
     if (template && caseRecord.fxClaimForm === 'TAKIP_TARIHI_KURU' && isForeignCurrency(amounts.claims.totals.currency)) {
       assertNoFxInterestBeforeFiling({ fxInterestBeforeFiling: startDays.find((day) => day < amounts.claims.filingDate) });
     }
-    if (template && printsAmounts(template.templateContent)) {
-      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actorUserId ?? identityAccess?.actorUserId ?? undefined }, amounts);
-    }
-    const interestStart = startDays.length === 1 ? startDays[0] : undefined;
     const linked = (caseData.caseClients ?? []).flatMap(({ client }) => (client ? [client] : []));
     const creditorRows = linked.length > 0 ? linked : caseData.client ? [caseData.client] : [];
+    const printedDebtors = isProceeding ? caseData.debtors : [caseDebtor];
+    const partyCounts = { creditor: creditorRows.length, debtor: printedDebtors.length };
+    gate?.({ currency: amounts.currency, partyCounts });
+    if (template && printsAmounts(template.templateContent)) {
+      const actor = actorUserId ?? identityAccess?.actorUserId ?? undefined;
+      // Soru 12-A: kayıtlı şablonla üretilen takip talebi de sonraki emrin karşılaştırıldığı son taleptir
+      const talep = isTakipTalebiTemplate(template) ? await this.templateEngine?.readFilingRequest(caseId, tenantId, actor) : undefined;
+      await keepAmountsCalculation({ prisma: this.prisma, records: this.calculationRecords }, { tenantId, caseId, amac: `SABLON:${template.code}`, actorUserId: actor, ...(talep ? { talep } : {}) }, amounts);
+    }
+    const interestStart = startDays.length === 1 ? startDays[0] : undefined;
     const { clients: creditorClients, notice: identityNotice } = await protectCaseDocumentClients(
       this.prisma, this.auditService, tenantId, caseId, creditorRows,
       (client) => [effectiveClientIdentityNo(client)], identityAccess,
@@ -383,7 +391,7 @@ export class DocumentTemplateService {
       // C2-I08 E2: doğrudan flat okuma kaldırıldı — kanonik resolveClientAddress.
       address: resolveClientAddress(client).line || undefined,
     }));
-    const debtors = (isProceeding ? caseData.debtors : [caseDebtor]).map(debtorDocumentParty);
+    const debtors = printedDebtors.map(debtorDocumentParty);
     const names = (parties: ReadonlyArray<{ name?: string }>) => parties.map(({ name }) => name).filter(Boolean).join(', ') || undefined;
 
     return {
@@ -405,7 +413,7 @@ export class DocumentTemplateService {
       creditor: creditors.length > 0 ? { ...creditors[0], name: names(creditors) } : undefined,
       debtor: { ...debtors[0], name: names(debtors) },
       ...Object.fromEntries([...creditors.map((party, index) => [`creditor${index + 1}`, party]), ...debtors.map((party, index) => [`debtor${index + 1}`, party])]),
-      partyCounts: { creditor: creditors.length, debtor: debtors.length },
+      partyCounts,
 
       lawyer: lawyer ? {
         name: `${lawyer.name} ${lawyer.surname}`,
@@ -574,24 +582,26 @@ export class DocumentTemplateService {
       await assertTextsApproved(this.prisma, tenantId, officialText);
     }
     const printsIdentity = template.templateContent.includes('creditor.identityNo');
+    let content: string | undefined;
+    const gate: Parameters<typeof this.prepareVariablesFromCase>[6] = ({ currency, partyCounts }) => {
+      if (outputStop) throw new BadRequestException(outputStop);
+      // Buraya yalnız faiz istenmeyen dosya gelir: şablondaki sabit faiz sözü çıkar (soru 55-A)
+      const storedContent = printsInterestDemand(template) ? withoutStoredInterestWording(template.templateContent) : template.templateContent;
+      if (carriesInterestDemand(storedContent, isTakipTalebiTemplate(template))) throw storedTemplateInterestError(false);
+      if (orderStop) throw orderStop; // şablonun kendi eksiği, emrin engelinden önce söylenir
+      // Alacak tutarı dışındaki sabit "TL" (ör. nafaka) da yalnız TL dosyada doğrudur; alacak tutarında belge yukarıda durdu
+      const templateContent = currency === 'TRY' ? storedContent : storedContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');
+      const withCreditors = repeatPartyBlocks(templateContent, 'creditor', partyCounts.creditor);
+      const withParties = withCreditors && repeatPartyBlocks(withCreditors, 'debtor', partyCounts.debtor);
+      if (!withParties) throw templateNotSuitable('dosyada birden çok taraf var; şablon kimlik ya da adresi taraf adının altında yazmadığı için hepsini yazamıyor.');
+      content = withParties;
+    };
     const variables: TemplateVariables = {
       ...(await this.prepareVariablesFromCase(
-        caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId, caseDebtorId,
+        caseId, tenantId, printsIdentity ? { actorUserId, document: templateCode, format: 'TEXT' } : undefined, template, actorUserId, caseDebtorId, gate,
       )),
       ...periods,
     };
-    if (outputStop) throw new BadRequestException(outputStop);
-    // Buraya yalnız faiz istenmeyen dosya gelir: şablondaki sabit faiz sözü çıkar (soru 55-A)
-    const storedContent = printsInterestDemand(template) ? withoutStoredInterestWording(template.templateContent) : template.templateContent;
-    if (carriesInterestDemand(storedContent, isTakipTalebiTemplate(template))) throw storedTemplateInterestError(false);
-    if (orderStop) throw orderStop; // şablonun kendi eksiği, emrin engelinden önce söylenir
-    // Alacak tutarı dışındaki sabit "TL" (ör. nafaka) da yalnız TL dosyada doğrudur; alacak tutarında belge yukarıda durdu
-    const templateContent = variables.currency === 'TRY' ? storedContent : storedContent.replace(/(\{\{\w+\}\}) TL\b/g, '$1 {{currency}}');
-    const counts = variables.partyCounts as Record<PartyKey, number>;
-    const withCreditors = repeatPartyBlocks(templateContent, 'creditor', counts.creditor);
-    const withParties = withCreditors && repeatPartyBlocks(withCreditors, 'debtor', counts.debtor);
-    if (!withParties) throw templateNotSuitable('dosyada birden çok taraf var; şablon kimlik ya da adresi taraf adının altında yazmadığı için hepsini yazamıyor.');
-    const content = this.renderTemplate(withParties, variables);
-    return [storedTemplateDraftNotice(template.category), variables.identityNotice, content].filter(Boolean).join('\n\n');
+    return [storedTemplateDraftNotice(template.category), variables.identityNotice, this.renderTemplate(content!, variables)].filter(Boolean).join('\n\n');
   }
 }

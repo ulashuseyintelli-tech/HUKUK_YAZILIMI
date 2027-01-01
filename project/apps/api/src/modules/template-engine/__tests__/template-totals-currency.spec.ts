@@ -513,7 +513,7 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
     expect(names).toEqual(['generateApprovalPreview', 'generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
     expect(
       (source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, ('(takip-talebi|odeme-emri|icra-emri|PETITION)'|this\.knownDocumentType\(documentType\))[,)]/g) ?? []).length,
-    ).toBe(13); // + paymentOrderDemandOf: eski ödeme emri PDF'inin faiz isteği; + refuseUdfFile: .udf isteği belgenin kendi engelini söyler
+    ).toBe(14); // + readFilingRequest: kayıtlı takip talebi şablonunun sakladığı istek; + paymentOrderDemandOf: eski ödeme emri PDF'inin faiz isteği; + refuseUdfFile: .udf isteği belgenin kendi engelini söyler
   });
 });
 

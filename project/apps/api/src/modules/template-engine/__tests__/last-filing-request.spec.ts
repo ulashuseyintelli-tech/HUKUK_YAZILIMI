@@ -1,7 +1,44 @@
 import type { EngineAccount } from '../../interest-engine/engine-account/engine-account';
 import { filingBasisChanges, filingBasisOf, filingRequestChanges, fxRequestOf, interestRequestOf, requestedClaimsOf } from '../last-filing-request';
+import { filingRequestDifferences, isFilingRequest, type FilingRequest } from '../filing-request';
 
 /** Soru 12-A: ödeme emri son üretilen takip talebinden farklı alacak yazmaz. Değerler sentetik. */
+describe('belgeye basılan isteğin karşılaştırılması', () => {
+  const faiz = (ek: object = {}) => ({ tutar: 1000, paraBirimi: 'TRY', tur: 'LEGAL_3095', oranlar: [{ oran: 24 }], baslangic: '2026-08-15', ...ek });
+  const kalem = (ek: object = {}) => ({ tur: 'PRINCIPAL', tutar: 1000, paraBirimi: 'TRY', ozet: 'a', faiz: faiz(), ...ek });
+  const istek = (kalemler: object[], ek: object = {}) => ({ surum: 2, takipGunu: '2026-08-15', yol: 'ilamsız takip, HACİZ', kalemler, toplam: { tutar: 1000, paraBirimi: 'TRY' }, ...ek }) as unknown as FilingRequest;
+  const iki = [kalem({ ozet: 'a', vade: '2026-05-01' }), kalem({ ozet: 'b' })];
+
+  it.each<[string, FilingRequest, FilingRequest]>([
+    ['kalemlerin sırası', istek(iki), istek([...iki].reverse())],
+    ['yalnız açıklama', istek([kalem()]), istek([kalem({ ozet: 'z' })])],
+    ['yolun ve dayanak belgenin yazım biçimi', istek([kalem()], { dayanak: { 'dayanak belge': 'Mahkeme ilamı, 1. Asliye' } }), istek([kalem()], { yol: 'İLAMSIZ  takip, HACİZ', dayanak: { 'dayanak belge': 'mahkeme İLAMI, 1.asliye' } })],
+    ['boş vadenin yazılması', istek(iki), istek([iki[0], kalem({ ozet: 'b', vade: '2026-06-01' })])],
+    ['aynı açıklamalı kalemlerden boş vadenin yazılması', istek([kalem({ vade: '2026-05-01' }), kalem()]), istek([kalem({ vade: '2026-06-01' }), kalem({ vade: '2026-05-01' })])],
+    ['tazminat bilgisi yalnız bir tarafta', istek([kalem()], { tazminatSorumlulari: [['x']] }), istek([kalem()])],
+  ])('fark değildir: %s', (_ad, once, bugun) => {
+    expect(filingRequestDifferences(once, bugun)).toEqual([]);
+  });
+
+  it.each<[string, FilingRequest, FilingRequest, string]>([
+    ['vadesi olan kalemin vadesi', istek(iki), istek([kalem({ ozet: 'a', vade: '2026-05-02' }), iki[1]]), 'alacak kalemi (takip talebi: Asıl Alacak (01.05.2026) 1.000,00 TRY; bugün: Asıl Alacak (02.05.2026) 1.000,00 TRY)'],
+    ['faizin bitişi', istek([kalem()]), istek([kalem({ faiz: faiz({ bitis: '2026-12-01' }) })]), 'gününe kadar'],
+    ['vadeden istenen faiz', istek([kalem()]), istek([kalem({ faiz: faiz({ baslangic: null }) })]), 'vadesinden'],
+    ['değişken oran', istek([kalem()]), istek([kalem({ faiz: faiz({ oranlar: [{ oran: 31 }] }) })]), 'faiz oranı (takip talebi: %24; bugün: %31)'],
+    ['yalnız toplam', istek([kalem()]), istek([kalem()], { toplam: { tutar: 1100, paraBirimi: 'TRY' } }), 'istenen toplam (takip talebi: 1.000,00 TRY; bugün: 1.100,00 TRY)'],
+    ['takip günü', istek([kalem()]), istek([kalem({ tutar: 5 })], { takipGunu: '2026-08-16' }), 'takip günü (takip talebi: 15.08.2026; bugün: 16.08.2026)'],
+    ['tazminattan sorumlu borçlu', istek([kalem()], { tazminatSorumlulari: [['x']] }), istek([kalem()], { tazminatSorumlulari: [['x', 'y']] }), 'çek tazminatından sorumlu tutulan borçlu'],
+    ['oranların eşit tutarlı kalemler arasında yer değiştirmesi', istek([kalem({ ozet: 'a' }), kalem({ ozet: 'b', faiz: faiz({ oranlar: [{ oran: 31 }] }) })]), istek([kalem({ ozet: 'a', faiz: faiz({ oranlar: [{ oran: 31 }] }) }), kalem({ ozet: 'b' })]), 'hangi kalemin ne kadar'],
+  ])('farktır, bir kez yazılır: %s', (_ad, once, bugun, beklenen) => {
+    expect(filingRequestDifferences(once, bugun)).toEqual([expect.stringContaining(beklenen)]);
+  });
+
+  it('kayıtta istek yoksa ya da eski biçimdeyse yapısal karşılaştırma yapılmaz', () => {
+    expect([undefined, null, {}, { 'takip yolu': 'ilamsız takip, HACİZ' }, { surum: 1, kalemler: [] }].some(isFilingRequest)).toBe(false);
+    expect(isFilingRequest(istek([]))).toBe(true);
+  });
+});
+
 describe('son takip talebinden sonra değişen alacak', () => {
   const hesap = (satir: object = {}, hesapGunu = '2026-08-16'): EngineAccount => ({
     hesapGunu,

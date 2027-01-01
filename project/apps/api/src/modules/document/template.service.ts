@@ -3,7 +3,7 @@ import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
 import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
 import { BLANK_EXECUTION_NUMBER, executionOfficeAccount } from "../template-engine/document-party";
 import { formatLawyerTitled } from "../template-engine/template-case-classification";
-import { letterParts, letterText, RECEIVABLE_SEIZURE_LETTER, SALE_REQUEST_LETTER, SEIZURE_LETTERS, type SaleAssetKind, type SeizureTarget } from "../template-engine/enforcement-letter-texts";
+import { letterParts, letterText, RECEIVABLE_SEIZURE_LETTER, SALE_REQUEST_LETTER, SEIZURE_LETTERS, type FeeParts, type SaleAssetKind, type SeizureTarget } from "../template-engine/enforcement-letter-texts";
 import { garnishedRights, GARNISHMENT_LETTERS, garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentParty {
@@ -50,6 +50,8 @@ export interface DocumentData {
     principal: number;
     interest?: number;
     expenses?: number;
+    /** `expenses` içindeki gider ve öteki alacak (çek tazminatı, cezai şart, vergi). */
+    feeParts?: FeeParts;
     total: number;
     /** Tutarın kapsamı ("faiz ve giderler dahil"); yalnız belge üretilirken dolar. */
     scope?: string;
@@ -137,7 +139,7 @@ export class TemplateService {
             body: [
               ["Asıl Alacak:", this.formatCurrency(data.amounts.principal, data.amounts.currency)],
               ["İşlemiş Faiz:", this.formatCurrency(data.amounts.interest || 0, data.amounts.currency)],
-              ["Masraflar:", this.formatCurrency(data.amounts.expenses || 0, data.amounts.currency)],
+              ...this.expenseRows(data.amounts),
               [
                 { text: "TOPLAM:", bold: true },
                 { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
@@ -172,6 +174,14 @@ export class TemplateService {
       },
       defaultStyle: { fontSize: 10 },
     };
+  }
+
+  /** Gider olmayan yan alacak masraf diye yazılmaz; ayrım bilinmiyor ya da toplamı tutmuyorsa tutar "Masraf ve yan alacaklar" adıyla bir satırdır. */
+  /// <remarks>Çağrıldığı yerler: getPaymentOrderTemplate().</remarks>
+  private expenseRows({ expenses = 0, feeParts, currency }: DocumentData["amounts"]): string[][] {
+    if (feeParts && Math.abs(feeParts.costs + feeParts.others - expenses) >= 0.01) return [["Masraf ve yan alacaklar:", this.formatCurrency(expenses, currency)]];
+    if (!feeParts || feeParts.others < 0.01) return [["Masraflar:", this.formatCurrency(expenses, currency)]];
+    return [...(feeParts.costs >= 0.01 ? [["Masraflar:", this.formatCurrency(feeParts.costs, currency)]] : []), ["Diğer alacaklar:", this.formatCurrency(feeParts.others, currency)]];
   }
 
   /** Paranın yatırılacağı icra dairesi hesabı; kayıtta yoksa yeri görünür biçimde boş kalır. */

@@ -49,7 +49,7 @@ export interface CaseDocumentAmounts {
   currency: string;
   principal: number;
   expenses: number;
-  /** `expenses` içindeki kalan gider ve kalan öteki alacak; yalnız BELGE_GUNU belgesinde. */
+  /** `expenses` içindeki gider ve öteki alacak; BELGE_GUNU belgesinde kalan tutarlarıyla. */
   feeParts?: FeeParts;
   /** null: hesaplanamadı (0 değildir). */
   interest: number | null;
@@ -123,7 +123,7 @@ export async function readCaseDocumentAmounts(
         return withFiledInterest({ claims, interestInfo: raw }, lines, engine, splits ? split : null);
       };
       const { claims: filed, interestInfo } = accrues && !engine?.stop ? await written() : { claims, interestInfo: raw };
-      const amounts: CaseDocumentAmounts = { ...known(filed.totals.interest, interestInfo), claims: filed };
+      const amounts: CaseDocumentAmounts = { ...known(filed.totals.interest, interestInfo), claims: filed, feeParts: feePartsOf(claims.claimItems) };
       try {
         if (accrues) assertEarlyStartConfirmed(caseRecord, claims.filingDate, kind);
         const fx = assertFilingOutput({ caseRecord, claims: filed, interestInfo, demanded: interestInfo.accrual !== 'NO_INTEREST', printsInterest: false, engine, texts });

@@ -59,7 +59,7 @@ import { assertInterestCodesVerified, isUyapFileFormat, unverifiedInterestCodes 
 import { mixedInterestPendingError, mixedInterestPendingMessage, mixedInterestUyapStop, splitInterestDemand, withSplitInterestSentence, type SplitInterestDemand } from './split-interest-sentence';
 import { printableText, structuredClaimOf, withPrintableText } from './structured-output';
 import { uyapFileNotAvailableError } from '../uyap/uyap-file-gate';
-import { assertDraftPenaltyWritten, assertPenaltyHeirsClear, hasCheckPenaltyItem, needsPenaltyNote, penaltyUyapFormatError } from './kambiyo-text-gate';
+import { assertDraftPenaltyWritten, assertPenaltyHeirsClear, hasCheckPenaltyItem, needsPenaltyNote, penaltyLiability, penaltyUyapFormatError } from './kambiyo-text-gate';
 import { assertClaimFullyWritten, findUnwrittenClaim, type UnwrittenClaim } from './unwritten-dues';
 import { interestDay, takipTalebiItems, type InterestDifference, type ItemDemand, type TakipTalebiInterestClaim } from './takip-talebi-interest-parity';
 import { interestAmountsVerified } from './verified-interest-rate';
@@ -83,6 +83,7 @@ import { noPendingTextError, pendingTexts, textPendingError } from './interest-t
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertUyapFormatCarriesInterest, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
+import { filingRequestOf, type FilingRequest } from './filing-request';
 import { assertMatchesLastFilingRequest, FILING_REQUEST_CHANGED_CODE, filingBasisOf } from './last-filing-request';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { CalculationRecordService } from '../interest-engine/calculation-record/calculation-record.service';
@@ -129,6 +130,8 @@ type CaseDataPurpose = {
   readonly demandOnly?: boolean;
   /** Onay bekleyen metnin ön izlemesi: metin onayı aranmaz, hesap kaydı ve kimlik erişimi oluşmaz; öteki bütün kapılar geçerlidir. */
   readonly preview?: boolean;
+  /** Belgeye basılacak istek; yalnız `readFilingRequest()` okur, belge verisine girmez. */
+  readonly onRequest?: (request: FilingRequest) => void;
 } | 'PETITION' | 'CASE';
 
 /** Şablon metnindeki faiz yerleri (interestClause / interestStatement). */
@@ -949,15 +952,25 @@ export class TemplateEngineService {
     }
 
     // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
-    const basis = document && filingDate ? filingBasisOf({
-      kind: selection.kind, executionPath, cambioBankruptcy: isCambioBankruptcy(classificationSource), courtInfo, total: { amount: totals.total, currency: totals.currency }, caseRow: caseRecord, claimItems, recordedItems: caseRecord.claimItems,
-      ...(hasCheckPenaltyItem(claimItems) ? { penalty: { drawerOnly: Boolean(penaltyNote) } } : {}),
-      ...(hasClaimItemRecords ? {} : { legacyInterest: (interestDemanded && interestClause({ ...interestInfo, written: undefined }).trim()) || 'faiz istenmiyor' }),
-    }) : undefined;
-    if (basis && document && document.type !== 'takip-talebi') {
-      await assertMatchesLastFilingRequest(
-        { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate, caseRecord, basis },
-      );
+    let filingRequest: FilingRequest | undefined;
+    if (document && filingDate) {
+      // UYAP biçimi faiz kalemlerini ayrı basmaz; istek bütün biçimlerde aynı kalemlerden okunur
+      const requestLines = interestLines.length === 0 && interestDemanded && !engine?.stop ? await readInterestLines() : interestLines;
+      const penalty = penaltyLiability(claimItems, caseRecord.debtors, penaltyChecks);
+      const cambioBankruptcy = isCambioBankruptcy(classificationSource);
+      filingRequest = filingRequestOf({ filed: filed.claims, rows: filedRows, lines: requestLines, kind: selection.kind, executionPath, cambioBankruptcy, courtInfo, fx: fxClaim, ...(penalty ? { liable: penalty.liable } : {}) });
+      document.onRequest?.(filingRequest);
+      if (document.type !== 'takip-talebi') {
+        const basis = filingBasisOf({
+          kind: selection.kind, executionPath, cambioBankruptcy, courtInfo, total: { amount: totals.total, currency: totals.currency }, caseRow: caseRecord, claimItems, recordedItems: caseRecord.claimItems,
+          ...(penalty ? { penalty: { drawerOnly: Boolean(penaltyNote) } } : {}),
+          legacyInterest: (interestDemanded && interestClause({ ...interestInfo, written: undefined }).trim()) || 'faiz istenmiyor',
+        });
+        await assertMatchesLastFilingRequest(
+          { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId },
+          { tenantId, caseId, filingDate, caseRecord, request: filingRequest, basis, ...(penalty ? { penaltyDebtors: penalty } : {}) },
+        );
+      }
     }
 
     // Biçimin kendi engeli, alacağın ve metnin eksiği (faiz, oran, onay) söylendikten SONRA: bütün biçimler önce aynı nedeni söyler (soru 54-A)
@@ -978,7 +991,7 @@ export class TemplateEngineService {
         ? await keepDocumentCalculation(
             this.prisma,
             this.calculationRecords,
-            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(basis && document.type === 'takip-talebi' ? { talep: basis } : {}) },
+            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(filingRequest && document.type === 'takip-talebi' ? { talep: filingRequest } : {}) },
             ({ paraBirimleri }) => usedRateIds.every((id) => paraBirimleri.some((row) => row.donemler.some((period) => period.oranSatiriId === id))),
           )
         : undefined;
@@ -1257,6 +1270,21 @@ export class TemplateEngineService {
     }
   }
 
+  /**
+   * Dosyanın takip talebine bugün basılacak istek; kayıtlı takip talebi şablonunun hesap kaydında saklanır. İstek okunamadan duran
+   * dosyada null. Hesap kaydı ve kimlik erişim izi bırakmaz.
+   */
+  /// <remarks>Çağrıldığı yerler: DocumentTemplateService.prepareVariablesFromCase() → kayıtlı takip talebi şablonu.</remarks>
+  async readFilingRequest(caseId: string, tenantId: string, actorUserId?: string): Promise<FilingRequest | null> {
+    let request: FilingRequest | null = null;
+    try {
+      await this.getCaseDataForOfficialTotals(caseId, tenantId, 'takip-talebi', 'TEXT', undefined, actorUserId, true, (own) => { request = own; });
+    } catch (error) {
+      if (!(error instanceof BadRequestException)) throw error;
+    }
+    return request;
+  }
+
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */
   withIdentityNotice(doc: GeneratedDocument, data: TemplateData): GeneratedDocument {
     return data.draftIdentityNotice ? { ...doc, content: `${data.draftIdentityNotice}\n\n${doc.content}` } : doc;
@@ -1273,6 +1301,7 @@ export class TemplateEngineService {
    * /// Çağrıldığı yerler:
    * ///  - generateTakipTalebiFromCase() / generateOdemeEmriFromCase() / generateIcraEmriFromCase()  → etiket = dosya para birimi
    * ///  - generatePdfFromCase() / generateWordFromCase() / generateUdfFromCase() / generateXmlFromCase() → etiket = dosya para birimi
+   * ///  - readFilingRequest() → belge üretmez; kayıtlı takip talebi şablonunun saklayacağı istek
    * ///  - generateDocumentFromCase() → merkezi üretim (önbellek aramasından ÖNCE)
    * ///  - generateItirazinIptaliFromCase() / generateTasarrufunIptaliFromCase() / generateDolandiricilikSucDuyurusuFromCase()
    * ///    → etiket = şablondaki sabit "TL"
@@ -1286,9 +1315,10 @@ export class TemplateEngineService {
     identityAccess?: CaseDocumentIdentityAccess,
     actorUserId?: string,
     demandOnly = false,
+    onRequest?: (request: FilingRequest) => void,
   ): Promise<TemplateData> {
     // Zorunlu bilgi denetimi (ilam) yalnız takip belgelerinde; dava dilekçeleri bu bilgileri basmaz
-    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format, actorUserId, demandOnly });
+    return await this.getCaseData(caseId, tenantId, identityAccess, label === 'PETITION' ? label : { type: label, format, actorUserId, demandOnly, ...(onRequest ? { onRequest } : {}) });
   }
 
   private assertTotalsCurrencyValid(
