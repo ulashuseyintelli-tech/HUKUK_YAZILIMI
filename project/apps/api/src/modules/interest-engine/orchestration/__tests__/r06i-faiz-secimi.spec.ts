@@ -262,7 +262,7 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
           const offered = await choices([chosen, cancelled]);
           expect(offered).toMatchObject({ kind: 'TBK_SINIR', reason: null, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 13.5 }], difference: 0 });
           const renewed = { ...chosen, ...(await choiceOf([chosen, cancelled], { ...choiceBody, chosen: 'YAZILI_ORAN' })) };
-          expect(renewed.interestChoice).toMatchObject({ measuredOn: FROM_FILING, legalRatePercent: 24, maxRatePercent: 13.5 });
+          expect(renewed).toMatchObject({ interestChoice: { measuredOn: FROM_FILING, legalRatePercent: 24, maxRatePercent: 13.5 } });
           const open = await read([renewed, cancelled]);
           expect(stopText(open)).toBeUndefined();
           // 177.777,43 × 30 / 365 × %13,5; iptal edilen kaydın tutarı eklenmez
