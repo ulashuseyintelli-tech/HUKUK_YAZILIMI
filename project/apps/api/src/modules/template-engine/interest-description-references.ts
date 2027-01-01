@@ -14,14 +14,16 @@ const WORDS_BEFORE = '(?:[a-z]+ ){0,3}';
 const NOT_INTEREST = '(?! (?:itibaren |beri |sonra |kadar |dek )?(?:odenmeyen|odenmemis|odenmesi gereken|dogan|kaynaklanan|dolayi|oturu|once)\\b)';
 const REFERENCES: Array<[Bound | null, RegExp]> = [
   ['BASLANGIC', new RegExp(`${WORDS_BEFORE}\\b(?:[a-z]{2,}[dt][ae]n(?= (?:itibaren|beri|bu yana|basla[a-z]+|sonra)\\b)|${DATE_NOUN}[dt][ae]n\\b)${NOT_INTEREST}`, 'g')],
-  ['BASLANGIC', /(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?= ?(?:-|ile|ila|ve) ?(?:icra )?takip (?:tarihi|gunu))/g],
+  ['BASLANGIC', /(?:[a-z]+ ){0,3}\b[a-z]+(?= ?(?:-|ile|ila|ve) ?(?:icra )?takip(?: tarih| gun| ?aras))/g],
+  ['BASLANGIC', /(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?:ni|nin|yi)?(?= ?(?:sonras|esas al|baslangic (?:al|kabul|say)))/g],
+  ['BASLANGIC', /\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:,]? ?(?:[a-z]+ ){0,2}(?:tarihi|gunu|vade(?:si)?)(?:dir)?\b(?! ?[:(=]? ?#)/g],
   ['BASLANGIC', /(?:[a-z]+ ){0,3}\b(?:tarihi|gunu|vade(?:si)?)(?:ni|yi)? (?:takiben|takip eden|izleyen)\b/g],
   ['BITIS', new RegExp(`${WORDS_BEFORE}\\b(?:${DATE_NOUN}[ae]|[a-z]{2,}[ae])(?= (?:kadar|dek|degin)\\b)${NOT_INTEREST}`, 'g')],
   [null, /(?:[a-z]+ ){0,3}\b[a-z]+ itibar(?:iyl[ae]|i ile)\b/g],
 ];
 const SAME_DAY = /\b(?:bu|ayni|anilan|belirtilen|sozu edilen|soz konusu) [a-z]+$/;
 /** Belgenin gününden ayrı bir olay: adı günün yanında geçmiyorsa o olayın günü açıklamada yazılı değildir. */
-const LATER_EVENTS = ['vade|odeme(?!y)|odenmesi', 'teblig|tebellug', 'temerru', 'kesinles', 'muaccel', 'ibraz', 'teslim', 'fesi?h', 'protesto', 'ihtar|ihbar', 'fatura'];
+const LATER_EVENTS = ['vade|odeme(?!y)|odenmesi', 'teblig|tebellug', 'temerru', 'kesinles', 'muaccel', 'ibraz', 'teslim', 'fesi?h', 'protesto', 'kat(?= tarih)', 'sure(?!kli)', 'ihtar|ihbar', 'fatura'];
 const SAME_EVENTS = ['karar(?!las)|ilam|hukum', 'duzenle|tanzim|keside'];
 /** Alacağın belgesiyle ilgisi olmayan günler. */
 const OTHER_EVENTS = ['taki[pb](?! eden|en)', 'dava', 'kaza', 'olay', 'fiil'];
@@ -61,8 +63,10 @@ export function applyReferences(text: string, days: Placed[], isClaimName: RegEx
     const eventAt = event ? from + event.at : end;
     const label = (day: Placed): string => {
       const next = days[days.indexOf(day) + 1];
-      const own = masked.slice(day.to, Math.max(day.to, Math.min(next?.from ?? masked.length, day.to <= eventAt ? eventAt : masked.length)));
-      return next && next.role === 'ALACAK' && LINK.test(own) ? label(next) : (day.label ?? '') + own;
+      const until = masked.slice(day.to, Math.max(day.to, Math.min(next?.from ?? masked.length, day.to <= eventAt ? eventAt : masked.length)));
+      // "Tanzim tarihi (gün), vadesi (gün)": sonraki günün önündeki ad bu günün değildir
+      const own = next?.label && until.endsWith(next.label) ? until.slice(0, -next.label.length) : until;
+      return next && next.role === 'ALACAK' && !day.label && LINK.test(own) ? label(next) : (day.label ?? '') + own;
     };
     const named = event ? claims.filter((day) => new RegExp(`\\b(?:${event.name})`).test(label(day))) : [];
     const ownDocument = nearestClaim.to <= end && !isClaimName.test(label(nearestClaim));

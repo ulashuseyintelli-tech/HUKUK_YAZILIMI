@@ -251,6 +251,19 @@ it('alacağın gününün yaygın öteki yazımları belgeyi boşuna durdurmaz',
   expect(duran(['01.11.2026 tarih ve 123 sayılı faturanın fatura tarihinden itibaren işlemiş faizi', '01.11.2026 tarih itibariyle işlemiş faiz', '01.11.2026 yılı işlemiş faiz', 'İşlemiş faiz (01.11.2026) fatura'])).toHaveLength(4);
 });
 
+it('faizi belgenin gününe "arası / sonrası / esas alınarak / başlangıcı" sözüyle bağlayan açıklama da kayıtla karşılaştırılır', () => {
+  const kur = (g: string) => [
+    '{G} tarihli faturaya fatura tarihi esas alınarak işlemiş faiz', '{G} tarihli fatura bedeline fatura tarihi başlangıç alınarak işlemiş faiz', '{G} vadeli senet, faiz başlangıcı vade tarihi', '{G} vadeli senedin vade-takip arası işlemiş faizi',
+    '{G} vadeli senedin vade ve takip tarihleri arasındaki işlemiş faizi', '{G} tarihli faturanın fatura ile takip tarihi arasındaki işlemiş faizi', '{G} tarihli ilamın karar ile takip tarihi arasında işlemiş faizi', '{G} vadeli senedin vade sonrası işlemiş faizi',
+    'Tanzim tarihi 01.10.2026, vadesi {G} olan senedin vadesinden itibaren işlemiş faizi', 'Fatura tarihi 01.10.2026, vadesi {G} olan faturanın vadesinden itibaren işlemiş faizi', 'Keşide tarihi 01.10.2026, ibraz tarihi {G} olan çekin ibraz tarihinden itibaren işlemiş faizi',
+    'Çek ibraz tarihi {G}, ibraz tarihinden itibaren işlemiş faiz', '01.10.2026 tanzim {G} vade tarihli senedin vade tarihinden itibaren işlemiş faizi',
+  ].map((y) => y.replace('{G}', g));
+  expect(kur('01.11.2026').filter((m) => !/başlangıcı için 01\.11\.2026, kayıt ise 15\.11\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
+  expect(duran(kur('15.11.2026'))).toEqual([]);
+  expect(kur('15.11.2026').filter((m) => sonuc(m).satir!.slice(m.length).includes('15.11.2026'))).toEqual([]);
+  expect(duran(['01.10.2026 tarihli ihtarnamede verilen sürenin sonundan itibaren işlemiş faiz', '01.10.2026 tarihli kredi sözleşmesinin kat tarihinden itibaren işlemiş faizi'])).toEqual([]);
+});
+
 it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın açıklaması durmaz', () => {
   const kalemler = REFERANS_SENARYOLARI.flatMap((s) => {
     const { items, caseRow } = urunKaydi(s);

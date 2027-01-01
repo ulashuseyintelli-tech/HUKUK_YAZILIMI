@@ -45,15 +45,15 @@ const CLAIM = /\b(?:fatura|senet|sened|bono|police|cek(?:i|in|e|ler[a-z]*)?\b|il
 const PERIODIC = /\b(?:kira|aidat|nafaka|ecrimisil|hizmet|taksit)/;
 /** Gün ile alacağın adı arasında bunlardan biri varsa gün alacağın değil, faizin ya da takibin günü olabilir. */
 const NOT_CLAIM = /itibar|kadar|temerrut|basla|bit(?:is|im)|faiz|takip|takib|\bicin\b/;
-const LABEL_NAME = '\\b(?:fatura|senet|sened|bono|police|cek|ilam|karar|sozlesme|ihtar(?:name)?|keside|duzenleme|tanzim|teslim|taksit)';
+const LABEL_NAME = '\\b(?:fatura|senet|sened|bono|police|cek|ilam|karar|sozlesme|ihtar(?:name)?|keside|duzenleme|tanzim|teslim|taksit|ibraz)';
 /** "Fatura tarihi 01.10.2026", "senet vadesi 01.10.2026", "fatura: 01.10.2026"; yalnız yan yana duran ad ("faturanın 01.10.2026") yetmez. */
-const CLAIM_LABEL = new RegExp(`${LABEL_NAME}(?:(?:n?[iu]n)?(?: (?:keside|duzenleme|tanzim|vade))? (?:tarihi|gunu|vadesi) ?[:=(]?|(?:n?[iu]n)? ?[:=(]) ?$`);
+const CLAIM_LABEL = new RegExp(`${LABEL_NAME}(?:(?:n?[iu]n)?(?: (?:keside|duzenleme|tanzim|vade|ibraz))? (?:tarihi|gunu|vadesi) ?[:=(]?|(?:n?[iu]n)? ?[:=(]) ?$`);
 const PAYMENT_LABEL = /\b(?:vade(?:si)?|odeme)(?: tarihi| gunu)? ?[:=(]? ?$/;
 
 const DOCUMENTS = /^(?: [a-z]+){0,2} (?:tarihli|vadeli|gunlu)(?: [a-z]+)? [a-z]+l[ae]r/;
 const DOCUMENT = /^(?:(?: [a-z]+){0,2} (?:tarihli|vadeli|gunlu)\b| (?:tarih|t\.)(?= ve |,? \d))/;
 /** "01.10.2026 keşide, 15.11.2026 vade tarihli bononun": ilk gün de aynı belgenindir. */
-const DOCUMENT_DAY = /^ (?:keside|tanzim|duzenleme)(?:,| ve) $/;
+const DOCUMENT_DAY = /^ (?:keside|tanzim|duzenleme)(?:,| ve)? $/;
 const CONTRACT = /^ baslangic tarihli (?:[a-z]+ )?sozlesme/;
 const UNPAID = /^(?:'? ?[dt][ae]n\b| vadesinde\b|'? ?y?[ae]\b| tarihinden| gununden| tarihine| gunune| tarihinde| gununde| itibaren| beri| kadar| dek| tarihleri| aras[a-z]+)+ (?:odenmeyen|odenmemis|odenmesi gereken)\b/;
 const HAPPENED = /^(?:'? ?[dt][ae]\b| tarihinde| gununde) (?:teslim edilen|duzenlenen|tanzim edilen|keside edilen|kesilen|imzalanan|dogan|muaccel olan|verilen|gonderilen)\b/;
