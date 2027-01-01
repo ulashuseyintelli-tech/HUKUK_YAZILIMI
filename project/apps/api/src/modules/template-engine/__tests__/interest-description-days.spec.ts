@@ -338,7 +338,7 @@ it('ölçülen çok uzun metinler sunucuyu meşgul etmez', () => {
 }, 600_000);
 
 it('en uzun kabul edilen açıklamada (2000 karakter) iki parçalı birleşimler de hızlı okunur', () => {
-  const PARCA = ['01.10.2026 tarihli fatura ', '01.10.2026, ', '01.10.2026 ', 'vadeden itibaren ', 'vade tarihine kadar ', 'bu tarihten itibaren ', 'vade itibarıyla ', 'fatura ', '1 Ekim ', 'ile ', 'arası ', 'faiz '];
+  const PARCA = ['01.10.2026 tarihli fatura ', '01.10.2026, ', '01.10.2026 ', 'vadeden itibaren ', 'vade tarihine kadar ', 'bu tarihten itibaren ', 'vade itibarıyla ', 'fatura ', '1 Ekim ', 'ile ', 'arası ', 'arasında ', 'tarihleri ', 'itibaren ', 'faiz '];
   const doldur = (s: string, n: number) => s.repeat(Math.ceil(n / s.length)).slice(0, n);
   const yavas = PARCA.flatMap((a) => PARCA.flatMap((b) => [doldur(a + b, 2_000), doldur(a, 1_000) + doldur(b, 1_000)])).flatMap((metin) => {
     const bas = performance.now();
@@ -348,6 +348,13 @@ it('en uzun kabul edilen açıklamada (2000 karakter) iki parçalı birleşimler
   });
   expect(yavas).toEqual([]);
 }, 120_000);
+
+it('yinelenen "arasında" sözü belgeyi kilitlemez', () => {
+  // Sözcük iki yoldan okunabilirse süre yinelenme sayısıyla üstel artar; 26 yineleme farkı gösterir, 2000 karakter hiç bitmezdi
+  const bas = performance.now();
+  sonuc(`01.10.2026 ${'arasında '.repeat(26)}`);
+  expect(performance.now() - bas).toBeLessThan(500);
+});
 
 it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın açıklaması durmaz', () => {
   const kalemler = REFERANS_SENARYOLARI.flatMap((s) => {

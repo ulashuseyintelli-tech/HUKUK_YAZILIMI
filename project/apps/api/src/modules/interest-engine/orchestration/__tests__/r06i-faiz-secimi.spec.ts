@@ -214,7 +214,7 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
       const FROM_FILING = '2025-06-01';
       const late = (percent: number, extra: Record<string, unknown> = {}) => own(percent, { interestStartDate: day(FROM_FILING), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE', ...extra });
       const notChecked = (result: Awaited<ReturnType<typeof read>>) => result.diagnostics.perCurrency.find((d) => d.code === 'CONTRACT_RATE_LIMIT_NOT_CHECKED')?.message;
-      const choices = (items: Array<Record<string, unknown>>) => service({ items, caseRow: FILING }).alternatives('t1', 's1', '2026-01-10');
+      const choices = (items: Array<Record<string, unknown>>, stated: Record<string, unknown> = {}) => service({ items, caseRow: FILING }).alternatives('t1', 's1', '2026-01-10', stated);
 
       it.each([20, 40])('%%%s oranda sınır kaydın başladığı günün oranıyla ölçülür; tutar değişmez', async (percent) => {
         const got = await read([late(percent), recorded]);
@@ -260,14 +260,149 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
           expect(stopText(stopped)).toContain('yeniden seçim yapın');
 
           const offered = await choices([chosen, cancelled]);
-          expect(offered).toMatchObject({ kind: 'TBK_SINIR', reason: null, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 13.5 }], difference: 0 });
-          const renewed = { ...chosen, ...(await choiceOf([chosen, cancelled], { ...choiceBody, chosen: 'YAZILI_ORAN' })) };
+          expect(offered).toMatchObject({ kind: 'TBK_SINIR', reason: null, contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 20 }, { code: 'KAYITLI_ORAN', ratePercent: 13.5 }] });
+          const renewed = { ...chosen, ...(await choiceOf([chosen, cancelled], { ...choiceBody, chosen: 'KAYITLI_ORAN' })) };
           expect(renewed).toMatchObject({ interestChoice: { measuredOn: FROM_FILING, legalRatePercent: 24, maxRatePercent: 13.5 } });
           const open = await read([renewed, cancelled]);
           expect(stopText(open)).toBeUndefined();
           // 177.777,43 × 30 / 365 × %13,5; iptal edilen kaydın tutarı eklenmez
           expect(open.currencyResults[0].result?.totalInterest).toBe(1_972.6);
           expect(await choices([renewed, cancelled])).toMatchObject({ kind: null, reason: expect.stringContaining('sınırlarını aşmıyor') });
+        });
+
+        it('sınıra indirilen oranda sözleşmenin asıl oranı kaybolmaz: yeniden seçimde iki oranın farkı görünür, asıl oran yeni sınıra göre seçilir', async () => {
+          const chosen = { ...late(20), ...(await choiceOf([late(20), recorded])) };
+          expect(chosen).toMatchObject({ interestRate: 13.5, interestChoice: { contractRatePercent: 20 } });
+          // 177.777,43 × 223 / 365 × (%20 − %13,5)
+          expect(await choices([chosen, cancelled])).toMatchObject({ difference: 7_059.95 });
+          const body = { ...choiceBody, chosen: 'YAZILI_ORAN' };
+          const renewed = { ...chosen, ...(await choiceOf([chosen, cancelled], body)) };
+          expect(renewed).toMatchObject({ interestRate: 20, interestChoice: { chosen: 'YAZILI_ORAN', maxRatePercent: 20, contractRatePercent: 20 } });
+          expect((await read([renewed, cancelled])).currencyResults[0].result?.totalInterest).toBe(2_922.37);
+
+          // Kayıtlı oran tutulsa da asıl oran kayıtta kalır ve sonraki değişiklikte yine sunulur
+          const kept = { ...chosen, ...(await choiceOf([chosen, cancelled], { ...choiceBody, chosen: 'KAYITLI_ORAN' })) };
+          expect(kept).toMatchObject({ interestRate: 13.5, interestChoice: { chosen: 'KAYITLI_ORAN', contractRatePercent: 20 } });
+          expect((await choices([{ ...kept, issueDate: day('2024-07-01') }, cancelled])).alternatives.map((row) => [row.code, row.ratePercent])).toEqual([['YAZILI_ORAN', 20], ['KAYITLI_ORAN', 13.5]]);
+        });
+
+        it('asıl oran yeni sınırı da aşıyorsa ticari olmayan işte yine seçilemez; yeni sınır, kayıtlı oran ya da ticari işte asıl oran seçilir', async () => {
+          const chosen = { ...late(40), ...(await choiceOf([late(40), recorded])) };
+          const items = [chosen, cancelled];
+          expect((await choices(items)).alternatives.map((row) => [row.code, row.rateKind, row.ratePercent])).toEqual([['YAZILI_ORAN', null, 40], ['SINIR_ORANI', 'AKDI', 36], ['KAYITLI_ORAN', null, 13.5]]);
+          await expect(choiceOf(items, { ...choiceBody, chosen: 'YAZILI_ORAN' })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+          expect(await choiceOf(items)).toMatchObject({ interestRate: 36, interestChoice: { contractRatePercent: 40 } });
+          expect(await choiceOf(items, { ...choiceBody, chosen: 'KAYITLI_ORAN' })).toMatchObject({ interestChoice: { maxRatePercent: 13.5, contractRatePercent: 40 } });
+          expect(await choiceOf(items, { ...choiceBody, chosen: 'YAZILI_ORAN', bothMerchants: true })).toMatchObject({ interestRate: 40 });
+        });
+
+        it('sınır daralınca kayıtlı oran da emredici sınırı aşamaz; iki tarafın ticari işinde seçilen kayıtlı oran hesaplanır', async () => {
+          const chosen = { ...late(40), ...(await choiceOf([late(40)])) };
+          const items = [{ ...chosen, interestRate: 30 }, recorded];
+          expect((await choices(items, { contractRatePercent: 40 })).alternatives.map((row) => row.ratePercent)).toEqual([40, 13.5, 18, 30]);
+          expect(await choices(items)).toMatchObject({ contractRateUnknown: true, earlierRatePercents: [40] });
+          await expect(choiceOf(items, { ...choiceBody, chosen: 'KALEMDEKI_ORAN' })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+          const merchant = { ...items[0], ...(await choiceOf(items, { ...choiceBody, chosen: 'KALEMDEKI_ORAN', bothMerchants: true })) };
+          const got = await read([merchant, recorded]);
+          expect([got.currencyResults[0].result === null, stopText(got)]).toEqual([false, undefined]);
+        });
+
+        it('asıl oranı yazılmamış eski kayıtta oran sözleşmenin oranı diye sunulmaz; sonradan yazılan yüksek oran da öyle', async () => {
+          const chosen = { ...late(20), ...(await choiceOf([late(20), recorded])) };
+          const { contractRatePercent: _unwritten, ...old } = chosen.interestChoice as Record<string, unknown>;
+          const legacy = { ...chosen, interestChoice: old };
+          expect(await choices([legacy, cancelled])).toMatchObject({ contractRateUnknown: true, alternatives: [{ code: 'KAYITLI_ORAN', ratePercent: 13.5 }], difference: 0 });
+          await expect(choiceOf([legacy, cancelled], { ...choiceBody, chosen: 'YAZILI_ORAN' })).rejects.toThrow('bu alacak kaleminde yok');
+          const kept = await choiceOf([legacy, cancelled], { ...choiceBody, chosen: 'KAYITLI_ORAN' });
+          expect('contractRatePercent' in (kept.interestChoice as object)).toBe(false);
+          const raised = [{ ...legacy, interestRate: 20 }, cancelled];
+          expect(await choices(raised)).toMatchObject({ contractRateUnknown: true, alternatives: [{ code: 'KALEMDEKI_ORAN', ratePercent: 20 }] });
+          const taken = (await choiceOf(raised, { ...choiceBody, chosen: 'KALEMDEKI_ORAN' })).interestChoice as object;
+          expect('contractRatePercent' in taken).toBe(false);
+        });
+
+        it('seçimden sonra elle düşürülen oranda eski kayıt kesin sözleşme oranı sayılmaz; avukat asıl oranı bildirir ve kayıt düzelir', async () => {
+          const chosen = { ...late(20), ...(await choiceOf([late(20), recorded])) };
+          const lowered = [{ ...chosen, interestRate: 10 }, cancelled];
+          // 177.777,43 × 223 / 365 × %10
+          expect(await choices(lowered)).toMatchObject({ contractRateUnknown: true, contractRateInput: 'ORAN', earlierRatePercents: [20], alternatives: [{ code: 'KALEMDEKI_ORAN', ratePercent: 10, interest: 10_861.47 }] });
+          await expect(choiceOf(lowered, { ...choiceBody, chosen: 'YAZILI_ORAN' })).rejects.toThrow('bu alacak kaleminde yok');
+
+          const stated = { contractRatePercent: 10 };
+          expect(await choices(lowered, stated)).toMatchObject({ contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 10 }], difference: 0 });
+          expect(await choiceOf(lowered, { ...choiceBody, ...stated, chosen: 'YAZILI_ORAN' })).toMatchObject({ interestChoice: { contractRatePercent: 10, maxRatePercent: 10, earlierRatePercents: [20] } });
+          // Eski kayıt doğruysa iki tutar ve farkı görünür
+          expect(await choices(lowered, { contractRatePercent: 20 })).toMatchObject({ alternatives: [{ code: 'YAZILI_ORAN', interest: 21_722.94 }, { code: 'KALEMDEKI_ORAN', interest: 10_861.47 }], difference: 10_861.47 });
+          // Bildirilmezse kayda sözleşme oranı yazılmaz, öbür oran kaybolmaz
+          const silent = (await choiceOf(lowered, { ...choiceBody, chosen: 'KALEMDEKI_ORAN' })).interestChoice as Record<string, unknown>;
+          expect(['contractRatePercent' in silent, silent.earlierRatePercents]).toEqual([false, [20]]);
+          // Kayıttaki orana elle dönülmüşse iki kayıt birbirini doğrular
+          expect(await choices([{ ...chosen, interestRate: 20 }, cancelled])).toMatchObject({ contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 20 }] });
+        });
+
+        it('bildirilen sözleşme oranı denetlenir; kalemdeki oran ondan yüksekse sunulmaz; emredici sınır bildirimle aşılamaz', async () => {
+          const chosen = { ...late(20), ...(await choiceOf([late(20), recorded])) };
+          const items = [chosen, cancelled];
+          for (const contractRatePercent of [0, -1, 1000, 13.555, Number.NaN]) await expect(choices(items, { contractRatePercent })).rejects.toThrow('iki ondalıklı');
+          await expect(choices(items, { contractRateScheduleIndex: 0 })).rejects.toThrow('iki ondalıklı');
+          await expect(choices([late(40)], { contractRatePercent: 50 })).rejects.toThrow('faiz seçimi kaydı yok');
+          expect((await choices(items, { contractRatePercent: 9 })).alternatives.map((row) => row.ratePercent)).toEqual([9]);
+          await expect(choiceOf(items, { ...choiceBody, contractRatePercent: 40, chosen: 'YAZILI_ORAN' })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+          // Eski kayıtta asıl oran yeni sınırı aşıyorsa kaleme yazılmadan bildirilir; kalem yeni sınıra çıkar
+          const { contractRatePercent: _unwritten, ...old } = chosen.interestChoice as Record<string, unknown>;
+          expect(await choiceOf([{ ...chosen, interestChoice: old }, cancelled], { ...choiceBody, contractRatePercent: 40 })).toMatchObject({ interestRate: 36, interestChoice: { contractRatePercent: 40 } });
+        });
+
+        it('ölçü günü değişmeden de asıl oran sınırı aşıyorsa karşılaştırma açıktır; yanlış beyan yeni seçimle düzeltilir, ticari olmayan işte ret sürer', async () => {
+          const chosen = { ...late(20), ...(await choiceOf([late(20), recorded])) };
+          const items = [chosen, recorded];
+          expect((await choices(items)).alternatives.map((row) => [row.code, row.rateKind, row.ratePercent])).toEqual([['YAZILI_ORAN', null, 20], ['SINIR_ORANI', 'AKDI', 13.5], ['SINIR_ORANI', 'TEMERRUT', 18]]);
+          await expect(choiceOf(items, { ...choiceBody, chosen: 'YAZILI_ORAN' })).rejects.toMatchObject({ response: { code: 'EMREDICI_SINIR_ASILAMAZ' } });
+          expect(await choiceOf(items, { ...choiceBody, rateKind: 'TEMERRUT' })).toMatchObject({ interestRate: 18, interestChoice: { contractRatePercent: 20 } });
+          const merchant = { ...chosen, ...(await choiceOf(items, { ...choiceBody, chosen: 'YAZILI_ORAN', bothMerchants: true })) };
+          expect(merchant).toMatchObject({ interestRate: 20 });
+          expect(stopText(await read([merchant, recorded]))).toBeUndefined();
+          // Asıl oranı yazılmamış eski kayıtta ileti sözleşme oranı hakkında hüküm vermez, oran bildirilince karşılaştırma açılır
+          const { contractRatePercent: _unwritten, ...old } = chosen.interestChoice as Record<string, unknown>;
+          const legacy = [{ ...chosen, interestChoice: old }, recorded];
+          expect(await choices(legacy)).toMatchObject({ kind: null, reason: expect.stringMatching(/^Kalemdeki oran .*aşmıyor/), contractRateUnknown: true, contractRateInput: 'ORAN' });
+          expect((await choices(legacy, { contractRatePercent: 20 })).alternatives.map((row) => row.ratePercent)).toEqual([20, 13.5, 18]);
+        });
+
+        it('ölçü kesin değilken kayıttaki ya da bildirilen asıl oran, denetlenmiş emredici sınırı gevşetmez', async () => {
+          const chosen = { ...late(40), ...(await choiceOf([late(40), recorded])) };
+          const items = [chosen, principal('s2', 100.43, START, {}), recorded];
+          for (const stated of [{}, { contractRatePercent: 40 }]) {
+            expect(await choices(items, stated)).toMatchObject({ kind: null, reason: expect.stringContaining('yeniden ölçülemediğinden'), contractRateInput: null });
+            await expect(choiceOf(items, { ...choiceBody, ...stated })).rejects.toThrow('yeniden ölçülemediğinden');
+          }
+        });
+
+        it('asıl oranı yazılmamış kayıtta sınır seçilirse kalemdeki oran kayda geçer ve yeniden seçimde hatırlatılır', async () => {
+          const old = { ...REASON, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind: 'AKDI', maxRatePercent: 20, asOfDate: '2025-07-01', compared: [], decidedById: 'u1', decidedAt: '2025-07-01T00:00:00.000Z' };
+          const legacy = late(20, { interestChoice: old });
+          const capped = { ...legacy, ...(await choiceOf([legacy, recorded])) };
+          expect(capped).toMatchObject({ interestRate: 13.5, interestChoice: { earlierRatePercents: [20] } });
+          expect('contractRatePercent' in (capped.interestChoice as object)).toBe(false);
+          expect(await choices([capped, cancelled])).toMatchObject({ contractRateUnknown: true, earlierRatePercents: [20], alternatives: [{ code: 'KAYITLI_ORAN', ratePercent: 13.5 }] });
+        });
+
+        it('çizelgede de elle değişen satır sözleşmenin oranını belirsizleştirir; avukat doğru çizelgeyi seçer', async () => {
+          const rows = [{ kind: 'AKDI', currency: 'TRY', validFrom: START, validTo: null, annualRatePercent: 20, sourceReference: 'Sentetik m.7' }];
+          const table = late(20, { interestRate: null, interestRateSchedule: rows });
+          const body = { ...REASON, chosen: 'SINIR_ORANI', bothMerchants: false };
+          const chosen = { ...table, ...(await choiceOf([table, recorded], body)) };
+          const lowered = [{ ...chosen, interestRateSchedule: [{ ...rows[0], annualRatePercent: 10 }] }, cancelled];
+          expect(await choices(lowered)).toMatchObject({ contractRateUnknown: true, contractRateInput: 'CIZELGE', rateSchedules: [[{ annualRatePercent: 10 }], [{ annualRatePercent: 20 }]], alternatives: [{ code: 'KALEMDEKI_ORAN', ratePercent: 10 }] });
+          const own = await choiceOf(lowered, { ...body, chosen: 'YAZILI_ORAN', contractRateScheduleIndex: 0 });
+          expect(own).toMatchObject({ interestChoice: { contractRateSchedule: [{ annualRatePercent: 10 }], earlierRateSchedules: [[{ annualRatePercent: 20 }]] } });
+          expect((await choices(lowered, { contractRateScheduleIndex: 1 })).alternatives.map((row) => [row.code, row.ratePercent])).toEqual([['YAZILI_ORAN', 20], ['KALEMDEKI_ORAN', 10]]);
+          await expect(choices(lowered, { contractRateScheduleIndex: 2 })).rejects.toThrow('listeden seçin');
+          // Aynı ölçü gününde de asıl çizelgeye dönülebilir
+          expect((await choices([chosen, recorded])).alternatives.map((row) => [row.code, row.ratePercent])).toEqual([['YAZILI_ORAN', 20], ['SINIR_ORANI', 13.5]]);
+          // Kayıt yazılıp okunduğunda da aynı sonucu verir
+          const stored = JSON.parse(JSON.stringify(own)) as Record<string, unknown>;
+          expect(await choices([{ ...lowered[0], ...stored, issueDate: day('2024-07-01') }, cancelled])).toMatchObject({ contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 10 }] });
         });
 
         it('daha erken başlayan kayıt eklenince, kalemin günü ya da o günün kanuni oranı değişince de durur', async () => {
@@ -286,9 +421,17 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
           const body = { ...REASON, chosen: 'SINIR_ORANI', bothMerchants: false };
           const chosen = { ...table, ...(await choiceOf([table, recorded], body)) };
           expect(stopText(await read([chosen, cancelled]))).toContain('yeniden seçim yapın');
-          expect((await choices([chosen, cancelled])).alternatives.map((row) => [row.code, row.ratePercent])).toEqual([['YAZILI_ORAN', 13.5]]);
-          const renewed = { ...chosen, ...(await choiceOf([chosen, cancelled], { ...body, chosen: 'YAZILI_ORAN' })) };
-          expect(stopText(await read([renewed, cancelled]))).toBeUndefined();
+          expect((await choices([chosen, cancelled])).alternatives.map((row) => [row.code, row.ratePercent])).toEqual([['YAZILI_ORAN', 20], ['KAYITLI_ORAN', 13.5]]);
+          for (const [code, percent] of [['KAYITLI_ORAN', 13.5], ['YAZILI_ORAN', 20]] as const) {
+            const renewed = { ...chosen, ...(await choiceOf([chosen, cancelled], { ...body, chosen: code })) };
+            expect(renewed).toMatchObject({ interestRateSchedule: [{ annualRatePercent: percent }], interestChoice: { contractRateSchedule: [{ annualRatePercent: 20 }] } });
+            expect(stopText(await read([renewed, cancelled]))).toBeUndefined();
+          }
+          // Seçimden sonra eklenen dönem korunur; asıl satırı çizelgeden çıkmış kayıtta sözleşme oranı bilinmez
+          const added = { ...rows[0], kind: 'TEMERRUT', annualRatePercent: 15 };
+          const [capped] = chosen.interestRateSchedule as typeof rows;
+          expect((await choiceOf([{ ...chosen, interestRateSchedule: [capped, added] }, cancelled], { ...body, chosen: 'YAZILI_ORAN' })).interestRateSchedule).toMatchObject([{ annualRatePercent: 20 }, { annualRatePercent: 15 }]);
+          expect(await choices([{ ...chosen, interestRateSchedule: [{ ...capped, validFrom: '2024-04-01' }] }, cancelled])).toMatchObject({ contractRateUnknown: true, alternatives: [{ code: 'KALEMDEKI_ORAN' }] });
         });
 
         it('yeni ölçü gününün kanuni oranı kayıtlı değilse ileti yapılamayacak seçimi değil, oranın kaydını ya da günün düzeltilmesini ister', async () => {
@@ -315,10 +458,10 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
 
           // 177.777,43 × 30 / 365 × %36
           const compare = (items: Array<Record<string, unknown>>) => service({ items, caseRow: FILING }).alternatives('t1', 's1', '2025-07-01');
-          expect(await compare(stale)).toMatchObject({ alternatives: [{ code: 'YAZILI_ORAN', interest: 5_260.26 }], difference: 0 });
-          const body = { ...choiceBody, chosen: 'YAZILI_ORAN' };
+          expect(await compare(stale)).toMatchObject({ alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 40, interest: 5_844.74 }, { code: 'SINIR_ORANI', rateKind: 'AKDI', interest: 5_260.26 }], difference: 584.48 });
+          const body = choiceBody;
           const renewed = await pick(stale, 0, body);
-          expect(renewed).toMatchObject({ interestChoice: { compared: [{ code: 'YAZILI_ORAN', interest: expect.any(Number) }] } });
+          expect(renewed).toMatchObject({ interestChoice: { compared: [{ code: 'YAZILI_ORAN', interest: expect.any(Number) }, { code: 'SINIR_ORANI', interest: expect.any(Number) }] } });
           // Karşılaştırma ötekinin durmasını kaldırmaz: bir kalem yenilenmeden hesap açılmaz
           expect((await read([renewed, stale[1]])).currencyResults[0].result).toBeNull();
           expect((await read([renewed, await pick([renewed, stale[1]], 1, body)])).currencyResults[0].result).not.toBeNull();
@@ -452,7 +595,7 @@ describe('S23-A: emredici sınır (TBK m.88 / m.120)', () => {
           const stopped = await read([item, sameDay, recorded]);
           expect(stopped.currencyResults[0]).toMatchObject({ result: null, skippedReason: 'INTEREST_UNRESOLVED' });
           expect(stopped.diagnostics.perCurrency.map((d) => d.message).join()).toContain('yeniden seçim yapın');
-          const patch = await service({ items: [item, sameDay, recorded], caseRow: FILING }).derivePatch('t1', 'u1', item, { interestChoice: { ...REASON, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind } });
+          const patch = await service({ items: [item, sameDay, recorded], caseRow: FILING }).derivePatch('t1', 'u1', item, { interestChoice: { ...REASON, chosen: 'YAZILI_ORAN', bothMerchants: true, rateKind, contractRatePercent: percent } });
           expect(total(await read([{ ...item, ...patch }, sameDay, recorded]))).toBe(total(await read([late(percent), sameDay, recorded])));
         });
 

@@ -2,7 +2,9 @@ import { CommissionBasis } from '../commission-basis';
 import {
   IsString,
   IsOptional,
+  IsInt,
   IsNumber,
+  Min,
   IsEnum,
   IsBoolean,
   IsIn,
@@ -284,6 +286,17 @@ export class InterestChoiceDto {
   @IsOptional()
   @IsIn(CONTRACT_RATE_KINDS)
   rateKind?: ContractRateKind;
+
+  /** Yeniden seçimde avukatın sözleşmeden bildirdiği asıl oran (yüzde; kalemin tek oranı varsa). */
+  @IsOptional()
+  @IsNumber()
+  contractRatePercent?: number;
+
+  /** Yeniden seçimde sözleşmedeki çizelge: karşılaştırmanın `rateSchedules` listesindeki sırası (0 = kalemdeki). */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  contractRateScheduleIndex?: number;
 }
 
 // Alacak Kalemi Güncelleme DTO

@@ -64,9 +64,16 @@ describe("kalem alanı değişikliği özeti", () => {
       asOfDate: "2025-07-01", compared: [{ code: "YAZILI_ORAN", interest: 60000 }, { code: "SINIR_ORANI", interest: null }], decidedById: "u1", decidedAt: "2025-07-01T09:00:00.000Z",
     };
     expect(values(projectClaimItemUpdate(intent({ interestChoice: choice }), {}))).toMatchObject({
-      "Avukatın faiz seçimi": "Boş → Kanuni sınırdaki oran seçildi; 01.07.2025 gününe kadar faiz: Sözleşmedeki yazılı oran 60000 TL, Kanuni sınırdaki oran hesaplanamadı; iş iki tarafın ticari işi değil; yazılı oran: Temerrüt faizi; gerekçe: Sentetik gerekçe metni (Sözleşme m.7)",
+      "Avukatın faiz seçimi": "Boş → Kanuni sınırdaki oran seçildi; 01.07.2025 gününe kadar faiz: Sözleşmedeki yazılı oran 60000 TL, Kanuni sınırdaki oran hesaplanamadı; iş iki tarafın ticari işi değil; yazılı oran: Temerrüt faizi; sözleşmedeki asıl oran kayıtta yazılı değil; gerekçe: Sentetik gerekçe metni (Sözleşme m.7)",
     });
     expect(projectClaimItemUpdate(intent({ interestChoice: { ...choice, chosen: "BASKA" } }), {}).kind).toBe("unsafe");
+    const text = (over: Record<string, unknown>) => values(projectClaimItemUpdate(intent({ interestChoice: { ...choice, ...over } }), {}))["Avukatın faiz seçimi"];
+    expect(text({ contractRatePercent: 13.75 })).toContain("sözleşmedeki asıl oran: %13,75;");
+    expect(text({ contractRateSchedule: [{ kind: "AKDI", validFrom: "2025-01-01", validTo: null, annualRatePercent: 20, sourceReference: "Sentetik m.4" }] })).toContain("sözleşmedeki asıl oran: Akdi faiz 01.01.2025 – bitiş yok: %20 (Sentetik m.4);");
+    expect(text({ chosen: "KAYITLI_ORAN" })).toMatch(/Kayıtlı oran \(önceki seçim\) seçildi.*sözleşmedeki asıl oran kayıtta yazılı değil/);
+    expect(text({ chosen: "KALEMDEKI_ORAN", earlierRatePercents: [20, 13.5] })).toMatch(/Kalemdeki oran \(seçimden sonra değiştirilmiş\) seçildi.*önceden yazılı oranlar: %20, %13,5;/);
+    expect(text({ contractRatePercent: 10, earlierRateSchedules: [[{ kind: "AKDI", validFrom: "2025-01-01", validTo: null, annualRatePercent: 20, sourceReference: "Sentetik m.4" }]] })).toMatch(/asıl oran: %10; önceden yazılı oranlar: Akdi faiz .*%20/);
+    expect(text({ kind: "TTK1530_AVANS", chosen: "AVANS", bothMerchants: null, rateKind: null })).not.toContain("asıl oran");
   });
 
   it("ilam faizinin dayanağı önce → sonra yazılır", () => {

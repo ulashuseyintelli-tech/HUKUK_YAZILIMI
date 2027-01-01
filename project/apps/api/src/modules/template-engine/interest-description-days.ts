@@ -63,7 +63,8 @@ const DOCUMENT = /^(?:(?: [a-z]+){0,2} (?:tarihli|vadeli|gunlu)\b| (?:tarih|t\.)
 /** "01.10.2026 keşide, 15.11.2026 vade tarihli bononun": ilk gün de aynı belgenindir. */
 const DOCUMENT_DAY = /^ (?:keside|tanzim|duzenleme)(?:,| ve)? $/;
 const CONTRACT = /^ baslangic tarihli (?:[a-z]+ )?sozlesme/;
-const UNPAID = /^(?:'? ?[dt][ae]n\b| vadesinde\b|'? ?y?[ae]\b| tarihinden| gununden| tarihine| gunune| tarihinde| gununde| itibaren| beri| kadar| dek| tarihleri| aras[a-z]+)+ (?:odenmeyen|odenmemis|odenmesi gereken)\b/;
+/** "aras…" sözcük sonuna kadar okunur: yoksa "arasında" iki yoldan okunur ve yinelendikçe süre üstel artar. */
+const UNPAID = /^(?:'? ?[dt][ae]n\b| vadesinde\b|'? ?y?[ae]\b| tarihinden| gununden| tarihine| gunune| tarihinde| gununde| itibaren| beri| kadar| dek| tarihleri| aras[a-z]+\b)+ (?:odenmeyen|odenmemis|odenmesi gereken)\b/;
 const HAPPENED = /^(?:'? ?[dt][ae]\b| tarihinde| gununde) (?:teslim edilen|duzenlenen|tanzim edilen|keside edilen|kesilen|imzalanan|dogan|muaccel olan|verilen|gonderilen)\b/;
 const BELONGS = /^(?:'? ?y?[ae]\b| tarihine| gunune| tarihleri(?:ne)?)? ait\b/;
 const PERIOD_OF = /^(?: tarihleri)?(?: aras[a-z]+)?(?:(?: [a-z]+)? donem[a-z]*| yili)( ait)?/;

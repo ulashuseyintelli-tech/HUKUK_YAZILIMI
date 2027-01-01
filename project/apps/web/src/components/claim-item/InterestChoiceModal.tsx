@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
-import { sourceMissing, trDay } from "@/lib/claim-rate-records";
+import { CLAIM_RATE_KIND_LABELS, decimalInput, sourceMissing, trDay, type ClaimRateRow } from "@/lib/claim-rate-records";
 import { INTEREST_CHOICE_LABELS } from "./claim-item-labels";
 import { KayitPenceresi, type ModalProps } from "./ClaimRecordModals";
 
@@ -13,12 +13,21 @@ interface Karsilastirma {
   asOfDate: string;
   reason: string | null;
   rateKindRequired: boolean;
+  /** Sözleşmedeki asıl oran bilinmiyor: kayıtta yok ya da kalemin oranı seçimden sonra değiştirilmiş. */
+  contractRateUnknown?: boolean;
+  /** Avukat asıl oranı bildirebilir mi; çizelgede listedeki sırası gönderilir (ilki kalemdeki). */
+  contractRateInput?: "ORAN" | "CIZELGE" | null;
+  earlierRatePercents?: number[];
+  rateSchedules?: ClaimRateRow[][];
   alternatives: Hesap[];
   difference: number | null;
 }
 
 const tl = (n: number | null): string => (n === null ? "Hesaplanamadı" : `${n.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TL`);
 const ALAN = "w-full rounded border px-2 py-1.5 text-xs";
+const yuzde = (n: number): string => `%${String(n).replace(".", ",")}`;
+const cizelgeAdi = (rows: ClaimRateRow[]): string =>
+  rows.map((r) => `${CLAIM_RATE_KIND_LABELS[r.kind]} ${trDay(r.validFrom)} – ${r.validTo ? trDay(r.validTo) : "bitiş yok"}: ${yuzde(r.annualRatePercent)}`).join("; ");
 const anahtar = (h: Hesap): string => `${h.code}:${h.rateKind ?? ""}`;
 const hesapAdi = (h: Hesap): string =>
   `${INTEREST_CHOICE_LABELS[h.code] ?? h.code}${h.rateKind === "AKDI" ? " (akdi faiz, TBK m.88)" : h.rateKind === "TEMERRUT" ? " (temerrüt faizi, TBK m.120)" : ""}${h.ratePercent === null ? "" : `, en çok %${String(h.ratePercent).replace(".", ",")}`}`;
@@ -34,13 +43,30 @@ export function InterestChoiceModal(props: ModalProps) {
   const [oranTuru, setOranTuru] = useState("");
   const [gerekce, setGerekce] = useState("");
   const [kaynak, setKaynak] = useState("");
+  const [sozlesmeDenetlendi, setSozlesmeDenetlendi] = useState(false);
+  // Avukatın sözleşmeden okuduğu oran: yazılan metin ve karşılaştırmaya gönderilmiş olanı
+  const [sozlesmeOrani, setSozlesmeOrani] = useState("");
+  const [bildirilen, setBildirilen] = useState<{ metin: string; alan: Record<string, number> }>({ metin: "", alan: {} });
+  const [bildirimHatasi, setBildirimHatasi] = useState<string | null>(null);
   useEffect(() => {
     let gecerli = true;
-    api.get(`/claim-items/${item.id}/interest-alternatives`)
+    const [alan] = Object.entries(bildirilen.alan);
+    api.get(`/claim-items/${item.id}/interest-alternatives${alan ? `?${alan[0]}=${alan[1]}` : ""}`)
       .then((yanit) => { if (gecerli) setVeri(yanit.data.data as Karsilastirma); })
       .catch((error) => { if (gecerli) setOkumaHatasi(toActionErrorMessage(error, "Hesaplar okunamadı. Pencereyi kapatıp yeniden açın.")); });
     return () => { gecerli = false; };
-  }, [item.id]);
+  }, [item.id, bildirilen]);
+  const oranYaz = (metin: string) => { setSozlesmeOrani(metin); setBildirimHatasi(null); };
+  const bildir = () => {
+    const cizelge = veri?.contractRateInput === "CIZELGE";
+    const sayi = cizelge ? Number(sozlesmeOrani) : decimalInput(sozlesmeOrani);
+    if (sozlesmeOrani && sayi === null) return setBildirimHatasi("Sözleşmedeki oranı sayı olarak yazın (ör. 13,5).");
+    setBildirimHatasi(null);
+    setOkumaHatasi(null);
+    setVeri(null);
+    setSecim("");
+    setBildirilen({ metin: sozlesmeOrani, alan: !sozlesmeOrani ? {} : cizelge ? { contractRateScheduleIndex: sayi as number } : { contractRatePercent: sayi as number } });
+  };
 
   const sinir = veri?.kind === "TBK_SINIR";
   const secilen = veri?.alternatives.find((h) => anahtar(h) === secim);
@@ -48,8 +74,10 @@ export function InterestChoiceModal(props: ModalProps) {
   const tur = secilen?.rateKind ?? oranTuru;
   const govde = () => {
     if (!veri) return okumaHatasi ?? "Hesaplar henüz okunmadı.";
+    if (sozlesmeOrani !== bildirilen.metin) return "Yazdığınız sözleşme oranıyla yeniden karşılaştırın.";
     if (!veri.kind) return veri.reason ?? "Bu kalemde seçilecek ikinci hesap yok.";
     if (!secilen) return "Uygulanacak hesabı seçin.";
+    if (veri.contractRateUnknown && !sozlesmeDenetlendi) return "Sözleşmedeki oranı denetleyin ve denetlediğinizi işaretleyin.";
     if (sinir && !ticari) return "İşin iki tarafın da ticari işletmesiyle ilgili olup olmadığını seçin.";
     if (veri.rateKindRequired && !tur) return "Yazılı oranın akdi faiz mi temerrüt faizi mi olduğunu seçin.";
     if (gerekce.trim().length < 10) return "Seçimin gerekçesini yazın (en az 10 karakter).";
@@ -57,7 +85,7 @@ export function InterestChoiceModal(props: ModalProps) {
     return {
       interestChoice: {
         chosen: secilen.code, reason: gerekce.trim(), sourceReference: kaynak.trim(),
-        ...(sinir ? { bothMerchants: ticari === "EVET" } : {}), ...(veri.rateKindRequired ? { rateKind: tur } : {}),
+        ...(sinir ? { bothMerchants: ticari === "EVET" } : {}), ...(veri.rateKindRequired ? { rateKind: tur } : {}), ...bildirilen.alan,
       },
     };
   };
@@ -71,6 +99,24 @@ export function InterestChoiceModal(props: ModalProps) {
       {okumaHatasi && <p role="alert" className="text-xs text-red-700">{okumaHatasi}</p>}
       {!veri && !okumaHatasi && <p className="text-xs">Hesaplanıyor…</p>}
       {veri && !veri.kind && <p className="text-xs">{veri.reason}</p>}
+      {(veri?.contractRateInput || (okumaHatasi && bildirilen.metin)) && (
+        <div className="space-y-1 rounded border p-2 text-xs">
+          {veri?.contractRateUnknown && Boolean(veri.earlierRatePercents?.length) && <p>Önceden yazılı oranlar: {veri.earlierRatePercents?.map(yuzde).join(", ")}</p>}
+          <label htmlFor={`${id}-sozlesme`} className="block">
+            {veri?.contractRateInput === "CIZELGE" ? "Sözleşmedeki oranlar" : "Sözleşmede yazılı oran (%)"}
+            {veri?.contractRateInput === "CIZELGE" ? (
+              <select id={`${id}-sozlesme`} value={sozlesmeOrani} onChange={(e) => oranYaz(e.target.value)} className={ALAN}>
+                <option value="">{veri.contractRateUnknown ? "Bilinmiyor" : "Kayıttaki gibi"}</option>
+                {veri.rateSchedules?.map((rows, i) => <option key={i} value={i}>{i === 0 ? "Kalemdeki çizelge" : "Önceki kayıt"}: {cizelgeAdi(rows)}</option>)}
+              </select>
+            ) : (
+              <input id={`${id}-sozlesme`} inputMode="decimal" value={sozlesmeOrani} onChange={(e) => oranYaz(e.target.value)} className={ALAN} />
+            )}
+          </label>
+          {bildirimHatasi && <p role="alert" className="text-red-700">{bildirimHatasi}</p>}
+          <button type="button" onClick={bildir} className="rounded border px-2 py-1">Bu oranla karşılaştır</button>
+        </div>
+      )}
       {veri?.kind && (
         <>
           <fieldset className="rounded-lg border p-2">
@@ -86,6 +132,15 @@ export function InterestChoiceModal(props: ModalProps) {
             ))}
             <p className="mt-1 flex justify-between border-t pt-1 text-xs"><span>En yüksek ile en düşük arasındaki fark</span><span className="font-medium tabular-nums">{tl(veri.difference)}</span></p>
           </fieldset>
+          {veri.contractRateUnknown && (
+            <div className="space-y-1 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+              <p>Önceki seçimin kaydında sözleşmedeki asıl oran yazılı değil ya da kalemin oranı seçimden sonra değiştirilmiş; kalemdeki oran sözleşmedekinden farklı olabilir. Sözleşmeyi denetleyin ve orada yazılı oranı yukarıda bildirip yeniden karşılaştırın. İş iki tarafın ticari işi değilse yeni sınırı aşan sözleşme oranı kaleme yazılamaz; bildirilen oran yalnız kayda geçer, sınırdaki oran seçilebilir.</p>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={sozlesmeDenetlendi} onChange={(e) => setSozlesmeDenetlendi(e.target.checked)} />
+                Sözleşmedeki oranı denetledim
+              </label>
+            </div>
+          )}
           {sinir && (
             <>
               <label htmlFor={`${id}-ticari`} className="block text-xs">
