@@ -17,6 +17,8 @@ interface PendingDocument {
   type: string;
   title: string;
   fileName: string;
+  /** S40-A: `true` = ad ve açıklama mali izin olmadığı için gizlendi; `title` genel açıklamadır. */
+  contentHidden?: boolean;
   fileSize: number;
   createdAt: string;
 }
@@ -30,12 +32,14 @@ interface ClientWithMessages {
   /** F09 K15: `true` = portal erişimi kapalı; geçmiş okunur, yeni mesajı sunucu reddeder. */
   portalClosed?: boolean;
   unreadCount: number;
-  lastMessage?: { content: string; createdAt: string; senderType: string };
+  lastMessage?: { content: string; contentHidden?: boolean; createdAt: string; senderType: string };
 }
 
 interface Message {
   id: string;
   content: string;
+  /** S40-A: `true` = metin mali izin olmadığı için gizlendi; `content` sunucunun genel açıklamasıdır. */
+  contentHidden?: boolean;
   senderType: string;
   senderName: string;
   createdAt: string;
@@ -350,7 +354,7 @@ export default function PortalManagementPage() {
   };
 
   const openMessage = async (message: Message) => {
-    if (!selectedClient || message.senderType !== "CLIENT" || message.isRead || readInFlightRef.current.has(message.id)) return;
+    if (!selectedClient || message.senderType !== "CLIENT" || message.contentHidden || message.isRead || readInFlightRef.current.has(message.id)) return;
     const context = messageContextRef.current;
     const clientId = selectedClient.id;
     readInFlightRef.current.add(message.id);
@@ -439,7 +443,7 @@ export default function PortalManagementPage() {
       {activeTab === "documents" && rejectionDocument && (
         <section aria-labelledby="document-rejection-title" className="rounded-lg border bg-white p-4">
           <form aria-label="Belge ret kararı" onSubmit={handleReject} className="max-w-lg space-y-4">
-            <h2 id="document-rejection-title" className="font-semibold">Belgeyi reddet: {rejectionDocument.title}</h2>
+            <h2 id="document-rejection-title" className="font-semibold">Belgeyi reddet: {rejectionDocument.contentHidden ? rejectionDocument.fileName : rejectionDocument.title}</h2>
             <div>
               <label htmlFor="client-rejection-reason" className="block text-sm font-medium">Müvekkile gösterilecek ret gerekçesi</label>
               <p className="mb-1 text-xs text-gray-500">Kısa bir açıklama yazın. Bu alan müvekkilin portal bildiriminde görünür.</p>
@@ -499,7 +503,7 @@ export default function PortalManagementPage() {
                 {pendingDocs.map(doc => (
                   <tr key={doc.id} className="hover:bg-gray-50">
                     <td className="px-4 py-3">
-                      <div className="font-medium">{doc.title}</div>
+                      <div className={doc.contentHidden ? "max-w-xs text-xs italic text-gray-600" : "font-medium"}>{doc.title}</div>
                       <div className="text-xs text-gray-500">{doc.fileName}</div>
                     </td>
                     <td className="px-4 py-3" data-testid={`pending-doc-client-${doc.id}`}>{doc.client?.displayName || "—"}</td>
@@ -615,7 +619,10 @@ export default function PortalManagementPage() {
                   {messages.map(msg => (
                     <div key={msg.id} className={`flex ${msg.senderType === "OFFICE" ? "justify-end" : "justify-start"}`}>
                       <div className={`max-w-[70%] rounded-lg p-3 ${msg.senderType === "OFFICE" ? "bg-blue-600 text-white" : "bg-gray-100"}`}>
-                        {msg.senderType === "CLIENT" ? <details onToggle={event => { if (event.currentTarget.open) void openMessage(msg); }}>
+                        {msg.contentHidden ? (
+                          /* S40-A: metin okunmadığı için açma düğmesi yoktur ve okundu kaydı yazılmaz. */
+                          <p className="text-sm italic">{msg.content}</p>
+                        ) : msg.senderType === "CLIENT" ? <details onToggle={event => { if (event.currentTarget.open) void openMessage(msg); }}>
                           <summary className="cursor-pointer text-sm">Mesajı aç</summary>
                           <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
                           {readErrors[msg.id] && <div role="alert" className="text-xs text-red-700">
