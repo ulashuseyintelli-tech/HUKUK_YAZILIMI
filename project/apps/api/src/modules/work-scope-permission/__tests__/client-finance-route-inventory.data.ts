@@ -856,7 +856,7 @@ export const NON_CLIENT_FINANCE_ROUTES: Readonly<Record<string, readonly [why: s
     "GET /policy-engine/health",
   ],
   "portal/portal.controller.ts": [
-    "müvekkil portalı: müvekkil yalnız kendi verisini görür, büro izni aranmaz",
+    "müvekkil portalı: müvekkil yalnız kendi verisini görür, büro izni aranmaz; büro yazışması ve belge listesindeki mali metni servis gizler (portal-finance-text.ts)",
     "GET /portal/cases", "GET /portal/cases/:id", "GET /portal/financial-disclosures", "GET /portal/financial-disclosures/history",
     "GET /portal/financial-disclosures/:id", "GET /portal/poas", "GET /portal/notifications", "GET /portal/notifications/unread-count",
     "GET /portal/documents", "GET /portal/documents/:id/download", "GET /portal/admin/documents/pending", "GET /portal/admin/documents/:id/content",

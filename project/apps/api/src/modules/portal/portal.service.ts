@@ -31,6 +31,7 @@ import {
   requirePortalAccountScope,
   requirePortalOfficeAccess,
 } from "./portal-office-scope";
+import { hidePortalDocumentFinance, hidePortalMessageFinance } from "../work-scope-permission/portal-finance-text";
 import { clearPasswordChangeAttempts, takePasswordChangeAttempt } from "./portal-password-change-limit";
 import { ACTIVE_TENANT_LIFECYCLE, isLoginableLifecycle } from "../tenant/tenant-lifecycle";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
@@ -1397,6 +1398,7 @@ export class PortalService {
    * eşleşmeyen kayıt için `null` döner, ad / numara uydurulmaz.
    * F09 R03 K11: liste, karar ucuyla aynı müvekkil / dosya kuralına bağlıdır (`portal-office-scope.ts`). `clientHasCase`
    * yalnız dosyasız müvekkilde `false`tur: satır portal yetkilisine görünür, karar dosya açılana kadar verilemez.
+   * S40-A: başlığı, açıklaması ya da dosya adı mali olan belgenin adı, mali izni olmayana genel metinle döner (`portal-finance-text.ts`).
    */
   async getPendingDocuments(tenantId: string, actorUserId: string) {
     const pending = await this.prisma.portalDocument.findMany({
@@ -1407,10 +1409,10 @@ export class PortalService {
     const access = await readPortalOfficeAccess(
       this.prisma, tenantId, actorUserId, { id: { in: [...new Set(pending.map(doc => doc.clientId))] } }, this.portalAuthority(actorUserId, tenantId),
     );
-    const documents = pending.flatMap(doc => {
+    const documents = await hidePortalDocumentFinance(this.prisma, tenantId, actorUserId, pending.flatMap(doc => {
       const scope = access.get(doc.clientId);
       return scope && isPortalRowVisible(scope, doc.caseId) ? [{ ...doc, clientHasCase: scope.hasCase }] : [];
-    });
+    }));
     const clientIds = [...new Set(documents.map(doc => doc.clientId))];
     const caseIds = [...new Set(documents.flatMap(doc => (doc.caseId ? [doc.caseId] : [])))];
     const clients = clientIds.length === 0 ? [] : await this.prisma.client.findMany({
@@ -1730,6 +1732,7 @@ export class PortalService {
    *
    * F09 K15: portalı kapanan müvekkil, kullanıcının görebildiği bir yazışması varsa listede kalır ve `portalClosed` ile
    * işaretlenir; geçmişi okunur, yeni mesajı `sendMessageFromOffice` reddeder. Hesap satırı kapatmada silinmez.
+   * S40-A: son mesajın mali metni, müvekkile mali izni olmayana önizlemede de gizlidir; okunmamış sayısı ileti sayısıdır, değişmez.
    */
   async getClientsWithMessages(tenantId: string, actorUserId: string) {
     const access = await readPortalOfficeAccess(
@@ -1766,7 +1769,8 @@ export class PortalService {
         if (!hasPortalAccess && !lastMessage) return null;
         // `sendMessageFromOffice` içindeki alıcı koşulunun aynısı: işaretli satıra yazma 409 alır.
         const portalClosed = !(isActive && hasPortalAccess && portalUser?.isActive);
-        return { ...client, clientHasCase: scope.hasCase, portalClosed, unreadCount, lastMessage };
+        const preview = lastMessage && (await hidePortalMessageFinance(this.prisma, tenantId, actorUserId, client.id, [lastMessage]))[0];
+        return { ...client, clientHasCase: scope.hasCase, portalClosed, unreadCount, lastMessage: preview };
       })
     );
 
@@ -1776,6 +1780,7 @@ export class PortalService {
   /**
    * Müvekkil mesajlarını getir (büro için) — en yeni sayfa; eski mesajlar `before` ile sayfalanır (F09 R03 PR-7).
    * F09 R03 K11: müvekkil / dosya kapsamı (`portal-office-scope.ts`); görevli olunmayan dosyanın mesajı sayfaya girmez.
+   * S40-A: mali metin, müvekkile mali izni olmayana gövdesiz döner (`portal-finance-text.ts`).
    */
   async getClientMessages(clientId: string, tenantId: string, actorUserId: string, limit: number = 50, before?: unknown) {
     const access = await requirePortalOfficeAccess(this.prisma, tenantId, actorUserId, clientId, this.portalAuthority(actorUserId, tenantId));
@@ -1792,6 +1797,6 @@ export class PortalService {
     // Mesajları getir
     const messages = await this.listConversationPage(clientId, tenantId, limit, before, PORTAL_MESSAGE_STAFF_SELECT, portalRowScope(access));
 
-    return { client, messages };
+    return { client, messages: await hidePortalMessageFinance(this.prisma, tenantId, actorUserId, clientId, messages) };
   }
 }
