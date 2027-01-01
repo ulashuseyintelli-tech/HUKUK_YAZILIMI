@@ -1,6 +1,6 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { assertCaseInViewScope, isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { assertCaseInViewScope, CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_UNRESOLVED, caseViewWhereFor, isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { assertClientFinanceVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 
 /**
@@ -71,17 +71,36 @@ export async function expenseFlagScopeWhere(
 
 /**
  * Aktörün görebildiği masraf talepleri; bütün masraf okuma ve yazma yolları bu TEK süzgeci kullanır. İki kural birlikte aranır: masraf
- * görünüm kapsamı (kendi bayrağıyla) ve talebin müvekkilinin mali bilgisini görme izni (soru 17); ikincisi her zaman süzer.
+ * görünüm kapsamı (kendi bayrağıyla) ve talebin müvekkilinin mali bilgisini görme izni (soru 17); ikincisi her zaman süzer. Masraf
+ * bayrağı kapalı, dosya bayrağı açıksa yerini dosya görünüm kapsamı alır: görünmeyen dosyanın talebi hiçbir listede ve kendi kimliğiyle
+ * okunmaz. Okumada büro geneli masraf izni (S2) iki durumda da yeterlidir; masrafa yazan yol dosya kapsamını ayrıca arar.
  * Callers: ExpenseRequestService.viewScopeWhere, CaseViewScopeService.expenseScopeWhere, actorExpenseScopeWhere (mahsup, iade),
  * ExpenseRequestService.reversalParentForActor (kendi işlemiyle).
  */
 export async function resolveExpenseViewWhere(
   db: Prisma.TransactionClient | undefined, resolver: ExpenseViewScopeResolver | undefined, tenantId: string, actorUserId: string | null | undefined,
 ): Promise<Prisma.ExpenseRequestWhereInput | null> {
-  const view = await expenseFlagScopeWhere(db, resolver, tenantId, actorUserId);
+  const view = isExpenseViewScopeEnabled()
+    ? await expenseFlagScopeWhere(db, resolver, tenantId, actorUserId)
+    : await expenseOfVisibleCaseWhere(db, resolver, tenantId, actorUserId);
   const clientIds = await financeClientIds(db, tenantId, actorUserId);
   const finance: Prisma.ExpenseRequestWhereInput = { clientId: { in: clientIds } };
   return view ? { AND: [view, finance] } : finance;
+}
+
+/**
+ * Talebin dosyası kişiye görünüyor mu (`caseViewScopeWhere`; yeni kural değildir). null = dosya bayrağı kapalı ya da kişide büro geneli
+ * masraf ya da dosya izni var. Bayrak açık + aktör / çözücü yok → 403.
+ * <remarks>Çağrıldığı yerler: resolveExpenseViewWhere</remarks>
+ */
+async function expenseOfVisibleCaseWhere(
+  db: Prisma.TransactionClient | undefined, resolver: ExpenseViewScopeResolver | undefined, tenantId: string, actorUserId: string | null | undefined,
+): Promise<Prisma.ExpenseRequestWhereInput | null> {
+  if (!isCaseViewScopeEnabled()) return null;
+  if (!tenantId || !actorUserId || !resolver) throw new ForbiddenException(CASE_VIEW_SCOPE_UNRESOLVED);
+  if ((await resolver.resolve(db, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY)) === 'ALLOW') return null;
+  const scope = caseViewWhereFor(await resolver.resolve(db, tenantId, actorUserId, CASE_VIEW_ALL_KEY), tenantId, actorUserId);
+  return scope && { case: { tenantId, AND: [scope] } };
 }
 
 /**
@@ -114,7 +133,7 @@ export async function assertCaseExpensesVisible(
 
 /**
  * Dosya kimliğiyle sorulan masraf okumasının mali izinden ÖNCEKİ sorusu: kişi bu dosyayı biliyor mu? Bilmiyorsa dosya, olmayan dosyayla
- * aynı 404'ü alır. Dosya bayrağı kapalı → dosya büroya açıktır, geçer. Masraf bayrağı açıkken okumada masraf kapsamı belirleyicidir (S2):
+ * aynı 404'ü alır. Dosya bayrağı kapalı → dosya büroya açıktır, geçer. Satır süzgeciyle (`resolveExpenseViewWhere`) aynı sonucu verir (S2):
  * dosyayı görmese de talebini okuyabilen ya da büro geneli masraf izni ile müvekkilin mali izni tam olan kişi bugünkü yanıtı alır.
  *
  * <remarks>Çağrıldığı yerler: assertCaseExpensesVisible, ExpenseRequestService.assertCaseFinanceVisible</remarks>
@@ -122,10 +141,10 @@ export async function assertCaseExpensesVisible(
 export async function assertExpenseCaseKnown(
   db: Prisma.TransactionClient, resolver: ExpenseViewScopeResolver | undefined, tenantId: string, actorUserId: string | undefined, caseId: unknown,
 ): Promise<void> {
-  if (isCaseViewScopeEnabled() && isExpenseViewScopeEnabled() && typeof caseId === 'string' && caseId) {
+  if (isCaseViewScopeEnabled() && typeof caseId === 'string' && caseId) {
     const readable = await resolveExpenseViewWhere(db, resolver, tenantId, actorUserId);
     if (await db.expenseRequest.findFirst({ where: { tenantId, caseId, AND: [readable ?? {}] }, select: { id: true } })) return;
-    if (!(await expenseFlagScopeWhere(db, resolver, tenantId, actorUserId)) && (await db.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } }))
+    if ((await resolver?.resolve(db, tenantId, actorUserId!, EXPENSE_VIEW_ALL_KEY)) === 'ALLOW' && (await db.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } }))
       && !(await isClientFinanceHidden(db, tenantId, actorUserId, { cases: { id: caseId } }))) return;
   }
   await assertCaseInViewScope(db, resolver, tenantId, actorUserId, caseId, 'Takip bulunamadı');

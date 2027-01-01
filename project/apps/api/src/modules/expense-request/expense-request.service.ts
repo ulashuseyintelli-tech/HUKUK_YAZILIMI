@@ -16,7 +16,7 @@ import { OfficeService } from '@/modules/office/office.service';
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { sumOpenReimbursementReservations } from '../client-settlement/reimbursement-reservation';
 import { WorkScopePermissionService } from '@/modules/work-scope-permission/work-scope-permission.service';
-import { assertCaseExpensesVisible, assertExpenseCaseKnown, expenseCaseLinkWhere, expenseFlagScopeWhere, isExpenseViewScopeEnabled, resolveExpenseViewWhere } from './expense-view-scope';
+import { assertCaseExpensesVisible, assertExpenseCaseKnown, expenseCaseLinkWhere, expenseFlagScopeWhere, resolveExpenseViewWhere } from './expense-view-scope';
 import { assertClientFinanceVisible, isClientFinanceHidden, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
@@ -290,8 +290,6 @@ export class ExpenseRequestService {
     if (params?.status) where.status = params.status;
     const scope = await this.viewScopeWhere(tenantId, actorUserId);
     if (scope) where.AND = [scope];
-    // Dosya kimliğiyle sorulan liste: görünmeyen dosya, olmayan dosyayla aynı boş listeyi alır.
-    if (params?.caseId) where.AND = [await this.caseListScopeWhere(tenantId, actorUserId)];
 
     return this.prisma.expenseRequest.findMany({
       where,
@@ -305,7 +303,8 @@ export class ExpenseRequestService {
 
   /**
    * F02-B dilim 2 (owner 29–30.10.2026, G3) — liste görünüm kapsamı.
-   * Müvekkil bazında mali izin (soru 17) her durumda ayrıca süzer. Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → yalnız o süzgeç.
+   * Müvekkil bazında mali izin (soru 17) her durumda ayrıca süzer. Bayrak (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED) KAPALI → o süzgeç ve
+   * (OFFICE_CASE_VIEW_SCOPE_ENABLED açıksa) dosya görünüm kapsamı: görünmeyen dosyanın talebi hiçbir okumada yoktur.
    * AÇIK → `office.expenses.view_all` çözümü: ALLOW (DENY yoksa) → büro geneli; DENY / NONE → varsayılan kapsam
    * (dosya bağı ∪ oluşturan ∪ onaylayan; expenseViewScopeWhere). Aktör kimliği ya da izin servisi yoksa FAIL-CLOSED.
    *
@@ -325,15 +324,6 @@ export class ExpenseRequestService {
   }
 
   /**
-   * Dosya kimlikleriyle sorulan okumanın satır süzgeci: masraf bayrağı açıkken masraf kapsamı (S2: okumada o belirleyicidir), kapalıyken
-   * dosya görünüm kapsamı. Görünmeyen dosya olmayan dosya gibi satırsızdır. Çağıranlar: findAll, ExpenseRequestController.getCaseBuckets.
-   */
-  async caseListScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.ExpenseRequestWhereInput> {
-    const caseScope = isExpenseViewScopeEnabled() ? null : await this.caseViewScopeWhere(tenantId, actorUserId);
-    return { AND: [(await this.viewScopeWhere(tenantId, actorUserId)) ?? {}, caseScope ? { case: { tenantId, AND: [caseScope] } } : {}] };
-  }
-
-  /**
    * S2 — tek masraf talebi OKUMASI: kapsam dışı talep var olmayan taleple AYNI 404'ü alır (içerik üretilmeden önce).
    * Yazma işlemleri bu kapıyı KULLANMAZ: `assertRequestWritable` (FINAL R03 K-EK-01).
    */
@@ -345,9 +335,9 @@ export class ExpenseRequestService {
   }
 
   /**
-   * FINAL R03 K-EK-01 (R03 §3 K-EK-09: "yazma daima dosya kapsamı + işlem yetkisi") — masrafa YAZMANIN ve dosya kimliğiyle sorulan
-   * listenin dosya süzgeci. `null` → dosya görünüm bayrağı kapalı ya da büro geneli dosya izni. Kural `CaseViewScopeService`'indir;
-   * servis yoksa kapalı-hata. Callers: caseListScopeWhere, requestWriteScopeWhere, assertCaseInWriteScope.
+   * FINAL R03 K-EK-01 (R03 §3 K-EK-09: "yazma daima dosya kapsamı + işlem yetkisi") — masrafa YAZMANIN
+   * dosya süzgeci (masraf bayrağı açıkken de aranır). `null` → dosya görünüm bayrağı kapalı ya da büro geneli dosya izni. Kural `CaseViewScopeService`'indir;
+   * servis yoksa kapalı-hata. Callers: requestWriteScopeWhere, assertCaseInWriteScope.
    */
   private async caseViewScopeWhere(tenantId: string, actorUserId?: string): Promise<Prisma.CaseWhereInput | null> {
     if (!isCaseViewScopeEnabled()) return null;

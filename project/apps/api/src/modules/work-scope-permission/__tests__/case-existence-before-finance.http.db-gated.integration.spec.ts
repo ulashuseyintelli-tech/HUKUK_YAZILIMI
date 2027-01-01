@@ -204,6 +204,84 @@ type Target = { verb: string; route: string; label: string; build: (caseId: stri
       expect(differs).toEqual({});
     });
 
+  /** Dosya kimliği İSTEMEYEN okumalar: liste, müvekkil düzeyi okuma ve kendi kimliğiyle açılan kayıt (KB dosyasının bütün kayıtlarıyla). */
+  const readsWithoutCase = (): string[] => {
+    const records = [...w.ids].filter(([name]) => name.endsWith(':KB')).map(([, id]) => id);
+    const paths = new Set<string>();
+    for (const module of w.app.get(ModulesContainer).values()) for (const { metatype } of module.controllers.values()) {
+      const controller = metatype as any;
+      if (!controller?.prototype) continue;
+      for (const key of Object.getOwnPropertyNames(controller.prototype)) {
+        const handler = Object.getOwnPropertyDescriptor(controller.prototype, key)?.value;
+        if (typeof handler !== 'function' || Reflect.getMetadata('method', handler) !== RequestMethod.GET) continue;
+        for (const base of [Reflect.getMetadata('path', controller)].flat()) for (const own of [Reflect.getMetadata('path', handler)].flat()) {
+          const route = `/api/${[base, own].map((part) => String(part).replace(/^\/|\/$/g, '')).filter(Boolean).join('/')}`;
+          // Bildirim geçmişinin kendi kapısı (K17) yukarıdaki taramada açıklandı.
+          if (/\/(auth|error-logs)(\/|$)|\/portal\/(?!admin)|:caseId|^\/api\/cases\/:id(\/|$)|^\/api\/client-notifications\//.test(route)) continue;
+          const known = route.replace(/:clientId/g, w.b).replace(/:caseClientId/g, w.ids.get('caseClient:KB')!).replace(/:\w*currency\w*/gi, 'TRY');
+          for (const path of known.includes(':') ? [w.b, ...records].map((id) => known.replace(/:\w+/g, id)) : [known, `${known}?clientId=${w.b}`]) paths.add(path);
+        }
+      }
+    }
+    return [...paths];
+  };
+
+  it.each([['yalnız dosya bayrağı', [true, false, false]], ['dosya + masraf bayrağı', [true, true, false]], ['üç bayrak', [true, true, true]]] as const)(
+    '%s: dosyayı görmeyen kişi dosya kimliği vermeden de onun kaydını okuyamaz', async (_label, values) => {
+      flags(...values);
+      const fileNumber = (await db.case.findUniqueOrThrow({ where: { id: w.kb } })).fileNumber;
+      const found: string[] = [];
+      for (const [name, who] of people()) {
+        const queue = readsWithoutCase();
+        await Promise.all(Array.from({ length: 6 }, async () => {
+          for (let path = queue.shift(); path; path = queue.shift()) {
+            const res = await request(w.server).get(path).set('Authorization', `Bearer ${who.token}`).timeout(30_000).catch(() => null);
+            // Özel veri yetkisinin yönetimi (K7.3, rota envanteri): personel olmayan yönetici müvekkilin dosyalarını kapsam seçmek için görür.
+            if (who === outsider && path.startsWith('/api/client-special-category-access/candidates')) continue;
+            // İsteğin yankısı (yoldaki kimlik) bilgi değildir.
+            const asked = path.split('?')[0].split('/').pop()!;
+            const text = asked === w.b ? String(res?.text ?? '') : String(res?.text ?? '').split(asked).join('<sorulan>');
+            if (res && res.status < 300 && [w.kb, `"${fileNumber}"`, `"${w.ids.get('expense:KB')}"`].some((mark) => text.includes(mark))) found.push(`${name}: ${path.split(w.b).join('<müvekkil>')}`);
+          }
+        }));
+      }
+      if (REPORT) writeFileSync(`${REPORT}-kimliksiz-${values.map(Number).join('')}.json`, JSON.stringify(found.sort(), null, 1));
+      expect(found.sort()).toEqual([]);
+    });
+
+  it('görünmeyen dosyanın masraf talebi kendi kimliğiyle de olmayan taleple aynı 404 alır; dosyayı gören kişi okumayı sürdürür', async () => {
+    const id = w.ids.get('expense:KB')!;
+    const colleague = await make('gorevli-izinli', 'USER', 'PARTNER');
+    await db.caseLawyer.create({ data: { caseId: w.kb, lawyerId: colleague.lawyerId } });
+    await w.allow(colleague, w.b);
+    flags(true, false, false);
+    for (const tail of ['', '/three-view']) {
+      const answers = [await w.get(elsewhere, `/expense-requests/${id}${tail}`), await w.get(elsewhere, `/expense-requests/${NONE}${tail}`)];
+      expect(answers.map((res) => [res.status, res.body.message])).toEqual(Array(2).fill([404, 'Masraf talebi bulunamadı']));
+      expect((await w.get(colleague, `/expense-requests/${id}${tail}`)).status).toBe(200);
+    }
+    const ids = async (who: Person, path: string) => ((await w.get(who, path).expect(200)).body as { id: string }[]).map((row) => row.id);
+    for (const path of ['/expense-requests', `/expense-requests?clientId=${w.b}`]) {
+      expect(await ids(colleague, path)).toContain(id);
+      expect(await ids(elsewhere, path)).not.toContain(id);
+      expect(await ids(elsewhere, path)).toContain(w.ids.get('expense:KAB-B') ?? w.ids.get('expense:KAB-A'));
+    }
+    // S2: büro geneli masraf izni ve müvekkilin mali izni tam olan kişi okumayı sürdürür; liste, tek kayıt ve dosya listesi aynı yanıtı verir.
+    const wide = await make('masraf-geneli-izinli', 'USER', 'PARTNER');
+    await db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId: wide.userId, permissionKey: 'office.expenses.view_all', effect: 'ALLOW', scope: 'GLOBAL' } as never });
+    for (const clientId of [w.a, w.b]) await w.allow(wide, clientId);
+    for (const expense of [false, true]) {
+      flags(true, expense, false);
+      for (const path of ['/expense-requests', `/expense-requests/by-case/${w.kb}`]) expect(await ids(wide, path)).toContain(id);
+      expect((await w.get(wide, `/expense-requests/${id}`)).status).toBe(200);
+      expect((await w.get(wide, `/expense-requests/by-case/${NONE}`)).status).toBe(404);
+    }
+    // Dosya bayrağı kapalıyken dosya bütün büroya açıktır: mali izinli kişi okur.
+    flags(false, false, false);
+    expect(await ids(elsewhere, '/expense-requests')).toContain(id);
+    expect((await w.get(elsewhere, `/expense-requests/${id}`)).status).toBe(200);
+  });
+
   it('dosyayı gören ama mali izni olmayan kişi bugünkü mali reddi almayı sürdürür', async () => {
     for (const values of [[false, false, false], [true, false, false], [false, true, false], [true, true, false]]) {
       flags(...values);

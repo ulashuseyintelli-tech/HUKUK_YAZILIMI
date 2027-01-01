@@ -275,7 +275,7 @@ export const CLIENT_FINANCE_ROUTES: Readonly<Record<string, Readonly<Record<stri
     "GET /expense-requests/due-reminders": "ICERDE",
     "GET /expense-requests/pending-tasks": "ICERDE",
     "GET /expense-requests/pending-distribution-decisions": "expense-request/expense-request.service.ts::requestWriteScopeWhere",
-    "GET /expense-requests/case-buckets": "expense-request/expense-request.service.ts::caseListScopeWhere",
+    "GET /expense-requests/case-buckets": "ICERDE",
     "GET /expense-requests/:id": "expense-request/expense-request.service.ts::assertRequestVisible",
     "GET /expense-requests/:id/payments/reversal-options": "expense-request/expense-request.service.ts::getPaymentReversalOptions",
     "POST /expense-requests/:id/payments/:paymentId/reverse": "YAZIM_KAPISI",

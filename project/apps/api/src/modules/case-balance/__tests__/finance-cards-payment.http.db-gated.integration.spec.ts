@@ -44,7 +44,7 @@ dbDescribe('M3b/Y3 scoped reads and stage-independent payment (real HTTP/disposa
     // K-EK-01: yazma kapısı dosya kapsamını da arar → servis dosya kapsamı servisini alır (son parametre).
     const caseViewScope = new CaseViewScopeService(db, resolver as any);
     payments = new ExpenseRequestService(db, balances, {} as any, {} as any, { dispatch } as any, {} as any, writer,
-      undefined, undefined, undefined, undefined, undefined, caseViewScope);
+      undefined, resolver as any, undefined, undefined, undefined, caseViewScope);
     const facts: any = { getFacts: async (id: string) => {
       const row = await db.case.findUniqueOrThrow({ where: { id } });
       return new Map([['case.is_closed', row.caseStatus === 'HITAM'], ['case.is_archived', row.isArchived]]);

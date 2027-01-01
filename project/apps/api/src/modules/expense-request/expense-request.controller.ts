@@ -121,7 +121,7 @@ export class ExpenseRequestController {
   async getCaseBuckets(@Req() req: AuthRequest, @Query('caseIds') caseIds?: string | string[]) {
     const ids = (Array.isArray(caseIds) ? caseIds : [caseIds ?? '']).flatMap((value) => String(value).split(',')).map((value) => value.trim()).filter(Boolean);
     // Satır süzgeci büro sınırı + aktörün masraf ve dosya kapsamıdır (GET /expense-requests?caseId ile aynı kural).
-    return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.caseListScopeWhere(req.user.tenantId, req.user.id));
+    return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
   @Get(':id')
