@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { PrecautionaryCostType, Prisma, type PrecautionaryCost } from '@prisma/client';
+import { Currency, PrecautionaryCostType, Prisma, type PrecautionaryCost } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { lockCaseOrderForChange, writeCaseInOrder } from '@/common/case-task-order';
 import { assertCaseRecordRemovable } from '../case/case-permanent-delete';
@@ -267,9 +267,10 @@ export class PrecautionaryOrderService {
    */
   private assertCostFields({ costType, currency, description, label }: { costType?: unknown; currency?: unknown; description?: unknown; label?: unknown }, typeRequired: boolean): void {
     if ((typeRequired || costType) && !Object.values<unknown>(PrecautionaryCostType).includes(costType)) throw new BadRequestException('Masraf türü geçerli değil.');
-    if (currency && !(typeof currency === 'string' && /^[A-Za-z]{3}$/.test(currency))) {
+    if (currency && !(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency))) {
       throw new BadRequestException('Masrafın para birimi üç harfli kod olmalıdır (örneğin TRY).');
     }
+    if (currency && !Object.values<unknown>(Currency).includes(currency)) throw new BadRequestException('Masrafın para birimi TRY, USD, EUR, GBP ya da CHF olmalıdır.');
     if ([description, label].some((text) => text !== undefined && text !== null && typeof text !== 'string')) {
       throw new BadRequestException('Masrafın açıklaması ve etiketi metin olmalıdır.');
     }
