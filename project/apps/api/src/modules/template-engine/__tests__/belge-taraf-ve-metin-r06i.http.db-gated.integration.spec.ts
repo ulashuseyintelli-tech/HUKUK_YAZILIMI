@@ -155,7 +155,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const avukat = async (surname: string, ek: object) => (await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname, barNumber: '77', ...ek } as never })).id;
       const [stajyer, pasif] = [await avukat('Stajyerkişi', { lawyerRank: 'INTERN', role: 'INTERN' }), await avukat('Pasifkişi', { isActive: false })];
       const { id } = await dosya({}, [{ amount: 777.43 }]);
-      for (const lawyerId of [stajyer, pasif]) await db.caseLawyer.create({ data: { caseId: id, lawyerId, hasSignatureAuthority: true, isResponsible: true } as never });
+      for (const lawyerId of [stajyer, pasif]) await db.caseLawyer.create({ data: { caseId: id, lawyerId, hasSignatureAuthority: true, isResponsible: lawyerId === stajyer } as never });
       const yazilan = async () => Object.fromEntries((await Promise.all(['takip-talebi', 'odeme-emri'].map(async (tur) => Object.entries(await bicimler(id, tur)).map(([bicim, { status, metin }]) => [`${tur} ${bicim}`, [status, ['Örnekoğlu', 'Stajyerkişi', 'Pasifkişi'].filter((ad) => duz(metin).toLocaleLowerCase('tr-TR').includes(ad.toLocaleLowerCase('tr-TR')))]])))).flat());
       const beklenen = (adlar: string[]) => Object.fromEntries(['takip-talebi', 'odeme-emri'].flatMap((tur) => ['metin', 'pdf', 'word'].map((bicim) => [`${tur} ${bicim}`, [200, adlar]])));
       expect(await yazilan()).toEqual(beklenen(['Örnekoğlu']));
