@@ -151,7 +151,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const sayfalar = extractPdfText(pdf.body).pages;
       expect(sayfalar.every((sayfa) => duz(sayfa).includes(duz(PREVIEW_NOTICE)))).toBe(true);
       const ustBilgi = new AdmZip(word.body as Buffer).getEntries().filter(({ entryName }) => /^word\/header\d+\.xml$/.test(entryName)).map((e) => e.getData().toString('utf8')).join('');
-      expect([ustBilgi.includes(PREVIEW_NOTICE.replace("'", '&apos;')), ustBilgi.includes('OnayBekleyenTaslak')]).toEqual([true, true]);
+      expect([ustBilgi.includes(PREVIEW_NOTICE.replace(/'/g, '&apos;')), ustBilgi.includes('OnayBekleyenTaslak')]).toEqual([true, true]);
       expect(duz(wordMetni(word.body))).toContain(duz('Sentetik Borçlu Çelik & Oğulları Ltd. Şti.'));
       expect(await db.interestCalculationRecord.count({ where: { caseId: id } })).toBe(once);
       await onayli(async () => {
