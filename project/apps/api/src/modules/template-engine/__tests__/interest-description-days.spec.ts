@@ -194,6 +194,63 @@ describe('rolü yazılı olmayan ya da sessizce geçebilecek günler', () => {
   });
 });
 
+describe('alacağın günü olup cümlenin faizi yine o günden başlattığı ya da o günde bitirdiği yazımlar', () => {
+  // {G}: belgenin günü; faiz aynı günden başlar
+  const AYNI_GUNDEN = [
+    '{G} vadeli senedin vadesinden itibaren işlemiş faizi', '{G} vadeli bononun vade tarihinden takip tarihine kadar işlemiş faizi', '{G} vadeli alacağa vadeden itibaren işlemiş faiz', '{G} vadeli senedin vadesini izleyen günden itibaren işlemiş faizi',
+    '{G} tarihli faturanın fatura tarihinden itibaren işlemiş faizi', '{G} tarihli faturadan itibaren işlemiş faiz', '{G} tarihli faturanın tarihinden beri işlemiş faizi', '{G} tarihli senedin düzenleme tarihinden itibaren işlemiş faizi',
+    '{G} ibraz tarihli çekin ibraz tarihinden itibaren işlemiş faizi', '{G} karar tarihli ilamın karar tarihinden takip tarihine kadar işlemiş faizi', '{G} tarihli ilamın karar tarihinden bu yana işlemiş faizi',
+    '{G} tarihli ihtarla temerrüde düşüldüğünden bu tarihten itibaren işlemiş faiz', '{G} tarihli protokol uyarınca aynı tarihten itibaren işlemiş faiz', '{G} tarihinde teslim edilen malın bedeline teslim tarihinden itibaren işlemiş faiz',
+    '{G} tarihinden itibaren ödenmeyen kira alacağına bu tarihten itibaren işlemiş faiz', '{G} vadeli senedin vade tarihi ile takip tarihi arasında işlemiş faizi', '{G} vadeli senedin vadeyi takip eden günden itibaren işlemiş faizi', '{G} tarihli taahhütnameye, belirtilen tarihten itibaren işlemiş faiz', '{G} tarihli temlik sözleşmesi tarihinden itibaren işlemiş faiz',
+    'Senet vadesi {G} olup vadeden itibaren işlemiş faiz', 'Senet vadesi: {G}, bu tarihten itibaren işlemiş faiz', 'Vadesinden itibaren işlemiş faiz ({G} vadeli senet)', '{G} vadeli senedin 15.12.2026 tarihine kadar vadesinden itibaren işlemiş faizi',
+    '01.10.2026 düzenleme tarihli, {G} vadeli bononun vadesinden itibaren işlemiş faizi', '01.10.2026 tarihli faturaya, {G} tarihli ihtardan itibaren işlemiş faiz',
+  ];
+  it('belgenin günü kayıttaki başlangıçtan başkaysa belge durur, kayıttaki başlangıçsa durmaz ve gün ikinci kez yazılmaz', () => {
+    const kur = (g: string) => AYNI_GUNDEN.map((y) => y.replace('{G}', g));
+    expect(kur('01.11.2026').filter((m) => !/başlangıcı için 01\.11\.2026, kayıt ise 15\.11\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
+    expect(duran(kur('15.11.2026'))).toEqual([]);
+    expect(kur('15.11.2026').filter((m) => sonuc(m).satir!.slice(m.length).includes('15.11.2026'))).toEqual([]);
+  });
+
+  it('faiz belgenin gününe kadar işletilmişse o gün bitiştir', () => {
+    const kur = (g: string) => ['{G} vadeli senedin vadesine kadar işlemiş faizi', '{G} tarihli ihtar tarihine kadar işlemiş faiz', '{G} tarihli protokol gereği bu tarihe dek işlemiş faiz'].map((y) => y.replace('{G}', g));
+    expect(kur('10.12.2026').filter((m) => !/bitişi için 10\.12\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
+    expect(duran(kur('15.12.2026'))).toEqual([]);
+  });
+
+  it('faiz belgenin gününden başka, günü yazılı olmayan bir olaydan başlıyorsa gün çelişki değildir; belge kayıtlı başlangıçtan sonraysa durur', () => {
+    const kur = (g: string) => ['{G} tarihli ihtarnamenin tebliğinden itibaren işlemiş faiz', '{G} tarihli faturanın vade tarihinden itibaren işlemiş faizi', '{G} düzenleme tarihli bononun vadesinden takip tarihine kadar işlemiş faizi', '{G} tarihli ilamın kesinleşme tarihinden itibaren işlemiş faizi', '{G} tarihli ihtarın tebliğini takip eden günden itibaren işlemiş faiz'].map((y) => y.replace('{G}', g));
+    expect(duran(kur('01.10.2026'))).toEqual([]);
+    expect(duran(kur('01.12.2026'))).toHaveLength(5);
+    expect(duran(['01.12.2026 tarihli ilamdaki alacağın dava tarihinden itibaren işlemiş faizi', '01.10.2026 tarihli sözleşmeden doğan alacağın işlemiş faizi', '01.10.2026 tarihli faturadan dolayı işlemiş faiz', '01.10.2026 tarihli faturanın vade tarihinden (15.11.2026) itibaren işlemiş faizi', "01.10.2026 tarihli ihtarla verilen sürenin bitiminden 15.11.2026'dan itibaren işlemiş faiz"])).toEqual([]);
+  });
+
+  it('kira döneminin son günü kayıttaki bitişle aynıysa ve dönemin kime ait olduğu yazılı değilse belge durur', () => {
+    expect(duran(['01.11.2026 - 15.12.2026 dönemi kira alacağı işlemiş faizi'])).toHaveLength(1);
+    expect(duran(['01.11.2026 - 15.12.2026 dönemi kira alacağı işlemiş faizi'], { interestStartDate: gun('2026-11-15') })).toHaveLength(1);
+    expect(duran(['01.10.2026 - 31.10.2026 dönemi kira alacağı işlemiş faizi', '01.11.2026 - 15.12.2026 kira dönemine ait işlemiş faiz', '01.11.2026 - 15.12.2026 dönemine ait kira alacağının işlemiş faizi', '15.11.2026 - 15.12.2026 dönemi kira alacağı işlemiş faizi'])).toEqual([]);
+  });
+});
+
+it.each([
+  '01 .11. 2026 tarihinden itibaren işlemiş faiz', '01,11,2026 tarihinden itibaren işlemiş faiz', '01_11_2026 tarihinden itibaren işlemiş faiz', '01\\11\\2026 tarihinden itibaren işlemiş faiz', '01112026 tarihinden itibaren işlemiş faiz',
+  "Kasım 1, 2026'dan itibaren işlemiş faiz", 'Bir Kasım 2026 tarihinden itibaren işlemiş faiz', "01.11'den 15.12'ye kadar işlemiş faiz", '01.11 tarihinden itibaren işlemiş faiz', "01.10.2026 tarihli borca 15.11.2026'dan önce işlemiş faiz",
+])('alışılmadık gün yazımı da okunur, "%s": belge durur', (metin) => {
+  expect(sonuc(metin).durdu).toBeDefined();
+  expect(sonuc(metin.replace('01112026', '15112026').replace('01', '15').replace('Kasım 1,', 'Kasım 15,').replace('Bir Kasım', 'On beş Kasım').replace("15.11.2026'dan önce", "15.12.2026'dan önce").replace('15.10.2026 tarihli', '01.10.2026 tarihli')).durdu).toBeUndefined();
+});
+
+it('alacağın gününün yaygın öteki yazımları belgeyi boşuna durdurmaz', () => {
+  expect(duran([
+    '01.10.2026 tarih ve 123 sayılı faturanın işlemiş faizi', '01.10.2026 tarih, 123 nolu fatura alacağının işlemiş faizi', '01.10.2026 tarih 2025/101 E. 2026/202 K. sayılı ilama dayalı işlemiş faiz', '01.10.2026 T. 123 no.lu fatura işlemiş faizi',
+    '01.10.2026 keşide, 15.11.2026 vade tarihli bononun işlemiş faizi', '01.10.2026 tanzim, 15.11.2026 vade tarihli senedin işlemiş faizi', '01.10.2026 keşide ve 15.11.2026 ibraz tarihli çekin işlemiş faizi',
+    "123 no'lu faturanın (01.10.2026) işlemiş faizi", 'Fatura (01.10.2026) işlemiş faizi', '10. taksit (01.10.2026) işlemiş faizi', '01.10.2026 vadesinde ödenmeyen senedin işlemiş faizi', '01.10.2026 başlangıç tarihli kira sözleşmesinden doğan alacağın işlemiş faizi',
+    '2026/10-11 ayları kira alacağının işlemiş faizi', '2026/1-12 ayları aidat alacağının işlemiş faizi', '01.01.2026-31.12.2026 yılı aidat borcunun işlemiş faizi', '01.10.2026 tarihinde verilen borcun işlemiş faizi', '01.10.2026 tarihinde gönderilen paranın işlemiş faizi',
+    '15/11-15/12/2026 arası işlemiş faiz', '01.10.2026 tarihli ihtarname ile temerrüde düşen borçludan 15.11.2026 tarihinden itibaren işlemiş faiz', '01.10.2026 tarihli ilamın 15.11.2026 tarihli tebliğinden itibaren işlemiş faizi',
+  ])).toEqual([]);
+  expect(duran(['01.11.2026 tarih ve 123 sayılı faturanın fatura tarihinden itibaren işlemiş faizi', '01.11.2026 tarih itibariyle işlemiş faiz', '01.11.2026 yılı işlemiş faiz', 'İşlemiş faiz (01.11.2026) fatura'])).toHaveLength(4);
+});
+
 it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın açıklaması durmaz', () => {
   const kalemler = REFERANS_SENARYOLARI.flatMap((s) => {
     const { items, caseRow } = urunKaydi(s);

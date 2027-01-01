@@ -34,11 +34,14 @@ function periodDays(days: DescribedDay[]): DescribedDay[] {
 }
 
 /** Günün kayıtla uyuşmama nedeni; uyumluysa ya da alacağın kendi günüyse null. */
-function dayConflict({ iso, role }: DescribedDay, start: string | null, end: string | null, filingDate: string | null | undefined): string | null {
+function dayConflict({ iso, role, notAfter }: DescribedDay, start: string | null, end: string | null, filingDate: string | null | undefined): string | null {
   const said = trDate(iso);
   const recordedAs = iso === start ? `; ${said} kayıtta başlangıç günüdür` : iso === end ? `; ${said} kayıtta bitiş günüdür` : '';
   const differs = (name: string, recorded: string) => `açıklama ${name} için ${said}, kayıt ise ${trDate(recorded)} diyor${recordedAs}`;
-  if (role === 'ALACAK') return null;
+  if (role === 'ALACAK') {
+    const bound = notAfter && (notAfter === 'BASLANGIC' ? start : end ?? filingDate);
+    return bound && iso > bound ? `açıklama faizin ${notAfter === 'BASLANGIC' ? 'başlangıcını' : 'bitişini'} ${said} tarihli belgeden sonraki bir güne bağlıyor, kayıt ise ${trDate(bound)} diyor` : null;
+  }
   if (role === 'BASLANGIC') {
     if (start) return iso === start ? null : differs('faizin başlangıcı', start);
     return iso < end! ? null : `açıklama faizin başlangıcı için ${said} diyor, kayıttaki bitiş ise ${trDate(end!)}`;
@@ -62,7 +65,7 @@ function dayConflict({ iso, role }: DescribedDay, start: string | null, end: str
 export function assertDescribedPeriodMatches(description: string | null | undefined, type: string, row: RecordedRow, filingDate: string | null | undefined): void {
   const [start, end] = [dayOf(row.interestStartDate), dayOf(row.interestEndDate)];
   if (!description || !isInterestClaimType(type) || (!start && !end)) return;
-  const days = periodDays(describedDays(description, [start, end].filter((day): day is string => day !== null)));
+  const days = periodDays(describedDays(description, [start, end ?? filingDate].filter((day): day is string => Boolean(day))));
   for (const day of days) {
     const conflict = dayConflict(day, start, end, filingDate);
     if (!conflict) continue;
@@ -82,7 +85,7 @@ export function assertDescribedPeriodMatches(description: string | null | undefi
 export function describeWithInterestPeriod(description: string, type: string, row: RecordedRow, filingDate: string | null | undefined): string {
   const period = recordedInterestPeriod(type, row, filingDate);
   if (!period) return description;
-  const days = describedDays(description, [period.start]);
+  const days = describedDays(description, [period.start, period.end ?? filingDate].filter((day): day is string => Boolean(day)));
   const says = (role: DescribedDay['role'], iso: string) => days.some((day) => day.role === role && day.iso === iso);
   const start = says('BASLANGIC', period.start) ? undefined : trDate(period.start);
   const end = !period.end || says('BITIS', period.end) ? undefined : trDate(period.end);
