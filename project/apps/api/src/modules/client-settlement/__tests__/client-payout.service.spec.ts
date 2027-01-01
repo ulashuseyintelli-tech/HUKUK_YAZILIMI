@@ -695,12 +695,12 @@ describe('PAYOUT-APPROVAL-2 (Tasarım B) ClientPayoutService.finalize', () => {
     },
   );
 
-  it('actionCode/targetType bu payout finalize akışına ait değilse → Conflict', async () => {
+  it('actionCode/targetType bu payout finalize akışına ait değilse → bulunmayan taleple aynı 404 (S40-A)', async () => {
     const { prisma, tx } = buildPrisma(OUT_1000);
     const officeApproval = buildOfficeApprovalStub({
       getByIdForTenant: jest.fn().mockResolvedValue(approvedRequest({ actionCode: 'COLLECTION_DISPOSITION_POST' })),
     });
-    await expect(svc(prisma, officeApproval).finalize('t1', 'oar-1', DTO({ amount: '400' }), ACTOR)).rejects.toThrow(ConflictException);
+    await expect(svc(prisma, officeApproval).finalize('t1', 'oar-1', DTO({ amount: '400' }), ACTOR)).rejects.toMatchObject({ status: 404, message: 'Onay talebi bulunamadı.' });
     expect(tx.clientPayout.create).not.toHaveBeenCalled();
   });
 

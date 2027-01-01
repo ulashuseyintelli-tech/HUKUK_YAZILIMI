@@ -63,7 +63,7 @@ export async function assertFinanceMessageLawyer(db: Pick<Prisma.TransactionClie
 }
 
 /** Sayının ardında para olmayan birim: bunlarla yazılan sayı tutar sayılmaz. */
-const NOT_MONEY_UNIT = String.raw`(?!\s*(?:sayili|no|nolu|numara|adet|sayfa|kisi|kez|defa|tane|yil|gun|m2|metre|km|esas|karar|e\.|k\.|tesekkur))`;
+export const NOT_MONEY_UNIT = String.raw`(?!\s*(?:sayili|no|nolu|numara|adet|sayfa|kisi|kez|defa|tane|yil|gun|m2|metre|km|esas|karar|e\.|k\.|tesekkur))`;
 const NUMBER_WORD = String.raw`(?<![a-z])(?:bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|yirmi|otuz|kirk|elli|altmis|yetmis|seksen|doksan|yuz|bin|bucuk)`;
 /** Paranın el değiştirdiğini anlatan eylemler; tek başına değil, hesap / alacak / sayı yanında aranır. */
 const TRANSFER = String.raw`(?:yat(?:t|ir|iy|ac|mis)|gonder|aktar|ulas|gec(?:ti|ec|iyor|mis|ir)|gel(?:di|ec|iyor|mis)|al(?:dik|di|indi|iyoruz)|kes(?:ti|il)|cek(?:ti|il))`;
@@ -91,7 +91,7 @@ const MONEY_WORD = new RegExp([
 ].join('|'));
 
 /** Biçim etiketi, kaçış dizisi, görünmez karakter ve Türkçe harf farkı aramayı atlatmasın. */
-const plainText = (text: string): string => text
+export const plainText = (text: string): string => text
   .replace(/&#(x[0-9a-f]+|\d+);/gi, (all, code: string) => { const point = Number(/^x/i.test(code) ? `0${code}` : code); return point <= 0x10ffff ? String.fromCodePoint(point) : all; })
   .replace(/&nbsp;/gi, ' ').replace(/&([a-z])(?:uml|cedil|circ|breve|dot);/gi, '$1')
   .normalize('NFKD').replace(/[\u0300-\u036f\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
