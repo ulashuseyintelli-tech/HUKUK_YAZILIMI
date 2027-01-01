@@ -82,6 +82,39 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
   });
 });
 
+describe('S44: haciz, satış ve 89 belgelerinde onaya sunulmamış sabit cümle yoktur', () => {
+  const sablon = new TemplateService();
+  // Dosyadan dolan yerler kendi adlarıyla doldurulur: belgedeki satır onay metnindeki satırla doğrudan karşılaştırılır
+  const veriler = { ...(belge as object), executionOffice: 'Sentetik Daire', creditor: { name: '{alacaklı}' }, debtor: { name: '{borçlu}' } } as never;
+  const kisi = { name: 'Sentetik Banka', firstIhbarnameDate: '{birinci ihbarname tarihi}', secondIhbarnameDate: '{ikinci ihbarname tarihi}' };
+  const dis = { externalOffice: 'Sentetik', externalCaseNo: '{öteki dosya no}', counterpartyName: '{karşı borçlu}', claimAmount: 61.17 };
+  const haciz = (tur: string) => sablon.getSeizureNoticeTemplate(veriler, tur, { bankName: 'X', employer: 'X', plate: '{araç}' });
+  const BELGELER: Array<[string, OfficialTextKey, () => { content: unknown }]> = [
+    ['banka haczi', 'HACIZ_BANKA', () => haciz('BANK')], ['araç haczi', 'HACIZ_ARAC', () => haciz('VEHICLE')], ['taşınmaz haczi', 'HACIZ_TASINMAZ', () => haciz('PROPERTY')], ['maaş haczi', 'MAAS_HACZI', () => haciz('SALARY')],
+    ['satış talebi', 'SATIS_TALEBI', () => sablon.getSaleRequestTemplate(veriler, { items: ['mal'] })], ['alacak haczi', 'ALACAK_HACZI_TALEBI', () => sablon.getAlacakHacziTalebiTemplate(veriler, dis)],
+    ...(['BANKA', 'ISVEREN', 'KIRACI', 'DIGER'] as const).map((type): [string, OfficialTextKey, () => { content: unknown }] => [`89/1 ${type}`, 'IHBARNAME_89_1', () => sablon.getIhbarname89_1Template(veriler, { ...kisi, type })]),
+    ['89/2', 'IHBARNAME_89_2', () => sablon.getIhbarname89_2Template(veriler, { ...kisi, type: 'BANKA' })], ['89/3', 'IHBARNAME_89_3', () => sablon.getIhbarname89_3Template(veriler, { ...kisi, type: 'BANKA' })],
+  ];
+  /** Tablo, imza sütunu ve mal listesi dışındaki satırlar. */
+  const satirlar = (node: any): string[] => (Array.isArray(node) ? node.flatMap(satirlar) : node?.stack ? satirlar(node.stack) : node?.text !== undefined ? [duz(yazi(node.text)).trim()] : []);
+  const ETIKET = /^(|T\.C\.|Sentetik Daire|(Dosya No|Tarih|Sayın): .*|[A-ZÇĞİÖŞÜ ]+:|₺777,43)$/;
+  const HAKLAR = /nezdinde bulunan (mevduat, hak ve|maaş ve ücret|kira|hak ve) alacakları/;
+
+  it.each(BELGELER)('%s', (_ad, key, kur) => {
+    const onay = officialText(key).split('\n').map((satir) => duz(satir).trim());
+    const basilan = satirlar(kur().content).filter((satir) => !ETIKET.test(satir));
+    expect(basilan.length).toBeGreaterThan(2);
+    const eksik = basilan.map((satir) => satir.replace('₺777,43', '{tutar}').replace('₺61,17', '{öteki dosyadaki alacak}').replace(' kayıtlı taşınmaz ', ' kayıtlı {taşınmaz} ').replace(HAKLAR, '{hak ve alacak}'))
+      .filter((satir) => !onay.includes(satir));
+    expect(eksik).toEqual([]);
+    for (const satir of basilan) { const hak = HAKLAR.exec(satir); if (hak) expect(officialText(key)).toContain(`"${hak[0]}"`); } // türe göre değişen söz de onaya sunulur
+  });
+
+  it('maaş haczinin talep cümlesi ve 1/4 oranı onay metnindedir', () => {
+    expect(officialText('MAAS_HACZI')).toContain("borçluya ödenen maaş ve ücretin 1/4'üne haciz konulması rica olunur.");
+  });
+});
+
 describe('S45: rehin, ipotek, iflas ve kambiyo ihtarları resmî örnekteki unsurları taşır', () => {
   it('kambiyo (Örnek 10, m. 168/4 ve 168/6): imza inkârının sonucu ve iki ayrı mal beyanı süresi', () => {
     const metin = paymentOrderNoticeText('KAMBIYO');

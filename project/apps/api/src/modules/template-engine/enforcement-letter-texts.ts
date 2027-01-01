@@ -17,7 +17,7 @@ const seizure = (request: string) => ({
   request: `Borçlunun {tutar} tutarındaki borcundan dolayı ${request} rica olunur.`,
 });
 
-/** Maaş müzekkeresinin işverene yazılan ödevleri ayrıca `MAAS_HACZI` metnidir. */
+/** Maaş müzekkeresinin talep cümlesi, işverenin ödevleriyle birlikte `MAAS_HACZI` metninde onaya sunulur. */
 export const SEIZURE_LETTERS = Object.freeze({
   BANK: seizure('borçlu adına bankanızda bulunan tüm hesaplara haciz konulması'),
   VEHICLE: seizure('borçlu adına kayıtlı {araç} üzerine haciz şerhi konulması'),
@@ -41,7 +41,7 @@ export const RECEIVABLE_SEIZURE_LETTER = Object.freeze({
 });
 
 /** Sabit metnin parçaları; karşılığı verilmeyen yer kalırsa belge basılmaz. */
-/// <remarks>Çağrıldığı yerler: letterText(); TemplateService.getAlacakHacziTalebiTemplate().</remarks>
+/// <remarks>Çağrıldığı yerler: letterText(); TemplateService.getAlacakHacziTalebiTemplate(), getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template().</remarks>
 export function letterParts(template: string, values: Readonly<Record<string, string>>): NoticePart[] {
   return template.split('*').map((part, index) => {
     const text = part.replace(/\{([^}]+)\}/g, (_match, name: string) => {
@@ -52,7 +52,7 @@ export function letterParts(template: string, values: Readonly<Record<string, st
   });
 }
 
-/// <remarks>Çağrıldığı yerler: TemplateService.getSeizureNoticeTemplate(), getSaleRequestTemplate().</remarks>
+/// <remarks>Çağrıldığı yerler: TemplateService.getSeizureNoticeTemplate(), getSaleRequestTemplate(); AiDocumentService.getTemplate().</remarks>
 export const letterText = (template: string, values: Readonly<Record<string, string>>): string => letterParts(template, values).map(({ text }) => text).join('');
 
 const SOURCES: Readonly<Record<EnforcementLetterKey, Readonly<Record<string, string>>>> = Object.freeze({
@@ -67,4 +67,7 @@ export const isEnforcementLetterKey = (key: string): key is EnforcementLetterKey
 
 /** Onaya sunulan tam metin: belgedeki sırayla, dosyadan dolan yerler `{...}` olarak. */
 /// <remarks>Çağrıldığı yerler: officialText() → sürüm özeti ve Ayarlar > Belge Metinleri.</remarks>
-export const enforcementLetterText = (key: EnforcementLetterKey): string => Object.values(SOURCES[key]).join('\n').replace(/\*/g, '');
+export const enforcementLetterText = (key: EnforcementLetterKey): string => plainLetter(SOURCES[key]);
+
+/// <remarks>Çağrıldığı yerler: enforcementLetterText(); officialText() (maaş haczi ve 89 ihbarnameleri).</remarks>
+export const plainLetter = (letter: Readonly<Record<string, string>>): string => Object.values(letter).join('\n').replace(/\*/g, '');
