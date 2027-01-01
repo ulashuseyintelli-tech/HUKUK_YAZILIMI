@@ -194,4 +194,25 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect([status, String(body.content).split('\n')[0]]).toEqual([200, PREVIEW_NOTICE]);
     });
   });
+
+  it('alacak haczi talebinde imza son sayfaya tek başına düşmez: önceki bilgi bölümü de o sayfadadır', async () => {
+    const ayri: string[] = [];
+    let ikiSayfali = 0;
+    await onayli(async () => {
+      for (const daire of [hesapli, hesapsiz]) {
+        for (let satir = 0; satir <= 14; satir += 1) {
+          const { id } = await dosya({ daire, borclular: [`Sentetik Borçlu ${'Uzun Unvanlı Sanayi '.repeat(satir)}A.Ş.`] });
+          const res = await post(`/documents/case/${id}/alacak-haczi-talebi`, ALACAK_HACZI);
+          const { pages } = extractPdfText(res.body);
+          if (pages.length < 2) continue;
+          ikiSayfali += 1;
+          const son = duz(pages[pages.length - 1]);
+          const onceki = daire === hesapli ? 'PARANINGÖNDERİLECEĞİHESAP:' : 'TakipTutarı:';
+          if (son.includes('BaroSicilNo') && !(son.includes(onceki) && son.includes('arzederim'))) ayri.push(`${daire === hesapli ? 'hesaplı' : 'hesapsız'}-${satir}`);
+        }
+      }
+    }, 'ALACAK_HACZI_TALEBI');
+    expect(ikiSayfali).toBeGreaterThan(0);
+    expect(ayri).toEqual([]);
+  });
 });

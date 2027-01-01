@@ -662,6 +662,36 @@ export class TemplateService {
       "öteki dosyadaki alacak": this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency),
     };
 
+    const ownCase: Content[] = [
+      { text: "BİZİM DOSYA BİLGİLERİ:", style: "label" },
+      {
+        table: {
+          widths: ["35%", "65%"],
+          body: [
+            ["Alacaklı:", data.creditor.name],
+            ["Borçlu:", data.debtor.name],
+            ["Takip Tutarı:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
+          ],
+        },
+      },
+    ];
+    // İcra dairesinin hesabı kayıtlıysa belgenin son bilgi bölümüdür
+    const officeAccount: Content[] = data.executionOfficeDetails?.iban ? [
+      { text: "PARANIN GÖNDERİLECEĞİ HESAP:", style: "label" },
+      {
+        table: {
+          widths: ["30%", "70%"],
+          body: [
+            ["İcra Dairesi:", data.executionOffice || "-"],
+            ["Dosya No:", data.executionFileNumber || BLANK_EXECUTION_NUMBER],
+            ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
+            ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
+          ],
+        },
+        layout: "noBorders",
+      },
+    ] : [];
+
     return {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
@@ -702,42 +732,14 @@ export class TemplateService {
         },
         { text: "\n" },
 
-        // Bizim Dosya Bilgileri
-        { text: "BİZİM DOSYA BİLGİLERİ:", style: "label" },
-        {
-          table: {
-            widths: ["35%", "65%"],
-            body: [
-              ["Alacaklı:", data.creditor.name],
-              ["Borçlu:", data.debtor.name],
-              ["Takip Tutarı:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
-            ],
-          },
-        },
-        { text: "\n\n" },
+        ...(officeAccount.length > 0 ? [...ownCase, { text: "\n\n" }] : []),
 
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "PARANIN GÖNDERİLECEĞİ HESAP:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ["İcra Dairesi:", data.executionOffice || "-"],
-                ["Dosya No:", data.executionFileNumber || BLANK_EXECUTION_NUMBER],
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] as Content[] : []),
-        { text: "\n\n" },
-
-        // Son cümle ve imza aynı sayfadadır
+        // Son bilgi bölümü, son cümle ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
           stack: [
+          ...(officeAccount.length > 0 ? officeAccount : [...ownCase, { text: "\n\n" }]),
+          { text: "\n\n" },
           { text: RECEIVABLE_SEIZURE_LETTER.closing, margin: [0, 10, 0, 0] },
           { text: "\n\n" },
           {
