@@ -11,6 +11,7 @@
  * </remarks>
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { parseTtk1530Terms } from '../interest-engine/calc-prep/ttk1530-terms';
 import { type CreateDueDto, DueType } from './dto/case.dto';
 
@@ -67,7 +68,7 @@ export function buildMinimumRecoveryDue(claim: MinimumRecoveryClaim, year: numbe
   if (claim.interestTypeCode !== 'TTK_1530' || !parseTtk1530Terms(claim.ttk1530Terms)) {
     throw stop('Asgari giderim için alacakta TTK m.1530 faizi seçili ve koşulları onaylanmış olmalı.');
   }
-  const start = claim.interestStartDate?.toISOString().slice(0, 10);
+  const start = claim.interestStartDate && turkeyCalendarDate(claim.interestStartDate);
   if (!start || start > today) throw stop('Asgari giderim için faizin başladığı gün yazılı ve geçmiş olmalı.');
   if (year < Number(start.slice(0, 4)) || year > Number(today.slice(0, 4))) throw stop('Tutarın yılı, gecikmenin başladığı yıldan önce ya da bu yıldan sonra olamaz.');
   if (!approved) throw stop(`${year} yılı için onaylı asgari giderim tutarı yok. Başka yılın tutarı kullanılmaz; önce Faiz Oranları ekranında onaylatın.`);

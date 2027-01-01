@@ -80,6 +80,7 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
   const rawClaimItems = hasClaimItemRecords ? eligibleClaimItems : (caseRecord.dues?.length > 0 ? caseRecord.dues : []);
   // Kaleme yazılmamış tür yalnız dosyada açıkça seçilmişse dosyanınkidir; hesap motorunun kuralıyla aynı
   const chosen = isExplicitCaseInterestType(caseRecord.metadata) && !caseInterestTypeChoiceRequired(caseRecord) ? caseRecord.interestType || undefined : undefined;
+  // Günler Türkiye takviminden (`toISO`): saatli eski kayıtta belge, UYAP çıktısı ve hesap aynı günü yazar
   const claimItems: FilingClaimItem[] = rawClaimItems.map((item: any) => withRecordedInterestPeriod({
     // G1: kaynak ClaimItem ise alan `itemType`, Due ise `type`. İkisini de tanı,
     // yoksa tüm kalemler PRINCIPAL'a yığılır (faiz/masraf 0 → yanlış belge).
@@ -90,11 +91,11 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
     // sorumluluğundan borçlu başına farklı tutar üretilmez).
     amount: Number(item.demandedAmount ?? item.amount) || 0,
     currency: item.currency || 'TRY',
-    dueDate: item.dueDate?.toISOString().split('T')[0],
+    dueDate: toISO(item.dueDate) ?? undefined,
     interestType: recordedTypeName(item) ?? chosen,
     interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
-    interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
-    interestEndDate: isInterestClaimType(item.type || item.itemType) ? item.interestEndDate?.toISOString().split('T')[0] : undefined,
+    interestStartDate: toISO(item.interestStartDate) ?? undefined,
+    interestEndDate: isInterestClaimType(item.type || item.itemType) ? toISO(item.interestEndDate) ?? undefined : undefined,
   }, filingDate));
 
   // Eğer alacak kalemi yoksa, principalAmount'tan oluştur

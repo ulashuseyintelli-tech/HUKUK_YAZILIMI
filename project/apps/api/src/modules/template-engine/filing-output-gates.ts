@@ -23,6 +23,7 @@ import { filingRecordsOf, hasRecordedInterestBeforeFiling, type FilingClaims } f
 import { isConvertingForm, isForeignCurrency, readFxClaimOutput, type FxClaimOutput } from './fx-claim-output';
 import { accruedBeforeFiling, type AccruedBeforeFiling } from './accrued-interest';
 import { itemDemandsInterest } from './interest-rate-gate';
+import { assertDescribedPeriodMatches } from './recorded-interest-period';
 import { interestCodeOf } from './uyap-line-rates';
 import { isPrincipalClaimType, isTemplateEligibleClaimItem, templateTotalsBucket, type ProceedingKind } from './template-case-classification';
 import type { TemplateInterestInfo } from './template-interest-info';
@@ -182,6 +183,7 @@ export function assertFilingOutput(input: FilingOutputInput): FxClaimOutput | nu
   const { caseRecord, claims, demanded, printsInterest, engine, kind } = input;
   const records = eligibleRecords(caseRecord);
   assertNoDroppedInterest(caseRecord, records);
+  for (const item of records) assertDescribedPeriodMatches(item.description, typeOf(item), item);
   const principalDueDates = records.filter((item: any) => isPrincipalClaimType(typeOf(item))).map((item: any) => toISO(item.dueDate));
   const fx = readFxClaimOutput(caseRecord, claims, principalDueDates);
   if (demanded) assertNoFxInterestBeforeFiling(input.interestInfo, input.texts);

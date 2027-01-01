@@ -209,6 +209,31 @@ describeDb('UYAP biçimleri: içerik, neden ve girdi denetimi (HTTP + DB)', () =
     });
   });
 
+  it('işlemiş faizin açıklaması kayıttan başka bir başlangıç söylüyorsa bütün belgeler ve UYAP çıktıları nedeniyle durur; düzeltilince gün bir kez yazılır', async () => {
+    const aciklama = 'İşlemiş faiz (01.10.2025 tarihinden itibaren)';
+    const id = await dosya([{ amount: 10_000, faizBasi: '2026-02-01' }, { amount: 777.43, tur: 'INTEREST', aciklama }]);
+    // Saatli eski kayıt: 14.11.2025 21:30 UTC, Türkiye'de 15.11.2025 günüdür
+    const donem = { interestStartDate: new Date('2025-11-14T21:30:00.000Z'), interestEndDate: new Date('2026-01-31T21:30:00.000Z') };
+    await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'INTEREST' }, data: donem });
+    await prisma.due.updateMany({ where: { caseId: id, type: 'INTEREST' }, data: donem });
+    const belgeYollari = ['takip-talebi', 'odeme-emri'].flatMap((tur) => [`/template-engine/${tur}/case/${id}`, ...['pdf', 'word', 'xml', 'udf'].map((bicim) => `/template-engine/case/${id}/${bicim}?type=${tur}`)]);
+    const durma = async (yol: string) => {
+      const res = await get(yol);
+      return { yol, durum: res.status, neden: /01\.10\.2025.*15\.11\.2025/.test(JSON.stringify(res.body)) };
+    };
+    for (const yol of [...belgeYollari, `/uyap/xml/case/${id}`]) expect(await durma(yol)).toEqual({ yol, durum: 400, neden: true });
+    expect(await durma(`/uyap-export/validate/${id}`)).toMatchObject({ neden: true });
+
+    const duzeltilmis = { description: 'İşlemiş faiz (15.11.2025 tarihinden itibaren)' };
+    await prisma.claimItem.updateMany({ where: { caseId: id, itemType: 'INTEREST' }, data: duzeltilmis });
+    await prisma.due.updateMany({ where: { caseId: id, type: 'INTEREST' }, data: duzeltilmis });
+    for (const yol of belgeYollari.filter((y) => !/pdf|word/.test(y))) {
+      const res = await get(yol).responseType('blob');
+      const text = (res.body as Buffer).toString('utf8');
+      expect({ yol, durum: res.status, satir: text.includes('İşlemiş faiz (15.11.2025 tarihinden itibaren) (bitiş: 01.02.2026)'), utcGunu: /14\.11\.2025|2025-11-14/.test(text) }).toEqual({ yol, durum: 200, satir: true, utcGunu: false });
+    }
+  });
+
   it('D08-03: .udf dosyası verilmez; faiz dosyasının kendi engeli önce söylenir, iz ve hesap kaydı kalmaz', async () => {
     const id = await dosya([{ amount: 777.43, faizBasi: '2026-02-01' }]);
     for (const type of ['takip-talebi', 'odeme-emri']) {

@@ -323,6 +323,7 @@ src/modules/interest-engine/__tests__/golden-fixture-matrix.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.static.spec.ts
 src/modules/interest-engine/__tests__/scenario-evidence.spec.ts
 src/modules/interest-engine/__tests__/scenario-materializer.static.spec.ts
+src/modules/interest-engine/__tests__/timed-record-turkey-day.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/payment-mapper.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-principal-free.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance.service.spec.ts

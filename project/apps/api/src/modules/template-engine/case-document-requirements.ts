@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, basisLines, isBasisKind, readStoredBasis, type BasisField } from './ilam-basis-document';
 import { assertMortgageOrder, mortgageDeedNature, mortgageNatureUnclear, PLEDGE_MISSING_CODE, pledgeMissing, pledgePathOfRows, resolvePledgeInfo, type PledgeInfo, type PledgeRow } from '../case-collateral/pledge-record';
 import { filingExecutionPath, pledgePathOf, resolveExecutionOrderPath, resolvePaymentOrderPath, type PaymentOrderSource } from './payment-order-notice';
@@ -67,7 +68,7 @@ const text = (value: unknown): string => (typeof value === 'string' || typeof va
 function dayOf(value: Date | string | null | undefined): string {
   if (!value) return '';
   const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString().split('T')[0];
+  return Number.isNaN(date.getTime()) ? '' : turkeyCalendarDate(date);
 }
 
 /** Karşılaştırma biçimi: boşluk, büyük / küçük harf ve sondaki "E." / "K." eki fark sayılmaz. */

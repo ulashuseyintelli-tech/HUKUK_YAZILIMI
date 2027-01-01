@@ -71,7 +71,8 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filingInterestOf, readFilingSelection, type FilingInterestLine } from './filing-claims';
-import { withRecordedInterestPeriod } from './recorded-interest-period';
+import { toISO } from '../interest-engine/orchestration/claim-item-input';
+import { assertDescribedPeriodMatches, withRecordedInterestPeriod } from './recorded-interest-period';
 import type { PrintedClaimAmounts } from './payment-order-parity';
 import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE } from './accrued-interest';
 import { PREVIEW_NOTICE, previewWordHeader, withPdfPreviewMark, withWordWatermark } from './approval-preview';
@@ -734,8 +735,8 @@ export class TemplateEngineService {
       if (lease) {
         leaseInfo = {
           propertyAddress: lease.propertyAddress || '',
-          startDate: lease.startDate?.toISOString().split('T')[0],
-          endDate: lease.endDate?.toISOString().split('T')[0],
+          startDate: toISO(lease.startDate) ?? undefined,
+          endDate: toISO(lease.endDate) ?? undefined,
         };
       }
     }
@@ -762,9 +763,9 @@ export class TemplateEngineService {
         type: instrument.instrumentType || 'CEK',
         serialNo: instrument.serialNo,
         instrumentNo: instrument.serialNo, // kayıttaki tek numara alanı
-        issueDate: instrument.issueDate?.toISOString().split('T')[0],
-        dueDate: instrument.maturityDate?.toISOString().split('T')[0] || instrument.dueDate?.toISOString().split('T')[0],
-        presentationDate: documentedPresentmentDate(instrument)?.toISOString().split('T')[0] || instrument.presentationDate?.toISOString().split('T')[0],
+        issueDate: toISO(instrument.issueDate) ?? undefined,
+        dueDate: toISO(instrument.maturityDate ?? instrument.dueDate) ?? undefined,
+        presentationDate: toISO(documentedPresentmentDate(instrument) ?? instrument.presentationDate) ?? undefined,
         bankName: instrument.bankName,
         branchName: instrument.bankBranch || instrument.branchName,
         drawerName: instrument.drawerName,
@@ -775,7 +776,7 @@ export class TemplateEngineService {
         amountText: amountText,
         bounceAmount: this.formatMoney(Number(instrument.amount || 0)),
         isBounced: instrument.isBounced,
-        bounceDate: instrument.bounceDate?.toISOString().split('T')[0],
+        bounceDate: toISO(instrument.bounceDate) ?? undefined,
       };
     });
     const instrumentInfo = instrumentInfos[0];
@@ -2487,6 +2488,7 @@ Borçlu: ............................    Yediemin: .............................
   private normalizeClientDraft(data: TemplateData): TemplateData {
     const { cekFormationPreview, ...rest } = data;
     const draft = normalizeClientTemplateData(rest, this.resolveServerDraftPenalty(cekFormationPreview));
+    for (const item of draft.claimItems) assertDescribedPeriodMatches(item.description, item.type, item);
     return { ...draft, claimItems: draft.claimItems.map((item) => withRecordedInterestPeriod(item, data.filingDate)) };
   }
 

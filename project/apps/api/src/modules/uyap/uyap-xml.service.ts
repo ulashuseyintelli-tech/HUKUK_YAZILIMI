@@ -3,7 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { documentedPresentmentDate } from '../../common/presentment-day';
 import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
-import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
+import { filingDayOf, toISO } from '../interest-engine/orchestration/claim-item-input';
 import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
 import { comparableLines, withScheduleRates } from '../template-engine/uyap-line-rates';
 import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
@@ -250,7 +250,7 @@ export class UyapXmlService {
         soyad: debtor?.lastName || debtor?.displayName?.split(' ').slice(1).join(' ') || '',
         babaAdi: debtor?.fatherName,
         anaAdi: debtor?.motherName,
-        dogumTarihi: debtor?.birthDate?.toISOString().split('T')[0],
+        dogumTarihi: toISO(debtor?.birthDate) ?? undefined,
         dogumYeri: debtor?.birthPlace,
       } : undefined,
       kurum: !isIndividual ? {
@@ -372,7 +372,7 @@ export class UyapXmlService {
       faizTipKod: result.faizTipKod,
       baslangicTarihi: result.interestStartDate,
       // Süresi sınırlı istenen faiz süresiz yazılmaz (hesap motoru da bu günde durur)
-      bitisTarihi: claimItem.interestEndDate?.toISOString().split('T')[0],
+      bitisTarihi: toISO(claimItem.interestEndDate) ?? undefined,
     };
   }
 
@@ -391,7 +391,7 @@ export class UyapXmlService {
   }
 
   private instrumentToBelge(row: CaseInstrument): UyapCheckBelge {
-    const day = (value: Date | null) => value?.toISOString().split('T')[0];
+    const day = (value: Date | null) => toISO(value) ?? undefined;
     return {
       belgeId: row.id,
       tur: row.instrumentType === 'CEK' ? 'cek' : row.instrumentType === 'POLICE' ? 'police' : 'senet',
@@ -414,8 +414,8 @@ export class UyapXmlService {
       mahkemeAdi: judgment.courtName || '',
       esasNo: judgment.caseNo || '',
       kararNo: judgment.decisionNo || '',
-      kararTarihi: judgment.decisionDate?.toISOString().split('T')[0],
-      kesinlesmeTarihi: judgment.finalizationDate?.toISOString().split('T')[0],
+      kararTarihi: toISO(judgment.decisionDate) ?? undefined,
+      kesinlesmeTarihi: toISO(judgment.finalizationDate) ?? undefined,
       ozet: judgment.judgmentSummary || undefined,
     };
   }
