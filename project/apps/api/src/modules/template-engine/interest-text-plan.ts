@@ -46,6 +46,8 @@ export interface AccruedPeriods {
   readonly label: string;
   /** Oran doğrulanmış oran kaydından geliyor; sözleşmede ya da banka yazısında yazılı oran değil. */
   readonly fromRateTable?: boolean;
+  /** Faiz takip gününden önce bitmişse bittiği gün (hariç); "takip gününe kadar" ve "itibaren" sözleri bu kalem için yazılmaz. */
+  readonly endDate?: string;
   readonly periods: readonly RatePeriod[];
 }
 
@@ -75,6 +77,12 @@ const distinct = (values: readonly unknown[]): number => new Set(values).size;
 const periodText = (parts: { period: string; separator: string }, periods: readonly RatePeriod[]): string =>
   periods.map(({ from, rate }) => fillText(parts.period, { gun: trDate(from), oran: printPercent(rate) })).join(parts.separator);
 
+/** Faizi takipten önce biten kalemin dönemleri; her dönem sonraki dönemin başında, sonuncusu faizin bittiği günde kapanır. */
+const endedPeriodText = (periods: readonly RatePeriod[], endDate: string): string => {
+  const { parts } = DOCUMENT_TEXTS.FAIZ_BITIS_GUNU;
+  return periods.map(({ from, rate }, index) => fillText(parts.accruedPeriod, { gun: trDate(from), bitis: trDate(periods[index + 1]?.from ?? endDate), oran: printPercent(rate) })).join(parts.separator);
+};
+
 /**
  * `allowed`: onaylı metinler (ön izlemede hepsi). Onaysız açıklama metne girmez.
  */
@@ -97,8 +105,10 @@ export function planInterestText(input: InterestTextInput, allowed: ReadonlySet<
     ...(!itemized && info.startsFrom === 'DATES' && distinct((info.startDates ?? []).map(({ date }) => date)) > 1 ? (['FAIZ_VADELERI_FARKLI'] as const) : []),
     ...(fxAccrued.length > 0 ? (['DOVIZ_TL_IKI_DONEM'] as const) : []),
   ];
-  const changed = accrued.filter(({ periods }) => periods.length > 1);
-  const unchanged = accrued.filter(({ periods, fromRateTable }) => periods.length === 1 && fromRateTable);
+  // Bitiş günü olan kalemin cümlesi FAIZ_BITIS_GUNU metnindedir; o metin yukarıda zaten zorunludur
+  const endedBefore = accrued.filter(({ endDate, periods, fromRateTable }) => endDate && (periods.length > 1 || fromRateTable));
+  const changed = accrued.filter(({ endDate, periods }) => !endDate && periods.length > 1);
+  const unchanged = accrued.filter(({ endDate, periods, fromRateTable }) => !endDate && periods.length === 1 && fromRateTable);
   const explained = ([['FAIZ_ORAN_DONEMLERI', changed], ['FAIZ_TEK_ORAN', unchanged]] as const).filter(([, items]) => items.length > 0);
   const explanations: DocumentTextKey[] = explained.map(([key]) => key);
 
@@ -106,6 +116,7 @@ export function planInterestText(input: InterestTextInput, allowed: ReadonlySet<
   const notes = [
     ...(itemized ? [itemizedStatement(input, ended)] : []),
     ...(fxAccrued.length > 0 ? [fxStatement(fxAccrued)] : []),
+    ...(endedBefore.length > 0 ? [endedStatement(endedBefore)] : []),
     ...explained.filter(([key]) => allowed.has(key)).map(([key, items]) => periodStatement(key, items)),
   ].join('');
   if (!itemized && !notes) return { info, required, explanations };
@@ -153,10 +164,16 @@ function periodStatement(key: 'FAIZ_ORAN_DONEMLERI' | 'FAIZ_TEK_ORAN', items: re
   return fillText(parts.statement, { liste: list.join(parts.itemSeparator) });
 }
 
+function endedStatement(items: readonly AccruedPeriods[]): string {
+  const { parts } = DOCUMENT_TEXTS.FAIZ_BITIS_GUNU;
+  const list = items.map((item) => fillText(parts.accruedItem, { tutar: printAmount(item.amount, item.currency), kalem: item.label, donemler: endedPeriodText(item.periods, item.endDate!) }));
+  return fillText(parts.accrued, { liste: list.join(parts.itemSeparator) });
+}
+
 function fxStatement(items: readonly AccruedPeriods[]): string {
   const { parts } = DOCUMENT_TEXTS.DOVIZ_TL_IKI_DONEM;
   const total = Math.round(items.reduce((sum, item) => sum + item.amount * 100, 0)) / 100;
-  const list = items.map((item) => fillText(parts.item, { anapara: printAmount(item.principal ?? 0, item.currency), donemler: periodText(parts, item.periods) }));
+  const list = items.map((item) => fillText(parts.item, { anapara: printAmount(item.principal ?? 0, item.currency), donemler: item.endDate ? endedPeriodText(item.periods, item.endDate) : periodText(parts, item.periods) }));
   return fillText(parts.statement, { tutar: printAmount(total, items[0].currency), liste: list.join(parts.itemSeparator) });
 }
 

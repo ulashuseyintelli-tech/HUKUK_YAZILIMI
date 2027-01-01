@@ -4,7 +4,7 @@ import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNoti
 import { BLANK_EXECUTION_NUMBER, executionOfficeAccount } from "../template-engine/document-party";
 import { formatLawyerTitled } from "../template-engine/template-case-classification";
 import { letterParts, letterText, RECEIVABLE_SEIZURE_LETTER, SALE_REQUEST_LETTER, SEIZURE_LETTERS, type SeizureTarget } from "../template-engine/enforcement-letter-texts";
-import { garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
+import { garnishedRights, GARNISHMENT_LETTERS, garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
 
 export interface DocumentParty {
   name: string;
@@ -361,20 +361,8 @@ export class TemplateService {
   ): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
-    let relationText = "";
-    switch (thirdPartyDetails.type) {
-      case "BANKA":
-        relationText = "nezdinde bulunan mevduat, hak ve alacakları";
-        break;
-      case "ISVEREN":
-        relationText = "nezdinde bulunan maaş ve ücret alacakları";
-        break;
-      case "KIRACI":
-        relationText = "nezdinde bulunan kira alacakları";
-        break;
-      default:
-        relationText = "nezdinde bulunan hak ve alacakları";
-    }
+    const letter = GARNISHMENT_LETTERS["89_1"];
+    const values = { alacaklı: data.creditor.name, borçlu: data.debtor.name, tutar: this.formatCurrency(data.amounts.total, data.amounts.currency), "hak ve alacak": garnishedRights(thirdPartyDetails.type) };
 
     return {
       pageMargins: [40, 40, 40, 40],
@@ -384,32 +372,18 @@ export class TemplateService {
         { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n" },
-        { text: "BİRİNCİ HACİZ İHBARNAMESİ (89/1)", style: "title", alignment: "center" },
-        { text: "(İİK m. 89/1)", style: "subtitle", alignment: "center" },
+        { text: letter.title, style: "title", alignment: "center" },
+        { text: letter.subtitle, style: "subtitle", alignment: "center" },
         { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
         { text: "\n" },
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
-            { text: data.creditor.name, bold: true },
-            ` tarafından borçlu `,
-            { text: data.debtor.name, bold: true },
-            ` aleyhine başlatılan icra takibinde;`,
-          ],
-        },
+        { text: letterParts(letter.intro, values) },
         { text: "\n" },
 
-        {
-          text: [
-            `Borçlunun `,
-            { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
-            ` tutarındaki borcundan dolayı, borçlunun tarafınız ${relationText} üzerine haciz konulmuştur.`,
-          ],
-        },
+        { text: letterParts(letter.finding, values) },
         { text: "\n" },
 
         ...this.garnishmentNoticeContent("89_1"),
@@ -473,6 +447,9 @@ export class TemplateService {
   ): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
+    const letter = GARNISHMENT_LETTERS["89_2"];
+    const values = { alacaklı: data.creditor.name, borçlu: data.debtor.name, "birinci ihbarname tarihi": thirdPartyDetails.firstIhbarnameDate };
+
     return {
       pageMargins: [40, 40, 40, 40],
       content: [
@@ -481,25 +458,15 @@ export class TemplateService {
         { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n" },
-        { text: "İKİNCİ HACİZ İHBARNAMESİ (89/2)", style: "title", alignment: "center" },
-        { text: "(İİK m. 89/2)", style: "subtitle", alignment: "center" },
+        { text: letter.title, style: "title", alignment: "center" },
+        { text: letter.subtitle, style: "subtitle", alignment: "center" },
         { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
         { text: "\n" },
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
-            { text: data.creditor.name, bold: true },
-            ` tarafından borçlu `,
-            { text: data.debtor.name, bold: true },
-            ` aleyhine başlatılan icra takibinde tarafınıza `,
-            { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
-            ` tarihli Birinci Haciz İhbarnamesi (89/1) gönderilmiştir.`,
-          ],
-        },
+        { text: letterParts(letter.intro, values) },
         { text: "\n" },
 
         ...this.garnishmentNoticeContent("89_2"),
@@ -562,6 +529,9 @@ export class TemplateService {
   ): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
+    const letter = GARNISHMENT_LETTERS["89_3"];
+    const values = { alacaklı: data.creditor.name, borçlu: data.debtor.name, "birinci ihbarname tarihi": thirdPartyDetails.firstIhbarnameDate, "ikinci ihbarname tarihi": thirdPartyDetails.secondIhbarnameDate };
+
     return {
       pageMargins: [40, 40, 40, 40],
       content: [
@@ -570,27 +540,15 @@ export class TemplateService {
         { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n" },
-        { text: "ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)", style: "title", alignment: "center" },
-        { text: "(İİK m. 89/3)", style: "subtitle", alignment: "center" },
+        { text: letter.title, style: "title", alignment: "center" },
+        { text: letter.subtitle, style: "subtitle", alignment: "center" },
         { text: "\n" },
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
         { text: "\n" },
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
-            { text: data.creditor.name, bold: true },
-            ` tarafından borçlu `,
-            { text: data.debtor.name, bold: true },
-            ` aleyhine başlatılan icra takibinde tarafınıza `,
-            { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
-            ` tarihli Birinci ve `,
-            { text: thirdPartyDetails.secondIhbarnameDate, bold: true },
-            ` tarihli İkinci Haciz İhbarnameleri gönderilmiştir.`,
-          ],
-        },
+        { text: letterParts(letter.intro, values) },
         { text: "\n" },
 
         ...this.garnishmentNoticeContent("89_3"),

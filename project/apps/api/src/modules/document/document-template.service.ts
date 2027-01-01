@@ -100,6 +100,13 @@ export function isCaseProceedingTemplate({ code, category }: { code: string; cat
   return ['TAKIP_TALEBI', 'ODEME_EMRI'].includes(String(category)) || /TAKIP_TALEBI|ODEME_EMRI|ICRA_EMRI/.test(code);
 }
 
+/**
+ * Kayıtlı haciz ve satış şablonunun metni onay listesinde değildir; içeriği kesin belge sayılmasın diye taslak ibaresiyle verilir
+ * (S5-A, S44-A). Öteki şablonda null.
+ */
+/// <remarks>Çağrıldığı yerler: DocumentTemplateService.generateDocument(), DocumentController.previewTemplate().</remarks>
+export const storedTemplateDraftNotice = (category: unknown): string | null => (['HACIZ_MUZEKKERESI', 'SATIS_ILANI'].includes(String(category)) ? PREVIEW_NOTICE : null);
+
 /** Üretilecek kayıtlı şablon. */
 interface StoredTemplate {
   readonly code: string;
@@ -582,8 +589,6 @@ export class DocumentTemplateService {
     const withParties = withCreditors && repeatPartyBlocks(withCreditors, 'debtor', counts.debtor);
     if (!withParties) throw templateNotSuitable('dosyada birden çok taraf var; şablon kimlik ya da adresi taraf adının altında yazmadığı için hepsini yazamıyor.');
     const content = this.renderTemplate(withParties, variables);
-    // Kayıtlı haciz ve satış şablonunun metni onay listesinde değildir; içeriği kesin belge sayılmasın diye taslak ibaresiyle verilir (S5-A, S44-A)
-    const draftNotice = ['HACIZ_MUZEKKERESI', 'SATIS_ILANI'].includes(String(template.category)) ? PREVIEW_NOTICE : null;
-    return [draftNotice, variables.identityNotice, content].filter(Boolean).join('\n\n');
+    return [storedTemplateDraftNotice(template.category), variables.identityNotice, content].filter(Boolean).join('\n\n');
   }
 }

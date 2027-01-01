@@ -1,6 +1,7 @@
 import { turkeyToday } from '@/common/turkey-calendar';
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import type { DocumentTextKey } from '../template-engine/document-text-registry';
+import { letterText, SEIZURE_LETTERS } from '../template-engine/enforcement-letter-texts';
 import { textPendingError } from '../template-engine/interest-text-plan';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { PLEDGE_MISSING_CODE } from '../case-collateral/pledge-record';
@@ -229,7 +230,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     return new Promise((resolve, reject) => {
       const pdfDoc = pdfMake.createPdf(docDefinition);
       pdfDoc.getBuffer((buffer: Buffer) => {
-        resolve(buffer);
+        resolve(Buffer.from(buffer)); // pdfmake kendi Buffer türünü verir; Express onu ham bayt değil JSON olarak yazar
       });
     });
   }
@@ -248,7 +249,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   }
 
   // Şablon bazlı doküman oluşturma
-  /** `approved`: büronun geçerli metin onayları; verilmezse yasal ihtar basan belge durur. */
+  /** `approved`: büronun geçerli metin onayları; verilmezse yasal ihtar ya da haciz talebi basan belge durur. */
   /// <remarks>Çağrıldığı yerler: AiController.generateFromTemplate() → POST /ai/document/template/:templateCode.</remarks>
   async generateFromTemplate(
     templateCode: string,
@@ -258,6 +259,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     const template = this.getTemplate(templateCode);
     let content = template.content;
     variables = variables ?? {};
+    if (template.textKey && !approved.has(template.textKey)) throw textPendingError([template.textKey]);
     // Soru 56-A: kaynağı doğrulanamayan faiz tutarı belgeye yazılmaz; tutar sıfır değilse belge durur
     if (!interestAmountsVerified() && content.includes('{{faiz}}') && /[1-9]/.test(variables.faiz ?? '')) throw interestRateUnverifiedError();
     if (content.includes(NOTICE_MARK)) content = content.replace(NOTICE_MARK, () => this.paymentOrderNotice(variables.takipYolu, approved));
@@ -300,8 +302,10 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     return paymentOrderNoticeText(path);
   }
 
-  private getTemplate(code: string): { title: string; content: string } {
-    const templates: Record<string, { title: string; content: string }> = {
+  /** `textKey`: belgenin sabit metni; büro onaylamadan belge çıkmaz (S44-A). */
+  private getTemplate(code: string): { title: string; content: string; textKey?: DocumentTextKey } {
+    const seizureValues = { alacaklı: '{{alacakli}}', borçlu: '{{borclu}}', tutar: '{{borcMiktari}} TL' };
+    const templates: Record<string, { title: string; content: string; textKey?: DocumentTextKey }> = {
       ODEME_EMRI: {
         title: 'Ödeme Emri',
         content: `
@@ -324,17 +328,18 @@ Tarih: {{date}}
       },
       HACIZ_MUZEKKERE: {
         title: 'Haciz Müzekkeresi',
+        textKey: 'HACIZ_BANKA',
         content: `
-HACİZ MÜZEKKERESİ
+${SEIZURE_LETTERS.BANK.title}
 
 Dosya No: {{dosyaNo}}
 Tarih: {{date}}
 
-{{muhatap}} MÜDÜRLÜĞÜNE
+Sayın: {{muhatap}}
 
-Yukarıda numarası yazılı dosyamızda borçlu {{borclu}} aleyhine yapılan icra takibinde, borçlunun nezdinizdeki hak ve alacaklarına haciz konulmasını rica ederim.
+${letterText(SEIZURE_LETTERS.BANK.intro, seizureValues)}
 
-Borç Miktarı: {{borcMiktari}} TL
+${letterText(SEIZURE_LETTERS.BANK.request, seizureValues)}
 
 İcra Müdürü
         `.trim(),

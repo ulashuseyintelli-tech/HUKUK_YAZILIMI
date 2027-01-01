@@ -155,15 +155,19 @@ export function filedInterestText(
       endDate: toISO(record?.interestEndDate), ...(agreed && agreed.periods.length > 1 ? { agreedPeriods: agreed.periods } : {}),
     };
   });
+  const endedBefore = (id: string) => {
+    const end = toISO(recordOf(id)?.interestEndDate);
+    return end && end < filingDate ? { endDate: end } : {};
+  };
   const early = input.lines.filter(({ startDate }) => startDate !== null && startDate < filingDate);
   const fx = raw.interestInfo.fxInterestBeforeFiling !== undefined;
   const added = filed.claims.claimItems.slice(raw.claims.claimItems.length);
   const accrued = added.length === 0 || fx ? [] : early.flatMap((line): AccruedPeriods[] => {
     const periods = engine?.periods?.get(line.claimItemId);
     const fromRateTable = line.variableRate && !recordOf(line.claimItemId)?.interestRateSchedule;
-    return periods ? [{ claimItemId: line.claimItemId, amount: line.amount, currency: line.currency, label: labelOf(line.claimItemId), fromRateTable, periods }] : [];
+    return periods ? [{ claimItemId: line.claimItemId, amount: line.amount, currency: line.currency, label: labelOf(line.claimItemId), fromRateTable, ...endedBefore(line.claimItemId), periods }] : [];
   });
-  const fxAccrued = fx ? (engine?.fxInterest ?? []).map((row): AccruedPeriods => ({ ...row, principal: Number(recordOf(row.claimItemId)?.demandedAmount ?? recordOf(row.claimItemId)?.amount) || 0, label: labelOf(row.claimItemId), periods: ratePeriods(row.periods) })) : [];
+  const fxAccrued = fx ? (engine?.fxInterest ?? []).map((row): AccruedPeriods => ({ ...row, principal: Number(recordOf(row.claimItemId)?.demandedAmount ?? recordOf(row.claimItemId)?.amount) || 0, label: labelOf(row.claimItemId), ...endedBefore(row.claimItemId), periods: ratePeriods(row.periods) })) : [];
   const interestFree = [
     ...rows.map(({ record, demand }) => ({ demand, amount: Number(record.demandedAmount ?? record.amount) || 0, currency: record.currency || 'TRY', label: record.description || getClaimItemTypeLabel(demand.type) }))
       .filter(({ demand }) => !itemDemandsInterest(demand)),
