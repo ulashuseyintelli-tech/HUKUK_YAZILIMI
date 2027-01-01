@@ -16,6 +16,7 @@ import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 import { Badge } from "@hukuk/ui";
 import { caseTextMatches, nameMatches } from "@/lib/case-list-search";
 import { api } from "@/lib/api";
+import { caseTypeLabels } from "@/lib/case-type-labels";
 import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
 import { bulkAssignResponsible, type BulkAssignResult } from "@/lib/bulk-assign-responsible";
 import { BulkDocumentGenerator } from "@/components/case";
@@ -161,17 +162,6 @@ interface SavedFilter {
   filters: Partial<FilterState>;
   isDefault?: boolean;
 }
-
-const caseTypeLabels: Record<string, string> = {
-  GENERAL_EXECUTION: "Genel Haciz",
-  MORTGAGE: "İpotekli",
-  PLEDGE: "Rehinli",
-  CHECK: "Çek",
-  BOND: "Senet",
-  RENTAL: "Kira",
-  BANKRUPTCY: "İflas",
-  OTHER: "Diğer",
-};
 
 const statusLabels: Record<string, string> = {
   ACTIVE: "Aktif",

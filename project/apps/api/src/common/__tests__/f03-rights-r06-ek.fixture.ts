@@ -74,5 +74,18 @@ export async function seedRestrictedReads(db: PrismaClient, w: ClientFinanceWorl
     data: { tenantId, clientId: w.a, caseId, channel: 'EMAIL', type: 'MASRAF_ISTEK', subject: 'Sentetik', body: 'Sentetik', status: 'PENDING', sentById: actor, dedupeKey: legacyExpenseSendNotificationKey(expense.id) },
   });
   await db.expenseAuditLog.create({ data: { expenseRequestId: expense.id, action: EXPENSE_SEND_CLOSED, userId: actor, details: { notificationId: notification.id, reason: 'Sentetik kapatma' } } });
+  // Döviz alacağına TL ödeme: defter satırı ürünün yazdığı gibi alacağın para birimindedir
+  const lira = await db.collection.create({
+    data: {
+      tenantId, caseId, idempotencyKey: `fx-tl-${w.suffix}`, amount: D(4200), currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA', sourceType: 'MANUAL', status: 'CONFIRMED', confirmedAt: new Date(), date: new Date('2026-11-05'), createdById: actor,
+    } as never,
+  });
+  const converted = await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: lira.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount: D(100), currency: 'USD', entryDate: new Date('2026-11-05') } });
+  await db.collectionFxConversion.create({
+    data: {
+      tenantId, caseId, collectionId: lira.id, ledgerEntryId: converted.id, paymentDate: new Date('2026-11-05'), paymentAmount: D(4200), paymentCurrency: 'TRY', debtCurrency: 'USD', debtAmount: D(100),
+      rateType: 'DOVIZ_SATIS', rate: D(42), rateDate: new Date('2026-11-05'), rateSource: 'Sentetik kur kaynağı', allocatedAmount: D(100), remainderAmount: D(0), createdById: actor,
+    },
+  });
   return { caseId, debtCaseId, expenseId: expense.id };
 }

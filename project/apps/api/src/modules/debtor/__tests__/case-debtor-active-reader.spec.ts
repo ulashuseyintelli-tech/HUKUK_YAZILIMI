@@ -110,6 +110,7 @@ describe("PR-L7a DebtorService.getDebtorsForCase active-only readers", () => {
     expect(prisma.caseDebtor.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { caseId, lifecycleStatus: "ACTIVE" },
+        orderBy: [{ role: "asc" }, { createdAt: "asc" }, { id: "asc" }], // aynı anda eklenen borçluların sırası değişmez
       })
     );
     expect(result.items).toHaveLength(1);

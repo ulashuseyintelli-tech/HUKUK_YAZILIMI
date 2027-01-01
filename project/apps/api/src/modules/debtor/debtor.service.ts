@@ -601,7 +601,7 @@ export class DebtorService {
           estateHeirs: true,
           _count: { select: { caseDebtors: scope ? { where: { case: scope.visibleCase } } : true, assets: true } },
         },
-        orderBy: { [sortField]: direction },
+        orderBy: [{ [sortField]: direction }, { id: "asc" }], // eşit değerde sayfalar arası kayma olmaz
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -2192,6 +2192,7 @@ export class DebtorService {
       orderBy: [
         { role: "asc" },
         { createdAt: "asc" },
+        { id: "asc" },
       ],
     });
 

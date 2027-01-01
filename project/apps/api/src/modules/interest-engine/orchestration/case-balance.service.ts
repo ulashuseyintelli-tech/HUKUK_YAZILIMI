@@ -31,7 +31,7 @@ import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, Pr
 import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
 import { legalDueOf } from '../allocation/claim-priority.service';
 import { readAllocationDirective } from './ledger-debt-shares';
-import { limited } from '../../../common/f03-boundary';
+import { readsPaymentRates } from '../../../common/f03-read-fields';
 import { findActiveCollectionAllocationHolds, isPaymentRatePending, PAYMENT_RATE_PENDING_REASON } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { UNLEDGERED_COLLECTION_REASON, unledgeredCollectionsOf } from './unledgered-collections';
@@ -544,6 +544,7 @@ export class CaseBalanceService {
       return empty;
     }
 
+    const withRates = await readsPaymentRates(readContext ?? this.prisma);
     // 2. READ-ONLY okumalar (tenant-scoped)
     const [
       claimItems,
@@ -575,8 +576,8 @@ export class CaseBalanceService {
           collectionId: true,
           createdAt: true,
           metadata: true,
-          // Kısıtlı rol kur kaydını okuyamaz; tutar defterdedir, yalnız kurun dayanağı gösterilmez
-          ...(limited ? {} : { fxConversion: { select: { paymentAmount: true, paymentCurrency: true, rate: true, rateDate: true, rateSource: true } } }),
+          // Kur kaydını okuyamayan rolde tutar yine defterdedir, yalnız kurun dayanağı gösterilmez
+          ...(!withRates ? {} : { fxConversion: { select: { paymentAmount: true, paymentCurrency: true, rate: true, rateDate: true, rateSource: true } } }),
         },
       }),
       (readContext ?? this.prisma).collection.findMany({ where: { caseId, tenantId } }),

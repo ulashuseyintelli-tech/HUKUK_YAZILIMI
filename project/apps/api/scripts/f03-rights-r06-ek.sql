@@ -5,17 +5,18 @@
 -- Bu dosya sürümün kurulum adımı DEĞİLDİR; hiçbir betik ve migration onu çalıştırmaz. scripts/f03-rights-r06.sql'in verdiği haklara ek
 -- olarak, kısıtlı kurulumda bugün 403 (F03_ROLE_DENIED) dönen okumaları açar. Owner şu noktaların her birini bilerek onaylamalıdır:
 --   1. Mahsup satırlarının (LedgerAllocation) okunması kararda KAPALI tutulmuştu; bu dosya onu açar.
---   2. Avans sahibi, mahsup ayrımı, dosya / portal belgelerinin başlığı ve masraf denetim izinin ayrıntısı uygulama rolüne okunur olur.
+--   2. Avans hareketi ve sahibi, dosya / portal belgelerinin başlığı ve masraf denetim izinin ayrıntısı uygulama rolüne okunur olur.
 --   3. Elle muhasebe fişleri tutarı ve gerekçesiyle görünür. Ayrı kapatılamaz: masraf ödemesi geri alma seçenekleri aynı iki tabloyu okur.
---   4. Masraf ödemesi geri alma seçenekleri müvekkilin avansını düzeltmeden önceki ve sonraki TUTARIYLA yazar. Dosyanın avans ekranı ise
---      kısıtlı kurulumda tutarı ve hareketleri göstermemeye devam eder.
+-- Avans tutarı bu haklarla da GİZLİ kalır (owner kararı 52-A): masraf ödemesi geri alma seçenekleri ve dosyanın avans ekranı kısıtlı
+-- kurulumda avansın tutarını, hareketlerini ve yetip yetmediğini göstermez; avansın hesabı için gereken mahsup ayrımı okunur yapılmaz.
 -- Müvekkil ayrımı korunur: sahip okunur olunca, dosyada izinli olunmayan bir müvekkilin avans hareketi varsa dosya düzeyindeki bütün bu
 -- uçlar tam kurulumdaki gibi kapanır (CLIENT_FINANCE_SCOPE_DENIED). Bu koşulu taşımayan eski bir uygulama sürümüne bu dosya uygulanmaz.
 --
 -- AÇILAN UÇLAR (403 iken yanıt verir; otomatik test bütün GET rotalarını tarayıp bu listeyle birebir karşılaştırır)
 --   GET /expense-requests/:id/send-closure                       gönderim kapanışı
---   GET /expense-requests/:id/payments/reversal-options          masraf ödemesi geri alma seçenekleri (avans tutarıyla)
+--   GET /expense-requests/:id/payments/reversal-options          masraf ödemesi geri alma seçenekleri (avans tutarı gizli)
 --   GET /cases/:caseId/balance/expense-actual-summary            gerçekleşen masraf özeti
+--   GET /cases/:caseId/balance/ledger                            avans hareketi OLMAYAN dosyada boş liste; hareket varsa kapalı kalır
 --   GET /cases/:id/finance-summary                               mali özet
 --   GET /cases/:caseId/security-deposits                         teminat listesi
 --   GET /cases/:id/debtor-balances                               borçlu başına bakiye
@@ -29,7 +30,7 @@
 -- İÇERİĞİ DEĞİŞEN UÇLAR (önceden de yanıt veriyordu; "mahsup doğrulanamadı" yerine hesaplanan tutarları yazar)
 --   GET /cases/:id/calculation-summary                           hesap özeti (kalan borç, faiz, vekâlet ücreti)
 --   GET /interest-engine/case/:caseId/balance/display/shadow-diff   iki hesabın karşılaştırması
--- Ayrıca çevrilmiş ödemeli dosyada hesap kaydı (kur dayanağı) yazılabilir olur.
+-- Ayrıca çevrilmiş ödemeli dosyada hesap kaydı (kur dayanağı) yazılabilir olur ve faizli bakiye ile hesap özeti ödemenin kurunu gösterir.
 --
 -- Kurulum (veritabanı yöneticisiyle, f03-rights-r06.sql'den SONRA). Üç ayar tek oturumda yazılır. Çıktı dosyası geri alma betiğidir, olduğu
 -- gibi çalışır; her koşuda YENİ ad verilir (psql var olan dosyanın üzerine yazar) ve hepsi saklanır:
@@ -62,13 +63,12 @@ DECLARE
     'OKUMA|SELECT|LedgerAllocation|id,ledgerEntryId,claimItemId,amount,debtAmount',
     -- Masrafın denetim izi: gönderim kapanışı, geri alma seçenekleri
     'OKUMA|SELECT|ExpenseAuditLog|id,expenseRequestId,action,details,userId,createdAt',
-    -- Masraf ödemesi geri alma seçenekleri: yevmiye, avans hareketi, sahibi, mahsup ayrımı, ters kayıt, belge seçimi
+    -- Masraf ödemesi geri alma seçenekleri: yevmiye, avans hareketi, sahibi, ters kayıt, belge seçimi
     'OKUMA|SELECT|AccountingJournalEntry|id,tenantId,caseId,currency,entryType,sourceType,sourceId,sourceAction,idempotencyKey,sourceHash,metadata,sourceOccurredAt,postedAt,postedById,reversalOfEntryId,createdAt',
     'OKUMA|SELECT|AccountingJournalLine|id,tenantId,journalEntryId,lineNo,accountCode,direction,amount,currency,caseId,clientId,caseClientId,collectionId,dispositionLineId,payoutId,offsetId,expenseRequestId,expensePaymentId,expenseApplicationId,balanceLedgerId,createdAt',
     'OKUMA|SELECT|CaseBalance|id,tenantId,caseId,balance,currency,lowThreshold,createdAt,updatedAt',
     'OKUMA|SELECT|BalanceLedger|id,tenantId,caseBalanceId,type,amount,currency,source,sourceId,entryKind,postingKey,description,createdById,createdAt',
-    'OKUMA|SELECT|BalanceLedgerOwner|id,tenantId,balanceLedgerId,clientId,version',
-    'OKUMA|SELECT|AdvanceOffsetSplit|id,tenantId,balanceLedgerId,freeAmount,closedAmount',
+    'OKUMA|SELECT|BalanceLedgerOwner|tenantId,balanceLedgerId,clientId',
     'OKUMA|SELECT|ExpensePaymentReversal|id,tenantId,expensePaymentId,expenseRequestId,kind,status,amount,currency,originalJournalEntryId,reversalJournalEntryId,originalBalanceLedgerId,reversalBalanceLedgerId,idempotencyKey,reason,requestedById,requestedAt,completedAt,failureCode,metadata,createdAt,updatedAt',
     'OKUMA|SELECT|CaseDocument|id,caseId,title,isGenerated,metadata,createdAt',
     'OKUMA|SELECT|PortalDocument|id,tenantId,caseId,clientId,title,status,createdAt',

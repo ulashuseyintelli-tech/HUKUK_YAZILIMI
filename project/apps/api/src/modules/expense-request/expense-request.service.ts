@@ -7,6 +7,7 @@ import { ExpenseRequestStatus, ExpenseGateType, Prisma, BalanceLedgerType, type 
 import { rateToPercent } from '@shared/types';
 import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
 import { advanceClientName } from '@/modules/case-balance/balance-ledger-owner';
+import { limited } from '@/common/f03-boundary';
 import { advanceImpact, advanceImpactNote, advanceInsufficient, lockCaseAdvance, type AdvanceImpact } from '@/modules/case-balance/advance-sufficiency';
 import { listAdvanceEvidence, requireAdvanceEvidence } from '@/modules/case-balance/advance-evidence';
 import { loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
@@ -2441,14 +2442,19 @@ export class ExpenseRequestService {
       const options = [];
       let correctable = false;
       for (const payment of payments) {
-        let completedAt: string | null = null, blockedReason: string | null = null, impact: AdvanceImpact | null = null;
+        let completedAt: string | null = null, blockedReason: string | null = null, correction: { note: string } | null = null;
         try {
           const source = await this.publicReversalSource(tx, parent, payment);
           if (source.reversal) completedAt = source.reversal.completedAt!.toISOString();
           else if (parent.status === 'CANCELLED') blockedReason = 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED';
-          else {
-            impact = await this.reversalImpact(tx, parent, payment, source.balance);
+          else if (limited) {
+            // Owner kararı 52-A: kısıtlı kurulumda avans tutarı (ve yetip yetmediği) ek hakla da gösterilmez; avans hiç okunmaz
+            correction = { note: 'Avans tutarı bu kurulumda gösterilmez.' };
+            blockedReason = CORRECTION_APPROVAL_REQUIRED;
+          } else {
+            const impact = await this.reversalImpact(tx, parent, payment, source.balance);
             blockedReason = correctionReason(impact);
+            correction = await this.shownImpact(tx, parent, impact, actorUserId);
           }
         } catch (error) {
           if (!(error instanceof ConflictException)) throw error;
@@ -2457,8 +2463,8 @@ export class ExpenseRequestService {
         options.push({ expensePaymentId: payment.id, originalAmount: payment.amount.toFixed(2), currency: parent.currency,
           paymentDate: payment.paymentDate.toISOString(), completedAt, eligible: false, blockedReason,
           // Hiçbir ödeme doğrudan düzeltilemez; avans yetse de belge ve ikinci kişi onayı aranır (owner kararı 27.12.2026, soru 80).
-          ...(impact ? { correction: await this.shownImpact(tx, parent, impact, actorUserId) } : {}) });
-        correctable ||= !!impact;
+          ...(correction ? { correction } : {}) });
+        correctable ||= !!correction;
       }
       return { expenseRequestId: parent.id, caseId: parent.caseId, payments: options,
         ...(correctable ? { documents: await listAdvanceEvidence(tx, { tenantId, caseId: parent.caseId, userId: actorUserId, clientIds: [parent.clientId] }) } : {}) };

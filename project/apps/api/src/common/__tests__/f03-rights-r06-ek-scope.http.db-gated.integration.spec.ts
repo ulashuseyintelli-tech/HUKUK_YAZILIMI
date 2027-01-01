@@ -35,6 +35,8 @@ describeDb('F03 ek hak dosyası — açılan uçlar ve müvekkil ayrımı', () =
   let seeded: Awaited<ReturnType<typeof seedRestrictedReads>>;
   let jobs: { route: string; url: string }[];
   let opened: { route: string; url: string }[];
+  /** Avans hareketi olmayan dosya. */
+  let bare: string;
 
   const run = (file: string, section = '') => db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT set_config('f03.app_role', ${role}, true), set_config('f03.owner_izni', '2027-01-01 sentetik izin', true), set_config('f03.ek_hak_bolum', ${section}, true)`;
@@ -89,8 +91,12 @@ describeDb('F03 ek hak dosyası — açılan uçlar ve müvekkil ayrımı', () =
       const ledger = await db.balanceLedger.create({ data: { tenantId: w.tenantId, caseBalanceId: account.id, createdById: w.admin.userId, ...row } as never });
       await db.balanceLedgerOwner.create({ data: { tenantId: w.tenantId, balanceLedgerId: ledger.id, clientId: w.b, basis: 'SELECTED', createdById: w.admin.userId } });
     }
+    bare = (await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `AVANSSIZ-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: w.a, createdById: w.admin.userId } as never })).id;
+    await db.caseClient.create({ data: { caseId: bare, clientId: w.a, role: 'ALACAKLI' } });
+    await db.caseLawyer.createMany({ data: [w.admin, w.partner].map((who) => ({ caseId: bare, lawyerId: who.lawyerId })) });
     await run('f03-rights-r06.sql');
     jobs = ownUrls();
+    for (const { route, url } of jobs.filter((job) => job.url.includes(w.kaa))) jobs.push({ route, url: url.replace(w.kaa, bare) });
   });
   afterAll(async () => { await w.stop(); await db.$disconnect(); });
 
@@ -116,8 +122,11 @@ describeDb('F03 ek hak dosyası — açılan uçlar ve müvekkil ayrımı', () =
     // Masrafın kendi ucu açıktır; dosya toplamının eksiye düşeceği yazılmaz
     const options = await w.get(w.partner, `/expense-requests/${seeded.expenseId}/payments/reversal-options`);
     expect(options.status).toBe(200);
-    expect(options.text).toContain('advanceBefore');
-    expect(options.text).not.toMatch(/fileNegative|Dosyanın avans bakiyesi/);
+    expect(options.text).toContain('Avans tutarı bu kurulumda gösterilmez');
+    expect(options.text).not.toMatch(/advanceBefore|advanceAfter|openAmount|fileNegative|Dosyanın avans bakiyesi/);
+    // Avans hareketi olmayan dosyada defter boş listedir; hareketi olan dosyada kapalı kalır
+    expect((await w.get(w.partner, `/cases/${bare}/balance/ledger`)).body).toEqual([]);
+    expect((await w.get(w.partner, `/cases/${w.kaa}/balance/ledger`)).body.code).toBe('ADVANCE_OWNER_UNREADABLE');
   });
 
   it('sahip okuması tek başına geri alınırsa dosya açık kalmaz, kapanır', async () => {

@@ -7,6 +7,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
+import { caseTypeLabels } from "@/lib/case-type-labels";
 import { clientIdentityNo } from "@/lib/client-display";
 
 const mobileNavigation = [
@@ -90,7 +91,7 @@ export function Header() {
           url: `/cases?search=${encodeURIComponent(searchQuery)}&limit=5`,
           map: (c: any): SearchResult => ({
             type: 'case', id: c.id, title: c.fileNumber,
-            subtitle: c.executionFileNumber || c.type,
+            subtitle: c.executionFileNumber || caseTypeLabels[c.type],
           }),
         },
         {
