@@ -2093,7 +2093,7 @@ export class CaseService {
           where: taskWhere, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 10,
           select: { id: true, status: true },
         } : false,
-        collections: { orderBy: { date: "desc" } },
+        collections: { orderBy: [{ date: "desc" }, { id: "desc" }] },
         dues: { orderBy: [{ sortOrder: "asc" }, ...ADDED_ORDER] },
         claimItems: { orderBy: { sortOrder: "asc" } },
         lifecycleEvents: { orderBy: { createdAt: "desc" }, take: 20 },
@@ -2110,7 +2110,7 @@ export class CaseService {
         durumEtiketi: { select: { id: true, code: true, name: true, color: true } },
         mahiyetTipi: { select: { id: true, code: true, name: true, uyapCode: true } },
         sorumluPersonel: { select: { id: true, name: true, surname: true } },
-        groups: { include: { group: { select: { id: true, name: true, color: true } } } },
+        groups: { orderBy: [{ assignedAt: "asc" }, { id: "asc" }], include: { group: { select: { id: true, name: true, color: true } } } },
       },
     });
 
@@ -4756,7 +4756,7 @@ export class CaseService {
         },
         selectedAddress: addressRows(true),
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: ADDED_ORDER,
     });
 
     return caseDebtors.map((row) => withCaseDebtorAddressFields(row));
@@ -6139,7 +6139,7 @@ export class CaseService {
 
     const collections = await this.prisma.collection.findMany({
       where: { caseId, tenantId },
-      orderBy: { date: "desc" },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
       include: {
         case: { select: { id: true, fileNumber: true } },
         // K3-L: mahsup durumu — liste "mahsubu bekliyor" işaretini buradan gösterir (toplama girmez)

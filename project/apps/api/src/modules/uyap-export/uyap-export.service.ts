@@ -40,6 +40,9 @@ function missingSeparateNameError(rol: 'Müvekkil' | 'Borçlu', gorunenAd: strin
  * Dosya ekranındaki UYAP dışa aktarımı. Dosyayı denetler ve engelleri söyler; UYAP'a yüklenecek dosya VERMEZ
  * (bkz. uyap/uyap-file-gate.ts). Her yanıtın son nedeni bu genel kapıdır.
  */
+/** Uyarılar ve ilk müvekkil, aynı anda eklenen satırlarda da hep aynı sırayla gelir. */
+const ADDED_ORDER = [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
+
 @Injectable()
 export class UyapExportService {
   constructor(
@@ -145,13 +148,14 @@ export class UyapExportService {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        caseClients: { include: { client: true } },
+        caseClients: { orderBy: ADDED_ORDER, include: { client: true } },
         debtors: {
           where: { lifecycleStatus: 'ACTIVE' },
+          orderBy: ADDED_ORDER,
           include: { debtor: true },
         },
-        dues: true,
-        claimItems: true,
+        dues: { orderBy: ADDED_ORDER },
+        claimItems: { orderBy: [{ sortOrder: 'asc' }, ...ADDED_ORDER] }, // takip talebiyle aynı sıra
         caseInstruments: { select: { id: true } },
       },
     });
@@ -308,11 +312,11 @@ export class UyapExportService {
     const cases = await this.prisma.case.findMany({
       where,
       include: {
-        caseClients: { include: { client: true } },
+        caseClients: { orderBy: ADDED_ORDER, include: { client: true } },
         debtors: { where: { lifecycleStatus: 'ACTIVE' } },
       },
       take: limit,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
 
     const result = cases.map(c => ({

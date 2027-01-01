@@ -1962,7 +1962,7 @@ export class CollectionService {
       include: {
         allocations: true,
       },
-      orderBy: { date: "desc" },
+      orderBy: [{ date: "desc" }, { id: "desc" }],
     });
   }
 

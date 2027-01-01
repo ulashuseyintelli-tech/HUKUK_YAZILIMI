@@ -48,7 +48,7 @@ describe('C2-I08 E2 — uyap-xml creditor address parity', () => {
     const include = prisma.case.findFirst.mock.calls[0][0].include;
     expect(include.caseClients.include.client.include.addresses).toEqual({
       where: { isCurrent: true },
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
   });
 });

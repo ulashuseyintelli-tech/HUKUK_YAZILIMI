@@ -105,7 +105,7 @@ export class CaseDebtorService {
         },
         selectedAddress: addressRows(true),
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
     return caseDebtors.map((row) => withCaseDebtorAddressFields(row));
   }
