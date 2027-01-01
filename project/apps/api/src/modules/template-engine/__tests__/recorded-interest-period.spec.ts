@@ -107,6 +107,9 @@ describe('kayıtlı işlemiş faizin dönemi belgelerde', () => {
     ["15/11/2026'dan itibaren işlemiş faiz", ' (bitiş: 15.12.2026)', ''],
     ['15 Kasım 2026 - 15 Aralık 2026 arası işlemiş faiz', '', ''],
     ['2026-11-15 ile 2026-12-15 arasında işlemiş faiz', '', ''],
+    ['15.12.2026 tarihi itibarıyla işlemiş faiz', ' (başlangıç: 15.11.2026)', ' (başlangıç: 15.11.2026)'],
+    ['15.11.2026 temerrüt tarihinden itibaren işlemiş faiz', ' (bitiş: 15.12.2026)', ''],
+    ['İşlemiş faiz (15.11.2026 - takip tarihi)', ' (bitiş: 15.12.2026)', ''],
     ['15.12.2026 tarihine kadar işlemiş faiz', ' (başlangıç: 15.11.2026)', ' (başlangıç: 15.11.2026)'],
     ['01.10.2026 tarihli faturanın işlemiş faizi', ' (15.11.2026 - 15.12.2026)', ' (başlangıç: 15.11.2026)'],
     ['15.11.2026 tarihli faturanın işlemiş faizi', ' (15.11.2026 - 15.12.2026)', ' (başlangıç: 15.11.2026)'],
@@ -120,6 +123,8 @@ describe('kayıtlı işlemiş faizin dönemi belgelerde', () => {
   });
 
   it.each([
+    '01.10.2026 vade tarihinden itibaren işlemiş faiz', '01.10.2026 temerrüt tarihinden itibaren işlemiş faiz', 'İşlemiş faiz (01.10.2026 - takip tarihi)',
+    '10.12.2026 tarihi itibariyle işlemiş faiz',
     'İşlemiş faiz (01.10.2026 tarihinden itibaren)', "1.10.2026'dan itibaren işlemiş faiz", '1 Ekim 2026 tarihinden itibaren işlemiş faiz', 'İşlemiş faiz, başlangıç: 01/10/2026',
     'İşlemiş faiz (01.10.2026)', '01.10.2026 - 15.12.2026 arası işlemiş faiz', '01.10.2026 ile 15.12.2026 tarihleri arasında işlemiş faiz', 'İşlemiş faiz (2026-10-01 - 2026-12-15)',
     '15.11.2026 - 01.12.2026 arası işlemiş faiz', '01.12.2026 tarihine kadar işlemiş faiz',

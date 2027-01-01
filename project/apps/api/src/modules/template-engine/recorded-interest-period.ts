@@ -25,9 +25,11 @@ export function recordedInterestPeriod(type: string, row: RecordedRow, filingDat
 const MONTHS = ['ocak', 'şubat', 'mart', 'nisan', 'mayıs', 'haziran', 'temmuz', 'ağustos', 'eylül', 'ekim', 'kasım', 'aralık'];
 const WRITTEN_DAY = new RegExp(`(?<!\\d)(?:(\\d{4})-(\\d{2})-(\\d{2})|(\\d{1,2})[./-](\\d{1,2})[./-](\\d{4}|\\d{2})|(\\d{1,2}) (${MONTHS.join('|')}) (\\d{4}))(?!\\d)`, 'g');
 const OF_DOCUMENT = /^(?: [a-zçğıöşü]{1,12})? (?:tarihli|vadeli|günlü)/;
-const STARTS_AFTER = /^(?:['’][dt][ae]n| tarihinden| gününden| tarihi itibar| itibaren)(?! önce)/;
+/** "vade / temerrüt tarihinden itibaren" ve "(gün - takip tarihi)" da başlangıç söyler. */
+const STARTS_AFTER = /^(?:(?:['’][dt][ae]n| tarihinden| gününden| itibaren)(?! önce)|(?: [a-zçğıöşü]{1,12}){1,2} (?:tarihinden|gününden) itibaren| ?[-–—] ?(?:takip|dava) (?:tarihi|günü))/;
 const STARTS_BEFORE = /başla(?:ngıç|ngıcı|ma)(?: tarihi| günü)? ?[:=(]? ?$/;
-const ENDS_AFTER = /^(?:['’]y?[ae](?![a-zçğıöşü])| tarihine| gününe| kadar)/;
+/** "… tarihi itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; başka "itibarıyla" yazımlarının rolü belirsizdir. */
+const ENDS_AFTER = /^(?:(?: tarihi| günü)? itibar[ıi]yl[ae] işlemiş|['’]y?[ae](?![a-zçğıöşü])| tarihine| gününe| kadar)/;
 const ENDS_BEFORE = /bitiş(?:i)?(?: tarihi| günü)? ?[:=(]? ?$/;
 
 /** Açıklamanın faiz dönemi olarak söylediği günler. Belge günü ("… tarihli fatura") ve rolü anlaşılmayan gün dönem sayılmaz. */
