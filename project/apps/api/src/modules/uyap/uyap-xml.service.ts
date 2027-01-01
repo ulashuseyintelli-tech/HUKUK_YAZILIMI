@@ -18,6 +18,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
 import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { describeWithInterestPeriod } from '../template-engine/recorded-interest-period';
 import { filingInterestStartOf, requireFilingInterest, type FilingInterestStart } from '../template-engine/filing-claims';
 import type { CaseInstrument, ClaimItemType, DueType } from '@prisma/client';
 import {
@@ -285,7 +286,7 @@ export class UyapXmlService {
       kalemleri.push({
         itemType: ci.itemType,
         kaynak: (caseRecord.dues ?? []).find((due: any) => due.id === dueSyncSourceDueId(ci.metadata))?.type,
-        aciklama: ci.description || 'Alacak',
+        aciklama: describeWithInterestPeriod(ci.description || 'Alacak', ci.itemType, ci, filingDayOf(caseRecord.caseDate ?? caseRecord.startDate)),
         tutar: Number(ci.demandedAmount ?? ci.amount) || 0,
         paraKodu: this.paraKoduOf(ci.currency),
         belgeId: ci.instrumentId || undefined,

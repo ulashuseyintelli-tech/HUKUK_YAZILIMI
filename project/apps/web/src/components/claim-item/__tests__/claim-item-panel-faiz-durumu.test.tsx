@@ -84,6 +84,19 @@ afterEach(() => {
 });
 
 describe("ClaimItemPanel — faiz durumu ve başlangıç dayanağı", () => {
+  it("işlemiş faiz satırı dönemini yazar; yalnız başlangıç kayıtlıysa onu söyler", async () => {
+    const satir = (id: string, ek: object) => ({ id, itemType: "PRE_INTEREST", amount: 250.25, currency: "TRY", description: `Sentetik faiz ${id}`, status: "ACTIVE", isCalculated: false, interestStartDate: "2026-11-15T00:00:00.000Z", ...ek });
+    const onceki = ITEMS.splice(0, ITEMS.length, satir("yalniz-baslangic", {}) as never, satir("donemli", { interestEndDate: "2026-12-15T00:00:00.000Z" }) as never);
+    try {
+      render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
+      await screen.findByText("Alacak Kalemleri (2)");
+      expect(screen.getByTestId("claim-item-interest-period-yalniz-baslangic").textContent).toBe("Başlangıç: 15.11.2026");
+      expect(screen.getByTestId("claim-item-interest-period-donemli").textContent).toBe("15.11.2026 - 15.12.2026");
+    } finally {
+      ITEMS.splice(0, ITEMS.length, ...onceki);
+    }
+  });
+
   it("satır kayıtlı durumu yazar: belirlenmedi; işliyorsa başlangıç ve dayanak", async () => {
     render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
     await screen.findByText(`Alacak Kalemleri (${ITEMS.length})`);

@@ -687,9 +687,10 @@ export function ClaimItemPanel({
                           {item.interestRate != null ? `%${item.interestRate} ` : ''}{interestLabel}
                         </span>
                       )}
-                      {item.interestStartDate && item.interestEndDate && (
-                        <span className="text-xs text-orange-600">
-                          {new Date(item.interestStartDate).toLocaleDateString("tr-TR")} - {new Date(item.interestEndDate).toLocaleDateString("tr-TR")}
+                      {/* İşlemiş faizin yalnız başlangıcı kayıtlı olabilir; öteki kalemde başlangıç faiz durumunun yanında yazar */}
+                      {item.interestStartDate && (item.interestEndDate || item.itemType.endsWith("INTEREST")) && (
+                        <span className="text-xs text-orange-600" data-testid={`claim-item-interest-period-${item.id}`}>
+                          {item.interestEndDate ? "" : "Başlangıç: "}{[item.interestStartDate, item.interestEndDate].flatMap((day) => (day ? [new Date(day).toLocaleDateString("tr-TR")] : [])).join(" - ")}
                         </span>
                       )}
                       {(() => {

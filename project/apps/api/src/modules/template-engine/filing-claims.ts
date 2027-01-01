@@ -19,6 +19,7 @@ import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adap
 import {
   computeTemplateTotals,
   getClaimItemTypeLabel,
+  isInterestClaimType,
   isKambiyoKind,
   isTemplateEligibleClaimItem,
   resolveProceedingSelection,
@@ -30,6 +31,7 @@ import {
 import type { FilingEngine } from './filing-output-gates';
 import { fxStatementOf, isConvertingForm, isForeignCurrency } from './fx-claim-output';
 import { itemDemandsInterest } from './interest-rate-gate';
+import { withRecordedInterestPeriod } from './recorded-interest-period';
 import { claimedInterestStart, everyInterestDemand, itemInterestDemands, resolveTemplateInterest, type ItemInterestDemand, type TemplateInterestInfo } from './template-interest-info';
 
 export interface FilingClaimItem {
@@ -41,6 +43,8 @@ export interface FilingClaimItem {
   interestType?: string;
   interestAmount?: number;
   interestStartDate?: string;
+  /** Yalnız işlemiş faiz satırında: tutarın ait olduğu dönemin sonu. */
+  interestEndDate?: string;
 }
 
 export interface FilingClaims {
@@ -76,7 +80,7 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
   const rawClaimItems = hasClaimItemRecords ? eligibleClaimItems : (caseRecord.dues?.length > 0 ? caseRecord.dues : []);
   // Kaleme yazılmamış tür yalnız dosyada açıkça seçilmişse dosyanınkidir; hesap motorunun kuralıyla aynı
   const chosen = isExplicitCaseInterestType(caseRecord.metadata) && !caseInterestTypeChoiceRequired(caseRecord) ? caseRecord.interestType || undefined : undefined;
-  const claimItems: FilingClaimItem[] = rawClaimItems.map((item: any) => ({
+  const claimItems: FilingClaimItem[] = rawClaimItems.map((item: any) => withRecordedInterestPeriod({
     // G1: kaynak ClaimItem ise alan `itemType`, Due ise `type`. İkisini de tanı,
     // yoksa tüm kalemler PRINCIPAL'a yığılır (faiz/masraf 0 → yanlış belge).
     type: item.type || item.itemType || 'PRINCIPAL',
@@ -90,7 +94,8 @@ export function filingClaimsOf(caseRecord: any): FilingClaims {
     interestType: recordedTypeName(item) ?? chosen,
     interestAmount: item.interestAmount ? Number(item.interestAmount) : undefined,
     interestStartDate: item.interestStartDate?.toISOString().split('T')[0],
-  }));
+    interestEndDate: isInterestClaimType(item.type || item.itemType) ? item.interestEndDate?.toISOString().split('T')[0] : undefined,
+  }, filingDate));
 
   // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
   if (!hasClaimItemRecords && claimItems.length === 0 && caseRecord.principalAmount) {

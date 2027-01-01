@@ -71,6 +71,7 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
 import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filingInterestOf, readFilingSelection, type FilingInterestLine } from './filing-claims';
+import { withRecordedInterestPeriod } from './recorded-interest-period';
 import type { PrintedClaimAmounts } from './payment-order-parity';
 import { assertNoInterestOnInterest, DRAFT_ACCRUED_INTEREST_NOTICE } from './accrued-interest';
 import { PREVIEW_NOTICE, previewWordHeader, withPdfPreviewMark, withWordWatermark } from './approval-preview';
@@ -274,6 +275,7 @@ export interface TemplateData {
     interestType?: string; 
     interestAmount?: number;
     interestStartDate?: string;
+    interestEndDate?: string;
   }>;
   totals: { principal: number; interest: number; fees: number; total: number; currency: string };
   // K3-L Faz 2 (owner kararı 2026-09-30): takip yolu YALNIZ açıkça seçilmiş kayıttan; dosya/enstrüman türünden
@@ -2484,7 +2486,8 @@ Borçlu: ............................    Yediemin: .............................
    */
   private normalizeClientDraft(data: TemplateData): TemplateData {
     const { cekFormationPreview, ...rest } = data;
-    return normalizeClientTemplateData(rest, this.resolveServerDraftPenalty(cekFormationPreview)) as TemplateData;
+    const draft = normalizeClientTemplateData(rest, this.resolveServerDraftPenalty(cekFormationPreview));
+    return { ...draft, claimItems: draft.claimItems.map((item) => withRecordedInterestPeriod(item, data.filingDate)) };
   }
 
   /**
