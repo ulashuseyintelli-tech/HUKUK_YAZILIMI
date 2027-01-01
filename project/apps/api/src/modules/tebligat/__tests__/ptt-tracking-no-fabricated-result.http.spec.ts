@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
+import { AllExceptionsFilter } from '../../error-log/filters/all-exceptions.filter';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { PTT_TRACKING_UNAVAILABLE, PttTrackingService } from '../ptt-tracking.service';
 import { TebligatController } from '../tebligat.controller';
@@ -14,6 +15,7 @@ import { UetsService } from '../uets.service';
 describe('PTT barkod sorgusu — bağlantı yokken sonuç uydurulmaz', () => {
   let app: INestApplication;
   const touched: string[] = [];
+  const errorLog: unknown[] = [];
   const tebligat = new Proxy({}, {
     get: (_, key) => (typeof key === 'symbol' || key === 'then' || /^on|^before/.test(key) ? undefined : () => { touched.push(key); return {}; }),
   });
@@ -30,12 +32,13 @@ describe('PTT barkod sorgusu — bağlantı yokken sonuç uydurulmaz', () => {
     }).compile();
     app = module.createNestApplication();
     app.useLogger(false);
+    app.useGlobalFilters(new AllExceptionsFilter({ log: async (entry: unknown) => { errorLog.push(entry); } } as never, { shouldPersist: () => false } as never));
     await app.init();
   });
   afterAll(async () => { await app?.close(); });
 
   const expectRefusal = (res: request.Response) => {
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(409);
     expect(res.body.code).toBe(PTT_TRACKING_UNAVAILABLE);
     expect(res.body.message).toContain('PTT sorgusu yapılamadı');
     expect(JSON.stringify(res.body)).not.toMatch(/TESLIM|ALICI|KONUTTA|ISYERI|ISTANBUL|DAGITIM|mappedResult|deliveryDate|recipientName/);
@@ -51,6 +54,9 @@ describe('PTT barkod sorgusu — bağlantı yokken sonuç uydurulmaz', () => {
       expectRefusal(await request(app.getHttpServer()).post('/tebligat/ptt-track-bulk').send({ barcodeNos }));
     }
   });
+
+  // Bağlantının kurulu olmaması beklenen durumdur: düğmeye her basış hata günlüğünü doldurup gerçek hataları gizlemez
+  it('ret, sunucu hatası olarak hata günlüğüne yazılmaz', () => expect(errorLog).toEqual([]));
 
   it('ret sırasında tebligat kaydına dokunulmaz', () => expect(touched).toEqual([]));
 });

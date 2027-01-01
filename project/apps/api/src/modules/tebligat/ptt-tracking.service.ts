@@ -1,4 +1,4 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { TebligatPttResult } from './dto/tebligat.dto';
 
 export interface PttTrackingResult {
@@ -21,7 +21,8 @@ export interface PttTrackingEvent {
 }
 
 export const PTT_TRACKING_UNAVAILABLE = 'PTT_TRACKING_UNAVAILABLE';
-const pttTrackingUnavailable = () => new ServiceUnavailableException({
+/** 409: bağlantının kurulu olmaması beklenen durumdur; 5xx olsaydı her sorgu hata günlüğüne sunucu hatası yazardı. */
+const pttTrackingUnavailable = () => new ConflictException({
   code: PTT_TRACKING_UNAVAILABLE,
   message: 'PTT sorgusu yapılamadı: PTT bağlantısı henüz kurulu değil. Tebligat kaydı değiştirilmedi; sonucu PTT’nin kendi sayfasından kontrol edip elle girin.',
 });
