@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 import { Badge } from "@hukuk/ui";
+import { caseTextMatches, nameMatches } from "@/lib/case-list-search";
 import { api } from "@/lib/api";
 import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
 import { bulkAssignResponsible, type BulkAssignResult } from "@/lib/bulk-assign-responsible";
@@ -1324,17 +1325,11 @@ export default function CasesPage() {
     fetchCases();
   }, [filters.status, filters.caseType, filters.includeArchived, filters.noOwner, filters.legalResponsibleMissing, ownerFilter, urlClientId]);
 
+  const searchText = filters.search.trim();
+  // Ortak alacaklının adı satırda gelmez; yüklenmiş müvekkil listesinden bulunur
+  const searchedClientIds: string[] = searchText ? clients.filter((client) => nameMatches(client, searchText)).map((client) => client.id) : [];
   const filteredCases = cases.filter((c) => {
-    if (filters.search) {
-      const searchLower = filters.search.toLowerCase();
-      const matchesSearch = 
-        c.fileNumber.toLowerCase().includes(searchLower) ||
-        c.executionFileNumber?.toLowerCase().includes(searchLower) ||
-        c.client?.name?.toLowerCase().includes(searchLower) ||
-        c.client?.displayName?.toLowerCase().includes(searchLower) ||
-        c.debtors?.some((d) => d.debtor.name.toLowerCase().includes(searchLower));
-      if (!matchesSearch) return false;
-    }
+    if (searchText && !caseTextMatches(c, searchText) && !caseBelongsToAnyClient(c, searchedClientIds)) return false;
     if (filters.city.length > 0 && !filters.city.includes(c.executionOffice?.city || '')) return false;
     if (filters.executionOfficeId.length > 0 && !filters.executionOfficeId.includes(c.executionOffice?.id || '')) return false;
     if (filters.clientId.length > 0 && !caseBelongsToAnyClient(c, filters.clientId)) return false;

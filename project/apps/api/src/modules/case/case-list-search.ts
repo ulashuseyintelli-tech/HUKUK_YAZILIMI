@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { CLIENT_CASE_MEMBERSHIP_ROLES } from '../client/client-case-membership';
 
 /** ILIKE'ta özel anlamı olan karakterler yazıldığı gibi aranır. */
 const literal = (text: string): string => text.replace(/[\\%_]/g, '\\$&');
@@ -12,7 +13,7 @@ function spellings(text: string): string[] {
 }
 
 /**
- * Dosya listesinin arama süzgeci: büro dosya numarası, icra dosya numarası, müvekkil adı ve borçlu adı. Boş arama süzgeç değildir (null);
+ * Dosya listesinin arama süzgeci: büro dosya numarası, icra dosya numarası, müvekkil (ortak alacaklı dahil) ve borçlu adı. Boş arama süzgeç değildir (null);
  * metin olmayan arama 400. Yetki üretmez: çağıran büro ve görünüm kapsamıyla birlikte (AND) uygular.
  *
  * <remarks>Çağrıldığı yerler: CaseService.findAll() → GET /cases?search= (üst arama kutusu, dosya karşılaştırma / bağlama / birleştirme)</remarks>
@@ -25,10 +26,12 @@ export function caseListSearchWhere(search: unknown): Prisma.CaseWhereInput | nu
   return {
     OR: spellings(text).flatMap((value): Prisma.CaseWhereInput[] => {
       const contains = { contains: value, mode: 'insensitive' as const };
+      const clientName = { OR: [{ name: contains }, { displayName: contains }] };
       return [
         { fileNumber: contains },
         { executionFileNumber: contains },
-        { client: { is: { OR: [{ name: contains }, { displayName: contains }] } } },
+        { client: { is: clientName } },
+        { caseClients: { some: { role: { in: [...CLIENT_CASE_MEMBERSHIP_ROLES] }, client: clientName } } },
         { debtors: { some: { debtor: { name: contains } } } },
       ];
     }),

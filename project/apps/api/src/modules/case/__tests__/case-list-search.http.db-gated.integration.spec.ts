@@ -39,6 +39,10 @@ if (process.env.CI && !url) throw new Error("Case list search requires TEST_DATA
     flag.on();
     const client = await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", name: "IŞIKLI İNŞAAT LTD", displayName: "Işıklı Yapı" } as never });
     await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, executionFileNumber: "2026/77743" } });
+    for (const [key, role, name] of [["c3", "ORTAK_ALACAKLI", "Ortakgil Sentetik"], ["c4", "BORCLU", "Ortakgil Başka Rol"]] as const) {
+      const co = await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", name, displayName: `${name} İşletmesi` } as never });
+      await db.caseClient.create({ data: { caseId: w.c[key], clientId: co.id, role } as never });
+    }
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: "Çiğdem Örnekgil", identityNo: "10000000146" } as never });
     await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "ASIL_BORCLU" } });
     await db.case.update({ where: { id: w.c.c5 }, data: { executionFileNumber: "2026_50%" } });
@@ -59,6 +63,10 @@ if (process.env.CI && !url) throw new Error("Case list search requires TEST_DATA
     ] as Array<[string, string[]]>) {
       expect([text, await search(text)]).toEqual([text, expected]);
     }
+  });
+
+  it("ortak alacaklının adıyla da bulunur; alacaklı rolü dışındaki bağ dosyayı getirmez", async () => {
+    for (const text of ["Ortakgil", "ORTAKGİL SENTETİK", "sentetik işletmesi"]) expect([text, await search(text)]).toEqual([text, ["c3"]]);
   });
 
   it("boş arama süzgeç değildir; arama başka süzgeç ve sayfalamayla birlikte çalışır", async () => {
