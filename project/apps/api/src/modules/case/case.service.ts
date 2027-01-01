@@ -6694,10 +6694,10 @@ export class CaseService {
     const kalemTuru = firstDue?.type || 
       (caseData.type === 'CHECK' ? 'CEK' : caseData.type === 'BOND' ? 'SENET' : 'ASIL_ALACAK');
 
-    // 3. Faiz hesabı - şimdilik basit hesaplama
-    // TODO: interest-engine entegrasyonu tamamlandığında aktif edilecek
-    const takipOncesiFaiz = 0;
-    const takipSonrasiFaiz = 0;
+    // 3. Faiz burada hesaplanmaz: null "hesaplanmadı"dır, 0 değildir; aşağıdaki toplamlar faizsizdir. Ekranın okuduğu faizi
+    // getCalculationSummary() motor hesabından yazar.
+    const takipOncesiFaiz: number | null = null;
+    const takipSonrasiFaiz: number | null = null;
     const faizSegmentleri = { takipOncesi: [] as any[], takipSonrasi: [] as any[] };
 
     // 4. Çek tazminatı ve komisyon
@@ -6725,7 +6725,7 @@ export class CaseService {
     const komisyon = recordedCommission((caseData as any).claimItems ?? [], caseData.currency);
 
     // 5. Takip tutarı
-    const takipTutari = asilAlacak + tazminat + komisyon + takipOncesiFaiz;
+    const takipTutari = asilAlacak + tazminat + komisyon;
 
     // 6–8. Harç, masraf, tahsil harcı ve vekâlet ücreti: tarifeden (S42); tarife yoksa null
     const tarifeGirdisi: EnforcementCostInput = {
@@ -6787,7 +6787,7 @@ export class CaseService {
       };
 
     // 10. Toplamlar
-    const toplamBorc = icraMasraflari === null || vekaletUcreti === null ? null : takipTutari + icraMasraflari + vekaletUcreti + takipSonrasiFaiz;
+    const toplamBorc = icraMasraflari === null || vekaletUcreti === null ? null : takipTutari + icraMasraflari + vekaletUcreti;
     const sonBorc = toplamBorc === null || pesinHarcHaricTahsilHarci === null ? null : toplamBorc + pesinHarcHaricTahsilHarci;
     const kalanBorc = sonBorc === null ? null : sonBorc - toplamTahsilat;
     const legacyCurrency = String(caseData.currency || "TRY");

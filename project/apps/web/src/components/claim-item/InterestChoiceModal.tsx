@@ -13,6 +13,8 @@ interface Karsilastirma {
   asOfDate: string;
   reason: string | null;
   rateKindRequired: boolean;
+  /** Önceki seçimin kaydında sözleşmedeki asıl oran yazılı değil. */
+  contractRateUnknown?: boolean;
   alternatives: Hesap[];
   difference: number | null;
 }
@@ -34,6 +36,7 @@ export function InterestChoiceModal(props: ModalProps) {
   const [oranTuru, setOranTuru] = useState("");
   const [gerekce, setGerekce] = useState("");
   const [kaynak, setKaynak] = useState("");
+  const [sozlesmeDenetlendi, setSozlesmeDenetlendi] = useState(false);
   useEffect(() => {
     let gecerli = true;
     api.get(`/claim-items/${item.id}/interest-alternatives`)
@@ -50,6 +53,7 @@ export function InterestChoiceModal(props: ModalProps) {
     if (!veri) return okumaHatasi ?? "Hesaplar henüz okunmadı.";
     if (!veri.kind) return veri.reason ?? "Bu kalemde seçilecek ikinci hesap yok.";
     if (!secilen) return "Uygulanacak hesabı seçin.";
+    if (veri.contractRateUnknown && !sozlesmeDenetlendi) return "Sözleşmedeki oranı denetleyin ve denetlediğinizi işaretleyin.";
     if (sinir && !ticari) return "İşin iki tarafın da ticari işletmesiyle ilgili olup olmadığını seçin.";
     if (veri.rateKindRequired && !tur) return "Yazılı oranın akdi faiz mi temerrüt faizi mi olduğunu seçin.";
     if (gerekce.trim().length < 10) return "Seçimin gerekçesini yazın (en az 10 karakter).";
@@ -86,6 +90,15 @@ export function InterestChoiceModal(props: ModalProps) {
             ))}
             <p className="mt-1 flex justify-between border-t pt-1 text-xs"><span>En yüksek ile en düşük arasındaki fark</span><span className="font-medium tabular-nums">{tl(veri.difference)}</span></p>
           </fieldset>
+          {veri.contractRateUnknown && (
+            <div className="space-y-1 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+              <p>Önceki seçimin kaydında sözleşmedeki asıl oran yazılı değil; kalemdeki oran sözleşmedekinden düşük olabilir. Sözleşmeyi denetleyin. Sözleşmede daha yüksek oran yazılıysa bu pencereyi kapatıp önce kalemin oranını düzeltin.</p>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={sozlesmeDenetlendi} onChange={(e) => setSozlesmeDenetlendi(e.target.checked)} />
+                Sözleşmedeki oranı denetledim
+              </label>
+            </div>
+          )}
           {sinir && (
             <>
               <label htmlFor={`${id}-ticari`} className="block text-xs">

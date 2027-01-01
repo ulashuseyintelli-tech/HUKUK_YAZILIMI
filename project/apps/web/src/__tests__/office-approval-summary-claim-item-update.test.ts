@@ -67,6 +67,10 @@ describe("kalem alanı değişikliği özeti", () => {
       "Avukatın faiz seçimi": "Boş → Kanuni sınırdaki oran seçildi; 01.07.2025 gününe kadar faiz: Sözleşmedeki yazılı oran 60000 TL, Kanuni sınırdaki oran hesaplanamadı; iş iki tarafın ticari işi değil; yazılı oran: Temerrüt faizi; gerekçe: Sentetik gerekçe metni (Sözleşme m.7)",
     });
     expect(projectClaimItemUpdate(intent({ interestChoice: { ...choice, chosen: "BASKA" } }), {}).kind).toBe("unsafe");
+    const text = (over: Record<string, unknown>) => values(projectClaimItemUpdate(intent({ interestChoice: { ...choice, ...over } }), {}))["Avukatın faiz seçimi"];
+    expect(text({ contractRatePercent: 13.75 })).toContain("sözleşmedeki asıl oran: %13,75;");
+    expect(text({ contractRateSchedule: [{ kind: "AKDI", validFrom: "2025-01-01", validTo: null, annualRatePercent: 20, sourceReference: "Sentetik m.4" }] })).toContain("sözleşmedeki asıl oran: Akdi faiz 01.01.2025 – bitiş yok: %20 (Sentetik m.4);");
+    expect(text({ chosen: "KAYITLI_ORAN" })).toMatch(/Kayıtlı oran \(önceki seçim\) seçildi.*sözleşmedeki asıl oran kayıtta yazılı değil/);
   });
 
   it("ilam faizinin dayanağı önce → sonra yazılır", () => {

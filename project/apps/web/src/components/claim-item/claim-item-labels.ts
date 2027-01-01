@@ -118,6 +118,7 @@ export const INTEREST_CHOICE_LABELS: Record<string, string> = {
   AVANS: "Avans faizi",
   YAZILI_ORAN: "Sözleşmedeki yazılı oran",
   SINIR_ORANI: "Kanuni sınırdaki oran",
+  KAYITLI_ORAN: "Kayıtlı oran (önceki seçim)",
 };
 
 /** TTK m.1530 koşul kaydındaki seçimler (sunucu: ttk1530-terms.ts). */

@@ -216,9 +216,11 @@ describeWithDisposableDb('ClaimItem oran çizelgesi / ödeme çevrimi — HTTP +
       await prisma.claimItem.updateMany({ where: { caseId: f.caseId, itemType: 'INTEREST' }, data: { status: 'CANCELLED' } });
       expect(await skipped()).toBe(bothMerchants ? null : 'INTEREST_UNRESOLVED');
       if (!bothMerchants) {
+        // Sözleşmedeki asıl oran (%20) önceki sınır seçimiyle kaybolmaz; yeni sınırın (%36) içinde olduğundan seçilebilir
+        expect((await read(f)).body.data).toMatchObject({ contractRateUnknown: false, alternatives: [{ code: 'YAZILI_ORAN', ratePercent: 20, interest: 2_922.37 }, { code: 'KAYITLI_ORAN', ratePercent: 13.5, interest: 1_972.6 }], difference: 949.77 });
         const renewed = await approve(f, { interestChoice: { ...reasoned, chosen: 'YAZILI_ORAN', bothMerchants, rateKind: 'AKDI' } });
-        expect(renewed.after.interestChoice).toMatchObject({ measuredOn: '2025-06-01', legalRatePercent: 24 });
-        expect([Number(renewed.after.interestRate), await skipped()]).toEqual([13.5, null]);
+        expect(renewed.after.interestChoice).toMatchObject({ measuredOn: '2025-06-01', legalRatePercent: 24, contractRatePercent: 20 });
+        expect([Number(renewed.after.interestRate), await skipped()]).toEqual([20, null]);
       }
       await prisma.claimItem.updateMany({ where: { caseId: f.caseId, itemType: 'INTEREST' }, data: { status: 'ACTIVE' } });
       await prisma.claimItem.update({ where: { id: f.claimItemId }, data: { interestRate: 20 } });

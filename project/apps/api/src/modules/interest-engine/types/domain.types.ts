@@ -124,7 +124,7 @@ export const ClaimBucketSchema = z.object({
   interestChoice: z
     .object({
       kind: z.enum(['TTK1530_AVANS', 'TBK_SINIR']),
-      chosen: z.enum(['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI']),
+      chosen: z.enum(['TTK_1530', 'AVANS', 'YAZILI_ORAN', 'SINIR_ORANI', 'KAYITLI_ORAN']),
       bothMerchants: z.boolean().nullable(),
       rateKind: z.enum(['AKDI', 'TEMERRUT']).nullable(),
       maxRatePercent: z.number().nullable(),

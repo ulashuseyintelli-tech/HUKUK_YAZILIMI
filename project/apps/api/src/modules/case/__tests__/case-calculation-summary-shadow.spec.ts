@@ -152,6 +152,9 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
     // Tanı karşılaştırmasının eski tarafı motora bağlanmadan önceki tutarlardır
     const legacy = await service.getLegacyCalculationSummary('tenant-1', 'case-1', '2026-06-21');
     expect(legacy.asilAlacak).toBe(1000);
+    // Bu yol faizi hesaplamaz: 0 değil null; karşılaştırma da onu 0 TL faiz saymaz
+    expect(legacy).toMatchObject({ takipOncesiFaiz: null, takipSonrasiFaiz: null });
+    expect((legacy.canonicalCompatibility as any).parity.entries.find((entry: any) => entry.field === 'takipSonrasiFaiz')).toMatchObject({ legacyAmount: null, status: 'NOT_COMPARABLE' });
     expect(legacy.sonBorc).toBeCloseTo(3395.5, 2); // 1.000 + masraf 1.355 + vekâlet ücreti 1.000 (asıl alacağı geçemez) + tahsil harcı 40,50
     expect(legacy.kalanBorc).toBe(legacy.sonBorc);
 

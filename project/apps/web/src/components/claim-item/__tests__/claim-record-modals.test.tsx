@@ -197,6 +197,35 @@ describe("faiz karşılaştırması (S23)", () => {
     }));
   });
 
+  it("yeniden seçimde sözleşmenin asıl oranı ile kayıtlı oran ayrı adla ve farkıyla görünür", async () => {
+    cevap({ ...SINIR, contractRateUnknown: false, difference: 18330.56, alternatives: [hesap("YAZILI_ORAN", 56401.72, null, 20), hesap("KAYITLI_ORAN", 38071.16, null, 13.5)] });
+    await ac("sozlesme", "Faiz karşılaştırması");
+    expect(await screen.findByLabelText(/^Sözleşmedeki yazılı oran, en çok %20/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Kayıtlı oran \(önceki seçim\), en çok %13,5/)).toBeInTheDocument();
+    expect(screen.getByText("18.330,56 TL")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Sözleşmedeki oranı denetledim/ })).toBeNull();
+  });
+
+  it("asıl oranı yazılmamış eski kayıtta oran sözleşme oranı diye gösterilmez; sözleşme denetlenmeden gönderilmez", async () => {
+    cevap({ ...SINIR, contractRateUnknown: true, difference: 0, alternatives: [hesap("KAYITLI_ORAN", 38071.16, null, 13.5)] });
+    await ac("sozlesme", "Faiz karşılaştırması");
+    fireEvent.click(await screen.findByLabelText(/^Kayıtlı oran \(önceki seçim\), en çok %13,5/));
+    expect(screen.queryByText(/Sözleşmedeki yazılı oran/)).toBeNull();
+    expect(screen.getByText(/sözleşmedeki asıl oran yazılı değil/)).toBeInTheDocument();
+    yaz(/ticari işletmesiyle ilgili mi/, "HAYIR");
+    yaz("Yazılı oranın türü", "AKDI");
+    yaz("Gerekçe", "Sentetik uzun gerekçe");
+    yaz(/^Dayanak/, "Sözleşme m.7");
+    gonder();
+    await hata("Sözleşmedeki oranı denetleyin");
+    expect(m.put).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Sözleşmedeki oranı denetledim/ }));
+    gonder();
+    await waitFor(() => expect(m.put).toHaveBeenCalledWith("/claim-items/sozlesme", {
+      interestChoice: { chosen: "KAYITLI_ORAN", reason: "Sentetik uzun gerekçe", sourceReference: "Sözleşme m.7", bothMerchants: false, rateKind: "AKDI" },
+    }));
+  });
+
   it("hesaplanamayan tutar sıfır gösterilmez; ikinci hesap yoksa nedeni yazılır; öbür türlerde düğme yoktur", async () => {
     cevap({ ...TTK, difference: null, alternatives: [hesap("TTK_1530", null), hesap("AVANS", 777.43)] });
     await ac("ttk", "Faiz karşılaştırması");

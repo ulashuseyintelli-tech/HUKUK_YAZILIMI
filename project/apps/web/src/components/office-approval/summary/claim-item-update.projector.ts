@@ -115,11 +115,17 @@ function interestChoiceText(value: unknown): string {
   });
   const rateKind = value.rateKind == null ? "" : RATE_KIND_LABELS[String(value.rateKind)];
   if (rateKind === undefined) throw new UnknownValue();
+  const contractRate = !isEmpty(value.contractRateSchedule)
+    ? recordRows("rateSchedule", value.contractRateSchedule)
+    : value.contractRatePercent != null
+      ? `%${trNumber(value.contractRatePercent)}`
+      : null;
   return [
     `${label(value.chosen)} seçildi`,
     `${trDay(value.asOfDate)} gününe kadar faiz: ${compared.join(", ")}`,
     ...(typeof value.bothMerchants === "boolean" ? [value.bothMerchants ? "iş iki tarafın da ticari işletmesiyle ilgili" : "iş iki tarafın ticari işi değil"] : []),
     ...(rateKind ? [`yazılı oran: ${rateKind}`] : []),
+    ...(contractRate ? [`sözleşmedeki asıl oran: ${contractRate}`] : value.chosen === "KAYITLI_ORAN" ? ["sözleşmedeki asıl oran kayıtta yazılı değil"] : []),
     `gerekçe: ${value.reason} (${value.sourceReference})`,
   ].join("; ");
 }

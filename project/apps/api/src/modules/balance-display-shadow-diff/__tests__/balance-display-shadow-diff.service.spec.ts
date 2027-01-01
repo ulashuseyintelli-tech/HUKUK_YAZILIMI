@@ -990,6 +990,17 @@ describe('BalanceDisplayShadowDiffService', () => {
     },
   );
 
+  it('eski özet faizi hesaplamadıysa 0 TL gösterilmez; fark ve kesme engeli sürer', async () => {
+    const { service } = makeService(legacySummary({ takipOncesiFaiz: null, takipSonrasiFaiz: null }));
+
+    const report = await service.compare('tenant-1', 'case-1', '2026-06-24', GENERATED_AT);
+
+    expect(report.totals.legacy?.interestAmount).toBeNull();
+    expect(report.totals.diffs.find((diff) => diff.code === 'INTEREST_DELTA')).toMatchObject({ legacyAmount: null, status: 'CANONICAL_ONLY' });
+    expect(report.comparability.warnings.map((warning) => warning.code)).toContain('LEGACY_INTEREST_STUB_OR_EMPTY');
+    expect(report.cutoverReadiness.blockers).toContain('INTEREST_DELTA');
+  });
+
   it('currency mismatch varsa amount comparison yapmaz ve RED blocker döner', async () => {
     const { service } = makeService(legacySummary({ currency: 'USD' }));
 
