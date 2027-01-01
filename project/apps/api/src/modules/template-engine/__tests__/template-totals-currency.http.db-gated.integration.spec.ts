@@ -369,7 +369,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   };
 
   /** Dilekçeler günün tarihini basar; parmak izinden çıkarılır. */
-  const withoutToday = (text: string): string => text.split(new Date().toLocaleDateString('tr-TR')).join('BUGUN');
+  const withoutToday = (text: string): string => text.split(new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })).join('BUGUN');
 
   /**
    * Düzenek dosyası ilamsız seçili ve ilam kayıtlıdır: takip talebi / ödeme emri yanıtı yalnız takip yolu uyarısını taşır
