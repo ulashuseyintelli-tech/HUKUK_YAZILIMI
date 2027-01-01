@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { ADVANCE_SURPLUS_NEXT_STEP } from '../case-balance/advance-sufficiency';
 import { toCents } from '../interest-engine/allocation/minor-unit';
 import { LIVE_LEDGER_PAYMENT, type CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { debtShareOf } from '../interest-engine/orchestration/converted-debt';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { hasUnledgeredCollection, UNLEDGERED_COLLECTION_REASON } from '../interest-engine/orchestration/unledgered-collections';
 import { findActiveCollectionAllocationHolds } from '../collection/collection-allocation-hold';
@@ -18,6 +19,10 @@ export const CASE_CLOSE_FINANCE_BLOCKED = 'CASE_CLOSE_FINANCE_BLOCKED';
 const REFUSED = 'Dosya kapatılamaz: ';
 const UNREADABLE_ADVANCE = 'avans hesabının bakiyesi hareketleriyle karşılaştırılamadı (para birimi farklı ya da okunamayan hareket var). Avans hareketlerini büronun mali yetkilisiyle inceleyin.';
 
+const HELD_SURPLUS = 'borçtan fazla tahsil edilmiş ve ne olacağı sonuçlanmamış tutar var. Tutar yanlış girildiyse ya da dosyada eksik alacak kalemi varsa tahsilatı iptal edip doğru kayıtlarla yeniden girin. ' +
+  'Para gerçekten fazla ödendiyse iadesi ya da başka borca sayılması bu sürümde ekrandan kaydedilemiyor; büronun mali yetkilisine başvurun.';
+const UNPLACED_SURPLUS = 'bakiye açıklanamıyor; tahsilatın bir bölümü hiçbir alacak kalemine ya da fazla ödeme kaydına yazılmamış. Mahsup dışında kalan alacak kalemini düzeltin, sonra tahsilatı iptal edip yeniden girin.';
+
 /** Dosyayı kapatan bütün statüler. */
 export const isCaseCloseStatus = (status: unknown): boolean => FINANCIAL_CASE_CLOSE_STATUSES.has(String(status)) || INTEREST_GATED_CLOSE_STATUSES.has(String(status));
 
@@ -30,6 +35,22 @@ async function collectedAmountsExplained(db: Prisma.TransactionClient, tenantId:
   });
   const byItem = new Map(posted.map((row) => [row.claimItemId, Number(row._sum.amount ?? 0)]));
   return items.every((item) => toCents(Number(item.collectedAmount ?? 0)) === toCents(byItem.get(item.id) ?? 0));
+}
+
+/**
+ * Geçerli tahsilatın borca sayılmayan artanı: sonucu belli olmayan fazla ödeme ya da hiç kaydı bulunmayan artık (mahsup dışı kalan kalem
+ * varken yalnız tanı olayı yazılır). Kurla sayılan ödemede artan, yuvarlama farkını ayıran kur kaydından okunur. Artan yoksa null.
+ */
+async function collectionSurplusProblem(db: Prisma.TransactionClient, tenantId: string, caseId: string): Promise<string | null> {
+  if (await db.collectionOverpayment.findFirst({ where: { tenantId, caseId, status: 'HELD', remainingAmount: { gt: 0 } }, select: { id: true } })) return HELD_SURPLUS;
+  const entries = await db.ledgerEntry.findMany({
+    where: { tenantId, caseId, ...LIVE_LEDGER_PAYMENT, collection: { is: { status: 'CONFIRMED', overpayment: { is: null } } } },
+    select: { amount: true, allocations: { select: { amount: true, debtAmount: true } }, fxConversion: { select: { remainderAmount: true } } },
+  });
+  const unplaced = entries.some((entry) => entry.fxConversion
+    ? toCents(Number(entry.fxConversion.remainderAmount)) > 0n
+    : toCents(Number(entry.amount)) > entry.allocations.reduce((sum, row) => sum + toCents(debtShareOf(row)), 0n));
+  return unplaced ? UNPLACED_SURPLUS : null;
 }
 
 /**
@@ -69,6 +90,8 @@ export async function closeFinanceBlock(db: Prisma.TransactionClient, balances: 
   if (await hasUnledgeredCollection(db, { tenantId, caseIds: [caseId] })) return `${REFUSED}bakiye açıklanamıyor. ${UNLEDGERED_COLLECTION_REASON}`;
   const advance = await advanceProblem(db, tenantId, caseId);
   if (advance) return `${REFUSED}${advance}`;
+  const surplus = await collectionSurplusProblem(db, tenantId, caseId);
+  if (surplus) return `${REFUSED}${surplus}`;
   let explained = false;
   try {
     explained = (await collectedAmountsExplained(db, tenantId, caseId)) && (await caseAllocationVerified(db, balances, { tenantId, caseId }));

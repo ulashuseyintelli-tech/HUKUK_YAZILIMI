@@ -104,13 +104,13 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const noteId = (await db.caseLifecycle.create({ data: { caseId, stage: "INITIAL", action: "NOTE_ADDED", description: note } })).id;
     const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId: s.debtor } })).id;
     const dueId = (await db.due.create({ data: { caseId, type: "NAFAKA", amount: 100, dueDate: new Date("2026-01-01T00:00:00Z") } as never })).id;
-    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000, ...INTEREST_FREE } as never })).id; // soru 19-A: faizi belirsiz dosya kapatılamaz
+    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000, collectedAmount: 10, ...INTEREST_FREE } as never })).id; // soru 19-A: faizi belirsiz dosya kapatılamaz
     const collection = async (status: "PENDING" | "CONFIRMED") =>
       (await db.collection.create({ data: { tenantId, caseId, amount: 10, type: "BANK_TRANSFER", date: new Date("2026-01-02T00:00:00Z"), idempotencyKey: randomUUID(), status, description: note } as never })).id;
     const collectionId = await collection("PENDING");
     const confirmedId = await collection("CONFIRMED");
-    // Soru 50-A / 49-A: mahsup kaydı olmayan tahsilat dosyayı kapattırmaz
-    await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: confirmedId, entryType: "PAYMENT", status: "CONFIRMED", amount: 10, currency: "TRY", entryDate: new Date("2026-01-02T00:00:00Z") } });
+    // Soru 50-A / 49-A: mahsup kaydı olmayan ya da hiçbir kaleme sayılmayan tahsilat dosyayı kapattırmaz
+    await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: confirmedId, entryType: "PAYMENT", status: "CONFIRMED", amount: 10, currency: "TRY", entryDate: new Date("2026-01-02T00:00:00Z"), allocations: { create: { claimItemId, amount: 10, allocationOrder: 1 } } } });
     const eventId = (await db.calendarEvent.create({ data: { tenantId, caseId, title: note, date: new Date("2027-01-02T00:00:00Z"), type: "DURUSMA", createdById: s.user } })).id;
     return { caseId, fileNumber, note, noteId, caseDebtorId, caseLawyerId, caseStaffId, dueId, claimItemId, collectionId, confirmedId, eventId };
   };

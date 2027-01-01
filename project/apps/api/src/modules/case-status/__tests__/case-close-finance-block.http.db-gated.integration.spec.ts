@@ -70,6 +70,7 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect([res.status, res.body.message]).toEqual([201, undefined]);
     return res.body.id as string;
   };
+  const heldSurplus = async () => (await db.collectionOverpayment.findMany({ where: { caseId: w.c.c1, status: 'HELD' } })).map((line) => Number(line.remainingAmount));
   const requestVoid = async (id: string) => {
     const res = await http.post(w.u.resp, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
     expect(res.status).toBe(201);
@@ -86,6 +87,13 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     ['kalemde defterle açıklanamayan tahsil tutarı', /bakiye açıklanamıyor/, async () => {
       const id = await item('PRINCIPAL', 10_000, INTEREST_FREE);
       await db.claimItem.update({ where: { id }, data: { collectedAmount: 333.21 } });
+    }],
+    ['sonucu belli olmayan fazla ödeme', /borçtan fazla tahsil edilmiş/, async () => { await item('PRINCIPAL', 500, INTEREST_FREE); await collect(); expect(await heldSurplus()).toEqual([277.43]); }],
+    ['hesaba alınamayan kalem yüzünden açıkta kalan tahsilat artığı', /hiçbir alacak kalemine/, async () => {
+      await item('PRINCIPAL', 500, INTEREST_FREE);
+      await item('TAX_KDV', 300, INTEREST_FREE); // üst kalemi yazılmamış vergi: mahsup dışı kalır
+      await collect();
+      expect(await heldSurplus()).toEqual([]);
     }],
   ];
   const YOLLAR: Array<[string, () => Promise<request.Response>]> = [
@@ -121,6 +129,22 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect(await row()).toEqual(OPEN);
     expect(await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: talep.body.approval.requestId }, select: { status: true, executionStatus: true } })).toEqual({ status: 'PENDING_APPROVAL', executionStatus: 'NOT_RUN' });
     expect((await http.post(partner, `/office-approvals/${iptal.id}/reject`, { note: 'sentetik' })).status).toBe(201);
+    expect((await approve()).status).toBe(201);
+    expect((await row()).caseStatus).toBe('HITAM');
+  });
+
+  it('fazla ödeme: talepten sonra doğarsa onay uygulanmaz; yanlış tahsilat iptal edilince aynı onay uygulanır', async () => {
+    await item('PRINCIPAL', 500, INTEREST_FREE);
+    const talep = await change('HITAM');
+    expect(talep.body.outcome).toBe('APPROVAL_REQUIRED');
+    const id = await collect();
+    const approve = () => http.post(partner, `/office-approvals/${talep.body.approval.requestId}/approve`, {});
+    const red = await approve();
+    expect([red.status, red.body.code]).toEqual([409, CODE]);
+    expect(red.body.message).toMatch(/fazla tahsil edilmiş.*iptal edip/);
+    expect(await row()).toEqual(OPEN);
+    expect((await http.post(partner, `/office-approvals/${(await requestVoid(id)).id}/approve`, {})).status).toBe(201);
+    expect(await heldSurplus()).toEqual([]);
     expect((await approve()).status).toBe(201);
     expect((await row()).caseStatus).toBe('HITAM');
   });

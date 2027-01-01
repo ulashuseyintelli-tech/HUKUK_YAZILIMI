@@ -4,6 +4,8 @@
  */
 export const cleanCloseFinance = () => ({
   collection: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+  collectionOverpayment: { findFirst: jest.fn(async () => null) }, // sonuçlanmamış fazla ödeme yok
+  ledgerEntry: { findMany: jest.fn(async () => []) },
   collectionAllocationHold: { findMany: jest.fn(async () => []) },
   caseBalance: { findMany: jest.fn(async () => []) }, // avans hesabı yok
   claimItem: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
