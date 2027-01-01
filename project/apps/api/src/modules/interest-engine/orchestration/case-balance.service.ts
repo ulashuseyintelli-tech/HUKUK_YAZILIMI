@@ -1028,7 +1028,8 @@ export class CaseBalanceService {
         }
         const legalRates = comparison.filter((row) => row.interestType === InterestTypeCode.LEGAL_3095);
         const overLimit = group.buckets.flatMap((bucket) => {
-          const message = mandatoryLimitStop(bucket, rateRowOn(bornOn(bucket.id) ?? bucket.startDate, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id));
+          const measuredOn = bornOn(bucket.id) ?? bucket.startDate;
+          const message = mandatoryLimitStop(bucket, rateRowOn(measuredOn, legalRates)?.annualRate ?? null, ownerUnknown(bucket.id), measuredOn);
           return message ? [{ bucket, message }] : [];
         });
         if (overLimit.length > 0) {

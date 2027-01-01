@@ -128,6 +128,8 @@ export const ClaimBucketSchema = z.object({
       bothMerchants: z.boolean().nullable(),
       rateKind: z.enum(['AKDI', 'TEMERRUT']).nullable(),
       maxRatePercent: z.number().nullable(),
+      measuredOn: z.string().regex(isoDateRegex).optional(),
+      legalRatePercent: z.number().optional(),
     })
     .optional(),
   // Strategy selection hint

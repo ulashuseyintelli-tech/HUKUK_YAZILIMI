@@ -37,6 +37,9 @@ export interface InterestChoice {
   rateKind: ContractRateKind | null;
   /** Seçim anındaki en yüksek yazılı oran (yüzde); oran sonradan artarsa seçim onu kapsamaz. */
   maxRatePercent: number | null;
+  /** Yalnız TBK_SINIR: sınırın ölçüldüğü gün ve o günün kanuni oranı (yüzde); biri değişirse seçim eskir (limitMeasureChanged). */
+  measuredOn?: string;
+  legalRatePercent?: number;
   asOfDate: string;
   /** Seçim anında karşılaştırılan iki hesabın faiz tutarı; hesaplanamadıysa null. */
   compared: Array<{ code: InterestChoiceCode; interest: number | null }>;
@@ -51,6 +54,7 @@ export function parseInterestChoice(value: unknown): InterestChoice | null {
   if (!INTEREST_CHOICES.includes(chosen)) throw new ClaimRateRecordError('Seçilen hesap tanınmadı.');
   const kind = chosen === 'TTK_1530' || chosen === 'AVANS' ? 'TTK1530_AVANS' : 'TBK_SINIR';
   const number = (input: unknown): number | null => (typeof input === 'number' && Number.isFinite(input) ? input : null);
+  const legalRatePercent = number(raw.legalRatePercent);
   return {
     kind, chosen,
     reason: choiceReason(raw.reason),
@@ -58,6 +62,7 @@ export function parseInterestChoice(value: unknown): InterestChoice | null {
     bothMerchants: typeof raw.bothMerchants === 'boolean' ? raw.bothMerchants : null,
     rateKind: CONTRACT_RATE_KINDS.includes(raw.rateKind as ContractRateKind) ? (raw.rateKind as ContractRateKind) : null,
     maxRatePercent: number(raw.maxRatePercent),
+    ...(raw.measuredOn != null && legalRatePercent !== null ? { measuredOn: day(raw.measuredOn, 'Sınırın ölçü günü'), legalRatePercent } : {}),
     asOfDate: day(raw.asOfDate, 'Karşılaştırma günü'),
     compared: (Array.isArray(raw.compared) ? raw.compared : []).map(record).map((row) => ({ code: row.code as InterestChoiceCode, interest: number(row.interest) })),
     decidedById: String(raw.decidedById ?? ''),
@@ -125,6 +130,18 @@ export function exceedsCheckedLimit(bucket: RateSource, choice: Pick<InterestCho
 }
 
 /**
+ * Emredici sınırın geçerli olduğu kalemde (iş iki tarafın ticari işi değil) seçim başka bir güne ya da başka bir kanuni orana göre mi
+ * yapılmış? İşlemiş faiz kaydı iptal edilir, eklenir ya da kalemin günü değişirse ölçü günü kayar; eski seçim yeni sınırı
+ * denetlememiştir. Ölçüsü yazılmamış eski seçimde değişiklik anlaşılamaz (false).
+ *
+ * <remarks>Çağrıldığı yerler: mandatoryLimitStop(), ClaimInterestChoiceService.plan().</remarks>
+ */
+export function limitMeasureChanged(choice: Pick<InterestChoice, 'kind' | 'bothMerchants' | 'measuredOn' | 'legalRatePercent'> | null | undefined, measuredOn: string, legalRate: number | null): boolean {
+  if (choice?.kind !== 'TBK_SINIR' || choice.bothMerchants || !choice.measuredOn || choice.legalRatePercent === undefined) return false;
+  return choice.measuredOn !== measuredOn || (legalRate !== null && Math.abs(rateToPercent(legalRate) - choice.legalRatePercent) > 1e-6);
+}
+
+/**
  * İş iki tarafın ticari işi değil diye kaydedilmiş alacakta emredici sınırı aşan oran işletilmez. Seçim hiç yapılmadıysa hesap
  * sürer ve uyarı yazılır (`CONTRACT_RATE_ABOVE_LIMIT`). Ölçü günü kesin değilse (`undecided`):
  * - iş ticari değilse seçimin denetlediği oran aşılamaz (U-MALI-1, DOG-1);
@@ -132,9 +149,11 @@ export function exceedsCheckedLimit(bucket: RateSource, choice: Pick<InterestCho
  *   varken (`sameDayClaim`) sınır alacağın kendi başlangıcından ölçülür ve yeni seçim yapılabilir; hiç ölçülemiyorsa hesap
  *   `CONTRACT_RATE_LIMIT_NOT_CHECKED` uyarısıyla sürer, çünkü yeni seçim de yapılamaz.
  *
+ * Ölçü günü kesinse ve seçimdekinden başkaysa (`measuredOn`) seçim yenilenene kadar hesap durur (limitMeasureChanged).
+ *
  * Yazım denetimi (assertMandatoryLimit) ve karşılaştırma (plan) aynı ayrımı yapar.
  */
-export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, undecided: { unknown: string; sameDayClaim?: true } | null = null): string | null {
+export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null, undecided: { unknown: string; sameDayClaim?: true } | null = null, measuredOn: string | null = null): string | null {
   const choice = bucket.interestChoice;
   if (bucket.nonAccruing || choice?.kind !== 'TBK_SINIR' || writtenRateDeclared(bucket)) return null;
   if (!requiresFixedRate(bucket.interestType)) return null;
@@ -143,9 +162,13 @@ export function mandatoryLimitStop(bucket: ClaimBucket, legalRate: number | null
   if (!choice.bothMerchants && undecided && exceedsCheckedLimit(bucket, choice)) {
     return `Yazılı sözleşme oranı, kayıtlı faiz seçiminde denetlenen orandan (${percentText(percentToRate(choice.maxRatePercent ?? 0))}) yüksek ve sınır yeniden ölçülemedi: ${undecided.unknown} ${LOWER_TO_CHECKED}`;
   }
-  if (legalRate === null) return null;
-  const [over] = exceededLimits(bucket, legalRate, choice.rateKind);
-  if (!over) return null;
+  const [over] = legalRate === null ? [] : exceededLimits(bucket, legalRate, choice.rateKind);
+  if (!over) {
+    if (undecided || !measuredOn || !limitMeasureChanged(choice, measuredOn, legalRate)) return null;
+    const measure = (iso: string, rate: number | null): string => `${iso.split('-').reverse().join('.')} günündeki kanuni orana (${rate === null ? 'kayıtlı değil' : percentText(rate)})`;
+    return `Kayıtlı faiz seçimi, sınırı ${measure(choice.measuredOn as string, percentToRate(choice.legalRatePercent as number))} göre ölçmüş; sınır artık ${measure(measuredOn, legalRate)} göre ölçülüyor ` +
+      '(işlemiş faiz kaydı, kalemin günü ya da kanuni oran değişmiş). Alacak kaleminde "Faiz karşılaştırması" ile yeniden seçim yapın.';
+  }
   const { article, label } = LIMIT_FACTOR[over.kind];
   return `Yazılı ${label} faiz oranı (${percentText(over.highest)}) Türk Borçlar Kanunu ${article} sınırını (${percentText(over.limit)}) aşıyor ve bu oranı kapsayan bir seçim kayıtlı değil. ` +
     (unmeasured ? `Oranı en çok ${percentText(over.limit)} yazın. ${unmeasured}` : 'Alacak kaleminde "Faiz karşılaştırması" ile yeniden seçim yapın.');
