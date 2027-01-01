@@ -2,7 +2,7 @@
  * Dosyadan basılan belgelerin tarafları: kayıtlı şablon ile hazır PDF belgeleri aynı adı, numarayı ve adresi yazar.
  */
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
-import { debtorIdentityColumns, fullAddressLine } from '../template-engine/document-party';
+import { debtorIdentityColumns, fullAddressLine, isServableAddress } from '../template-engine/document-party';
 import type { DocumentParty } from './template.service';
 
 /**
@@ -23,13 +23,13 @@ export function debtorDocumentParty(row: any): DocumentParty {
 }
 
 /**
- * Tebliğe yarar adres ister sokak bilgisi: yalnız il ya da ilçe kayıtlıysa borçlunun adresi yok sayılır.
+ * Tebliğe yarar adres ister sokak bilgisi: yalnız il ya da ilçe kayıtlıysa (sokak alanına yazılmış olsa da) borçlunun adresi yok sayılır.
  *
  * <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData() (89 ihbarnamelerinin adres kapısı).</remarks>
  */
 export function hasDebtorStreet(row: any): boolean {
   const { address } = effectiveDebtorAddress<any>(row, row.debtor.debtorAddresses);
-  return Boolean(address ? String(address.street ?? '').trim() : debtorDocumentParty(row).address?.trim());
+  return address ? isServableAddress(address.street, [address.district, address.city]) : isServableAddress(debtorDocumentParty(row).address);
 }
 
 export type PartyKey = 'creditor' | 'debtor';

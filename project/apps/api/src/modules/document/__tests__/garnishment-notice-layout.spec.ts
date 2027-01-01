@@ -31,4 +31,17 @@ describe('89 ihbarnameleri tek sayfaya sığar', () => {
     const son = sayfalar[sayfalar.length - 1];
     expect([son.includes('İCRADAİRESİHESAPBİLGİLERİ'), son.includes('IBAN:'), son.includes('İmza-Mühür')]).toEqual([true, true, true]);
   });
+
+  it('alacak haczi talebinde bölüm başlığı sayfanın sonunda tablosundan ayrı kalmaz', async () => {
+    const dis = { externalOffice: 'Sentetik 9. İcra Müdürlüğü', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Karşı Taraf', claimAmount: 777.43 };
+    const ayri: number[] = [];
+    for (let n = 20; n <= 90; n += 1) {
+      const kalabalik = { ...data, creditor: { name: Array.from({ length: n }, (_, i) => `Sentetik Alacaklı ${i + 1} Sanayi ve Ticaret Anonim Şirketi`).join(', ') } };
+      const { pages } = extractPdfText(await (servis as unknown as { generatePdf(d: unknown): Promise<Buffer> }).generatePdf(belgeler.getAlacakHacziTalebiTemplate(kalabalik, dis)));
+      if (pages.some((metin) => /(HACİZKONULACAKDOSYABİLGİLERİ|BİZİMDOSYABİLGİLERİ|PARANINGÖNDERİLECEĞİHESAP):$/.test(metin.replace(/\s+/g, '')))) ayri.push(n);
+      const tam = pages.join('').replace(/\s+/g, '');
+      expect([tam.split('HACİZKONULACAKDOSYABİLGİLERİ:').length, tam.includes(`SentetikAlacaklı${n}Sanayi`), tam.includes('saygılarımlaarzederim')]).toEqual([2, true, true]);
+    }
+    expect(ayri).toEqual([]);
+  }, 120_000);
 });

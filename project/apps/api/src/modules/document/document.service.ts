@@ -7,12 +7,12 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { Currency } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { assertClientFinanceVisible } from "../work-scope-permission/client-finance-scope";
-import { assertActiveClaim, resolveDocumentAmounts } from "./document-amounts";
+import { assertActiveClaim, assertRemainingDebt, resolveDocumentAmounts } from "./document-amounts";
 import { keepAmountsCalculation, readCaseDocumentAmounts, type CaseDocumentAmounts, type InterestCutoff } from "./case-document-amounts";
 import { TemplateService, DocumentData, DocumentParty } from "./template.service";
 import { addressRows } from "@/common/f03-read-fields";
 import { debtorDocumentParty, hasDebtorStreet } from "./document-parties";
-import { executionOfficeTitle, fullAddressLine, pickDocumentDebtor } from "../template-engine/document-party";
+import { executionOfficeTitle, fullAddressLine, hasVisibleText as isText, isServableAddress, pickDocumentDebtor, practisingCaseLawyers } from "../template-engine/document-party";
 import { findUnwrittenClaim, unwrittenClaimMessage } from "../template-engine/unwritten-dues";
 import { amountScope, SALE_ASSET_KINDS, type SaleAssetKind } from "../template-engine/enforcement-letter-texts";
 import { TDocumentDefinitions } from "pdfmake/interfaces";
@@ -119,15 +119,13 @@ function assertPreviousNoticeDates(first: unknown, second?: { value: unknown }):
 /** Üçüncü kişinin adı olmadan ihbarname üretilmez ("Sayın: undefined" basılmasın). */
 /// <remarks>
 /// Çağrıldığı yerler:
-/// - DocumentService.ihbarname89_1() / ihbarname89_2() / ihbarname89_3()
+/// - DocumentService.ihbarname89_1() / ihbarname89_2() / ihbarname89_3(), servedNoticeData() (kayıttaki ad)
 /// </remarks>
 function assertThirdPartyName(details: { name?: unknown } | undefined): void {
-  if (typeof details?.name !== 'string' || !details.name.trim()) {
+  if (!isText(details?.name)) {
     throw new BadRequestException({ code: 'UCUNCU_KISI_ADI_EKSIK', message: 'Üçüncü kişinin adı ya da unvanı yazılmadığı için ihbarname üretilmedi.' });
   }
 }
-
-const isText = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 
 /** Müzekkerenin hedef türleri ve metne basılan zorunlu bilgi. Tapuya yazılan metin ayrı bilgi basmaz. */
 const SEIZURE_TARGETS = new Map<string, readonly [field: string, label: string] | null>([
@@ -138,10 +136,18 @@ const SEIZURE_TARGETS = new Map<string, readonly [field: string, label: string] 
 /// <remarks>Çağrıldığı yerler: DocumentService.servedThirdParty().</remarks>
 const noticeThirdPartyType = (type: string): "BANKA" | "ISVEREN" | "KIRACI" | "DIGER" => (type === "BANKA" || type === "ISVEREN" || type === "KIRACI" ? type : "DIGER");
 
-/** Üçüncü kişinin adresi, ayrı yazılmış iliyle; il tek başına adres değildir. */
+/** Üçüncü kişinin adresi, ayrı yazılmış iliyle; yalnız il ya da ilçe adı ve noktalama adres değildir. */
 /// <remarks>Çağrıldığı yerler: DocumentService.ihbarname89_1(), servedThirdParty().</remarks>
 const noticeAddress = ({ address, city }: { address?: unknown; city?: unknown }): string | undefined =>
-  (isText(address) ? fullAddressLine({ address, city: isText(city) ? city : undefined }) : undefined);
+  (isServableAddress(address, isText(city) ? [city] : []) ? fullAddressLine({ address, city: isText(city) ? city : undefined }) : undefined);
+
+/** Öteki dosyadaki alacak: yalnız sayı ya da ondalık metin. Kuruşa yuvarlanınca sıfır kalan ya da kuruşu tutulamayacak kadar büyük değer null. */
+/// <remarks>Çağrıldığı yerler: assertExternalCaseDetails(), DocumentService.alacakHacziTalebi().</remarks>
+function externalClaimAmount(value: unknown): number | null {
+  const amount = typeof value === "number" ? value : typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+  const cents = Math.round(amount * 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? amount : null;
+}
 
 /** Kime ve neye yazıldığı belli olmayan haciz müzekkeresi üretilmez (yer tutucu ya da boş muhatap basılmasın). */
 /// <remarks>
@@ -166,8 +172,8 @@ function assertSeizureTarget(targetType: unknown, details: Record<string, unknow
 function assertExternalCaseDetails(details: { externalOffice?: unknown; externalCaseNo?: unknown; counterpartyName?: unknown; claimAmount?: unknown } | undefined): void {
   const missing = [
     ...([["icra dairesi", details?.externalOffice], ["dosya numarası", details?.externalCaseNo], ["karşı tarafın adı", details?.counterpartyName]] as const)
-      .filter(([, value]) => typeof value !== "string" || !value.trim()).map(([label]) => label),
-    ...(Number(details?.claimAmount) > 0 ? [] : ["alacak tutarı"]),
+      .filter(([, value]) => !isText(value)).map(([label]) => label),
+    ...(externalClaimAmount(details?.claimAmount) !== null ? [] : ["alacak tutarı"]),
   ];
   if (missing.length > 0) {
     throw new BadRequestException({ code: "DIS_DOSYA_BILGISI_EKSIK", message: `Dış dosyanın bilgisi (${missing.join(", ")}) eksik olduğu için alacak haczi talebi üretilmedi.`, eksikler: missing });
@@ -197,7 +203,7 @@ function assertAddresses(rows: ReadonlyArray<readonly [role: string, party: Docu
   if (missing.length > 0) {
     // Borçlu vekilinin adresi kayda değil, belge istenirken yazılır
     const steps = [
-      ...(without.some(([role]) => role !== DEBTOR_LAWYER) ? ["Adresi (sokak ve numarayla) kaydedip yeniden deneyin."] : []),
+      ...(without.some(([role]) => role !== DEBTOR_LAWYER) ? ['Adresi sokak ve numarayla, köy ya da mahalle adını "köyü" ya da "mahallesi" sözüyle birlikte kaydedip yeniden deneyin.'] : []),
       ...(without.some(([role]) => role === DEBTOR_LAWYER) ? ['Borçlu vekilinin adresini "89 İhbarname" sekmesindeki "Borçlu vekilinin adresi" alanına yazın.'] : []),
     ];
     throw new BadRequestException({ code: "TARAF_ADRESI_EKSIK", message: `${document} üretilmedi: belgede yazılması zorunlu adres yok: ${missing.join(", ")}. ${steps.join(" ")}`, eksikler: missing });
@@ -293,7 +299,9 @@ export class DocumentService {
     }
     // Ödeme emri bütün borçluları yazar; öteki belgeler tek borçluya ilişkindir. Önizleme borçlu seçimi istemez
     const caseDebtor = !printed || printed === "PAYMENT_ORDER" ? caseData.debtors[0] : pickDocumentDebtor(caseData.debtors, caseDebtorId);
-    const lawyer = caseData.lawyers[0]?.lawyer;
+    // Stajyer ve pasif avukat ne taraf listesine ne imza yerine yazılır; uygun avukat yoksa imza yerinde ad basılmaz
+    const signingLawyers = orderLawyersForSignature(practisingCaseLawyers(caseData.lawyers));
+    const lawyer = signingLawyers[0]?.lawyer;
     const claimItems = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
     if (printed) await this.assertClaimsPrintable(tenantId, caseData, claimItems);
     const amounts = await readCaseDocumentAmounts(
@@ -306,11 +314,12 @@ export class DocumentService {
     const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData);
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur
     if (printed && amounts.stop) throw amounts.stop.error;
+    if (printed && interestCutoffOf(printed) === "BELGE_GUNU") assertRemainingDebt(amounts);
     const linked = (caseData.caseClients ?? []).flatMap(({ client }) => (client ? [client] : []));
     const creditorRows = linked.length > 0 ? linked : caseData.client ? [caseData.client] : [];
     const creditorNames = creditorRows.map((client) => {
-      const { line, street } = resolveClientAddress(client);
-      return { name: client.name || client.displayName || "Alacaklı", address: line || undefined, servable: isText(street) };
+      const { line, street, district, city } = resolveClientAddress(client);
+      return { name: client.name || client.displayName || "Alacaklı", address: line || undefined, servable: isServableAddress(street, [district, city]) };
     });
     const executionOffice = (caseData.executionOffice?.name && executionOfficeTitle(caseData.executionOffice)) || (caseData.metadata as any)?.executionOffice as string;
     const debtor = debtorDocumentParty(caseDebtor);
@@ -319,8 +328,8 @@ export class DocumentService {
       // Yalnız il ya da ilçe tebliğe yarar adres değildir: kapı onu eksik sayar
       creditors: creditorNames.length > 0 ? creditorNames.map(({ name, address, servable }) => ({ name, address: servable ? address : undefined })) : [{ name: "Alacaklı" }],
       debtor: hasDebtorStreet(caseDebtor) ? debtor : { ...debtor, address: undefined }, executionOffice,
-      lawyers: orderLawyersForSignature(caseData.lawyers).flatMap(({ lawyer: row }) => (row ? [{ name: formatLawyerTitled(`${row.name} ${row.surname}`, " "), address: isText(row.address) ? fullAddressLine(row) : undefined }] : [])),
-      ...(debtorLawyerName ? { debtorLawyer: { name: formatLawyerTitled(debtorLawyerName, " "), address: isText(target?.debtorLawyerAddress) ? target.debtorLawyerAddress.trim() : undefined } } : {}),
+      lawyers: signingLawyers.flatMap(({ lawyer: row }) => (row ? [{ name: formatLawyerTitled(`${row.name} ${row.surname}`, " "), address: isServableAddress(row.address, [row.district, row.city]) ? fullAddressLine(row) : undefined }] : [])),
+      ...(debtorLawyerName ? { debtorLawyer: { name: formatLawyerTitled(debtorLawyerName, " "), address: isServableAddress(target?.debtorLawyerAddress) ? target.debtorLawyerAddress.trim() : undefined } } : {}),
     };
     await gate?.(amounts, parties);
     if (printed && !preview) { // taslak belge değildir: hesap kaydı bırakmaz
@@ -649,6 +658,7 @@ export class DocumentService {
     const data = await this.printableDocumentData(`IHBARNAME_${stage}`, caseId, tenantId, undefined, actorUserId, target, preview, async (_amounts, parties) => {
       await this.assertLetterText(`IHBARNAME_${stage}`, preview, tenantId);
       recorded = await this.servedThirdParty(caseId, target.thirdPartyId, stage, tenantId);
+      assertThirdPartyName(recorded);
       assertNoticeParties(parties, recorded);
     });
     return { data, recorded: recorded! };
@@ -698,7 +708,7 @@ export class DocumentService {
       await this.assertLetterText("ALACAK_HACZI_TALEBI", preview, tenantId);
       if (!isText(executionOffice)) throw new BadRequestException({ code: "ICRA_DAIRESI_EKSIK", message: "Alacak haczi talebi takibin yürüdüğü icra dairesine yazılır; dosyada icra dairesi kayıtlı olmadığı için belge üretilmedi." });
     });
-    return this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimCurrency });
+    return this.templateService.getAlacakHacziTalebiTemplate(data, { ...externalCaseDetails, claimAmount: externalClaimAmount(externalCaseDetails.claimAmount)!, claimCurrency });
   }
 
   // Belge listesi

@@ -71,6 +71,19 @@ export function resolveDocumentAmounts(source: AmountSource, claimItems: readonl
 
 export type ResolvedDocumentAmounts = ReturnType<typeof resolveDocumentAmounts>;
 
+/**
+ * Haciz, satış ve 89 belgeleri ödenmemiş borç için istenir: belge gününde kalan borç yoksa (kuruşa yuvarlanınca sıfır ya da eksi) belge
+ * çıkmaz. Toplamın bilinmediği dosya bu kapıya gelmeden kendi nedeniyle durur.
+ */
+/// <remarks>Çağrıldığı yerler: DocumentService.prepareDocumentData(), DocumentTemplateService.prepareVariablesFromCase().</remarks>
+export function assertRemainingDebt({ total }: { readonly total: number | null }): void {
+  if (Math.round(Number(total) * 100) > 0) return;
+  throw new BadRequestException({
+    code: 'KALAN_BORC_YOK',
+    message: 'Belge üretilmedi: dosyada kalan borç yok. Haciz müzekkeresi, haciz ihbarnamesi, satış ve alacak haczi talebi yalnız ödenmemiş borç için hazırlanır. Borç sürüyorsa tahsilat ve alacak kayıtlarını kontrol edin.',
+  });
+}
+
 /** Etkin alacağı olmayan, hiç alacak girilmemiş (owner kararı 27.12.2026, soru 69-A) ya da kayıtlı bir alacağı tutara girmeyen dosyadan belge çıkmaz. */
 export function assertActiveClaim({ noActiveClaim, amounts, unwrittenClaim }: ResolvedDocumentAmounts): void {
   if (noActiveClaim) throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE });
