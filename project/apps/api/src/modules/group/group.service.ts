@@ -1,16 +1,22 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { clientObjectScope } from '../client/client-object-scope';
 
 @Injectable()
 export class GroupService {
   constructor(private prisma: PrismaService) {}
 
-  /** Çağıranlar: create/update; clientId yalnız aynı kiracıdaki müvekkile bağlanabilir. */
-  private async assertClientTenant(tx: Prisma.TransactionClient, tenantId: string, clientId: unknown) {
+  /**
+   * clientId yalnız kişinin gördüğü müvekkile bağlanabilir (müvekkil kartının kuralı: görünüm kapsamı + etkin kayıt). Görülmeyen müvekkil,
+   * var olmayanla aynı 404'ü alır.
+   * <remarks>Çağrıldığı yerler: create(); update().</remarks>
+   */
+  private async assertClientVisible(tx: Prisma.TransactionClient, tenantId: string, userId: string, clientId: unknown) {
     if (clientId === undefined || clientId === null) return;
     if (typeof clientId !== 'string' || !clientId) throw new BadRequestException('Geçersiz müvekkil');
-    const client = await tx.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
+    const scope = await clientObjectScope(tx, tenantId, userId);
+    const client = await tx.client.findFirst({ where: { id: clientId, tenantId, isActive: true, AND: [scope] }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
   }
 
@@ -66,7 +72,7 @@ export class GroupService {
   // Çağıran: GroupController.create → POST /groups.
   async create(tenantId: string, userId: string, data: any) {
     return this.prisma.$transaction(async (tx) => {
-      await this.assertClientTenant(tx, tenantId, data.clientId);
+      await this.assertClientVisible(tx, tenantId, userId, data.clientId);
       return tx.groupDefinition.create({
         data: {
           tenantId,
@@ -83,9 +89,9 @@ export class GroupService {
 
 
   // Çağıran: GroupController.update → PUT /groups/:id.
-  async update(tenantId: string, id: string, data: any) {
+  async update(tenantId: string, userId: string, id: string, data: any) {
     return this.prisma.$transaction(async (tx) => {
-      await this.assertClientTenant(tx, tenantId, data.clientId);
+      await this.assertClientVisible(tx, tenantId, userId, data.clientId);
       const group = await tx.groupDefinition.findFirst({ where: { id, tenantId }, select: { id: true } });
       if (!group) throw new NotFoundException('Grup bulunamadı');
       return tx.groupDefinition.update({

@@ -53,10 +53,11 @@ export class GroupController {
   @Put(':id')
   async update(
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
     @Param('id') id: string,
     @Body() body: any,
   ) {
-    const data = await this.service.update(tenantId, id, body);
+    const data = await this.service.update(tenantId, userId, id, body);
     return { success: true, data };
   }
 

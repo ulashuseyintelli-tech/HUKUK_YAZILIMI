@@ -126,4 +126,43 @@ describeDb("K-EK-09 — dosya grubu atama ve grup tanımındaki dosya satırlar�
       expect(await links()).toEqual(before);
     });
   });
+
+  describe("grup tanımına müvekkil bağlama: görülmeyen müvekkil var olmayanla aynı yanıtı alır", () => {
+    const CLIENT_NOT_FOUND = "Müvekkil bulunamadı";
+    let seen: string, hidden: string, inactive: string, foreign: string;
+    const definitions = () => db.groupDefinition.findMany({ where: { tenantId: { in: [w.tA, w.tB] } }, orderBy: { id: "asc" } });
+    beforeAll(async () => {
+      const mk = async (key: string, caseKey: CaseKey, tenantId = w.tA, isActive = true) => {
+        const { id } = await db.client.create({ data: { tenantId, type: "COMPANY", companyName: `${key}-${w.suffix}`, displayName: `${key}-${w.suffix}`, isActive } });
+        await db.caseClient.create({ data: { caseId: w.c[caseKey], clientId: id } });
+        return id;
+      };
+      seen = await mk("gorulen", "c4"); hidden = await mk("gorulmeyen", "c1"); inactive = await mk("pasif", "c4", w.tA, false); foreign = await mk("yabanci", "b1", w.tB);
+    });
+
+    it.each(["KAPALI", "AÇIK"] as const)("dosya kapsamı bayrağı %s: POST / PUT ayrım yapmaz ve müvekkili bağlamaz", async (state) => {
+      if (state === "AÇIK") flag.on(); else flag.off();
+      const before = await definitions();
+      for (const [method, path] of [["post", "/groups"], ["put", `/groups/${groupId}`], ["put", `/groups/${w.missing}`]] as const) {
+        const call = (actor: string, clientId: string) => send(method, actor, path, { name: "Bağlanamaz", clientId });
+        const absent = await call(w.u.link, w.missing);
+        expect([absent.status, absent.body.message]).toEqual([404, CLIENT_NOT_FOUND]);
+        for (const [actor, clientId] of [[w.u.link, hidden], [w.u.link, inactive], [w.u.link, foreign], [w.u.nobody, seen], [w.u.admin, seen]]) {
+          const response = await call(actor, clientId);
+          expect([response.status, response.body]).toEqual([absent.status, absent.body]);
+        }
+      }
+      expect(await definitions()).toEqual(before);
+    });
+
+    it("müvekkili gören kişi bağlar ve değiştirir; müvekkilsiz gövde ve bağı kaldırma herkese açık kalır", async () => {
+      const created = await send("post", w.u.link, "/groups", { name: `Bağlı ${w.suffix}`, clientId: seen });
+      expect([created.status, created.body.data.clientId]).toEqual([201, seen]);
+      const path = `/groups/${created.body.data.id}`;
+      expect((await send("put", w.u.link, path, { name: "Yeni ad", clientId: seen })).body.data).toMatchObject({ name: "Yeni ad", clientId: seen });
+      expect((await send("put", w.u.nobody, path, { name: "Öteki ad" })).body.data).toMatchObject({ name: "Öteki ad", clientId: seen });
+      expect((await send("put", w.u.nobody, path, { clientId: null })).body.data).toMatchObject({ clientId: null });
+      expect((await send("post", w.u.nobody, "/groups", { name: `Genel ${w.suffix}` })).status).toBe(201);
+    });
+  });
 });
