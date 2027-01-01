@@ -268,13 +268,14 @@ it('adı önünde yazılı gün ("fatura tarihi 01.11.2026") takip gününe bağ
   const ADLAR = ['Fatura tarihi', 'İbraz tarihi', 'Çek ibraz tarihi', 'Karar tarihi', 'İlam tarihi', 'Sözleşme tarihi', 'Teslim tarihi', 'İhtarname tarihi', 'Keşide tarihi', 'Senet vade tarihi', 'Senedin vadesi', 'Vade tarihi', 'Temerrüt tarihi'];
   const kur = (g: string) => [
     ...ADLAR.flatMap((ad) => [`${ad} ${g} ile takip tarihi arasında işlemiş faiz`, `${ad} (${g}) ile takip tarihi (15.12.2026) arası işlemiş faiz`, `${ad}: ${g} - takip tarihi: 15.12.2026 arası işlemiş faiz`, `İşlemiş faiz (faiz başlangıcı: ${ad.toLocaleLowerCase('tr-TR')} ${g})`]),
+    ...ADLAR.flatMap((ad) => [`${ad} ${g} ile 15.12.2026 takip tarihi arasında işlemiş faiz`, `${ad} ${g} ile icra takibi arasında işlemiş faiz`, `${ad} (${g}) ile takibin başlatıldığı tarih arasında işlemiş faiz`, `${ad} (${g})'den itibaren işlemiş faiz`, `${ad} (${g}) - 15.12.2026 arası işlemiş faiz`, `${ad} (${g}) ile 15.12.2026 tarihi arasında işlemiş faiz`, `${ad} (${g}) itibarıyla başlayan işlemiş faiz`, `${ad} ${g}, takip tarihine kadar işlemiş faiz`, `${ad} ${g} ile 15.12.2026 tarihli takip arasında işlemiş faiz`, `${ad} ${g} ile icra takibi tarihi arasında işlemiş faiz`]),
     `Fatura tarihi ${g} ile takip günü arasında işlemiş faiz`, `Fatura tarihi ${g} esas alınarak işlemiş faiz`, `İbraz tarihi ${g} sonrası işlemiş faiz`, `Fatura tarihi (${g}) itibarıyla işlemeye başlayan faiz`, `Fatura tarihi ${g}, takip tarihine kadar işlemiş faiz`,
     `${g} fatura tarihi ile takip tarihi arası işlemiş faiz`, `Çekin ibraz tarihi olan ${g} ile takip tarihi arası işlemiş faiz`,
   ];
   expect(kur('01.11.2026').filter((m) => !/başlangıcı için 01\.11\.2026, kayıt ise 15\.11\.2026/.test(sonuc(m).durdu ?? ''))).toEqual([]);
   expect(duran(kur('15.11.2026'))).toEqual([]);
   expect(kur('15.11.2026').filter((m) => sonuc(m).satir!.slice(m.length).includes('15.11.2026'))).toEqual([]);
-  expect(duran(['Fatura tarihi 01.10.2026 olan alacağın işlemiş faizi', '01.10.2026 tarihli cari hesap ekstresine göre işlemiş faiz'])).toEqual([]);
+  expect(duran(['Fatura tarihi 01.10.2026 olan alacağın işlemiş faizi', '01.10.2026 tarihli cari hesap ekstresine göre işlemiş faiz', 'Fatura tarihi 01.10.2026, takip tarihi 15.12.2026 olan alacağın işlemiş faizi', 'Fatura tarihi: (01.10.2026) - işlemiş faiz', 'İrsaliye tarihi (1 Ekim 2026) olan alacağın işlemiş faizi', 'Protokol tarihi 01.10.2026 - işlemiş faiz'])).toEqual([]);
 });
 
 it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın açıklaması durmaz', () => {

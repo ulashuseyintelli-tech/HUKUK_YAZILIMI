@@ -22,12 +22,16 @@ const FULL_NUMERIC = `${DD}${SEP}${MM}${SEP}(?:\\d{4}|\\d{2}(?!\\.\\d))(?!\\d)`;
 const FULL_NAMED = `${DD}[ ./-]*${ANY_NAME}[ ./-]*'?\\d`;
 const WORD_END = '(?=$|[^a-z]|[dt][ae]n\\b|y?[ae]\\b)';
 const DATE_SUFFIX = "(?:'(?:[dt][ae]n|y?[ae])\\b| (?:tarih|gun)(?:inden|ine)\\b)";
+/** "Fatura tarihi (01.11.2026) ile" parantezsiz okunur; gün adı olmayan parantez ("işlemiş faiz (gün)", "tarihinden (gün)") anlam taşır, kalır. */
+const DAY_IN_PARENS = new RegExp(`(?<=\\b(?:tarihi|gunu|vade|vadesi) ?[:=]?) ?\\( ?((?:${FULL_NUMERIC}|${DD}[ ./-]*${ANY_NAME}[ ./-]*\\d{4})) ?\\)`, 'g');
 /** Alışılmadık gün yazımları ("01,11,2026", "01112026 tarihinden", "Kasım 1, 2026", "Bir Kasım 2026 tarihinden") olağan biçime çevrilir. */
 const ordinary = (text: string): string => text
+  .replace(/ ,/g, ',')
   .replace(new RegExp(`(?<!\\d)(${DD})([,_\\\\])(${MM})\\2(\\d{4})(?!\\d)`, 'g'), '$1.$3.$4')
   .replace(new RegExp(`(?<!\\d)(\\d{2})(\\d{2})(20\\d{2})(?=${DATE_SUFFIX})`, 'g'), '$1.$2.$3')
   .replace(new RegExp(`(?<!\\d[ .]?)\\b(${NAME}) (${DD}),? (\\d{4})(?!\\d)`, 'g'), '$2 $1 $3')
-  .replace(new RegExp(`\\b(${TENS.join('|')})?(?: ?\\b|(?<=[a-z]))(${UNITS.join('|')})? (?=${NAME} \\d{4}${DATE_SUFFIX})`, 'g'), (all, ten?: string, unit?: string) => (ten || unit ? `${(TENS.indexOf(ten ?? '') + 1) * 10 + UNITS.indexOf(unit ?? '') + 1} ` : all));
+  .replace(new RegExp(`\\b(${TENS.join('|')})?(?: ?\\b|(?<=[a-z]))(${UNITS.join('|')})? (?=${NAME} \\d{4}${DATE_SUFFIX})`, 'g'), (all, ten?: string, unit?: string) => (ten || unit ? `${(TENS.indexOf(ten ?? '') + 1) * 10 + UNITS.indexOf(unit ?? '') + 1} ` : all))
+  .replace(DAY_IN_PARENS, ' $1');
 /** Yılı (ve ayı) yazılmamış ilk gün yalnız aralıkta ("01.11 - 15.12.2026", "1-31 Ekim 2026"), ay adıyla ("1 Kasım'dan") ya da tarih ekiyle ("01.11'den") gündür. */
 const WRITTEN_DAY = new RegExp([
   `(?<!\\d)(?<y1>\\d{4})[./-](?<m1>${MM})[./-](?<d1>${DD})(?!\\d|\\.? ay)`,
@@ -45,7 +49,7 @@ const CLAIM = /\b(?:fatura|senet|sened|bono|police|cek(?:i|in|e|ler[a-z]*)?\b|il
 const PERIODIC = /\b(?:kira|aidat|nafaka|ecrimisil|hizmet|taksit)/;
 /** Gün ile alacağın adı arasında bunlardan biri varsa gün alacağın değil, faizin ya da takibin günü olabilir. */
 const NOT_CLAIM = /itibar|kadar|temerrut|basla|bit(?:is|im)|faiz|takip|takib|\bicin\b/;
-const LABEL_NAME = '\\b(?:fatura|senet|sened|bono|police|cek|ilam|karar|sozlesme|ihtar(?:name)?|keside|duzenleme|tanzim|teslim|taksit|ibraz)';
+const LABEL_NAME = '\\b(?:fatura|senet|sened|bono|police|cek|ilam|karar|sozlesme|ihtar(?:name)?|keside|duzenleme|tanzim|teslim|taksit|ibraz|protokol|irsaliye)';
 /** "Fatura tarihi 01.10.2026", "senet vadesi 01.10.2026", "fatura: 01.10.2026"; yalnız yan yana duran ad ("faturanın 01.10.2026") yetmez. */
 const CLAIM_LABEL = new RegExp(`${LABEL_NAME}(?:(?:n?[iu]n)?(?: (?:keside|duzenleme|tanzim|vade|ibraz))? (?:tarihi|gunu|vadesi) ?[:=(]?|(?:n?[iu]n)? ?[:=(]) ?$`);
 const PAYMENT_LABEL = /\b(?:vade(?:si)?|odeme)(?: tarihi| gunu)? ?[:=(]? ?$/;
@@ -62,7 +66,7 @@ const PERIOD_OF = /^(?: tarihleri)?(?: aras[a-z]+)?(?:(?: [a-z]+)? donem[a-z]*| 
 
 const FILING_AFTER = /^(?: takip (?:tarihli|gunlu)\b| (?:tarihli|gunlu) (?:icra )?taki[bp])/;
 const FILING_BEFORE = /\btakip (?:tarihi|gunu) ?[:=(]? ?$/;
-const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:[-/,]|ile|ila|ve) ?(?:icra )?(?:takip|dava)(?: tarih| gun| ?aras)|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
+const START_AFTER = /^(?:(?:'? ?[dt][ae]n\b| tarihinden\b| gununden\b| itibaren\b)(?! once)|(?: [a-z]+){1,2} (?:tarihinden|gununden) (?:itibaren|beri)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? basla|(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile) basla|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:[-/]|ile|ila|ve) ?\(?(?:[\d./-]+\)? ?)?(?:[a-z]+ ){0,2}(?:taki[pb]|dava)(?! eden)|\)?(?: tarihi| gunu)?, ?(?:icra )?(?:takip|dava) (?:tarihine|gunune) (?:kadar|dek|degin)\b|\)?(?: [a-z]+ (?:tarihi|gunu)| tarihi| gunu)? ?(?:sonras|esas al|baslangic (?:al|kabul|say)|itibar(?:iyl[ae]|i ile) isle(?:y|t|me)))/;
 const START_BEFORE = /(?:\bbasl(?:a[a-z]*|\.)?(?: tarihi| gunu)?(?: olan)? ?[:=(-]? ?|\bfaiz(?:in|inin)? baslangic[a-z]*(?: tarihi| gunu)? ?[:=(,-]? ?(?:[a-z]+ ){0,3}(?:tarihi|gunu|vadesi)(?: olan)? ?[:=(]? ?|(?:tarihinden|gununden) ?[:(] ?)$/;
 /** "… itibarıyla işlemiş faiz" o güne kadar birikeni anlatır; "itibarıyla işleyen" o günden başlar; "vade tarihi itibarıyla" belirsizdir. */
 const END_AFTER = /^(?:(?:'? ?[dt][ae]n| tarihinden| gununden) once\b|\)?(?: takip)?(?: tarihi| gunu)? itibar(?:iyl[ae]|i ile)(?! (?:isle(?:y|t|me)|basla))|'? ?y?[ae]\b(?! ait)|(?: tarihine| gunune)(?! ait)| (?:kadar|dek|degin)\b|(?: [a-z]+){1,2} (?:tarihine|gunune) (?:kadar|dek|degin)\b|(?:'? ?[dt][ae]\b| tarihinde| gununde)? (?:biten|sona eren)\b)/;
@@ -128,7 +132,7 @@ export function describedDays(description: string, recorded: readonly string[]):
     const year = found[i].year ?? nextYear ?? (recorded.find((iso) => iso.slice(5) === monthDay) ?? recorded[0]).slice(0, 4);
     const iso = `${year}-${month}-${day}`;
     const afterNext = next ? text.slice(next.to) : '';
-    const between = linked && (/^ ?[-/]/.test(link) || /^(?: tarihi| tarihleri| gunu| gunleri)? aras/.test(afterNext));
+    const between = linked && (/^ ?[-/]/.test(link) || /^\)?(?: takip| icra takip)?(?: tarihi| tarihleri| gunu| gunleri)? aras/.test(afterNext));
     // "01.10.2026 ve 05.10.2026 tarihli faturaların": liste ancak belge adı çoğulsa önceki günleri de kapsar
     plural = nextDay?.role === 'ALACAK' && (linked || link === ', ') && (plural || DOCUMENTS.test(afterNext));
     const place = { iso, from, to };
