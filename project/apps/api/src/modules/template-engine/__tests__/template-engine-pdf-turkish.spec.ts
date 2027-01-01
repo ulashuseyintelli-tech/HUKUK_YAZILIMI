@@ -12,6 +12,7 @@
  *
  * Kapsam dışı (ölçüm kaydında): sayfa görüntüsü, sütun taşması, geometri — bunlar PDF'i resme çevirip gözle / PyMuPDF ile ölçülür.
  */
+import * as AdmZip from 'adm-zip';
 import { createHash } from 'crypto';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { getTemplatePdfFonts, resetTemplatePdfFontsCacheForTest, TEMPLATE_PDF_FONT } from '../template-pdf-fonts';
@@ -393,5 +394,55 @@ describe('çıkarıcı kör değil — eski (standart Courier) yol aynı metni B
     );
     expect(sadeceAscii.text).toContain('Gökçe'); // ö ç WinAnsi'de: sağlam
     expect(sadeceAscii.text).not.toContain('Müşteri'); // ş WinAnsi'de değil: bozuk
+  });
+});
+
+describe('takip talebi — kısa tablo satırı sayfa sonunda bölünmez', () => {
+  /** n kısa kalem: 9. madde satırını sayfa sonunun her konumuna getirir. */
+  const sized = (n: number): TemplateData => {
+    const claimItems = Array.from({ length: n }, (_, i) => claimItem(i, 1000 + i, `Kalem ${i + 1}`));
+    return baseData({ claimItems, totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' } });
+  };
+  /** Bölünen uzun satırda iki hücrenin akış sırası karışır: eksik / fazla harf sıradan bağımsız ölçülür. */
+  const letters = (text: string): string => [...text].sort().join('');
+  const LABELS: Array<[string, string]> = [
+    ['2-Borçlunun', 'yerleşim yerindeki adresi:'], ['3-Takip', 'adı, soyadı ve yerleşim yerindeki adresleri:'], ['5-Taşınır', 'rehnedilenin ne olduğu:'],
+    ['6-Takip,', 'numarası ve özeti:'], ['7-Adî', 'ait takip talebi:'], ['9-Alacaklının', 'hangisini seçtiği:HACİZ'],
+  ];
+
+  it('her uzunlukta: kısa satırların başlığı ve değeri tek sayfada, metin eksiksiz, boş sayfa yok', async () => {
+    const split: string[] = [];
+    let moved = 0;
+    for (let n = 1; n <= 75; n += 1) {
+      const out = extractPdfText(await buildService(sized(n)).generatePdfFromCase('case-1', 'takip-talebi', 't1'));
+      expect(letters(out.text)).toBe(letters(sourceText()));
+      expect(out.pages.filter((page) => page.length === 0)).toEqual([]);
+      for (const [start, end] of LABELS) {
+        const first = out.pages.findIndex((page) => page.includes(stripWhitespace(start)));
+        const last = out.pages.findIndex((page, i) => i >= first && page.slice(i === first ? page.indexOf(stripWhitespace(start)) : 0).includes(stripWhitespace(end)));
+        if (first < 0 || first !== last) split.push(`${n} kalem: ${start}`);
+        if (first > 0) moved += 1;
+      }
+    }
+    expect(split).toEqual([]);
+    expect(moved).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('bir sayfadan uzun satır yine bölünür, içeriği eksilmez', async () => {
+    const out = extractPdfText(await buildService(sized(200)).generatePdfFromCase('case-1', 'takip-talebi', 't1'));
+    expect(letters(out.text)).toBe(letters(sourceText()));
+    expect(out.pages.filter((page) => /Kalem\d+/u.test(page)).length).toBeGreaterThan(2);
+    // Uzun satır kendi başladığı sayfayı boş bırakmaz
+    expect(out.pages[0]).toContain('Kalem1(');
+  });
+
+  it('Word: kısa satırlar bölünmez (cantSplit), uzun satırlar bölünebilir', async () => {
+    const rows = async (n: number): Promise<boolean[]> => {
+      const file = await buildService(sized(n)).generateWordFromCase('case-1', 'takip-talebi', 't1');
+      const xml = new AdmZip(file).readAsText('word/document.xml');
+      return xml.split('<w:tr>').slice(1).map((row) => /<w:cantSplit\s*\/>/u.test(row));
+    };
+    expect(await rows(2)).toEqual(Array(9).fill(true));
+    expect(await rows(60)).toEqual([true, true, true, false, true, true, true, false, true]);
   });
 });

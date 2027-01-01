@@ -154,3 +154,30 @@ describe('Global arama — kaynak hatası', () => {
     await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 });
+
+describe('Global arama — dar ekranda sonuç kutusu', () => {
+  /** Kutunun genişliğini belirleyen öğe: en yakın konumlu (relative / sticky) üst öğe. */
+  const sinir = (kutu: HTMLElement) => kutu.parentElement?.closest('.relative, .sticky');
+
+  it('kutu dar ekranda arama alanına değil üst çubuğa yaslanır; dosya numarası ve ad kesilmez', async () => {
+    const ad = 'Sentetik Uzun Ünvanlı Sanayi ve Ticaret Anonim Şirketi';
+    routeSearch({ clients: () => ({ data: [{ ...CLIENT_ROW, name: ad }] }) });
+    render(<Header />);
+    await search();
+
+    for (const metin of [ad, CASE_ROW.fileNumber]) expect((await screen.findByText(metin)).className).not.toMatch(/truncate|whitespace-nowrap|overflow-hidden/);
+    const kutu = screen.getByTestId('ust-arama-sonuclari');
+    expect(sinir(kutu)?.tagName).toBe('HEADER');
+    // Kutuya basmak aramayı kapatmaz: kutu arama alanının içindedir
+    fireEvent.mouseDown(kutu);
+    expect(screen.getByTestId('ust-arama-sonuclari')).toBeTruthy();
+  });
+
+  it('sonuç yok ve hata kutusu da aynı yere açılır', async () => {
+    routeSearch({ cases: fail, clients: fail, debtors: fail });
+    render(<Header />);
+    await search();
+    await screen.findByRole('alert');
+    expect(sinir(screen.getByTestId('ust-arama-sonuclari'))?.tagName).toBe('HEADER');
+  });
+});

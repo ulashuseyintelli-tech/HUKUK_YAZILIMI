@@ -28,6 +28,9 @@ interface SearchResult {
   subtitle?: string;
 }
 
+// Dar ekranda arama alanı ~150 px kalır: kutu üst çubuğun (header) genişliğine, geniş ekranda arama alanına yaslanır.
+const SEARCH_BOX = "absolute top-full inset-x-2 lg:inset-x-0 mt-1 bg-white border rounded-lg shadow-lg z-50";
+
 export function Header() {
   const { user, logout } = useAuth();
   const [showMobileMenu, setShowMobileMenu] = useState(false);
@@ -215,7 +218,7 @@ export function Header() {
         )}
 
       {/* Search */}
-      <div className="flex-1 min-w-0 max-w-md" ref={searchRef}>
+      <div className="flex-1 min-w-0 max-w-md lg:relative" ref={searchRef}>
         <div className="relative">
           {searching ? (
             <Loader2 className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground animate-spin" />
@@ -230,61 +233,61 @@ export function Header() {
             placeholder="Takip, müvekkil, borçlu ara... (Ctrl+K)"
             className="w-full rounded-lg border bg-muted/50 py-2 pl-10 pr-4 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary"
           />
-          
-          {/* Search Results Dropdown */}
-          {showResults && searchResults.length > 0 && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-white border rounded-lg shadow-lg max-h-80 overflow-auto z-50">
-              {searchResults.map((result, i) => (
-                <button
-                  key={`${result.type}-${result.id}`}
-                  onClick={() => handleResultClick(result)}
-                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 text-left border-b last:border-0"
-                >
-                  <div className={`p-2 rounded-lg ${
-                    result.type === 'case' ? 'bg-blue-100 text-blue-600' :
-                    result.type === 'client' ? 'bg-green-100 text-green-600' :
-                    'bg-orange-100 text-orange-600'
-                  }`}>
-                    {result.type === 'case' ? <FileText className="h-4 w-4" /> :
-                     result.type === 'client' ? <Building2 className="h-4 w-4" /> :
-                     <Users className="h-4 w-4" />}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-sm truncate">{result.title}</p>
-                    <p className="text-xs text-gray-500">{getTypeLabel(result.type)} {result.subtitle && `• ${result.subtitle}`}</p>
-                  </div>
-                </button>
-              ))}
-              {searchQuery.length >= 2 && (
-                <div className="px-4 py-2 text-xs text-gray-500 bg-gray-50">
-                  {searchResults.length} sonuç bulundu
-                </div>
-              )}
-              {failedSources.length > 0 && (
-                /* WSMR-A4j: KISMI basarisizlik gizlenmez — eksik kaynak isimle soylenir. */
-                <div role="alert" className="px-4 py-2 text-xs text-red-700 bg-red-50 border-t">
-                  {failedSources.join(', ')} aranamadı; bu sonuçlar EKSİK olabilir.
-                </div>
-              )}
-            </div>
-          )}
-          
-          {showResults && searchQuery.length >= 2 && searchResults.length === 0 && !searching && (
-            <div className="absolute top-full left-0 right-0 mt-1 bg-white border rounded-lg shadow-lg p-4 text-center text-sm z-50">
-              {failedSources.length > 0 ? (
-                /* WSMR-A4j: HATA "sonuc yok" ile AYNI gorunemez. */
-                <div role="alert" className="text-red-700">
-                  <p className="font-medium">{failedSources.join(', ')} aranamadı.</p>
-                  <p className="mt-1 text-xs">
-                    Kayıt bulunmadığı anlamına GELMEZ; arama tamamlanamadı.
-                  </p>
-                </div>
-              ) : (
-                <span className="text-gray-500">Sonuç bulunamadı</span>
-              )}
-            </div>
-          )}
         </div>
+
+        {/* Search Results Dropdown */}
+        {showResults && searchResults.length > 0 && (
+          <div data-testid="ust-arama-sonuclari" className={cn(SEARCH_BOX, "max-h-80 overflow-auto")}>
+            {searchResults.map((result, i) => (
+              <button
+                key={`${result.type}-${result.id}`}
+                onClick={() => handleResultClick(result)}
+                className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 text-left border-b last:border-0"
+              >
+                <div className={`flex-shrink-0 p-2 rounded-lg ${
+                  result.type === 'case' ? 'bg-blue-100 text-blue-600' :
+                  result.type === 'client' ? 'bg-green-100 text-green-600' :
+                  'bg-orange-100 text-orange-600'
+                }`}>
+                  {result.type === 'case' ? <FileText className="h-4 w-4" /> :
+                   result.type === 'client' ? <Building2 className="h-4 w-4" /> :
+                   <Users className="h-4 w-4" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-medium text-sm break-words">{result.title}</p>
+                  <p className="text-xs text-gray-500 break-words">{getTypeLabel(result.type)} {result.subtitle && `• ${result.subtitle}`}</p>
+                </div>
+              </button>
+            ))}
+            {searchQuery.length >= 2 && (
+              <div className="px-4 py-2 text-xs text-gray-500 bg-gray-50">
+                {searchResults.length} sonuç bulundu
+              </div>
+            )}
+            {failedSources.length > 0 && (
+              /* WSMR-A4j: KISMI basarisizlik gizlenmez — eksik kaynak isimle soylenir. */
+              <div role="alert" className="px-4 py-2 text-xs text-red-700 bg-red-50 border-t">
+                {failedSources.join(', ')} aranamadı; bu sonuçlar EKSİK olabilir.
+              </div>
+            )}
+          </div>
+        )}
+
+        {showResults && searchQuery.length >= 2 && searchResults.length === 0 && !searching && (
+          <div data-testid="ust-arama-sonuclari" className={cn(SEARCH_BOX, "p-4 text-center text-sm")}>
+            {failedSources.length > 0 ? (
+              /* WSMR-A4j: HATA "sonuc yok" ile AYNI gorunemez. */
+              <div role="alert" className="text-red-700">
+                <p className="font-medium">{failedSources.join(', ')} aranamadı.</p>
+                <p className="mt-1 text-xs">
+                  Kayıt bulunmadığı anlamına GELMEZ; arama tamamlanamadı.
+                </p>
+              </div>
+            ) : (
+              <span className="text-gray-500">Sonuç bulunamadı</span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Right side */}

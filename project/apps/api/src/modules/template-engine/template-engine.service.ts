@@ -478,6 +478,15 @@ const signatureStart = (lines: readonly string[]): number => {
   return Math.max(0, text);
 };
 
+/** Takip talebi tablosunda sayfa sonunda bölünmeyen satırın en çok satır sayısı (sayfanın yaklaşık dörtte biri). */
+const SHORT_ROW_LINES = 20;
+/** Başlık (%25) ve değer (%75) sütununa 8 puntoda sığan harf; PDF ve Word için ortak, temkinli. */
+const LABEL_CHARS = 24;
+const VALUE_CHARS = 80;
+const wrappedLines = (text: string, chars: number): number => text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / chars)), 0);
+/// <remarks>Çağrıldığı yerler: generateTakipTalebiPdfFormatted(), generateTakipTalebiWordFormatted().</remarks>
+const isShortRow = (label: string, value: string): boolean => Math.max(wrappedLines(label, LABEL_CHARS), wrappedLines(value, VALUE_CHARS)) <= SHORT_ROW_LINES;
+
 @Injectable()
 export class TemplateEngineService {
   private readonly logger = new Logger(TemplateEngineService.name);
@@ -2994,6 +3003,82 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     // Takip yolu
     const executionPath = this.requestPathLabel(data);
 
+    // Tablo formatında 9 madde - %25 sol (başlık), %75 sağ (değer)
+    const rows = [
+      // Madde 1 - Alacaklı
+      [
+        { text: '1-Alacaklının ve varsa kanuni temsilcisinin ve vekilinin adı, soyadı, vergi kimlik numarası, T.C. kimlik numarası, alacaklı veya vekili adına ödemenin yapılacağı banka adıyla hesap bilgileri ve yerleşim yerindeki adresi:', style: 'label' },
+        { text: creditorText || '', style: 'value' }
+      ],
+      // Madde 2 - Borçlu
+      [
+        { text: '2-Borçlunun ve varsa kanuni temsilcisinin adı, soyadı ve yerleşim yerindeki adresi:', style: 'label' },
+        { text: debtorLines || '', style: 'value' }
+      ],
+      // Madde 3 - Mirasçılar
+      [
+        { text: '3-Takip terekeye karşı açılmışsa mirasçıların, adı, soyadı ve yerleşim yerindeki adresleri:', style: 'label' },
+        { text: data.estateInfo ? data.estateInfo.heirs.map(h => `${h.name}\n${h.address}`).join('\n\n') : '', style: 'value' }
+      ],
+      // Madde 4 - Alacak tutarı ve faiz
+      [
+        { text: '4-Alacağın veya istenen teminatın Türk parasıyla tutarı ve faizli alacaklarda faizin miktarı ile işlemeye başladığı gün:', style: 'label' },
+        {
+          text: `${claimLines}\n+--------------\n${totalText}\n\n${interestDesc}`,
+          style: 'value'
+        }
+      ],
+      // Madde 5 - Rehin/İpotek
+      [
+        { text: '5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu:', style: 'label' },
+        { text: data.collateralInfo?.lines.join('\n') ?? '', style: 'value' }
+      ],
+      // Madde 6 - İlam bilgisi
+      [
+        { text: '6-Takip, ilâma veya ilâm hükmündeki belgeye müstenit ise ilâm veya belgeyi veren makamın adı, ilâm veya belgenin tarihi, numarası ve özeti:', style: 'label' },
+        { text: courtText, style: 'value' }
+      ],
+      // Madde 7 - Kira
+      [
+        { text: '7-Adî veya hasılat kiralarına ait takip talebi:', style: 'label' },
+        { text: leaseText, style: 'value' }
+      ],
+      // Madde 8 - Senet/Çek veya borcun sebebi
+      [
+        { text: '8-Tevdi edilen senet (Poliçe, emre muharrer senet, çek) in tarih ve numarası, özeti, senede dayalı değilse borcun sebebi:', style: 'label' },
+        { text: instrumentText, style: 'value' }
+      ],
+      // Madde 9 - Takip yolu
+      [
+        { text: '9-Alacaklının takip yollarından hangisini seçtiği:', style: 'label' },
+        { text: executionPath, style: 'valueBold' }
+      ],
+    ];
+    const layout = {
+      hLineWidth: () => 0.5,
+      vLineWidth: () => 0.5,
+      hLineColor: () => '#000000',
+      vLineColor: () => '#000000',
+      paddingLeft: () => 4,
+      paddingRight: () => 4,
+      paddingTop: () => 3,
+      paddingBottom: () => 3,
+    };
+    // pdfmake bölünmezliği satıra değil tabloya uygular ve sayfadan uzun bölünmez satırı keser: ardışık kısa satırlar bölünmeyen,
+    // uzun satırlar bölünebilen tablolara ayrılır. Tablolar ortak çizgide üst üste biner; görünüm tek tablodur.
+    const groups: Array<{ short: boolean; body: typeof rows }> = [];
+    for (const row of rows) {
+      const short = isShortRow(row[0].text, row[1].text);
+      const last = groups[groups.length - 1];
+      if (last?.short === short) last.body.push(row);
+      else groups.push({ short, body: [row] });
+    }
+    const tables = groups.map(({ short, body }, index) => ({
+      table: { widths: ['25%', '75%'], body, dontBreakRows: short },
+      layout,
+      margin: [0, index ? -0.5 : 0, 0, 0] as [number, number, number, number],
+    }));
+
     const docDefinition: TDocumentDefinitions = {
       content: [
         // K3-L Faz 2: istemci verisiyle üretilen önizleme TASLAK olarak işaretlenir
@@ -3012,72 +3097,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
           ],
           margin: [0, 0, 0, 8] as [number, number, number, number]
         },
-        // Tablo formatında 9 madde - %25 sol (başlık), %75 sağ (değer)
-        {
-          table: {
-            widths: ['25%', '75%'],
-            body: [
-              // Madde 1 - Alacaklı
-              [
-                { text: '1-Alacaklının ve varsa kanuni temsilcisinin ve vekilinin adı, soyadı, vergi kimlik numarası, T.C. kimlik numarası, alacaklı veya vekili adına ödemenin yapılacağı banka adıyla hesap bilgileri ve yerleşim yerindeki adresi:', style: 'label' },
-                { text: creditorText || '', style: 'value' }
-              ],
-              // Madde 2 - Borçlu
-              [
-                { text: '2-Borçlunun ve varsa kanuni temsilcisinin adı, soyadı ve yerleşim yerindeki adresi:', style: 'label' },
-                { text: debtorLines || '', style: 'value' }
-              ],
-              // Madde 3 - Mirasçılar
-              [
-                { text: '3-Takip terekeye karşı açılmışsa mirasçıların, adı, soyadı ve yerleşim yerindeki adresleri:', style: 'label' },
-                { text: data.estateInfo ? data.estateInfo.heirs.map(h => `${h.name}\n${h.address}`).join('\n\n') : '', style: 'value' }
-              ],
-              // Madde 4 - Alacak tutarı ve faiz
-              [
-                { text: '4-Alacağın veya istenen teminatın Türk parasıyla tutarı ve faizli alacaklarda faizin miktarı ile işlemeye başladığı gün:', style: 'label' },
-                { 
-                  text: `${claimLines}\n+--------------\n${totalText}\n\n${interestDesc}`,
-                  style: 'value'
-                }
-              ],
-              // Madde 5 - Rehin/İpotek
-              [
-                { text: '5-Taşınır rehni veya ipotekle temin edilmiş olan bir alacak talebinde rehnedilenin ne olduğu:', style: 'label' },
-                { text: data.collateralInfo?.lines.join('\n') ?? '', style: 'value' }
-              ],
-              // Madde 6 - İlam bilgisi
-              [
-                { text: '6-Takip, ilâma veya ilâm hükmündeki belgeye müstenit ise ilâm veya belgeyi veren makamın adı, ilâm veya belgenin tarihi, numarası ve özeti:', style: 'label' },
-                { text: courtText, style: 'value' }
-              ],
-              // Madde 7 - Kira
-              [
-                { text: '7-Adî veya hasılat kiralarına ait takip talebi:', style: 'label' },
-                { text: leaseText, style: 'value' }
-              ],
-              // Madde 8 - Senet/Çek veya borcun sebebi
-              [
-                { text: '8-Tevdi edilen senet (Poliçe, emre muharrer senet, çek) in tarih ve numarası, özeti, senede dayalı değilse borcun sebebi:', style: 'label' },
-                { text: instrumentText, style: 'value' }
-              ],
-              // Madde 9 - Takip yolu
-              [
-                { text: '9-Alacaklının takip yollarından hangisini seçtiği:', style: 'label' },
-                { text: executionPath, style: 'valueBold' }
-              ],
-            ]
-          },
-          layout: {
-            hLineWidth: () => 0.5,
-            vLineWidth: () => 0.5,
-            hLineColor: () => '#000000',
-            vLineColor: () => '#000000',
-            paddingLeft: () => 4,
-            paddingRight: () => 4,
-            paddingTop: () => 3,
-            paddingBottom: () => 3,
-          }
-        },
+        ...tables,
         // Talep metni, tarih ve imza sayfa sonunda bölünmez
         {
           unbreakable: true,
@@ -3289,6 +3309,7 @@ ${data.courtInfo.basis.lines.slice(1).map((line) => `    <Detail>${escapeXml(lin
     // Tablo satırları oluştur - %25 sol (başlık), %75 sağ (değer) - çok satırlı destek
     const createTableRow = (label: string, value: string): TableRow => {
       return new TableRow({
+        cantSplit: isShortRow(label, value),
         children: [
           new TableCell({
             width: { size: 25, type: WidthType.PERCENTAGE },

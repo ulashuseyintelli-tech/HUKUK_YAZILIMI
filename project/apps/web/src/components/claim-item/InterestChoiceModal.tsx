@@ -29,8 +29,16 @@ const yuzde = (n: number): string => `%${String(n).replace(".", ",")}`;
 const cizelgeAdi = (rows: ClaimRateRow[]): string =>
   rows.map((r) => `${CLAIM_RATE_KIND_LABELS[r.kind]} ${trDay(r.validFrom)} – ${r.validTo ? trDay(r.validTo) : "bitiş yok"}: ${yuzde(r.annualRatePercent)}`).join("; ");
 const anahtar = (h: Hesap): string => `${h.code}:${h.rateKind ?? ""}`;
-const hesapAdi = (h: Hesap): string =>
-  `${INTEREST_CHOICE_LABELS[h.code] ?? h.code}${h.rateKind === "AKDI" ? " (akdi faiz, TBK m.88)" : h.rateKind === "TEMERRUT" ? " (temerrüt faizi, TBK m.120)" : ""}${h.ratePercent === null ? "" : `, en çok %${String(h.ratePercent).replace(".", ",")}`}`;
+/** Oran "en çok" diye mi yazılır: kanuni sınırda hep; yazılı oranda yalnız kalem çizelgeliyse ve dönemlerin sözleşme oranları farklıysa (sunucu en yükseğini gönderir). */
+const enCok = (h: Hesap, { contractRateInput, rateSchedules = [] }: Karsilastirma): boolean => {
+  if (h.code === "SINIR_ORANI") return true;
+  if (contractRateInput === "ORAN") return false; // tek oranlı kalem; listedeki çizelgeler önceki kayıtlardandır
+  const kalemdeki = h.code === "KAYITLI_ORAN" || h.code === "KALEMDEKI_ORAN";
+  return (kalemdeki ? rateSchedules.slice(0, 1) : rateSchedules)
+    .some((rows) => new Set(rows.filter((r) => r.kind === "AKDI" || r.kind === "TEMERRUT").map((r) => r.annualRatePercent)).size > 1);
+};
+const hesapAdi = (h: Hesap, veri: Karsilastirma): string =>
+  `${INTEREST_CHOICE_LABELS[h.code] ?? h.code}${h.rateKind === "AKDI" ? " (akdi faiz, TBK m.88)" : h.rateKind === "TEMERRUT" ? " (temerrüt faizi, TBK m.120)" : ""}${h.ratePercent === null ? "" : `, ${enCok(h, veri) ? "en çok " : ""}${yuzde(h.ratePercent)}`}`;
 
 /** S23: aynı alacağın iki faiz hesabı ve farkı; avukat gerekçesiyle birini seçer, kayıt ikinci kişinin onayıyla değişir. */
 export function InterestChoiceModal(props: ModalProps) {
@@ -99,6 +107,11 @@ export function InterestChoiceModal(props: ModalProps) {
       {okumaHatasi && <p role="alert" className="text-xs text-red-700">{okumaHatasi}</p>}
       {!veri && !okumaHatasi && <p className="text-xs">Hesaplanıyor…</p>}
       {veri && !veri.kind && <p className="text-xs">{veri.reason}</p>}
+      {veri && !veri.kind && veri.contractRateUnknown && (
+        <p className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+          Sözleşmenin asıl oranı bilinmiyor: kayıtta yazılı değil ya da kalemin oranı seçimden sonra değiştirilmiş. Sözleşmeyi denetleyin; orada yazılı oranı aşağıda bildirip karşılaştırın.
+        </p>
+      )}
       {(veri?.contractRateInput || (okumaHatasi && bildirilen.metin)) && (
         <div className="space-y-1 rounded border p-2 text-xs">
           {veri?.contractRateUnknown && Boolean(veri.earlierRatePercents?.length) && <p>Önceden yazılı oranlar: {veri.earlierRatePercents?.map(yuzde).join(", ")}</p>}
@@ -125,7 +138,7 @@ export function InterestChoiceModal(props: ModalProps) {
               <label key={anahtar(h)} className="flex items-center justify-between gap-3 py-1 text-xs">
                 <span className="flex items-center gap-2">
                   <input type="radio" name={`${id}-hesap`} checked={secim === anahtar(h)} onChange={() => setSecim(anahtar(h))} />
-                  {hesapAdi(h)}
+                  {hesapAdi(h, veri)}
                 </span>
                 <span className="font-medium tabular-nums">{tl(h.interest)}</span>
               </label>
