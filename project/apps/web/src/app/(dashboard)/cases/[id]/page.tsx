@@ -95,6 +95,7 @@ import { IntelStatementSection } from "@/components/case/IntelStatementSection";
 import { ClientApprovalLedgerCard } from "@/components/case/ClientApprovalLedgerCard";
 import { ClaimItemPanel } from "@/components/claim-item";
 import { HacizHistoryCard } from "@/components/case/HacizHistoryCard";
+import { SeizureLetterCard } from "@/components/case/SeizureLetterCard";
 import { ThirdPartyCard } from "@/components/case/ThirdPartyCard";
 import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
@@ -3469,6 +3470,7 @@ export default function CaseDetailPage() {
             {/* CASEDETAILTABS-MIGRATION-C1: #123 Haciz Gönderim Geçmişi — collapsible + lazy (kapalı gelir; salt görüntü) */}
             <HacizHistoryCard caseId={caseData.id} />
             <ThirdPartyCard caseId={caseData.id} debtors={caseDebtorLinks} />
+            <SeizureLetterCard key={`haciz-${caseData.id}`} caseId={caseData.id} debtors={caseDebtorLinks} />
 
             {/* CASEDETAILTABS-MIGRATION-C2b-manuel: Tebligat — manuel write açık (oluştur/gönder/PTT/MERNİS); UETS/KEP elektronik UI'ya bağlı DEĞİL (guardrail) */}
             <TebligatCard caseId={caseData.id} readOnly={false} refreshKey={tebligatRefreshKey} />

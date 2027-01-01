@@ -8,8 +8,8 @@ import {
   AlertTriangle, ChevronRight, Loader2, FileText, Users, MapPin,
   FolderOpen, Scale, Banknote, Edit2, Upload, Scan
 } from "lucide-react";
-import { api } from "@/lib/api";
-import { resolveApiBaseUrl } from "@/lib/api-base-url";
+import { LetterDownloadButtons } from "@/components/case/LetterDownloadButtons";
+import { api, type CaseLetter } from "@/lib/api";
 import { turkeyCalendarDate, turkeyToday } from "@/lib/turkey-calendar";
 import { RECOVERY_HIDDEN_REASON, RECOVERY_HIDDEN_VALUE } from "@/lib/recovery-scope";
 
@@ -337,6 +337,20 @@ function LoadErrorBox({ message, onRetry }: { message: string; onRetry: () => vo
 /** S44: yasal metni onaysız ihbarname üretilmez; sunucu da durdurur. */
 const isTextPending = (tp: ThirdParty): boolean => Boolean(tp.noticeText && tp.noticeText.approval !== "ONAYLI");
 
+const trDay = (value?: string) => (value ? new Date(value).toLocaleDateString("tr-TR") : undefined);
+
+/** İhbarnameye yazılacak bilgiler; 89/2 ve 89/3 önceki ihbarnamelerin gününü de taşır. */
+const noticeBody = (tp: ThirdParty, stage: string): Record<string, unknown> => ({
+  name: tp.name,
+  address: tp.address || "",
+  type: tp.type,
+  identityNo: tp.identityNo,
+  thirdPartyId: tp.id,
+  ...(stage === "89_2" || stage === "89_3" ? { firstIhbarnameDate: trDay(tp.ihbarname89_1_date) } : {}),
+  ...(stage === "89_3" ? { secondIhbarnameDate: trDay(tp.ihbarname89_2_date) } : {}),
+});
+const NOTICE_LETTERS: Readonly<Record<string, CaseLetter | undefined>> = { "89_1": "ihbarname-89-1", "89_2": "ihbarname-89-2", "89_3": "ihbarname-89-3" };
+
 interface ThirdPartyPanelProps {
   caseDebtorId: string;
   debtorName: string;
@@ -440,104 +454,6 @@ interface OcrExternalCaseResult {
       alert(err.response?.data?.message || err.message || "Üçüncü şahıs silinemedi");
     } finally {
       setDeletingThirdPartyId(null);
-    }
-  };
-
-  // PDF indirme yardımcı fonksiyonu
-  const downloadPdf = async (endpoint: string, body: any, filename: string) => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    const apiUrl = resolveApiBaseUrl();
-    
-    const response = await fetch(`${apiUrl}/api${endpoint}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token && { Authorization: `Bearer ${token}` }),
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.message || "Belge oluşturulamadı");
-    }
-
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
-  };
-
-  // Alacak Haczi Talebi belgesi oluştur
-  const handleGenerateAlacakHacziTalebi = async (ec: ExternalCase) => {
-    if (!caseId) {
-      alert("Belge oluşturmak için dosya detay sayfasından erişin.");
-      return;
-    }
-    
-    try {
-      await downloadPdf(
-        `/documents/case/${caseId}/alacak-haczi-talebi`,
-        {
-          externalOffice: ec.externalOffice,
-          externalCaseNo: ec.externalCaseNo,
-          counterpartyName: ec.counterpartyName,
-          claimAmount: ec.claimAmount,
-          claimCurrency: ec.claimCurrency,
-          caseDebtorId, // dosyada birden çok borçlu varsa belge bu borçlu için yazılır
-        },
-        `alacak-haczi-talebi-${ec.externalCaseNo.replace(/\//g, '-')}.pdf`
-      );
-    } catch (err: any) {
-      alert(err.message || "Belge oluşturulamadı");
-    }
-  };
-
-  // 89 İhbarname belgesi oluştur ve indir
-  const handleGenerateIhbarname = async (tp: ThirdParty, stage: string) => {
-    if (!caseId) {
-      alert("Belge oluşturmak için dosya detay sayfasından erişin.");
-      return;
-    }
-
-    const endpoint = stage === "89_1" ? "ihbarname-89-1" :
-                     stage === "89_2" ? "ihbarname-89-2" :
-                     stage === "89_3" ? "ihbarname-89-3" : null;
-    
-    if (!endpoint) {
-      alert("Geçersiz ihbarname aşaması");
-      return;
-    }
-
-    try {
-      const formatDate = (value?: string) => (value ? new Date(value).toLocaleDateString("tr-TR") : undefined);
-      const body: any = {
-        name: tp.name,
-        address: tp.address || "",
-        type: tp.type,
-        identityNo: tp.identityNo,
-        thirdPartyId: tp.id,
-      };
-
-      if (stage === "89_2" || stage === "89_3") {
-        body.firstIhbarnameDate = formatDate(tp.ihbarname89_1_date);
-      }
-      if (stage === "89_3") {
-        body.secondIhbarnameDate = formatDate(tp.ihbarname89_2_date);
-      }
-
-      await downloadPdf(
-        `/documents/case/${caseId}/${endpoint}`,
-        body,
-        `${stage.replace("_", "-")}-ihbarname-${tp.name.substring(0, 20)}.pdf`
-      );
-    } catch (err: any) {
-      alert(err.message || "Belge oluşturulamadı");
     }
   };
 
@@ -844,16 +760,17 @@ interface OcrExternalCaseResult {
                       </p>
                     )}
                     {isTextPending(tp) && <p role="note" className="text-xs text-amber-700">{tp.noticeText?.message}</p>}
-                    {status.currentStage !== "NONE" && status.currentStage !== "COMPLETED" && (
-                      <button
-                        type="button"
-                        disabled={missingNoticeDates(tp, status.currentStage).length > 0 || isTextPending(tp)}
-                        onClick={() => handleGenerateIhbarname(tp, status.currentStage)}
-                        className="px-3 py-1.5 bg-purple-500 text-white text-xs rounded-lg hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1"
-                      >
-                        <FileText className="h-3 w-3" />
-                        {status.currentStage} Belgesi
-                      </button>
+                    {NOTICE_LETTERS[status.currentStage] && (
+                      <LetterDownloadButtons
+                        caseId={caseId}
+                        letter={NOTICE_LETTERS[status.currentStage]!}
+                        body={noticeBody(tp, status.currentStage)}
+                        filename={`${status.currentStage.replace("_", "-")}-ihbarname-${tp.name.substring(0, 20)}`}
+                        label={`${status.currentStage} Belgesi`}
+                        disabled={missingNoticeDates(tp, status.currentStage).length > 0}
+                        textPending={isTextPending(tp)}
+                        onError={(message) => alert(message)}
+                      />
                     )}
                     
                     {sendStage && sendFormFor !== tp.id && (
@@ -983,13 +900,18 @@ interface OcrExternalCaseResult {
                   <div className="flex flex-wrap items-center justify-end gap-2 mt-3 pt-2 border-t">
                     {/* Alacak Haczi Talebi Belgesi */}
                     {ec.attachmentStatus === "HACIZ_TALEP" && (
-                      <button
-                        type="button"
-                        onClick={() => handleGenerateAlacakHacziTalebi(ec)}
-                        className="px-2 py-1 text-xs text-purple-600 hover:text-purple-800 hover:bg-purple-50 rounded"
-                      >
-                        <FileText className="h-3 w-3 inline mr-1" /> Haciz Talebi
-                      </button>
+                      <LetterDownloadButtons
+                        caseId={caseId}
+                        letter="alacak-haczi-talebi"
+                        body={{
+                          externalOffice: ec.externalOffice, externalCaseNo: ec.externalCaseNo, counterpartyName: ec.counterpartyName,
+                          claimAmount: ec.claimAmount, claimCurrency: ec.claimCurrency,
+                          caseDebtorId, // dosyada birden çok borçlu varsa belge bu borçlu için yazılır
+                        }}
+                        filename={`alacak-haczi-talebi-${ec.externalCaseNo.replace(/\//g, "-")}`}
+                        label="Haciz Talebi"
+                        onError={(message) => alert(message)}
+                      />
                     )}
                     {!ec.recoveryHidden && (
                     <button
