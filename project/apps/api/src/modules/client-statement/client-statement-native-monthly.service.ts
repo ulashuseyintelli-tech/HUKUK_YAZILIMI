@@ -4,6 +4,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { NotificationDispatcherService } from '../client-notification/notification-dispatcher.service';
+import { assertFinanceMessageLawyer } from '../work-scope-permission/notification-finance-scope';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementNativeService, SET_NOT_FOUND, type NativeStatementActor } from './client-statement-native.service';
 import { isCollectionSplitRefusal, STATEMENT_SPLIT_UNVERIFIED } from './client-statement-collection-split';
@@ -13,7 +14,7 @@ import { isEmptyPeriodRefusal, nativeMonthlyDedupeKey, nativeMonthlyLockKey } fr
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
 import { formatClosingBalanceLine, formatTrAmount } from './client-statement-pdf.document';
 import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
-import { assertStatementApprovalConfirmed, AWAITING_LAWYER_APPROVAL, computeNextRetryAt, decideDeliveryClaim, heldDeliveryData, isDeliveryClosed, isHeldDelivery } from './client-statement-delivery-ledger.contract';
+import { assertStatementApprovalConfirmed, AWAITING_LAWYER_APPROVAL, computeNextRetryAt, decideDeliveryClaim, heldDeliveryData, isDeliveryClosed, isHeldDelivery, STATEMENT_LAWYER_REASON } from './client-statement-delivery-ledger.contract';
 import { maskEmail } from '../../common/pii-mask.util';
 import { identifyMonthlyStatementPeriod, type MonthlyStatementPeriod } from './client-statement-monthly-period';
 import type { MonthlyDeliveryTargetResult } from './client-statement-monthly-delivery.service';
@@ -88,6 +89,7 @@ export class ClientStatementNativeMonthlyService {
         throw error instanceof NotFoundException ? new NotFoundException(SET_NOT_FOUND) : error;
       });
       if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
+      await assertFinanceMessageLawyer(tx, tenantId, actor.userId, STATEMENT_LAWYER_REASON); // S34 (A): onay yetkisi verilmiş stajyer de geçmez
       const delivery = await tx.clientStatementNativeDelivery.findFirst({ where: { tenantId, setId } });
       if (!delivery) throw new NotFoundException('Aylık teslim bulunamadı');
       return delivery;
@@ -114,6 +116,7 @@ export class ClientStatementNativeMonthlyService {
       if (actor) {
         await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true);
         if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
+        await assertFinanceMessageLawyer(tx, tenantId, actor.userId, STATEMENT_LAWYER_REASON); // kilit altında yeniden
       }
       const client = await this.activeClient(tx, tenantId, set.clientId);
       if (!client) throw new NotFoundException('Müvekkil bulunamadı');

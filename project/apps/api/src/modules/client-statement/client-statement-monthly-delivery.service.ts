@@ -8,6 +8,7 @@ import { OfficeService } from '@/modules/office/office.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { refuseOutOfScopeFinanceRecord } from '../work-scope-permission/client-finance-scope';
+import { assertFinanceMessageLawyer } from '../work-scope-permission/notification-finance-scope';
 import { ACTIVE_TENANT_WHERE } from '@/modules/tenant/tenant-lifecycle';
 import { resolveSchedulerTimezone } from '../../common/scheduler-timezone';
 import { ClientStatementNativeMonthlyService, resolveStatementRecipient } from './client-statement-native-monthly.service';
@@ -34,6 +35,7 @@ import {
 } from './client-statement-delivery.contract';
 import {
   assertStatementApprovalConfirmed,
+  STATEMENT_LAWYER_REASON,
   AWAITING_LAWYER_APPROVAL,
   CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS,
   isTerminalAttempt,
@@ -401,6 +403,7 @@ export class ClientStatementMonthlyDeliveryService implements OnModuleInit {
     if (!actor || actor.role === 'VIEWER' || !this.approval || !await this.approval.isApproverEligible(actorUserId, tenantId)) {
       throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
     }
+    await assertFinanceMessageLawyer(this.prisma, tenantId, actorUserId, STATEMENT_LAWYER_REASON); // S34 (A): onay yetkisi verilmiş stajyer de geçmez
     if (!this.isEnabled()) return { enabled: false, target: null };
     const statement = await this.statements.findOne(tenantId, statementId);
     await assertClientObjectScope(this.prisma, tenantId, actorUserId, statement.clientId).catch(error => {

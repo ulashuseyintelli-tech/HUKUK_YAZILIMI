@@ -90,12 +90,17 @@ export class CaseViewScopeService {
    * aktör müvekkilin (kiracıdaki) dosyalarından birini bile göremiyorsa 403. Kısmi toplam dönmez; hangi dosyanın gizli olduğu
    * ya da kaç dosya olduğu söylenmez. Bayrak kapalı / büro geneli izin → geçer. Müvekkil yoksa ya da başka kiracıdaysa dosyası
    * da yoktur → geçer; handler kendi "bulunamadı" yanıtını verir. Bu kapı mevcut mali işlem yetkilerinin YERİNE GEÇMEZ.
+   * Müvekkil mali izni (soru 17-B) dosyalardan ve istek gövdesinden ÖNCE sorulur: izinsiz kişi var olan, başka bürodaki ve olmayan
+   * müvekkilde aynı reddi alır; toplam reddi yalnız izinli kişiye döner.
+   *
+   * <remarks>Çağrıldığı yerler: ClientTotalViewScopeGuard; ClientAccountingController.movements; ClientStatementController.assertStatementVisible; assertJournalReportFilterScope</remarks>
    */
   async assertAllClientCasesVisible(tenantId: string, actorUserId: string | null | undefined, clientId: unknown): Promise<void> {
     if (!isCaseViewScopeEnabled()) return;
     const scope = await this.scopeWhere(tenantId, actorUserId);
     if (!scope) return;
     if (typeof clientId !== "string" || !clientId) throw new ForbiddenException(CLIENT_TOTAL_SCOPE_DENIED);
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { clientIds: [clientId] });
     const hidden = await this.prisma.case.findFirst({
       where: { tenantId, caseClients: { some: { clientId } }, NOT: scope },
       select: { id: true },

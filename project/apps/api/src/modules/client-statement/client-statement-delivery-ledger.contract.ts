@@ -149,6 +149,9 @@ export function isHeldDelivery(row: Pick<ClientStatementDeliveryLedgerRecord, 's
 /** Bekletilen teslim satırının yazılacak alanları (eski ve dövizli defter ortak). */
 export const heldDeliveryData = (now: Date, reason: string) => ({ ...HELD_DELIVERY, lastError: reason, nextRetryAt: now });
 
+/** Ret cümlesinin başı; ardına `assertFinanceMessageLawyer` "İletiyi büronun avukatı göndermelidir." ekler. Callers: iki aylık teslim servisi. */
+export const STATEMENT_LAWYER_REASON = 'Ekstre avukat onayı olmadan gönderilmez; stajyer onaylayamaz.';
+
 /** S34 (A): bekletilen ekstre açık onay beyanı olmadan gönderilmez. Callers: iki aylık teslim servisinin `retry` / `reopen` yolu. */
 export function assertStatementApprovalConfirmed(row: Parameters<typeof isHeldDelivery>[0], confirmed: boolean): void {
   if (!isHeldDelivery(row) || confirmed) return;

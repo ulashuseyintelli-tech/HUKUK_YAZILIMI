@@ -92,6 +92,27 @@ describeAdvanceDb('S34 (A) — müvekkil onayı iletisi avukat onayı ister', ()
     expect(await held()).toEqual([]);
   });
 
+  it.each([['rütbesi stajyer', { lawyerRank: 'INTERN' }], ['türü stajyer', { role: 'INTERN' }]])('avukat kartlı stajyerin (%s) gönderdiği onay talebi de bekler; dosyada sorumlu yazılsa da kendisi onaylayamaz, avukat onaylar', async (_ad, kind) => {
+    const { tenantId, caseId } = t.w;
+    const intern = await createWorldUser(t.db, t.w, 'stajyer', 'ADMIN');
+    await t.grantFinance(intern);
+    const { id: lawyerId } = await t.db.lawyer.create({ data: { tenantId, userId: intern, name: 'Sentetik', surname: 'Stajyer', canApproveOfficeActions: true, ...kind } as never });
+    await t.db.caseLawyer.updateMany({ where: { caseId }, data: { isResponsible: false } });
+    await t.db.caseLawyer.create({ data: { caseId, lawyerId, isResponsible: true } });
+    const approval = await request(intern);
+    expect((await t.http.post(intern, `/client-approvals/${approval.id}/send`, {})).status).toBe(201);
+    expect(sendMail).not.toHaveBeenCalled();
+    const [message] = await held();
+    expect(message).toMatchObject({ clientId: t.a, state: 'READY', subject: 'Onayınız Gerekiyor' });
+    expect((await t.http.get(intern, `/cases/${caseId}/held-client-messages`)).body.canSend).toBe(false);
+    const refused = await approve(message, intern);
+    expect([refused.status, refused.body.code, sendMail.mock.calls.length]).toEqual([403, 'HELD_MESSAGE_NOT_RESPONSIBLE', 0]);
+    await t.db.caseLawyer.deleteMany({ where: { caseId, lawyerId } });
+    await t.db.caseLawyer.updateMany({ where: { caseId }, data: { isResponsible: true } });
+    expect((await approve(message)).status).toBe(201);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
   it('avukat olmayan personelin yazdığı onay sonucu da bekler; kararın kendisi ve tutar iletide yazmaz', async () => {
     const approval = await request(clerk);
     await t.http.post(t.w.adminId, `/client-approvals/${approval.id}/send`, {});

@@ -180,6 +180,24 @@ describeDb('S34 (A) — ekstre avukat onayı olmadan çıkmaz (gerçek HTTP / at
     expect([mailsTo(f), await ledgerOf(f)]).toMatchObject([0, AWAITING]);
   });
 
+  it.each([['rütbesi stajyer', { lawyerRank: 'INTERN' }], ['türü stajyer', { lawyerRank: 'PARTNER', role: 'INTERN' }]])('onay yetkisi verilmiş stajyer (%s) ekstreyi onaylayamaz; aynı ekstreyi avukat onaylar', async (_ad, kind) => {
+    const f = await seed(), usd = await seed(true);
+    await run(f); await run(usd);
+    const intern = await db.user.create({ data: { tenantId: tenant.tenantId, email: `stajyer-${randomUUID().slice(0, 8)}@example.test`, name: 'CI', surname: 'Stajyer', role: 'USER' } });
+    const card = await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: intern.id, name: 'CI', surname: 'Stajyer', canApproveOfficeActions: true, ...kind } as never });
+    for (const { caseId } of await db.caseClient.findMany({ where: { clientId: { in: [f.clientId, usd.clientId] } } })) await db.caseLawyer.create({ data: { caseId, lawyerId: card.id } });
+    await grantClientFinance(db, tenant.tenantId, intern.id, f.clientId);
+    await grantClientFinance(db, tenant.tenantId, intern.id, usd.clientId);
+    const base = [`/client-statements/${(await ledgerOf(f)).statementId}/monthly-delivery`, `/client-statement-sets/${(await nativeOf(usd)).setId}/monthly-delivery`];
+    for (const path of base) for (const action of ['retry', 'reopen']) {
+      const refused = await post(`${path}/${action}`, { confirmed: true }, intern.id);
+      expect([path, action, refused.status, refused.body.code]).toEqual([path, action, 403, 'FINANCE_MESSAGE_LAWYER_REQUIRED']);
+    }
+    expect([mailsTo(f), mailsTo(usd), await ledgerOf(f), await nativeOf(usd)]).toMatchObject([0, 0, AWAITING, AWAITING]);
+    for (const path of base) expect((await post(`${path}/reopen`, { confirmed: true })).body.target?.outcome).toBe('DELIVERED');
+    expect([mailsTo(f), mailsTo(usd)]).toEqual([1, 1]);
+  });
+
   it('mali izni ya da avukat yetkisi kalkan kişi gönderemez; onaylanıp gidemeyen ekstre yeniden onay ister', async () => {
     const f = await seed(), usd = await seed(true);
     await run(f); await run(usd);

@@ -63,6 +63,8 @@ import {
   type OfficeDisclosureTimelineSurface,
 } from './client-financial-disclosure-office-contract';
 import { financeApprovers } from '../work-scope-permission/second-finance-approver';
+import { financeClientIds } from '../work-scope-permission/client-finance-scope';
+import { isClientObjectInScope } from '../client/client-object-scope';
 
 const CLIENT_NAME_SELECT = {
   displayName: true,
@@ -658,6 +660,12 @@ export class ClientFinancialDisclosureOfficeService {
       select: { id: true },
     });
     if (scope.caseId && caseClients.length === 0) {
+      throw new OfficeDisclosureProjectionNotFoundError();
+    }
+    // Boş liste müvekkilin var olduğunu söyler: müvekkil kartını göremeyen ve mali izni olmayan kişi, olmayan müvekkille aynı yanıtı alır.
+    if (caseClients.length === 0
+      && !(await isClientObjectInScope(this.prisma, scope.tenantId, scope.actorUserId, client.id))
+      && !(await financeClientIds(this.prisma, scope.tenantId, scope.actorUserId)).includes(client.id)) {
       throw new OfficeDisclosureProjectionNotFoundError();
     }
     return {
