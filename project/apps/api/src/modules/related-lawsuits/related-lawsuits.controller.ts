@@ -6,7 +6,7 @@ import { RelatedLawsuitsService, LawsuitAvailability, LawsuitRecommendation } fr
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
-import { dayInput } from '../../common/calendar-day.validator';
+import { dayInput, requireIsoCalendarDay } from '../../common/calendar-day.validator';
 
 // ============================================
 // DTO'LAR
@@ -41,6 +41,13 @@ const instrumentDays = (dates: CheckAvailableLawsuitsDto['instrumentDates']) => 
   maturityDate: dayInput(dates.maturityDate, 'Vade tarihi') ?? undefined,
   objectionDate: dayInput(dates.objectionDate, 'İtiraz tarihi') ?? undefined,
 };
+
+/**
+ * Dilekçe verisine yazılan isteğe bağlı gün: bozuk gün 400, saatli gün Türkiye günü.
+ * <remarks>Çağrıldığı yer: prepareKarsiliksizCek().</remarks>
+ */
+const writtenDay = <T extends string | undefined>(value: T, label: string): T =>
+  (value ? requireIsoCalendarDay(value, label) : value) as T;
 
 export class PrepareKarsiliksizCekDto {
   @IsObject()
@@ -175,7 +182,11 @@ export class RelatedLawsuitsController {
     const data = this.relatedLawsuitsService.prepareKarsiliksizCekData({
       creditor: dto.creditor,
       debtor: dto.debtor,
-      instrument: dto.instrument,
+      instrument: {
+        ...dto.instrument,
+        presentationDate: writtenDay(dto.instrument.presentationDate, 'İbraz tarihi'),
+        dishonorDate: writtenDay(dto.instrument.dishonorDate, 'Karşılıksız işlem tarihi'),
+      },
       lawyer: dto.lawyer,
     });
 

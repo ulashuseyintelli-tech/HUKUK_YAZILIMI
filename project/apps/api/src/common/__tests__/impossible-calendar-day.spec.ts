@@ -30,6 +30,7 @@ import { CollectionController } from '../../modules/collection/collection.contro
 import { InterestEngineController } from '../../modules/interest-engine/interest-engine.controller';
 import { CaseBalanceService } from '../../modules/interest-engine/orchestration/case-balance.service';
 import { SummaryEngineController } from '../../modules/summary-engine/summary-engine.controller';
+import { GenerateTakipTalebiDto } from '../../modules/template-engine/template-engine.controller';
 import { toTurkeyCalendarDay } from '../turkey-calendar';
 
 type Spy = jest.Mock;
@@ -123,6 +124,22 @@ describe('kayda giren günler takvimde olmalı', () => {
     for (const day of ['2026', '2026-01', '20260115', '2026-W03', '2026-015', '01.02.2026', 'Jan 15 2026', '1', 5, ['2026-01-15'], {}]) expect({ day, invalid: invalid(Dto, field, day as string) }).toEqual({ day, invalid: true });
     const read = (value: unknown) => (plainToInstance(Dto, { [field]: value }) as Record<string, unknown>)[field];
     expect([read('2026-01-15'), read('2026-01-15T12:00:00.000Z'), read('2026-01-01T23:30:00Z'), read(null)]).toEqual(AS_WRITTEN.includes(field) ? ['2026-01-15', '2026-01-15T12:00:00.000Z', '2026-01-01T23:30:00Z', null] : ['2026-01-15', '2026-01-15', '2026-01-02', null]);
+  });
+});
+
+describe('taslak takip belgesine basılan günler', () => {
+  const draft = (day: unknown): Record<string, object> => ({
+    filingDate: { filingDate: day }, 'claimItems.dueDate': { claimItems: [{ type: 'PRINCIPAL', description: 'Sentetik', amount: 777.43, currency: 'TRY', dueDate: day }] }, 'sourceDocument.date': { sourceDocument: { type: 'SENET', date: day } },
+  });
+  const read = (field: string, day: unknown) => {
+    const dto = plainToInstance(GenerateTakipTalebiDto, draft(day)[field]);
+    const invalid = JSON.stringify(validateSync(dto).filter((error) => error.property === field.split('.')[0])).includes('isIsoCalendarDay');
+    return [invalid, { filingDate: dto.filingDate, 'claimItems.dueDate': dto.claimItems?.[0].dueDate, 'sourceDocument.date': dto.sourceDocument?.date }[field]];
+  };
+
+  it.each(['filingDate', 'claimItems.dueDate', 'sourceDocument.date'])('%s: bozuk gün geri çevrilir, saatli gün Türkiye gününe iner, boş değer eskisi gibi geçer', (field) => {
+    for (const day of ['2026', '20260115', '2026-02-30', 'Feb 30 2026', '01.02.2026', 'dün']) expect([day, read(field, day)[0]]).toEqual([day, true]);
+    expect(['2026-01-15', '2026-01-01T23:30:00Z', ''].map((day) => read(field, day))).toEqual([[false, '2026-01-15'], [false, '2026-01-02'], [false, '']]);
   });
 });
 

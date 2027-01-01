@@ -1,7 +1,8 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, UseInterceptors, StreamableFile } from '@nestjs/common';
+import { applyDecorators, Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, UseInterceptors, StreamableFile } from '@nestjs/common';
 import { Response } from 'express';
-import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsArray, IsObject, ValidateIf, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsIsoCalendarDay } from '../../common/calendar-day.validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -15,6 +16,10 @@ import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
+
+/** Belgeye basılan gün: boş değeri belgenin kendi kuralı karşılar; dolu değer takvimde olan bir gün olmalı, saatli gün Türkiye gününe iner. */
+/// <remarks>Çağrıldığı yerler: GenerateTakipTalebiDto.filingDate, ClaimItemDto.dueDate, SourceDocumentDto.date.</remarks>
+const PrintedDay = () => applyDecorators(ValidateIf((_, value) => value !== ''), IsIsoCalendarDay());
 
 // Nested DTO'lar
 /** Taslağın dosya adına giren takip numarası: yanıt başlığının taşıyamadığı karakter (kontrol karakteri, ş, ğ, ı) isteği düşürmesin. */
@@ -159,7 +164,7 @@ class ClaimItemDto {
   currency: string;
 
   @IsOptional()
-  @IsString()
+  @PrintedDay()
   dueDate?: string;
 }
 
@@ -213,7 +218,7 @@ class SourceDocumentDto {
   number?: string;
 
   @IsOptional()
-  @IsString()
+  @PrintedDay()
   date?: string;
 
   @IsOptional()
@@ -236,7 +241,7 @@ export class GenerateTakipTalebiDto {
   @IsString()
   fileNumber: string;
 
-  @IsString()
+  @PrintedDay()
   filingDate: string;
 
   @IsObject()

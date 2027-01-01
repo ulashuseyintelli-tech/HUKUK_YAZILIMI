@@ -143,6 +143,56 @@ dbDescribe('gün girdisi', () => {
     expect(await stored()).toBeNull();
   });
 
+  it('tebligat durumunun teslim tarihi an taşır: bozuk değer 400 ve kayıt değişmez, saat kalır, harekete Türkiye günü yazılır', async () => {
+    const base = { caseId: w.own.id, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: 'Sentetik' } as never;
+    const row = await db.notificationQueue.create({ data: base });
+    const put = (notice: string, deliveredAt: unknown) => send('put', `/notifications/${notice}/status`, { status: 'DELIVERED', deliveredAt });
+    const moves = () => db.caseLifecycle.findMany({ where: { caseId: w.own.id, action: 'Tebligat teslim edildi' }, orderBy: { createdAt: 'asc' } });
+    const before = (await moves()).length;
+    const bad = [...BAD, 'Feb 30 2026', '2026-13-01', '2026-01-15T25:00:00Z', ' ', 0, 5, true, false, ['2026-01-15'], {}];
+    const seen: unknown[] = [];
+    for (const day of bad) seen.push([day, ...refused(await put(row.id, day))]);
+    expect(seen).toEqual(bad.map((day) => [day, 400, true]));
+    expect(await db.notificationQueue.findUnique({ where: { id: row.id } })).toEqual(row);
+    expect((await moves()).length).toBe(before);
+
+    const good: [string, string, string][] = [
+      ['2026-01-15', '2026-01-15T00:00:00.000Z', '15.01.2026'], ['2026-01-15T12:00:00.000Z', '2026-01-15T12:00:00.000Z', '15.01.2026'],
+      ['2026-01-31T21:30:00Z', '2026-01-31T21:30:00.000Z', '01.02.2026'], ['2026-02-01T00:30:00+03:00', '2026-01-31T21:30:00.000Z', '01.02.2026'],
+    ];
+    for (const [sent, stored, day] of good) {
+      const notice = await db.notificationQueue.create({ data: base });
+      expect([sent, (await put(notice.id, sent)).status]).toEqual([sent, 200]);
+      expect([sent, iso((await db.notificationQueue.findUnique({ where: { id: notice.id } }))?.deliveredAt), (await moves()).at(-1)?.description]).toEqual([sent, stored, `Teslim tarihi: ${day}`]);
+    }
+    for (const empty of [undefined, null, '']) {
+      const notice = await db.notificationQueue.create({ data: base });
+      expect([empty, (await put(notice.id, empty)).status, (await moves()).at(-1)?.description]).toEqual([empty, 200, 'Teslim tarihi: belirtilmedi']);
+    }
+  });
+
+  it('borç hatırlatma metni, çek şikâyeti verisi ve banka eşitlemesi bozuk günle çalışmaz; saatli gün Türkiye günüyle yazılır', async () => {
+    const reminder = (dueDate?: unknown) => send('post', '/notifications/collection-templates', { debtorName: 'Sentetik', amount: 777.43, currency: 'TRY', dueDate });
+    const party = { name: 'Sentetik' };
+    const complaint = (dates: object) => send('post', '/related-lawsuits/prepare/karsiliksiz-cek', { creditor: party, debtor: party, instrument: { serialNo: 'S-1', amount: 777.43, bank: 'Sentetik', presentationDate: '2026-01-15', ...dates } });
+    const account = await db.bankAccount.create({ data: { tenantId: w.tenantId, bankCode: '0000', bankName: 'Sentetik', iban: 'TR000000000000000000000777', ownerType: 'TENANT', ownerName: 'Sentetik' } });
+    const wrong: unknown[] = [];
+    const sync = (range: object) => send('post', `/bank/accounts/${account.id}/sync`, range);
+    for (const day of [...BAD, 'Feb 30 2026', 5]) for (const [name, answer] of Object.entries({
+      dueDate: await reminder(day), presentationDate: await complaint({ presentationDate: day }), dishonorDate: await complaint({ dishonorDate: day }),
+      startDate: await sync({ startDate: day }), endDate: await sync({ endDate: day }),
+    })) { const [status, reason] = refused(answer); if (status !== 400 || reason !== true) wrong.push([name, day, status, reason]); }
+    expect(wrong).toEqual([]);
+    expect(await db.bankIntegrationLog.count({ where: { bankAccountId: account.id } })).toBe(0);
+
+    for (const day of ['2026-01-02', '2026-01-01T23:30:00Z']) {
+      const text = (await reminder(day)).body.data;
+      expect([day, text.sms.includes('02.01.2026'), text.email.body.includes('Vade Tarihi: 02.01.2026')]).toEqual([day, true, true]);
+      expect((await complaint({ presentationDate: day, dishonorDate: day })).body.data.cek).toMatchObject({ ibraz_tarihi: '2026-01-02', karsilik_tarihi: '2026-01-02' });
+    }
+    for (const empty of [undefined, null, '']) expect([empty, (await reminder(empty)).status]).toEqual([empty, 201]);
+  });
+
   it('boş gün eskisi gibi siler ya da yok sayılır', async () => {
     const cleared: [Verb, string, string, () => Promise<Row>][] = [
       ['put', `/case-instruments/${id.instrument}`, 'maturityDate', () => db.caseInstrument.findUnique({ where: { id: id.instrument } })],

@@ -24,7 +24,7 @@ export const isoCalendarDay = (value: unknown): string | null =>
  * Çağrıldığı yerler:
  * - CaseController.createCollection() / updateCollection(); ThirdPartyController.addExternalCaseCollection()
  * - ExpenseRequestController (ödeme günü, son ödeme günü); SummaryEngineController.recordPayment(); CaseJudgmentService (ilam günleri)
- * - dayInput(); ExportImportService.importClientsFromExcel() (hücre metni)
+ * - dayInput(); instantInput(); NotificationController.getCollectionTemplates(); RelatedLawsuitsController.prepareKarsiliksizCek(); ExportImportService.importClientsFromExcel() (hücre metni)
  * </remarks>
  */
 export function requireIsoCalendarDay(value: unknown, label: string): string {
@@ -47,6 +47,18 @@ export function requireIsoCalendarDay(value: unknown, label: string): string {
 export function dayInput(value: string | Date | null | undefined, label: string): Date | null | undefined {
   if (value === undefined || value instanceof Date) return value;
   return value === null || value === '' ? null : new Date(`${requireIsoCalendarDay(value, label)}T00:00:00.000Z`);
+}
+
+/**
+ * Doğrulayıcıdan geçmeyen gövdedeki isteğe bağlı an: bozuk, eksik ya da ISO dışı değer 400, saat gönderildiği gibi kalır. Verilmeyen, boş ya da
+ * `null` değer `undefined`.
+ *
+ * <remarks>Çağrıldığı yerler: NotificationController.updateStatus() (teslim anı); BankController.syncTransactions() (eşitleme aralığı).</remarks>
+ */
+export function instantInput(value: unknown, label: string): Date | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  requireIsoCalendarDay(value, label);
+  return new Date(value as string);
 }
 
 /** `dayInput` ile aynı ölçü; gün zorunludur, boş değer de 400. */
@@ -75,7 +87,7 @@ export const IsIsoCalendarDayAsWritten = (label?: string) => ValidateBy({
  * Gövde sınıfındaki gün: `isoCalendarDay` ile denetlenir ve alana Türkiye günü yazılır. Adı verilmeyen alan iletide kendi adıyla anılır.
  *
  * <remarks>Çağrıldığı yerler: case/dto/case.dto.ts; collection/dto/collection.dto.ts; case-security-deposit.dto.ts; claim-item/dto/claim-item.dto.ts;
- * case-instrument/dto/write-instrument.dto.ts; tebligat.dto.ts sentAt; third-party.dto.ts statusOccurredAt.</remarks>
+ * case-instrument/dto/write-instrument.dto.ts; template-engine.controller.ts (taslak günleri); tebligat.dto.ts sentAt; third-party.dto.ts statusOccurredAt.</remarks>
  */
 export const IsIsoCalendarDay = (label?: string) => applyDecorators(
   Transform(({ value }) => isoCalendarDay(value) ?? value),

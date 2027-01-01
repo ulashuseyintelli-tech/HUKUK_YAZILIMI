@@ -18,6 +18,7 @@ import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { GuidedOpenObserveService } from "../permission-diagnostics/guided-open-observe.service";
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { NotificationStatus } from "@prisma/client";
+import { instantInput, requireIsoCalendarDay } from "../../common/calendar-day.validator";
 import { CaseViewScoped } from "../case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 
@@ -69,7 +70,7 @@ export class NotificationController {
     @CurrentUser("id") actorUserId?: string
   ) {
     return this.notificationService.updateStatus(tenantId, id, status, {
-      deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : undefined,
+      deliveredAt: instantInput(body.deliveredAt, "Teslim tarihi"),
       errorMessage: body.errorMessage,
     }, this.caseVisibility(tenantId, actorUserId));
   }
@@ -176,7 +177,10 @@ export class NotificationController {
       iban?: string;
     }
   ) {
-    const templates = this.notificationService.getCollectionTemplates(body);
+    const templates = this.notificationService.getCollectionTemplates({
+      ...body,
+      dueDate: body.dueDate ? requireIsoCalendarDay(body.dueDate, "Vade tarihi") : undefined,
+    });
     return {
       success: true,
       data: templates,
