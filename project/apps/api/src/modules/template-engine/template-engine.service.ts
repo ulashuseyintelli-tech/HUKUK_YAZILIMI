@@ -940,12 +940,12 @@ export class TemplateEngineService {
     }
 
     // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
-    const basis = filingBasisOf({
-      kind: selection.kind, executionPath, cambioBankruptcy: isCambioBankruptcy(classificationSource), courtInfo, total: { amount: totals.total, currency: totals.currency }, caseRow: caseRecord, claimItems,
+    const basis = document && filingDate ? filingBasisOf({
+      kind: selection.kind, executionPath, cambioBankruptcy: isCambioBankruptcy(classificationSource), courtInfo, total: { amount: totals.total, currency: totals.currency }, caseRow: caseRecord, claimItems, recordedItems: caseRecord.claimItems,
       ...(hasCheckPenaltyItem(claimItems) ? { penalty: { drawerOnly: Boolean(penaltyNote) } } : {}),
-      ...(hasClaimItemRecords ? {} : { legacyInterest: (interestDemanded && document && interestClause({ ...interestInfo, written: undefined }).trim()) || 'faiz istenmiyor' }),
-    });
-    if (document && document.type !== 'takip-talebi' && filingDate) {
+      ...(hasClaimItemRecords ? {} : { legacyInterest: (interestDemanded && interestClause({ ...interestInfo, written: undefined }).trim()) || 'faiz istenmiyor' }),
+    }) : undefined;
+    if (basis && document && document.type !== 'takip-talebi') {
       await assertMatchesLastFilingRequest(
         { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate, caseRecord, basis },
       );
@@ -969,7 +969,7 @@ export class TemplateEngineService {
         ? await keepDocumentCalculation(
             this.prisma,
             this.calculationRecords,
-            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(document.type === 'takip-talebi' ? { talep: basis } : {}) },
+            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(basis && document.type === 'takip-talebi' ? { talep: basis } : {}) },
             ({ paraBirimleri }) => usedRateIds.every((id) => paraBirimleri.some((row) => row.donemler.some((period) => period.oranSatiriId === id))),
           )
         : undefined;
