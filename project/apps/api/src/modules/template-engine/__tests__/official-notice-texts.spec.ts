@@ -45,6 +45,20 @@ describe('S44: yaptırım ve sorumluluk ihtarları', () => {
     expect(metin).not.toMatch(/mal beyaninda bulunmaniz, aksi halde hapisle tazyik/);
   });
 
+  it('ilamsız ödeme emri Yönetmelik m. 29/1 b-g bentlerinin bütün ihtarlarını sırasıyla taşır', () => {
+    const ihtar = paymentOrderNoticeText('ILAMSIZ');
+    const bentler = [
+      /7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını icra dairesinin banka hesabına ödemeniz/, /teminat verilmesi yükümlülüğüne ilişkinse teminatı bu süre içinde göstermeniz/,
+      /alacaklının takip hakkına itirazınız varsa bunu aynı süre içinde icra dairesine bildirmeniz/, /bir kısmına itiraz ediyorsanız itiraz ettiğiniz kısmı ve miktarını açıkça göstermeniz, aksi halde itiraz etmemiş sayılacağınız/,
+      /imza size ait değilse .*ayrıca ve açıkça bildirmeniz, aksi halde senedin icra takibinde sizden sadır sayılacağı/, /duruşmada hazır bulunmanız, bulunmazsanız itirazınızın geçici olarak kaldırılacağı/,
+      /İİK m\. 74 gereğince mal beyanında bulunmanız/, /itirazla birlikte yurt içinde bir adres bildirmek zorunda olduğunuz/,
+      /yeni adresiniz de tespit edilemediği takdirde, takip talebinde gösterilen adrese çıkarılacak tebligatın size yapılmış sayılacağı/, /cebri icraya devam olunacağı ihtar olunur\.$/,
+    ];
+    const yerler = bentler.map((bent) => ihtar.search(bent));
+    expect(yerler.every((yer) => yer >= 0)).toBe(true);
+    expect([...yerler].sort((a, b) => a - b)).toEqual(yerler);
+  });
+
   it('icra emri: ödeme, icranın geri bırakılması ve mal beyanı ihtarı madde 32 gibidir', () => {
     const metin = motor.generateIcraEmri(veri({ proceedingKind: 'ILAMLI' })).content;
     expect(metin).toMatch(/7 GÜN içinde/);

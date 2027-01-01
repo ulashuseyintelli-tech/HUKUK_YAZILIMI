@@ -20,7 +20,8 @@ export function storedTemplateInterestError(demanded: boolean): BadRequestExcept
 const INTEREST_LINE = /^[^\n]*\bFaiz (?:Türü|Oranı|Başlangıç(?: Tarihi)?)\s*:[^\n]*(?:\n|$)/gim;
 /** "... tarihinden itibaren işleyecek ... faizi ile birlikte" isteği. */
 const INTEREST_REQUEST = /(?:[ \t]+(?:\{\{[\w.]+\}\}|\S+))?[ \t]+tarihinden itibaren (?:işleyecek|işletilecek) [^.\n]*?faizi(?:yle| ile)(?: birlikte)?/gi;
-const DEMAND_WORDING = /\bFaiz (?:Türü|Oranı|Başlangıç)|faizi(?:yle| ile)|itibaren[^.\n]*fa[iİ]z/i;
+/** "… tarihinden itibaren (bu gün dahil) faiz istenmemektedir" faiz isteği değildir (eski yazılışı "sonra faiz istenmemektedir" gibi). */
+const DEMAND_WORDING = /\bFaiz (?:Türü|Oranı|Başlangıç)|faizi(?:yle| ile)|itibaren(?! \(bu gün dahil\) faiz istenmemektedir)[^.\n]*fa[iİ]z/i;
 /** İşlemiş faiz TUTARI satırı istek değildir. */
 const ACCRUED_AMOUNT = /İşlemiş Faiz\s*:[^\n]*|\{\{interest\}\}/g;
 

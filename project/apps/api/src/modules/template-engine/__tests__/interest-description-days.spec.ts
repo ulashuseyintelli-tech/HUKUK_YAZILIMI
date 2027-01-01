@@ -366,3 +366,36 @@ it('191 referans senaryosunun işlemiş faiz kalemleri ve olağan dosyanın aç�
   expect(kalemler.filter(({ item, takip }) => sonuc(item.description ?? '', item, item.itemType, takip).durdu).map(({ id }) => id)).toEqual([]);
   expect(duran(['İşlemiş faiz', 'İşlemiş Faiz (YASAL)', 'Takip Öncesi Faiz'])).toEqual([]);
 });
+
+describe('faizin bittiği gün: "itibaren (bu gün dahil) faiz istenmemektedir"', () => {
+  const BITEN = [
+    '{S} tarihinden itibaren (bu gün dahil) faiz istenmemektedir', '{S} tarihinden sonra faiz istenmemektedir', '{S} tarihinden itibaren faiz istenmemektedir', "{S}'dan itibaren (bu gün dahil) ayrıca faiz talep edilmemektedir",
+  ];
+  const kur = (y: string, s: string) => y.split('{S}').join(s);
+
+  it.each(BITEN)('%s: gün ikinci başlangıç değil bitiştir; eski ve yeni söz aynı okunur', (soz) => {
+    const aciklama = (s: string) => `15.11.2026 tarihinden itibaren işlemiş faiz; ${kur(soz, s)}`;
+    expect(sonuc(aciklama('15.12.2026'))).toEqual({ satir: aciklama('15.12.2026') });
+    expect(sonuc(aciklama('10.12.2026')).durdu).toContain('faizin bitişi');
+    expect(sonuc(`İşlemiş faiz, ${kur(soz, '15.12.2026')}`).satir).toMatch(/ \(başlangıç: 15\.11\.2026\)$/);
+    expect(sonuc(`İşlemiş faiz, ${kur(soz, '15.11.2026')}`).durdu).toContain('faizin bitişi'); // başlangıç günü bitiş diye yazılmış
+  });
+
+  it('belgenin dönem yazımı (son gün hariç) kayıtla aynı dönemdir ve ikinci kez yazılmaz', () => {
+    for (const metin of ['İşlemiş faiz, 15.11.2026 - 15.12.2026 arasında (son gün hariç) yıllık %24,00', '15.11.2026 tarihinden (bu gün dahil) 15.12.2026 tarihine kadar (bu gün hariç) işlemiş faiz']) expect(sonuc(metin)).toEqual({ satir: metin });
+    expect(sonuc('İşlemiş faiz, 15.11.2026 - 10.12.2026 arasında (son gün hariç) yıllık %24,00').durdu).toBeDefined();
+  });
+
+  it('"(bu gün dahil)" gerçek başlangıcı değiştirmez; "faiz istenmesi" ve "faize faiz istenmemektedir" bitiş sayılmaz', () => {
+    for (const soz of ['işlemiş faiz', 'faiz istenmesi', 'işlemiş faize faiz istenmemektedir']) {
+      expect(sonuc(`15.11.2026 tarihinden itibaren (bu gün dahil) ${soz}`).durdu).toBeUndefined();
+      expect(sonuc(`01.11.2026 tarihinden itibaren (bu gün dahil) ${soz}`).durdu).toContain('faizin başlangıcı');
+    }
+  });
+
+  it('gün alacağın belgesine bağlanmışsa da bitiş olarak okunur', () => {
+    const metin = '15.12.2026 tarihli protokol uyarınca aynı tarihten itibaren (bu gün dahil) faiz istenmemektedir; senedin işlemiş faizi';
+    expect(sonuc(metin).durdu).toBeUndefined();
+    expect(sonuc(metin.replace('15.12', '10.12')).durdu).toContain('faizin bitişi');
+  });
+});

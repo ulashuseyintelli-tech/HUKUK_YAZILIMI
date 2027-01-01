@@ -7,7 +7,7 @@ import { isKambiyoKind, type ProceedingClassificationSource, type ProceedingSele
  * kaynaktan okur. SAF: veritabanına erişmez.
  *
  * Resmî metin: 2004 sayılı İcra ve İflas Kanunu, mevzuat.gov.tr (MevzuatNo=2004), 31.12.2026'da okundu.
- *  - Genel haciz yolu m. 60, 62: ödeme ve itiraz 7 gün. Kambiyo haciz yolu m. 168: ödeme 10, itiraz ve şikâyet 5 gün;
+ *  - Genel haciz yolu m. 60, 62: ödeme ve itiraz 7 gün; ihtarlar Yönetmelik m. 29/1-b…g (01.01.2027'de okundu). Kambiyo haciz yolu m. 168: ödeme 10, itiraz ve şikâyet 5 gün;
  *    m. 168/6: mal beyanı itiraz edilmezse 10 gün (m. 74), itiraz reddedilirse 3 gün (m. 75). Örnek 10.
  *  - Taşınır rehni m. 146: ödeme 15 gün, itiraz 7 gün; itiraz edilmez ve ödenmezse rehin satılır. m. 147: itiraz icra dairesine.
  *  - İpotek (ödeme emri) m. 149/b: ödeme 30 gün, itiraz 7 gün; m. 150: rehin hakkı itiraz konusu yapılamaz.
@@ -79,9 +79,9 @@ export function paymentOrderNotice(path: PaymentOrderPath): readonly NoticePart[
   switch (path) {
     case 'ILAMSIZ':
       return [
-        ...start, t(`${PAY}; borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu `), { text: 'aynı süre içinde', bold: true },
-        t(' icra dairesine bildirmeniz; takibin dayandığı senetteki imza size ait değilse bunu yine bu süre içinde ayrıca ve açıkça bildirmeniz, aksi halde senedin icra takibinde sizden sadır sayılacağı; imzayı reddederseniz icra mahkemesi önündeki duruşmada hazır bulunmanız, bulunmazsanız itirazınızın geçici olarak kaldırılacağı; '),
-        t(`senede veya borca itiraz etmezseniz aynı süre içinde İİK m. 74 gereğince ${DECLARATION_OF_ASSETS}; itirazla birlikte yurt içinde bir adres bildirmek zorunda olduğunuz; borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.`),
+        ...start, t(`${PAY}; borç teminat verilmesi yükümlülüğüne ilişkinse teminatı bu süre içinde göstermeniz; borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa bunu `), { text: 'aynı süre içinde', bold: true },
+        t(' icra dairesine bildirmeniz; borcun bir kısmına itiraz ediyorsanız itiraz ettiğiniz kısmı ve miktarını açıkça göstermeniz, aksi halde itiraz etmemiş sayılacağınız; takibin dayandığı senetteki imza size ait değilse bunu yine bu süre içinde ayrıca ve açıkça bildirmeniz, aksi halde senedin icra takibinde sizden sadır sayılacağı; imzayı reddederseniz icra mahkemesi önündeki duruşmada hazır bulunmanız, bulunmazsanız itirazınızın geçici olarak kaldırılacağı; '),
+        t(`senede veya borca itiraz etmezseniz aynı süre içinde İİK m. 74 gereğince ${DECLARATION_OF_ASSETS}; dava ve takip işlemlerine esas olmak üzere itirazla birlikte yurt içinde bir adres bildirmek zorunda olduğunuz; adresinizi değiştirip yurt içinde yeni adres bildirmediğiniz ve yeni adresiniz de tespit edilemediği takdirde, takip talebinde gösterilen adrese çıkarılacak tebligatın size yapılmış sayılacağı; borç ödenmez veya itiraz olunmazsa cebri icraya devam olunacağı ihtar olunur.`),
       ];
     case 'KAMBIYO':
       return [

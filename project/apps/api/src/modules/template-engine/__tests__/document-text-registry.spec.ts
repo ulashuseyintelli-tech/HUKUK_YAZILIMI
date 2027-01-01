@@ -3,13 +3,14 @@ import { isTextApproved, readApprovedTexts } from '../document-text-approval';
 import { documentTextSample } from '../document-text-samples';
 import { OFFICIAL_TEXT_VERSIONS, officialText } from '../official-notice-texts';
 import { agreedPeriodsOf } from '../filing-output-gates';
+import { LEGAL_3095_RATE_TABLE } from '../../interest-engine/rates/legal-3095-rate-table';
 import { planInterestText, type AccruedPeriods, type InterestLine } from '../interest-text-plan';
 
 const BUGUNKU: Record<WrittenTextKey, [surum: string, ozet: string]> = {
   FAIZ_KARMA: ['2026-12-31.1', '9c741d2ca5334153'],
   FAIZ_VADELERI_FARKLI: ['2026-12-31.1', '744377d577bc427a'],
   FAIZ_KALEM_KALEM: ['2026-12-31.1', 'db71af655d4d3bf9'],
-  FAIZ_BITIS_GUNU: ['2027-01-01.1', '0d3ebf9a475f1661'],
+  FAIZ_BITIS_GUNU: ['2027-01-01.2', '5a34888129e8da71'],
   FAIZ_DONEMLI_ORAN: ['2026-12-31.1', 'f40e9752e9b3ee09'],
   FAIZ_ORAN_DONEMLERI: ['2026-12-31.1', '18d9c9e4366e1a2a'],
   FAIZ_TEK_ORAN: ['2027-01-01.1', 'df70fa908853bb80'],
@@ -56,11 +57,11 @@ describe('belge metni kaydı', () => {
     ['FAIZ_KARMA', 'yalnız 777,43 TL tutarındaki kısmına (Asıl Alacak) takip tarihinden itibaren'],
     ['FAIZ_VADELERI_FARKLI', '777,43 TL için 01.04.2026, 61,17 TL için 05.05.2026 tarihinden itibaren'],
     ['FAIZ_KALEM_KALEM', '2) 61,17 TL (B sözleşmesi) için 01.04.2026 tarihinden itibaren YILLIK %30,00 (SÖZLEŞME) sabit oranda faiz. 12,34 TL (Masraf) için faiz istenmemektedir.'],
-    ['FAIZ_BITIS_GUNU', '2) 61,17 TL (B faturası) için 15.02.2026 tarihinden sonra faiz istenmemektedir'],
-    ['FAIZ_BITIS_GUNU', 'işlemiş faizinde uygulanan oran: 61,17 TL (B faturası) için 10.01.2026 - 15.02.2026 arasında yıllık %24,00.'],
+    ['FAIZ_BITIS_GUNU', '2) 61,17 TL (B faturası) için 15.02.2026 tarihinden itibaren (bu gün dahil) faiz istenmemektedir'],
+    ['FAIZ_BITIS_GUNU', 'işlemiş faizinde uygulanan oran: 61,17 TL (B faturası) için 10.01.2026 - 15.02.2026 arasında (son gün hariç) yıllık %24,00.'],
     ['MAAS_HACZI', "maaş ve ücretin 1/4'üne haciz konulması rica olunur."],
     ['FAIZ_DONEMLI_ORAN', 'YILLIK 10.03.2026 gününden itibaren %30,00, 01.07.2026 gününden itibaren %36,00 (SÖZLEŞME) faiz'],
-    ['FAIZ_ORAN_DONEMLERI', '01.11.2025 gününden itibaren %9,00, 01.01.2026 gününden itibaren %24,00'],
+    ['FAIZ_ORAN_DONEMLERI', '01.06.2026 gününden itibaren %24,00, 31.07.2026 gününden itibaren %31,00'],
     ['FAIZ_TEK_ORAN', 'oranı değişmeyen işlemiş faizin yıllık oranı: 777,43 TL (A faturası) için 10.01.2026 gününden itibaren %24,00'],
     ['ISLEMIS_FAIZ', 'İşlemiş faiz (10.01.2026 - 10.03.2026)'],
     ['TASLAK_ISLEMIS_FAIZ', 'işlemiş faizin tutarı yoktur'],
@@ -68,6 +69,25 @@ describe('belge metni kaydı', () => {
     ['DOVIZ_TL_IKI_DONEM', 'Takip gününden sonra döviz faizi istenmemekte'],
     ['MAAS_HACZI', 'en geç bir hafta içinde icra dairesine bildirmeniz'],
   ] as const)('%s: ekrandaki örnek belgeyi basan işlevden çıkar', (key, part) => expect(documentTextSample(key)).toContain(part));
+
+  it('onay ekranındaki yasal faiz örnekleri resmî tablodaki oranlardır; gerçek olmayan oran gerçek sanılmaz', () => {
+    const ornek = documentTextSample('FAIZ_ORAN_DONEMLERI');
+    const resmi = (gun: string) => LEGAL_3095_RATE_TABLE.find(({ validFrom, validTo }) => validFrom <= gun && (!validTo || validTo >= gun))?.annualRate;
+    const donemler = [...ornek.matchAll(/(\d\d)\.(\d\d)\.(\d{4}) gününden itibaren %(\d+),00/g)].map(([, g, a, y, oran]) => [`${y}-${a}-${g}`, Number(oran) / 100] as const);
+    expect(donemler.map(([gun]) => gun)).toEqual(['2026-06-01', '2026-07-31']);
+    for (const [gun, oran] of donemler) expect(oran).toBe(resmi(gun));
+    expect(ornek).toContain('YILLIK %31,00 (YASAL)');
+    expect(resmi('2026-08-15')).toBe(0.31);
+    expect([resmi('2026-01-10'), resmi('2026-03-10')]).toEqual([0.24, 0.24]); // öteki örneklerin günleri
+  });
+
+  it('faiz bitiş metni değiştiğinden eski sürüme verilmiş onay geçmez; çek tazminatının yalnız dayanağı değişti', () => {
+    const eski = { textKey: 'FAIZ_BITIS_GUNU', version: '2027-01-01.1', digest: '0d3ebf9a475f166177a6223a2a64a03dea73ff41aacba9ed5f37b0941934cfe0', decision: 'ONAY', createdAt: new Date() };
+    expect(isTextApproved(eski, 'FAIZ_BITIS_GUNU')).toBe(false);
+    const emir = { ...eski, textKey: 'ODEME_EMRI_ILAMSIZ', version: '2026-12-31.1', digest: '3228484805c0677e8107120413b18a7644e99787f694ad5572b86675aec50513' };
+    expect(isTextApproved(emir, 'ODEME_EMRI_ILAMSIZ')).toBe(false);
+    expect(documentText('CEK_TAZMINATI_SORUMLUSU').basis).toContain('TTK m. 783/3, 810, 702/1 ve 818/1-g');
+  });
 
   it('faizi takipten önce biten kalem "takip gününe kadar" ve "itibaren" diye anlatılmaz; her dönemin son günü yazılır', () => {
     const info = { type: 'YASAL', rate: 31, description: 'x', variableRate: true, accrual: 'ACCRUES', interestTypeCode: 'LEGAL_3095' } as never;
@@ -77,14 +97,14 @@ describe('belge metni kaydı', () => {
       info, filingDate: '2026-08-15', split: null, withoutInterest: [], lines: [line('A', '2026-07-20'), line('B')], accrued: fx ? [] : rows, fxAccrued: fx ? rows.map((r) => ({ ...r, currency: 'USD', principal: 61.17 })) : [],
     }, new Set(DOCUMENT_TEXT_KEYS));
     const tek = metin(false, row('A', '2026-07-20', { from: '2026-06-01', rate: 24 }), row('B', undefined, { from: '2026-08-01', rate: 31 }));
-    expect(tek.info.written?.notes).toContain('777,43 TL (A) için 01.06.2026 - 20.07.2026 arasında yıllık %24,00.');
+    expect(tek.info.written?.notes).toContain('777,43 TL (A) için 01.06.2026 - 20.07.2026 arasında (son gün hariç) yıllık %24,00.');
     expect(tek.info.written?.notes).toContain('oranı değişmeyen işlemiş faizin yıllık oranı: 777,43 TL (B) için 01.08.2026 gününden itibaren %31,00.');
     expect(tek.required).toContain('FAIZ_BITIS_GUNU');
     expect(metin(false, row('A', '2026-07-20', { from: '2026-06-01', rate: 24 })).explanations).toEqual([]);
     const donemli = metin(false, row('A', '2026-08-10', { from: '2026-07-01', rate: 24 }, { from: '2026-07-31', rate: 31 })).info.written?.notes;
-    expect(donemli).toContain('01.07.2026 - 31.07.2026 arasında yıllık %24,00, 31.07.2026 - 10.08.2026 arasında yıllık %31,00.');
+    expect(donemli).toContain('01.07.2026 - 31.07.2026 arasında (son gün hariç) yıllık %24,00, 31.07.2026 - 10.08.2026 arasında (son gün hariç) yıllık %31,00.');
     expect(donemli).not.toContain('Takip gününe kadar');
-    expect(metin(true, row('A', '2026-07-20', { from: '2026-06-01', rate: 3 })).info.written?.notes).toContain('(61,17 USD asıl alacak için 01.06.2026 - 20.07.2026 arasında yıllık %3,00)');
+    expect(metin(true, row('A', '2026-07-20', { from: '2026-06-01', rate: 3 })).info.written?.notes).toContain('(61,17 USD asıl alacak için 01.06.2026 - 20.07.2026 arasında (son gün hariç) yıllık %3,00)');
   });
 
   it('sözleşme oranı çizelgesi yalnız tek nitelikte, takip gününü kapsayan, kesintisiz ve açık uçluysa cümleye yazılabilir', () => {

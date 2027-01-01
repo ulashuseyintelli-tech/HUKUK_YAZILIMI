@@ -1,4 +1,4 @@
-import { applyReferences } from './interest-description-references';
+import { applyReferences, INTEREST_DECLINED } from './interest-description-references';
 
 /**
  * İşlemiş faiz kaleminin serbest açıklamasındaki açık günler ve cümledeki rolleri. Varsayılan "belirsiz"dir: bir gün ancak cümle bunu
@@ -24,8 +24,11 @@ const WORD_END = '(?=$|[^a-z]|[dt][ae]n\\b|y?[ae]\\b)';
 const DATE_SUFFIX = "(?:'(?:[dt][ae]n|y?[ae])\\b| (?:tarih|gun)(?:inden|ine)\\b)";
 /** "Fatura tarihi (01.11.2026) ile" parantezsiz okunur; gün adı olmayan parantez ("işlemiş faiz (gün)", "tarihinden (gün)") anlam taşır, kalır. */
 const DAY_IN_PARENS = new RegExp(`(?<=\\b(?:tarihi|gunu|vade|vadesi) ?[:=]?) ?\\( ?((?:${FULL_NUMERIC}|${DD}[ ./-]*${ANY_NAME}[ ./-]*\\d{4})) ?\\)`, 'g');
+/** Sınır gününün açıklaması ayraç içindedir; sözün kendisini (başlangıç, bitiş, aralık) değiştirmez. */
+const BOUNDARY_NOTE = / ?\((?:bu gun (?:dahil|haric)|son gun haric)\)/g;
 /** Alışılmadık gün yazımları ("01,11,2026", "01112026 tarihinden", "Kasım 1, 2026", "Bir Kasım 2026 tarihinden") olağan biçime çevrilir. */
 const ordinary = (text: string): string => text
+  .replace(BOUNDARY_NOTE, '')
   .replace(/ ,/g, ',')
   .replace(new RegExp(`(?<!\\d)(${DD})([,_\\\\])(${MM})\\2(\\d{4})(?!\\d)`, 'g'), '$1.$3.$4')
   .replace(new RegExp(`(?<!\\d)(\\d{2})(\\d{2})(20\\d{2})(?=${DATE_SUFFIX})`, 'g'), '$1.$2.$3')
@@ -117,7 +120,10 @@ function opensPeriod(before: string, after: string): boolean {
   return at >= 0 && (PERIOD_WORD.test(words[at]) || (/^(?:baz|esas|temel|dikkate|milat)$/.test(words[at]) && /^al/.test(words[at + 1] ?? '')));
 }
 
+const FROM_DAY = /^(?: tarihinden| gununden|'? ?[dt][ae]n\b)/;
 function roleAlone(before: string, after: string, laterStart: boolean, namesClaim: boolean): DayRole {
+  const from = FROM_DAY.exec(after);
+  if (from && INTEREST_DECLINED.test(after.slice(from[0].length))) return 'BITIS';
   if (belongsToClaim(after)) return 'ALACAK';
   if (FILING_AFTER.test(after)) return 'TAKIP';
   if (START_AFTER.test(after)) return 'BASLANGIC';
