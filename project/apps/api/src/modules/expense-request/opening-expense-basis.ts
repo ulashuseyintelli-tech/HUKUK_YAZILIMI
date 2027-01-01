@@ -99,30 +99,6 @@ const normalizeCurrency = (value: string | null | undefined, fallback: string): 
   return code || fallback;
 };
 
-/**
- * Açılış masraf setinin asıl alacak seçimiyle AYNI öncelik: anapara kalemleri (Due) varsa onlar, yoksa anapara alacak
- * kalemleri (ClaimItem), o da yoksa dosya anaparası (dosya para biriminde).
- *
- * <remarks>
- * Çağrıldığı yerler:
- * - ExpenseRequestService.createOpeningExpenseSet() (yazma koruması)
- * - ExpenseRequestService.evaluateOpeningExpenseBasisForCase() (salt okuma)
- * </remarks>
- */
-export function openingExpenseBasisInputOfCase(caseItem: {
-  currency?: string | null;
-  dues?: readonly { currency?: string | null }[] | null;
-  claimItems?: readonly { currency?: string | null }[] | null;
-}): OpeningExpenseBasisInput {
-  const dues = caseItem.dues ?? [];
-  const claimItems = caseItem.claimItems ?? [];
-  const basisRecords = dues.length > 0 ? dues : claimItems;
-  return {
-    caseCurrency: caseItem.currency,
-    basisRecordCurrencies: basisRecords.map((record) => record.currency),
-  };
-}
-
 /** Tarife oranının uygulanacağı matrahın para birimi durumu (tutar, kur ya da toplam İÇERMEZ). */
 export interface ExpenseBasisCurrencyProfile {
   /** Matrahı oluşturan tutarların tamamı tarife para biriminde mi? */
@@ -227,12 +203,12 @@ const PRINCIPAL_GAP_CODES = { UNDECIDED: OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECID
 
 /**
  * Peşin harcın matrahı okunamayan TL dosyanın kararı: peşin harç 0 sayılmaz, talep yazılmaz. Matrah kayıtlıysa ya da takip türü
- * asıl alacak gerektirmiyorsa null.
+ * asıl alacak gerektirmiyorsa null. Çelişkili kayıt tahliye takibinde de durdurur: orada matrah isteğe bağlıdır ama 0 değildir.
  *
  * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase(), loadOpeningExpenseRequirement()</remarks>
  */
 export function openingPrincipalGap(basis: CasePrincipal, feeCaseType: string): OpeningExpenseBasisNotCalculable | null {
-  if (basis.state === 'RECORDED' || (basis.state !== 'CONFLICT' && !principalRequiredFor(feeCaseType))) return null;
+  if (basis.state === 'RECORDED' || feeCaseType === 'ILAMLI' || (basis.state !== 'CONFLICT' && !principalRequiredFor(feeCaseType))) return null;
   const { sentence, remedy, requiredInfo } = describePrincipalGap(basis);
   return {
     calculable: false,
