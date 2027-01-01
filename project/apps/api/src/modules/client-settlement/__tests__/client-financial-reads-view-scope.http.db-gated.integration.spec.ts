@@ -458,8 +458,8 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
       await expect(scope.assertAllClientCasesVisible(w.tA, undefined, K.id)).rejects.toMatchObject({ status: 403 });
       await expect(scope.assertAllClientCasesVisible(w.tA, w.u.resp, undefined)).rejects.toMatchObject({ response: CLIENT_TOTAL_SCOPE_DENIED });
       await expect(scope.assertAllClientCasesVisible(w.tA, w.u.allow, K.id)).resolves.toBeUndefined();
-      // başka büronun kullanıcısı için K'nın (büro A) dosyaları kendi kiracısında yoktur → kapı dosya bulmaz; veri de dönmez
-      await expect(scope.assertAllClientCasesVisible(w.tB, w.v.nobody, K.id)).resolves.toBeUndefined();
+      // başka büronun kullanıcısı, olmayan müvekkilde olduğu gibi mali izin reddini kapıda alır (önceden geçer, aynı reddi uçtan alırdı)
+      for (const clientId of [K.id, w.missing]) await expect(scope.assertAllClientCasesVisible(w.tB, w.v.nobody, clientId)).rejects.toMatchObject({ response: { code: "CLIENT_FINANCE_SCOPE_DENIED" } });
     });
 
     it("dosya görünüm izni mali işlem yetkisinin yerine geçmez: dağıtım önerisi büro geneli görüntüleme izniyle de hazırlama yetkisi ister", async () => {
