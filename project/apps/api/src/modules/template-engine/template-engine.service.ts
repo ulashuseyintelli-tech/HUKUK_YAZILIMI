@@ -66,7 +66,7 @@ import { interestAmountsVerified } from './verified-interest-rate';
 import { previewCekFormation, type CekFormationPreviewInput } from '../claim-item/formation-cek/cek-formation-preview';
 import { amountInWords } from './amount-in-words';
 import { companyAccusedWarning, companyDrawerComplaint, complaintCheckProblems, pickComplaintCheck } from './check-complaint-gate';
-import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeAccount, executionOfficeTitle, fullAddressLine, practisingCaseLawyers } from './document-party';
+import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftEstateError, estateHeirsOf, estateUyapFormatError, pickPetitionDebtors, executionOfficeAccount, executionOfficeTitle, fullAddressLine, MISSING_LAWYER, practisingCaseLawyers } from './document-party';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
@@ -3672,7 +3672,9 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
     }
     return {
       title: 'KARŞILIKSIZ ÇEK ŞİKAYET DİLEKÇESİ',
-      content: this.renderTemplate(drawerIsCompany ? { ...template, content: companyDrawerComplaint(template.content) } : template, data),
+      content: this.renderTemplate(drawerIsCompany ? { ...template, content: companyDrawerComplaint(template.content) } : template, {
+        ...data, lawyers: data.lawyers.length > 0 ? data.lawyers : [{ ...MISSING_LAWYER, barNumber: '', barCity: '' }],
+      }),
       format: 'text',
       templateCode: 'KARSILIKSIZ_CEK_SIKAYET'
     };

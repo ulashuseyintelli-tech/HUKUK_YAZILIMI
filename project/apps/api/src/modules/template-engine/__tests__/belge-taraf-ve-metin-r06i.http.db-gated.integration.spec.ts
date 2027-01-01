@@ -296,6 +296,13 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       expect({ status, sanik: /SANIK +: \[TÜZEL KİŞİNİN .*\]\n +Çek hesabı sahibi tüzel kişi: İKİNCİ Borçlu A\.Ş\.\n/.test(metin), keside: metin.includes('05.12.2025 keşide tarihli'), yazi: metin.includes('BinİkiyüzOtuzDört Amerikan Doları Elli Sent'), uydurma: /TANZİM EDİLDİĞİ|0,00 TRY|TRY lik|baskı tarihli|TCKN: \)|müvekkil şirket|Yargıtay/.test(metin) })
         .toEqual({ status: 200, sanik: true, keside: true, yazi: true, uydurma: false });
     });
+    it('dosyada vekil yazılabilecek avukat yoksa vekil satırı boş kalmaz, doldurulacak yer görünür', async () => {
+      const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 777.43 }], { borclu: ['b2'], senet: cek });
+      const stajyer = (await db.lawyer.create({ data: { tenantId, name: 'Sentetik', surname: 'Stajyervekil', lawyerRank: 'INTERN' } as never })).id;
+      await db.caseLawyer.updateMany({ where: { caseId: id }, data: { lawyerId: stajyer } });
+      const { status, metin } = await sikayet(id);
+      expect({ status, vekil: /VEKİLLERİ +: \[VEKİL ADI\]\n +\[VEKİL ADRESİ\]/.test(metin), imza: /Müşteki Vekili\n +\[VEKİL ADI\]/.test(metin), stajyer: metin.includes('Stajyervekil') }).toEqual({ status: 200, vekil: true, imza: true, stajyer: false });
+    });
     it.each([
       ['karşılıksız işlemi yok', { isBounced: false }, 'karşılıksızdır işlemi'], ['ibraz gününün dayanağı yok', { presentmentDateSource: null }, 'ibraz günü'], ['düzenleyen dosyada yok', { drawerName: 'Başka Sentetik Kişi' }, 'düzenleyen'],
     ])('%s: dilekçe eksiği söyleyerek durur', async (_ad, extra, neden) => {
@@ -359,6 +366,13 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       }
       const numarasiz = await dosya({ executionFileNumber: null }, [{ amount: 777.43 }]);
       expect((await uret(numarasiz.id, 'TAKIP_TALEBI_GENEL')).metin).toContain('DOSYA NO: ....../......');
+    });
+
+    it('vekil yazılabilecek avukatı olmayan dosyada kayıtlı şablonun vekil satırı boş kalmaz', async () => {
+      const { id } = await dosya({}, [{ amount: 777.43 }]);
+      await db.caseLawyer.deleteMany({ where: { caseId: id } });
+      const { status, metin } = await uret(id, 'TAKIP_TALEBI_GENEL');
+      expect([status, metin.includes('[VEKİL ADI]')]).toEqual([200, true]);
     });
 
     it('haciz müzekkeresi borçlu seçilmeden çıkmaz, seçilen borçluya yazılır', async () => {

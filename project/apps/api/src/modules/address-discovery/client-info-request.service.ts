@@ -502,7 +502,7 @@ export class ClientInfoRequestService {
       include: {
         client: { select: { id: true, displayName: true } },
         lawyers: {
-          where: { isResponsible: true },
+          where: { isResponsible: true, role: { not: 'INTERN' }, lawyer: { isActive: true, lawyerRank: { not: 'INTERN' }, role: { not: 'INTERN' } } },
           include: { lawyer: { select: { name: true, surname: true } } },
           take: 1,
         },
@@ -895,7 +895,7 @@ ${generateIntakeLinkTextBlock(intakeUrl, intakeExpiresAt)}`
           select: {
             fileNumber: true,
             lawyers: {
-              where: { isResponsible: true },
+              where: { isResponsible: true, role: { not: 'INTERN' }, lawyer: { isActive: true, lawyerRank: { not: 'INTERN' }, role: { not: 'INTERN' } } },
               include: { lawyer: { select: { name: true, surname: true } } },
               take: 1,
             },

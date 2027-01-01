@@ -85,6 +85,9 @@ interface CaseLawyerRow { readonly role?: string | null; readonly lawyer?: { rea
 export const practisingCaseLawyers = <T extends CaseLawyerRow>(rows: readonly T[]): T[] =>
   rows.filter(({ role, lawyer }) => lawyer && lawyer.isActive !== false && ![role, lawyer.role, lawyer.lawyerRank].includes('INTERN'));
 
+/** Vekil yazılması gereken belgede uygun avukat yoksa boş satır yerine görünen işaret; kullanıcı doldurur. */
+export const MISSING_LAWYER = { name: '[VEKİL ADI]', address: '[VEKİL ADRESİ]' } as const;
+
 /**
  * Sokak satırına ilçe ve ili ekler; satırda zaten yazılı olan ya da satırın sonunda duran parça yinelenmez. Satır, ayırıcısız yazılmış ille
  * bitiyor ama ilçeyi taşımıyorsa ilçe ilin önüne yazılır. Sondaki posta kodu ve "Türkiye" yerinde kalır, aramada atlanır.

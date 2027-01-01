@@ -23,7 +23,7 @@ import { assertNoFxInterestBeforeFiling } from '../template-engine/filing-output
 import { isForeignCurrency } from '../template-engine/fx-claim-output';
 
 import { addressRows } from '../../common/f03-read-fields';
-import { BLANK_EXECUTION_NUMBER, pickDocumentDebtor, practisingCaseLawyers } from '../template-engine/document-party';
+import { BLANK_EXECUTION_NUMBER, MISSING_LAWYER, pickDocumentDebtor, practisingCaseLawyers } from '../template-engine/document-party';
 import { hasCheckPenaltyItem, needsPenaltyNote } from '../template-engine/kambiyo-text-gate';
 import { printableText } from '../template-engine/structured-output';
 import { isTemplateEligibleClaimItem, orderLawyersForSignature } from '../template-engine/template-case-classification';
@@ -424,7 +424,7 @@ export class DocumentTemplateService {
       lawyer: lawyer ? {
         name: `${lawyer.name} ${lawyer.surname}`,
         barNumber: lawyer.barNumber || undefined,
-      } : undefined,
+      } : { name: MISSING_LAWYER.name },
 
       principal: this.formatCurrency(amounts.principal),
       interest: amounts.interest === null ? undefined : this.formatCurrency(amounts.interest),
