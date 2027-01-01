@@ -138,12 +138,14 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const { id, borclular } = await dosya();
       const govde = await govdeOf(uc, ham, borclular[0]);
       const path = `/documents/case/${id}/${uc}`;
+      const baslangicta = await db.interestCalculationRecord.count({ where: { caseId: id } });
       for (const ek of ['', '/word']) {
         const res = await post(`${path}${ek}`, govde);
         expect({ ek, status: res.status, pdf: (res.body as Buffer).subarray(0, 4).toString('latin1') === '%PDF' }).toEqual({ ek, status: 400, pdf: false });
         expect({ ek, code: hata(res).code, bekleyen: hata(res).onayBekleyenMetinler?.map((m) => m.anahtar) }).toEqual({ ek, code: 'RESMI_METIN_ONAY_BEKLIYOR', bekleyen: [anahtar] });
       }
       const once = await db.interestCalculationRecord.count({ where: { caseId: id } });
+      expect(once).toBe(baslangicta); // reddedilen istek de hesap kaydı bırakmaz
       const pdf = await post(`${path}/taslak?format=pdf`, govde);
       const word = await post(`${path}/taslak?format=docx`, govde);
       expect([pdf.status, word.status, pdf.headers['cache-control'], word.headers['cache-control']]).toEqual([201, 201, 'no-store', 'no-store']);
@@ -214,5 +216,51 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     }, 'ALACAK_HACZI_TALEBI');
     expect(ikiSayfali).toBeGreaterThan(0);
     expect(ayri).toEqual([]);
+  });
+
+  describe('satış talebi ve haciz müzekkeresinde imza son sayfaya tek başına düşmez', () => {
+    const uzun = (adet: number) => 'Sentetik Uzun Unvanlı '.repeat(adet);
+    /** [ad, uç, içeriği uzatan gövde, metin anahtarı, son sayfada imzayla birlikte bulunması gerekenler] */
+    const IMZALI: Array<[string, string, (adet: number) => object, string, string[]]> = [
+      ['satış talebi', 'sale-request', (n) => ({ assetDetails: { items: Array.from({ length: n + 20 }, (_, i) => `Sentetik hacizli mal ${i + 1}`) } }), 'SATIS_TALEBI', ['ALACAKMİKTARI:', 'arzederim', 'BaroSicilNo']],
+      ['banka haczi', 'seizure-notice', (n) => ({ targetType: 'BANK', targetDetails: { bankName: `${uzun(n * 8)}Banka` } }), 'HACIZ_BANKA', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],
+      ['araç haczi', 'seizure-notice', (n) => ({ targetType: 'VEHICLE', targetDetails: { plate: `35 SNT 777 ${uzun(n * 8)}` } }), 'HACIZ_ARAC', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],
+      ['taşınmaz haczi', 'seizure-notice', (n) => ({ targetType: 'PROPERTY', targetDetails: { description: uzun(n * 8) } }), 'HACIZ_TASINMAZ', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],
+      ['maaş haczi', 'seizure-notice', (n) => ({ targetType: 'SALARY', targetDetails: { employer: `${uzun(n * 8)}İşveren` } }), 'MAAS_HACZI', ['HESAPBİLGİLERİ:', 'İcraMüdürü', 'Mühür']],
+    ];
+    it.each(IMZALI)('%s', async (_ad, uc, govde, anahtar, birlikte) => {
+      const ayri: number[] = [];
+      let ikiSayfali = 0;
+      const { id } = await dosya();
+      await onayli(async () => {
+        for (let n = 0; n <= 24; n += 1) {
+          const res = await post(`/documents/case/${id}/${uc}`, govde(n));
+          expect(res.status).toBe(201);
+          const { pages } = extractPdfText(res.body);
+          if (pages.length < 2) continue;
+          ikiSayfali += 1;
+          const son = duz(pages[pages.length - 1]);
+          if (!birlikte.every((parca_) => son.includes(parca_))) ayri.push(n);
+        }
+        // Word aynı bloğu "sonrakiyle birlikte tut" ile taşır: ilk parçadan imzaya kadar hiçbir satır koparılabilir değildir
+        const xml = parca((await post(`/documents/case/${id}/${uc}/word`, govde(0))).body, 'word/document.xml');
+        const satirlar = Array.from(xml.matchAll(/<w:p>.*?<\/w:p>/gs), ([p]) => ({ metin: duz(p.replace(/<[^>]*>/g, '')), tut: /<w:keepNext\/>/.test(p) }));
+        const blok = satirlar.slice(satirlar.findIndex(({ metin }) => metin.includes(birlikte[0])), satirlar.findIndex(({ metin }) => metin.includes(birlikte[2])) + 1);
+        expect(blok.length).toBeGreaterThan(3);
+        expect(blok.filter(({ tut }) => !tut)).toEqual([]);
+      }, anahtar);
+      expect(ikiSayfali).toBeGreaterThan(0);
+      expect(ayri).toEqual([]);
+    });
+  });
+
+  it('89/3, önceki ihbarname süresi dolmadığı için reddedilirse hesap kaydı kalmaz', async () => {
+    const { id, borclular } = await dosya();
+    const { id: thirdPartyId } = await db.thirdParty.create({ data: { tenantId, caseDebtorId: borclular[0], type: 'BANKA', name: 'Sentetik Banka A.Ş.', address: 'Sentetik Bulvar 9', ihbarname89_1_date: day('2026-03-02'), ihbarname89_2_date: day('2026-04-01') } as never });
+    await onayli(async () => {
+      const res = await post(`/documents/case/${id}/ihbarname-89-3`, { name: 'Sentetik Banka A.Ş.', type: 'BANKA', firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026', thirdPartyId });
+      expect(res.status).toBe(400);
+    }, 'IHBARNAME_89_3');
+    expect(await db.interestCalculationRecord.count({ where: { caseId: id } })).toBe(0);
   });
 });

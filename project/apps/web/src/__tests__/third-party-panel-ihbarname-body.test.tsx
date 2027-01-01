@@ -23,7 +23,7 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     vi.spyOn(window, "alert").mockImplementation(() => {});
 
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
-    fireEvent.click(await screen.findByText(/89_2 Belgesi/));
+    fireEvent.click(await screen.findByText(/89\/2 Belgesi/));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "Sentetik Banka", address: "Sentetik Sokak", type: "BANKA", thirdPartyId: "tp-1", firstIhbarnameDate: "01.02.2026" });
   });
@@ -36,7 +36,7 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     );
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /89_1 Belgesi/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /89\/1 Belgesi/ })).toBeDisabled();
   });
 
   it("metin onaylıysa düğme açıktır, uyarı yazmaz (S44)", async () => {
@@ -45,7 +45,7 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
       Promise.resolve({ data: endpoint.includes("/third-parties/with-status") ? [tp] : [] }) as never,
     );
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
-    expect(await screen.findByRole("button", { name: /89_1 Belgesi/ })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /89\/1 Belgesi/ })).toBeEnabled();
     expect(screen.queryByRole("note")).toBeNull();
   });
 
@@ -103,6 +103,6 @@ describe("ThirdPartyPanel 89 ihbarname isteği", () => {
     );
     render(<ThirdPartyPanel caseDebtorId="cd-1" debtorName="Test Borçlu" caseId="c1" />);
     expect(await screen.findByText("89/3 belgesi oluşturulamıyor: 89/2 ihbarnamesinin tarihi girilmemiş.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /89_3 Belgesi/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /89\/3 Belgesi/ })).toBeDisabled();
   });
 });

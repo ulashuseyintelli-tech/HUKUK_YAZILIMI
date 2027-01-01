@@ -37,7 +37,7 @@ const ac = (uclar: object[], dosyalar: object[] = []) => {
 describe("89 ihbarnamesi ve alacak haczi belgeleri", () => {
   it("onaylı ihbarname Word olarak aynı bilgilerle indirilir", async () => {
     ac([ucuncu("ONAYLI")]);
-    fireEvent.click(await screen.findByRole("button", { name: /89_1 Belgesi/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /89\/1 Belgesi/ }));
     await waitFor(() => expect(istekler()).toHaveLength(1));
     fireEvent.click(await screen.findByRole("button", { name: "Word" }));
     await waitFor(() => expect(istekler()).toHaveLength(2));
@@ -49,7 +49,7 @@ describe("89 ihbarnamesi ve alacak haczi belgeleri", () => {
 
   it("metni onay bekleyen ihbarnamede kesin belge düğmeleri kapalı, yalnız taslak açıktır", async () => {
     ac([ucuncu("ONAY_BEKLIYOR")]);
-    expect(await screen.findByRole("button", { name: /89_1 Belgesi/ })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: /89\/1 Belgesi/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Word" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Word taslağı gör" }));
     await waitFor(() => expect(istekler().map(([url]) => url)).toEqual(["/documents/case/c1/ihbarname-89-1/taslak?format=docx"]));

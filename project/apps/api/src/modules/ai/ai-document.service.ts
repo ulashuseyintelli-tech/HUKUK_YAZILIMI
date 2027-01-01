@@ -1,6 +1,7 @@
 import { turkeyToday } from '@/common/turkey-calendar';
 import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
 import type { DocumentTextKey } from '../template-engine/document-text-registry';
+import { executionOfficeAccount } from '../template-engine/document-party';
 import { letterText, SEIZURE_LETTERS } from '../template-engine/enforcement-letter-texts';
 import { textPendingError } from '../template-engine/interest-text-plan';
 import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
@@ -175,7 +176,7 @@ export class AiDocumentService {
     const date = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
     return `
-${this.generateTitle(documentType).toUpperCase()}
+${this.generateTitle(documentType).toLocaleUpperCase('tr-TR')}
 
 Tarih: ${date}
 
@@ -213,7 +214,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   private async generatePDF(content: string, title: string, metadata?: any): Promise<Buffer> {
     const docDefinition: any = {
       content: [
-        { text: title.toUpperCase(), style: 'header', alignment: 'center' },
+        { text: title.toLocaleUpperCase('tr-TR'), style: 'header', alignment: 'center' },
         { text: `Tarih: ${metadata?.date || new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })}`, style: 'date', alignment: 'right' },
         { text: '', margin: [0, 20, 0, 0] },
         ...this.parseContentToPdfElements(content),
@@ -275,7 +276,10 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
       content = content.replace(new RegExp(`{{${key}}}`, 'g'), value);
     });
 
-    const buffer = await this.generatePDF(content, template.title, { date: variables.date });
+    // Başlık ve tarih PDF'in üstünde ayrıca basılır: metindeki satırları ikinci kez yazılmaz
+    const printed = [template.title.toLocaleUpperCase('tr-TR'), `Tarih: ${variables.date}`];
+    const body = content.split('\n').filter((line) => !printed.includes(line)).join('\n').trim();
+    const buffer = await this.generatePDF(body, template.title, { date: variables.date });
 
     return {
       content,
@@ -305,6 +309,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   /** `textKey`: belgenin sabit metni; büro onaylamadan belge çıkmaz (S44-A). */
   private getTemplate(code: string): { title: string; content: string; textKey?: DocumentTextKey } {
     const seizureValues = { alacaklı: '{{alacakli}}', borçlu: '{{borclu}}', tutar: '{{borcMiktari}} TL' };
+    const account = executionOfficeAccount(); // dosya bağı yok: hesap yeri görünür biçimde boş kalır
     const templates: Record<string, { title: string; content: string; textKey?: DocumentTextKey }> = {
       ODEME_EMRI: {
         title: 'Ödeme Emri',
@@ -341,7 +346,14 @@ ${letterText(SEIZURE_LETTERS.BANK.intro, seizureValues)}
 
 ${letterText(SEIZURE_LETTERS.BANK.request, seizureValues)}
 
+İCRA DAİRESİ HESAP BİLGİLERİ:
+Banka: ${account.bank}
+IBAN: ${account.iban}
+
 İcra Müdürü
+
+
+İmza - Mühür
         `.trim(),
       },
     };
