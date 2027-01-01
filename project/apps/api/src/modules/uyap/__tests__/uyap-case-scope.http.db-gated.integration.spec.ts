@@ -161,8 +161,10 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
     audits: await db.auditLog.count({ where: { entityId: caseId } }),
   });
   const statsOf = async (tenantId: string, where: object) => {
-    const count = (status?: string) => db.uyapRequestLog.count({ where: { tenantId, ...where, ...(status ? { status } : {}) } as never });
-    return { total: await count(), pending: await count("PENDING"), success: await count("SUCCESS"), failed: await count("FAILED") };
+    // Yerel simülasyon başarı, yapılmamış sorgu başarısızlık sayılmaz; kural satırlardan bağımsız yeniden hesaplanır.
+    const rows = await db.uyapRequestLog.findMany({ where: { tenantId, ...where }, select: { status: true, errorMessage: true, responseData: true } });
+    const count = (status: string) => rows.filter((r) => r.status === status && !(r.responseData as any)?.data?.simulated && !r.errorMessage?.includes("UYAP bağlantısı kurulu değil")).length;
+    return { total: rows.length, pending: count("PENDING"), success: count("SUCCESS"), failed: count("FAILED") };
   };
 
   describe("bayrak KAPALI (varsayılan) — bugünkü davranış (karakterizasyon)", () => {

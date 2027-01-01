@@ -1,4 +1,4 @@
-import { UYAP_NOT_CONNECTED, UYAP_QUERY_UNAVAILABLE } from './uyap-query-unavailable';
+import { UYAP_ATTEMPTED, UYAP_NOT_CONNECTED, UYAP_QUERY_UNAVAILABLE, UYAP_SIMULATED } from './uyap-query-unavailable';
 import { Injectable, Logger, BadRequestException, ForbiddenException, Inject, forwardRef, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PoaService, POA_SCOPE_NOT_EVALUATED, type PoaScopeAssessment } from '../poa/poa.service';
@@ -1152,9 +1152,9 @@ export class UyapService {
         },
       });
 
+      // Sorgu yapılmadı: yanıt ve kalıcı kayıt başarı göstermez; yerel durum ayrı alanda döner.
       const response: UyapResponse = {
-        success: true,
-        requestId,
+        ...queryUnavailable(requestId, 'Dosya durumu'),
         data: {
           caseId,
           localStatus: caseData?.status || 'UNKNOWN',
@@ -1461,14 +1461,17 @@ export class UyapService {
 
     const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, actorUserId, await this.requestLogCaseIds(tenantId));
     const where = { tenantId, ...(visible ? { caseId: { in: [...visible] } } : {}) };
-    const [total, pending, success, failed] = await Promise.all([
+    const [total, pending, success, failed, simulated] = await Promise.all([
       this.prisma.uyapRequestLog.count({ where }),
       this.prisma.uyapRequestLog.count({ where: { ...where, status: 'PENDING' } }),
       this.prisma.uyapRequestLog.count({ where: { ...where, status: 'SUCCESS' } }),
-      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'FAILED' } }),
+      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'FAILED', ...UYAP_ATTEMPTED } }),
+      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'SUCCESS', ...UYAP_SIMULATED } }),
     ]);
 
-    return { total, pending, success, failed };
+    // Yerel simülasyon başarı, yapılmamış sorgu başarısızlık sayılmaz; ikisi de yalnız toplamda görünür. Çıkarma, NOT süzgecinin alanı
+    // taşımayan satırı düşürmesini önler; sayımlar arasında yazılan satır sonucu eksiye indiremez.
+    return { total, pending, success: Math.max(0, success - simulated), failed };
   }
 
   /** Büronun UYAP istek kayıtlarında geçen dosya kimlikleri (kapsam süzgecinin girdisi). */

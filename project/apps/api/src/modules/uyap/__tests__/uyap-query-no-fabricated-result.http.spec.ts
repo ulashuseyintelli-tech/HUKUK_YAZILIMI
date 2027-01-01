@@ -46,8 +46,11 @@ describe('UYAP sorguları — bağlantı yokken sonuç uydurulmaz', () => {
     expect(logs.slice(from)).toEqual([expect.objectContaining({ status: 'FAILED', tenantId: 'buro-sentetik', errorMessage: expect.stringContaining('sorgulanamadı') })]);
   });
 
-  it('dosya durumu: yerel durum döner; UYAP durumu ve eşitleme zamanı uydurulmaz', async () => {
+  it('dosya durumu: yerel durum döner; UYAP durumu ve eşitleme zamanı uydurulmaz, sorgu başarılı sayılmaz', async () => {
+    const from = logs.length;
     const { body } = await http().get('/uyap/case/dosya/status');
+    expect(body).toMatchObject({ success: false, errorCode: 'UYAP_QUERY_UNAVAILABLE', errorMessage: expect.stringContaining('sorgulanamadı') });
+    expect(logs.slice(from)).toEqual([expect.objectContaining({ status: 'FAILED', errorMessage: expect.stringContaining('sorgulanamadı') })]);
     expect(body.data).toMatchObject({ localStatus: 'ACTIVE', uyapStatus: null, lastSync: null });
   });
 

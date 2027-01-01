@@ -1,5 +1,6 @@
 import { UyapController } from '../uyap.controller';
 import { UyapService } from '../uyap.service';
+import { UYAP_ATTEMPTED, UYAP_SIMULATED } from '../uyap-query-unavailable';
 
 /**
  * SEC-XTEN-UYAP-STATS-01 — GET /uyap/status ve GET /uyap/stats cross-tenant aggregate leak
@@ -9,7 +10,7 @@ import { UyapService } from '../uyap.service';
  * Kapsam:
  * - Controller: her iki route @CurrentUser('tenantId')'i aynen service'e geçirir.
  * - Service: tenantId zorunlu; eksik/boş/whitespace → fail-closed sıfır sonuç, Prisma HİÇ çağrılmaz.
- * - Dört count sorgusunun tamamı tenantId ile scoped'tır.
+ * - Beş count sorgusunun tamamı tenantId ile scoped'tır.
  * - Response contract (connected/mode/message/stats, total/pending/success/failed) DEĞİŞMEDİ.
  * - checkConnection() bu birimle DEĞİŞMEDİ (ayrı residual, TRANSPORT-RISK-01).
  */
@@ -53,12 +54,12 @@ describe('SEC-XTEN-UYAP-STATS-01 — uyap stats/status tenant-scope', () => {
       expect(prisma.uyapRequestLog.count).not.toHaveBeenCalled();
     });
 
-    it('geçerli tenantId → dört count sorgusunun tamamı tenantId ile scoped', async () => {
+    it('geçerli tenantId → beş count sorgusunun tamamı tenantId ile scoped', async () => {
       const { service, prisma } = buildService();
 
       await service.getStats('tenant-A');
 
-      expect(prisma.uyapRequestLog.count).toHaveBeenCalledTimes(4);
+      expect(prisma.uyapRequestLog.count).toHaveBeenCalledTimes(5);
       expect(prisma.uyapRequestLog.count).toHaveBeenCalledWith({ where: { tenantId: 'tenant-A' } });
       expect(prisma.uyapRequestLog.count).toHaveBeenCalledWith({
         where: { tenantId: 'tenant-A', status: 'PENDING' },
@@ -67,7 +68,10 @@ describe('SEC-XTEN-UYAP-STATS-01 — uyap stats/status tenant-scope', () => {
         where: { tenantId: 'tenant-A', status: 'SUCCESS' },
       });
       expect(prisma.uyapRequestLog.count).toHaveBeenCalledWith({
-        where: { tenantId: 'tenant-A', status: 'FAILED' },
+        where: { tenantId: 'tenant-A', status: 'FAILED', ...UYAP_ATTEMPTED },
+      });
+      expect(prisma.uyapRequestLog.count).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-A', status: 'SUCCESS', ...UYAP_SIMULATED },
       });
       // Eski unscoped çağrı biçimleri artık HİÇ üretilmez:
       expect(prisma.uyapRequestLog.count).not.toHaveBeenCalledWith();
@@ -82,14 +86,15 @@ describe('SEC-XTEN-UYAP-STATS-01 — uyap stats/status tenant-scope', () => {
             .mockResolvedValueOnce(10) // total
             .mockResolvedValueOnce(2) // pending
             .mockResolvedValueOnce(6) // success
-            .mockResolvedValueOnce(2), // failed
+            .mockResolvedValueOnce(2) // failed
+            .mockResolvedValueOnce(4), // başarı satırlarının yerel simülasyon olanları
         },
       };
       const service = new UyapService(prisma, {} as any, {} as any, { report: jest.fn() } as any, undefined);
 
       const res = await service.getStats('tenant-A');
 
-      expect(res).toEqual({ total: 10, pending: 2, success: 6, failed: 2 });
+      expect(res).toEqual({ total: 10, pending: 2, success: 2, failed: 2 });
     });
   });
 
