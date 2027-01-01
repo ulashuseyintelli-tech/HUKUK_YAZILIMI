@@ -1209,6 +1209,33 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
           expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
         });
 
+        it('avalistin kimin lehine aval verdiği sonradan yazılırsa durmaz; bilinen bağın başka borçluya geçmesi durdurur', async () => {
+          const caseId = await cekDosyasi();
+          const kesideci = (await db.caseDebtor.findFirstOrThrow({ where: { caseId } })).debtorId;
+          const [aval, ciranta] = [await borclu(caseId, 'AVAL'), await borclu(caseId, 'CIRANTA')];
+          await YENIDEN(caseId);
+          await db.caseDebtor.update({ where: { id: aval.id }, data: { avalForDebtorId: kesideci } as never });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          await YENIDEN(caseId);
+          await db.caseDebtor.update({ where: { id: aval.id }, data: { avalForDebtorId: ciranta.debtorId } as never });
+          await durur(caseId, ['çek tazminatından sorumlu tutulan borçlu (takip talebinden sonra değişti)']);
+        });
+
+        it('iki keşidecili dosyada karşılıksız işareti ya da boş keşideci adı sonradan yazılırsa durmaz', async () => {
+          const caseId = await cekDosyasi();
+          const ilk = (await db.caseDebtor.findFirstOrThrow({ where: { caseId }, include: { debtor: true } })).debtor.name;
+          await borclu(caseId, 'KESIDECI');
+          await borclu(caseId, 'CIRANTA');
+          await YENIDEN(caseId);
+          await db.caseInstrument.updateMany({ where: { caseId }, data: { drawerName: ilk } });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+          const ikinci = (await db.caseDebtor.findFirstOrThrow({ where: { caseId, role: 'KESIDECI', debtor: { name: { not: ilk } } }, include: { debtor: true } })).debtor.name;
+          const { id } = await db.caseInstrument.create({ data: { tenantId: t.a, caseId, instrumentType: 'CEK', serialNo: 'S-2', issueDate: day('2026-08-01'), presentmentDate: day('2026-08-03'), presentmentDateSource: 'şerh', bankName: 'Sentetik Banka', drawerName: ikinci, amount: 100, currency: 'TRY' } as never });
+          await YENIDEN(caseId);
+          await db.caseInstrument.update({ where: { id }, data: { isBounced: true, bounceDate: day('2026-08-03') } as never });
+          expect(new Set(await emirler(caseId))).toEqual(new Set([200]));
+        });
+
         it('ara biçimli kayıt: sorumlu borçlu değiştiyse durur, yalnız sorumlu olmayan yeniden aktif edildiyse durmaz', async () => {
           const HEPSI = { 'çek tazminatının istendiği borçlu': 'bütün borçlular' };
           const YALNIZ = { 'çek tazminatının istendiği borçlu': 'yalnız keşideci ile onun avalisti' };
@@ -1390,6 +1417,13 @@ describeDb('Belge hesap motorunun sonucunu yazar; motor duruyorsa belge de durur
           expect((await order(caseId)).status).toBe(200);
           await db.caseInstrument.delete({ where: { id } });
           expect(await uyap(caseId, 'odeme-emri')).toEqual([200, expect.objectContaining(durdu)]);
+          // Silinip aynısı girilen ilk senet sona geçer: bütün listeyi basan UDF aynıdır, yalnız ilk evrakı basan XML başka senedi yazar
+          await ekle(500);
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([200, 200]);
+          const { id: ilkId, createdAt: _c, ...ilkSenet } = await db.caseInstrument.findFirstOrThrow({ where: { caseId, amount: 36_500 } });
+          await db.caseInstrument.delete({ where: { id: ilkId } });
+          await db.caseInstrument.create({ data: ilkSenet as never });
+          expect(await uyap(caseId, 'odeme-emri')).toEqual([expect.objectContaining({ code: 'TAKIP_TALEBI_DEGISTI' }), 200]);
         });
         it('boş olan senet numarasının sonradan yazılması durdurmaz; değişmesi durdurur ve kayda düz yazılmaz', async () => {
           const caseId = await senetli();

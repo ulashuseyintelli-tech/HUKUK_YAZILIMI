@@ -71,7 +71,7 @@ export interface FilingRequest {
   readonly dayanak?: FilingBasis;
   /** Çek tazminatı isteniyorsa: tazminatı istenen çeklerden sorumlu tutulan borçluların kimlikleri (ad yazılmaz). */
   readonly tazminatSorumlulari?: ReadonlyArray<readonly string[]>;
-  /** Düzenleyeni belirlenemeyen çek varsa: onu düzenlemiş olabilecek borçlular ile onların avalistleri (kimlik). */
+  /** Sorumluluğu kayıttaki eksik bilgi yüzünden kesin olmayan borçlular (kimlik; bkz. penaltyLiability). */
   readonly tazminatOlasi?: readonly string[];
   /** Dayanak belge özetinin sha256 özeti; boşsa ''. Emirde yalnız onu basan biçimde bulunur. */
   readonly dayanakOzeti?: string;
@@ -185,26 +185,29 @@ export const isFilingRequest = (value: unknown): value is FilingRequest =>
   typeof value === 'object' && value !== null && (value as FilingRequest).surum === FILING_REQUEST_VERSION && Array.isArray((value as FilingRequest).kalemler);
 
 /**
- * Kayıtta vadesi boş kalemin bugün dolu vadesi fark değildir (eksik bilgi tamamlanmıştır); değişen ya da silinen vade farktır. Kayıttaki
- * vadesiz kalem sayısı kadar bugünkü satırın vadesi düşürülür.
+ * Kayıtta vadesi boş kalemin bugün dolu vadesi fark değildir (eksik bilgi tamamlanmıştır); değişen ya da silinen vade farktır. Satırlar en
+ * ayırt edici özellikten (`keys` sırası) başlayarak bire bir eşlenir: önce vadesi de aynı olan, sonra kayıttaki vadesiz satır. Eşlenen satır
+ * yeniden kullanılmaz; vadesiz satırla eşlenenin bugünkü vadesi düşürülür.
  */
 /// <remarks>Çağrıldığı yerler: filingRequestDifferences(), assertMatchesLastFilingRequest() (eski biçimli kayıt).</remarks>
-export function withKnownDueDays<T>(before: readonly T[], now: readonly T[], keyOf: (row: T) => string, dueOf: (row: T) => string | null, withoutDue: (row: T) => T): T[] {
-  const count = (rows: readonly T[]) => rows.reduce((all, row) => (dueOf(row) ? all : all.set(keyOf(row), (all.get(keyOf(row)) ?? 0) + 1)), new Map<string, number>());
-  const [blanks, used] = [count(before), count(now)];
-  const dated = before.filter(dueOf).map((row) => `${keyOf(row)}|${dueOf(row)}`);
-  return now.map((row) => {
-    const [key, due] = [keyOf(row), dueOf(row)];
-    if (!due) return row;
-    const same = dated.indexOf(`${key}|${due}`);
-    if (same >= 0) {
-      dated.splice(same, 1);
-      return row;
+export function withKnownDueDays<T>(before: readonly T[], now: readonly T[], keys: ReadonlyArray<(row: T) => string>, dueOf: (row: T) => string | null, withoutDue: (row: T) => T): T[] {
+  const left = [...before];
+  const rows = [...now];
+  const open = new Set(rows.keys());
+  const pair = (keyOf: (row: T) => string, dueFits: (old: string | null, current: string | null) => boolean, then: (index: number) => void) => {
+    for (const index of [...open]) {
+      const same = left.findIndex((old) => keyOf(old) === keyOf(rows[index]) && dueFits(dueOf(old), dueOf(rows[index])));
+      if (same < 0) continue;
+      left.splice(same, 1);
+      open.delete(index);
+      then(index);
     }
-    if ((blanks.get(key) ?? 0) <= (used.get(key) ?? 0)) return row;
-    used.set(key, (used.get(key) ?? 0) + 1);
-    return withoutDue(row);
-  });
+  };
+  for (const keyOf of keys) {
+    pair(keyOf, (old, current) => old === current, () => undefined);
+    pair(keyOf, (old, current) => !old && Boolean(current), (index) => { rows[index] = withoutDue(rows[index]); });
+  }
+  return rows;
 }
 
 const claimLabel = ({ tur, vade, donem }: RequestedClaim): string =>
@@ -332,9 +335,8 @@ const instrumentLabels = ({ tur, tutar, paraBirimi, duzenleme, vade, ibraz, no, 
 const INSTRUMENT_NAMES: Readonly<Record<string, string>> = { CEK: 'çek', SENET: 'senet', BONO: 'bono', POLICE: 'poliçe' };
 const CHANGED = '(takip talebinden sonra değişti)';
 
-/** İlk evrak dışındaki senetler, sıralarına bakılmadan: eklenen, silinen ya da yazılı bilgisi değişen evrak farktır. Talepte hiç evrak yoksa bilgi tamamlanmıştır. */
-function otherInstrumentsChanged({ senet, digerSenetler: before }: FilingRequest, { digerSenetler: now }: FilingRequest): boolean {
-  if (!before || !now || !senet?.tur) return false;
+/** Evrak listesi, sırasına bakılmadan: eklenen, silinen ya da yazılı bilgisi değişen evrak farktır; boş alanın tamamlanması değildir. */
+function instrumentListChanged(before: readonly RequestedInstrument[], now: readonly RequestedInstrument[]): boolean {
   if (before.length !== now.length) return true;
   const left = now.map((row) => new Map(instrumentLabels(row)));
   // Bilgisi çok olan önce eşlenir: eksik bilgili evrak onun karşılığını kapmaz
@@ -347,29 +349,31 @@ function otherInstrumentsChanged({ senet, digerSenetler: before }: FilingRequest
 }
 
 /**
- * Tazminattan sorumlu tutulanlar değişti mi? Boş liste "kimse" değil, düzenleyeni belirlenemeyen çektir: sonradan belirlenmesi eksik
- * bilginin tamamlanmasıdır. Belirli bir sorumlu bugün belirsizse, hâlâ düzenleyen olabiliyorsa fark yoktur.
+ * Tazminattan sorumlu tutulanlar değişti mi? Talepte ya da bugün sorumluluğu kesin olmayan kişinin listeye girmesi ve çıkması eksik
+ * bilginin tamamlanmasıdır. Talepte hiç anılmayan kişinin eklenmesi, kesin sorumlunun çıkması ve sorumlu kalmaması farktır.
  */
 function liabilityChanged(before: FilingRequest, now: FilingRequest): boolean {
   if (!before.tazminatSorumlulari || !now.tazminatSorumlulari) return false;
-  const [old, current] = [before, now].map(({ tazminatSorumlulari: lists }) => new Set(lists!.filter((ids) => ids.length > 0).map((ids) => ids.join('|'))));
-  const [wasUnclear, isUnclear] = [before, now].map(({ tazminatSorumlulari: lists }) => lists!.some((ids) => ids.length === 0));
-  const possible = new Set(now.tazminatOlasi);
-  const added = [...current].some((ids) => !old.has(ids));
-  const lost = [...old].some((ids) => !current.has(ids) && !(isUnclear && ids.split('|').every((id) => possible.has(id))));
-  return lost || (added && !wasUnclear);
+  const [old, current] = [before, now].map(({ tazminatSorumlulari: lists }) => new Set(lists!.flat()));
+  const [wasOpen, isOpen] = [before, now].map(({ tazminatOlasi }) => new Set(tazminatOlasi));
+  if ([...current].some((id) => !old.has(id) && !wasOpen.has(id))) return true;
+  return [...old].some((id) => !current.has(id) && !isOpen.has(id) && !(wasOpen.has(id) && current.size > 0));
 }
 
 /** Yalnız belgenin bazı biçimlerinde basılan bilgi: iki tarafta da basılıyorsa karşılaştırılır; kayıtta boş olanın tamamlanması fark değildir. */
 function partlyPrintedChanges(before: FilingRequest, now: FilingRequest): string[] {
   const current = now.senet && new Map(instrumentLabels(now.senet));
-  const instrument = current && before.senet ? instrumentLabels(before.senet).filter(([name, value]) => value && current.get(name) !== value) : [];
+  // Bütün evrakı basan biçimde sıra önemsizdir: silinip aynısı girilen ilk evrak sona geçer. Talepte hiç evrak yoksa bilgi tamamlanmıştır
+  const all = before.senet?.tur && now.senet && before.digerSenetler && now.digerSenetler
+    ? { old: [before.senet, ...before.digerSenetler], own: [now.senet, ...now.digerSenetler] } : null;
+  const sameList = all !== null && !instrumentListChanged(all.old, all.own);
+  const instrument = !sameList && current && before.senet ? instrumentLabels(before.senet).filter(([name, value]) => value && current.get(name) !== value) : [];
   const [old, own] = [before.nafaka, now.nafaka];
   const currency = now.toplam.paraBirimi;
   return [
     ...(before.dayanakOzeti && now.dayanakOzeti !== undefined && before.dayanakOzeti !== now.dayanakOzeti ? [`dayanak belgenin özeti ${CHANGED}`] : []),
     ...instrument.map(([name, value]) => (DIGESTS.includes(name) ? `senet ya da çek ${name} ${CHANGED}` : changeLine(`senet ya da çek ${name}`, value, current!.get(name) || 'yok'))),
-    ...(otherInstrumentsChanged(before, now) ? [`senet ya da çek listesi ${CHANGED}`] : []),
+    ...(all && !sameList && instrumentListChanged(before.digerSenetler!, now.digerSenetler!) ? [`senet ya da çek listesi ${CHANGED}`] : []),
     ...(old?.aylik && own?.aylik !== undefined && old.aylik !== own.aylik ? [changeLine('aylık nafaka', amountLabel(old.aylik, currency), own.aylik === null ? 'yok' : amountLabel(own.aylik, currency))] : []),
     ...(old?.baslangic && own?.baslangic !== undefined && old.baslangic !== own.baslangic ? [changeLine('nafaka başlangıcı', trDay(old.baslangic), own.baslangic ? trDay(own.baslangic) : 'yok')] : []),
   ];
@@ -384,7 +388,7 @@ export function filingRequestDifferences(before: FilingRequest, today: FilingReq
   const keys = [
     (row: RequestedClaim) => `${plain(row)}|${row.ozet}|${interest(row)}`, (row: RequestedClaim) => `${plain(row)}|${interest(row)}`, (row: RequestedClaim) => `${plain(row)}|${row.ozet}`, plain,
   ];
-  const kalemler = keys.reduce((rows, key) => withKnownDueDays(before.kalemler, rows, key, ({ vade }) => vade ?? null, ({ vade: _vade, ...row }) => row), [...today.kalemler]);
+  const kalemler = withKnownDueDays(before.kalemler, today.kalemler, keys, ({ vade }) => vade ?? null, ({ vade: _vade, ...row }) => row);
   const now: FilingRequest = { ...today, kalemler };
   const basis = [
     ...(folded(before.yol) === folded(now.yol) ? [] : [changeLine('takip yolu', before.yol, now.yol)]),

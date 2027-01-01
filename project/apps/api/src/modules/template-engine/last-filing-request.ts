@@ -271,7 +271,7 @@ async function legacyRecordChanges(
     const balance = await caseBalance.computeCaseBalance(tenantId, caseId, addDays(filingDate, 1));
     const today = Array.isArray(alacaklar)
       ? withKnownDueDays<any>(alacaklar.filter(isTemplateEligibleClaimItem), caseRecord.claimItems,
-          (item) => `${getClaimItemTypeLabel(String(item.itemType))}|${Math.round(requestedAmountOf(item) * 100)}|${item.currency}`, (item) => toISO(item.dueDate), (item) => ({ ...item, dueDate: null }))
+          [(item) => `${getClaimItemTypeLabel(String(item.itemType))}|${Math.round(requestedAmountOf(item) * 100)}|${item.currency}`], (item) => toISO(item.dueDate), (item) => ({ ...item, dueDate: null }))
       : caseRecord.claimItems;
     return filingRequestChanges(last.result as EngineAccount, await loadEngineAccount(prisma, { tenantId, caseId, balance }), {
       before: interestRequestOf(eski, alacaklar), now: interestRequestOf(caseRecord, caseRecord.claimItems),
