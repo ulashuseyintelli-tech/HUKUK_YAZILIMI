@@ -356,6 +356,28 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       expect(await rows()).toEqual(before);
     });
 
+    it.each([
+      ['mali aktarım talebi', { actionCode: 'UNOWNED_EXPENSE_TRANSFER', targetType: 'UNOWNED_EXPENSE' }],
+      ['ödemeyle aynı işlem, başka hedef', { actionCode: 'CLIENT_PAYOUT_POST', targetType: 'COLLECTION_DISPOSITION' }],
+      ['ödeme hedefli, başka işlem', { actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'CLIENT_PAYOUT_REQUEST' }],
+    ])('ödeme kesinleştirme: görünen dosyanın başka tür onay talebi (%s) var olmayan taleple aynı 404 yanıtını alır; talep değişmez', async (_label, kind) => {
+      for (const status of ['PENDING_APPROVAL', 'APPROVED'] as const) {
+        const { id } = await db.officeApprovalRequest.create({
+          data: { tenantId: w.tenantId, ...kind, status, targetRef: randomUUID(), requesterUserId: w.adminId, savedIntent: { caseId: w.caseId, amount: '777.43' }, payloadHash: 'sentetik' } as never,
+        });
+        const before = [await rows(), await db.officeApprovalRequest.findUniqueOrThrow({ where: { id } })];
+        for (const mode of ['off', 'on'] as const) {
+          flag[mode]();
+          const body = payoutDto({ idempotencyKey: `baska-tur-${w.suffix}` });
+          const missing = await http.post(approverId, `/client-payouts/${MISSING}/finalize`, body);
+          const other = await http.post(approverId, `/client-payouts/${id}/finalize`, body);
+          expectHiddenResponse(missing, nf('Onay talebi bulunamadı.'), []);
+          expectHiddenResponse(other, nf('Onay talebi bulunamadı.'), ['777', id, status]);
+        }
+        expect([await rows(), await db.officeApprovalRequest.findUniqueOrThrow({ where: { id } })]).toEqual(before);
+      }
+    });
+
     it('ödeme talebi: görünen dosya + gizli dosyanın alacaklısı, var olmayan alacaklıyla aynı yanıtı alır (bugünkü 400) ve talep oluşmaz', async () => {
       const before = await rows();
       flag.on();

@@ -336,6 +336,10 @@ export class ClientPayoutService {
     if (!dto?.idempotencyKey) throw new BadRequestException('idempotencyKey zorunlu');
 
     const approval = await this.officeApproval.getByIdForTenant(approvalRequestId, tenantId);
+    // S40-A: başka tür talep bu uçta yoktur. Ayrı bir ret (409), onay ayrıntısını göremeyen kişiye talebin varlığını söylerdi.
+    if (approval.actionCode !== ActionCode.CLIENT_PAYOUT_POST || approval.targetType !== PAYOUT_REQUEST_TARGET_TYPE) {
+      throw new NotFoundException('Onay talebi bulunamadı.');
+    }
     // K-EK-09: gövdedeki dosyayı rota kapısı doğrular; talep BAŞKA bir dosyanın olabilir ve aşağıdaki 400 / 409 yanıtları
     // talebin varlığını ve durumunu söyler. Talebin kendi dosyası aktöre görünmüyorsa var olmayan taleple aynı yanıt verilir.
     const viewScope = requireCaseViewScope(this.caseViewScope);
@@ -347,9 +351,6 @@ export class ClientPayoutService {
     // talep, büronun bütün müvekkillerine izinli olmayan kişiye yok sayılır.
     if (await isClientFinanceHidden(this.prisma, tenantId, userId, approvalCaseId ? { cases: { id: approvalCaseId } } : { office: true })) {
       throw new NotFoundException('Onay talebi bulunamadı.');
-    }
-    if (approval.actionCode !== ActionCode.CLIENT_PAYOUT_POST || approval.targetType !== PAYOUT_REQUEST_TARGET_TYPE) {
-      throw new ConflictException('Onay talebi bu payout finalize akışına ait değil');
     }
     if (approval.status !== 'APPROVED') {
       throw new BadRequestException(`Yalnız APPROVED payout talebi kesinleştirilebilir (durum: ${approval.status})`);
