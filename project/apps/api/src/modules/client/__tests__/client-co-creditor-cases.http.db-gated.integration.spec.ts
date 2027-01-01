@@ -484,10 +484,13 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
      */
     it('ölçüm — assertAllClientCasesVisible (NOT: scope) boş alanlı dosyada', async () => {
       await withFlag('true', async () => {
+        // Kapı önce müvekkil mali iznini sorar: izinsiz kişi dosyaların durumunu öğrenemez; gizli dosya denetimi yalnız izinli kişide ölçülür.
+        await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.E)).rejects.toMatchObject({ response: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+        await grantClientFinance(db, T, u.dActor, client.D, client.E);
         // E: tek dosyası boş alanlı ama aktörün kapsamında → gizli dosya yok → geçer.
         await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.E)).resolves.toBeUndefined();
         // D: d2 kapsam dışı ve Case.clientId / sorumlu / oluşturan alanlarının HEPSİ boş → gizli dosya VAR → 403 beklenir.
-        await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.D)).rejects.toMatchObject({ status: 403 });
+        await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.D)).rejects.toMatchObject({ status: 403, response: { code: 'CASE_VIEW_SCOPE_CLIENT_TOTAL' } });
       });
     });
   });
