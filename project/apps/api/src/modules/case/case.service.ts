@@ -5,7 +5,7 @@ import { Injectable, NotFoundException, ConflictException, BadRequestException, 
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
 import { PrismaService } from "@/prisma/prisma.service";
-import { addressRows, limited } from "@/common/f03-read-fields";
+import { addressRows, limited, readsPaymentRates } from "@/common/f03-read-fields";
 import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
 import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
@@ -1818,6 +1818,7 @@ export class CaseService {
           // sunucu süzgeciyle AYNI kuralı okur ve ortak alacaklı satırını yeniden elemez.
           caseClients: { where: { role: { in: [...CLIENT_CASE_MEMBERSHIP_ROLES] } }, select: { clientId: true, role: true } },
           debtors: {
+            orderBy: ADDED_ORDER,
             include: { 
               debtor: { 
                 select: { 
@@ -3601,6 +3602,7 @@ export class CaseService {
           include: {
             client: { select: { id: true, name: true } },
             debtors: {
+              orderBy: ADDED_ORDER,
               include: { debtor: { select: { id: true, name: true } } },
             },
             lawyers: {
@@ -6170,6 +6172,7 @@ export class CaseService {
     });
     if (!caseExists) throw new NotFoundException("Dosya bulunamadı");
 
+    const withRates = await readsPaymentRates(this.prisma, ["collectionId", "debtAmount", "debtCurrency", "allocatedAmount", "remainderAmount", "rateType", "rate", "rateDate", "rateSource", "rateBasis", "noRateOnPaymentDay", "reversedAt"]);
     const collections = await this.prisma.collection.findMany({
       where: { caseId, tenantId },
       orderBy: [{ date: "desc" }, { id: "desc" }],
@@ -6178,8 +6181,8 @@ export class CaseService {
         // K3-L: mahsup durumu — liste "mahsubu bekliyor" işaretini buradan gösterir (toplama girmez)
         allocationHold: { select: { status: true, holdReason: true, metadata: true } },
         // S7-A: döviz alacağına sayılan TL tahsilatın kuru
-        // Kısıtlı rol kur kaydını okuyamaz; ödeme satırı yine döner
-        ...(limited ? {} : { fxConversion: {
+        // Kur kaydını okuyamayan rolde ödeme satırı yine döner
+        ...(!withRates ? {} : { fxConversion: {
           select: {
             debtAmount: true, debtCurrency: true, allocatedAmount: true, remainderAmount: true, rateType: true, rate: true, rateDate: true, rateSource: true, rateBasis: true,
             noRateOnPaymentDay: true, reversedAt: true,

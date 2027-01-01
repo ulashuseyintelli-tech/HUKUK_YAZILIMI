@@ -656,6 +656,7 @@ export class ReportService {
       include: {
         client: { select: { displayName: true, name: true } },
         debtors: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           include: {
             debtor: { select: { id: true, name: true, tckn: true, vkn: true } },
           },

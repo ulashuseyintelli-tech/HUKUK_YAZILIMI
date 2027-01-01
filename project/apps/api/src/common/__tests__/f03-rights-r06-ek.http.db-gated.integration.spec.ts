@@ -143,6 +143,18 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
     await revokeOne(rate);
     expect(await balance()).toEqual({ ...withRate, paymentsInScope: withRate.paymentsInScope.map(({ convertedFrom: _from, ...row }: Record<string, unknown>) => row) });
     await grantOne(rate);
+    // Tahsilat listesi aynı kaydı gösterir; okuduğu sütunlardan biri eksikse liste kapanmaz, yalnız kur kaydı düşer
+    const conversion = async () => {
+      const { status, body } = await w.get(w.admin, `/cases/${seeded.caseId}/collections`);
+      expect(status).toBe(200);
+      return body.find((row: { amount: unknown }) => Number(row.amount) === 4200).fxConversion;
+    };
+    expect(await conversion()).toMatchObject({ debtCurrency: 'USD', rateType: 'DOVIZ_SATIS', rateSource: 'Sentetik kur kaynağı', reversedAt: null });
+    for (const right of given.filter(({ table, column }) => table === 'CollectionFxConversion' && ['id', 'collectionId', 'debtAmount', 'debtCurrency', 'allocatedAmount', 'remainderAmount', 'rateType', 'rate', 'rateDate', 'rateSource', 'rateBasis', 'noRateOnPaymentDay', 'reversedAt'].includes(column))) {
+      await revokeOne(right);
+      expect([right.column, await conversion()]).toEqual([right.column, undefined]);
+      await grantOne(right);
+    }
     // 60.777,43 TL alacak − mahsup edilmiş iki 9.000 TL tahsilat
     expect((await w.get(w.admin, reads()[3])).body.data.balance.remainingPrincipal).toBe(42777.43);
     expect((await answers()).at(-1)).toMatch(/^hesap kaydı 200 .*"odemeKurlari":\[\{/);

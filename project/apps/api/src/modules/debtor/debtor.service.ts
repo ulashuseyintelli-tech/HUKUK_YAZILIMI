@@ -633,6 +633,7 @@ export class DebtorService {
         debtorAddresses: addressRows({ orderBy: { isPrimary: "desc" } }),
         estateHeirs: true,
         caseDebtors: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: {
             case: { select: { id: true, fileNumber: true, status: true, caseStatus: true } },
             selectedAddress: addressRows(true),
@@ -667,6 +668,7 @@ export class DebtorService {
         estateHeirs: true,
         caseDebtors: {
           where: { case: caseFilter },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: {
             case: { select: { id: true, fileNumber: true, status: true, caseStatus: true } },
             selectedAddress: addressRows(true),

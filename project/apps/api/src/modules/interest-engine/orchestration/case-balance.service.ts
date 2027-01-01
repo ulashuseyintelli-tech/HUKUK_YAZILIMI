@@ -544,7 +544,7 @@ export class CaseBalanceService {
       return empty;
     }
 
-    const withRates = await readsPaymentRates(readContext ?? this.prisma);
+    const withRates = await readsPaymentRates(readContext ?? this.prisma, ['ledgerEntryId', 'paymentAmount', 'paymentCurrency', 'rate', 'rateDate', 'rateSource']);
     // 2. READ-ONLY okumalar (tenant-scoped)
     const [
       claimItems,

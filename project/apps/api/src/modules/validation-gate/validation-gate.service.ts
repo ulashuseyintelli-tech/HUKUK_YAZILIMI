@@ -450,6 +450,7 @@ export class ValidationGateService implements OnModuleInit {
         include: {
           client: true,
           debtors: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             include: {
               debtor: {
                 include: { debtorAddresses: addressRows(true), estateHeirs: true }

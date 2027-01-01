@@ -101,6 +101,7 @@ export class AiService {
       where: { id: caseId, tenantId },
       include: {
         debtors: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: {
             debtor: {
               include: { assets: true },

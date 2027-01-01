@@ -195,6 +195,7 @@ export class CrossFileService {
               include: {
                 case: { select: { id: true, fileNumber: true } },
               },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               take: 1,
             },
           },

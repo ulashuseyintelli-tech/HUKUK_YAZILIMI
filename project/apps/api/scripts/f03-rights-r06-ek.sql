@@ -27,9 +27,10 @@
 --   GET /interest-engine/case/:caseId/balance/display            faizli bakiye görünümü
 --   GET /reports/case-debt/:caseId                               dosya borç raporu
 --   GET /accounting-journal/cases/:caseId/manual-adjustments     elle muhasebe fişleri (tutar ve gerekçe)
--- İÇERİĞİ DEĞİŞEN UÇLAR (önceden de yanıt veriyordu; "mahsup doğrulanamadı" yerine hesaplanan tutarları yazar)
+-- İÇERİĞİ DEĞİŞEN UÇLAR (önceden de yanıt veriyordu; "mahsup doğrulanamadı" yerine hesaplanan tutarları, tahsilatta ödemenin kurunu yazar)
 --   GET /cases/:id/calculation-summary                           hesap özeti (kalan borç, faiz, vekâlet ücreti)
 --   GET /interest-engine/case/:caseId/balance/display/shadow-diff   iki hesabın karşılaştırması
+--   GET /cases/:id/collections                                   tahsilat listesi (çevrilmiş ödemenin kur kaydı)
 -- Ayrıca çevrilmiş ödemeli dosyada hesap kaydı (kur dayanağı) yazılabilir olur ve faizli bakiye ile hesap özeti ödemenin kurunu gösterir.
 --
 -- Kurulum (veritabanı yöneticisiyle, f03-rights-r06.sql'den SONRA). Üç ayar tek oturumda yazılır. Çıktı dosyası geri alma betiğidir, olduğu

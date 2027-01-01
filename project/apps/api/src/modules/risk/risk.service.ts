@@ -332,7 +332,7 @@ export class RiskService {
       take: limit,
       include: {
         client: { select: { name: true } },
-        debtors: { include: { debtor: { select: { name: true } } } },
+        debtors: { orderBy: [{ createdAt: "asc" }, { id: "asc" }], include: { debtor: { select: { name: true } } } },
       },
     });
   }
