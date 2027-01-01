@@ -20,8 +20,9 @@ const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 const ISARET: Record<string, string> = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>' };
 const duz = (text: string): string => text.replace(/\s+/g, '');
 const parca = (file: Buffer, ad: string): string => new AdmZip(file).readAsText(ad);
-const wordMetni = (file: Buffer): string =>
-  Array.from(parca(file, 'word/document.xml').matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), ([, t]) => t.replace(/&(amp|apos|quot|lt|gt);/g, (_, ad: string) => ISARET[ad])).join('');
+const xmlMetni = (xml: string): string =>
+  Array.from(xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), ([, t]) => t.replace(/&(amp|apos|quot|lt|gt);/g, (_, ad: string) => ISARET[ad])).join('');
+const wordMetni = (file: Buffer): string => xmlMetni(parca(file, 'word/document.xml'));
 
 /**
  * Haciz müzekkeresi, satış talebi, 89 ihbarnameleri ve alacak haczi talebi: Word çıktısı PDF ile aynı metni taşır (talimat bölüm 10);
@@ -244,7 +245,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
         }
         // Word aynı bloğu "sonrakiyle birlikte tut" ile taşır: ilk parçadan imzaya kadar hiçbir satır koparılabilir değildir
         const xml = parca((await post(`/documents/case/${id}/${uc}/word`, govde(0))).body, 'word/document.xml');
-        const satirlar = Array.from(xml.matchAll(/<w:p>.*?<\/w:p>/gs), ([p]) => ({ metin: duz(p.replace(/<[^>]*>/g, '')), tut: /<w:keepNext\/>/.test(p) }));
+        const satirlar = Array.from(xml.matchAll(/<w:p>.*?<\/w:p>/gs), ([p]) => ({ metin: duz(xmlMetni(p)), tut: /<w:keepNext\/>/.test(p) }));
         const blok = satirlar.slice(satirlar.findIndex(({ metin }) => metin.includes(birlikte[0])), satirlar.findIndex(({ metin }) => metin.includes(birlikte[2])) + 1);
         expect(blok.length).toBeGreaterThan(3);
         expect(blok.filter(({ tut }) => !tut)).toEqual([]);
