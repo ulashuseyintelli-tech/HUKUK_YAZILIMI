@@ -57,6 +57,7 @@ dbDescribe('hatalı girdi (gerçek AppModule + HTTP + PostgreSQL)', () => {
   });
 
   it('metin alanında kaydedilemeyen karakter 400 alır; kayıt oluşmaz', async () => {
+    const order = (await db.precautionaryOrder.create({ data: { tenantId: w.tenantId, caseId: w.ka, courtName: 'Sentetik Mahkeme', decisionDate: new Date('2026-01-05'), securedAmount: 777.43 } as never })).id;
     const before = await count();
     for (const text of [`a${NUL}b`, '\ud800']) {
       const attempts: Array<[string, object]> = [
@@ -64,6 +65,8 @@ dbDescribe('hatalı girdi (gerçek AppModule + HTTP + PostgreSQL)', () => {
         ...['idempotencyKey', 'sourceName', 'evidenceRef'].map((key): [string, object] => ['/accounting-journal/entries/manual-adjustments', { ...journal(), [key]: text }]),
         ...['caseId', 'clientId', 'caseClientId'].map((key): [string, object] => ['/accounting-journal/entries/manual-adjustments', { ...journal(), lines: [{ ...line('DEBIT'), [key]: text }, line('CREDIT')] }]),
         ['/office/view-all-permissions/revoke', { personType: 'lawyer', personId: text, key: 'office.finance.second_approver', reason: 'x' }],
+        ...[{ name: text }, { items: [{ itemCode: 'A', label: text, defaultAmount: 7.43 }] }].map((part): [string, object] => ['/cost-packages', { code: 'SENTETIK_NUL', name: 'Sentetik', items: [], ...part }]),
+        ...['description', 'label', 'currency'].map((key): [string, object] => [`/precautionary-orders/${order}/costs`, { costType: 'POSTA', amount: 7.43, isClaimedInEnforcement: false, [key]: text }]),
         ['/case-instruments', { caseId: w.ka, instrumentType: 'CEK', serialNo: text, issueDate: '2026-10-01', amount: 777.43 }],
       ];
       for (const [path, body] of attempts) {

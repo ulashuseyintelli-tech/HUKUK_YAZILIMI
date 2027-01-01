@@ -493,6 +493,8 @@ src/modules/case/__tests__/case-view-scope.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-list-poa-all-creditors.http.db-gated.integration.spec.ts
 # B02-EK-5 + Y-4 + F07 EK-2: GET /cases ve GET /clients/:id/cases masraf olcusu (iptal haric, kayitli odemeler, para birimi basina) = dosya ekrani satirlari; masraf gorunum kapsami disindaki talep yanita girmez; case-buckets gecikme isareti = dosya ekrani isareti - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-list-expense-summary.http.db-gated.integration.spec.ts
+# A10: GET /cases?search= numara, muvekkil ve borclu adiyla arar; gorunum kapsamini genisletmez - gercek HTTP (CaseModule) + disposable PostgreSQL.
+src/modules/case/__tests__/case-list-search.http.db-gated.integration.spec.ts
 # F02 P3-D2 (owner 08.11.2026): dosyaya bagli belge okuma yollari (documents / template-engine / pdf) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-documents.http.db-gated.integration.spec.ts
 # F02 P3-D3 (owner 08.11.2026): dosya alt kaynagi okuma yollari (18 GET) - gercek HTTP + disposable PostgreSQL.

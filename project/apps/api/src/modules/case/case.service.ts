@@ -59,6 +59,7 @@ import { DUE_OVERLAY_CLAIM_ITEM_SELECT, overlayDuesWithCanonicalItems } from "./
 import { assertClaimItemLifecycleMutation } from "../claim-item/claim-item-lifecycle-contract";
 import { CLAIM_ITEM_CASE_TARGET_TYPE, CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE, CLAIM_ITEM_TARGET_TYPE } from "../claim-item/claim-item-approval.constants";
 import {
+  CASE_DUE_CREATE_ALREADY_PENDING_MESSAGE,
   CASE_DUE_CREATE_REQUESTED_MESSAGE,
   CASE_DUE_DELETE_OPERATION,
   CASE_DUE_DELETE_REQUESTED_MESSAGE,
@@ -142,6 +143,8 @@ import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-
 import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, CASE_DELETE_RESTRICTED_RELATION, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
 import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
+import { caseListSearchWhere } from "./case-list-search";
+import { isActorOnCaseTeam } from "../client/client-object-scope";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -1755,8 +1758,8 @@ export class CaseService {
     }
   }
 
-  async findAll(tenantId: string, params?: { status?: string; expenseRequestStatus?: string; clientId?: string; noOwner?: boolean; legalResponsibleMissing?: boolean; responsibleLawyerId?: string; responsibleStaffId?: string; includeArchived?: boolean; page?: number; limit?: number }, actorUserId?: string) {
-    const { status, expenseRequestStatus, clientId, noOwner, legalResponsibleMissing, responsibleLawyerId, responsibleStaffId, includeArchived, page = 1, limit = 20 } = params || {};
+  async findAll(tenantId: string, params?: { status?: string; expenseRequestStatus?: string; clientId?: string; noOwner?: boolean; legalResponsibleMissing?: boolean; responsibleLawyerId?: string; responsibleStaffId?: string; includeArchived?: boolean; search?: unknown; page?: number; limit?: number }, actorUserId?: string) {
+    const { status, expenseRequestStatus, clientId, noOwner, legalResponsibleMissing, responsibleLawyerId, responsibleStaffId, includeArchived, search, page = 1, limit = 20 } = params || {};
     // F02 P3-D1: görünüm kapsamı süzgeçlerden ÖNCE çözülür (bayrak açık + aktör yok → 403; sorgu hiç kurulmaz).
     const viewScope = await this.caseViewScope(tenantId, actorUserId);
     // Y-4: dosyayı görmek masraf taleplerini görmek değildir. Son talep, durum süzgeci ve masraf toplamları masraf listesinin
@@ -1773,6 +1776,8 @@ export class CaseService {
     // yalnız Case.clientId'ye bakmak ortak alacaklının dosyasını listeden düşürüyordu. AND katmanında durur
     // (Prisma NOT yok; boş birincil müvekkilli dosya düşmez). Süzgeç yetki üretmez: görünüm kapsamı aşağıda aynen kesişir.
     if (clientId) where.AND = [clientCaseMembershipWhere(clientId)];
+    const searchWhere = caseListSearchWhere(search);
+    if (searchWhere) where.AND = [...(where.AND ?? []), searchWhere];
     // M2-G5c: Sahipsiz/noOwner = gerçek-kişi owner YOKLUĞU (responsibleLawyer/Staff İKİSİ de null).
     // Legacy sorumluPersonelId dolu olsa BİLE real-person owner yoksa SAHİPSİZ (eski sorumluPersonelId=null tanımı kaldırıldı).
     if (noOwner) {
@@ -2839,7 +2844,7 @@ export class CaseService {
       }
     } catch (emailErr: any) {
       this.logger.warn(`Masraf maili gönderilemedi: ${emailErr?.message ?? emailErr}`);
-      fallbackReason = 'SEND_ERROR';
+      fallbackReason = emailErr instanceof NotFoundException && (await this.openerOutsideCaseTeam(tenantId, caseId, requesterUserId)) ? 'SENDER_NOT_ON_CASE_TEAM' : 'SEND_ERROR';
     }
 
     // Gönderilemedi: neden son e-posta denemesinin denetim kaydından okunur ve takip görevi yazılır. Okuma / görev
@@ -2853,6 +2858,21 @@ export class CaseService {
     }
     this.logger.warn(`Masraf talebi maili GÖNDERİLEMEDİ: ${fileNumber} (neden: ${failure.reasonCode})`);
     return buildOpeningExpenseEmailNotSentOutcome(failure);
+  }
+
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - runOpeningExpenseAutomation() → gönderim onayı kapısı "bulunamadı" dediğinde neden adlandırması
+  /// </remarks>
+  /// Dosyayı açan kişi dosya ekibinin dışında mı? Yalnız okur; okunamazsa neden tahmin edilmez (false). Gönderim kuralını değiştirmez.
+  private async openerOutsideCaseTeam(tenantId: string, caseId: string, requesterUserId?: string): Promise<boolean> {
+    if (!requesterUserId) return false;
+    try {
+      return !(await isActorOnCaseTeam(this.prisma, tenantId, requesterUserId, caseId));
+    } catch (error) {
+      this.logger.warn(`Dosya ekibi okunamadı (case=${caseId}): ${(error as Error)?.message ?? error}`);
+      return false;
+    }
   }
 
   /// <remarks>
@@ -5401,6 +5421,8 @@ export class CaseService {
       // S24: büro tercihi talebe yazılır; onaylayan gerekçeyi görür
       const due = withOfficeNoInterestDefault(data, caseRow.proceedingType === "JUDGMENT_ENFORCEMENT");
       const intent = buildCaseDueCreateIntent(caseId, due, String(currency));
+      const idempotencyKey = caseDueCreateIdempotencyKey(intent);
+      const earlier = await tx.officeApprovalRequest.findUnique({ where: { tenantId_idempotencyKey: { tenantId, idempotencyKey } }, select: { id: true } });
       const request = await officeApproval.createPendingRequestInTransaction(
         {
           tenantId,
@@ -5409,17 +5431,20 @@ export class CaseService {
           targetRef: caseId,
           requesterUserId: actorUserId,
           savedIntent: intent,
-          idempotencyKey: caseDueCreateIdempotencyKey(intent),
+          idempotencyKey,
           reason: intent.reason,
         },
         tx,
       );
+      // Aynı içerikli bekleyen talep varsa yenisi açılmaz; yanıt bunu söyler
+      const alreadyPending = earlier?.id === request.id;
       return {
         applied: false as const,
         approvalRequired: true as const,
         approvalRequestId: request.id,
         status: request.status,
-        message: CASE_DUE_CREATE_REQUESTED_MESSAGE,
+        ...(alreadyPending ? { alreadyPending } : {}),
+        message: alreadyPending ? CASE_DUE_CREATE_ALREADY_PENDING_MESSAGE : CASE_DUE_CREATE_REQUESTED_MESSAGE,
       };
     });
   }

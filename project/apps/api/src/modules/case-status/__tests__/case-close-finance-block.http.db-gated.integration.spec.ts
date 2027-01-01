@@ -13,6 +13,7 @@ import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interes
 import { buildScopeApp, createScopeWorld, grantClientFinanceView, grantFinanceAuthority, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
+import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { CollectionModule } from '../../collection/collection.module';
 import { OfficeApprovalExecutorModule } from '../../office-approval/office-approval-executor.module';
 import { CaseStatusModule } from '../case-status.module';
@@ -40,7 +41,7 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule, CollectionModule, CaseStatusModule, OfficeApprovalExecutorModule]);
+    app = await buildScopeApp(() => db, [CaseModule, ClaimItemModule, CollectionModule, CaseStatusModule, OfficeApprovalExecutorModule]);
   });
   afterAll(async () => {
     await app?.close();
@@ -50,7 +51,7 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     w = await createScopeWorld(db, 's49');
     clientId = (await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik Alacaklı', type: 'COMPANY' } as never })).id;
     await db.case.update({ where: { id: w.c.c1 }, data: { clientId, currency: 'TRY', caseStatus: 'DERDEST' } });
-    await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp } });
+    await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp, casePermissions: { canEditCase: true, canViewFinance: true, canEditFinance: true, canChangeStatus: true } } });
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: 'INDIVIDUAL', name: 'Sentetik Borçlu' } as never });
     await db.caseDebtor.create({ data: { caseId: w.c.c1, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
     partner = (await db.user.create({ data: { tenantId: w.tA, email: `s49-${w.suffix}@example.test`, name: 'partner', surname: 'S49', role: 'USER' } })).id;
@@ -70,10 +71,30 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect([res.status, res.body.message]).toEqual([201, undefined]);
     return res.body.id as string;
   };
+  const heldSurplus = async () => (await db.collectionOverpayment.findMany({ where: { caseId: w.c.c1, status: 'HELD' } })).map((line) => Number(line.remainingAmount));
   const requestVoid = async (id: string) => {
     const res = await http.post(w.u.resp, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
     expect(res.status).toBe(201);
     return db.officeApprovalRequest.findFirstOrThrow({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
+  };
+
+  /** Kalemin durumu gerçek uçtan istenir, ikinci kişi onaylar. */
+  const endItem = async (id: string, status: 'CANCELLED' | 'WAIVED') => {
+    const call = request(app.getHttpServer());
+    const asked = await (status === 'CANCELLED' ? call.delete(`/claim-items/${id}`).set('x-test-user-id', w.u.resp) : call.put(`/claim-items/${id}`).set('x-test-user-id', w.u.resp).send({ status }));
+    expect(asked.status).toBe(200);
+    const talep = await db.officeApprovalRequest.findFirstOrThrow({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
+    expect((await http.post(partner, `/office-approvals/${talep.id}/approve`, {})).status).toBe(201);
+    expect((await db.claimItem.findUniqueOrThrow({ where: { id } })).status).toBe(status);
+  };
+  /** Tahsilatın tamamı masraf kalemine sayılır, sonra masraf kalemi iptal ya da feragat edilir; asıl alacak durur. */
+  const endedAfterCollection = async (status: 'CANCELLED' | 'WAIVED') => {
+    await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    const expense = await item('EXPENSE', 777.43, INTEREST_FREE);
+    const id = await collect();
+    expect((await db.ledgerAllocation.findMany({ where: { claimItemId: expense } })).map((line) => Number(line.amount))).toEqual([777.43]);
+    await endItem(expense, status);
+    return id;
   };
 
   const ENGELLER: Array<[string, RegExp, () => Promise<unknown>]> = [
@@ -86,6 +107,19 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     ['kalemde defterle açıklanamayan tahsil tutarı', /bakiye açıklanamıyor/, async () => {
       const id = await item('PRINCIPAL', 10_000, INTEREST_FREE);
       await db.claimItem.update({ where: { id }, data: { collectedAmount: 333.21 } });
+    }],
+    ['sonucu belli olmayan fazla ödeme', /borçtan fazla tahsil edilmiş/, async () => { await item('PRINCIPAL', 500, INTEREST_FREE); await collect(); expect(await heldSurplus()).toEqual([277.43]); }],
+    ['hesaba alınamayan kalem yüzünden açıkta kalan tahsilat artığı', /hiçbir alacak kalemine/, async () => {
+      await item('PRINCIPAL', 500, INTEREST_FREE);
+      await item('TAX_KDV', 300, INTEREST_FREE); // üst kalemi yazılmamış vergi: mahsup dışı kalır
+      await collect();
+      expect(await heldSurplus()).toEqual([]);
+    }],
+    ['sayıldığı kalem sonradan iptal edilen tahsilat', /sonradan iptal ya da feragat edilmiş/, () => endedAfterCollection('CANCELLED')],
+    ['sayıldığı kalemden sonradan feragat edilen tahsilat', /sonradan iptal ya da feragat edilmiş/, () => endedAfterCollection('WAIVED')],
+    ['tahsilat kaydına bağlı olmayan defter ödemesinin artığı', /tahsilat kaydına bağlı olmayan/, async () => {
+      const id = await item('PRINCIPAL', 500, { ...INTEREST_FREE, collectedAmount: 500 });
+      await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z'), allocations: { create: { claimItemId: id, amount: 500, allocationOrder: 1 } } } });
     }],
   ];
   const YOLLAR: Array<[string, () => Promise<request.Response>]> = [
@@ -123,6 +157,45 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect((await http.post(partner, `/office-approvals/${iptal.id}/reject`, { note: 'sentetik' })).status).toBe(201);
     expect((await approve()).status).toBe(201);
     expect((await row()).caseStatus).toBe('HITAM');
+  });
+
+  it('fazla ödeme: talepten sonra doğarsa onay uygulanmaz; yanlış tahsilat iptal edilince aynı onay uygulanır', async () => {
+    await item('PRINCIPAL', 500, INTEREST_FREE);
+    const talep = await change('HITAM');
+    expect(talep.body.outcome).toBe('APPROVAL_REQUIRED');
+    const id = await collect();
+    const approve = () => http.post(partner, `/office-approvals/${talep.body.approval.requestId}/approve`, {});
+    const red = await approve();
+    expect([red.status, red.body.code]).toEqual([409, CODE]);
+    expect(red.body.message).toMatch(/fazla tahsil edilmiş.*iptal edip/);
+    expect(await row()).toEqual(OPEN);
+    expect((await http.post(partner, `/office-approvals/${(await requestVoid(id)).id}/approve`, {})).status).toBe(201);
+    expect(await heldSurplus()).toEqual([]);
+    expect((await approve()).status).toBe(201);
+    expect((await row()).caseStatus).toBe('HITAM');
+  });
+
+  it.each(['CANCELLED', 'WAIVED'] as const)('%s kaleme sayılan tahsilat iptal edilip yeniden girilince kalan alacağa sayılır ve dosya kapanır', async (status) => {
+    const id = await endedAfterCollection(status);
+    expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([409, 'DERDEST']);
+    expect((await http.post(partner, `/office-approvals/${(await requestVoid(id)).id}/approve`, {})).status).toBe(201);
+    await collect();
+    expect((await db.claimItem.findMany({ where: { caseId: w.c.c1, itemType: 'PRINCIPAL' } })).map((line) => Number(line.collectedAmount))).toEqual([777.43]);
+    expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
+  });
+
+  it('tahsil edilmiş tek alacaktan feragat edilirse de neden açıkça söylenir', async () => {
+    const id = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    await collect();
+    await endItem(id, 'WAIVED');
+    const res = await change('FERAGAT');
+    expect([res.status, res.body.code, res.body.message, await row()]).toEqual([409, CODE, expect.stringMatching(/iptal ya da feragat edilmiş/), OPEN]);
+  });
+
+  it('tahsilat kaydına bağlı olmayan defter ödemesinin tamamı kaleme yazılıysa dosya kapanır', async () => {
+    const id = await item('PRINCIPAL', 777.43, { ...INTEREST_FREE, collectedAmount: 777.43 });
+    await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z'), allocations: { create: { claimItemId: id, amount: 777.43, allocationOrder: 1 } } } });
+    expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
   });
 
   it('onaylanmış statü talebinin yürütücüsü de engeli aşamaz', async () => {

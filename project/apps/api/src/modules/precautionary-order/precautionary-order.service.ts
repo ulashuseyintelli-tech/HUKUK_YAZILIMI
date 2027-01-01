@@ -1,11 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { Prisma, type PrecautionaryCost } from '@prisma/client';
+import { Currency, PrecautionaryCostType, Prisma, type PrecautionaryCost } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { lockCaseOrderForChange, writeCaseInOrder } from '@/common/case-task-order';
 import { assertCaseRecordRemovable } from '../case/case-permanent-delete';
 import { lockClaimItemCaseBeforeWrite } from '../claim-item/claim-item-lifecycle-contract';
 import { ClaimItemWriterRouterService } from '../claim-item/claim-item-writer-router.service';
 import { dayInput, requiredDayInput } from '../../common/calendar-day.validator';
+import { fitsMoneyColumn } from '../../common/money-column';
 
 export interface CreatePrecautionaryOrderDto {
   caseId: string;
@@ -251,13 +252,27 @@ export class PrecautionaryOrderService {
    * <remarks>Çağrıldığı yerler: PrecautionaryOrderService.addCost(), updateCost()</remarks>
    */
   private assertCostValues(amount: unknown, isClaimedInEnforcement: unknown): void {
-    const numeric = typeof amount === 'number' || (typeof amount === 'string' && /^-?\d+(\.\d+)?$/.test(amount));
-    // Veritabanı kuruşa yuvarladıktan sonra en çok 13 tam basamak kabul eder
-    if (!numeric || !new Prisma.Decimal(amount as string | number).abs().toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).lt(1e13)) {
+    if (!fitsMoneyColumn(amount)) {
       throw new BadRequestException('Masraf tutarı geçerli bir sayı olmalıdır.');
     }
     if (isClaimedInEnforcement !== undefined && typeof isClaimedInEnforcement !== 'boolean') {
       throw new BadRequestException('Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir.');
+    }
+  }
+
+  /**
+   * Masrafın türü, para birimi, açıklaması ve etiketi kaydedilebilir olmalıdır; değilse yazılmadan 400. Boş bırakılan para birimi TRY'dir.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderService.addCost(), updateCost()</remarks>
+   */
+  private assertCostFields({ costType, currency, description, label }: { costType?: unknown; currency?: unknown; description?: unknown; label?: unknown }, typeRequired: boolean): void {
+    if ((typeRequired || costType) && !Object.values<unknown>(PrecautionaryCostType).includes(costType)) throw new BadRequestException('Masraf türü geçerli değil.');
+    if (currency && !(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency))) {
+      throw new BadRequestException('Masrafın para birimi üç harfli kod olmalıdır (örneğin TRY).');
+    }
+    if (currency && !Object.values<unknown>(Currency).includes(currency)) throw new BadRequestException('Masrafın para birimi TRY, USD, EUR, GBP ya da CHF olmalıdır.');
+    if ([description, label].some((text) => text !== undefined && text !== null && typeof text !== 'string')) {
+      throw new BadRequestException('Masrafın açıklaması ve etiketi metin olmalıdır.');
     }
   }
 
@@ -272,6 +287,7 @@ export class PrecautionaryOrderService {
     if (dto.isClaimedInEnforcement !== false) {
       this.assertSupportedClaimedCostType(dto.costType);
     }
+    this.assertCostFields(dto, true);
 
     // Kararı kontrol et
     const order = await this.findOne(tenantId, dto.precautionaryOrderId);
@@ -322,6 +338,7 @@ export class PrecautionaryOrderService {
    */
   async updateCost(tenantId: string, costId: string, dto: Partial<CreatePrecautionaryCostDto>) {
     this.assertCostValues(dto.amount === undefined ? 0 : dto.amount, dto.isClaimedInEnforcement);
+    this.assertCostFields(dto, false);
     const updateData: any = {};
 
     if (dto.costType) updateData.costType = dto.costType;

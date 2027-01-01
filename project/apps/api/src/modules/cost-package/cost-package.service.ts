@@ -10,6 +10,7 @@ import {
   incompleteSuggestionConflictBody,
   loadIncompleteSuggestion,
 } from './cost-package-basis';
+import { assertCostPackageInput } from './cost-package-input';
 import { applicablePackageItems, isOfficialRateItem, isOfficialTariffItem, officialItemAmount, packageNotices, withoutStoredOfficialAmounts, type CostPackageNotice } from './cost-package-official-items';
 
 export interface ComputedExpenseItem {
@@ -263,6 +264,7 @@ export class CostPackageService {
       calcRule?: any;
     }>;
   }, actorUserId: string) {
+    assertCostPackageInput(data);
     return this.prisma.$transaction(async (tx) => {
       const created = await tx.costPackage.create({
         data: {

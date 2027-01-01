@@ -123,19 +123,28 @@ export function NafakaMonthsDialog({ caseId, onClose, onChanged }: { caseId: str
     setBusy(true);
     setNotice(null);
     const failed: string[] = [];
-    const sent: string[] = [];
+    const sent: NafakaMonth[] = [];
+    const waiting: NafakaMonth[] = [];
+    const added: NafakaMonth[] = [];
     for (const row of rows) {
       try {
         const result = await api.createDue(caseId, nafakaDueRequest(row));
-        if (!dueApprovalNotice(result)) onChanged();
-        sent.push(row.key);
+        // Sonucu sunucu söyler: doğrudan eklendi, talebi zaten bekliyordu ya da şimdi onaya gönderildi
+        if (!dueApprovalNotice(result)) added.push(row);
+        else if (result.alreadyPending === true) waiting.push(row);
+        else sent.push(row);
       } catch (error) {
         failed.push(`${row.description}: ${error instanceof Error && error.message ? error.message : "gönderilemedi"}`);
       }
     }
-    setSentKeys((prev) => [...prev, ...sent]);
+    setSentKeys((prev) => [...prev, ...[...sent, ...waiting, ...added].map((row) => row.key)]);
     setFailures(failed);
-    if (sent.length > 0) setNotice(`${sent.length} ay onaya gönderildi. İkinci kişi onaylayınca dosyaya ayrı kalemler olarak eklenir.`);
+    setNotice([
+      sent.length > 0 && `${sent.length} ay onaya gönderildi. İkinci kişi onaylayınca dosyaya ayrı kalemler olarak eklenir.`,
+      waiting.length > 0 && `${waiting.length} ayın talebi zaten onay bekliyor; yeni talep açılmadı: ${waiting.map((row) => row.description).join(", ")}.`,
+      added.length > 0 && `${added.length} ay dosyaya eklendi.`,
+    ].filter(Boolean).join(" ") || null);
+    if (added.length > 0) onChanged();
     setBusy(false);
     return failed.length === 0;
   };

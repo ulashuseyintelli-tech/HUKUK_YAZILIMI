@@ -668,6 +668,58 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     });
   });
 
+  describe('dosyayı açan kişi dosya ekibinde değil (gerçek gönderim onayı kapısı)', () => {
+    let real: INestApplication;
+
+    beforeAll(async () => {
+      const identity = new DbUserIdentityGuard(() => prisma);
+      const moduleRef = await Test.createTestingModule({
+        imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule],
+      }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
+      real = moduleRef.createNestApplication();
+      real.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
+      await real.init();
+    });
+    afterAll(async () => { await real?.close(); });
+
+    const open = async (office: Office, body: Record<string, unknown> = {}) => {
+      const res = await request(real.getHttpServer()).post('/cases').set('x-test-user-id', office.adminId).send({
+        fileNumber: `CI-OEML-${office.label}-${suffix}`, type: 'GENERAL_EXECUTION', interestType: 'YASAL', startDate: '2026-02-01', currency: 'TRY',
+        creditors: [{ id: office.clientId, type: 'COMPANY', name: 'OEML müvekkil' }],
+        dues: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 10_000, dueDate: '2026-01-15' }], sendExpenseEmail: true, ...body,
+      });
+      expect(res.status).toBe(201);
+      return res.body as Record<string, any>;
+    };
+    const lawyerOf = async (office: Office) => (await prisma.lawyer.create({ data: { tenantId: office.tenantId, userId: office.adminId, name: 'Av', surname: 'OEML', isActive: true, tckn: '10000000146' } })).id;
+
+    it('yanıt ve görev nedeni söyler; e-posta çıkmaz, onay talebi açılmaz', async () => {
+      const office = await setupOffice('ekip-disi', READY);
+      await lawyerOf(office);
+      const before = sink.messages.length;
+      const opened = await open(office);
+      expect(opened.openingExpenseRequest).toEqual({
+        status: 'EMAIL_NOT_SENT', reasonCode: 'SENDER_NOT_ON_CASE_TEAM',
+        message: `Dosyayı açan kişi dosyanın ekibinde olmadığı için masraf e-postası gönderilmedi; masraf talebini müvekkile yalnız dosya ekibindeki kişi gönderebilir. ${NOT_RESENT}`,
+        requiredInfo: ['Dosyayı açan kişinin dosya ekibine eklenmesi ya da ekipteki bir avukatın masraf talebini dosyanın Finans bölümünden göndermesi'],
+        expenseEmailRequested: true, expenseEmailSent: false,
+      });
+      const state = await footprint(office, opened.id);
+      expect(state.requests.map((row) => [row.status, row.sentAt])).toEqual([['PENDING', null]]);
+      expect(state.tasks).toHaveLength(1);
+      expect(state.tasks[0].description).toContain('dosyanın ekibinde olmadığı için');
+      expect(sink.messages.length).toBe(before);
+      expect(await prisma.officeApprovalRequest.count({ where: { tenantId: office.tenantId } })).toBe(0);
+    });
+
+    it('KONTROL: ekipteki avukat açarsa gönderim bugünkü gibi onaya gider', async () => {
+      const office = await setupOffice('ekipte', READY);
+      const lawyerId = await lawyerOf(office);
+      const opened = await open(office, { lawyers: [{ id: lawyerId, name: 'Av', surname: 'OEML' }] });
+      expect(opened.openingExpenseRequest).toMatchObject({ approvalRequired: true });
+    });
+  });
+
   describe('sınırlar', () => {
     it('başka büronun kullanıcısı dosyanın e-posta durumunu okuyamaz', async () => {
       const office = await setupOffice('sinir-a', { ...READY, accounts: [] });

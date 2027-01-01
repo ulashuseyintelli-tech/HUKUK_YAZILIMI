@@ -79,8 +79,13 @@ export interface CaseDueCreateRequestResult {
   approvalRequired: true;
   approvalRequestId: string;
   status: string;
+  /** Aynı içerikli talep zaten bekliyordu: bu istek yeni talep açmadı. */
+  alreadyPending?: true;
   message: string;
 }
+
+export const CASE_DUE_CREATE_ALREADY_PENDING_MESSAGE =
+  'Bu kalemin ekleme talebi zaten onay bekliyor; yeni talep açılmadı. İkinci bir kişinin onayından sonra dosyaya eklenir.';
 
 export const CASE_DUE_CREATE_REQUESTED_MESSAGE =
   'Kalem ekleme talebi onaya gönderildi. İkinci bir kişinin onayından sonra dosyaya eklenir; o zamana kadar ' +

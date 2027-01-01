@@ -204,6 +204,25 @@ const incompleteAllocation: CountItem = {
   ],
 };
 
+/** Kaynak: case-status/case-close-finance-block.ts `collectionSurplusProblem` (soru 49). */
+const closeBlockingLedger: CountItem = {
+  key: 'KAPANIS', title: 'S14, S49: dosyanın kapanmasını durduran eski defter ödemeleri',
+  source: `WITH canli AS MATERIALIZED (${LIVE_PAYMENT}),
+  bagsiz AS MATERIALIZED (
+    SELECT p."caseId" AS dosya, p.amount > coalesce((SELECT sum(coalesce((to_jsonb(a)->>'debtAmount')::numeric, a.amount)) FROM "LedgerAllocation" a WHERE a."ledgerEntryId" = p.id), 0) AS artan
+    FROM canli p WHERE p."collectionId" IS NULL
+  ), iptalli AS MATERIALIZED (
+    SELECT p."caseId" AS dosya FROM canli p WHERE EXISTS (
+      SELECT 1 FROM "LedgerAllocation" a JOIN "ClaimItem" c ON c.id = a."claimItemId" WHERE a."ledgerEntryId" = p.id AND a.amount > 0 AND c.status::text IN ('CANCELLED', 'WAIVED'))
+  ), duran AS (SELECT dosya FROM bagsiz WHERE artan UNION SELECT dosya FROM iptalli)`,
+  measures: [
+    ['tahsilat kaydına bağlı olmayan geçerli defter ödemesi', 'count(*) FROM bagsiz'],
+    ['bunlardan bir bölümü hiçbir alacak kalemine yazılmamış', 'count(*) FROM bagsiz WHERE artan'],
+    ['iptal ya da feragat edilmiş alacak kalemine sayılı geçerli ödeme', 'count(*) FROM iptalli'],
+    ['son iki nedenle kapatılamayacak dosya', 'count(*) FROM duran'],
+  ],
+};
+
 /** Kaynak: R06 hazırlık sorgusu a-30 (soru 40). Numaranın yalnız dolu olup olmadığına bakılır. */
 const clientLink: CountItem = {
   key: 'MUVEKKIL', title: 'S14: müvekkil bağı eksik dosyalar',
@@ -382,7 +401,7 @@ const cardConflict: CountItem = {
 export function liveImpactCountItems(
   catalog: readonly VerifiedRateInput[] = RATE_TYPES.flatMap(([type]) => verifiedRateCatalog(type)),
 ): CountItem[] {
-  return [...rateItems(catalog), balanceDifference, incompleteReversal, unledgeredCollection, incompleteAllocation, clientLink, tk21, contradictoryInterest, stoppedInterest, cardConflict];
+  return [...rateItems(catalog), balanceDifference, incompleteReversal, unledgeredCollection, incompleteAllocation, closeBlockingLedger, clientLink, tk21, contradictoryInterest, stoppedInterest, cardConflict];
 }
 
 const quote = (text: string) => `'${text.replace(/'/g, "''")}'`;

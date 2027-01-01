@@ -155,6 +155,35 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     expect(Number((await db.precautionaryCost.findUniqueOrThrow({ where: { id: cost } })).amount)).toBe(7.43);
   });
 
+  it("masraf ekleme ve güncelleme: para birimi, tür, açıklama ya da etiket bozuksa 400 ve nedeni; hiçbir satır değişmez, geçerli istek yazılır", async () => {
+    flag.off();
+    const { order, cost } = await seed("gecersiz-alan", w.c.c4);
+    const before = await footprint();
+    const post = (body: object) => send(w.u.link, "post", `${ORDERS}/${order}/costs`, { costType: "POSTA", amount: 7.43, isClaimedInEnforcement: false, ...body });
+    const put = (body: object) => send(w.u.link, "put", `${ORDERS}/costs/${cost}`, body);
+    const CURRENCY = "Masrafın para birimi üç harfli kod olmalıdır (örneğin TRY).";
+    const UNSUPPORTED = "Masrafın para birimi TRY, USD, EUR, GBP ya da CHF olmalıdır.";
+    const TYPE = "Masraf türü geçerli değil.";
+    const TEXT = "Masrafın açıklaması ve etiketi metin olmalıdır.";
+    const broken: Array<[object, string]> = [
+      ...[5, true, {}, ["TRY"], "TL", "TRYY", "try", "Try"].map((currency): [object, string] => [{ currency }, CURRENCY]),
+      ...["ZZZ", "JPY"].map((currency): [object, string] => [{ currency }, UNSUPPORTED]),
+      ...["YOK", 5, {}].map((costType): [object, string] => [{ costType }, TYPE]),
+      ...[5, {}, ["a"]].flatMap((text): Array<[object, string]> => [[{ description: text }, TEXT], [{ label: text }, TEXT]]),
+    ];
+    const seen: unknown[] = [];
+    for (const [body] of broken) for (const res of [await post(body), await put(body)]) seen.push([body, res.status, res.body.message]);
+    expect(seen).toEqual(broken.flatMap(([body, message]) => [[body, 400, message], [body, 400, message]]));
+    // Takipte istenen masraf: alacak kalemi yazılmadan aynı ret
+    for (const [currency, message] of [[5, CURRENCY], ["try", CURRENCY], ["ZZZ", UNSUPPORTED]]) {
+      const res = await post({ currency, isClaimedInEnforcement: undefined });
+      expect([currency, res.status, res.body.message]).toEqual([currency, 400, message]);
+    }
+    expect(await footprint()).toEqual(before);
+    for (const currency of [undefined, null, "", "TRY"]) expect([currency, (await post({ currency })).body.currency]).toEqual([currency, "TRY"]);
+    expect((await put({ currency: "USD", costType: "DIGER", description: null, label: null })).body).toMatchObject({ currency: "USD", costType: "DIGER", label: null });
+  });
+
   describe("bayrak AÇIK — yazım dosya kapsamı ister", () => {
     beforeAll(() => flag.on());
 

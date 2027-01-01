@@ -249,6 +249,20 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
       expect([dues.length, claims.length, requests.length]).toEqual([0, 0, 2]);
     });
 
+    it('bekleyen talebin yinelenmesi yeni talep açılmış gibi bildirilmez; reddedilen talepten sonra yenisi gönderilmiş sayılır', async () => {
+      const f = await fixture('yinele-ileti');
+      const send = async () => { const res = await post(f.duesPath, f.yetkili.userId, ASIL_ALACAK); expect(res.status).toBe(202); return res.body; };
+      const first = await send();
+      expect([first.alreadyPending, /onaya gönderildi/.test(first.message)]).toEqual([undefined, true]);
+      const again = await send();
+      expect([again.approvalRequestId, again.alreadyPending, again.approvalRequired, again.applied]).toEqual([first.approvalRequestId, true, true, false]);
+      expect(again.message).toMatch(/zaten onay bekliyor.*yeni talep açılmadı/);
+      expect((await rows(f)).requests).toHaveLength(1);
+      expect((await post(`/office-approvals/${first.approvalRequestId}/reject`, f.onayci.userId, { note: 'Sentetik ret' })).status).toBe(201);
+      const later = await send();
+      expect([later.approvalRequestId === first.approvalRequestId, later.alreadyPending]).toEqual([false, undefined]);
+    });
+
     it('geçersiz istek talep açamaz (tür, para birimi, Due ucundan "faiz işler")', async () => {
       const f = await fixture('gecersiz');
       const cases: Array<[Record<string, unknown>, number, string | undefined]> = [

@@ -91,6 +91,27 @@ if (process.env.CI && !url) throw new Error('İptal sonrası işler testi CI iç
       expect((await books(f)).CASH_CLEARING).toBe(777.43);
     });
 
+    it.each(['CLIENT_PAYABLE', 'CONTRACTUAL_FEE_WITHHELD'])('dağıtılmış tahsilat (%s) aynı anda dört kez yeniden kaydedilmek istenirse tek kayıt, tek defter ve tek dağıtım doğar', async (type) => {
+      const f = await w.file();
+      const d = await w.distributed(f, 777.43, type);
+      await w.cancel(d.collectionId);
+      await w.drain();
+      const all = await Promise.all([1, 2, 3, 4].map(() => reenter(f, d.collectionId)));
+      expect(all.map((res) => res.status).sort()).toEqual([201, 409, 409, 409]);
+      const live = await db.collection.findMany({ where: { caseId: f.caseId, status: 'CONFIRMED' } });
+      expect(live.map((row) => [row.replacesCollectionId, Number(row.amount)])).toEqual([[d.collectionId, 777.43]]);
+      await w.drain();
+      await w.drain();
+      expect(await db.ledgerEntry.count({ where: { caseId: f.caseId, collectionId: live[0].id, entryType: 'PAYMENT' } })).toBe(1);
+      expect(await db.collectionDisposition.count({ where: { collectionId: live[0].id } })).toBe(1);
+      expect((await books(f)).CASH_CLEARING).toBe(777.43);
+      if (type === 'CLIENT_PAYABLE') {
+        expect(await outstanding(f)).toBe(0); // eski dağıtım geri alındı, yenisi henüz yapılmadı
+        await distribute(f, live[0].id, '777.43');
+        expect(await outstanding(f)).toBe(777.43);
+      }
+    });
+
     it('müvekkile ödenmiş para geri alınmadan yeniden kayıt kapalıdır', async () => {
       const f = await w.file();
       const d = await w.distributed(f, 777.43, 'CLIENT_PAYABLE');

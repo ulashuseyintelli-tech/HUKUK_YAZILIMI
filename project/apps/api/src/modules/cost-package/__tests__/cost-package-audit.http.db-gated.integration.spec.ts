@@ -41,6 +41,26 @@ dbDescribe('masraf paketi tanımı denetim izi bırakır', () => {
     expect(await db.costPackage.count({ where: { tenantId: w.tenantId, code: 'SENTETIK_YARIM' } })).toBe(0);
   });
 
+  it('bozuk gövde 400 ve nedeniyle reddedilir; paket ve denetim kaydı oluşmaz, geçerli paket yazılır', async () => {
+    const valid = body('SENTETIK_BOZUK');
+    const item = valid.items[0];
+    const bodies: unknown[] = [
+      {}, [], { ...valid, code: 5 }, { ...valid, code: undefined }, { ...valid, name: {} }, { ...valid, description: 5 },
+      { ...valid, caseTypes: 'CHECK' }, { ...valid, caseTypes: [5] }, { ...valid, items: undefined }, { ...valid, items: 5 }, { ...valid, items: [null] },
+      ...[{ itemCode: 5 }, { itemCode: undefined }, { label: null }, { defaultAmount: 'abc' }, { defaultAmount: undefined }, { defaultAmount: null }, { defaultAmount: 1e13 }, { isEditable: 'evet' }, { isRequired: 1 }, { calcRule: 'kural' }]
+        .map((change) => ({ ...valid, items: [{ ...item, ...change }] })),
+    ];
+    const seen: unknown[] = [];
+    for (const broken of bodies) {
+      const res = await w.post(w.second, '/cost-packages', broken as object);
+      seen.push([JSON.stringify(broken), res.status, /masraf paket/i.test(String(res.body.message))]);
+    }
+    expect(seen).toEqual(bodies.map((broken) => [JSON.stringify(broken), 400, true]));
+    expect(await db.costPackage.count({ where: { tenantId: w.tenantId, OR: [{ code: 'SENTETIK_BOZUK' }, { name: 'Sentetik paket', code: '5' }] } })).toBe(0);
+    const made = await w.post(w.second, '/cost-packages', { ...valid, code: 'SENTETIK_TAM', description: null, caseTypes: ['CHECK'], items: [{ ...item, defaultAmount: '7.43', isEditable: false, isRequired: null, calcRule: { type: 'per_unit', unitAmount: 7.43, multiplier: 'debtorCount' } }] });
+    expect([made.status, made.body.items?.[0]]).toEqual([201, expect.objectContaining({ defaultAmount: '7.43', isEditable: false, isRequired: true })]);
+  });
+
   it('güncelleme: yalnız değişen alanların eski ve yeni değeri yazılır', async () => {
     const made = await w.post(w.second, '/cost-packages', body('SENTETIK_GUNCEL'));
     await (w.app.get(CostPackageService, { strict: false }) as any).update(made.body.id, w.tenantId, { name: 'Yeni ad' }, w.second.userId);
