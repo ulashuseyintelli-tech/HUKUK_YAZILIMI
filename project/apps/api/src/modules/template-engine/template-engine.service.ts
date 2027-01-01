@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import {
@@ -83,7 +83,7 @@ import { noPendingTextError, pendingTexts, textPendingError } from './interest-t
 import { assertEarlyStartConfirmed, assertFilingOutput, assertNoFxInterestBeforeFiling, assertUyapFormatCarriesInterest, assertWrittenRatesMatchTable, engineStopError, readFilingEngine, SEE_ACCOUNT_SUMMARY, unledgeredCollectionStop } from './filing-output-gates';
 import { DRAFT_FX_NOTICE, fxClaimLines, isForeignCurrency, type FxClaimOutput } from './fx-claim-output';
 import { keepDocumentCalculation } from './document-calculation-record';
-import { assertMatchesLastFilingRequest } from './last-filing-request';
+import { assertMatchesLastFilingRequest, FILING_REQUEST_CHANGED_CODE, filingBasisOf } from './last-filing-request';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { CalculationRecordService } from '../interest-engine/calculation-record/calculation-record.service';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
@@ -949,9 +949,14 @@ export class TemplateEngineService {
     }
 
     // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
-    if (document && document.type !== 'takip-talebi' && filingDate && hasClaimItemRecords) {
+    const basis = document && filingDate ? filingBasisOf({
+      kind: selection.kind, executionPath, cambioBankruptcy: isCambioBankruptcy(classificationSource), courtInfo, total: { amount: totals.total, currency: totals.currency }, caseRow: caseRecord, claimItems, recordedItems: caseRecord.claimItems,
+      ...(hasCheckPenaltyItem(claimItems) ? { penalty: { drawerOnly: Boolean(penaltyNote) } } : {}),
+      ...(hasClaimItemRecords ? {} : { legacyInterest: (interestDemanded && interestClause({ ...interestInfo, written: undefined }).trim()) || 'faiz istenmiyor' }),
+    }) : undefined;
+    if (basis && document && document.type !== 'takip-talebi') {
       await assertMatchesLastFilingRequest(
-        { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate, caseRecord },
+        { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate, caseRecord, basis },
       );
     }
 
@@ -969,11 +974,11 @@ export class TemplateEngineService {
     // K-14: belgenin dayandığı hesap, bütün ret kapılarından sonra saklanır
     const usedRateIds = [...(engine?.rates.values() ?? [])].map(({ rateId }) => rateId);
     const calculationRecordId =
-      document && !document.demandOnly && !document.preview && filingDate && hasClaimItemRecords
+      document && !document.demandOnly && !document.preview && filingDate && (hasClaimItemRecords || document.type === 'takip-talebi')
         ? await keepDocumentCalculation(
             this.prisma,
             this.calculationRecords,
-            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined },
+            { tenantId, caseId, hesapGunu: addDays(filingDate, 1), amac: document.type.toUpperCase().replace(/-/g, '_'), actorUserId: document.actorUserId ?? identityAccess?.actorUserId ?? undefined, ...(basis && document.type === 'takip-talebi' ? { talep: basis } : {}) },
             ({ paraBirimleri }) => usedRateIds.every((id) => paraBirimleri.some((row) => row.donemler.some((period) => period.oranSatiriId === id))),
           )
         : undefined;
@@ -1235,6 +1240,21 @@ export class TemplateEngineService {
     await this.dispute?.assertSettled(caseId, tenantId, claim);
     assertClaimFullyWritten(claim.unwrittenClaim);
     return claim.belgeEngeli ?? null;
+  }
+
+  /**
+   * Kayıtlı ödeme / icra emri şablonu dosyanın kendi emriyle birlikte durur (soru 12-A, 23-A): son takip talebinden farklı alacakta hata
+   * verir, emrin öteki engelini döner. Hesap kaydı ve kimlik erişim izi bırakmaz.
+   */
+  /// <remarks>Çağrıldığı yerler: DocumentTemplateService.generateDocument().</remarks>
+  async readOrderOutputStop(caseId: string, tenantId: string, type: 'odeme-emri' | 'icra-emri', actorUserId?: string): Promise<HttpException | null> {
+    try {
+      await this.getCaseDataForOfficialTotals(caseId, tenantId, type, 'TEXT', undefined, actorUserId, true);
+      return null;
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() >= 500 || (error.getResponse() as { code?: string }).code === FILING_REQUEST_CHANGED_CODE) throw error;
+      return error;
+    }
   }
 
   /** Metin belgede not başa yazılır (PDF / Word / XML / UDF kendi yerinde gösterir). */

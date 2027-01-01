@@ -72,7 +72,7 @@ function dayOf(value: Date | string | null | undefined): string {
 }
 
 /** Karşılaştırma biçimi: boşluk, büyük / küçük harf ve sondaki "E." / "K." eki fark sayılmaz. */
-function comparable(field: BasisField, value: string): string {
+export function comparable(field: BasisField, value: string): string {
   const folded = value.toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
   if (field === 'caseNumber') return folded.replace(/\s*(e\.?|esas)$/, '').replace(/\s/g, '');
   if (field === 'decisionNumber') return folded.replace(/\s*(k\.?|karar)$/, '').replace(/\s/g, '');
