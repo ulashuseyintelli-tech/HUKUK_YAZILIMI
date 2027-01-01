@@ -103,6 +103,11 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     // Soru 17 (B): aktörler iki müvekkili de görür; ret yalnız rol, büro ya da anahtar kuralındandır
     for (const [office, actor] of [[tenantId, adminId], [tenantId, viewerId], [otherTenantId, otherAdminId]]) await grantClientFinance(prisma, office, actor, clientId, secondClientId);
 
+    // Büronun paketleri: öneri denetimi tarifede olmayan kalemi pakette arar
+    for (const code of [`UEIK-SENTETIK-${suffix}`, `UEIK-BASKA-${suffix}`]) {
+      await prisma.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket', items: { create: [{ itemCode: 'DIGER', label: 'Sentetik diğer', defaultAmount: 40, sortOrder: 1 }] } } });
+    }
+
     caseId = await openCase('tek');
     twoCreditorCaseId = await openCase('cift');
     await prisma.caseClient.create({ data: { caseId: twoCreditorCaseId, clientId: secondClientId, role: 'ORTAK_ALACAKLI', assignedById: adminId } });
@@ -112,6 +117,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     await app?.close();
     for (const id of [tenantId, otherTenantId]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await prisma.costPackage.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
       await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
     }
     await prisma.$disconnect();

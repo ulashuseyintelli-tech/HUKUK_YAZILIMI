@@ -45,7 +45,11 @@ dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-p
     world.smtp.received.length = 0;
     world.smtp.accepted.length = 0;
     office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
+    // Büronun paketi: öneri denetimi katalog dışı kalemi pakette arar
+    const codes = ['DIGER', 'BURO_OZEL', 'KESIR_1', 'KESIR_2', 'KESIR_3'];
+    await db.costPackage.create({ data: { tenantId: office.tenantId, code: 'S9-169-SENTETIK', name: 'Sentetik paket', items: { create: codes.map((itemCode, sortOrder) => ({ itemCode, label: itemCode, defaultAmount: 1, sortOrder })) } } });
   });
+  afterEach(async () => { await db.costPackage.deleteMany({ where: { tenantId: office.tenantId } }); }); // paket büroyla birlikte silinmez
   afterAll(async () => {
     await world?.close();
     await db?.$disconnect();
