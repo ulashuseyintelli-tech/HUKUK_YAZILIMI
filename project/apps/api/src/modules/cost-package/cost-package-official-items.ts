@@ -22,20 +22,28 @@ type OfficialAmount = (calculator: ExpenseCalculatorService, context: OfficialIt
 
 const PESIN_HARC = 'PESIN_HARC';
 
-const OFFICIAL_AMOUNTS: Readonly<Record<string, OfficialAmount>> = {
-  BASVURMA_HARCI: (calculator, { principalAmount }) => calculator.calculateBasvurmaHarci(principalAmount),
-  VEKALET_HARCI: (calculator) => calculator.calculateVekaletHarci(),
-  VEKALET_PULU: (calculator) => calculator.calculateVekaletPulu(),
-  [PESIN_HARC]: (calculator, { principalAmount, feeCaseType }) => calculator.calculatePesinHarc(principalAmount, 0, feeCaseType),
-  TEBLIGAT_GIDERI: (calculator, { debtorCount }) => calculator.calculateTebligatGideri(debtorCount || 1),
-  YENIDEN_TEBLIGAT: (calculator, { tebligatCount }) => calculator.calculateTebligatGideri(tebligatCount || 1),
-  HACIZ_HARCI: (calculator) => calculator.calculateHacizHarci(),
-  SATIS_HARCI: (calculator) => calculator.calculateSatisHarci(),
-};
-
+/** Kod → hesap. İşlev, istemciden gelen adla nesneden okunmaz; yalnız aşağıdaki sabit kollardan biri seçilir. */
 const officialAmountOf = (itemCode: string): OfficialAmount | undefined => {
-  const code = resolveCanonicalExpenseCode(itemCode);
-  return Object.prototype.hasOwnProperty.call(OFFICIAL_AMOUNTS, code) ? OFFICIAL_AMOUNTS[code] : undefined;
+  switch (resolveCanonicalExpenseCode(itemCode)) {
+    case 'BASVURMA_HARCI':
+      return (calculator, { principalAmount }) => calculator.calculateBasvurmaHarci(principalAmount);
+    case 'VEKALET_HARCI':
+      return (calculator) => calculator.calculateVekaletHarci();
+    case 'VEKALET_PULU':
+      return (calculator) => calculator.calculateVekaletPulu();
+    case PESIN_HARC:
+      return (calculator, { principalAmount, feeCaseType }) => calculator.calculatePesinHarc(principalAmount, 0, feeCaseType);
+    case 'TEBLIGAT_GIDERI':
+      return (calculator, { debtorCount }) => calculator.calculateTebligatGideri(debtorCount || 1);
+    case 'YENIDEN_TEBLIGAT':
+      return (calculator, { tebligatCount }) => calculator.calculateTebligatGideri(tebligatCount || 1);
+    case 'HACIZ_HARCI':
+      return (calculator) => calculator.calculateHacizHarci();
+    case 'SATIS_HARCI':
+      return (calculator) => calculator.calculateSatisHarci();
+    default:
+      return undefined;
+  }
 };
 
 /**

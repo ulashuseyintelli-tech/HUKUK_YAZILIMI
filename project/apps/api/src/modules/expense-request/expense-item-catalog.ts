@@ -80,7 +80,7 @@ const ASCII_LETTERS: Readonly<Record<string, string>> = { Ç: 'C', Ğ: 'G', İ: 
  * <remarks>Çağrıldığı yerler: findExpenseCatalogEntry(), resolveCanonicalExpenseCode()</remarks>
  */
 export function normalizeExpenseCode(code: string): string {
-  return String(code ?? '').normalize('NFKC').trim().toUpperCase().normalize('NFC').replace(/[ÇĞİÖŞÜÂÎÛ]/g, (letter) => ASCII_LETTERS[letter]).replace(/[\s\u200B-\u200D\u2060\uFEFF_-]+/g, '_').replace(/^_+|_+$/g, '');
+  return String(code ?? '').normalize('NFKC').trim().toUpperCase().normalize('NFC').replace(/[ÇĞİÖŞÜÂÎÛ]/g, (letter) => ASCII_LETTERS[letter]).replace(/[\s\u200B-\u200D\u2060\uFEFF_-]+/g, '_').replace(/^_|_$/g, '');
 }
 
 /** Kod veya legacy alias → katalog kaydı; yazım farkı sonucu değiştirmez (yoksa undefined — çağıran fail-closed karar verir). */
