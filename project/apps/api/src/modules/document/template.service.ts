@@ -247,14 +247,13 @@ export class TemplateService {
         },
         { text: "\n\n" },
 
-        // İcra Dairesi Hesap Bilgileri
-        ...this.officeAccountContent(data),
-        { text: "\n\n" },
-
-        // İmza (sayfa sonunda bölünmez)
+        // Daire hesabı ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
-          stack: [{
+          stack: [
+          ...this.officeAccountContent(data),
+          { text: "\n\n" },
+          {
           columns: [
             { text: "" },
             {
@@ -299,17 +298,16 @@ export class TemplateService {
         },
         { text: "\n" },
 
-        { text: "ALACAK MİKTARI:", style: "label" },
-        { text: this.formatCurrency(data.amounts.total, data.amounts.currency) },
-        { text: "\n\n" },
-
-        { text: SALE_REQUEST_LETTER.closing, margin: [0, 20, 0, 0] },
-        { text: "\n\n" },
-
-        // İmza (sayfa sonunda bölünmez)
+        // Alacak miktarı, son cümle ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
         {
           unbreakable: true,
-          stack: [{
+          stack: [
+          { text: "ALACAK MİKTARI:", style: "label" },
+          { text: this.formatCurrency(data.amounts.total, data.amounts.currency) },
+          { text: "\n\n" },
+          { text: SALE_REQUEST_LETTER.closing, margin: [0, 20, 0, 0] },
+          { text: "\n\n" },
+          {
           columns: [
             { text: "" },
             {

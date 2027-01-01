@@ -370,7 +370,7 @@ function tryItemsOf(requested: PrincipalInterestResolution[], caseRecord: any, c
   return convertsToTry(caseRecord, currency) ? requested.map((item) => toTryResolution(item, caseRecord)) : requested;
 }
 
-const convertsToTry = (caseRecord: any, currency: string): boolean =>
+export const convertsToTry = (caseRecord: any, currency: string): boolean =>
   isForeignCurrency(currency) && isConvertingForm(caseRecord.fxClaimForm) && Number(caseRecord.fxRate) > 0;
 
 const TL_TYPES: ReadonlySet<InterestTypeCode> = new Set([InterestTypeCode.LEGAL_3095, InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.TTK_1530]);

@@ -766,7 +766,7 @@ interface OcrExternalCaseResult {
                         letter={NOTICE_LETTERS[status.currentStage]!}
                         body={noticeBody(tp, status.currentStage)}
                         filename={`${status.currentStage.replace("_", "-")}-ihbarname-${tp.name.substring(0, 20)}`}
-                        label={`${status.currentStage} Belgesi`}
+                        label={`${status.currentStage.replace("_", "/")} Belgesi`}
                         disabled={missingNoticeDates(tp, status.currentStage).length > 0}
                         textPending={isTextPending(tp)}
                         onError={(message) => alert(message)}

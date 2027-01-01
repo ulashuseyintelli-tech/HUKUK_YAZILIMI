@@ -1,5 +1,5 @@
 import type { EngineAccount } from '../../interest-engine/engine-account/engine-account';
-import { filingRequestChanges } from '../last-filing-request';
+import { filingRequestChanges, interestRequestOf, requestedClaimsOf } from '../last-filing-request';
 
 /** Soru 12-A: ödeme emri son üretilen takip talebinden farklı alacak yazmaz. Değerler sentetik. */
 describe('son takip talebinden sonra değişen alacak', () => {
@@ -27,5 +27,91 @@ describe('son takip talebinden sonra değişen alacak', () => {
   it('takip günü değiştiyse yalnız o yazılır; bilinmeyen tutar sıfır sayılıp fark üretilmez', () => {
     expect(filingRequestChanges(hesap(), hesap({ asilAlacak: 1 }, '2026-07-21'))).toEqual(['takip günü (takip talebi: 15.08.2026; bugün: 20.07.2026)']);
     expect(filingRequestChanges(hesap({ takipOncesiFaiz: null }), hesap())).toEqual([]);
+  });
+
+  describe('faiz isteği', () => {
+    const dosya = { caseDate: '2026-08-15T00:00:00.000Z', interestType: 'YASAL' };
+    const kalem = (alan: object = {}) => ({ itemType: 'PRINCIPAL', status: 'ACTIVE', isVirtual: false, currency: 'TRY', demandedAmount: '100.00', interestAccrualStatus: 'ACCRUES', interestType: 'YASAL', interestTypeCode: 'LEGAL_3095', interestStartDate: null, ...alan });
+    const faizsiz = (alan: object = {}) => kalem({ interestAccrualStatus: 'NO_INTEREST', interestType: null, interestTypeCode: null, ...alan });
+    const avans = { interestType: 'TICARI', interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' };
+    const fark = (once: unknown, simdi: unknown, [a, b] = [hesap(), hesap()]) => filingRequestChanges(a, b, { before: interestRequestOf(dosya, once), now: interestRequestOf(dosya, simdi) });
+
+    it('faizin istendiği kalemler yer değiştirirse ya da biri sonradan faizli olursa toplamlar aynı kalsa da yazılır', () => {
+      expect(fark([kalem(), faizsiz({ demandedAmount: 250 })], [faizsiz(), kalem({ demandedAmount: 250 })])).toEqual(['faiz isteği (takip talebi: 100,00 TRY için yasal faiz (3095 s.K. m.1); bugün: 250,00 TRY için yasal faiz (3095 s.K. m.1))']);
+      expect(fark([kalem(), kalem({ ...avans, demandedAmount: 250 })], [kalem(avans), kalem({ demandedAmount: 250 })])).toHaveLength(1);
+      expect(fark([faizsiz(), faizsiz()], [faizsiz(), kalem()])).toEqual(['faiz isteği (takip talebi: faiz istenmiyor; bugün: yasal faiz (3095 s.K. m.1))']);
+    });
+
+    it('hesabın göremediği sabit oran farkı yazılır: başlangıcı takipten sonra olan ya da oranları yer değiştiren kalem', () => {
+      const akdi = (interestRate: unknown, alan: object = {}) => kalem({ interestType: 'SABIT', interestTypeCode: 'CONTRACTUAL', interestRate, ...alan });
+      const sonra = { interestStartDate: '2026-09-20T00:00:00.000Z' };
+      expect(fark([akdi('10', sonra)], [akdi(20, sonra)])).toEqual([expect.stringMatching(/^faiz isteği \(takip talebi: 100,00 TRY \(%10\) için .+, 20\.09\.2026 gününden; bugün: 100,00 TRY \(%20\) için /)]);
+      expect(fark([akdi(10), akdi(20, { demandedAmount: 250 })], [akdi(20), akdi(10, { demandedAmount: 250 })])).toHaveLength(1);
+      expect(fark([akdi('10.0000', sonra)], [akdi(10, sonra)])).toEqual([]);
+    });
+
+    it('bitiş gününün eklenmesi, kaldırılması ve değişmesi yazılır', () => {
+      const [suresiz, aralik, haziran] = [kalem(), kalem({ interestEndDate: '2026-12-01T00:00:00.000Z' }), kalem({ interestEndDate: new Date('2027-06-01') })];
+      const yasal = 'yasal faiz (3095 s.K. m.1)';
+      expect(fark([suresiz], [aralik])).toEqual([`faiz isteği (takip talebi: ${yasal}; bugün: ${yasal}, 01.12.2026 gününe kadar)`]);
+      expect(fark([aralik], [suresiz])).toEqual([`faiz isteği (takip talebi: ${yasal}, 01.12.2026 gününe kadar; bugün: ${yasal})`]);
+      expect(fark([aralik], [haziran])).toHaveLength(1);
+      expect(fark([aralik], [kalem({ interestEndDate: new Date('2026-12-01') })])).toEqual([]);
+    });
+
+    it('sözleşme oranının sonraki dönemi değişirse yazılır; aynı oranların başka yazılışı fark değildir', () => {
+      const donem = (validFrom: string, validTo: string | null, annualRatePercent: number, sourceReference = 'Sentetik m. 5') => ({ kind: 'AKDI', currency: 'TRY', validFrom, validTo, annualRatePercent, sourceReference });
+      const akdi = (interestRateSchedule: unknown, alan: object = {}) => kalem({ interestType: 'SABIT', interestTypeCode: 'CONTRACTUAL', interestRate: '30.0000', interestRateSchedule, ...alan });
+      const iki = [donem('2026-08-15', '2026-10-31', 30), donem('2026-11-01', null, 35)];
+      const altmis = [iki[0], donem('2026-11-01', null, 60)];
+      expect(fark([akdi(iki)], [akdi(altmis)])).toEqual([expect.stringMatching(/^faiz isteği \(takip talebi: 100,00 TRY \(%30, 01\.11\.2026 gününden %35\) için .+; bugün: 100,00 TRY \(%30, 01\.11\.2026 gününden %60\) için /)]);
+      expect(fark([akdi(null)], [akdi(iki)])).toHaveLength(1);
+      expect(fark([akdi(iki)], [akdi(null)])).toHaveLength(1);
+      const sonra = { interestStartDate: '2026-09-20T00:00:00.000Z' };
+      expect(fark([akdi([donem('2026-08-15', null, 30)], sonra)], [akdi([donem('2026-08-15', null, 40)], sonra)])).toHaveLength(1);
+      // Tek oranlı çizelge = düz oran; bölünmüş, sırası ya da kaynağı değişmiş çizelge aynı istektir
+      expect(fark([akdi(null)], [akdi([donem('2026-01-01', null, 30)])])).toEqual([]);
+      expect(fark([akdi(iki)], [akdi([donem('2026-12-01', null, 35), donem('2026-11-01', '2026-11-30', 35, 'Başka kaynak'), iki[0]], { interestRate: null })])).toEqual([]);
+    });
+
+    it('yalnız tutar değiştiyse aynı fark faiz satırıyla ikinci kez yazılmaz', () => {
+      expect(fark([kalem()], [kalem({ demandedAmount: 200 })], [hesap(), hesap({ asilAlacak: 877.43 })])).toEqual([expect.stringContaining('asıl alacak')]);
+    });
+
+    it('faiz durumu tutulmamış kayıt bilinmiyor demektir; aynı isteğin başka yazılışı, iptal edilen ve sanal kalem fark değildir', () => {
+      const { interestAccrualStatus: _durum, ...eski } = kalem();
+      for (const once of [undefined, null, {}, [], [eski]]) expect(fark(once, [faizsiz()])).toEqual([]);
+      const ayni = [
+        kalem({ interestTypeCode: null }), kalem({ interestType: null }), kalem({ interestAccrualStatus: 'UNKNOWN', interestType: null, interestTypeCode: null }),
+        kalem({ interestStartDate: '2026-08-15T00:00:00.000Z' }), kalem({ interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' }),
+      ];
+      for (const simdi of ayni) expect(fark([kalem()], [simdi, kalem({ ...avans, status: 'CANCELLED' }), kalem({ ...avans, isVirtual: true })])).toEqual([]);
+    });
+  });
+
+  describe('istenen kalemler', () => {
+    const dosya = { caseDate: '2026-08-15T00:00:00.000Z' };
+    const kalem = (itemType: string, tutar: unknown, alan: object = {}) => ({ itemType, status: 'ACTIVE', isVirtual: false, currency: 'TRY', demandedAmount: tutar, ...alan });
+    const fark = (once: unknown, simdi: unknown, [a, b] = [hesap(), hesap()]) => filingRequestChanges(a, b, undefined, { before: requestedClaimsOf(dosya, once), now: requestedClaimsOf(dosya, simdi) });
+
+    it('toplam aynı kalsa da türü değişen kalem ve kalemler arasında yer değiştiren tutar yazılır', () => {
+      const asil = kalem('PRINCIPAL', '777.43');
+      expect(fark([asil, kalem('YARGILAMA_GIDERI', '77.00')], [asil, kalem('ATTORNEY_FEE', 77)])).toEqual(['alacak kalemi (takip talebi: Yargılama Gideri 77,00 TRY; bugün: Vekalet Ücreti 77,00 TRY)']);
+      expect(fark([asil, kalem('MASRAF', 30), kalem('ATTORNEY_FEE', 47)], [asil, kalem('MASRAF', 47), kalem('ATTORNEY_FEE', 30)])).toEqual(['alacak kalemi (takip talebi: Masraf 30,00 TRY ve Vekalet Ücreti 47,00 TRY; bugün: Masraf 47,00 TRY ve Vekalet Ücreti 30,00 TRY)']);
+    });
+
+    it('belgede kalemin yanında yazan gün değişirse yazılır: vade ve işlemiş faizin dönemi', () => {
+      expect(fark([kalem('PRINCIPAL', 100, { dueDate: '2026-05-01T00:00:00.000Z' })], [kalem('PRINCIPAL', 100, { dueDate: new Date('2026-06-01') })])).toEqual(['alacak kalemi (takip talebi: Asıl Alacak (01.05.2026) 100,00 TRY; bugün: Asıl Alacak (01.06.2026) 100,00 TRY)']);
+      const faiz = (bas: string, son: string | null) => kalem('INTEREST', 50, { interestStartDate: bas, interestEndDate: son });
+      expect(fark([faiz('2026-01-01', null)], [faiz('2026-03-01', null)])).toEqual(['alacak kalemi (takip talebi: İşlemiş Faiz (01.01.2026 - 15.08.2026) 50,00 TRY; bugün: İşlemiş Faiz (01.03.2026 - 15.08.2026) 50,00 TRY)']);
+      expect(fark([faiz('2026-01-01', null)], [faiz('2026-01-01', '2026-08-15')])).toEqual([]);
+    });
+
+    it('listesi olmayan kayıt, iptal edilen ve sanal kalem, aynı kalemin başka yazılışı fark değildir; tutar farkı iki kez yazılmaz', () => {
+      const asil = kalem('PRINCIPAL', '100.00');
+      for (const once of [undefined, null, {}, [], [{ demandedAmount: 5 }]]) expect(fark(once, [asil])).toEqual([]);
+      expect(fark([asil], [kalem('ASIL_ALACAK', 60), kalem('PRINCIPAL', 40), kalem('MASRAF', 9, { status: 'CANCELLED' }), kalem('MASRAF', 9, { isVirtual: true })])).toEqual([]);
+      expect(fark([asil], [kalem('PRINCIPAL', 200)], [hesap(), hesap({ asilAlacak: 877.43 })])).toEqual([expect.stringContaining('asıl alacak')]);
+    });
   });
 });

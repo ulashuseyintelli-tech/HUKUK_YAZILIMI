@@ -53,5 +53,8 @@ describe('POST /ai/document/template/HACIZ_MUZEKKERE (HTTP)', () => {
     const onayli = officialText('HACIZ_BANKA').replace('{alacaklı}', variables.alacakli).replace('{borçlu}', variables.borclu).replace('{tutar}', '777,43 TL');
     for (const satir of onayli.split('\n')) expect(metin).toContain(stripWhitespace(satir));
     expect(metin).not.toContain(stripWhitespace('rica ederim'));
+    // Başlık Türkçe büyük harfle ve bir kez; tarih bir kez; paranın yatacağı hesap ile mühür yeri asıl müzekkeredeki gibi
+    expect({ baslik: metin.split('HACİZMÜZEKKERESİ').length - 1, bozuk: metin.includes('HACIZ'), tarih: metin.split(`Tarih:${variables.date}`).length - 1 }).toEqual({ baslik: 1, bozuk: false, tarih: 1 });
+    for (const yer of ['İCRADAİRESİHESAPBİLGİLERİ:', 'Banka:', 'IBAN:', 'İmza-Mühür']) expect(metin).toContain(yer);
   });
 });

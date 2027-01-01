@@ -942,7 +942,7 @@ export class TemplateEngineService {
     // Soru 12-A: ödeme / icra emri, üretilmiş son takip talebinden farklı alacak yazmaz
     if (document && document.type !== 'takip-talebi' && filingDate && hasClaimItemRecords) {
       await assertMatchesLastFilingRequest(
-        { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate },
+        { prisma: this.prisma, caseBalance: this.caseBalance, actorUserId: document.actorUserId ?? identityAccess?.actorUserId }, { tenantId, caseId, filingDate, caseRecord },
       );
     }
 
