@@ -81,7 +81,8 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt };
   // Anaparaya sayılmış ödemede motor da aynı tutarı anaparadan düşmüş olmalı. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
   const paysPrincipal = own.some((entry) => entry.allocations.some((row) => classifyClaimItemType(row.claimItem.itemType).category === 'PRINCIPAL'));
-  return { matches: principals !== 1 || !paysPrincipal || (await steps()) !== false, recordedAt };
+  // Faizsiz dosyada sıra farkı kalan toplamı değiştirmez; borçluya özel tutarı readCaseDocumentAmounts() ayrıca denetler.
+  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || (await steps()) !== false, recordedAt };
 }
 
 type OwnEntry = { id: string; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string } }> };

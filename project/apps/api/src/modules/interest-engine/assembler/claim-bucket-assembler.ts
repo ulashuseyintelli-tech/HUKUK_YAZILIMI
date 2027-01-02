@@ -191,6 +191,8 @@ export type PrincipalStopCode =
   | 'RECORDED_INTEREST_AFTER_AS_OF'
   /** Masraf / fer'inin günü yazılmamış ve kalem sisteme girilmeden önce ödeme var. */
   | 'FEE_DAY_MISSING'
+  /** Vergi kaleminin bağlı olduğu alacak yazılmamış ya da motor o kademeye vergi dağıtmıyor; kalem dışarıda bırakılıp eksik borç yazılmaz. */
+  | 'TAX_PARENT_UNSUPPORTED'
   /** Faiz kesinleşmeden başlatılmış ama başlangıçtan önce ya da o gün kesinleşmiş ilam kaydı yok. */
   | 'FINALITY_RECORD_MISSING'
   /** Alacaktan farklı para biriminde ödeme var; ödeme günü kuru ve kaynağı kayıtlı değil. */

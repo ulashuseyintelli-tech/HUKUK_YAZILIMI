@@ -23,6 +23,8 @@ export interface RecordCalculationInput {
   actorUserId?: string;
   /** Takip talebine basılan istek (`{ istek: FilingRequest }`); girdide `talep` adıyla durur, bugünkü hesapla farkta aranmaz. */
   talep?: object;
+  /** Yalnız bir borçlunun borcunu basan belgede seçilen borçlu ve basılan tutarlar; girdide `belge` adıyla durur, farkta aranmaz. */
+  belge?: object;
 }
 
 export interface CalculationDiffReport {
@@ -101,7 +103,7 @@ export class CalculationRecordService {
           engineVersion: account.motorSurumu,
           ruleVersion: account.kuralSurumu,
           rateTableVersion: account.oranTablosuSurumu,
-          input: { ...input, ...(request.talep ? { talep: request.talep } : {}) } as Prisma.InputJsonObject,
+          input: { ...input, ...(request.talep ? { talep: request.talep } : {}), ...(request.belge ? { belge: request.belge } : {}) } as Prisma.InputJsonObject,
           rateRows: rateRows as Prisma.InputJsonArray,
           result: plain<Prisma.InputJsonObject>(account),
           createdById: request.actorUserId,

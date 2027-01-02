@@ -5,6 +5,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { isExplicitCaseInterestType } from '../../common/case-interest-type-source';
 import type { PrismaService } from '../../prisma/prisma.service';
+import { isItemLiableForDebtor } from '../claim-item/payer-liability-scope';
 import { recordedInterestStart, type ClaimItemInput, type PrincipalInterestResolution } from '../interest-engine/assembler/claim-bucket-assembler';
 import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
 import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
@@ -57,6 +58,37 @@ export interface FilingClaims {
 /** Kalemde yazılı faiz türünün adı; yazılmamışsa boş (tür uydurulmaz, K-36). */
 const recordedTypeName = (item: { interestType?: string | null; interestTypeCode?: string | null }): string | undefined =>
   item.interestType || (item.interestTypeCode ? EXPECTED_LEGACY_MIRROR[item.interestTypeCode as InterestTypeCode] ?? item.interestTypeCode : undefined);
+
+/**
+ * Seçilen borçlunun sorumlu olduğu talep kalemleri; borcun tamamından sorumluysa null. Birden çok borçlu verilirse
+ * içlerinden en az birinin sorumlu olduğu kalemler sayılır. Haciz, satış, 89 yazıları ve dilekçeler seçilen borçluya ilişkindir:
+ * cirantadan istenmeyen çek tazminatı onun borcu diye yazılmaz. Paylı ya da tutarla sınırlı kalemde kişi listesi boştur; işleyen faizin
+ * borçluya düşen bölümü hesaplanmadığından belge durur.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - readCaseDocumentAmounts() → belge gününün kalan borcu
+ * - TemplateEngineService.petitionClaimTotal() → üç dilekçenin talep tutarı
+ * </remarks>
+ */
+export function claimItemsOfDebtors(items: readonly any[], debtorIds: readonly string[]): any[] | BadRequestException | null {
+  const claimed = items.filter((item) => isTemplateEligibleClaimItem(item));
+  if (claimed.some((item) => item.isAllDebtorsLiable === false && !(item.liableDebtorIds?.length > 0))) {
+    return new BadRequestException({
+      code: 'BORCLU_SORUMLULUGU_BELIRSIZ',
+      message: 'Belge üretilmedi: bir alacak kaleminde borçluların sorumluluğu paylı ya da tutarla sınırlı; seçilen borçludan istenebilecek tutar faiziyle birlikte hesaplanamıyor.',
+    });
+  }
+  const own = claimed.filter((item) => item.isAllDebtorsLiable !== false || debtorIds.some((id) => isItemLiableForDebtor(item, id)));
+  if (own.length === claimed.length) return null;
+  if (own.length === 0) {
+    return new BadRequestException({
+      code: 'BORCLU_SORUMLU_DEGIL',
+      message: 'Belge üretilmedi: seçilen borçlunun sorumlu olduğu alacak kalemi kayıtlı değil. Alacak kalemlerinin sorumlularını kontrol edin.',
+    });
+  }
+  return own;
+}
 
 /**
  * Takip talebine giren kalemler ve toplamları. `caseRecord`: `claimItems` ve `dues` ile yüklenmiş dosya.

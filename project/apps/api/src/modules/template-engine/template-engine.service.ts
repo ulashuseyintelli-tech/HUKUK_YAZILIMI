@@ -70,7 +70,7 @@ import { BLANK_EXECUTION_NUMBER, checkDrawerIndex, debtorIdentityColumns, draftE
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
-import { claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filingInterestOf, readFilingSelection, type FilingInterestLine } from './filing-claims';
+import { claimItemsOfDebtors, claimsInterestBeforeFiling, filingClaimsOf, filingInterestLines, filingInterestOf, readFilingSelection, type FilingInterestLine } from './filing-claims';
 import { toISO } from '../interest-engine/orchestration/claim-item-input';
 import { assertDescribedPeriodMatches, withRecordedInterestPeriod } from './recorded-interest-period';
 import type { PrintedClaimAmounts } from './payment-order-parity';
@@ -3812,6 +3812,22 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
     return pickPetitionDebtors(rows, caseDebtorIds).map((index) => debtors[index]);
   }
 
+  /**
+   * Dilekçede yazılan alacak: seçilen borçlulardan en az birinin sorumlu olduğu kalemlerin talebi. Bütün borçlular seçildiyse ya da kalemler
+   * hepsinden isteniyorsa dosyanın talebidir; payı ya da tavanı olan kalemde seçilenin borcu bilinmez, dilekçe durur.
+   */
+  /// <remarks>Çağrıldığı yerler: üç dilekçenin üreticisi.</remarks>
+  private async petitionClaimTotal(caseId: string, tenantId: string | undefined, total: number, caseDebtorIds?: readonly string[]): Promise<number> {
+    if (!caseDebtorIds?.length) return total;
+    const debtors = await this.prisma.caseDebtor.findMany({ where: { caseId, case: { tenantId }, lifecycleStatus: 'ACTIVE' }, select: { id: true, debtorId: true } });
+    const chosen = debtors.filter(({ id }) => caseDebtorIds.includes(id));
+    if (chosen.length === debtors.length) return total;
+    const items = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
+    const own = claimItemsOfDebtors(items, chosen.map(({ debtorId }) => debtorId));
+    if (own instanceof BadRequestException) throw own;
+    return own ? filingClaimsOf({ claimItems: own, currency: 'TRY' }).totals.total : total;
+  }
+
   /** Dilekçe başlığındaki taraf bölümü: tek taraf numarasız, birden çoğu numaralı; her birinin adresi altında. */
   /// <remarks>Çağrıldığı yerler: üç dilekçenin üreticisi.</remarks>
   private petitionParties(parties: ReadonlyArray<{ name: string; address?: string }>, blankName: string, blankAddress: string, numbered = parties.length > 1): string {
@@ -3897,6 +3913,7 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const template = this.getItirazinIptaliTemplate();
     const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
+    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const davalilar = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
     
@@ -3906,8 +3923,8 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
       .replace(/{{VEKIL_ADI}}/g, () => vekil ? formatLawyerTitled(vekil.name, ' ') : '[VEKİL ADI]')
       .replace('{{VEKIL_ADRES}}', () => vekil?.address || '[VEKİL ADRESİ]')
       .replace('{{DAVALI_TARAFI}}', () => this.petitionParties(davalilar, '[DAVALI ADI]', '[DAVALI ADRESİ]'))
-      .replace('{{DAVA_DEGERI}}', () => this.formatMoney(caseData.totals.total))
-      .replace('{{ALACAK_TUTARI}}', () => this.formatMoney(caseData.totals.total))
+      .replace('{{DAVA_DEGERI}}', () => this.formatMoney(claimTotal))
+      .replace('{{ALACAK_TUTARI}}', () => this.formatMoney(claimTotal))
       .replace(/{{ICRA_DAIRESI}}/g, () => caseData.executionOffice.name)
       .replace(/{{DOSYA_NO}}/g, () => caseData.executionNumber || '[İCRA DOSYA NO]')
       .replace('{{ITIRAZ_TARIHI}}', '[İTİRAZ TARİHİ]')
@@ -4013,6 +4030,7 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const template = this.getTasarrufunIptaliTemplate();
     const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
+    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const borclular = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
     
@@ -4026,8 +4044,8 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
       .replace(/{{DAVALI_1_ADI}}/g, () => borclular.map(({ name }) => name).filter(Boolean).join(', ') || '[BORÇLU ADI]')
       .replace(/{{DAVALI_2_ADI}}/g, '[3. KİŞİ ADI]')
       .replace('{{DAVALI_2_ADRES}}', '[3. KİŞİ ADRESİ]')
-      .replace(/{{DAVA_DEGERI}}/g, () => this.formatMoney(caseData.totals.total))
-      .replace(/{{ALACAK_TUTARI}}/g, () => this.formatMoney(caseData.totals.total))
+      .replace(/{{DAVA_DEGERI}}/g, () => this.formatMoney(claimTotal))
+      .replace(/{{ALACAK_TUTARI}}/g, () => this.formatMoney(claimTotal))
       .replace(/{{ICRA_DAIRESI}}/g, () => caseData.executionOffice.name)
       .replace(/{{DOSYA_NO}}/g, () => caseData.executionNumber || '[İCRA DOSYA NO]')
       .replace('{{ACIZ_BELGESI_TARIHI}}', '[ACİZ BELGESİ TARİHİ]')
@@ -4124,6 +4142,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     const template = this.getDolandiricilikSucDuyurusuTemplate();
     const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
+    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const supheliler = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
     const vekil = caseData.lawyers[0];
     
@@ -4135,7 +4154,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       .replace('{{SUPHELI_TARAFI}}', () => this.petitionParties(supheliler, '[ŞÜPHELİ ADI]', '[ŞÜPHELİ ADRESİ]'))
       .replace(/{{SUPHELI_ADI}}/g, () => supheliler.map(({ name }) => name).filter(Boolean).join(', ') || '[ŞÜPHELİ ADI]')
       .replace('{{SUC_TARIHI}}', '[SUÇ TARİHİ]')
-      .replace(/{{ZARAR_TUTARI}}/g, () => this.formatMoney(caseData.totals.total))
+      .replace(/{{ZARAR_TUTARI}}/g, () => this.formatMoney(claimTotal))
       .replace('{{OLAY_OZETI}}', '[Olayın detaylı anlatımı]')
       .replace('{{HILELI_DAVRANISLAR}}', '[Hileli davranışların listesi]')
       .replace('{{DIGER_DELILLER}}', '')

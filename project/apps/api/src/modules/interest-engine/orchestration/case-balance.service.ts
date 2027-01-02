@@ -850,12 +850,19 @@ export class CaseBalanceService {
     // Masraf ve fer'iler asıl alacağın yanında kendi kovalarıyla mahsuba girer. Asıl alacağı hiç olmayan dosya aşağıdaki
     // ayrı döküm yolunda kalır (NO_PRINCIPAL_BASIS / ödemeliyse NO_BUCKETS).
     const componentBuckets: ClaimBucket[] = [...split.recorded];
-    // Bakiyeyi durduran masraf / fer'i: günü yazılmamış ve ondan önce ödeme var (mahsup sırası kurulamaz) ya da faiz türü hesaplanmıyor
+    // Bakiyeyi durduran masraf / fer'i: günü yazılmamış ve ondan önce ödeme var (mahsup sırası kurulamaz) ya da faiz türü hesaplanmıyor; ya da ayrı yazılmış vergi
     const stoppedFees: PrincipalCarryItem[] = [...orphanedInterest, ...instruments.overLimit];
     if (asm.buckets.length > 0 || asm.principalCarry.length > 0) {
       const fees = buildFeeBuckets(asm.projectionItems, inputById, { filingDay, asOfDate, finalizationDays, payments: paymentsInScope });
       componentBuckets.push(...fees.buckets);
       stoppedFees.push(...fees.undated);
+      for (const { claimItemId, code } of asm.diagnostics) {
+        const tax = code === 'TAX_TIER_DEFERRED' || code === 'TAX_WITHOUT_PARENT' ? inputById.get(claimItemId ?? '') : undefined;
+        if (!tax) continue;
+        const currency = classifyCurrency(tax.currency).currency;
+        stoppedFees.push({ claimItemId: tax.id, amount: Number(tax.demandedAmount ?? tax.amount ?? 0), currency, kind: 'UNRESOLVED', reasonCode: 'TAX_PARENT_UNSUPPORTED' });
+        warnings.push({ claimItemId: tax.id, currency, code: 'TAX_PARENT_UNSUPPORTED', message: `${feeLabel(tax)}: ayrı yazılmış vergi kalemi hesap motorunda borca katılamıyor; eksik borç yazılmaması için hesap durdu.` });
+      }
       warnings.push(...fees.warnings);
       const feeStarts = checkInstrumentFeeStarts(itemInputs, fees.buckets, instrumentRecords);
       stoppedFees.push(...feeStarts.stopped);

@@ -62,9 +62,9 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     const ceza = await kalem('CHECK_PENALTY', 10_000, 2, [kesideci.kisi], { ...FAIZSIZ(), ...tazminat });
     return { id: row.id, kesideci, ciranta, asil: asil.id, ceza: ceza.id };
   }
-  const tahsil = async (caseId: string, caseDebtorId: string, amount: number) => {
+  const tahsil = async (caseId: string, caseDebtorId: string, amount: number, date = TAKIP) => {
     const res = await request(app.getHttpServer()).post('/collections').set('x-test-user-id', admin)
-      .send({ caseId, idempotencyKey: randomUUID(), caseDebtorId, amount, currency: 'TRY', type: 'BANK_TRANSFER', date: TAKIP, sourceType: 'MANUAL' });
+      .send({ caseId, idempotencyKey: randomUUID(), caseDebtorId, amount, currency: 'TRY', type: 'BANK_TRANSFER', date, sourceType: 'MANUAL' });
     expect(res.status).toBe(201);
   };
   const motor = async (caseId: string) => {
@@ -188,5 +188,79 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     const icerik = async (caseDebtorId: string) => String((await request(app.getHttpServer()).get(`/documents/case/${d.id}/generate/${code}?caseDebtorId=${caseDebtorId}`).set('x-test-user-id', admin)).body.content);
     expect(await icerik(d.ciranta.id)).toContain('100.000,00');
     expect(await icerik(d.kesideci.id)).toContain('110.000,00');
+  });
+
+  /** Dosyaya sonradan girilen kalem. */
+  const ekle = (caseId: string, itemType: string, amount: number, gun: string, sorumlular?: string[]) => db.claimItem.create({ data: {
+    tenantId, caseId, itemType, status: 'ACTIVE', originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: itemType, sortOrder: 9, dueDate: day(gun),
+    isAllDebtorsLiable: !sorumlular, liableDebtorIds: sorumlular ?? [], ...FAIZSIZ(),
+  } as never });
+  const belgeTutari = async (caseId: string) => (await request(app.getHttpServer()).get(`/interest-engine/case/${caseId}/balance?asOfDate=${turkeyToday()}`).set('x-test-user-id', admin)).body;
+
+  it('iki asıl alacaklı faizsiz dosyada ödemeden sonra girilen tazminat cirantanın yazısına eklenmez; pay ayrılamazsa yazı durur', async () => {
+    const d = await dosya(FAIZSIZ());
+    await db.claimItem.delete({ where: { id: d.ceza } });
+    await ekle(d.id, 'PRINCIPAL', 30_000, TAKIP, [d.kesideci.kisi, d.ciranta.kisi].sort());
+    await tahsil(d.id, d.ciranta.id, 30_000, '2026-02-10');
+    await ekle(d.id, 'CHECK_PENALTY', 8_000, TAKIP, [d.kesideci.kisi]);
+    expect((await motor(d.id)).kalan).toBe(108_000);
+    await dene(d.id, d.ciranta.id, 'INTEREST_RATE_UNAVAILABLE', [108_000]);
+  });
+
+  it('faizsiz dosyada ödemeden sonra girilen geçmiş günlü masraf kalan borcu durdurmaz', async () => {
+    const d = await dosya(FAIZSIZ());
+    await db.claimItem.delete({ where: { id: d.ceza } });
+    await tahsil(d.id, d.kesideci.id, 20_000, '2026-02-10');
+    await ekle(d.id, 'EXPENSE', 1_500, '2026-02-05');
+    await dene(d.id, d.kesideci.id, 81_500);
+  });
+
+  it('faizli dosyada günü ödemeden sonra olan masraf o ödemeyle kapanmaz; geç girilen ödeme dosyayı durdurmaz', async () => {
+    const d = await dosya(FAIZLI());
+    await db.claimItem.delete({ where: { id: d.ceza } });
+    const masraf = await ekle(d.id, 'EXPENSE', 900, '2026-02-20');
+    await tahsil(d.id, d.kesideci.id, 12_000, TAKIP);
+    expect(Number((await db.claimItem.findUniqueOrThrow({ where: { id: masraf.id } })).collectedAmount)).toBe(0);
+    expect(Number((await db.claimItem.findUniqueOrThrow({ where: { id: d.asil } })).collectedAmount)).toBe(12_000);
+    const { kalan, anapara } = await motor(d.id);
+    expect(anapara).toBe(88_000);
+    await dene(d.id, d.kesideci.id, Number(kalan));
+  });
+
+  it('önceki ödeme iptal edilse de cirantanın ödemesi tazminata sayılmaz', async () => {
+    const d = await dosya(FAIZLI());
+    await tahsil(d.id, d.kesideci.id, 12_000);
+    await tahsil(d.id, d.ciranta.id, 20_000);
+    const kayitlar = await db.ledgerEntry.findMany({ where: { caseId: d.id }, orderBy: { createdAt: 'asc' } });
+    expect((kayitlar[1].metadata as { allocationDirective?: { appliesTo?: { feeLimits?: object } } }).allocationDirective?.appliesTo?.feeLimits).toEqual({ [d.ceza]: 0 });
+  });
+
+  it('ayrı yazılmış vergi kalemi varken eksik borç gösterilmez: hesap ve yazı durur', async () => {
+    const d = await dosya(FAIZLI());
+    await ekle(d.id, 'TAX_KDV', 20_000, TAKIP);
+    const bakiye = await belgeTutari(d.id);
+    expect(bakiye.currencyResults[0].result).toBeNull();
+    expect(JSON.stringify(bakiye)).toContain('TAX_PARENT_UNSUPPORTED');
+    await dene(d.id, d.kesideci.id, 'INTEREST_RATE_UNAVAILABLE');
+  });
+
+  it.each(['itirazin-iptali', 'tasarrufun-iptali', 'dolandiricilik'])('%s dilekçesi yalnız seçilen borçlunun sorumlu olduğu talebi yazar', async (tur) => {
+    const d = await dosya(FAIZSIZ());
+    const metin = async (ids: string[]) => {
+      const res = await request(app.getHttpServer()).get(`/template-engine/${tur}/case/${d.id}?caseDebtorIds=${ids.join(',')}`).set('x-test-user-id', admin);
+      return res.status === 200 ? `${res.text}${res.body?.content ?? ''}` : String(res.body.code);
+    };
+    expect(await metin([d.ciranta.id])).toContain('100.000,00');
+    expect(await metin([d.ciranta.id])).not.toContain('110.000,00');
+    for (const secim of [[d.kesideci.id], [d.kesideci.id, d.ciranta.id]]) expect(await metin(secim)).toContain('110.000,00');
+    await db.claimItem.update({ where: { id: d.ceza }, data: { liableDebtorIds: [] } });
+    expect(await metin([d.ciranta.id])).toBe('BORCLU_SORUMLULUGU_BELIRSIZ');
+  });
+
+  it('saklanan hesap kaydı yazının hangi borçlu için hangi tutarla üretildiğini gösterir', async () => {
+    const d = await dosya(FAIZSIZ());
+    await yaz(d.id, d.ciranta.id, 'seizure-notice');
+    const kayit = await db.interestCalculationRecord.findFirstOrThrow({ where: { caseId: d.id }, orderBy: { createdAt: 'desc' } });
+    expect((kayit.input as { belge?: object }).belge).toMatchObject({ borcluId: d.ciranta.kisi, asilAlacak: 100_000, toplam: 100_000 });
   });
 });

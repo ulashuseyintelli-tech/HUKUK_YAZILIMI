@@ -39,6 +39,7 @@ const TAHSILAT_KURU: ReasonGuide = { metin: "Ödemeler bölümünde “Ödeme g�
 const KALEM_GUNU: ReasonGuide = { metin: "Alacak Kalemleri, Kalemin günü: masrafın ya da yan alacağın gününü ve dayanağını yazın.", hedef: KALEMLER };
 const IBRAZ_GUNU: ReasonGuide = { metin: "Alacak Kalemleri, Çeklerin ibraz günü: ibraz gününü ve dayanağını yazın.", hedef: KALEMLER };
 const KALEM_TUTARI: ReasonGuide = { metin: "Kalemin tutarını çek ya da senetle karşılaştırın; tutar dosya sayfasının üstündeki Alacak Kalemleri listesinden değiştirilir.", hedef: TUTARLAR };
+const VERGI_KALEMI: ReasonGuide = { metin: "Dosya sayfasının üstündeki Alacak Kalemleri listesinde ayrı yazılmış vergi kalemini kontrol edin; vergi, ait olduğu alacağın tutarına dahil edilerek yazılır.", hedef: TUTARLAR };
 const DOVIZ_TALEBI: ReasonGuide = { metin: "Döviz talebi bölümünde talep biçimini, kuru, gününü ve kaynağını kontrol edin.", hedef: DOVIZ };
 const TAKIP_GUNU: ReasonGuide = { metin: "Takibin Yaşamı bölümünde açılış tarihini yazın.", hedef: bolum(CASE_SECTIONS.TAKIP_GUNU) };
 const KESINLESME: ReasonGuide = { metin: "İlam ya da ilam niteliğindeki belge bölümünde kesinleşme tarihini yazın.", hedef: bolum(CASE_SECTIONS.BELGE) };
@@ -63,6 +64,7 @@ const BY_CODE: Readonly<Record<string, ReasonGuide | null>> = {
   RATE_COVERAGE_MISSING: EKSIK_ORAN,
   PAYMENT_CONVERSION_REQUIRED: ODEME_KURU,
   FEE_DAY_MISSING: KALEM_GUNU,
+  TAX_PARENT_UNSUPPORTED: VERGI_KALEMI,
   CHECK_PRESENTMENT_MISSING: IBRAZ_GUNU,
   INSTRUMENT_COMMISSION_LIMIT: KALEM_TUTARI,
   CHECK_PENALTY_LIMIT: KALEM_TUTARI,

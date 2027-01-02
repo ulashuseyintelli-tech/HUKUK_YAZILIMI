@@ -11,13 +11,13 @@ import type { CaseBalanceService } from '../interest-engine/orchestration/case-b
 import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { toCents } from '../interest-engine/allocation/minor-unit';
-import { isItemLiableForDebtor } from '../claim-item/payer-liability-scope';
 import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import type { CalculationRecordService, RecordCalculationInput } from '../interest-engine/calculation-record/calculation-record.service';
 import { debtUnavailableReason, readPrincipalFreeInterest, remainingByItem, reportInterestOf, UNVERIFIED_SPLIT_REASON, type ReportInterest } from '../report/report-interest';
 import { keepDocumentCalculation } from '../template-engine/document-calculation-record';
 import {
+  claimItemsOfDebtors,
   DOCUMENT_KIND_UNKNOWN,
   filingClaimsOf,
   filingInterestItems,
@@ -64,37 +64,13 @@ export interface CaseDocumentAmounts {
   /** Dövizli talepte basılacak kur bilgisi; yalnız TAKIP_GUNU belgesinde. */
   fx?: FxClaimOutput;
   /** Saklanacak hesap: günü ve (belge günü belgesinde) motorun kalan borcu; motor bakiye çıkarmadıysa null. */
-  calculation?: { hesapGunu: string; currency?: string; remainingDebt?: number | null };
+  calculation?: { hesapGunu: string; currency?: string; remainingDebt?: number | null; belge?: object };
   /** Tutar basan belge bu hatayla durur. */
   stop?: { error: HttpException; reason: string };
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 const stopOf = (error: HttpException): NonNullable<CaseDocumentAmounts['stop']> => ({ error, reason: error.message.replace(/^Belge üretilmedi: /, '') });
-
-/**
- * Seçilen borçlunun sorumlu olduğu talep kalemleri; borcun tamamından sorumluysa null. Haciz, satış ve 89 yazıları tek borçluya ilişkindir:
- * cirantadan istenmeyen çek tazminatı onun borcu diye yazılmaz. Paylı ya da tutarla sınırlı kalemde kişi listesi boştur; işleyen faizin
- * borçluya düşen bölümü hesaplanmadığından belge durur.
- */
-function claimItemsOfDebtor(items: readonly any[], debtorId: string): any[] | BadRequestException | null {
-  const claimed = items.filter((item) => isTemplateEligibleClaimItem(item));
-  if (claimed.some((item) => item.isAllDebtorsLiable === false && !(item.liableDebtorIds?.length > 0))) {
-    return new BadRequestException({
-      code: 'BORCLU_SORUMLULUGU_BELIRSIZ',
-      message: 'Belge üretilmedi: bir alacak kaleminde borçluların sorumluluğu paylı ya da tutarla sınırlı; seçilen borçludan istenebilecek tutar faiziyle birlikte hesaplanamıyor.',
-    });
-  }
-  const own = claimed.filter((item) => item.isAllDebtorsLiable !== false || isItemLiableForDebtor(item, debtorId));
-  if (own.length === claimed.length) return null;
-  if (own.length === 0) {
-    return new BadRequestException({
-      code: 'BORCLU_SORUMLU_DEGIL',
-      message: 'Belge üretilmedi: seçilen borçlunun sorumlu olduğu alacak kalemi kayıtlı değil. Alacak kalemlerinin sorumlularını kontrol edin.',
-    });
-  }
-  return own;
-}
 
 /**
  * `debtorId`: belge günü belgesinin borçlusu (kişi kaydı); verilirse yalnız onun sorumlu olduğu kalemlerin borcu döner.
@@ -175,7 +151,7 @@ export async function readCaseDocumentAmounts(
 
   /** Belge gününün kalan borcu: bütün tutarlar tek motor hesabından gelir, belge kendisi toplama ya da çıkarma kurmaz. */
   async function readOnDocumentDay(): Promise<CaseDocumentAmounts> {
-    const own = debtorId ? claimItemsOfDebtor(caseRecord.claimItems ?? [], debtorId) : null;
+    const own = debtorId ? claimItemsOfDebtors(caseRecord.claimItems ?? [], [debtorId]) : null;
     if (own instanceof BadRequestException) return unknown(own);
     /** Motorun bakiye çıkarmadığı dosyada borç talebin kendisidir; kayıtlı takip sonrası faiz motorun işlettiği faizdir, ikinci kez yazılmaz. */
     const claimedDebt = (withoutPost: boolean, accrued: number): CaseDocumentAmounts => {
@@ -184,6 +160,10 @@ export async function readCaseDocumentAmounts(
       const interest = round2(totals.interest - post + accrued);
       return { ...base, principal: totals.principal, expenses: totals.fees, interest, total: round2(totals.principal + interest + totals.fees), feeParts: feePartsOf(claimItems) };
     };
+    /** Saklanan hesap dosyanındır; yalnız bir borçlunun borcunu basan yazıda kimin hangi borcunun yazıldığı da saklanır. */
+    function ownDebtRecord(debt: Pick<CaseDocumentAmounts, 'principal' | 'interest' | 'expenses' | 'total'>) {
+      return own ? { belge: { borcluId: debtorId, asilAlacak: debt.principal, faiz: debt.interest, masrafVeFeri: debt.expenses, toplam: debt.total } } : {};
+    }
     const requested = principal > 0 ? [] : (await filingInterestItems(deps.prisma, tenantId, caseRecord, claims.totals)).filter((item) => item.kind !== 'NO_INTEREST');
     const { caseBalance } = deps;
     if (!caseBalance) {
@@ -219,7 +199,8 @@ export async function readCaseDocumentAmounts(
       if (paid || printed !== currency) return unknown(interestUnavailable('Kalan borç yazılamadı: dosyada tahsilat var; hesap motoru bu dosyanın kalan borcunu hesaplamıyor.'));
       if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
       if (own && interest.total > 0) return unknown(interestUnavailable(DEBTOR_SHARE_UNKNOWN));
-      return { ...claimedDebt(true, interest.total), calculation: { ...calculation, remainingDebt: null } };
+      const debt = claimedDebt(true, interest.total);
+      return { ...debt, calculation: { ...calculation, remainingDebt: null, ...ownDebtRecord(debt) } };
     }
     const { remainingDebt, remainingPrincipal, remainingInterest, totalClaim, remaining } = engine;
     if (remainingDebt === null || remainingPrincipal === null || remainingInterest === null || totalClaim === null) {
@@ -234,20 +215,21 @@ export async function readCaseDocumentAmounts(
       const share = debtorShareOf(own, balance.currencyResults.find((row) => row.currency === printed)?.result?.finalDebtStates ?? [], { remainingDebt, paid, converted: printed !== currency });
       if (!share) return unknown(interestUnavailable(DEBTOR_SHARE_UNKNOWN));
       const { principal: ownPrincipal, interest: ownInterest, parts, total } = share;
-      return {
-        ...base, currency: printed, principal: ownPrincipal, interest: ownInterest, expenses: round2(total - ownPrincipal - ownInterest),
-        feeParts: { costs: parts.expense + parts.fee + parts.attorneyFee, others: parts.other }, total, calculation: { ...calculation, remainingDebt },
+      const debt = {
+        ...base, currency: printed, principal: ownPrincipal, interest: ownInterest, expenses: round2(total - ownPrincipal - ownInterest) + 0,
+        feeParts: { costs: parts.expense + parts.fee + parts.attorneyFee, others: parts.other }, total,
       };
+      return { ...debt, calculation: { ...calculation, remainingDebt, ...ownDebtRecord(debt) } };
     }
     return {
-      ...base, currency: printed, principal: remainingPrincipal, interest: remainingInterest, expenses: round2(remainingDebt - remainingPrincipal - remainingInterest),
+      ...base, currency: printed, principal: remainingPrincipal, interest: remainingInterest, expenses: round2(remainingDebt - remainingPrincipal - remainingInterest) + 0,
       feeParts: { costs: remaining.expense + remaining.fee + remaining.attorneyFee, others: remaining.other }, total: remainingDebt, calculation: { ...calculation, remainingDebt },
     };
   }
 
   /**
    * Borçlunun kalemlerinde motorun kalan borcu. Kalemlerin toplamı dosyanın kalan borcunu vermiyorsa ya da ödemenin masraf, fer'i ve kayıtlı
-   * faiz kalemlerine dağılımı defterden doğrulanamıyorsa null.
+   * faiz kalemlerine ya da asıl alacağa dağılımı defterden doğrulanamıyorsa null.
    */
   function debtorShareOf(own: readonly any[], states: NonNullable<Parameters<typeof remainingByItem>[0]>, file: { remainingDebt: number; paid: boolean; converted: boolean }) {
     const known = new Set((caseRecord.claimItems ?? []).map((item: any) => item.id));
@@ -255,10 +237,14 @@ export async function readCaseDocumentAmounts(
     const ids = new Set(own.map((item) => item.id));
     const share = remainingByItem(states.filter((state) => ids.has(state.claimId)));
     if (!file.paid) return share;
-    const othersInterest = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && isTemplateEligibleClaimItem(item) && isInterestClaimType(item.itemType));
+    const othersInterest = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && isInterestClaimType(item.itemType) && Number(item.collectedAmount ?? 0) > 0);
     if (file.converted || othersInterest) return null;
+    const openInLedger = (item: any) => toCents(Math.max(0, Number(item.demandedAmount ?? item.amount ?? 0) - Number(item.collectedAmount ?? 0)));
+    // Motor ödemeyi borçlunun asıl alacağı yerine başkasının kalemine saymış olabilir; toplam tutsa da borçlunun payı tutmaz
+    const ledgerPrincipal = own.filter((item) => item.itemType === 'PRINCIPAL').reduce((sum, item) => sum + openInLedger(item), 0n);
+    if (ledgerPrincipal !== toCents(share.principal)) return null;
     const ledgerFees = own.filter((item) => item.itemType !== 'PRINCIPAL' && !isInterestClaimType(item.itemType))
-      .reduce((sum, item) => sum + toCents(Math.max(0, Number(item.demandedAmount ?? item.amount ?? 0) - Number(item.collectedAmount ?? 0))), 0n);
+      .reduce((sum, item) => sum + openInLedger(item), 0n);
     return ledgerFees === toCents(round2(share.total - share.principal - share.interest)) ? share : null;
   }
 
@@ -282,7 +268,7 @@ export async function keepAmountsCalculation(
   { calculation, claims }: CaseDocumentAmounts,
 ): Promise<string | undefined> {
   if (!calculation || !(claims.claimItems.length > 0)) return undefined;
-  return keepDocumentCalculation(deps.prisma, deps.records, { ...input, hesapGunu: calculation.hesapGunu }, (account) =>
+  return keepDocumentCalculation(deps.prisma, deps.records, { ...input, hesapGunu: calculation.hesapGunu, ...(calculation.belge ? { belge: calculation.belge } : {}) }, (account) =>
     calculation.remainingDebt === undefined || (account.paraBirimleri.find((row) => row.paraBirimi === calculation.currency)?.kalanBorc ?? null) === calculation.remainingDebt);
 }
 

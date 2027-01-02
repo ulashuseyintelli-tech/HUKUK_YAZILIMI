@@ -1090,7 +1090,7 @@ export class SummaryEngineService implements OnModuleInit {
     let directive: AllocationDirective | null = null;
     // TBK 100 Allocator varsa kullan (TEK KAYNAK). Sıra = allocator'ın mevcut hâli (PR-AO ayrı).
     if (this.tbk100Allocator) {
-      const computation = this.allocateWithTBK100(payerScopedItems, amount);
+      const computation = this.allocateBornFeesFirst(payerScopedItems, amount, turkeyCalendarDate(options.entryDate ?? new Date()));
       allocations = computation.allocations;
       diagnostics = computation.diagnostics;
       excludedOutstanding = computation.excludedOutstanding;
@@ -1114,6 +1114,31 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
+   * Günü ödeme gününden sonra olan masraf ve fer'i o ödemeyle kapanmaz; motor da aynı kuralı uygular (`bornOn`). Ödemeden artan olursa
+   * bu kalemlere yazılır.
+   *
+   * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
+   */
+  private allocateBornFeesFirst(items: any[], amount: number, paymentDay: string): LedgerAllocationComputation {
+    const isLater = (item: any): boolean => {
+      if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType) || String(item.itemType).startsWith('TAX_')) return false;
+      const day = item.issueDate ?? item.dueDate;
+      return day instanceof Date && turkeyCalendarDate(day) > paymentDay;
+    };
+    const later = items.filter(isLater);
+    const first = this.allocateWithTBK100(later.length > 0 ? items.filter((item) => !isLater(item)) : items, amount);
+    const left = toKurus(amount) - first.allocations.reduce((sum, row) => sum + toKurus(row.amount), 0n);
+    if (later.length === 0 || left <= 0n) return first;
+    const rest = this.allocateWithTBK100(later, fromKurus(left));
+    return {
+      ...first,
+      allocations: [...first.allocations, ...rest.allocations].map((row, index) => ({ ...row, allocationOrder: index + 1 })),
+      diagnostics: [...first.diagnostics, ...rest.diagnostics],
+      excludedOutstanding: roundMoney(first.excludedOutstanding + rest.excludedOutstanding),
+    };
+  }
+
+  /**
    * Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) masraf ve fer'i kalemlerini yönergeye yazar: motor aynı ödemeyi o kalemlere
    * sayarsa ödenmiş asıl alacağa faiz işletirdi. Sınır yoksa yönerge değişmez.
    *
@@ -1129,7 +1154,8 @@ export class SummaryEngineService implements OnModuleInit {
     for (const item of allItems) {
       if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) continue;
       const room = scoped.get(item.id) ?? 0n;
-      if (room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
+      // Kalanı o an sıfır olan kalem de yazılır: önceki ödeme iptal edilirse motor bu parayı ona saymamalı
+      if (!scoped.has(item.id) || room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
     }
     if (Object.keys(feeLimits).length === 0) return directive;
     const claimIds = directive?.appliesTo?.claimIds ?? scopedItems.filter((item) => item.itemType === 'PRINCIPAL').map((item) => String(item.id));
