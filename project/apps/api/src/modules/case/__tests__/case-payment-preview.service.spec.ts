@@ -64,7 +64,7 @@ function makePrisma(overrides: Record<string, any> = {}) {
     // Mahsup edilmiş tahsilatı olmayan dosya: anapara / faiz ayrımı doğrulanmış sayılır (YR-4)
     collection: { ...models.collection, findMany: jest.fn(async () => []) },
     // Tahsilata bağlı olmayan eski defter ödemesi yok (kalan borcun okunacağı gün)
-    ledgerEntry: { ...models.ledgerEntry, findMany: jest.fn(async () => []) },
+    ledgerEntry: { ...models.ledgerEntry, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     // Seçimlik sorumluluk: etkin seçim yok → mahsup kapsamı mevcut kuralla çözülür.
     claimItemLiabilitySet: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
     claimItem: {

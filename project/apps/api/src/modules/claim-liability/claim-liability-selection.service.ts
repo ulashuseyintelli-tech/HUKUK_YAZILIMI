@@ -39,7 +39,7 @@ import {
 import { loadCaseLiabilityContext, loadLiabilityItemRows, type CaseLiabilityContext } from './claim-liability.reader';
 import { CLAIM_LIABILITY_KIND_LABEL, CLAIM_LIABILITY_NOTES, UNVERIFIED_SPLIT_NOTE, type ClaimLiabilityKindLabel } from './claim-liability.read-model';
 import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
-import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { caseAllocationVerified, hasUnallocatedPayment } from '../interest-engine/orchestration/collection-split-check';
 
 import { isClaimLiabilitySelectionEnabled } from './claim-liability.flag';
 
@@ -196,9 +196,10 @@ export class ClaimLiabilitySelectionService implements OnModuleInit {
     return this.withVerifiedAmounts(database ?? this.prisma, tenantId, caseId, this.buildPreview(state, drafts).preview);
   }
 
-  /** Soru 19-A: tahsilat ayrımı doğrulanamıyorsa mahsuptan türeyen tutarlar çıkarılır. */
+  /** Soru 19-A: tahsilat ayrımı doğrulanamıyorsa ya da kaleme yazılmamış eski ödeme varsa mahsuptan türeyen tutarlar çıkarılır. */
   private async withVerifiedAmounts(db: Db, tenantId: string, caseId: string, preview: LiabilitySelectionPreview): Promise<LiabilitySelectionPreview> {
-    const verified = await caseAllocationVerified(db as Prisma.TransactionClient, this.caseBalance, { tenantId, caseId });
+    const tx = db as Prisma.TransactionClient;
+    const verified = !(await hasUnallocatedPayment(tx, { tenantId, caseId })) && (await caseAllocationVerified(tx, this.caseBalance, { tenantId, caseId }));
     return verified ? preview : withholdUnverifiedPreview(preview);
   }
 

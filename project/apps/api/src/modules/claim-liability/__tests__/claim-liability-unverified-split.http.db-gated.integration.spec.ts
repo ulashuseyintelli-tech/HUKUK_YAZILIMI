@@ -127,6 +127,15 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
     expect(body.canonicalCompatibility.canonical).not.toBeNull();
   });
 
+  it('kaleme yazılmamış eski ödeme varken önizleme onu yok sayan tutar göstermez', async () => {
+    itemId = await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 10_000, INTEREST_FREE);
+    expect((await preview()).body.kalemler[0]).toMatchObject({ tahsilEdilen: 0, ortakKalan: 10_000 });
+    await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 4_000, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z') } });
+    const { body } = await preview();
+    expect(body.mahsupDogrulanamadi).toBe(true);
+    expect(body.kalemler[0]).toMatchObject({ tutar: 10_000, tahsilEdilen: null, ortakKalan: null });
+  });
+
   it('mali izni olmayan kişi: tahsilatlı ve tahsilatsız dosyada aynı ret, rakam ve iz yok', async () => {
     const answers = async () => {
       const all = [await preview(w.u.nobody), await summary(w.u.nobody), await http.get(w.u.nobody, `/cases/${w.c.c1}/claim-liability`)];

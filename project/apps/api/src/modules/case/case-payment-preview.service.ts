@@ -12,7 +12,7 @@ import { collectionCurrencyRefusal, debtCurrencyOf, isLiraPaymentOnFxCase } from
 import { convertedDebtRefusal, PAYMENT_RATE_SHARED_LIABILITY, sharedLiabilityRefusal } from "../collection/payment-rate";
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
 import { latestAllocatedPaymentDay } from "../interest-engine/orchestration/accrued-interest-coverage";
-import { caseAllocationVerified } from "../interest-engine/orchestration/collection-split-check";
+import { caseAllocationVerified, hasUnallocatedPayment } from "../interest-engine/orchestration/collection-split-check";
 import { convertedDebtOf, isViewable, viewItemsInDebt, type ConvertedDebt } from "../interest-engine/orchestration/converted-debt";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
 import {
@@ -43,6 +43,7 @@ type PayerScope =
   | { status: "PAYER_NOT_LIABLE" }
   | { status: "SCOPED"; outstanding: Prisma.Decimal; liability?: { capacityKurus: bigint; shareOrCapBound: boolean } };
 
+const UNALLOCATED_PAYMENT = "Dosyada alacak kalemlerine dağıtılmamış eski bir ödeme var; yeni ödemenin ne kadarının borca sayılacağı önceden gösterilemiyor.";
 const DEBT_SERVICE_FAILED = "Kalan borç hesaplanamadı: hesap servisi yanıt vermedi. Yeniden deneyin; sürerse sistem yöneticinize başvurun.";
 
 function toDecimal(value: unknown): Prisma.Decimal {
@@ -260,8 +261,12 @@ export class CasePaymentPreviewService {
       liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" ||
       remainder?.handling === "ALLOCATION_HELD";
 
+    // Kayıt kalemlerin kalanına göre dağıtır, dosya borcu ise kaleme yazılmamış eski ödemeyi de düşer: iki tutar ayrı çıkabilir
+    const unallocated = (payerScope.status === "SCOPED" || !allocationHeld) && (await hasUnallocatedPayment(this.prisma, { tenantId, caseId }));
+    if (unallocated) warnings.push("CURRENT_BALANCE_UNAVAILABLE");
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
-      payerScope.status === "SCOPED"
+      unallocated ? { amount: null, reason: UNALLOCATED_PAYMENT }
+        : payerScope.status === "SCOPED"
         ? { amount: payerScope.outstanding, reason: undefined }
         : await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings, allocationHeld);
 
@@ -485,7 +490,7 @@ export class CasePaymentPreviewService {
   /**
    * Dosyanın kalan borcu: borç raporu ve kapak hesabıyla aynı okuma. Hesap durduysa tutar yoktur, nedeni vardır; asıl
    * alacak eksi tahsilat yerine konmaz. Daha geç tarihli bir ödeme zaten sayılmışsa borç o güne göre okunur: kayıt da o ödemeden
-   * kalanı kapatır (faiz işleyen dosyada böyle bir ödeme zaten bekletilir).
+   * kalanı kapatır (kaleme yazılmamış eski ödeme varken buraya gelinmez; faiz işleyen dosyada böyle bir ödeme zaten bekletilir).
    *
    * <remarks>Çağrıldığı yerler: CasePaymentPreviewService.preview()</remarks>
    */

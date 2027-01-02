@@ -282,7 +282,13 @@ export async function caseAllocationVerified(db: Prisma.TransactionClient, balan
 /**
  * Tahsilata bağlı olmayan, hiçbir kaleme yazılmamış eski defter ödemesi var mı? Dosya toplamı onu düşer, kalem kalanları düşmez.
  *
- * <remarks>Çağrıldığı yerler: CaseService.debtorSplitVerified() → borçlu bakiyesi ve kalem sorumluluğu.</remarks>
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - CaseService.debtorSplitVerified() → borçlu bakiyesi ve kalem sorumluluğu
+ * - ClaimLiabilitySelectionService.withVerifiedAmounts() → sorumluluk seçimi önizlemesi
+ * - readCaseDocumentAmounts() → tek borçluya yazılan icra yazısının tutarı
+ * - CasePaymentPreviewService.preview() → ödeme önizlemesinin kalan borcu
+ * </remarks>
  */
 export async function hasUnallocatedPayment(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }): Promise<boolean> {
   return (await db.ledgerEntry.findFirst({ where: { tenantId: scope.tenantId, caseId: scope.caseId, collectionId: null, ...LIVE_LEDGER_PAYMENT, allocations: { none: {} } }, select: { id: true } })) !== null;

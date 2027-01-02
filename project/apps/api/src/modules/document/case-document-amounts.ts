@@ -11,7 +11,7 @@ import type { CaseBalanceService } from '../interest-engine/orchestration/case-b
 import { INTEREST_RATE_UNAVAILABLE_CODE, InterestRateUnavailableError } from '../interest-engine/rates/interest-rate-unavailable';
 import type { RateProviderService } from '../interest-engine/rates/rate-provider.service';
 import { toCents } from '../interest-engine/allocation/minor-unit';
-import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { caseAllocationVerified, hasUnallocatedPayment } from '../interest-engine/orchestration/collection-split-check';
 import { addDays } from '../interest-engine/segments/day-count-calculator';
 import type { CalculationRecordService, RecordCalculationInput } from '../interest-engine/calculation-record/calculation-record.service';
 import { debtUnavailableReason, readPrincipalFreeInterest, remainingByItem, reportInterestOf, UNVERIFIED_SPLIT_REASON, type ReportInterest } from '../report/report-interest';
@@ -212,7 +212,11 @@ export async function readCaseDocumentAmounts(
     }
     if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
     if (own) {
-      const share = debtorShareOf(own, balance.currencyResults.find((row) => row.currency === printed)?.result?.finalDebtStates ?? [], { remainingDebt, paid, converted: printed !== currency });
+      const states = balance.currencyResults.find((row) => row.currency === printed)?.result?.finalDebtStates ?? [];
+      // Kaleme yazılmamış eski ödemeyi kimin yaptığı bilinmez; başkasından istenen kalem varsa borçlunun payı ödeyene göre değişir
+      const ownIds = new Set(own.map((item) => item.id));
+      const payerUnknown = states.some((state) => !ownIds.has(state.claimId)) && (await hasUnallocatedPayment(deps.prisma, { tenantId, caseId: caseRecord.id }));
+      const share = payerUnknown ? null : debtorShareOf(own, states, { remainingDebt, paid, converted: printed !== currency });
       if (!share) return unknown(interestUnavailable(DEBTOR_SHARE_UNKNOWN));
       const { principal: ownPrincipal, interest: ownInterest, parts, total } = share;
       const debt = {

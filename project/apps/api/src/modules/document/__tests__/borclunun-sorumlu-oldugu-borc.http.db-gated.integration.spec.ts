@@ -659,6 +659,23 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     expect(await kart()).toEqual([true, null]);
   });
 
+  const eskiOdeme = (caseId: string, amount: number, gun: string) => db.ledgerEntry.create({ data: { tenantId, caseId, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: 'TRY', entryDate: day(gun) } as never });
+
+  it.each([['faizsiz', FAIZSIZ], ['faizli', FAIZLI]])('%s dosyada kimin yaptığı bilinmeyen eski ödeme varken cirantaya tutar yazılmaz; her kalemden sorumlu keşideciye dosyanın kalanı yazılır', async (_ad, anapara) => {
+    const d = await dosya(anapara());
+    await eskiOdeme(d.id, 500, '2026-02-12');
+    const { kalan } = await motor(d.id);
+    await dene(d.id, d.ciranta.id, 'INTEREST_RATE_UNAVAILABLE');
+    await dene(d.id, d.kesideci.id, Number(kalan));
+  });
+
+  it.each([['önce', '2026-02-05'], ['sonra', '2026-03-10']])('yeni ödemeden %s yapılmış kaleme yazılmamış eski ödeme varken önizleme tutar göstermez, nedenini yazar', async (_ad, gun) => {
+    const d = await ortakDosya();
+    await eskiOdeme(d.id, 12_000, gun);
+    const res = await request(app.getHttpServer()).post(`/cases/${d.id}/payment-preview`).set('x-test-user-id', admin).send({ amount: 20_000, currency: 'TRY', paymentDate: '2026-02-12' });
+    expect(res.body.balanceImpact).toMatchObject({ currentOutstandingAmount: null, appliedAmount: null, overpaymentAmount: null, unavailableReason: expect.stringContaining('dağıtılmamış eski bir ödeme') });
+  });
+
   it('dilekçedeki tutara takip sonrası faiz kaydı eklenmez', async () => {
     const d = await dosya(FAIZLI());
     await db.claimItem.delete({ where: { id: d.ceza } });
