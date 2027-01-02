@@ -83,15 +83,16 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   if (interest.interestBearing && await limitsAreStale(db, { tenantId, caseId: collection.caseId }, own)) return { matches: false, recordedAt };
   const steps = await compareEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own);
   // Kalan borcu ilgilendirir, ekstredeki anapara / faiz ayrımını değil: yalnız caseAllocationVerified() bakar
-  const debtMatches = steps?.total !== false;
+  // Defter anaparaya yazmamışken motor anaparadan düştüyse o anaparanın faizi eksik işler.
+  const debtMatches = steps?.total !== false && (!interest.interestBearing || steps?.principal !== false);
   if (principals > 1 && interest.interestBearing) return { matches: steps?.items === true, recordedAt, debtMatches };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
   const available = toCents(Number(paid.amount)) - beforeInterest;
   if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt };
-  // Defter anaparaya yazmadıysa da motor anaparadan düşmemiş olmalı: düşülen anaparanın faizi işlemez. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
+  // Anaparaya sayılmış ödemede motor da aynı tutarı anaparadan düşmüş olmalı. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
   const paysPrincipal = own.some((entry) => entry.allocations.some((row) => classifyClaimItemType(row.claimItem.itemType).category === 'PRINCIPAL'));
   // Faizsiz dosyada motor defterin dağılımını izler (followLedger); sıra farkı kalan toplamı da değiştirmez.
-  return { matches: principals !== 1 || !interest.interestBearing || (paysPrincipal ? steps?.items : steps?.principal) !== false, recordedAt, debtMatches };
+  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || steps?.items !== false, recordedAt, debtMatches };
 }
 
 const PAYER_COLLECTION = { select: { date: true, caseDebtorId: true, allocationHold: { select: { releasedOnBehalfCaseDebtorId: true } } } } as const;
