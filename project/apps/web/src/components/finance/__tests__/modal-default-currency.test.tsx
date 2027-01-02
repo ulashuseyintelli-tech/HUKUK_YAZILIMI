@@ -112,6 +112,8 @@ describe.each(KINDS)("$title — para birimi varsayılanı dosyanın para birimi
 
   it("değiştirilmeden kaydedilen yeni kayıt dosyanın para birimiyle gönderilir", async () => {
     render(modal(kind, { defaultCurrency: "USD" }));
+    // K-19: dövizli asıl alacakta faiz türü kendiliğinden seçilmez; para birimi varsayılanı faiz istenmeyen kalemle sınanır
+    if (kind === "due") fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "EXPENSE" } });
     fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "250" } });
     fireEvent.click(screen.getByRole("button", { name: submit }));
 

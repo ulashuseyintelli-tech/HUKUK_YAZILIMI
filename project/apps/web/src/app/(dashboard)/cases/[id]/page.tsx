@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
+import { FxClaimCard } from "@/components/case/FxClaimCard";
 import { recordCurrencySuffix, sharedRecordCurrency } from "@/lib/record-currency-display";
 import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
@@ -48,6 +49,7 @@ import {
 } from "lucide-react";
 import { api, DebtorListItemDTO, DebtorsSummaryDTO, CollectionDispositionDTO, PostCollectionDispositionLineDTO, GenerateDistributionRecommendationDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { recordedPrincipal } from "@/lib/fx-claim";
 import { caseStaffEditFields, buildCaseStaffPatch, type CaseStaffEditFields } from "@/lib/case-staff-edit";
 import { buildCaseLawyerPatch, caseAssignmentSaveErrorMessage, caseTeamMembershipErrorMessage, type CaseLawyerEditState } from "@/lib/case-lawyer-edit";
 import {
@@ -69,7 +71,6 @@ import { DebtorsSummaryBar, DebtorRow, ServiceStatusBadge, AlertBadge, DebtorDet
 import { UyapExportButton } from "@/components/uyap-export/UyapExportButton";
 import { DueModal, CollectionModal, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
 import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal";
-import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
 import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
@@ -132,6 +133,13 @@ interface CaseDetail {
   caseDate: string;
   principalAmount?: number;
   currency?: string;
+  // Döviz talebi (K-20); boş alan "belirlenmedi" gösterilir
+  fxClaimForm?: string | null;
+  exchangeDate?: string | null;
+  fxRateType?: string | null;
+  fxRate?: string | number | null;
+  fxRateSource?: string | null;
+  fxTlEquivalent?: string | number | null;
   uyapBirimKodu?: string;
   createdAt: string;
   workflowStage?: string;
@@ -1152,7 +1160,7 @@ export default function CaseDetailPage() {
       setEditingCaseDate(false);
     } catch (error) {
       console.error("Takip tarihi güncellenemedi:", error);
-      alert("Takip tarihi güncellenirken bir hata oluştu");
+      alert(toActionErrorMessage(error, "Takip tarihi güncellenemedi."));
     } finally {
       setSavingCaseDate(false);
     }
@@ -1939,7 +1947,10 @@ export default function CaseDetailPage() {
         if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
         const caseStats = statsOf(currency);
-        caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
+        // Alacak da kendi para biriminde toplanır; `claimTotals` taşımayan eski yanıt biçiminde tek toplam okunur.
+        const claimLines: Array<{ currency: string; total: unknown }> = c.claimTotals
+          ?? [{ currency, total: Number(c.totalClaim) || Number(c.principalAmount) || 0 }];
+        claimLines.forEach((line) => { statsOf(line.currency).totalClaim += Number(line.total) || 0; });
         caseStats.totalCollected += Number(c.totalCollected) || 0;
         caseStats.includesSharedCase ||= hasMultipleCreditors(c);
         // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
@@ -3079,6 +3090,11 @@ export default function CaseDetailPage() {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Döviz talep biçimi ve kur bilgisi (yalnız dövizli dosyada) */}
+        <div className="px-3 pt-3 empty:hidden">
+          <FxClaimCard key={caseData.id} caseId={caseData.id} currency={caseData.currency} record={caseData} principal={recordedPrincipal(caseData)} onSaved={fetchCase} />
         </div>
 
         {/* Müvekkil Bilgi Formu Linki (Faz 4.7 PR-B) — link üret/listele/iptal */}

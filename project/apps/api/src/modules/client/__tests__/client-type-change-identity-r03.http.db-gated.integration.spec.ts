@@ -12,6 +12,7 @@ import * as ExcelJS from "exceljs";
 import * as request from "supertest";
 import { ScopeWorld, buildScopeApp, createScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { sentetikOranSatirlari, sentetikOranSil } from "../../../../test/sentetik-oran-satirlari";
 import { maskIdentity } from "../../../common/pii-mask.util";
 import { AuditModule } from "../../audit/audit.module";
 import { ExportImportModule } from "../../export-import/export-import.module";
@@ -155,10 +156,11 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
 
   beforeEach(async () => {
     w = await createScopeWorld(db, "kek20");
+    await sentetikOranSatirlari(db, w.tA); // belge, takip gününün oranı olmadan üretilmez
     tckn = syntheticTckn(nineDigits("1"));
     vkn = syntheticVkn(nineDigits("2"));
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { lawyerRank: "PARTNER" } });
-    await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", principalAmount: 1000, currency: "TRY" } });
+    await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", interestType: "TICARI", principalAmount: 1000, currency: "TRY" } }); // çek dosyasında faiz türü açıkça seçilir
     // Resmî çıktı etkin borçlu ister.
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: "Sentetik Borçlu" } });
     await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "ASIL_BORCLU" } });
@@ -168,6 +170,7 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
   });
   afterEach(async () => {
     await w.cleanup(async (tenants) => {
+      await sentetikOranSil(db, tenants);
       for (const tenantId of tenants) {
         await db.caseInstrument.deleteMany({ where: { tenantId } });
         await db.caseDebtor.deleteMany({ where: { case: { tenantId } } });

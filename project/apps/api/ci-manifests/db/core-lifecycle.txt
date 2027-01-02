@@ -42,6 +42,8 @@ src/modules/debtor/__tests__/debtor-finalization-cutover.db-gated.integration.sp
 src/modules/icrabot/domain-event-ingest/__tests__/domain-event-ingest.integration.spec.ts
 src/modules/icrabot/v28-engine/__tests__/uyap-event-ingest.boundary.integration.spec.ts
 src/modules/interest-engine/__tests__/golden-fixture-matrix.db-gated.integration.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.db-gated.integration.spec.ts
+src/modules/interest-engine/orchestration/__tests__/faiz-referans.http.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.db-gated.integration.spec.ts
 src/modules/lawyer/__tests__/office-update-boundary.db-gated.integration.spec.ts
 # O-5: personel yeniden etkinlestirme — yazimsiz create reddi, F01 403, secilen izinler,
@@ -214,6 +216,7 @@ src/modules/case/__tests__/case-open-default-permissions.http.db-gated.integrati
 #   COLLECTION_CURRENCY_MISMATCH); artik dosya para birimindeki tahsilat kaydedilir. Guncel main servis koduyla
 #   11 testin 8'i DUSER (RED kanitlandi). Gecmis kayitlar DUZELTILMEDI.
 src/modules/case/__tests__/case-create-due-currency.http.db-gated.integration.spec.ts
+src/modules/case/fx-claim/__tests__/fx-claim.http.db-gated.integration.spec.ts
 
 # Dosya acilisi — istenen masraf e-postasi GONDERILEMEDIGINDE sonuc, GERCEK HTTP + disposable PostgreSQL + surec ici
 #   sahte SMTP alicisi (yalniz 127.0.0.1; ileti hicbir yere iletilmez). Olculen kusur (main 6681b1d5, gercek tarayici):
@@ -341,6 +344,14 @@ src/modules/claim-item/__tests__/claim-summary-currency.http.db-gated.integratio
 #   sabitler. Duzeltmesiz servis / denetleyici koduyla 15 testin 15'i DUSER (RED kanitlandi; her testte parmak izi
 #   iddialari duzeltmesiz kodla gecer, eklemeli blok / baslik iddialari duser).
 src/modules/template-engine/__tests__/template-totals-currency.http.db-gated.integration.spec.ts
+
+# Faiz orani tek kaynak (owner 25.12.2026): ayni dosyada Word, PDF, XML, UDF, metin, taslak, on izleme ve computeCaseBalance ayni
+#   rate_schedule satirini kullanir; oran yoksa 28 dosya + 9 taslak yolu ayni hatayla durur, iz kalmaz. Duzeltmesiz kodda 17/17 DUSER.
+src/modules/template-engine/__tests__/faiz-orani-tek-kaynak.http.db-gated.integration.spec.ts
+src/modules/interest-engine/__tests__/rate-sync-avans-rows.db-gated.integration.spec.ts
+# R06 faiz: tek yazma yolu (dogrulama, cakisma, tek islem, degismez gecmis) + yukleme betigi varsayilan yazmaz; salt okunur oran listesi ve ayri izinler.
+src/modules/interest-engine/rates/__tests__/rate-schedule-write.db-gated.integration.spec.ts
+src/modules/interest-engine/rates/__tests__/rate-list.http.db-gated.integration.spec.ts
 
 # Y-60 (owner karari 16-A): taslak takip talebinde kayitli muvekkilin tam TCKN / VKN'sini sunucu yazar; yetkisiz kiside alan bos + aciklama,
 #   her istek denetim izinde, izde numara yok. Kimlik hizmeti devre disiyken 10 testin 9'u DUSER.
@@ -556,6 +567,7 @@ src/modules/case/__tests__/case-opening-claim-requests.http.db-gated.integration
 src/modules/case/__tests__/case-lawyer-candidates.http.db-gated.integration.spec.ts
 # Vekalet ucreti hukuki kaynagi (owner K1 13.11.2026): PUT /claim-items yuksek etkili -> K4 onay, yalniz ATTORNEY_FEE (400 + DB CHECK), kiraci siniri; tarihsel aktarimda acik deger tasinir, bos deger NULL, dokum ILAM / BILINMIYOR - gercek HTTP + disposable PostgreSQL.
 src/modules/claim-item/__tests__/claim-item-attorney-fee-basis.http.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-rate-schedule.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-historical-import-attorney-fee-basis.http.db-gated.integration.spec.ts
 # Anaparasiz dosya (owner 13.11.2026 GO-COMPLETE): yalniz ilam vekalet ucreti + yargilama gideri - kanonik gorunum kalem tutarlari, faiz / anapara null, nihai toplam yok; hesap ozetinde aciklayici dokum; anaparali dosya degismez - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-principal-free-balance.http.db-gated.integration.spec.ts
@@ -609,5 +621,7 @@ src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.
 src/modules/report/__tests__/workload.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: raporlar ve sayaclar aktorun gorebildigi dosyalardan uretilir; buro geneli yalniz office.cases.view_all ile.
 src/modules/report/__tests__/report-view-scope.http.db-gated.integration.spec.ts
+# Dosya tutarı tek kaynak: ekran, rapor, kapak, ön izleme, belge ve dışa aktarma aynı sonucu verir ya da nedeniyle durur
+src/modules/report/__tests__/dosya-tutar-tek-kaynak.http.db-gated.integration.spec.ts
 # F05 R03 PR-7 — yetkili yonetim ozeti ve gorev baglantisi.
 src/modules/report/__tests__/work-management.http.db-gated.integration.spec.ts

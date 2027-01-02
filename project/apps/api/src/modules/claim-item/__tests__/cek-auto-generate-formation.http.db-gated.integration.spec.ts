@@ -333,11 +333,22 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
   });
 
   describe('K3-L hesap özeti — kesin tazminat yalnız kalemden (owner kararı 2026-09-28)', () => {
-    /** Hesap özeti (GET /cases/:id/calculation-summary) servis yolu; kanonik bakiye servisi bu grafikte yok → UNAVAILABLE. */
+    /** Hesap özeti (GET /cases/:id/calculation-summary) servis yolu; hesap servisi yerine faizi olmayan asıl alacak satırı. */
+    const canonicalCaseBalance = {
+      computeCaseBalance: async () => ({
+        asOfDate: '2026-09-28', source: 'LEDGER', projections: { costs: {}, ancillaries: {} }, feeProjection: { groups: [] }, overpayments: { held: [], blocked: [] },
+        diagnostics: { fatal: [], assembler: [], payments: [], currency: [], perCurrency: [] },
+        currencyResults: [{
+          currency: 'TRY', grossPrincipal: 12345.67,
+          result: { totalInterest: 0, preEnforcementInterest: 0, postEnforcementInterest: 0, allocations: [], segments: [], finalDebtStates: [{ claimId: 'k', currency: 'TRY', principal: 12345.67, accruedInterest: 0 }] },
+        }],
+      }),
+    };
     const summaryOf = (f: Fixture) => {
       const service = Object.assign(Object.create(CaseService.prototype), {
         prisma: app.get(PrismaService, { strict: false }),
         logger: new Logger('K3L-summary'),
+        canonicalCaseBalance,
       }) as CaseService;
       return service.getCalculationSummary(f.tenantId, f.caseId, '2026-09-28') as Promise<any>;
     };

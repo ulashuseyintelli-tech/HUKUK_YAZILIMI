@@ -116,10 +116,14 @@ interface DraftOptions {
   instruments?: Record<string, unknown>[];
   /** Listede kalem olmasın (kalem formda bekleyecek). */
   withoutListedItem?: boolean;
+  /** Listelenen kalemin faiz alanları. */
+  interest?: Record<string, unknown>;
+  /** Döviz talep biçimi (yalnız dövizli dosya); boş = seçilmemiş. */
+  fxClaimForm?: string;
 }
 
 /** Gönderime hazır müvekkilli taslak (son adım): avukat, müvekkil, borçlu, dosya sorumlusu ve bir fatura kalemi. */
-const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments, withoutListedItem }: DraftOptions) =>
+const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments, withoutListedItem, interest, fxClaimForm = 'FIILI_ODEME_KURU' }: DraftOptions) =>
   window.localStorage.setItem(
     DRAFT_KEY,
     JSON.stringify({
@@ -129,6 +133,8 @@ const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments
         takipTuruId: 'tt-ilamsiz',
         startDate: '2026-09-01',
         currency: caseCurrency,
+        // K-20: dövizli dosyada talep biçimi seçilmeden gönderilemez
+        ...(caseCurrency === 'TRY' ? {} : { fxClaimForm }),
         interestType: 'YASAL',
         interestTypeSelected: true,
       },
@@ -152,6 +158,7 @@ const seedReadyDraft = ({ caseCurrency, itemCurrency = caseCurrency, instruments
                 takipOncesiFaiz: 'YOK',
                 takipSonrasiFaiz: 'YOK',
                 faizsizGerekce: 'test',
+                ...interest,
                 faturaBilgileri: { faturaNo: 'FTR-9', faturaTarihi: '2026-01-05' },
               },
             },
@@ -369,5 +376,46 @@ describe('Sihirbaz son adım — gönderim öncesi metinler', () => {
     expect(push).not.toHaveBeenCalled();
     expect(screen.queryByTestId('listed-claim-items-live-aggregate')).toBeNull();
     expect((document.querySelector('input[type="number"][placeholder="0,00"]') as HTMLInputElement).value).toBe('5000');
+  });
+});
+
+describe('Sihirbaz — döviz talep biçimi (K-20)', () => {
+  it('seçilmemişse dosya oluşturulmaz; Takip Bilgileri adımı açılır, neden yazar ve alan boş görünür', async () => {
+    routeApi();
+    seedReadyDraft({ caseCurrency: 'USD', fxClaimForm: '' });
+    render(<NewCasePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Takibi Oluştur' }));
+    expect(await screen.findByText('Alacak dövizli: döviz talep biçimini seçin.')).toBeTruthy();
+    expect(((await screen.findByLabelText(/Döviz talep biçimi/)) as HTMLSelectElement).value).toBe('');
+    expect((screen.getByLabelText('Kur günü') as HTMLInputElement).value).toBe('');
+    expect(mocked.createCase).not.toHaveBeenCalled();
+  });
+
+  it('istek yalnız yazılan alanları taşır', async () => {
+    await openExpenseModal({ caseCurrency: 'USD', fxClaimForm: 'AYNEN_ODEME' });
+    const body = JSON.parse(JSON.stringify(await submitWith(FOREIGN_SEND)));
+    expect(body.fxClaimForm).toBe('AYNEN_ODEME');
+    for (const key of ['exchangeDate', 'exchangeRateType', 'fxRateType', 'fxRate', 'fxTlEquivalent', 'interestDescription']) expect(body).not.toHaveProperty(key);
+  });
+
+  it('TL dosyada döviz alanı gönderilmez', async () => {
+    await openExpenseModal({ caseCurrency: 'TRY' });
+    const body = JSON.parse(JSON.stringify(await submitWith(TL_BUTTONS[0])));
+    for (const key of ['fxClaimForm', 'exchangeRateType']) expect(body).not.toHaveProperty(key);
+  });
+});
+
+describe('Sihirbaz — kaydedilemeyen faiz seçimi', () => {
+  it.each([
+    ['takip öncesi ve sonrası farklı', { takipOncesiFaiz: 'YASAL', takipSonrasiFaiz: 'TICARI_DEGISEN' }, /farklı faiz türü/],
+    ['sözleşme oranı yazılmamış', { takipOncesiFaiz: 'AKDI', takipSonrasiFaiz: 'AKDI', faizOrani: null }, /geçerli bir oran/],
+  ])('%s: dosya oluşturulmaz, neden ekranda yazar', async (_name, interest, message) => {
+    routeApi();
+    seedReadyDraft({ caseCurrency: 'TRY', interest });
+    render(<NewCasePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Takibi Oluştur' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(expenseModal()).toBeNull();
+    expect(mocked.createCase).not.toHaveBeenCalled();
   });
 });

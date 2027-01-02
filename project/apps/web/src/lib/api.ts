@@ -153,7 +153,9 @@ export interface ClientCaseListRow {
   lastAutoActionAt: string | null;
   lastActionDate: string | null;
   daysUntilPassive: number | null;
-  totalClaim: number;
+  /** Dosyanın para biriminde tek toplam; kalemlerden biri başka para birimindeyse null (bkz. claimTotals). */
+  totalClaim: number | null;
+  claimTotals: Array<{ currency: string; total: number }>;
   totalCollected: number;
   /** Dosyanın para biriminde tek toplam; taleplerden biri başka para birimindeyse null (bkz. expenseTotals). */
   totalExpense: number | null;
@@ -4524,7 +4526,7 @@ export interface CaseDebtReport {
     feeAmount: number;
     attorneyFeeAmount: number;
     otherAmount: number;
-    totalClaim: number;
+    totalClaim: number | null;
   };
   collectionDetails: {
     totalCollected: number;
@@ -4532,13 +4534,14 @@ export interface CaseDebtReport {
     byType: Record<string, number>;
     lastCollectionDate?: string;
   };
+  /** null: hesaplanamadı (0 değildir) */
   balance: {
-    remainingDebt: number;
-    remainingPrincipal: number;
-    remainingInterest: number;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingDebt: number | null;
+    remainingPrincipal: number | null;
+    remainingInterest: number | null;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
   };
   calculationDate: string;
   generatedAt: string;
@@ -4674,18 +4677,20 @@ export interface SummaryResult {
   currency: string;
   sections: SectionResult[];
   totals: {
-    takipTutari: number;
+    takipTutari: number | null;
     icraMasraflari: number;
     vekaletUcreti: number;
-    takipSonrasiFaiz: number;
-    toplamBorc: number;
+    takipSonrasiFaiz: number | null;
+    toplamBorc: number | null;
     toplamTahsilat: number;
-    sonBorc: number;
+    sonBorc: number | null;
   };
+  /** Hesap durduysa boş tutarların nedeni. */
+  unavailableReason?: string;
   alternativeScenarios: Array<{
     rate: number;
     label: string;
-    amount: number;
+    amount: number | null;
   }>;
   items: ClaimItemSummary[];
 }
@@ -4697,13 +4702,13 @@ export interface SectionResult {
   isSubtotal?: boolean;
   isTotal?: boolean;
   lines: LineResult[];
-  sectionTotal: number;
+  sectionTotal: number | null;
 }
 
 export interface LineResult {
   key: string;
   label: string;
-  amount: number;
+  amount: number | null;
   originalAmount?: number;
   collectedAmount?: number;
   remainingAmount?: number;
@@ -4817,7 +4822,8 @@ export interface TemplateData {
   debtors: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; address?: string; role?: string }>;
   claimItems: Array<{ type: string; description: string; amount: number; currency: string; dueDate?: string }>;
   totals: { principal: number; interest: number; fees: number; total: number; currency: string };
-  interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean };
+  /** Faiz türü; oran yalnız kullanıcının yazdığı sabit oranda gönderilir, değişen oranı ve metni sunucu yazar. */
+  interestInfo: { type: string | null; rate?: number | null };
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -6468,11 +6474,13 @@ export interface PaymentPreviewResponseDTO {
     warnings: string[];
   };
   balanceImpact: {
-    currentOutstandingAmount: number;
+    /** null: kalan borç hesaplanamadı (0 değildir); neden `unavailableReason`da. */
+    currentOutstandingAmount: number | null;
     paymentAmount: number;
-    appliedAmount: number;
-    overpaymentAmount: number;
-    projectedOutstandingAmount: number;
+    appliedAmount: number | null;
+    overpaymentAmount: number | null;
+    projectedOutstandingAmount: number | null;
+    unavailableReason?: string;
   };
   distributionPreview: {
     source: PaymentPreviewDistributionSource;

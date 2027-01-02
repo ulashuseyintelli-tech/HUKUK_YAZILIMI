@@ -139,7 +139,7 @@ function makeService(
     persistBalanceDisplay: jest.fn(),
   };
   const caseService = {
-    getCalculationSummary: jest.fn().mockImplementation(async () => {
+    getLegacyCalculationSummary: jest.fn().mockImplementation(async () => {
       if (legacy instanceof Error) throw legacy;
       return legacy;
     }),
@@ -341,7 +341,7 @@ describe('BalanceDisplayShadowDiffService', () => {
 
     const report = await service.compare('tenant-1', 'case-1', '2026-06-24', GENERATED_AT);
 
-    expect(caseService.getCalculationSummary).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-24');
+    expect(caseService.getLegacyCalculationSummary).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-24');
     expect(caseBalance.computeCaseBalance).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-24');
     expect(report).toMatchObject({
       tenantId: 'tenant-1',

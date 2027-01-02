@@ -264,7 +264,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       const res = await get(u.full, `/clients/${client.A}/cases?limit=100`).expect(200);
       const row = (key: string) => res.body.cases.find((item: { id: string }) => item.id === k[key]);
       expect(Object.keys(row('k3')).sort()).toEqual(
-        ['caseDate', 'caseStatus', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'expenseTotals', 'fileNumber', 'hasMultipleCreditors', 'id', 'lastActionDate',
+        ['caseDate', 'caseStatus', 'claimTotals', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'expenseTotals', 'fileNumber', 'hasMultipleCreditors', 'id', 'lastActionDate',
           'lastAutoActionAt', 'principalAmount', 'status', 'totalClaim', 'totalCollected', 'totalExpense', 'updatedAt'],
       );
       expect(row('k3')).toMatchObject({

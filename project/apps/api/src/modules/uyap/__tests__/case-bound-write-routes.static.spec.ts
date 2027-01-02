@@ -273,7 +273,6 @@ const WRITES: Record<string, readonly Entry[]> = {
     ["POST /related-lawsuits/prepare/karsiliksiz-cek", "DOSYA_DISI", "gövdedeki taraf ve çek bilgisinden saf metin; DB okumaz / yazmaz"],
   ],
   "interest-engine/interest-engine.controller.ts": [
-    ["POST /interest-engine/calculate", "KAPILI_ICERDE", "interest-engine/interest-engine.controller.ts::recordCaseVisible"],
     ["POST /interest-engine/preview", "DOSYA_DISI", "gövdedeki tutar / tarih / türden saf önizleme; hesap kaydı yazmaz"],
   ],
   "legal-time-shadow/legal-time-shadow.controller.ts": [["POST /legal-time-shadow/tebligat/:tebligatId/compute", "KAPILI", ""]],

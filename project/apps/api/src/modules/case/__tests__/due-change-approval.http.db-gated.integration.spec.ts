@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { approvedDueIdOf } from '../../../../test/due-create-approval-fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
@@ -118,10 +119,11 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
     officeIds.add(office.id);
     await prisma.rateSchedule.create({
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId: office.id,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2024-01-01T00:00:00.000Z'),
-        validTo: null,
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: '0.120000',
         source: 'MANUAL',
         sourceRef: 'sentetik test oranı',
@@ -428,8 +430,8 @@ describeWithDisposableDb('Due ekleme iki kişi onayına tabidir — HTTP + gerç
 
       expect((await dueRow(dueId))!.type).toBe('KIRA');
       expect(await prisma.claimItem.findUniqueOrThrow({ where: { id: claimBefore.id } })).toEqual(claimBefore); // kaleme ulaşmaz
-      // Etki: eski hesap özeti yalnız "asıl alacak" türündeki Due'ları sayar → değişir (bu yüzden onaya tabidir).
-      expect(Number((await balanceView(f)).summary.asilAlacak)).not.toBe(1000);
+      // Hesap özeti kalemi okuyan motordan gelir: kalem değişmediği için asıl alacak borç raporundaki gibi 1.000 kalır.
+      expect(Number((await balanceView(f)).summary.asilAlacak)).toBe(1000);
       const applied = await prisma.auditLog.findMany({ where: { tenantId: f.tenantId, action: 'CASE_DUE_UPDATE_APPROVED_APPLIED' } });
       expect(applied).toHaveLength(1);
       expect(applied[0]).toMatchObject({ userId: f.onayci.userId });

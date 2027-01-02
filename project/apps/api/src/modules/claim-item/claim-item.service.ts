@@ -17,6 +17,7 @@ import {
   InterestCalculationResult,
 } from './dto/claim-item.dto';
 import { ClaimEngineService } from '../claim-engine/claim-engine.service';
+import { assertKurusAmount } from './claim-amount.validator';
 import { defaultInterestAccrualStatusForItemType, validateInterestAccrualState } from './interest-accrual-policy';
 import { assertAttorneyFeeBasisMatchesItemType, effectiveField } from './attorney-fee-basis';
 import {
@@ -37,6 +38,8 @@ import {
   assertInvoiceClaimItemTypeTransitionAllowed,
 } from './invoice-claim-item.policy';
 import { interestWriteData, normalizeInterestWriteIntent } from './interest-write-admission';
+import { ClaimRateRecordError, parseClaimRateSchedule, parsePaymentConversions } from '../interest-engine/calc-prep/claim-rate-records';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import { type ClaimItemWriteGateResult } from './claim-item-write-gate.service';
 import { ClaimItemWriterRouterService } from './claim-item-writer-router.service';
 import { buildCanonicalWriteEnvelopeV1 } from '../../common/canonical-write-envelope';
@@ -101,7 +104,7 @@ export class ClaimItemService {
       actorUserId,
     );
     const interestAccrualStatus =
-      (normalizedPatch.interestAccrualStatus as string | undefined) ?? defaultInterestAccrualStatusForItemType(dto.itemType);
+      (normalizedPatch.interestAccrualStatus as string | undefined) ?? defaultInterestAccrualStatusForItemType(dto.itemType, dto.attorneyFeeBasis);
     const noInterestExplicitlyRequested = dto.interestAccrualStatus === ('NO_INTEREST' as any);
     validateInterestAccrualState(
       {
@@ -149,6 +152,7 @@ export class ClaimItemService {
   }
 
   async createFromUser(tenantId: string, actorUserId: string, dto: CreateClaimItemDto): Promise<ClaimItemMutationResult> {
+    assertKurusAmount(dto.amount);
     assertInvoiceClaimItemCreateAllowed(dto);
     assertAttorneyFeeBasisMatchesItemType(dto.itemType, dto.attorneyFeeBasis);
 
@@ -303,6 +307,7 @@ export class ClaimItemService {
     const existing = database ? await this.findOneIn(database, tenantId, id) : await this.findOne(tenantId, id);
     assertInvoiceClaimItemTypeTransitionAllowed(existing, dto.itemType);
     this.assertUpdateInvariants(existing, dto);
+    await this.normalizeRateRecords(tenantId, existing, patch, database);
     await this.assertNoActiveLiabilitySelectionForLegacyPatch(tenantId, id, patch, database);
     const currentSnapshot = this.snapshotClaimItem(existing);
     const proposedPatch = this.omitServerDerivedInterestFields(
@@ -1298,6 +1303,48 @@ export class ClaimItemService {
     );
   }
 
+  /**
+   * Oran çizelgesi ve ödeme çevrimi: motorun okuduğu kuralla denetlenir, kanonik biçimde talebe yazılır; boş dizi kaydı
+   * kaldırır. Çevrilecek ödeme aynı dosyanın geçerli bir kaydı olmalıdır.
+   *
+   * <remarks>Çağrıldığı yerler: updateFromUser() → PUT /claim-items/:id</remarks>
+   */
+  private async normalizeRateRecords(tenantId: string, existing: any, patch: Record<string, unknown>, database?: Prisma.TransactionClient): Promise<void> {
+    const currency = String(patch.currency ?? existing.currency);
+    if (currency !== existing.currency && (existing.interestRateSchedule || existing.paymentConversions)) {
+      throw new BadRequestException('Oran çizelgesi ya da ödeme çevrimi yazılı alacağın para birimi değiştirilemez; önce bu kayıtları kaldırın.');
+    }
+    try {
+      if ('interestRateSchedule' in patch) {
+        const rows = parseClaimRateSchedule(patch.interestRateSchedule, currency);
+        patch.interestRateSchedule = rows.length > 0 ? rows : null;
+      }
+      if ('paymentConversions' in patch) {
+        const rows = parsePaymentConversions(patch.paymentConversions, currency);
+        for (const row of rows) {
+          const payment = await this.findCasePayment(database ?? this.prisma, tenantId, existing.caseId, row.paymentId);
+          if (!payment || payment.currency !== row.paymentCurrency) {
+            throw new ClaimRateRecordError(`Çevrilecek ${row.paymentCurrency} ödeme bu dosyada bulunamadı.`);
+          }
+          if (row.rateDate > payment.date) throw new ClaimRateRecordError('Kur günü ödeme gününden sonra olamaz.');
+          row.paymentDate = payment.date;
+          row.paymentAmount = payment.amount;
+        }
+        patch.paymentConversions = rows.length > 0 ? rows : null;
+      }
+    } catch (error) {
+      if (error instanceof ClaimRateRecordError) throw new BadRequestException(error.message);
+      throw error;
+    }
+  }
+
+  private async findCasePayment(db: any, tenantId: string, caseId: string, id: string): Promise<{ currency: string; date: string; amount: number } | null> {
+    const ledger = await db.ledgerEntry.findFirst({ where: { id, tenantId, caseId }, select: { currency: true, amount: true, entryDate: true, effectiveDate: true } });
+    const row = ledger ?? (await db.collection.findFirst({ where: { id, tenantId, caseId, cancelledAt: null }, select: { currency: true, amount: true, date: true } }));
+    if (!row) return null;
+    return { currency: row.currency, amount: Number(row.amount), date: turkeyCalendarDate(ledger ? (row.effectiveDate ?? row.entryDate) : row.date) };
+  }
+
   private assertUpdateInvariants(existing: any, dto: Partial<UpdateClaimItemDto>): void {
     this.assertNoNewOtherAdmission(existing, dto.itemType);
     this.assertAttorneyFeeBasisInvariant(existing, dto);
@@ -1399,6 +1446,8 @@ export class ClaimItemService {
       interestAccrualStatus: item.interestAccrualStatus ?? null,
       interestStartDateProvenance: item.interestStartDateProvenance ?? null,
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
+      interestRateSchedule: item.interestRateSchedule ?? null,
+      paymentConversions: item.paymentConversions ?? null,
       noInterestReason: item.noInterestReason ?? null,
       noInterestConfirmedById: item.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: this.toSnapshotDate(item.noInterestConfirmedAt),

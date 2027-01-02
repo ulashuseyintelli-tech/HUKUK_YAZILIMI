@@ -128,7 +128,11 @@ describeDb('Y-60 — dosyadan üretilen belgelerde müvekkil kimliği (gerçek H
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+        data: {
+          tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 100, demandedAmount: 100, amount: 100, currency: 'TRY',
+          // Denetimli faizsizlik beyanı: belgeler tutarı kalemden okur, faizi bilinmeyen dosyada durur (owner 25.12.2026)
+          interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: users.admin, noInterestConfirmedAt: new Date(),
+        } as never,
       });
       return caseId;
     };

@@ -116,6 +116,27 @@ describe('interest-formula characterization (bugünkü davranış kilidi)', () =
     });
   });
 
+  describe('ondalık hesap (kayan nokta yok)', () => {
+    it('tam yarım kuruş yarım yukarı gider: 36,50 × %9 × 5 / 365 = 0,045 → 0,05', () => {
+      expect(roundMoney(calculateSegmentInterest(36.5, 0.09, 5, 365))).toBe(0.05);
+      expect(calculateTotalInterest([calculateSegmentInterest(36.5, 0.09, 5, 365)], RoundingMode.HALF_UP, RoundingScope.PER_SEGMENT).total).toBe(0.05);
+    });
+
+    it('36,50 ve 73,00 katlarında bütün gün sayılarının yarım kuruşları tam sayı hesabıyla aynıdır', () => {
+      for (const kurus of [3650n, 7300n, 10950n, 1825000n]) {
+        for (const onBinde of [900n, 2400n, 3975n, 4425n]) {
+          for (let gun = 1n; gun <= 400n; gun++) {
+            const pay = kurus * onBinde * gun;
+            const payda = 10000n * 365n;
+            const beklenen = Number((2n * pay + payda) / (2n * payda)) / 100;
+            const bulunan = roundMoney(calculateSegmentInterest(Number(kurus) / 100, Number(onBinde) / 10000, Number(gun), 365));
+            if (bulunan !== beklenen) throw new Error(`${kurus} kr × ${onBinde} × ${gun} gün: ${bulunan}, beklenen ${beklenen}`);
+          }
+        }
+      }
+    });
+  });
+
   describe('calculateTotalInterest — { total, roundingDifference }', () => {
     const segments = [100.123, 200.456, 300.789];
 

@@ -81,7 +81,11 @@ describe("PR-RE2 report passive policy", () => {
         ]),
       },
     };
-    const service = new ReportService(prisma, scopedCollectionService as any, validationGate as any);
+    // Rapor faizi ve kalan borç hesap motorundan gelir; motorun gördüğü 40 TL ödeme anaparaya sayılmıştır
+    const caseBalance = {
+      computeCaseBalance: async () => ({ currencyResults: [{ currency: "TRY", grossPrincipal: 100, result: { totalInterest: 0, interestType: "LEGAL_3095", segments: [], finalDebtStates: [{ claimId: "k1", currency: "TRY", principal: 60, accruedInterest: 0 }], allocations: [{ claimBucketId: "k1", allocations: [{ category: "PRINCIPAL", amountAllocated: 40 }] }] } }], feeProjection: { groups: [] }, asOfDate: "2026-01-31", diagnostics: { perCurrency: [], fatal: [] } }),
+    } as any;
+    const service = new ReportService(prisma, scopedCollectionService as any, validationGate as any, undefined, caseBalance);
 
     const result = await service.getCaseDebtReport("tenant-1", "case-1");
 

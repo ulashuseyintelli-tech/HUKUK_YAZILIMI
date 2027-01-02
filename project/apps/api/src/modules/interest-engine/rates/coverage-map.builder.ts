@@ -12,7 +12,7 @@
  */
 
 import { RateEntry } from './rate-entry.entity';
-import { DateRange } from '../types/common.types';
+import { ratePeriods, rateRowOn } from './rate-selection';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // COVERAGE MAP TYPES
@@ -92,69 +92,34 @@ export class CoverageMapBuilder {
       };
     }
 
-    // Sort rates by validFrom
-    const sortedRates = [...rates].sort((a, b) => 
-      a.validFrom.localeCompare(b.validFrom)
-    );
+    // Seçim kuralı türe göre uygulanır: bir türün süresi dolan satırı başka türün satırıyla karışmaz. validTo dahildir.
+    const byType = new Map<string, RateEntry[]>();
+    for (const rate of rates) byType.set(rate.interestType, [...(byType.get(rate.interestType) ?? []), rate]);
+    const groups = [...byType.values()];
 
+    // Her türün boşluklarının kesişimi: o gün için hiçbir türde geçerli satır yok
     const gaps: RateGap[] = [];
+    for (const period of ratePeriods(startDate, endDate, rates)) {
+      if (groups.some((group) => rateRowOn(period.from, group))) continue;
+      const last = gaps[gaps.length - 1];
+      if (last && last.to === period.from) {
+        last.to = period.toExclusive;
+        last.days = this.calculateDays(last.from, last.to);
+      } else {
+        gaps.push({ from: period.from, to: period.toExclusive, days: this.calculateDays(period.from, period.toExclusive) });
+      }
+    }
+    let coveredDays = totalDays - gaps.reduce((sum, gap) => sum + gap.days, 0);
+
+    // Çakışma yalnız aynı türde aranır
     const overlaps: RateOverlap[] = [];
-    let coveredDays = 0;
-    let currentDate = startDate;
-
-    // Detect gaps and calculate coverage
-    for (const rate of sortedRates) {
-      const rateStart = rate.validFrom > startDate ? rate.validFrom : startDate;
-      const rateEnd = rate.validTo 
-        ? (rate.validTo < endDate ? rate.validTo : endDate)
-        : endDate;
-
-      // Check for gap before this rate
-      if (rateStart > currentDate) {
-        const gapDays = this.calculateDays(currentDate, rateStart);
-        if (gapDays > 0) {
-          gaps.push({
-            from: currentDate,
-            to: rateStart,
-            days: gapDays,
-          });
+    for (const group of groups) {
+      const sorted = [...group].sort((x, y) => x.validFrom.localeCompare(y.validFrom));
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const [current, next] = [sorted[i], sorted[i + 1]];
+        if (next.validFrom < endDate && (current.validTo == null || current.validTo >= next.validFrom)) {
+          overlaps.push({ date: next.validFrom, entries: [current.id, next.id] });
         }
-      }
-
-      // Calculate covered days for this rate
-      if (rateEnd > currentDate) {
-        const effectiveStart = rateStart > currentDate ? rateStart : currentDate;
-        const segmentDays = this.calculateDays(effectiveStart, rateEnd);
-        coveredDays += Math.max(0, segmentDays);
-        currentDate = rateEnd;
-      }
-    }
-
-    // Check for gap after last rate
-    if (currentDate < endDate) {
-      const gapDays = this.calculateDays(currentDate, endDate);
-      if (gapDays > 0) {
-        gaps.push({
-          from: currentDate,
-          to: endDate,
-          days: gapDays,
-        });
-      }
-    }
-
-    // Detect overlaps
-    for (let i = 0; i < sortedRates.length - 1; i++) {
-      const current = sortedRates[i];
-      const next = sortedRates[i + 1];
-      
-      const currentEnd = current.validTo || endDate;
-      
-      // If current rate ends after next rate starts, there's an overlap
-      if (currentEnd > next.validFrom) {
-        overlaps.push({
-          date: next.validFrom,
-          entries: [current.id, next.id],
-        });
       }
     }
 

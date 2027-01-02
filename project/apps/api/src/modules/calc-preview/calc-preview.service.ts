@@ -30,6 +30,7 @@
  * @see .kiro/specs/explainable-policy-preview - Phase 6A
  */
 
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
@@ -693,10 +694,12 @@ export class CalcPreviewService {
           message: 'startDate and endDate are required for interest calculation',
         });
       } else {
-        const startDate = new Date(request.startDate);
-        const endDate = new Date(request.endDate);
+        const startDate = toTurkeyCalendarDay(String(request.startDate));
+        const endDate = toTurkeyCalendarDay(String(request.endDate));
         
-        if (startDate >= endDate) {
+        if (!startDate || !endDate) {
+          errors.push({ domain: 'validation', code: 'INVALID_DATES', message: 'startDate and endDate must be existing calendar days' });
+        } else if (startDate >= endDate) {
           errors.push({
             domain: 'validation',
             code: 'INVALID_DATE_RANGE',

@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Loader2, Check, Plus, X, AlertTriangle, Calculator, TrendingUp, Receipt, Banknote, FileCheck, Calendar, XCircle, Info, Search, Users, Building2, Landmark, Edit2, Trash2, Phone, Mail, AlertCircle, Settings } from "lucide-react";
 import { ProfessionalClaimItemForm } from "@/components/claim-item";
+import { FxClaimFields } from "@/components/case/FxClaimFields";
+import { EMPTY_FX_CLAIM, fxClaimGap, fxClaimPayload } from "@/lib/fx-claim";
 import { assertCaseClaimDraftCurrencies, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
 import { api } from "@/lib/api";
@@ -25,7 +27,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
 import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
-import { buildUiInterestWriteIntent, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
+import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
@@ -158,19 +160,6 @@ const KALEM_TURU_LABELS: Record<string, string> = {
   BSMV: "BSMV",
   KKDF: "KKDF",
   DIGER: "Diğer",
-};
-
-// Faiz oranları (2024 güncel)
-// NOT: YASAL faiz dönemsel hesaplanmalı (2006-2024: %9, 2024+: %24)
-// Bu sabitler sadece referans içindir, gerçek hesaplama backend'de yapılır
-const FAIZ_ORANLARI: Record<string, number> = {
-  TICARI: 48,
-  TICARI_2007_ONCESI: 57,
-  YASAL: 24, // 2024 sonrası oran, 2024 öncesi %9
-  BANKA_TL: 50,
-  KAMU_BANKA_TL: 45,
-  KAMU_BANKA_USD: 5,
-  KAMU_BANKA_EUR: 4,
 };
 
 interface Lawyer { 
@@ -327,6 +316,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
           item.takipOncesiFaiz as UiInterestTypeCode,
           item.faizOrani,
           item.faizsizGerekce,
+          item.takipSonrasiFaiz as UiInterestTypeCode | undefined,
         );
     // Açılış beyanları: yalnız kullanıcının açıkça girdiği bilgi. "Faiz işler" beyanı varsa kaleme açılışta faiz
     // başlangıç / bitiş tarihi YAZILMAZ (beyan edilen başlangıç onaya gider; onay beklenirken başka tarih hesaba girmesin).
@@ -509,10 +499,10 @@ export default function NewCasePage() {
     currency: "TRY" as "TRY" | "USD" | "EUR" | "GBP" | "CHF",
     // K3-L KP-2 (owner kararı 2026-10-01): yeni dosyada faiz türü KULLANICI seçmeden atanmaz (sessiz YASAL yok). Belge/akış
     // önerisi ayrı tutulur; kullanıcı seçimi `interestTypeSelected` ile işaretlenir (taslakta ayırt edilir).
-    interestType: "" as "" | "YASAL" | "TICARI" | "SABIT", interestDescription: "",
+    interestType: "" as "" | "YASAL" | "TICARI" | "SABIT",
     interestTypeSuggestion: "" as "" | "YASAL" | "TICARI" | "SABIT", interestTypeSelected: false,
     nafakaStartDate: "", monthlyNafakaAmount: "",
-    exchangeDate: "", exchangeRateType: "ODEME_TARIHI" as "TAKIP_TARIHI" | "ODEME_TARIHI",
+    ...EMPTY_FX_CLAIM, // K-20: döviz talep biçimi ve kur günü kendiliğinden seçilmez
     // Yeni lookup alanları
     takipTuruId: "", asamaId: "", riskId: "", durumEtiketiId: "",
     mahiyetTipiId: "", mahiyetKodu: "",
@@ -580,6 +570,8 @@ export default function NewCasePage() {
       return instruments;
     }
   }, [instruments, claimDraftItems]);
+  // Listeye alınmış asıl alacak (evraklar dahil); döviz karşılığı bununla karşılaştırılır
+  const draftPrincipal = [...dues.filter((due) => due.type === "PRINCIPAL"), ...caseOpenInstruments].reduce((sum, row) => sum + Number(row.amount || 0), 0);
   const cekFormationAvailable = isCheckPenaltyFormationAvailable({ instrumentsToCreate: caseOpenInstruments });
   const caseOpenCekPreviewRequest = useMemo(
     () => (cekFormationAvailable ? buildCaseOpenCekPreviewRequest(caseOpenInstruments, submitCaseDebtors) : null),
@@ -1619,7 +1611,7 @@ export default function NewCasePage() {
         applyClaimDraftItems([...claimDraftItems, entry]);
       }
     } catch (classificationError) {
-      if (classificationError instanceof ClaimKalemTuruValidationError) {
+      if (classificationError instanceof ClaimKalemTuruValidationError || classificationError instanceof InterestSelectionError) {
         setError(classificationError.message);
         return;
       }
@@ -1818,6 +1810,13 @@ export default function NewCasePage() {
       return;
     }
 
+    const fxClaimError = caseData.currency !== "TRY" ? fxClaimGap(caseData, draftPrincipal) : null;
+    if (fxClaimError) {
+      setError(fxClaimError);
+      setCurrentStep(1);
+      return;
+    }
+
     // Backend'e gönderilecek subCategory değerini hesapla
     const backendSubCategory = mapSubCategoryToBackend(caseData.subCategory);
 
@@ -1866,6 +1865,7 @@ export default function NewCasePage() {
       manualInstruments = claimItemsToManualInstruments(effClaimItems, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
     } catch (classificationError) {
       if (classificationError instanceof ClaimKalemTuruValidationError
+        || classificationError instanceof InterestSelectionError
         || (classificationError instanceof Error && classificationError.message === CASE_CLAIM_CURRENCY_MESSAGE)) {
         setError(classificationError.message);
         return;
@@ -1985,7 +1985,7 @@ export default function NewCasePage() {
         hasArticle4Request: caseData.hasArticle4Request, subCategory: backendSubCategory, currency: caseData.currency,
         interestType: caseData.interestType || undefined, nafakaStartDate: caseData.nafakaStartDate || undefined,
         monthlyNafakaAmount: caseData.monthlyNafakaAmount ? parseFloat(caseData.monthlyNafakaAmount) : undefined,
-        exchangeDate: caseData.exchangeDate || undefined, exchangeRateType: caseData.exchangeRateType,
+        ...(caseData.currency !== "TRY" ? fxClaimPayload(caseData) : {}),
         // Yeni lookup alanları
         takipTuruId: caseData.takipTuruId || undefined, asamaId: caseData.asamaId || undefined,
         riskId: caseData.riskId || undefined,
@@ -2222,7 +2222,7 @@ export default function NewCasePage() {
               <DocumentSourceSelector onSelect={handleDocumentSourceSelect} onSkip={() => { setShowDocumentSelector(false); setShowWizard(false); }} onPoaScan={handlePoaScan} />
             ) : wizardResult ? (
               <WizardResultCard result={wizardResult} onAccept={() => {
-                setCaseData(prev => ({ ...prev, subCategory: wizardResult.subCategory, currency: wizardResult.currency as any, interestTypeSuggestion: wizardResult.interestRateType === "DEGISKEN" ? "YASAL" : "SABIT", interestDescription: wizardResult.interestDescription }));
+                setCaseData(prev => ({ ...prev, subCategory: wizardResult.subCategory, currency: wizardResult.currency as any, interestTypeSuggestion: wizardResult.interestRateType === "DEGISKEN" ? "YASAL" : "SABIT" }));
                 setWizardResult(null); if (selectedForm) setCurrentStep(1);
               }} onRestart={() => { setWizardResult(null); setShowWizard(true); }} />
             ) : showWizard && documentSource === "ILAM" ? (
@@ -2258,7 +2258,6 @@ export default function NewCasePage() {
                   subCategory: result.subCategory, 
                   currency: result.currency as any, 
                   interestTypeSuggestion: result.interestRateType === "DEGISKEN" ? "YASAL" : "SABIT", 
-                  interestDescription: result.interestDescription,
                   takipTuruId: takipTuru?.id || prev.takipTuruId,
                   mahiyetTipiId: mahiyet?.id || prev.mahiyetTipiId,
                   mahiyetKodu: mahiyetKodu,
@@ -2301,9 +2300,6 @@ export default function NewCasePage() {
                     mahiyetKodu: mahiyetCode,
                     subCategory: isCek ? "CEK" : "SENET",
                     interestTypeSuggestion: "TICARI", // K3-L KP-2: kambiyo için ÖNERİ (kullanıcı seçer)
-                    interestDescription: isCek 
-                      ? "Çek bedeline takip tarihinden itibaren ticari faiz işletilmesini talep ederiz."
-                      : "Senet bedeline vade tarihinden itibaren ticari faiz işletilmesini talep ederiz.",
                   }));
                   
                   // Çek için otomatik alacak kalemleri oluştur (ana para + %10 tazminat)
@@ -2441,6 +2437,29 @@ export default function NewCasePage() {
                   </p>
                 )}
               </div>
+            </div>
+            <div className="p-2 bg-gray-50 rounded-lg">
+              <label htmlFor="case-currency" className="block text-xs font-medium mb-0.5">Alacağın para birimi</label>
+              <select
+                id="case-currency"
+                value={caseData.currency}
+                onChange={(e) => {
+                  const currency = e.target.value as typeof caseData.currency;
+                  setCaseData(prev => ({
+                    ...prev,
+                    currency,
+                    subCategory: currency === "TRY"
+                      ? (prev.subCategory === "DOVIZ" ? "GENEL" : prev.subCategory)
+                      : (prev.subCategory === "GENEL" ? "DOVIZ" : prev.subCategory),
+                  }));
+                }}
+                className="w-full max-w-xs rounded border px-2 py-1.5 text-xs outline-none focus:border-primary"
+              >
+                {["TRY", "USD", "EUR", "GBP", "CHF"].map(code => <option key={code} value={code}>{code === "TRY" ? "TRY (Türk Lirası)" : code}</option>)}
+              </select>
+              {caseData.currency !== "TRY" && (
+                <FxClaimFields value={caseData} currency={caseData.currency} principal={draftPrincipal} onChange={(patch) => setCaseData(prev => ({ ...prev, ...patch }))} />
+              )}
             </div>
             <div className="p-2 bg-gray-50 rounded-lg">
               <h3 className="text-xs font-semibold mb-2">İcra Dairesi</h3>

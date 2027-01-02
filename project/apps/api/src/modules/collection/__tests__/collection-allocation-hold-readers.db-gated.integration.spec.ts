@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AiService } from '../../ai/ai.service';
 import { AuditService } from '../../audit/audit.service';
@@ -72,9 +73,11 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       undefined,
       new AuditService(prisma as any),
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
+      canonicalBalance(), // kapak hesabı ve kapanış kontrolü kalan borcu motordan okur
     );
   const caseService = () => Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
-  const reports = () => new ReportService(prisma as any, collections(), {} as any);
+  // Rapor kalan borcu hesap motorundan okur: 10.000 asıl + 1.000 çek tazminatı − mahsup edilen; bekletilen tahsilat düşmez
+  const reports = () => new ReportService(prisma as any, collections(), {} as any, undefined, canonicalBalance());
   const clientCari = () => new ClientSettlementReadService(prisma as any);
   const recommendations = () =>
     new DistributionRecommendationService(
@@ -82,7 +85,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       { getEligibility: async () => ({ eligibleExpenseRequests: [] }) } as any,
       { getActiveForCaseClient: async () => null } as any,
     );
-  const ai = () => new AiService(prisma as any, { get: () => undefined } as any);
+  const ai = () => new AiService(prisma as any, { get: () => undefined } as any, canonicalBalance());
   const canonicalBalance = () =>
     new CaseBalanceService(
       prisma as never,
@@ -108,10 +111,11 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
       await prisma.office.create({ data: { id: tenantId, tenantId, name: `K3L D1 ${label}` } as never });
       await prisma.rateSchedule.create({
         data: {
+          ...SENTETIK_DOGRULAMA,
           tenantId,
           interestType: 'LEGAL_3095',
           validFrom: new Date('2020-01-01'),
-          validTo: null,
+          validTo: SENTETIK_ORAN_SONU,
           annualRate: 0.24,
           source: 'MANUAL',
           versionHash: `k3l-d1-${suffix}`,
@@ -155,7 +159,9 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
                 interestStartDate: new Date('2026-01-01T00:00:00.000Z'),
                 interestStartDateProvenance: 'DOCUMENT_DUE_DATE' as const,
               }
-            : { interestAccrualStatus: 'NO_INTEREST' as const }),
+            : { interestAccrualStatus: 'NO_INTEREST' as const, noInterestReason: 'sentetik', noInterestConfirmedById: 'sentetik', noInterestConfirmedAt: new Date('2026-01-01T00:00:00.000Z') }),
+          // Günü yazılmamış fer'i, kayıttan önceki ödemeyle bakiyeyi durdurur; bu test bekletmeyi sınar
+          ...(itemType === 'CHECK_PENALTY' ? { issueDate: new Date('2026-01-01T00:00:00.000Z') } : {}),
           isAllDebtorsLiable: restrictedTo === null,
           liableDebtorIds: restrictedTo ?? [],
           sortOrder,
@@ -243,7 +249,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const debtorBalances = await caseService().getDebtorLedgerBalances(f.tenantId, f.caseId);
     const cari = await clientCari().getClientAccountingSummary(f.tenantId, f.clientId, 'TRY');
     const aiCase = await (ai() as any).getCaseWithDetails(f.tenantId, f.caseId);
-    const prompt = (ai() as any).buildSuggestionPrompt(aiCase) as string;
+    const prompt = (ai() as any).buildSuggestionPrompt(aiCase, await (ai() as any).readDebt(f.tenantId, aiCase)) as string;
     const fragmentAgg = await prisma.collection.aggregate({
       where: { caseId: f.caseId, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
       _sum: { amount: true },
@@ -310,15 +316,15 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const f = await fixture('held');
     const allocatedId = await pay(f, 500, f.cirantaCd.id);
     const before = await readAll(f);
-    expect(before.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 9500 });
+    expect(before.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 10500 });
 
     const heldId = await pay(f, 1500); // hesabına ödeme yapılan borçlu belirsiz → mahsup bekletilir
     expect((await prisma.collection.findUniqueOrThrow({ where: { id: heldId } })).status).toBe('CONFIRMED');
     const held = await readAll(f);
 
     // Rapor / kapak hesabı / kapanış / finans özeti / dosya listesi: bekletilen 1.500 borçtan DÜŞMEDİ
-    expect(held.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 1500, allocationHeldCount: 1, remainingDebt: 9500 });
-    expect(held.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 1500, remainingDebt: 9500 });
+    expect(held.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 1500, allocationHeldCount: 1, remainingDebt: 10500 });
+    expect(held.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 1500, remainingDebt: 10500 });
     expect(held.completion).toEqual({ canClose: false, allocationHeldAmount: 1500 });
     expect(held.finance).toEqual({ totalCollections: 500, mahsubuBekleyenTahsilat: 1500, channelTotal: 500 });
     expect(held.listTotalCollected).toBe(500);
@@ -339,7 +345,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     // Yapay zekâ istemi
     expect(held.prompt).toContain('- Tahsil Edilen: 500 TL');
     expect(held.prompt).toContain('- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): 1500 TL');
-    expect(held.prompt).toContain('- Kalan Borç: 9500 TL');
+    expect(held.prompt).toContain('- Kalan Borç: 10500 TL');
     // Kanonik bakiye: bekletme ayrı raporlanır (borç tutarı etkisi ayrı testte, faiz işleyen fikstürle)
     expect(held.canonical.holds).toEqual([{ collectionId: heldId, amount: 1500 }]);
     // Defterler: bekletilen tahsilat için defter kaydı / mahsup / fazla ödeme YOK
@@ -378,8 +384,8 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     expect(result).toMatchObject({ status: 'RELEASED', replayed: false, allocatedAmount: 1500, heldOverpaymentAmount: 0 });
     const done = await readAll(f);
 
-    expect(done.report).toEqual({ totalCollected: 2000, collectionCount: 2, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 8000 });
-    expect(done.cover).toEqual({ totalCollected: 2000, allocationHeldAmount: 0, remainingDebt: 8000 });
+    expect(done.report).toEqual({ totalCollected: 2000, collectionCount: 2, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 9000 });
+    expect(done.cover).toEqual({ totalCollected: 2000, allocationHeldAmount: 0, remainingDebt: 9000 });
     expect(done.completion).toEqual({ canClose: false, allocationHeldAmount: 0 });
     expect(done.finance).toEqual({ totalCollections: 2000, mahsubuBekleyenTahsilat: 0, channelTotal: 2000 });
     expect(done.listTotalCollected).toBe(2000);
@@ -398,7 +404,7 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     });
     expect(done.prompt).toContain('- Tahsil Edilen: 2000 TL');
     expect(done.prompt).toContain('- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): 0 TL');
-    expect(done.prompt).toContain('- Kalan Borç: 8000 TL');
+    expect(done.prompt).toContain('- Kalan Borç: 9000 TL');
     // Defterler: tahsilat başına TEK defter ödemesi; mahsup toplamı = tahsilat toplamı
     expect(done.books).toEqual({
       claimCollected: 2000,
@@ -513,8 +519,8 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
     const heldId = await pay(f, 1500);
     await cancel(f, heldId);
     const heldCancelled = await readAll(f);
-    expect(heldCancelled.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 9500 });
-    expect(heldCancelled.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 0, remainingDebt: 9500 });
+    expect(heldCancelled.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 10500 });
+    expect(heldCancelled.cover).toEqual({ totalCollected: 500, allocationHeldAmount: 0, remainingDebt: 10500 });
     expect(heldCancelled.finance).toEqual({ totalCollections: 500, mahsubuBekleyenTahsilat: 0, channelTotal: 500 });
     expect(heldCancelled.listTotalCollected).toBe(500);
     expect(heldCancelled.cari).toMatchObject({ debtorCollection: 500, allocationHeld: 0, pendingDistributionExcludingHeld: 500 });
@@ -523,10 +529,10 @@ describeWithDisposableDb('K3-L bekletilen tahsilat okuyucuları — D1/D2 (dispo
 
     const secondId = await pay(f, 700);
     await complete(f, secondId, f.kesideciCd.id);
-    expect((await readAll(f)).report).toMatchObject({ totalCollected: 1200, allocationHeldAmount: 0, remainingDebt: 8800 });
+    expect((await readAll(f)).report).toMatchObject({ totalCollected: 1200, allocationHeldAmount: 0, remainingDebt: 9800 });
     await cancel(f, secondId);
     const completedCancelled = await readAll(f);
-    expect(completedCancelled.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 9500 });
+    expect(completedCancelled.report).toEqual({ totalCollected: 500, collectionCount: 1, allocationHeldAmount: 0, allocationHeldCount: 0, remainingDebt: 10500 });
     expect(completedCancelled.finance).toEqual({ totalCollections: 500, mahsubuBekleyenTahsilat: 0, channelTotal: 500 });
     expect(completedCancelled.listTotalCollected).toBe(500);
     expect(completedCancelled.books.claimCollected).toBe(500);

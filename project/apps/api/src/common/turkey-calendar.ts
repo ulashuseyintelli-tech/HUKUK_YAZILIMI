@@ -28,6 +28,11 @@ const DAY_PARTS = new Intl.DateTimeFormat('en-US', {
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+const isExistingDay = (day: string): boolean => {
+  const probe = new Date(`${day}T00:00:00.000Z`);
+  return !Number.isNaN(probe.getTime()) && probe.toISOString().slice(0, 10) === day;
+};
+
 /** Verilen ANIN Türkiye takvimindeki günü (YYYY-MM-DD). Geçersiz an → RangeError (sessiz yedek yok). */
 export function turkeyCalendarDate(instant: Date): string {
   if (!(instant instanceof Date) || Number.isNaN(instant.getTime())) {
@@ -55,9 +60,10 @@ export function turkeyToday(now: Date = new Date()): string {
 export function toTurkeyCalendarDay(value: string): string | null {
   const trimmed = value.trim();
   if (ISO_DAY.test(trimmed)) {
-    const probe = new Date(`${trimmed}T00:00:00.000Z`);
-    return !Number.isNaN(probe.getTime()) && probe.toISOString().slice(0, 10) === trimmed ? trimmed : null;
+    return isExistingDay(trimmed) ? trimmed : null;
   }
+  // Saatli girdide de olmayan gün (2026-02-30T…) ileri kaydırılmaz
+  if (ISO_DAY.test(trimmed.slice(0, 10)) && !isExistingDay(trimmed.slice(0, 10))) return null;
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? null : turkeyCalendarDate(parsed);
 }

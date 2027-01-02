@@ -201,7 +201,7 @@ function makeService(
     persistBalanceDisplay: jest.fn(),
   };
   const caseService = {
-    getCalculationSummary: jest.fn().mockImplementation(async () => {
+    getLegacyCalculationSummary: jest.fn().mockImplementation(async () => {
       if (legacy instanceof Error) throw legacy;
       return legacy;
     }),

@@ -13,7 +13,7 @@ const baseClient = {
 
 function build(clientOver: Record<string, unknown>) {
   const caseRecord = {
-    id: 'case-1', tenantId: 't1', fileNumber: '2026/7', executionOffice: null,
+    id: 'case-1', tenantId: 't1', fileNumber: '2026/7', caseDate: new Date('2026-07-01'), executionOffice: null,
     caseClients: [{ client: { ...baseClient, ...clientOver } }],
     lawyers: [],
     debtors: [{ debtor: { id: 'd1', type: 'INDIVIDUAL', name: 'Borçlu', tckn: '22222222220', debtorAddresses: [] } }],

@@ -126,7 +126,6 @@ export const ACTIVE_UYAP_EXPORTER_MODELS = [
     ],
     ambiguousLegacyMappings: [
       'TEMERRUT -> LEGAL_3095',
-      'TICARI -> TTK_1530',
       'BANKA_MEVDUAT/KAMU_BANKASI -> currency-and-term-specific rich code unknown',
     ],
     silentFallbackCode: 'FAIZT00003',
@@ -210,7 +209,7 @@ const NUMERIC_LEGACY_MAPPING: Record<string, { code: string; semantic: string }>
 
 const FAIZT_LEGACY_MAPPING: Record<string, { code: string; semantic: string }> = {
   YASAL: { code: 'FAIZT00002', semantic: 'LEGAL_3095' },
-  TICARI: { code: 'FAIZT00017', semantic: 'TTK_1530' },
+  TICARI: { code: 'FAIZT00007', semantic: 'COMMERCIAL_AVANS_3095_2_2' },
   AVANS: { code: 'FAIZT00007', semantic: 'COMMERCIAL_AVANS_3095_2_2' },
   TEMERRUT: { code: 'FAIZT00002', semantic: 'LEGAL_3095' },
   BANKA_MEVDUAT: { code: 'FAIZT00011', semantic: 'MEVDUAT_TL_BANKALARCA_SHORT' },

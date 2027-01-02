@@ -11,6 +11,8 @@ import type { SyntheticDiagnosticOptions } from './scenario-diagnostic-runner';
 import { mapPayments, hasFatalPaymentMapDiagnostic } from '../calc-prep/payment-mapper';
 import type { CollectionRow, LedgerPaymentRow } from '../calc-prep/payment-mapper';
 import { groupByCurrency } from '../calc-prep/currency-grouper';
+import { applyPaymentConversions } from '../orchestration/payment-conversion';
+import { findUncoveredRateBuckets } from '../calc-prep/rate-coverage';
 import { buildCaseBalanceFeeProjection } from '../orchestration/case-balance-fee-projection';
 import { toCaseBalanceDisplay } from '../orchestration/case-balance-display';
 import type { CaseBalanceResult } from '../orchestration/case-balance.service';
@@ -216,10 +218,23 @@ export function runGoldenScenarioUnit(
       a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
     const paymentsInScope = pay.payments.filter((payment) => payment.date <= asOfDate);
     const paymentsAfterAsOf = pay.payments.filter((payment) => payment.date > asOfDate).map(toOut).sort(byDateThenId);
-    const grouped = groupByCurrency(calculationBuckets(def), paymentsInScope);
+    const allBuckets = calculationBuckets(def);
+    // Servisle aynı: çevrilemeyen döviz ödemesi olan dosyada asıl alacak bakiyesi durur
+    const { stopCode } = applyPaymentConversions({
+      payments: paymentsInScope,
+      records: [],
+      principalCurrencies: allBuckets.map((bucket) => bucket.currency),
+      components: [],
+    });
+    const uncovered = findUncoveredRateBuckets(allBuckets, ratesFor(allBuckets, opts.annualRate ?? 0.24, asOfDate), asOfDate);
+    const uncoveredCurrencies = new Set(uncovered.map((bucket) => bucket.currency));
+    const stopped = allBuckets.filter((bucket) => stopCode || uncoveredCurrencies.has(bucket.currency));
+    const carried = new Map<string, number>();
+    for (const bucket of stopped) carried.set(bucket.currency, (carried.get(bucket.currency) ?? 0) + bucket.amount);
+    const grouped = groupByCurrency(allBuckets.filter((bucket) => !stopped.includes(bucket)), paymentsInScope);
     const currencyResults: CaseBalanceResult['currencyResults'] = [];
     const perCurrency: CaseBalanceResult['diagnostics']['perCurrency'] = [];
-    const hasNoBuckets = grouped.groups.some((group) => group.blockedReason == null && group.buckets.length === 0);
+    const hasNoBuckets = grouped.groups.some((group) => group.blockedReason == null && group.buckets.length === 0 && !carried.has(group.currency));
     const invalidCurrencyCodes = [...new Set(
       grouped.diagnostics
         .map((diagnostic) => diagnostic.code)
@@ -232,6 +247,7 @@ export function runGoldenScenarioUnit(
         currencyResults.push({ currency: group.currency, result: null, skippedReason: 'INVALID_CURRENCY', grossPrincipal });
         continue;
       }
+      if (carried.has(group.currency)) continue;
       if (group.buckets.length === 0) {
         currencyResults.push({ currency: group.currency, result: null, skippedReason: 'NO_BUCKETS', grossPrincipal: 0 });
         continue;
@@ -266,7 +282,12 @@ export function runGoldenScenarioUnit(
       }
     }
 
-    const fatalCodes = [...invalidCurrencyCodes, ...(hasNoBuckets ? ['NO_BUCKETS'] : [])];
+    for (const [currency, unsimulatedPrincipal] of carried) {
+      currencyResults.push({ currency, result: null, skippedReason: 'INTEREST_UNRESOLVED', grossPrincipal: 0, unsimulatedPrincipal });
+    }
+    currencyResults.sort((a, b) => (a.currency < b.currency ? -1 : 1));
+
+    const fatalCodes = [...invalidCurrencyCodes, ...(hasNoBuckets ? ['NO_BUCKETS'] : []), ...(stopped.length > 0 ? ['INTEREST_UNRESOLVED'] : [])];
     balance = {
       asOfDate: def.domainInput.asOfDate,
       source: pay.source,
@@ -290,6 +311,14 @@ export function runGoldenScenarioUnit(
       },
       overpayments: { held: [], blocked: [] },
       allocationHolds: [],
+      ...(stopped.length > 0
+        ? {
+            unsimulatedPrincipals: stopped.map((bucket) => ({
+              claimItemId: bucket.id, amount: bucket.amount, currency: bucket.currency,
+              kind: 'UNRESOLVED' as const, reasonCode: stopCode ?? 'RATE_COVERAGE_MISSING' as const, accruedInterest: null,
+            })),
+          }
+        : {}),
       ...(paymentsAfterAsOf.length > 0 ? { paymentsAfterAsOf } : {}),
       paymentsInScope: paymentsInScope.map(toOut).sort(byDateThenId),
     };

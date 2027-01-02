@@ -115,7 +115,11 @@ export const ADR014_PR9_GOLDEN_FIXTURE_MATRIX: readonly ScenarioDefinition[] = [
     domainInput: {
       claimBuckets: [
         fixedClaim('pr9-07-claim-try'),
-        fixedClaim('pr9-07-claim-usd', { amount: 500, currency: 'USD' }),
+        fixedClaim('pr9-07-claim-usd', {
+          amount: 500,
+          currency: 'USD',
+          rateSchedule: [{ id: 'AKDI-2026-06-01', kind: 'AKDI', validFrom: '2026-06-01', validTo: null, annualRate: 0.365, source: 'Akdi faiz: Sentetik sözleşme m.4' }],
+        }),
       ],
       payments: [
         scenarioPayment({ id: 'pr9-07-payment-try', date: '2026-06-11', amount: 20, currency: 'TRY' }),
@@ -135,18 +139,18 @@ export const ADR014_PR9_GOLDEN_FIXTURE_MATRIX: readonly ScenarioDefinition[] = [
   }),
   defineScenario({
     id: 'pr9-08-currency-mismatch',
-    title: 'Cross-currency payment is not attached to another claim group',
+    title: 'Cross-currency payment without a recorded rate stops the claim balance',
     domainInput: {
       claimBuckets: [fixedClaim('pr9-08-claim')],
       payments: [scenarioPayment({ id: 'pr9-08-payment-usd', date: '2026-06-11', amount: 20, currency: 'USD' })],
       asOfDate: '2026-06-21',
     },
     expected: {
-      perCurrencyStatus: { TRY: 'OK', USD: 'SKIPPED' },
-      blockerCodes: ['CURRENCY_MISMATCH', 'NO_BUCKETS'],
+      perCurrencyStatus: { TRY: 'SKIPPED', USD: 'SKIPPED' },
+      blockerCodes: ['CURRENCY_MISMATCH', 'INTEREST_UNRESOLVED', 'NO_BUCKETS'],
       authority: 'UNSAFE_FOR_PRIMARY_DISPLAY',
       snapshotStatus: 'BLOCKED',
-      golden: { readinessBlockerCodes: ['NO_BUCKETS', 'CURRENCY_INTEGRITY'] },
+      golden: { readinessBlockerCodes: ['NO_BUCKETS', 'INTEREST_BASE', 'CURRENCY_INTEGRITY'] },
     },
     persistenceIntent: { tenantSetup: 'SINGLE', currency: 'TRY' },
   }),
@@ -208,16 +212,17 @@ export const ADR014_PR9_GOLDEN_FIXTURE_MATRIX: readonly ScenarioDefinition[] = [
         id: 'pr9-11-claim',
         amount: 1_000,
         currency: 'TRY',
-        startDate: '2026-06-01',
+        // Kayıtlı oranlar 2020'den başlar: dönemin tamamı oransız
+        startDate: '2019-06-01',
         interestType: InterestTypeCode.LEGAL_3095,
         costs: { [AncillaryType.HARC]: 5 },
       })],
       payments: [],
-      asOfDate: '2026-05-31',
+      asOfDate: '2019-06-30',
     },
     expected: {
       perCurrencyStatus: { TRY: 'SKIPPED' },
-      blockerCodes: ['ENGINE_ERROR'],
+      blockerCodes: ['INTEREST_UNRESOLVED'],
       authority: 'UNSAFE_FOR_PRIMARY_DISPLAY',
       snapshotStatus: 'BLOCKED',
       golden: { readinessBlockerCodes: ['INTEREST_BASE'] },

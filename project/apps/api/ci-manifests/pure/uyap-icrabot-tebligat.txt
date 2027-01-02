@@ -202,7 +202,9 @@ src/modules/tebligat/service-occurrence/__tests__/service-occurrence-recorded.re
 src/modules/tebligat/service-occurrence/__tests__/service-occurrence.service.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper.debtor-role-mapping.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper-creditor-address.spec.ts
+src/modules/uyap-export/__tests__/uyap-case-mapper.faiz-turu.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper.kisi-turu-ortak-vekil.spec.ts
+src/modules/uyap-export/__tests__/uyap-export-claim-rows.spec.ts
 src/modules/uyap-export/__tests__/uyap-export-passive-policy.spec.ts
 src/modules/uyap-export/__tests__/uyap-export.gercek-kisi-ad-soyad.spec.ts
 src/modules/uyap-export/projection/__tests__/batch-faizt-readiness.contract.spec.ts

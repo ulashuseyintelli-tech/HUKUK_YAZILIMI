@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { FileText, Calculator, Loader2, Download, Search } from "lucide-react";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface CaseDebtReportData {
   caseInfo: {
@@ -19,16 +20,18 @@ interface CaseDebtReportData {
   claimDetails: {
     principalAmount: number;
     currency: string;
-    interestAmount: number;
+    /** Hesaplanamadıysa null (0 değil); neden interestUnavailableReason'dadır */
+    interestAmount: number | null;
+    interestUnavailableReason?: string;
     interestRate?: number;
     interestType?: string;
     interestStartDate?: string;
     interestEndDate: string;
-    expenseAmount: number;
-    feeAmount: number;
-    attorneyFeeAmount: number;
-    otherAmount: number;
-    totalClaim: number;
+    expenseAmount: number | null;
+    feeAmount: number | null;
+    attorneyFeeAmount: number | null;
+    otherAmount: number | null;
+    totalClaim: number | null;
   };
   collectionDetails: {
     totalCollected: number;
@@ -40,13 +43,16 @@ interface CaseDebtReportData {
     allocationHeldCount?: number;
   };
   balance: {
-    remainingDebt: number;
-    remainingPrincipal: number;
-    remainingInterest: number;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingDebt: number | null;
+    remainingPrincipal: number | null;
+    remainingInterest: number | null;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
+    remainingOther?: number | null;
   };
+  /** Raporun para birimi dışındaki borçlar; üstteki toplamlara dahil değildir */
+  otherCurrencies?: { currency: string; totalClaim: number | null; remainingDebt: number | null; totalCollected: number; reason?: string }[];
   calculationDate: string;
   generatedAt: string;
 }
@@ -78,13 +84,6 @@ export function CaseDebtReport() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const formatCurrency = (amount: number, currency = "TRY") => {
-    return new Intl.NumberFormat("tr-TR", {
-      style: "currency",
-      currency,
-    }).format(amount);
   };
 
   const formatDate = (dateStr: string) => {
@@ -183,6 +182,11 @@ export function CaseDebtReport() {
           {/* Alacak Kalemleri */}
           <div className="bg-white rounded-xl border p-6">
             <h4 className="font-semibold mb-4">Alacak Kalemleri</h4>
+            {report.claimDetails.interestUnavailableReason && (
+              <p role="alert" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                {report.claimDetails.interestUnavailableReason}
+              </p>
+            )}
             <div className="space-y-3">
               <div className="flex justify-between py-2 border-b">
                 <span>Ana Para</span>
@@ -195,7 +199,7 @@ export function CaseDebtReport() {
                   <span>Faiz</span>
                   {report.claimDetails.interestRate && (
                     <span className="text-sm text-muted-foreground ml-2">
-                      (%{report.claimDetails.interestRate} {report.claimDetails.interestType})
+                      (%{report.claimDetails.interestRate} {reportInterestTypeLabel(report.claimDetails.interestType)})
                     </span>
                   )}
                 </div>
@@ -221,6 +225,12 @@ export function CaseDebtReport() {
                   {formatCurrency(report.claimDetails.attorneyFeeAmount, report.claimDetails.currency)}
                 </span>
               </div>
+              {Number(report.claimDetails.otherAmount ?? 0) > 0 && (
+                <div className="flex justify-between py-2 border-b" data-testid="case-debt-other">
+                  <span>Diğer yan alacaklar</span>
+                  <span className="font-medium">{formatCurrency(report.claimDetails.otherAmount, report.claimDetails.currency)}</span>
+                </div>
+              )}
               <div className="flex justify-between py-2 bg-primary/10 rounded px-2">
                 <span className="font-semibold">Toplam Alacak</span>
                 <span className="font-bold text-primary">
@@ -286,9 +296,43 @@ export function CaseDebtReport() {
                   <span>Kalan Masraf</span>
                   <span>{formatCurrency(report.balance.remainingExpense, report.claimDetails.currency)}</span>
                 </div>
+                <div className="flex justify-between">
+                  <span>Kalan Harç</span>
+                  <span>{formatCurrency(report.balance.remainingFee, report.claimDetails.currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Kalan Vekalet Ücreti</span>
+                  <span>{formatCurrency(report.balance.remainingAttorneyFee, report.claimDetails.currency)}</span>
+                </div>
+                {Number(report.balance.remainingOther ?? 0) > 0 && (
+                  <div className="flex justify-between" data-testid="case-debt-remaining-other">
+                    <span>Kalan diğer yan alacak</span>
+                    <span>{formatCurrency(report.balance.remainingOther ?? null, report.claimDetails.currency)}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
+
+          {/* Başka para birimindeki borçlar */}
+          {(report.otherCurrencies ?? []).map((row) => (
+            <div key={row.currency} className="bg-white rounded-xl border p-6 space-y-2 text-sm" data-testid={`case-debt-currency-${row.currency}`}>
+              <h4 className="font-semibold">{row.currency} borcu (yukarıdaki toplamlara dahil değildir)</h4>
+              {row.reason && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">{row.reason}</p>}
+              <div className="flex justify-between">
+                <span>Toplam Alacak</span>
+                <span>{formatCurrency(row.totalClaim, row.currency)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Toplam Tahsilat</span>
+                <span>{formatCurrency(row.totalCollected, row.currency)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Kalan Borç</span>
+                <span>{formatCurrency(row.remainingDebt, row.currency)}</span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

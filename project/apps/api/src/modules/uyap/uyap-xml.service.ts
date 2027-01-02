@@ -6,6 +6,11 @@ import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients, xmlCommentText } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
 import { create } from 'xmlbuilder2';
+import { turkeyToday } from '../../common/turkey-calendar';
+import { filingDayOf } from '../interest-engine/orchestration/claim-item-input';
+import { RateProviderService } from '../interest-engine/rates/rate-provider.service';
+import { filingInterestStartOf, requireFilingInterest, type FilingInterestStart } from '../template-engine/filing-claims';
+import { isTemplateEligibleClaimItem } from '../template-engine/template-case-classification';
 import { DebtorRole } from '@prisma/client';
 import {
   resolveDormantNumericInterestProjection,
@@ -480,6 +485,7 @@ export class UyapXmlService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    @Optional() private readonly rateProvider: RateProviderService = new RateProviderService(prisma),
   ) {}
 
   /**
@@ -778,6 +784,7 @@ export class UyapXmlService {
           } 
         },
         claimItems: true,
+        dues: true, // kalem kaydı olmayan eski dosyada faiz oranı kapısı
         formType: true,
         mahiyetTipi: true,
       },
@@ -790,6 +797,7 @@ export class UyapXmlService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
+    await requireFilingInterest(this.prisma, this.rateProvider, tenantId, caseRecord); // kimlik erişim izinden önce
 
     // Takip türü ve yolunu belirle
     const { dosyaTipi, takipTuru, takipYolu, takipSekli, mahiyetKodu } = 
@@ -846,7 +854,7 @@ export class UyapXmlService {
     }));
 
     // Alacak kalemleri
-    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
+    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord, filingInterestStartOf(caseRecord));
 
     // Çek/Senet bilgileri
     let cekler: UyapCek[] | undefined;
@@ -872,7 +880,7 @@ export class UyapXmlService {
       takipSekli,
       mahiyetKodu,
       birimKodu: caseRecord.executionOffice?.uyapCode || caseRecord.uyapBirimKodu || '',
-      takipTarihi: caseRecord.caseDate?.toISOString().split('T')[0] || new Date().toISOString().split('T')[0],
+      takipTarihi: filingDayOf(caseRecord.caseDate) ?? turkeyToday(), // hesap motoru ve belgelerle aynı gün
       paraBirimi: UYAP_PARA_BIRIMLERI[caseRecord.currency as keyof typeof UYAP_PARA_BIRIMLERI]?.kod || 'TL',
       taraflar,
       vekiller: vekiller.length > 0 ? vekiller : undefined,
@@ -1056,17 +1064,18 @@ export class UyapXmlService {
     return mapping[role];
   }
 
-  private buildAlacakKalemleri(caseRecord: any): UyapAlacakKalemi[] {
+  private buildAlacakKalemleri(caseRecord: any, interestStartOf?: FilingInterestStart): UyapAlacakKalemi[] {
     const kalemleri: UyapAlacakKalemi[] = [];
     let siraNo = 1;
 
-    // ClaimItems'dan
-    for (const ci of caseRecord.claimItems || []) {
-      const faiz = this.projectClaimItemInterest(ci);
+    // ClaimItems'dan: takip talebine giren kalemler, talep tutarıyla (iptal / feragat edilen kalem yazılmaz)
+    const recorded = caseRecord.claimItems || [];
+    for (const ci of recorded.filter(isTemplateEligibleClaimItem)) {
+      const faiz = this.projectClaimItemInterest(ci, interestStartOf);
       kalemleri.push({
         siraNo: siraNo++,
         aciklama: ci.description || 'Alacak',
-        tutar: Number(ci.amount) || 0,
+        tutar: Number(ci.demandedAmount ?? ci.amount) || 0,
         paraBirimi: UYAP_PARA_BIRIMLERI[ci.currency as keyof typeof UYAP_PARA_BIRIMLERI]?.kod || 'TL',
         vadeTarihi: ci.dueDate?.toISOString().split('T')[0],
         faiz,
@@ -1074,7 +1083,7 @@ export class UyapXmlService {
     }
 
     // Eğer alacak kalemi yoksa, principalAmount'tan oluştur
-    if (kalemleri.length === 0 && caseRecord.principalAmount) {
+    if (recorded.length === 0 && caseRecord.principalAmount) {
       if (caseRecord.interestType || caseRecord.interestRate) {
         throw this.projectionFailure({
           ok: false,
@@ -1091,21 +1100,23 @@ export class UyapXmlService {
         aciklama: 'Asıl Alacak',
         tutar: Number(caseRecord.principalAmount),
         paraBirimi: UYAP_PARA_BIRIMLERI[caseRecord.currency as keyof typeof UYAP_PARA_BIRIMLERI]?.kod || 'TL',
-        vadeTarihi: caseRecord.startDate?.toISOString().split('T')[0],
+        vadeTarihi: filingDayOf(caseRecord.startDate) ?? undefined,
       });
     }
 
     return kalemleri;
   }
 
-  private projectClaimItemInterest(claimItem: any): UyapFaiz | undefined {
+  private projectClaimItemInterest(claimItem: any, interestStartOf?: FilingInterestStart): UyapFaiz | undefined {
+    // Talepte istenen başlangıç takip talebinin kuralındandır; dayanağı takip tarihi olan kalemde gün takip günüdür
+    const interestStart = interestStartOf?.(claimItem) ?? claimItem.interestStartDate ?? null;
     const result = resolveDormantNumericInterestProjection({
       claimItemId: claimItem.id,
       interestAccrualStatus: claimItem.interestAccrualStatus,
       interestTypeCode: claimItem.interestTypeCode ?? null,
       legacyInterestType: claimItem.interestType ?? null,
       interestRate: claimItem.interestRate ?? null,
-      interestStartDate: claimItem.interestStartDate ?? null,
+      interestStartDate: interestStart,
       interestStartDateProvenance: claimItem.interestStartDateProvenance ?? null,
     });
 

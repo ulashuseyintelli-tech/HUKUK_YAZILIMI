@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
-import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { exportedClaims, type ExportedClaimRow } from './uyap-export-claim-rows';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -24,7 +24,6 @@ import {
   Client,
   ClientAddress,
   Debtor,
-  Due,
   CaseType,
   ExecutionPath,
   DebtorRole,
@@ -64,10 +63,14 @@ export class UyapCaseMapperService {
    */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - UyapCaseMapperService.mapCasesToETakipDosyasi() → UYAP e-takip dosyası üretimi
+  /// - Testler (tek dosya); toplu üretim mapCasesToETakipDosyasi() aynı iki adımı kullanır
   /// </remarks>
-  // Y-60 (16-A): alacaklı numarası yalnız görevli kişiye tam; ötekine maskeli + not (aktör yoksa maskeli).
   async mapCaseToTakipTalebi(caseId: string, tenantId: string, actorUserId?: string): Promise<UyapTakipTalebi> {
+    return this.toTakipTalebi(await this.readExportableCase(caseId, tenantId), tenantId, actorUserId);
+  }
+
+  /** Dosyayı okur ve üretilemeyecekse durur; hiçbir iz yazmaz. */
+  private async readExportableCase(caseId: string, tenantId: string) {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
@@ -121,12 +124,26 @@ export class UyapCaseMapperService {
       });
     }
 
+    // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
+    // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
+    // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) DEĞİŞMEDİ. Due satırı olmayan
+    // kalemler de eklenir.
+    const alacakKalemleri = this.mapDuesToAlacakKalemleri(exportedClaims(caseData));
+    return { caseData, takipTuru, alacakKalemleri };
+  }
+
+  // Y-60 (16-A): alacaklı numarası yalnız görevli kişiye tam; ötekine maskeli + not (aktör yoksa maskeli).
+  private async toTakipTalebi(
+    { caseData, takipTuru, alacakKalemleri }: Awaited<ReturnType<UyapCaseMapperService['readExportableCase']>>,
+    tenantId: string,
+    actorUserId?: string,
+  ): Promise<UyapTakipTalebi> {
     // Tarafları oluştur
     const taraflar: UyapTaraf[] = [];
 
     // Alacaklı (müvekkil) - caseClients üzerinden
     const { clients: creditorClients, notice: kimlikNotu } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.caseClients.flatMap((cc) => (cc.client ? [cc.client] : [])),
+      this.prisma, this.auditService, tenantId, caseData.id, caseData.caseClients.flatMap((cc) => (cc.client ? [cc.client] : [])),
       (client) => [this.mapClientToTaraf(client, 'ALACAKLI').kisi.kimlikNo],
       { actorUserId, document: 'UYAP_E_TAKIP_DISA_AKTARIM', format: 'XML' },
     );
@@ -139,13 +156,6 @@ export class UyapCaseMapperService {
       const rol = this.mapDebtorRole(cd.role);
       taraflar.push(this.mapDebtorToTaraf(cd.debtor, rol));
     }
-
-    // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
-    // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
-    // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) ve faiz bloğu koşulu DEĞİŞMEDİ.
-    const alacakKalemleri = this.mapDuesToAlacakKalemleri(
-      overlayDuesWithCanonicalItems(caseData.dues, caseData.claimItems, { caseId }).dues,
-    );
 
     // Çek/Senet bilgileri - claimItems üzerinden
     const cekler: UyapCekBilgisi[] = [];
@@ -197,12 +207,11 @@ export class UyapCaseMapperService {
     tenantId: string,
     actorUserId?: string,
   ): Promise<UyapETakipDosyasi> {
+    // Bütün dosyalar kimlik erişim izi yazılmadan ÖNCE denetlenir: biri durursa XML de iz de oluşmaz
+    const exportable: Array<Awaited<ReturnType<UyapCaseMapperService['readExportableCase']>>> = [];
+    for (const caseId of caseIds) exportable.push(await this.readExportableCase(caseId, tenantId));
     const takipTalepleri: UyapTakipTalebi[] = [];
-
-    for (const caseId of caseIds) {
-      const talep = await this.mapCaseToTakipTalebi(caseId, tenantId, actorUserId);
-      takipTalepleri.push(talep);
-    }
+    for (const row of exportable) takipTalepleri.push(await this.toTakipTalebi(row, tenantId, actorUserId));
 
     // Ortak vekiller: dışa aktarılan dosyaların HER BİRİNİN dosya ekibindeki etkin avukatlar (F02 kabul UB-8)
     const ortakVekiller = await this.getOrtakVekiller(caseIds, tenantId);
@@ -346,7 +355,7 @@ export class UyapCaseMapperService {
   /**
    * Due listesini UYAP AlacakKalemi formatına dönüştür
    */
-  private mapDuesToAlacakKalemleri(dues: Due[]): UyapAlacakKalemi[] {
+  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[]): UyapAlacakKalemi[] {
     return dues.map((due) => {
       const kalem: UyapAlacakKalemi = {
         tur: this.mapDueType(due.type),
@@ -356,9 +365,10 @@ export class UyapCaseMapperService {
       };
 
       // Faiz bilgisi ekle
-      if (due.interestType && due.interestStartDate) {
+      const baslangicTarihi = due.interestStart ?? due.interestStartDate?.toISOString().split('T')[0];
+      if (due.interestType && baslangicTarihi && !due.noInterest) {
         kalem.faiz = {
-          baslangicTarihi: due.interestStartDate.toISOString().split('T')[0],
+          baslangicTarihi,
           faizTuruKodu: this.mapInterestTypeToCode(due.interestType),
           faizTuruAciklama: this.getInterestTypeDescription(due.interestType),
           faizOrani: due.interestRate ? Number(due.interestRate) : undefined,
@@ -432,7 +442,7 @@ export class UyapCaseMapperService {
   private mapInterestTypeToCode(interestType: string): string {
     const codeMap: Record<string, string> = {
       YASAL: 'FAIZT00002',
-      TICARI: 'FAIZT00017',
+      TICARI: 'FAIZT00007', // 3095 md. 2/2 avans: hesap motoru ve belgeyle aynı tür (UYAP_INTEREST_CROSSWALK)
       AVANS: 'FAIZT00007',
       TEMERRUT: 'FAIZT00002',
       BANKA_MEVDUAT: 'FAIZT00011',
@@ -451,7 +461,7 @@ export class UyapCaseMapperService {
   private getInterestTypeDescription(interestType: string): string {
     const descMap: Record<string, string> = {
       YASAL: 'Adi Kanuni Faiz',
-      TICARI: 'TTK 1530. Madde Temerrüt Faizi',
+      TICARI: 'Reeskont Avans',
       AVANS: 'Reeskont Avans',
       TEMERRUT: 'Adi Kanuni Faiz',
       BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',

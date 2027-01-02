@@ -26,7 +26,6 @@ import {
   Calculator,
   FileText,
   Loader2,
-  RefreshCw,
   Percent,
   Receipt,
   Scale,
@@ -320,34 +319,6 @@ export function ClaimItemPanel({
     });
   };
 
-  const handleRecalculateInterest = async () => {
-    setActionError(null);
-    setStaleNotice(null);
-    setApprovalNotice(null);
-
-    // PR-2A1: ANAHTAR gerçek endpoint sözleşmesinden türer —
-    // `POST /claim-items/case/:caseId/recalculate-interest` DOSYA kapsamlıdır,
-    // kalem kimliği taşımaz. Bu yüzden anahtar da dosya bazlıdır; kalem kimliği
-    // eklemek aynı dosya için eşzamanlı çift hesaplamaya izin verirdi.
-    await rowLock.run(`claim-item:interest:${caseId}`, async () => {
-      const outcome = await runMutation({
-        mutate: () => api.post(`/claim-items/case/${caseId}/recalculate-interest`),
-        // Sonuç YALNIZ sunucudan yeniden okunarak gösterilir; yerel faiz değeri
-        // ASLA uydurulmaz. Başarısızlıkta eski değerler olduğu gibi kalır.
-        refresh: () => loadData({ propagateError: true }),
-        failureMessage: 'Faiz yeniden hesaplanamadı. Mevcut değerler DEĞİŞMEDİ.',
-        staleMessage: 'Faiz YENİDEN HESAPLANDI, ancak liste yenilenemedi.',
-      });
-
-      if (!rowLock.isMounted()) return;
-      if (outcome.status === 'FAILED') {
-        setActionError(outcome.error.message);
-        return;
-      }
-      if (outcome.status === 'SUCCESS_STALE') setStaleNotice(outcome.stale);
-    });
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center py-12">
@@ -486,7 +457,7 @@ export function ClaimItemPanel({
         </div>
       )}
 
-      {/* Aksiyon Butonları — PR-5a: readOnly'de TÜMÜYLE gizli (mutation + deprecated recalculate/add-interest uçları). */}
+      {/* Aksiyon Butonları — PR-5a: readOnly'de TÜMÜYLE gizli (mutation uçları). */}
       {!readOnly && (
       <div className="flex flex-wrap gap-2">
         <button
@@ -523,13 +494,6 @@ export function ClaimItemPanel({
         >
           <Scale className="h-4 w-4" />
           Vekalet Ücreti
-        </button>
-        <button
-          onClick={handleRecalculateInterest}
-          className="flex items-center gap-2 px-3 py-2 border rounded-lg hover:bg-gray-50 text-sm ml-auto"
-        >
-          <RefreshCw className="h-4 w-4" />
-          Faizleri Yeniden Hesapla
         </button>
       </div>
       )}

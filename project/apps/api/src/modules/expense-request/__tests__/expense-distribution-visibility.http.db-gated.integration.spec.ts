@@ -15,6 +15,7 @@ import { LawyerRank, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { AutomationModule } from '../../automation/automation.module';
@@ -121,6 +122,7 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
     for (const tenantId of tenants) {
       await prisma.approvalDelegation.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [tenantId]);
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -136,6 +138,7 @@ describeWithDisposableDb('F06 R03 PR-5 — dağıtım kararı görünürlüğü 
     tenants.push(tenantId);
     await prisma.tenant.create({ data: { id: tenantId, name: `CI PR5 ${label}`, slug: tenantId } });
     const { id: officeId } = await prisma.office.create({ data: { tenantId, name: 'Sentetik büro' } });
+    await sentetikOranSatirlari(prisma, tenantId);
     const fx: OfficeFixture = { tenantId, ids: {}, person: {}, clientId: '', caseId: '' };
     for (const spec of [{ key: 'ADMIN', role: 'ADMIN' as const }, ...accounts]) {
       const user = await prisma.user.create({

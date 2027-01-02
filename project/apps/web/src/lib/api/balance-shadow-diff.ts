@@ -51,7 +51,7 @@ export interface ShadowReceipts {
   unappliedPaymentAmount: number | null;
   notAppliedAmount: number | null;
   afterAsOfExcludedAmount: number;
-  appliedScope: 'PRINCIPAL_AND_INTEREST_ONLY';
+  appliedScope: 'COSTS_INTEREST_AND_PRINCIPAL';
   appliedUnavailableReason?: string;
 }
 

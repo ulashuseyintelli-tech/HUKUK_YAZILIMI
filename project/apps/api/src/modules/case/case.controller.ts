@@ -41,6 +41,7 @@ import { GuidedOpenObserveService } from "../permission-diagnostics/guided-open-
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { getRequestId } from "../../common/request-id.middleware";
 import { turkeyToday } from "../../common/turkey-calendar";
+import { calendarDayInput } from "../../common/calendar-day-input";
 import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
@@ -952,7 +953,7 @@ export class CaseController {
     @Query("date") date?: string
   ) {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (UTC günü değil)
-    const calculationDate = date || turkeyToday();
+    const calculationDate = calendarDayInput(date) ?? turkeyToday();
     return this.caseService.getCalculationSummary(tenantId, id, calculationDate);
   }
 

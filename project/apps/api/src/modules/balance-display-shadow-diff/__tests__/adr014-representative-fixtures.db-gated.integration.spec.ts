@@ -33,6 +33,7 @@ jest.mock('pdf-poppler', () => ({
 import { randomUUID } from 'crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU } from '../../../../test/sentetik-oran-satirlari';
 import { Adr014ShadowEvidenceRunnerModule } from '../../../scripts/adr014-shadow-evidence-runner.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { BalanceDisplayShadowDiffService } from '../balance-display-shadow-diff.service';
@@ -107,9 +108,11 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
     await prisma.office.create({ data: { id: tenantId, tenantId, name: 'ADR014 fikstur ofis' } });
     await prisma.rateSchedule.create({
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2020-01-01T00:00:00.000Z'),
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: LEGAL_RATE,
         source: 'MANUAL',
         versionHash: `adr014fx-${suffix}`,
@@ -222,7 +225,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       );
 
       const caseService = moduleRef.get(CaseService, { strict: false });
-      const legacy: any = await caseService.getCalculationSummary(s.tenantId, s.caseId, AS_OF);
+      const legacy: any = await caseService.getLegacyCalculationSummary(s.tenantId, s.caseId, AS_OF);
       // Legacy aynı anaparayı ve aynı AKTİF ödemeyi görür (önceki fikstür artefaktları giderildi).
       expect(legacy.asilAlacak).toBe(PRINCIPAL);
       expect(legacy.toplamTahsilat).toBe(expected(scenario).paid);

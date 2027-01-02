@@ -23,7 +23,7 @@ const unsupported = (): ApprovalSummaryResult => ({ kind: "unsafe", fields: [], 
 
 class UnknownValue extends Error {}
 
-type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer";
+type Kind = "text" | "date" | "number" | "status" | "provenance" | "attorneyFeeBasis" | "interestTypeCode" | "interestType" | "confirmer" | "rateSchedule" | "conversions";
 
 /** Özetlenebilen alanlar (sıra = gösterim sırası). Listede olmayan alan → unsafe. */
 const FIELDS: { key: string; label: string; kind: Kind }[] = [
@@ -35,6 +35,8 @@ const FIELDS: { key: string; label: string; kind: Kind }[] = [
   { key: "interestStartDateProvenance", label: "Faiz başlangıcının dayanağı", kind: "provenance" },
   { key: "interestEndDate", label: "Faiz bitişi", kind: "date" },
   { key: "interestRate", label: "Faiz oranı (%)", kind: "number" },
+  { key: "interestRateSchedule", label: "Oran çizelgesi", kind: "rateSchedule" },
+  { key: "paymentConversions", label: "Ödeme kuru", kind: "conversions" },
   { key: "noInterestReason", label: "Faiz işlememe gerekçesi", kind: "text" },
   { key: "noInterestConfirmedById", label: "Faizsizliği teyit eden", kind: "confirmer" },
   { key: "dueDate", label: "Vade tarihi", kind: "date" },
@@ -53,6 +55,31 @@ function datePart(value: unknown): string {
   return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
+const RATE_KIND_LABELS: Record<string, string> = { AKDI: "Akdi faiz", TEMERRUT: "Temerrüt faizi", DOVIZ_BANKA: "Banka yazısı" };
+
+const trDay = (value: unknown): string => datePart(value).split("-").reverse().join(".");
+const trNumber = (value: unknown): string => {
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new UnknownValue();
+  return String(value).replace(".", ",");
+};
+
+/** Oran çizelgesi / ödeme kuru satırları: her satır kaynağıyla, eksiksiz. Beklenmeyen biçim → unsafe. */
+function recordRows(kind: "rateSchedule" | "conversions", value: unknown): string {
+  if (!Array.isArray(value)) throw new UnknownValue();
+  return value
+    .map((row) => {
+      if (!isRecord(row) || typeof row.sourceReference !== "string" || !row.sourceReference.trim()) throw new UnknownValue();
+      if (kind === "rateSchedule") {
+        const label = RATE_KIND_LABELS[String(row.kind)];
+        if (!label) throw new UnknownValue();
+        return `${label} ${trDay(row.validFrom)} – ${isEmpty(row.validTo) ? "bitiş yok" : trDay(row.validTo)}: %${trNumber(row.annualRatePercent)} (${row.sourceReference})`;
+      }
+      if (typeof row.paymentCurrency !== "string") throw new UnknownValue();
+      return `${trDay(row.paymentDate)} günlü ${trNumber(row.paymentAmount)} ${row.paymentCurrency} ödeme: ${trDay(row.rateDate)} kuru ${trNumber(row.rate)} (${row.sourceReference})`;
+    })
+    .join("; ");
+}
+
 /** Karşılaştırma anahtarı: aynı anlamdaki iki değer aynı anahtarı verir (ör. tarih saat kısmı, "24" ile 24). */
 function comparable(kind: Kind, value: unknown): string {
   if (isEmpty(value)) return "";
@@ -62,6 +89,7 @@ function comparable(kind: Kind, value: unknown): string {
     if (!Number.isFinite(n)) throw new UnknownValue();
     return String(n);
   }
+  if (kind === "rateSchedule" || kind === "conversions") return recordRows(kind, value);
   if (typeof value !== "string") throw new UnknownValue();
   return value;
 }
@@ -105,6 +133,9 @@ function display(kind: Kind, value: unknown): string {
       if (!label || label === value) throw new UnknownValue();
       return label;
     }
+    case "rateSchedule":
+    case "conversions":
+      return recordRows(kind, value);
     case "confirmer":
       // Sunucu bu alanı talep edenin hesabıyla doldurur (faizsizlik beyanı); kimlik gösterilmez.
       return "Talep eden";

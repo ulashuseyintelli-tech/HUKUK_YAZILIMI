@@ -1,3 +1,4 @@
+import { requireCalendarDay } from '../../common/calendar-day-input';
 import { systemCompletion } from '../task/task-history';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { ClientStatementLineType, Prisma } from '@prisma/client';
@@ -288,6 +289,8 @@ export class ClientStatementNativeService {
   }
 
   private period(input: { periodStart: string; periodEnd: string }) {
+    requireCalendarDay(input.periodStart);
+    requireCalendarDay(input.periodEnd);
     const start = new Date(input.periodStart), end = new Date(input.periodEnd);
     if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start > end) throw new BadRequestException('Geçersiz dönem');
     return { start, end };

@@ -76,9 +76,39 @@ export const ClaimBucketSchema = z.object({
   dayCountBasis: z.union([z.literal(365), z.literal(360)]).default(365),
   priority: z.number().int().optional(),
   ibrazTarihi: z.string().regex(isoDateRegex).optional(),
+  /** Mahsup sırasında "eski borç" günü; faiz başlangıcı takip ya da kur gününe alınmışsa alacağın asıl başlangıcı. */
+  priorityDate: z.string().regex(isoDateRegex).optional(),
   vadeTarihi: z.string().regex(isoDateRegex).optional(),
   fixedRate: z.number().min(0).max(1).optional(),
   metadata: z.record(z.unknown()).optional(),
+  /** Faizin bittiği gün (HARİÇ); boşsa hesap gününe kadar işler. */
+  endDate: z.string().regex(isoDateRegex).optional(),
+  /**
+   * Faiz işlemeyen kova: bakiyeye ve mahsuba girer, segment ve oran üretmez. Değer nedendir (sessiz sıfır değil):
+   * faiz istenmiyor / faizi hesap gününden sonra başlıyor / kayıtlı işlemiş faiz / fer'ide faiz dayanağı yok.
+   */
+  nonAccruing: z
+    .enum(['NO_INTEREST_DECLARED', 'STARTS_AFTER_AS_OF', 'RECORDED_INTEREST', 'NO_INTEREST_BASIS'])
+    .optional(),
+  /** Alacağın hangi bölümü; verilmezse asıl alacak. `amount` o bölümün tutarıdır. */
+  component: z.enum(['PRINCIPAL', 'COST', 'ANCILLARY', 'RECORDED_INTEREST']).optional(),
+  /** COST / ANCILLARY kovasında tür. */
+  componentCode: z.nativeEnum(AncillaryType).optional(),
+  /** Bölümün borca girdiği gün; daha önceki ödeme bu bölüme mahsup edilmez. */
+  bornOn: z.string().regex(isoDateRegex).optional(),
+  /** Alacağa bağlı, kaynağı yazılı oran çizelgesi (kesir). Kural: calc-prep/rate-coverage.ts. */
+  rateSchedule: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        kind: z.enum(['AKDI', 'TEMERRUT', 'DOVIZ_BANKA']),
+        validFrom: z.string().regex(isoDateRegex),
+        validTo: z.string().regex(isoDateRegex).nullable().optional(),
+        annualRate: z.number().positive(),
+        source: z.string().min(1),
+      }),
+    )
+    .optional(),
   // Strategy selection hint
   claimType: z.string().optional(), // e.g., 'CEK', 'BONO', 'POLICE', 'KIRA', etc.
   // PR-X1: cost-inclusive balance — masraf (costs) ve fer'i (ancillaries) slotları.
@@ -94,11 +124,19 @@ export const SegmentSchema = z.object({
   days: z.number().int().nonnegative(),
   rate: z.number().min(0).max(1),
   rateId: z.string().min(1),
+  /** Aynı oranla birleşen birden çok oran satırı varsa hepsi (ilki `rateId`). */
+  rateIds: z.array(z.string().min(1)).optional(),
   rateSource: z.string(),
   principal: z.number().nonnegative(),
   segmentInterest: z.number().nonnegative(),
   phase: z.enum(['PRE_ENFORCEMENT', 'POST_ENFORCEMENT']).optional(),
   dayCountRule: z.string().optional(),
+  /** Sözleşme çizelgesinden gelen oranın niteliği. */
+  rateKind: z.enum(['AKDI', 'TEMERRUT']).optional(),
+  /** Matrahın ait olduğu bölüm; yoksa asıl alacak. */
+  component: z.enum(['PRINCIPAL', 'COST', 'ANCILLARY', 'RECORDED_INTEREST']).optional(),
+  /** Bu döneme ait uyarılar (sade Türkçe). */
+  warnings: z.array(z.string()).optional(),
 });
 
 export const PaymentSchema = z.object({

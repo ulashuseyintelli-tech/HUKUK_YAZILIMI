@@ -1570,6 +1570,12 @@ model Case {
   // Döviz Alacağı Bilgileri
   exchangeDate     DateTime? // Kur tarihi (döviz alacağı için)
   exchangeRateType String? // "TAKIP_TARIHI" veya "ODEME_TARIHI"
+  // K-20: avukatın seçimi; boş = belirlenmedi. Geçerli değerler: modules/case/fx-claim/fx-claim.ts
+  fxClaimForm      String? // FIILI_ODEME_KURU | TAKIP_TARIHI_KURU | VADE_KURU | AYNEN_ODEME | TL_KARSILIGI
+  fxRateType       String? // EFEKTIF_SATIS | DOVIZ_SATIS
+  fxRate           Decimal?  @db.Decimal(18, 6)
+  fxRateSource     String?
+  fxTlEquivalent   Decimal?  @db.Decimal(18, 2) // Takip talebindeki Türk Lirası karşılığı; kur günü = exchangeDate
 
   // Nafaka Bilgileri
   nafakaStartDate     DateTime? // Nafaka başlangıç tarihi
@@ -1767,6 +1773,7 @@ model Case {
 
   // Interest Engine
   interestCalculationLogs InterestCalculationLog[]
+  interestCalculationRecords InterestCalculationRecord[]
 
   // Address Task System
   addressTasks     AddressTask[]
@@ -6460,6 +6467,11 @@ model ClaimItem {
   interestAccrualStatus       InterestAccrualStatus        @default(UNKNOWN)
   interestStartDateProvenance InterestStartDateProvenance?
 
+  // Kaynağı yazılı oran çizelgesi (akdi, sözleşmesel temerrüt, döviz için banka yazısı) ve farklı para birimindeki ödemenin
+  // kur kaydı. Biçim ve kural: interest-engine/calc-prep/claim-rate-records.ts. Yazım yalnız onaylı kalem değişikliğiyle.
+  interestRateSchedule Json?
+  paymentConversions   Json?
+
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026). YALNIZ itemType=ATTORNEY_FEE kalemde dolu olabilir
   // (DB CHECK kısıtı). NULL = bilinmiyor: açıklama / etiket / belge türünden ÇIKARIM yapılmaz, eski kayıtlar
   // toplu dönüştürülmez; değer yalnız açık girdiyle (yüksek etkili alan → onay kapısı) yazılır.
@@ -9216,11 +9228,47 @@ model RateSchedule {
   createdAt    DateTime  @default(now())
   createdBy    String?
 
+  // Doğrulama bilgisi. Hesaba yalnız status = DOGRULANDI ve validTo dolu satır girer (rates/rate-selection.ts).
+  // null = bu alanlardan önce yazılmış satır: doğrulanmamış sayılır, hesaba girmez.
+  sourceUrl          String?
+  gazetteDate        DateTime?
+  gazetteNumber      String?
+  verifiedAt         DateTime?
+  verificationMethod String? // RateVerificationMethod
+  status             String? // DOGRULANDI | YERINE_GECILDI
+  supersededById     String? // Yerine geçen satır; eski satırın oranı ve dönemi değişmez
+
   tenant Office @relation(fields: [tenantId], references: [id])
 
+  // Migration ayrıca kısmi tekil dizin kurar: (tenantId, interestType, validFrom) WHERE status = 'DOGRULANDI'
   @@index([tenantId, interestType, validFrom])
   @@index([tenantId, interestType, validTo])
   @@map("rate_schedule")
+}
+
+// Oran satırı değişiklik geçmişi: yalnız EKLENİR (veritabanı tetiği güncelleme ve silmeyi reddeder).
+model RateScheduleHistory {
+  id                 String    @id @default(cuid())
+  tenantId           String // Office.id (rate_schedule ile aynı anahtar)
+  rateId             String
+  interestType       String
+  action             String // EKLENDI | YERINE_GECILDI
+  validFrom          DateTime
+  validTo            DateTime?
+  annualRate         Decimal   @db.Decimal(10, 6)
+  sourceRef          String?
+  sourceUrl          String?
+  verifiedAt         DateTime?
+  verificationMethod String?
+  versionHash        String
+  relatedRateId      String? // EKLENDI: düzeltmeyle yerine geçtiği, dönemi örtüşen ilk eski satır (yoksa boş); YERINE_GECILDI: yeni satır
+  reason             String?
+  actor              String // kullanıcı kimliği ya da işlem adı
+  createdAt          DateTime  @default(now())
+
+  @@index([tenantId, interestType, createdAt])
+  @@index([rateId])
+  @@map("rate_schedule_history")
 }
 
 // Faiz Hesaplama Logu
@@ -9247,6 +9295,29 @@ model InterestCalculationLog {
   @@index([tenantId, calculatedAt])
   @@index([tenantId, flaggedForReview])
   @@map("interest_calculation_log")
+}
+
+// Belge / rapor anındaki faiz hesabı (K-14): yalnız eklenir, veritabanı tetikleyicisi değiştirmeyi ve silmeyi reddeder
+model InterestCalculationRecord {
+  id               String   @id @default(cuid())
+  tenantId         String
+  caseId           String
+  calculationDate  DateTime @db.Date
+  purpose          String // kaydı isteyen iş (ör. TAKIP_TALEBI)
+  referenceId      String? // üretilen belgenin / raporun kimliği
+  status           String // HESAPLANDI | KISMEN | HESAPLANMADI
+  engineVersion    String?
+  ruleVersion      String?
+  rateTableVersion String?
+  input            Json
+  rateRows         Json
+  result           Json
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, caseId, createdAt])
 }
 
 // Faiz Segment Logu

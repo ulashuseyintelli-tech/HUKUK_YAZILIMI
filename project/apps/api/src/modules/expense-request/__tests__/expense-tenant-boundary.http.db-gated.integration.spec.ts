@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -180,6 +181,7 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
 
     for (const [key, entry] of Object.entries(office)) {
       await prisma.tenant.create({ data: { id: entry.tenantId, name: `CI ETB ${key}`, slug: entry.tenantId } });
+      await sentetikOranSatirlari(prisma, entry.tenantId);
       const admin = await prisma.user.create({
         data: { tenantId: entry.tenantId, email: `admin-${key}-${suffix}@example.test`, name: 'admin', surname: `ETB-${key}`, role: 'ADMIN' },
       });
@@ -239,6 +241,7 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
     // Önce B: dosyaları silinince üzerlerindeki (A damgalı olan dahil) masraf talepleri de gider
     for (const entry of [office.b, office.a]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: entry.tenantId } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [entry.tenantId]);
       await prisma.tenant.deleteMany({ where: { id: entry.tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();

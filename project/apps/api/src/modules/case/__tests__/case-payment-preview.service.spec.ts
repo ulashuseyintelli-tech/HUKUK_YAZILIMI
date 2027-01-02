@@ -71,17 +71,23 @@ function makePrisma(overrides: Record<string, any> = {}) {
   };
 }
 
+/** Motorun gerçek biçiminde para birimi satırı: kalan borç anapara olarak durur. */
+const computedRow = (currency: string, totalDue: number) => ({
+  currency,
+  grossPrincipal: totalDue,
+  result: { totalDue, totalInterest: 0, segments: [], allocations: [], finalDebtStates: [{ claimId: "k1", currency, principal: totalDue, accruedInterest: 0 }] },
+});
+const balanceOf = (currencyResults: unknown[], feeGroups: unknown[] = []) => ({
+  computeCaseBalance: jest.fn(async () => ({
+    asOfDate: "2026-06-28",
+    currencyResults,
+    feeProjection: { groups: feeGroups },
+    diagnostics: { fatal: [], perCurrency: [], assembler: [] },
+  })),
+});
+
 function makeBalance(totalDue = 1500) {
-  return {
-    computeCaseBalance: jest.fn(async () => ({
-      currencyResults: [
-        {
-          currency: "TRY",
-          result: { totalDue },
-        },
-      ],
-    })),
-  };
+  return balanceOf([computedRow("TRY", totalDue)]);
 }
 
 async function countFinancialSideEffectTables(prisma: any) {
@@ -288,35 +294,58 @@ describe("CasePaymentPreviewService", () => {
     expectNoFinancialMutations(prisma);
   });
 
-  it("fallback outstanding keeps demandedAmount=0 instead of legacy amount", async () => {
+  it("hesap servisi yanıt vermezse tutar yazılmaz: kalan borç boş, nedeni dolu; asıl alacak eksi tahsilat yerine konmaz", async () => {
     const prisma = makePrisma({
       claimItem: {
         ...modelWithCount(1),
-        findMany: jest.fn(async () => [{
-          demandedAmount: 0,
-          amount: 1000,
-          collectedAmount: 0,
-        }]),
+        findMany: jest.fn(async () => [{ demandedAmount: 1000, amount: 1000, collectedAmount: 250 }]),
       },
     });
     const balance = {
       computeCaseBalance: jest.fn().mockRejectedValue(new Error("canonical unavailable")),
     };
-    const service = new CasePaymentPreviewService(prisma as never, balance as never);
+    for (const service of [
+      new CasePaymentPreviewService(prisma as never, balance as never),
+      new CasePaymentPreviewService(prisma as never),
+    ]) {
+      const result = await service.preview({
+        tenantId: "tenant-1",
+        caseId: "case-1",
+        input: { amount: 100 },
+      });
 
-    const result = await service.preview({
-      tenantId: "tenant-1",
-      caseId: "case-1",
-      input: { amount: 100 },
-    });
-
-    expect(result.balanceImpact).toMatchObject({
-      currentOutstandingAmount: 0,
-      appliedAmount: 0,
-      overpaymentAmount: 100,
-      projectedOutstandingAmount: 0,
-    });
+      expect(result.balanceImpact).toEqual({
+        currentOutstandingAmount: null,
+        paymentAmount: 100,
+        appliedAmount: null,
+        overpaymentAmount: null,
+        projectedOutstandingAmount: null,
+        unavailableReason: expect.stringMatching(/yanıt vermedi|yapılamıyor/),
+      });
+      // Bilinmeyen borç aşılmış sayılmaz; tahsilatın kaydı da engellenmez
+      expect(result.acceptance.warnings).not.toContain("PAYMENT_EXCEEDS_CURRENT_OUTSTANDING");
+      expect(result.acceptance.wouldAccept).toBe(true);
+    }
     expectNoFinancialMutations(prisma);
+  });
+
+  it("motor hesabı durdurduysa kalan borç boştur ve neden borç raporundakiyle aynıdır", async () => {
+    const service = new CasePaymentPreviewService(
+      makePrisma() as never,
+      balanceOf([{ currency: "TRY", result: null, skippedReason: "INTEREST_UNRESOLVED", grossPrincipal: 5000 }]) as never,
+    );
+    const { balanceImpact } = await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100 } });
+    expect(balanceImpact.currentOutstandingAmount).toBeNull();
+    expect(balanceImpact.unavailableReason).toContain("faiz türü, oranı ya da başlangıç tarihi eksik");
+  });
+
+  it("motorun ham toplamına girmeyen masraf varsa da kalan borç, borç raporunun kalan borcudur", async () => {
+    const service = new CasePaymentPreviewService(
+      makePrisma() as never,
+      balanceOf([computedRow("TRY", 1500)], [{ currency: "TRY", lines: [{ sourceItemId: "m1", amount: 77.7 }] }]) as never,
+    );
+    const { balanceImpact } = await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 1500 } });
+    expect(balanceImpact).toMatchObject({ currentOutstandingAmount: 1577.7, appliedAmount: 1500, overpaymentAmount: 0, projectedOutstandingAmount: 77.7 });
   });
 
   describe("K3-L D2-P0: kanonik sonuç yalnız önizlenen para biriminden", () => {
@@ -328,16 +357,9 @@ describe("CasePaymentPreviewService", () => {
         },
       });
 
-    it("TRY sonucu yokken USD sonucunun borcu TRY borcu SAYILMAZ; aynı para birimi yedeği + açık uyarı", async () => {
+    it("TRY sonucu yokken USD sonucunun borcu TRY borcu SAYILMAZ; tutar boş kalır + açık uyarı", async () => {
       const prisma = trySameCurrencyItems();
-      const balance = {
-        computeCaseBalance: jest.fn(async () => ({
-          currencyResults: [
-            { currency: "TRY", result: null },
-            { currency: "USD", result: { totalDue: 99999 } },
-          ],
-        })),
-      };
+      const balance = balanceOf([{ currency: "TRY", result: null, grossPrincipal: 800 }, computedRow("USD", 99999)]);
       const service = new CasePaymentPreviewService(prisma as never, balance as never);
 
       const result = await service.preview({
@@ -346,52 +368,36 @@ describe("CasePaymentPreviewService", () => {
         input: { amount: 100, currency: "TRY" },
       });
 
-      // önceki davranış: currentOutstandingAmount = 99999 (USD); yeni: TRY kalem okuma yedeği = 800
-      expect(result.balanceImpact.currentOutstandingAmount).toBe(800);
-      expect(result.balanceImpact.currentOutstandingAmount).not.toBe(99999);
+      // ne USD borcu (99999) ne de TRY kalem tutarı (800): hesaplanmayan borç boştur
+      expect(result.balanceImpact.currentOutstandingAmount).toBeNull();
+      expect(result.balanceImpact.unavailableReason).toBeTruthy();
       expect(result.acceptance.warnings).toEqual(
-        expect.arrayContaining([
-          "CURRENT_BALANCE_CURRENCY_NOT_COMPUTED",
-          "CURRENT_BALANCE_UNAVAILABLE",
-          "CLAIM_ITEM_READ_FALLBACK_USED",
-        ]),
-      );
-      expect(prisma.claimItem.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ currency: "TRY" }) }),
+        expect.arrayContaining(["CURRENT_BALANCE_CURRENCY_NOT_COMPUTED", "CURRENT_BALANCE_UNAVAILABLE"]),
       );
       expectNoFinancialMutations(prisma);
     });
 
     it("para birimi satırı hiç yoksa da başka para birimine düşülmez", async () => {
       const prisma = trySameCurrencyItems();
-      const balance = {
-        computeCaseBalance: jest.fn(async () => ({ currencyResults: [{ currency: "EUR", result: { totalDue: 5 } }] })),
-      };
+      const balance = balanceOf([computedRow("EUR", 5)]);
       const service = new CasePaymentPreviewService(prisma as never, balance as never);
 
       const result = await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100 } });
 
-      expect(result.balanceImpact.currentOutstandingAmount).toBe(800);
+      expect(result.balanceImpact.currentOutstandingAmount).toBeNull();
       expect(result.acceptance.warnings).toContain("CURRENT_BALANCE_CURRENCY_NOT_COMPUTED");
     });
 
     it("kendi para birimi sonucu varsa diğer para birimleri yok sayılır, uyarı üretilmez", async () => {
       const prisma = trySameCurrencyItems();
-      const balance = {
-        computeCaseBalance: jest.fn(async () => ({
-          currencyResults: [
-            { currency: "USD", result: { totalDue: 99999 } },
-            { currency: "TRY", result: { totalDue: 1500 } },
-          ],
-        })),
-      };
+      const balance = balanceOf([computedRow("USD", 99999), computedRow("TRY", 1500)]);
       const service = new CasePaymentPreviewService(prisma as never, balance as never);
 
       const result = await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency: "TRY" } });
 
       expect(result.balanceImpact.currentOutstandingAmount).toBe(1500);
       expect(result.acceptance.warnings).not.toContain("CURRENT_BALANCE_CURRENCY_NOT_COMPUTED");
-      expect(result.acceptance.warnings).not.toContain("CLAIM_ITEM_READ_FALLBACK_USED");
+      expect(result.acceptance.warnings).not.toContain("CURRENT_BALANCE_UNAVAILABLE");
     });
 
     it("D2-b1 ile birlikte: TRY faizsiz anapara simüle edilmeyince USD sonucu TRY borcu sayılmaz", async () => {
@@ -402,35 +408,30 @@ describe("CasePaymentPreviewService", () => {
         },
       });
       // CaseBalanceService'in b1 çıktısı: TRY satırı taşınan anaparalı (sonuç yok), USD normal hesaplandı
-      const balance = {
-        computeCaseBalance: jest.fn(async () => ({
-          currencyResults: [
-            { currency: "TRY", result: null, skippedReason: "NON_ACCRUING_NOT_SIMULATED", grossPrincipal: 0, unsimulatedPrincipal: 5000 },
-            { currency: "USD", result: { totalDue: 2000 }, grossPrincipal: 2000 },
-          ],
-        })),
-      };
+      const balance = balanceOf([
+        { currency: "TRY", result: null, skippedReason: "NON_ACCRUING_NOT_SIMULATED", grossPrincipal: 0, unsimulatedPrincipal: 5000 },
+        computedRow("USD", 2000),
+      ]);
       const service = new CasePaymentPreviewService(prisma as never, balance as never);
 
       const result = await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100, currency: "TRY" } });
 
-      expect(result.balanceImpact.currentOutstandingAmount).toBe(5000);
-      expect(result.balanceImpact.currentOutstandingAmount).not.toBe(2000);
+      expect(result.balanceImpact.currentOutstandingAmount).toBeNull();
       expect(result.acceptance.warnings).toEqual(
-        expect.arrayContaining(["CURRENT_BALANCE_CURRENCY_NOT_COMPUTED", "CLAIM_ITEM_READ_FALLBACK_USED"]),
+        expect.arrayContaining(["CURRENT_BALANCE_CURRENCY_NOT_COMPUTED", "CURRENT_BALANCE_UNAVAILABLE"]),
       );
     });
 
     it("hiçbir para biriminde sonuç yoksa (ör. faizsiz anapara, kova yok) para birimi uyarısı eklenmez", async () => {
       const prisma = trySameCurrencyItems();
-      const balance = { computeCaseBalance: jest.fn(async () => ({ currencyResults: [] })) };
+      const balance = balanceOf([]);
       const service = new CasePaymentPreviewService(prisma as never, balance as never);
 
       const result = await service.preview({ tenantId: "tenant-1", caseId: "case-1", input: { amount: 100 } });
 
-      expect(result.balanceImpact.currentOutstandingAmount).toBe(800);
+      expect(result.balanceImpact.currentOutstandingAmount).toBeNull();
       expect(result.acceptance.warnings).not.toContain("CURRENT_BALANCE_CURRENCY_NOT_COMPUTED");
-      expect(result.acceptance.warnings).toContain("CLAIM_ITEM_READ_FALLBACK_USED");
+      expect(result.acceptance.warnings).toContain("CURRENT_BALANCE_UNAVAILABLE");
     });
   });
 

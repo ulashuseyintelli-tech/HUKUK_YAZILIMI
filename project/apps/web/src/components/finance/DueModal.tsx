@@ -3,6 +3,16 @@
 import { useState, useEffect } from "react";
 import { X, Loader2, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
+import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
+import {
+  buildUiInterestWriteIntent,
+  InterestSelectionError,
+  isApiInterestTypeCode,
+  isUserRateInterestType,
+  mapApiToUiInterestType,
+  type InterestTypeCode,
+} from "@/lib/interest-type-resolver";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 
@@ -32,13 +42,6 @@ export function dueTypeOptionsForMode(existingType?: string) {
   return DUE_TYPES;
 }
 
-const INTEREST_TYPES = [
-  { value: "YASAL", label: "Yasal Faiz (%24)" },
-  { value: "TICARI_DEGISEN", label: "Ticari Faiz - TCMB Avans (Değişken)" },
-  { value: "TICARI_SABIT", label: "Ticari Faiz - Sabit Oran" },
-  { value: "OZEL", label: "Özel Oran (Sözleşme)" },
-];
-
 /** Para birimi seçim alanında sabit duran seçenekler */
 const LISTED_CURRENCIES = ["TRY", "USD", "EUR", "GBP"];
 
@@ -58,7 +61,24 @@ export interface DueFormState {
   amount: string;
   dueDate: string;
   currency: string;
+  /** Formdaki faiz türü kodu; kayıtta karşılığı bulunamayan eski tür ham hâliyle kalır. */
   interestType: string;
+  /** Yalnız sabit oranlı türde: yıllık yüzde. */
+  interestRate: string;
+}
+
+/** Eski kayıtların tek kelimelik türü → form kodu. Karşılığı kesin olmayan tür (ör. TEMERRUT) çevrilmez. */
+const LEGACY_FORM_CODES: Record<string, string> = { YASAL: "YASAL", TICARI: "TICARI_DEGISEN", SABIT: "TICARI_SABIT" };
+
+function recordInterestType(due: any): string {
+  if (due.interestTypeCode) return isApiInterestTypeCode(due.interestTypeCode) ? mapApiToUiInterestType(due.interestTypeCode) : String(due.interestTypeCode);
+  return due.interestType ? (LEGACY_FORM_CODES[due.interestType] ?? due.interestType) : "";
+}
+
+/** Faiz seçiminin sunucuya giden alanları; seçim eksikse InterestSelectionError verir. */
+function dueInterestFields(form: DueFormState): Record<string, unknown> {
+  if (!form.interestType) throw new InterestSelectionError("Asıl alacağın faiz türünü seçin.");
+  return { ...buildUiInterestWriteIntent(form.interestType as InterestTypeCode, form.interestRate === "" ? null : Number(form.interestRate)) };
 }
 
 /** Düzenleme formunun kayıttan türetilen başlangıç değerleri (değişiklik tespitinin de ölçütü). */
@@ -69,7 +89,8 @@ export function dueFormFromRecord(due: any): DueFormState {
     amount: due.amount?.toString() || "",
     dueDate: due.dueDate ? new Date(due.dueDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
     currency: due.currency || "TRY",
-    interestType: due.interestType || "YASAL",
+    interestType: recordInterestType(due),
+    interestRate: due.interestRate == null ? "" : String(Number(due.interestRate)),
   };
 }
 
@@ -87,7 +108,9 @@ export function buildDueUpdatePayload(initial: DueFormState, form: DueFormState)
   if (parseFloat(form.amount) !== parseFloat(initial.amount)) changes.amount = parseFloat(form.amount);
   if (form.dueDate !== initial.dueDate) changes.dueDate = form.dueDate;
   if (form.currency !== initial.currency) changes.currency = form.currency;
-  if (form.type === "PRINCIPAL" && form.interestType !== initial.interestType) changes.interestType = form.interestType;
+  if (form.type === "PRINCIPAL" && (form.interestType !== initial.interestType || (isUserRateInterestType(form.interestType) && form.interestRate !== initial.interestRate))) {
+    Object.assign(changes, dueInterestFields(form));
+  }
   return changes;
 }
 
@@ -134,8 +157,10 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
     amount: "",
     dueDate: new Date().toISOString().split("T")[0],
     currency: newDueCurrency,
-    interestType: "YASAL", // Default: Yasal Faiz
+    interestType: newDueCurrency === "TRY" ? "YASAL" : "",
+    interestRate: "",
   });
+  const faizTurleri = useInterestTypeCatalog();
   const availableDueTypes = dueTypeOptionsForMode(due?.type);
   // Dosyanın / kaydın para birimi sabit listede yoksa (ör. CHF) seçim alanına eklenir: alan ilk seçeneği gösterirken
   // form başka bir para birimi göndermesin, kullanıcı dosya para birimine geri dönebilsin.
@@ -155,7 +180,8 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
         amount: "",
         dueDate: new Date().toISOString().split("T")[0],
         currency: newDueCurrency,
-        interestType: "YASAL",
+        interestType: newDueCurrency === "TRY" ? "YASAL" : "", // yasal faiz dövize uygulanmaz; tür seçilir
+        interestRate: "",
       });
     }
   }, [due, isOpen, newDueCurrency]);
@@ -169,7 +195,16 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
     }
 
     // Düzenleme: yalnız değişen alanlar gider; hiçbir alan değişmediyse istek atılmaz.
-    const changes = due?.id ? buildDueUpdatePayload(dueFormFromRecord(due), form) : null;
+    let changes: Record<string, unknown> | null = null;
+    let interestFields: Record<string, unknown> = {};
+    try {
+      if (due?.id) changes = buildDueUpdatePayload(dueFormFromRecord(due), form);
+      else if (form.type === "PRINCIPAL") interestFields = dueInterestFields(form);
+    } catch (error) {
+      if (!(error instanceof InterestSelectionError)) throw error;
+      setBlockNotice(error.message);
+      return;
+    }
     if (changes && Object.keys(changes).length === 0) {
       onClose();
       return;
@@ -188,7 +223,7 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
               amount: parseFloat(form.amount),
               dueDate: form.dueDate,
               currency: form.currency,
-              interestType: form.type === 'PRINCIPAL' ? form.interestType : undefined,
+              ...(interestFields as any),
             });
       const pending = dueApprovalNotice(result);
       if (pending) {
@@ -375,16 +410,25 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
                 onChange={(e) => setForm({ ...form, interestType: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
               >
-                {INTEREST_TYPES.map((t) => (
-                  <option key={t.value} value={t.value}>{t.label}</option>
+                <option value="">Seçiniz</option>
+                {interestTypeOptions(faizTurleri.katalog, form.currency, form.interestType).map((t) => (
+                  <option key={t.value} value={t.value} disabled={t.disabled}>{t.label}</option>
                 ))}
               </select>
-              <p className="text-[10px] text-gray-400 mt-1">
-                {form.interestType === 'YASAL' && 'Genel haciz takiplerinde varsayılan faiz türü'}
-                {form.interestType === 'TICARI_DEGISEN' && 'Çek/Senet takiplerinde ve ticari ilişkilerde kullanılır'}
-                {form.interestType === 'TICARI_SABIT' && 'Sözleşmede belirlenmiş sabit ticari faiz oranı'}
-                {form.interestType === 'OZEL' && 'Sözleşmede belirlenmiş özel faiz oranı'}
-              </p>
+              {isUserRateInterestType(form.interestType) && (
+                <label className="mt-2 flex items-center gap-2 text-xs text-gray-700">
+                  Yıllık oran (%)
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={form.interestRate}
+                    onChange={(e) => setForm({ ...form, interestRate: e.target.value })}
+                    className="w-28 rounded-lg border border-gray-300 px-2 py-1 text-sm"
+                  />
+                </label>
+              )}
+              <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[form.interestType]} currency={form.currency} />
             </div>
           )}
 

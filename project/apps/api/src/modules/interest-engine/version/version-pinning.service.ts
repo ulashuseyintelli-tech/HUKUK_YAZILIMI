@@ -15,8 +15,8 @@ import { InterestEngineError } from '../errors/interest-engine-errors';
 // Engine version - semantic versioning
 export const ENGINE_VERSION = '2.0.0';
 
-// Rule version - strategy config hash
-export const RULE_VERSION = 'v2-2026-01';
+// Hesap kuralı sürümü; hesabın sonucunu değiştiren kural değişince artar (saklanan hesap kaydıyla fark bununla ayırt edilir).
+export const RULE_VERSION = 'v3-2026-12';
 
 export interface VersionContext {
   rateTableVersion?: string;

@@ -200,8 +200,7 @@ import { LimitationEngineController } from '../../../limitation-engine/limitatio
 import { LimitationEngineService } from '../../../limitation-engine/limitation-engine.service';
 import { InterestEngineController } from '../../../interest-engine/interest-engine.controller';
 import { InterestEngineService } from '../../../interest-engine/interest-engine.service';
-import { AuditWriterService } from '../../../interest-engine/audit/audit-writer.service';
-import { TraceExporterService } from '../../../interest-engine/trace/trace-exporter.service';
+import { CalculationRecordService } from '../../../interest-engine/calculation-record/calculation-record.service';
 import { InterestEngineMetricsService } from '../../../interest-engine/metrics/interest-engine-metrics.service';
 import { CaseBalanceService } from '../../../interest-engine/orchestration/case-balance.service';
 // R06 (F02-D-2 dilim 4): UYAP / icrabot yolları
@@ -373,8 +372,6 @@ const METHOD_GUARDED: ReadonlyArray<readonly [Type<unknown>, string]> = [
   [ClientNotificationController, 'testSmtpConnection'], [ClientNotificationController, 'testSmsConnection'],
   [ClientNotificationController, 'testSend'], [ClientNotificationController, 'sendBulkEmail'],
   [NotificationDispatchController, 'resend'],
-  // R05: interest-engine sınıf düzeyinde guard taşımaz (`health` açık); yalnız `calculate` denetim kaydı yazar → metot düzeyi.
-  [InterestEngineController, 'calculate'],
   // R07: seed (sınıf guard yok; D03 metot düzeyi JwtAuthGuard korunur) ve validation-gate (metot düzeyi; validateGate ValidationResult yazar)
   ...(['seedAll', 'seedLookups', 'seedLawyers', 'seedClients', 'seedDebtors', 'seedCases', 'seedExecutionOffices', 'seedStaff', 'fixClients', 'fixLawyers',
     'seedOffice', 'seedBankAccounts', 'seedPublicInstitutions', 'seedPublicInstitutionDebtors'] as const).map((h) => [SeedController, h] as const),
@@ -498,8 +495,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: OcrFeedbackService, useValue: stubService('OcrFeedbackService') },
         { provide: LimitationEngineService, useValue: stubService('LimitationEngineService') },
         { provide: InterestEngineService, useValue: stubService('InterestEngineService') },
-        { provide: AuditWriterService, useValue: stubService('AuditWriterService') },
-        { provide: TraceExporterService, useValue: stubService('TraceExporterService') },
+        { provide: CalculationRecordService, useValue: stubService('CalculationRecordService') },
         { provide: InterestEngineMetricsService, useValue: stubService('InterestEngineMetricsService') },
         { provide: CaseBalanceService, useValue: stubService('CaseBalanceService') },
         // R06 (F02-D-2 dilim 4) servisleri (stub; UYAP'a / tarayıcıya / zamanlayıcıya çağrı YOK, DB yazma YOK)

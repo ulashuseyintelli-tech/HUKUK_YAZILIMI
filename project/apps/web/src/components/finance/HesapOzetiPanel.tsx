@@ -27,6 +27,7 @@ import {
 import { useCaseCalculation, formatTL, formatDate, CaseCalculationResult, CheckPenaltySummary, FaizSegment, MahsupDetay, ParaBirimiAlani, TahsilatGosterimi, TalepEdilenIslemisFaiz, AnaparasizKalemDokumu, AnaparaliKalemDokumu, AnaparasizKalemFaizDurumu } from "@/hooks/useCaseCalculation";
 import { useBalanceShadowDiff } from "@/hooks/useBalanceShadowDiff";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { MotorHesabiPanel, type MotorHesabi } from "./MotorHesabiPanel";
 import { OpeningExpenseNotice } from "@/components/expense/OpeningExpenseNotice";
 import {
   buildGuardedPrimaryCalculationResult,
@@ -125,10 +126,34 @@ export function HesapOzetiPanel({
     }
   }, [hesap]);
 
+  // Hesaplanırken ve hata sonrasında da görünür: hesap günü her durumda değiştirilebilir
+  const baslik = (
+    <div className="px-3 py-2 border-b flex items-center justify-between flex-shrink-0">
+      <h3 className="font-medium text-sm flex items-center gap-1.5">
+        <Receipt className="h-4 w-4 text-purple-600" />
+        Hesap Özeti
+      </h3>
+      <div className="flex items-center gap-2">
+        <input
+          type="date"
+          aria-label="Hesap günü"
+          value={hesapTarihi}
+          onChange={handleDateChange}
+          className="border rounded px-2 py-1 text-xs w-32 cursor-pointer"
+          style={{ colorScheme: 'light' }}
+        />
+        <button type="button" aria-label="Yeniden hesapla" onClick={() => refetchCalculation(hesapTarihi)} className="p-1 hover:bg-gray-100 rounded">
+          <RefreshCw className="h-3.5 w-3.5 text-gray-500" />
+        </button>
+      </div>
+    </div>
+  );
+
   // Loading state
   if (loading) {
     return (
-      <div className={`bg-white border rounded-lg p-4 ${className}`}>
+      <div className={`bg-white border rounded-lg ${className}`}>
+        {baslik}
         <div className="flex items-center justify-center py-8">
           <RefreshCw className="h-5 w-5 animate-spin text-gray-400" />
           <span className="ml-2 text-sm text-gray-500">Hesaplanıyor...</span>
@@ -140,7 +165,9 @@ export function HesapOzetiPanel({
   // Error state
   if (error) {
     return (
-      <div className={`bg-white border rounded-lg p-4 ${className}`}>
+      <div className={`bg-white border rounded-lg ${className}`}>
+        {baslik}
+        <div className="p-4">
         <div className="flex items-center gap-2 text-red-600">
           <AlertCircle className="h-4 w-4" />
           <span className="text-sm">{error}</span>
@@ -151,6 +178,7 @@ export function HesapOzetiPanel({
         >
           Tekrar Dene
         </button>
+        </div>
       </div>
     );
   }
@@ -196,7 +224,7 @@ export function HesapOzetiPanel({
   const paraBirimiKisitli = paraBirimiDurumu ? !paraBirimiDurumu.toplamGosterilebilir : false;
   const alan = (ad: string): ParaBirimiAlani | undefined =>
     paraBirimiKisitli ? paraBirimiDurumu?.alanlar?.[ad] ?? GOSTERILEMEZ_ALAN : undefined;
-  const tutar = (ad: string, deger: number): string => formatAlanTutari(deger, alan(ad));
+  const tutar = (ad: string, deger: number | null): string => formatAlanTutari(deger, alan(ad));
   const asilAlacakAyrik = paraBirimiKisitli && alan('asilAlacak')?.durum !== 'GECERLI';
   const tahsilatAyrik = paraBirimiKisitli && alan('toplamTahsilat')?.durum !== 'GECERLI';
   const tahsilOranlariGecerli = !paraBirimiKisitli || alan('tahsilOranlari')?.durum === 'GECERLI';
@@ -208,7 +236,7 @@ export function HesapOzetiPanel({
   const anaparaliDokum = anaparasizDokum ? undefined : hesap.anaparaliKalemDokumu;
   const anaparaliFaizMetniDegeri = anaparaliDokum ? anaparaliFaizMetni(anaparaliDokum) : null;
   const nihaiToplamYok = Boolean(anaparasizDokum || anaparaliDokum);
-  const toplamMetni = (ad: string, deger: number): string => (nihaiToplamYok ? 'hesaplanamadı' : tutar(ad, deger));
+  const toplamMetni = (ad: string, deger: number | null): string => (nihaiToplamYok ? 'hesaplanamadı' : tutar(ad, deger));
   // Takip sonrası faiz (sunucu kararı): anaparasız dosyada kalemlerin faiz durumu kanonik olarak belirsiz → eski özetin
   // yer tutucu 0'ı gösterilmez; dökümün faiz durumu aynı metinle yazılır (döküm ile eski bölüm aynı dosyada çelişmez).
   // Değer yoksa (null / sonlu değil) de sıfıra çevrilmez. Döküm yokken hesaplanmış gerçek sıfır 0,00 olarak kalır.
@@ -231,30 +259,12 @@ export function HesapOzetiPanel({
       : tutar('takipSonrasiFaiz', displayHesap.takipSonrasiFaiz);
   // Tutar yerine "gösterilemez" yazılan toplam satırı vurgulu tutar biçimiyle (büyük, renkli) basılmaz
   const toplamSinifi = (ad: string, vurgulu: string): string =>
-    nihaiToplamYok || (paraBirimiKisitli && alan(ad)?.durum !== 'GECERLI') ? 'font-medium text-gray-500' : vurgulu;
+    nihaiToplamYok || (displayHesap as unknown as Record<string, unknown>)[ad] == null || (paraBirimiKisitli && alan(ad)?.durum !== 'GECERLI') ? 'font-medium text-gray-500' : vurgulu;
 
   return (
     <div className={`bg-white border rounded-lg flex flex-col ${className}`}>
-      {/* Header */}
-      <div className="px-3 py-2 border-b flex items-center justify-between flex-shrink-0">
-        <h3 className="font-medium text-sm flex items-center gap-1.5">
-          <Receipt className="h-4 w-4 text-purple-600" />
-          Hesap Özeti
-        </h3>
-        <div className="flex items-center gap-2">
-          <input
-            type="date"
-            value={hesapTarihi}
-            onChange={handleDateChange}
-            className="border rounded px-2 py-1 text-xs w-32 cursor-pointer"
-            style={{ colorScheme: 'light' }}
-          />
-          <button onClick={() => refetchCalculation(hesapTarihi)} className="p-1 hover:bg-gray-100 rounded">
-            <RefreshCw className="h-3.5 w-3.5 text-gray-500" />
-          </button>
-        </div>
-      </div>
-      
+      {baslik}
+
       {/* K3-L KP-2: kaynağı doğrulanamayan dosya faiz türü (eski varsayılan olabilir) — uyarı; tür değiştirilmedi */}
       {hesap?.dosyaFaizTuru?.uyari && (
         <div data-testid="hesap-dosya-faiz-turu-uyari" className="px-3 py-1 text-[10px] text-amber-800 bg-amber-50 border-b border-amber-200 flex-shrink-0">
@@ -278,7 +288,7 @@ export function HesapOzetiPanel({
         Takip: {formatDate(displayHesap.takipTarihi)} → Hesap: {formatDate(displayHesap.hesapTarihi)}
       </div>
 
-      {guardedPrimaryPilotEnabled && (
+      {guardedPrimaryPilotEnabled && !hesap.motorHesabi && (
         <div
           data-testid="guarded-primary-display-pilot"
           className={`border-b px-3 py-1.5 text-[10px] ${
@@ -318,7 +328,20 @@ export function HesapOzetiPanel({
         {/* Anaparasız dosya: kalem tutarları + faiz belirsiz + nihai toplam hesaplanamadı (sunucu dökümü) */}
         {anaparasizDokum && <AnaparasizKalemDokumuPanel dokum={anaparasizDokum} />}
         {/* Anaparalı dosya (K-1): onaylı kalemler kayıtlı tutarlarıyla; faiz ve nihai toplam hesaplanamadı (sunucu dökümü) */}
-        {anaparaliDokum && <AnaparasizKalemDokumuPanel dokum={anaparaliDokum} faizMetni={anaparaliFaizMetniDegeri ?? undefined} />}
+        {anaparaliDokum && !hesap.motorHesabi && <AnaparasizKalemDokumuPanel dokum={anaparaliDokum} faizMetni={anaparaliFaizMetniDegeri ?? undefined} />}
+
+        {hesap.motorHesabi ? (
+          <>
+            <MotorHesabiPanel hesap={hesap.motorHesabi} />
+            <CheckPenaltyInfo summary={hesap.tazminatDurumu} />
+            <ClaimedInterestInfo info={hesapDisiKayitliFaiz(hesap.talepEdilenIslemisFaiz, hesap.motorHesabi)} />
+            {Number(hesap.mahsubuBekleyenTahsilat ?? 0) > 0 && (
+              <MahsubuBekleyenSatiri metin={tutar('mahsubuBekleyenTahsilat', Number(hesap.mahsubuBekleyenTahsilat))} />
+            )}
+            <MasrafTahmini hesap={hesap} debtorCount={debtorCount} tutar={tutar} />
+          </>
+        ) : (
+          <>
 
         {/* Asıl Alacak — birden fazla para birimindeyse tek sayıya toplanmaz; para birimi bazında ayrı satır (sunucu değerleri) */}
         {asilAlacakAyrik
@@ -353,7 +376,7 @@ export function HesapOzetiPanel({
                 <span data-testid="hesap-deger-takipOncesiFaiz" className="font-medium text-gray-500">{anaparaliFaizMetniDegeri}</span>
               </div>
             )
-            : displayHesap.takipOncesiFaiz > 0 && <Row label="Takip Öncesi Faiz" value={displayHesap.takipOncesiFaiz} text={tutar('takipOncesiFaiz', displayHesap.takipOncesiFaiz)} />}
+            : displayHesap.takipOncesiFaiz !== 0 && <Row label="Takip Öncesi Faiz" value={displayHesap.takipOncesiFaiz} text={tutar('takipOncesiFaiz', displayHesap.takipOncesiFaiz)} />}
 
         {/* K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz — varlığı ve tutarı açık; hesaba DAHİL EDİLMEDİ (sunucu değeri) */}
         <ClaimedInterestInfo info={hesap?.talepEdilenIslemisFaiz} />
@@ -420,6 +443,7 @@ export function HesapOzetiPanel({
           </span>
           <span data-testid="hesap-deger-sonBorc" className={toplamSinifi('sonBorc', 'font-bold text-xl text-green-700')}>{toplamMetni('sonBorc', displayHesap.sonBorc)}</span>
         </div>
+        {displayHesap.sonBorc == null && displayHesap.hesaplanamamaNedeni && <p className="py-1 text-amber-700">{displayHesap.hesaplanamamaNedeni}</p>}
         
         {/* K3-L KP-7: kanonik pilotta Toplam tahsilat / Borca uygulanan / Dağıtım bekleyen (hesap tarihi kapsamlı) */}
         {displayHesap.tahsilatGosterimi
@@ -496,16 +520,7 @@ export function HesapOzetiPanel({
         {/* K3-L: mahsubu bekleyen tahsilat — borçtan düşülmedi; sunucu değeri, istemci hesabı YOK.
             K3-L KP-7: kanonik tahsilat gösterimi varken bekletme orada (hesap tarihi kapsamlı) gösterilir; iki kapsam yan yana konmaz. */}
         {!displayHesap.tahsilatGosterimi && Number(hesap?.mahsubuBekleyenTahsilat ?? 0) > 0 && (
-          <div
-            data-testid="hesap-mahsubu-bekleyen-tahsilat"
-            className="mt-2 flex justify-between rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-amber-900"
-          >
-            <span>
-              Mahsubu bekleyen tahsilat
-              <span className="ml-1 text-[10px] font-normal text-amber-700">(kalan borçtan düşülmedi)</span>
-            </span>
-            <span className="font-medium">{tutar('mahsubuBekleyenTahsilat', Number(hesap?.mahsubuBekleyenTahsilat ?? 0))}</span>
-          </div>
+          <MahsubuBekleyenSatiri metin={tutar('mahsubuBekleyenTahsilat', Number(hesap?.mahsubuBekleyenTahsilat ?? 0))} />
         )}
 
         {/* Tahsil Harcı Oranlarına Göre Son Borç */}
@@ -519,7 +534,7 @@ export function HesapOzetiPanel({
             ? displayHesap.tahsilOranlari.map((t, i) => (
                 <div key={i} className="flex justify-between py-0.5 text-gray-500">
                   <span>%{t.label}</span>
-                  <span>{formatTL(t.tutar)}</span>
+                  <span>{tutar('tahsilOranlari', t.tutar)}</span>
                 </div>
               ))
             : (
@@ -554,6 +569,8 @@ export function HesapOzetiPanel({
               </div>
             )}
           </div>
+        )}
+          </>
         )}
       </div>
     </div>
@@ -676,11 +693,11 @@ function formatParaBirimli(deger: number, paraBirimi?: string | null): string {
 }
 
 /** Alanın gösterim metni: karar yoksa bugünkü gösterim; geçerliyse kendi para birimiyle tutar; değilse nedeni. */
-function formatAlanTutari(deger: number, alan?: ParaBirimiAlani): string {
-  if (!alan) return formatTL(deger);
+function formatAlanTutari(deger: number | null, alan?: ParaBirimiAlani): string {
+  if (!alan) return deger == null ? 'hesaplanamadı' : formatTL(deger);
   if (alan.durum === 'HESAPLANAMADI') return 'hesaplanamadı';
   if (alan.durum !== 'GECERLI' || !alan.paraBirimi) return 'gösterilemez';
-  return formatParaBirimli(deger, alan.paraBirimi);
+  return deger == null ? 'hesaplanamadı' : formatParaBirimli(deger, alan.paraBirimi);
 }
 
 // ============================================================================
@@ -713,6 +730,20 @@ export function CheckPenaltyInfo({ summary }: { summary?: CheckPenaltySummary })
       )}
     </div>
   );
+}
+
+/**
+ * Kayıtlı takip öncesi faizin, motorun hesapladığı para birimleri dışında kalan kısmı. Hesaplanan para biriminde faizin
+ * hesaba girip girmediğini motorun kendi satırı ve uyarısı söyler; kutu onu yinelemez ve onunla çelişmez.
+ */
+function hesapDisiKayitliFaiz(info: TalepEdilenIslemisFaiz | null | undefined, motor: MotorHesabi): TalepEdilenIslemisFaiz | null {
+  if (!info) return null;
+  const hesaplanan = new Set(motor.paraBirimleri.filter((pb) => pb.durum === "HESAPLANDI").map((pb) => pb.paraBirimi));
+  return {
+    ...info,
+    kalemler: info.kalemler.filter((kalem) => !hesaplanan.has(kalem.paraBirimi)),
+    toplamParaBirimiBazinda: Object.fromEntries(Object.entries(info.toplamParaBirimiBazinda).filter(([para]) => !hesaplanan.has(para))),
+  };
 }
 
 /**
@@ -750,7 +781,7 @@ export function TahsilatGosterimiPanel({
   children,
 }: {
   gosterim: TahsilatGosterimi;
-  kalanBorc: number;
+  kalanBorc: number | null;
   /** Kalan borcun gösterim metni (dövizli / karma dosyada "gösterilemez"); verilmezse TL biçimi. */
   kalanBorcMetni?: string;
   partial?: boolean;
@@ -790,7 +821,7 @@ export function TahsilatGosterimiPanel({
       {children}
       {gosterim.masrafFeriUyarisi && (
         <div data-testid="tahsilat-masraf-feri-uyarisi" className="py-0.5 text-[10px] text-amber-700">
-          Dosyada masraf/fer&apos;i var; bu hesap henüz masraf ve fer&apos;iyi mahsuba almadığı için borca uygulanmayan tutarın bir kısmı masraf/fer&apos;iye ait olabilir.
+          Ödenmemiş masraf/fer&apos;i var; ödeme gününde henüz doğmamış masrafa mahsup yapılmaz. Borca uygulanmayan tutar için masraf tarihlerini denetleyin.
         </div>
       )}
       {gosterim.hesapTarihindenSonra > 0 && (
@@ -807,18 +838,57 @@ export function TahsilatGosterimiPanel({
             </span>
           )}
         </span>
-        <span className="font-bold text-orange-700">{kalanBorcMetni ?? formatTL(kalanBorc)}</span>
+        <span className="font-bold text-orange-700">{kalanBorcMetni ?? formatAlanTutari(kalanBorc)}</span>
       </div>
     </div>
   );
 }
 
+/** Mahsubu bekletilen tahsilat: sunucu değeri, kalan borçtan düşülmemiştir. */
+function MahsubuBekleyenSatiri({ metin }: { metin: string }) {
+  return (
+    <div
+      data-testid="hesap-mahsubu-bekleyen-tahsilat"
+      className="mt-2 flex justify-between rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-amber-900"
+    >
+      <span>
+        Mahsubu bekleyen tahsilat
+        <span className="ml-1 text-[10px] font-normal text-amber-700">(kalan borçtan düşülmedi)</span>
+      </span>
+      <span className="font-medium">{metin}</span>
+    </div>
+  );
+}
+
+/** Sunucunun sabit tarifeyle verdiği takip gideri tahmini. Kayıtlı alacak kalemi değildir; borç toplamına eklenmez. */
+function MasrafTahmini({ hesap, debtorCount, tutar }: { hesap: CaseCalculationResult; debtorCount: number; tutar: (ad: string, deger: number) => string }) {
+  const satirlar: Array<[string, string, number]> = [
+    ['basvurmaHarci', 'Başvurma harcı', hesap.basvurmaHarci],
+    ['vekaletHarci', 'Vekâlet harcı', hesap.vekaletHarci],
+    ['pesinHarc', 'Peşin harç', hesap.pesinHarc],
+    ['dosyaGideri', 'Dosya gideri', hesap.dosyaGideri],
+    ['tebligatGideri', `Tebligat gideri (${debtorCount} borçlu)`, hesap.tebligatGideri],
+    ['vekaletPulu', 'Vekâlet pulu', hesap.vekaletPulu],
+    ['icraMasraflari', 'İcra masrafları toplamı', hesap.icraMasraflari],
+    ['vekaletUcreti', 'Takip vekâlet ücreti (tarife)', hesap.vekaletUcreti],
+  ];
+  return (
+    <details data-testid="hesap-masraf-tahmini" className="mt-2 border-t pt-2">
+      <summary className="cursor-pointer font-medium text-blue-700">Harç, masraf ve vekâlet ücreti tahmini</summary>
+      <p className="py-1 text-[11px] text-gray-600">
+        Tarifeden hesaplanan tahmindir; yukarıdaki borca eklenmedi. Borca girmesi için alacak kalemi olarak kaydedin.
+      </p>
+      {satirlar.map(([ad, etiket, deger]) => <Row key={ad} label={etiket} value={deger} text={tutar(ad, deger)} light />)}
+    </details>
+  );
+}
+
 /** `text` verilirse (para birimi kararına göre hazırlanmış metin) o yazılır; verilmezse tutar TL biçimiyle. */
-function Row({ label, value, text, light, muted }: { label: string; value: number; text?: string; light?: boolean; muted?: boolean }) {
+function Row({ label, value, text, light, muted }: { label: string; value: number | null; text?: string; light?: boolean; muted?: boolean }) {
   return (
     <div className={`flex justify-between py-0.5 ${light ? 'pl-2' : ''}`}>
       <span className={muted ? 'text-gray-400' : light ? 'text-gray-500' : 'text-gray-600'}>{label}</span>
-      <span className={muted ? 'text-gray-400' : ''}>{text ?? formatTL(value)}</span>
+      <span className={muted ? 'text-gray-400' : ''}>{text ?? formatAlanTutari(value)}</span>
     </div>
   );
 }
@@ -830,7 +900,7 @@ function MahsupDetayPanel({
 }: { 
   mahsupDetaylari: MahsupDetay[]; 
   asilAlacak: number; 
-  kalanAnapara: number;
+  kalanAnapara: number | null;
 }) {
   return (
     <div className="mt-2 p-2 bg-purple-50 border border-purple-200 rounded">
@@ -848,7 +918,7 @@ function MahsupDetayPanel({
           <div className="text-[8px] text-purple-400 mt-0.5">Kalan Anapara: {formatTL(m.kalanAnapara)}</div>
         </div>
       ))}
-      {kalanAnapara < asilAlacak && (
+      {kalanAnapara != null && kalanAnapara < asilAlacak && (
         <div className="mt-1 pt-1 border-t border-purple-200 text-[9px] font-medium text-purple-700">
           Faiz Matrahı: {formatTL(asilAlacak)} → {formatTL(kalanAnapara)}
         </div>

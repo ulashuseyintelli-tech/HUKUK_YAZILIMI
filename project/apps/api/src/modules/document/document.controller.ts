@@ -6,7 +6,6 @@ import {
   Body,
   Res,
   UseGuards,
-  Header,
   Query,
 } from "@nestjs/common";
 import { Response } from "express";
@@ -39,7 +38,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get("case/:caseId/payment-order")
-  @Header("Content-Type", "application/pdf")
   async getPaymentOrder(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
@@ -47,6 +45,7 @@ export class DocumentController {
     @Res() res: Response,
   ) {
     const pdf = await this.documentService.generatePaymentOrder(caseId, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="odeme-emri-${caseId}.pdf"`
@@ -61,7 +60,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/seizure-notice")
-  @Header("Content-Type", "application/pdf")
   async getSeizureNotice(
     @Param("caseId") caseId: string,
     @Body() body: { targetType: string; targetDetails: any },
@@ -74,6 +72,7 @@ export class DocumentController {
       body.targetDetails,
       tenantId,
     );
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="haciz-muzekkeresi-${caseId}.pdf"`
@@ -88,7 +87,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/sale-request")
-  @Header("Content-Type", "application/pdf")
   async getSaleRequest(
     @Param("caseId") caseId: string,
     @Body() body: { assetDetails: any },
@@ -100,6 +98,7 @@ export class DocumentController {
       body.assetDetails,
       tenantId,
     );
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="satis-talebi-${caseId}.pdf"`
@@ -114,7 +113,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get("case/:caseId/uyap-xml")
-  @Header("Content-Type", "application/xml")
   async getUyapXml(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
@@ -122,6 +120,7 @@ export class DocumentController {
     @Res() res: Response,
   ) {
     const xml = await this.documentService.generateUyapXml(caseId, tenantId, userId);
+    res.setHeader("Content-Type", "application/xml"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="uyap-${caseId}.xml"`
@@ -249,7 +248,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/ihbarname-89-1")
-  @Header("Content-Type", "application/pdf")
   async getIhbarname89_1(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -262,6 +260,7 @@ export class DocumentController {
     @Res() res: Response
   ) {
     const pdf = await this.documentService.generateIhbarname89_1(caseId, body, tenantId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="89-1-ihbarname-${caseId}.pdf"`
@@ -276,7 +275,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/ihbarname-89-2")
-  @Header("Content-Type", "application/pdf")
   async getIhbarname89_2(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -290,6 +288,7 @@ export class DocumentController {
     @Res() res: Response
   ) {
     const pdf = await this.documentService.generateIhbarname89_2(caseId, body, tenantId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="89-2-ihbarname-${caseId}.pdf"`
@@ -304,7 +303,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/ihbarname-89-3")
-  @Header("Content-Type", "application/pdf")
   async getIhbarname89_3(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -319,6 +317,7 @@ export class DocumentController {
     @Res() res: Response
   ) {
     const pdf = await this.documentService.generateIhbarname89_3(caseId, body, tenantId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="89-3-ihbarname-${caseId}.pdf"`
@@ -333,7 +332,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/alacak-haczi-talebi")
-  @Header("Content-Type", "application/pdf")
   async getAlacakHacziTalebi(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -341,11 +339,13 @@ export class DocumentController {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      claimCurrency?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
     @Res() res: Response
   ) {
     const pdf = await this.documentService.generateAlacakHacziTalebi(caseId, body, tenantId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="alacak-haczi-talebi-${caseId}.pdf"`

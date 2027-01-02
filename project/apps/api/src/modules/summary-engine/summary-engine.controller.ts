@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { SummaryEngineService, SummaryResult } from './summary-engine.service';
+import { calendarDayInput } from '../../common/calendar-day-input';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -31,7 +32,8 @@ export class SummaryEngineController {
     @Param('caseId') caseId: string,
     @Query('asOfDate') asOfDate?: string,
   ): Promise<SummaryResult> {
-    const date = asOfDate ? new Date(asOfDate) : undefined;
+    const day = calendarDayInput(asOfDate);
+    const date = day ? new Date(day) : undefined;
     return this.service.calculateSummary(tenantId, caseId, date);
   }
 

@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { caseCreditorClientIds } from '../case/case-creditor-clients';
 import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-expense-summary';
+import { loadCaseClaimSummaries } from '../case/case-claim-total';
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from '../case/case-view-scope.service';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
@@ -37,7 +38,9 @@ export interface ClientCaseRow extends CaseExpenseSummary {
   lastAutoActionAt: string | null;
   lastActionDate: string | null;
   daysUntilPassive: number | null;
-  totalClaim: number;
+  /** Dosyanın para biriminde tek toplam; kalemlerden biri başka para birimindeyse null (bkz. claimTotals). */
+  totalClaim: number | null;
+  claimTotals: Array<{ currency: string; total: number }>;
   totalCollected: number;
   /** Bu müvekkilin dosyadaki rolü (yalnız `Case.clientId` ile bağlıysa ALACAKLI). */
   clientRole: ClientCaseMembershipRole;
@@ -143,19 +146,14 @@ export class ClientCasesReadService {
 
     // Finansal özet ve son işlem: `CaseService.findAll` ile aynı tanımlar, sayfa için toplu (groupBy) okunur.
     const caseIds = rows.map((row) => row.id);
-    const [collections, expenseSummaryOf, claims, lastActions] = await Promise.all([
+    const [collections, expenseSummaryOf, claimSummaryOf, lastActions] = await Promise.all([
       this.prisma.collection.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds }, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
         _sum: { amount: true },
       }),
       loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope),
-      this.prisma.claimItem.groupBy({
-        by: ['caseId'],
-        where: { tenantId, caseId: { in: caseIds } },
-        _sum: { demandedAmount: true },
-        _count: { _all: true },
-      }),
+      loadCaseClaimSummaries(this.prisma, tenantId, rows),
       this.prisma.caseLifecycle.groupBy({
         by: ['caseId'],
         where: { caseId: { in: caseIds }, case: { tenantId }, action: { in: LAST_ACTION_LIFECYCLE_ACTIONS } },
@@ -163,13 +161,11 @@ export class ClientCasesReadService {
       }),
     ]);
     const collectedBy = new Map(collections.map((row) => [row.caseId, Number(row._sum.amount ?? 0)]));
-    const claimBy = new Map(claims.map((row) => [row.caseId, row]));
     const lastActionBy = new Map(lastActions.map((row) => [row.caseId, row._max.createdAt]));
 
     const now = Date.now();
     const cases = rows.map((row): ClientCaseRow => {
       const lastAction = lastActionBy.get(row.id) ?? null;
-      const claim = claimBy.get(row.id);
       const principalAmount = row.principalAmount === null ? null : Number(row.principalAmount);
       const clientRole = resolveClientCaseRole(row.caseClients.filter((link) => link.clientId === clientId).map((link) => link.role));
       return {
@@ -188,7 +184,7 @@ export class ClientCasesReadService {
           ? Math.max(0, IIK78_STATUTORY_INACTIVITY_DAYS - Math.floor((now - lastAction.getTime()) / DAY_MS))
           : null,
         // Toplam alacak: alacak kalemi varsa talep tutarları toplamı, yoksa asıl alacak (dosya listesiyle aynı).
-        totalClaim: claim && claim._count._all > 0 ? Number(claim._sum.demandedAmount ?? 0) : Number(principalAmount ?? 0),
+        ...claimSummaryOf(row),
         totalCollected: collectedBy.get(row.id) ?? 0,
         ...expenseSummaryOf(row),
         clientRole,

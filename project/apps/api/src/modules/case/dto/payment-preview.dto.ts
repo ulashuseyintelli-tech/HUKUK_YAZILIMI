@@ -6,7 +6,7 @@ export class PaymentPreviewRequestDto {
   amount!: number;
 
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   paymentDate?: string;
 
   @IsOptional()
@@ -101,12 +101,14 @@ export interface PaymentPreviewResponseDto {
     blockingReasons: string[];
     warnings: string[];
   };
+  /** null: kalan borç hesaplanamadı (0 değildir); neden `unavailableReason`da. */
   balanceImpact: {
-    currentOutstandingAmount: number;
+    currentOutstandingAmount: number | null;
     paymentAmount: number;
-    appliedAmount: number;
-    overpaymentAmount: number;
-    projectedOutstandingAmount: number;
+    appliedAmount: number | null;
+    overpaymentAmount: number | null;
+    projectedOutstandingAmount: number | null;
+    unavailableReason?: string;
   };
   distributionPreview: {
     source: PaymentPreviewDistributionSource;

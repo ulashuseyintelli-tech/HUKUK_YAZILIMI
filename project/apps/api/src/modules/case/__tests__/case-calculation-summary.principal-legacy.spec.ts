@@ -4,8 +4,8 @@
  * Kusur (UB-4 / UB-5): eski yol faizi hiç hesaplamaz (sabit 0) ve toplamı yalnız asıl alacak Due'larından kurar; onaylı
  * ilam vekâlet ücreti ve faizi toplamda yoktu, belirlenmemiş faiz "0,00" görünüyordu.
  * Kural: sunucu onaylı kalemlerin KAYITLI tutarlarını eksiksiz döker (`anaparaliKalemDokumu`); bilinen kalem toplamı
- * faizden AYRI; faiz tutarı ÜRETİLMEZ; nihai borç toplamı `null`. Eski alanlar ve kanonik gölge DEĞİŞMEZ (hesap motoru
- * değişmez). Eski toplam güvenilirse (yalnız asıl alacak, faizi kayıtlı olarak işlemez) döküm üretilmez.
+ * faizden AYRI; faiz tutarı ÜRETİLMEZ; nihai borç toplamı `null`. Faiz, toplam ve kalan alanları motor hesabından gelir; motor yoksa
+ * boştur ve nedeni yazılır. Eski toplam güvenilirse (yalnız asıl alacak, faizi kayıtlı olarak işlemez) döküm üretilmez.
  * Değerler sentetik.
  */
 import { CaseService } from '../case.service';
@@ -60,10 +60,9 @@ describe('K-1 — anaparalı dosya hesap özeti dökümü (servis)', () => {
     expect(d.faizDurumu).toBe('BELIRLENEMEDI');
     expect(d.mesaj).toContain('faizi hesaplamaz');
     expect(d.mesaj).toContain('nihai mali hesap değildir');
-    // Eski alanlar DEĞİŞMEDİ (hesap motoru değişmez): değerler aynen döner
-    expect(r.asilAlacak).toBe(1000);
-    expect(typeof r.toplamBorc).toBe('number');
-    expect(r.takipSonrasiFaiz).toBe(0);
+    // Hesap servisi yokken faiz ve toplam 0 ya da tarife tahmini olarak yazılmaz: boş ve nedenli
+    expect(r).toMatchObject({ asilAlacak: 1000, toplamBorc: null, kalanBorc: null, takipSonrasiFaiz: null });
+    expect(r.hesaplanamamaNedeni).toContain('Faiz motoru yanıt vermedi');
     expect(r.anaparasizKalemDokumu).toBeUndefined();
     expect(prisma.claimItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { caseId: 'case-1', tenantId: 'tenant-1' } }));
   });

@@ -45,10 +45,16 @@ export class UploadDocumentDto {
   description?: string;
 }
 
+/** Çıktıyı durduran hatanın makinece okunan kodu (ör. INTEREST_RATE_UNAVAILABLE / RATE_NOT_FOUND). */
+export interface ExportStop {
+  code?: string;
+  reason?: string;
+}
+
 /**
  * Export sonuç response
  */
-export interface ExportResultDto {
+export interface ExportResultDto extends ExportStop {
   success: boolean;
   fileName: string;
   fileSize: number;

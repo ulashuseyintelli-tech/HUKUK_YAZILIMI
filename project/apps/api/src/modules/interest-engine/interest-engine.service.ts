@@ -14,6 +14,7 @@
  * 8. Write audit record
  */
 
+import { unsupportedInterestReason } from './supported-types/interest-type-catalog';
 import { Injectable, Optional } from '@nestjs/common';
 import {
   CalculationRequest,
@@ -25,13 +26,14 @@ import {
 import { ClaimBucket, Segment, AllocationStep, InterestTypeCode, AncillaryType } from './types/domain.types';
 // E-G2a: fixedRate zorunluluk predicate'i + % → 0-1 dönüştürücü (TEK kaynak, packages/types).
 import { requiresFixedRate, percentToRate } from '@shared/types';
-import { CalculationMode, RoundingMode, RoundingScope, SameDayPaymentRule } from './types/common.types';
+import { CalculationMode, RoundingMode, RoundingScope } from './types/common.types';
 import { RateEntry, RateSourceType } from './rates/rate-entry.entity';
-import { CoverageMapBuilder } from './rates/coverage-map.builder';
+import { buildCoverageMap, hasContractSchedule } from './calc-prep/rate-coverage';
+import { INTEREST_DAY_RULE } from './calc-prep/day-rule';
 import { generateRateTableVersion } from './rates/rate-version-hash';
 import { PolicyGateV2Service } from './policy-gate/policy-gate-v2.service';
 import { SegmentBuilderService, SegmentBuildResult } from './segments/segment-builder.service';
-import { adjustEndDateForPayment } from './segments/day-count-calculator';
+import { adjustEndDateForPayment, determinePhase } from './segments/day-count-calculator';
 import {
   calculateTotalInterest,
   reconcileEnforcementPhaseInterest,
@@ -46,6 +48,10 @@ import { fromCents, toCents } from './allocation/minor-unit';
 import { LegalReportRendererService } from './reporter/legal-report-renderer.service';
 import { AuditWriterService } from './audit/audit-writer.service';
 import { InterestEngineError, InterestEngineErrorCode } from './errors/interest-engine-errors';
+import { RateProviderService } from './rates/rate-provider.service';
+import { InterestRateUnavailableError } from './rates/interest-rate-unavailable';
+import { toEntityRate } from './rates/to-entity-rate';
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { VersionPinningService } from './version/version-pinning.service';
 import { StrategySelectorService } from './strategy/strategy-selector.service';
 import { CaseTypeStrategy, CaseMetadata } from './strategy/case-type-strategy.interface';
@@ -70,6 +76,7 @@ export class InterestEngineService {
     private readonly auditWriter: AuditWriterService,
     private readonly versionPinning: VersionPinningService,
     @Optional() private readonly strategySelector?: StrategySelectorService,
+    @Optional() private readonly rateProvider?: RateProviderService,
   ) {}
 
   /**
@@ -142,11 +149,7 @@ export class InterestEngineService {
     const effectiveOptions = this.applyStrategyDefaults(request.options, strategyConfig);
 
     // 4. Build coverage map
-    const coverageMap = CoverageMapBuilder.build(
-      rates,
-      request.claimBuckets[0].startDate,
-      request.asOfDate,
-    );
+    const coverageMap = buildCoverageMap(request.claimBuckets, rates, request.asOfDate);
 
     // 5. Generate rate table version hash
     const rateTableVersion = generateRateTableVersion(rates);
@@ -176,29 +179,17 @@ export class InterestEngineService {
       );
     }
 
-    // 8-9. Build segments and allocate payments. Payment-bearing calculations
-    // accrue sequentially so only principal allocation mutates the future base.
-    let segmentResults: Map<string, SegmentBuildResult>;
-    let allocationResult: { steps: AllocationStep[]; finalDebtStates: ClaimDebtState[] } | undefined;
-    if (request.payments && request.payments.length > 0) {
-      const paymentAwareResult = this.allocatePaymentsWithInterestBaseMutation(
-        request,
-        rates,
-        effectiveOptions,
-      );
-      segmentResults = paymentAwareResult.segmentResults;
-      allocationResult = paymentAwareResult.allocationResult;
-    } else {
-      segmentResults = this.buildAllSegments(request, rates, effectiveOptions);
-    }
+    // 8-9. Faiz ve mahsup TEK akışta yürür: her ödemeden önce o güne kadarki faiz işler, ödeme yalnız ödendiği günde var
+    // olan borca mahsup edilir, sonraki faiz kalan matrahtan devam eder. Ödeme yoksa aynı akış tek adımdır.
+    const { segmentResults, allocationResult } = this.accrueAndAllocate(request, rates, effectiveOptions);
 
     // 10. Calculate totals
     const { totalInterest, preEnforcementInterest, postEnforcementInterest } =
       this.calculateTotals(segmentResults, request.enforcementDate !== undefined, effectiveOptions.roundingMode);
 
     const allSegments = this.collectAllSegments(segmentResults);
-    const totalDue = this.calculateTotalDue(request.claimBuckets, totalInterest, allocationResult);
-    const finalDebtStates = this.toFinalDebtStates(request.claimBuckets, segmentResults, allocationResult);
+    const totalDue = this.calculateTotalDue(allocationResult.finalDebtStates);
+    const finalDebtStates = allocationResult.finalDebtStates.map((state) => this.toFinalDebtStateSnapshot(state));
 
     // 11. Generate result
     const result: CalculationResult = {
@@ -210,11 +201,11 @@ export class InterestEngineService {
       preEnforcementInterest,
       postEnforcementInterest,
       segments: allSegments,
-      allocations: allocationResult?.steps,
+      allocations: request.payments && request.payments.length > 0 ? allocationResult.steps : undefined,
       finalDebtStates,
       policyWarnings: policyResult.warnings,
       legalText: this.generateLegalText(request, allSegments),
-      interestType: request.claimBuckets[0].interestType,
+      interestType: this.resultInterestType(request.claimBuckets),
       auditLogId: '', // Will be set after audit write
       inputHash,
       rateTableVersion: versions.rateTableVersion,
@@ -321,6 +312,7 @@ export class InterestEngineService {
     // oran yoksa generic hataya DÜŞME; net E_FIXED_RATE_REQUIRED üret (silent default yok).
     // claim.fixedRate burada 0-1 (ClaimBucket kanoniktir; % dönüşümü intake sınırında yapılır).
     for (const claim of request.claimBuckets) {
+      if (claim.nonAccruing || hasContractSchedule(claim.rateSchedule)) continue;
       if (requiresFixedRate(claim.interestType) && claim.fixedRate == null) {
         throw new InterestEngineError(
           InterestEngineErrorCode.E_FIXED_RATE_REQUIRED,
@@ -331,34 +323,15 @@ export class InterestEngineService {
     }
   }
 
-  private buildAllSegments(
-    request: CalculationRequest,
-    rates: RateEntry[],
-    effectiveOptions: CalculationRequest['options'],
-  ): Map<string, SegmentBuildResult> {
-    const results = new Map<string, SegmentBuildResult>();
-
-    for (const claim of request.claimBuckets) {
-      const result = this.segmentBuilder.buildSegments(
-        claim,
-        request.asOfDate,
-        rates,
-        {
-          enforcementDate: request.enforcementDate,
-          paymentDates: request.payments?.map(p => p.date),
-          dayCountBasis: effectiveOptions.dayCountBasis,
-          roundingMode: effectiveOptions.roundingMode,
-          roundingScope: effectiveOptions.roundingScope,
-          sameDayPaymentRule: effectiveOptions.sameDayPaymentRule,
-        },
-      );
-      results.set(claim.id, result);
-    }
-
-    return results;
+  /** Sonucun tek tür alanı: faizi istenen ilk asıl alacağın türü; faiz istenen kalem yoksa NO_INTEREST. */
+  private resultInterestType(claims: ClaimBucket[]): string {
+    const typed = (claim: ClaimBucket) => claim.nonAccruing !== 'NO_INTEREST_DECLARED' && claim.nonAccruing !== 'NO_INTEREST_BASIS';
+    const claim =
+      claims.find((item) => (item.component ?? 'PRINCIPAL') === 'PRINCIPAL' && typed(item)) ?? claims.find((item) => !item.nonAccruing);
+    return claim?.interestType ?? 'NO_INTEREST';
   }
 
-  private allocatePaymentsWithInterestBaseMutation(
+  private accrueAndAllocate(
     request: CalculationRequest,
     rates: RateEntry[],
     effectiveOptions: CalculationRequest['options'],
@@ -366,61 +339,39 @@ export class InterestEngineService {
     segmentResults: Map<string, SegmentBuildResult>;
     allocationResult: { steps: AllocationStep[]; finalDebtStates: ClaimDebtState[] };
   } {
-    const claimDebtStates = this.createInitialClaimDebtStates(request.claimBuckets);
+    const claimDebtStates = this.createInitialClaimDebtStates(request);
     const lastAccrualBoundary = new Map<string, string>();
     for (const claim of request.claimBuckets) {
       lastAccrualBoundary.set(claim.id, claim.ibrazTarihi || claim.startDate);
     }
+    const accrueUpTo = (toDate: string) => {
+      for (const claimState of claimDebtStates) {
+        const fromDate = lastAccrualBoundary.get(claimState.claimId)!;
+        if (toDate <= fromDate) continue;
+        this.accrueInterestForCurrentBase(claimState, fromDate, toDate, rates, request, effectiveOptions);
+        lastAccrualBoundary.set(claimState.claimId, toDate);
+      }
+    };
 
     const allocationOptions: AllocationOptions = {
       claimPriorityRule: effectiveOptions.claimPriorityRule || ClaimPriorityRule.OLDEST_DUE_FIRST,
       ancillaryPriority: effectiveOptions.ancillaryPriority,
     };
-
-    const sortedPayments = [...request.payments!].sort((a, b) =>
+    const sortedPayments = [...(request.payments ?? [])].sort((a, b) =>
       a.date.localeCompare(b.date) || a.id.localeCompare(b.id),
     );
 
     const allSteps: AllocationStep[] = [];
     for (const payment of sortedPayments) {
-      const paymentBoundary = adjustEndDateForPayment(
-        payment.date,
-        effectiveOptions.sameDayPaymentRule,
-      );
-
-      for (const claimState of claimDebtStates) {
-        const fromDate = lastAccrualBoundary.get(claimState.claimId)!;
-        const toDate = paymentBoundary <= request.asOfDate ? paymentBoundary : request.asOfDate;
-        this.accrueInterestForCurrentPrincipal(
-          claimState,
-          fromDate,
-          toDate,
-          rates,
-          request,
-          effectiveOptions,
-        );
-        if (toDate > fromDate) {
-          lastAccrualBoundary.set(claimState.claimId, toDate);
-        }
-      }
-
+      const paymentBoundary = adjustEndDateForPayment(payment.date, effectiveOptions.sameDayPaymentRule);
+      accrueUpTo(paymentBoundary <= request.asOfDate ? paymentBoundary : request.asOfDate);
       allSteps.push(...this.allocationEngine.allocateSinglePayment(
         payment,
-        claimDebtStates,
+        claimDebtStates.filter((state) => !state.claim.bornOn || state.claim.bornOn <= payment.date),
         allocationOptions,
       ));
     }
-
-    for (const claimState of claimDebtStates) {
-      this.accrueInterestForCurrentPrincipal(
-        claimState,
-        lastAccrualBoundary.get(claimState.claimId)!,
-        request.asOfDate,
-        rates,
-        request,
-        effectiveOptions,
-      );
-    }
+    accrueUpTo(request.asOfDate);
 
     return {
       segmentResults: this.buildSegmentResultsFromClaimStates(claimDebtStates, effectiveOptions),
@@ -428,18 +379,54 @@ export class InterestEngineService {
     };
   }
 
-  private createInitialClaimDebtStates(claims: ClaimBucket[]): ClaimDebtState[] {
-    return claims.map((claim) => ({
-      claimId: claim.id,
-      claim,
-      debtState: {
-        principal: claim.amount,
-        accruedInterest: 0,
-        costs: this.ancillaryRecordToMap(claim.costs),
-        ancillaries: this.ancillaryRecordToMap(claim.ancillaries),
-      },
-      segments: [],
-    }));
+  private createInitialClaimDebtStates(request: CalculationRequest): ClaimDebtState[] {
+    return request.claimBuckets.map((claim) => {
+      const costs = this.ancillaryRecordToMap(claim.costs);
+      const ancillaries = this.ancillaryRecordToMap(claim.ancillaries);
+      const component = claim.component ?? 'PRINCIPAL';
+      if (component === 'COST' || component === 'ANCILLARY') {
+        const target = component === 'COST' ? costs : ancillaries;
+        const code = claim.componentCode ?? AncillaryType.DIGER;
+        target.set(code, (target.get(code) ?? 0) + claim.amount);
+      }
+      const recorded = component === 'RECORDED_INTEREST';
+      return {
+        claimId: claim.id,
+        claim,
+        debtState: {
+          principal: component === 'PRINCIPAL' ? claim.amount : 0,
+          accruedInterest: recorded ? claim.amount : 0,
+          costs,
+          ancillaries,
+        },
+        segments: recorded ? [this.recordedInterestSegment(claim, request.enforcementDate)] : [],
+      };
+    });
+  }
+
+  /** Kayıtlı takip öncesi faiz: motor yeniden hesaplamaz; dökümde sıfır günlük satır olarak tutarı ve kaynağıyla görünür. */
+  private recordedInterestSegment(claim: ClaimBucket, enforcementDate?: string): Segment {
+    return {
+      claimBucketId: claim.id,
+      periodStart: claim.startDate,
+      periodEnd: claim.startDate,
+      days: 0,
+      rate: 0,
+      rateId: 'RECORDED',
+      rateSource: typeof claim.metadata?.source === 'string' ? claim.metadata.source : 'Kayıtlı takip öncesi işlemiş faiz',
+      principal: 0,
+      segmentInterest: claim.amount,
+      phase: determinePhase(claim.startDate, claim.startDate, enforcementDate),
+      component: 'RECORDED_INTEREST',
+    };
+  }
+
+  /** Faizin işlediği kalan tutar: asıl alacakta kalan anapara, masraf / fer'ide kendi kalanı. */
+  private accrualBaseOf(state: ClaimDebtState): number {
+    const code = state.claim.componentCode ?? AncillaryType.DIGER;
+    if (state.claim.component === 'COST') return state.debtState.costs.get(code) ?? 0;
+    if (state.claim.component === 'ANCILLARY') return state.debtState.ancillaries.get(code) ?? 0;
+    return state.debtState.principal;
   }
 
   private ancillaryRecordToMap(rec?: Record<string, number | undefined>): Map<AncillaryType, number> {
@@ -452,7 +439,11 @@ export class InterestEngineService {
     return values;
   }
 
-  private accrueInterestForCurrentPrincipal(
+  /**
+   * Kalan matraha [fromDate, toDate) faizi işler. Ödeme günü dönem sınırıdır. Borca yazılan faiz, dökümdeki yuvarlanmış
+   * toplamın artışıdır; döküm ile kalan borç + ödenen kuruşu kuruşuna aynı kalır.
+   */
+  private accrueInterestForCurrentBase(
     claimState: ClaimDebtState,
     fromDate: string,
     toDate: string,
@@ -460,17 +451,17 @@ export class InterestEngineService {
     request: CalculationRequest,
     effectiveOptions: CalculationRequest['options'],
   ): void {
-    if (toDate <= fromDate || claimState.debtState.principal <= 0) {
-      return;
-    }
-
+    const base = this.accrualBaseOf(claimState);
+    if (claimState.claim.nonAccruing || base <= 0) return;
+    const totalOf = () =>
+      calculateTotalInterest(
+        claimState.segments.map((segment) => segment.segmentInterest),
+        effectiveOptions.roundingMode,
+        effectiveOptions.roundingScope,
+      ).total;
+    const before = totalOf();
     const result = this.segmentBuilder.buildSegments(
-      {
-        ...claimState.claim,
-        amount: claimState.debtState.principal,
-        startDate: fromDate,
-        ibrazTarihi: undefined,
-      },
+      { ...claimState.claim, amount: base, startDate: fromDate, ibrazTarihi: undefined },
       toDate,
       rates,
       {
@@ -481,11 +472,10 @@ export class InterestEngineService {
         sameDayPaymentRule: effectiveOptions.sameDayPaymentRule,
       },
     );
-
-    claimState.debtState.accruedInterest = fromCents(
-      toCents(claimState.debtState.accruedInterest) + toCents(result.totalInterest),
-    );
     claimState.segments.push(...result.segments);
+    claimState.debtState.accruedInterest = fromCents(
+      toCents(claimState.debtState.accruedInterest) + toCents(totalOf()) - toCents(before),
+    );
   }
 
   private buildSegmentResultsFromClaimStates(
@@ -571,29 +561,6 @@ export class InterestEngineService {
     return allSegments;
   }
 
-  private toFinalDebtStates(
-    claims: ClaimBucket[],
-    segmentResults: Map<string, SegmentBuildResult>,
-    allocationResult?: { steps: AllocationStep[]; finalDebtStates: ClaimDebtState[] },
-  ): FinalDebtState[] {
-    if (allocationResult) {
-      return allocationResult.finalDebtStates.map((state) => this.toFinalDebtStateSnapshot(state));
-    }
-
-    return claims.map((claim) => {
-      const segments = segmentResults.get(claim.id)?.segments ?? [];
-      const accruedInterest = segments.reduce((sum, segment) => sum + segment.segmentInterest, 0);
-      return {
-        claimId: claim.id,
-        currency: claim.currency,
-        principal: claim.amount,
-        accruedInterest,
-        costs: this.normalizeAncillaryRecord(claim.costs),
-        ancillaries: this.normalizeAncillaryRecord(claim.ancillaries),
-      };
-    });
-  }
-
   private toFinalDebtStateSnapshot(state: ClaimDebtState): FinalDebtState {
     return {
       claimId: state.claimId,
@@ -605,15 +572,6 @@ export class InterestEngineService {
     };
   }
 
-  private normalizeAncillaryRecord(rec?: Record<string, number | undefined>): Record<AncillaryType, number> {
-    const out: Partial<Record<AncillaryType, number>> = {};
-    if (!rec) return out as Record<AncillaryType, number>;
-    for (const [key, value] of Object.entries(rec)) {
-      if (value != null) out[key as AncillaryType] = value;
-    }
-    return out as Record<AncillaryType, number>;
-  }
-
   private mapToAncillaryRecord(map: Map<AncillaryType, number>): Record<AncillaryType, number> {
     const out: Partial<Record<AncillaryType, number>> = {};
     for (const [key, value] of map.entries()) {
@@ -622,51 +580,23 @@ export class InterestEngineService {
     return out as Record<AncillaryType, number>;
   }
 
-  private calculateTotalDue(
-    claims: ClaimBucket[],
-    totalInterest: number,
-    allocationResult?: { steps: AllocationStep[]; finalDebtStates: ClaimDebtState[] },
-  ): number {
-    const totalPrincipal = claims.reduce((sum, c) => sum + c.amount, 0);
-
-    if (allocationResult) {
-      // Calculate remaining debt after allocations (PR-X1: cost/ancillary DAHİL)
-      let remainingPrincipal = 0;
-      let remainingInterest = 0;
-      let remainingCosts = 0;
-
-      for (const state of allocationResult.finalDebtStates) {
-        remainingPrincipal += state.debtState.principal;
-        remainingInterest += state.debtState.accruedInterest;
-        for (const v of state.debtState.costs.values()) remainingCosts += v;
-        for (const v of state.debtState.ancillaries.values()) remainingCosts += v;
-      }
-
-      return remainingPrincipal + remainingInterest + remainingCosts;
+  /** Kalan borç: anapara + faiz + masraf + fer'i (kuruş toplamı). */
+  private calculateTotalDue(states: ClaimDebtState[]): number {
+    let cents = 0n;
+    for (const { debtState } of states) {
+      cents += toCents(debtState.principal) + toCents(debtState.accruedInterest);
+      for (const value of [...debtState.costs.values(), ...debtState.ancillaries.values()]) cents += toCents(value);
     }
-
-    // PR-X1: ödeme yoksa toplam = anapara + faiz + masraf + fer'i
-    const totalCosts = claims.reduce(
-      (sum, c) => sum + this.sumMapValues(c.costs) + this.sumMapValues(c.ancillaries),
-      0,
-    );
-    return totalPrincipal + totalInterest + totalCosts;
-  }
-
-  /** PR-X1: opsiyonel cost/ancillary map'inin değerlerini toplar (yoksa 0). */
-  private sumMapValues(rec?: Record<string, number | undefined>): number {
-    if (!rec) return 0;
-    let total = 0;
-    for (const v of Object.values(rec)) total += Number(v) || 0;
-    return total;
+    return fromCents(cents);
   }
 
   private generateLegalText(request: CalculationRequest, segments: Segment[]): string {
-    const rates = [...new Set(segments.map(s => ({ rate: s.rate, source: s.rateSource })))];
-    
-    return `${request.claimBuckets[0].interestType} uyarınca hesaplanan faiz. ` +
-      `Uygulanan oranlar: ${rates.map(r => `%${(r.rate * 100).toFixed(2)}`).join(', ')}. ` +
-      `Gün sayımı: Actual/${request.options.dayCountBasis}.`;
+    const interestType = this.resultInterestType(request.claimBuckets);
+    const dayCount = `Gün sayımı: Actual/${request.options.dayCountBasis}.`;
+    const rates = [...new Set(segments.filter((s) => s.days > 0).map((s) => `%${(s.rate * 100).toFixed(2)}`))];
+    if (interestType === 'NO_INTEREST') return `Faiz işletilen kalem yok. ${dayCount}`;
+    if (rates.length === 0) return `${interestType} uyarınca hesap gününe kadar işlemiş faiz yok. ${dayCount}`;
+    return `${interestType} uyarınca hesaplanan faiz. Uygulanan oranlar: ${rates.join(', ')}. ${dayCount}`;
   }
 
   private async writeAuditRecord(
@@ -736,29 +666,29 @@ export class InterestEngineService {
     fixedRate?: number;
     currency?: string;
     dayCountBasis?: number;
+    /** Kimliği doğrulanmış kiracı; verilmezse değişken oran okunmaz (RATE_NOT_FOUND). İstek gövdesinden ALINMAZ. */
+    tenantId?: string;
   }): Promise<InterestPreviewResult> {
     const { 
       principalAmount, 
-      startDate, 
-      endDate, 
       interestType, 
       fixedRate,
       currency = 'TRY',
-      dayCountBasis = 365,
+      dayCountBasis = INTEREST_DAY_RULE.dayCountBasis,
     } = params;
 
     const warnings: PreviewWarning[] = [];
 
-    // 1. Parse dates
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    // 1. Takvim günleri (oran satırları güne bağlıdır)
+    const startDate = toTurkeyCalendarDay(String(params.startDate));
+    const endDate = toTurkeyCalendarDay(String(params.endDate));
     
-    if (start >= end) {
+    if (!startDate || !endDate || startDate >= endDate) {
       return {
         success: false,
         error: {
           code: 'INVALID_DATE_RANGE',
-          message: 'startDate must be before endDate',
+          message: 'Bitiş tarihi başlangıç tarihinden sonra olmalıdır.',
         },
       };
     }
@@ -775,22 +705,54 @@ export class InterestEngineService {
       };
     }
 
-    // 2. Get rates for period
-    const rates = this.getPreviewRates(interestType, currency, startDate, endDate, fixedRate);
-    
-    if (rates.length === 0) {
+    // Desteklenmeyen tür hesaplanmaz; neden, form seçenekleriyle aynı listeden gelir (K-19)
+    const unsupported = unsupportedInterestReason(interestType);
+    if (unsupported) return { success: false, error: { code: 'UNSUPPORTED_INTEREST_TYPE', message: unsupported } };
+
+    if (!requiresFixedRate(interestType) && !(Object.values(InterestTypeCode) as string[]).includes(interestType)) {
+      return { success: false, error: { code: 'RATE_NOT_FOUND', message: `Faiz türü tanınmıyor: ${interestType}` } };
+    }
+
+    // Döviz alacağında kaleme yazılı oran, kaynağı oran çizelgesinde olmadan hesaba girmez (motorla aynı kural); çizelge burada okunmaz
+    if (currency !== 'TRY' && requiresFixedRate(interestType)) {
       return {
         success: false,
         error: {
           code: 'RATE_NOT_FOUND',
-          message: `Rate not found for interest type: ${interestType}`,
+          message: `${currency} alacağında yazılı oran tek başına hesaba girmez; oranın yazılı kaynağı (sözleşme maddesi, ilam ya da banka yazısı) alacağın oran çizelgesinde kayıtlı olmalıdır. Ön izleme çizelgeyi okumaz; kaynağı kayıtlı alacağın faizi dosyanın Hesap Özeti ekranında görünür.`,
         },
       };
     }
 
+    // 2. Dönemin oranları: sabit oran kullanıcının yazdığı değerdir, değişken oran `rate_schedule` satırlarıdır.
+    // Eksik gün varsa tahmin üretilmez.
+    let rates: RateEntry[];
+    try {
+      rates = await this.getPreviewRates({ interestType: interestType as InterestTypeCode, currency, startDate, endDate, fixedRate, tenantId: params.tenantId });
+    } catch (error) {
+      if (!(error instanceof InterestRateUnavailableError)) throw error;
+      return {
+        success: false,
+        error: { code: error.reason === 'SOURCE_UNREADABLE' ? 'SERVICE_UNAVAILABLE' : 'RATE_NOT_FOUND', message: error.message },
+      };
+    }
+
     // 3. Build coverage map - GERÇEK coverage analizi
-    const coverage = CoverageMapBuilder.build(rates, startDate, endDate);
-    
+        // 3. Hesap motorunun kovası
+    const claimBucket: ClaimBucket = {
+      id: 'preview',
+      amount: principalAmount,
+      currency: currency as 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF',
+      startDate,
+      interestType: interestType as InterestTypeCode,
+      dayCountBasis: dayCountBasis as 365 | 360,
+      // Değişken türde gövdedeki oran yok sayılır; oran kaynaktan gelir
+      fixedRate: requiresFixedRate(interestType) && fixedRate !== undefined ? percentToRate(fixedRate) : undefined, // E-G2a: % → 0-1
+    };
+
+    // 4. Kapsama: hesap ile aynı kural
+    const coverage = buildCoverageMap([claimBucket], rates, endDate);
+
     // Coverage warnings
     if (coverage.gaps.length > 0) {
       warnings.push({
@@ -813,17 +775,6 @@ export class InterestEngineService {
       });
     }
 
-    // 4. Build segments using REAL segment builder
-    const claimBucket: ClaimBucket = {
-      id: 'preview',
-      amount: principalAmount,
-      currency: currency as 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF',
-      startDate,
-      interestType: interestType as InterestTypeCode,
-      dayCountBasis: dayCountBasis as 365 | 360,
-      fixedRate: fixedRate !== undefined ? percentToRate(fixedRate) : undefined, // E-G2a: % → 0-1
-    };
-
     const segmentResult = this.segmentBuilder.buildSegments(
       claimBucket,
       endDate,
@@ -832,50 +783,33 @@ export class InterestEngineService {
         dayCountBasis: dayCountBasis as 365 | 360,
         roundingMode: RoundingMode.HALF_UP,
         roundingScope: RoundingScope.PER_SEGMENT,
-        sameDayPaymentRule: SameDayPaymentRule.START_OF_DAY,
+        sameDayPaymentRule: INTEREST_DAY_RULE.sameDayPaymentRule,
       },
     );
 
-    // 5. Truncate segments for light preview (max 20)
-    const MAX_PREVIEW_SEGMENTS = 20;
-    const truncated = segmentResult.segments.length > MAX_PREVIEW_SEGMENTS;
-    const previewSegments = segmentResult.segments.slice(0, MAX_PREVIEW_SEGMENTS);
-    
-    if (truncated) {
-      warnings.push({
-        code: 'SEGMENTS_TRUNCATED',
-        severity: 'info',
-        message: `Önizleme segmentleri kısaltıldı (${segmentResult.segments.length} → ${MAX_PREVIEW_SEGMENTS})`,
-        evidence: { 
-          totalSegments: segmentResult.segments.length,
-          returnedSegments: MAX_PREVIEW_SEGMENTS,
-        },
-      });
-    }
+    // 5. K-44: bütün dönemler döner (kesme yok); her dönem kendi oran satırının kaynağını taşır
+    const segments = segmentResult.segments;
+    const rateRow = new Map(rates.map((rate) => [rate.id, rate]));
 
-    // 6. Calculate average rate (for summary)
+    // 6. Dönemin son gününde geçerli oran; dönem içindeki değişiklik `segments`'te ayrı ayrı görünür
     const totalDays = segmentResult.segments.reduce((sum, s) => sum + s.days, 0);
-    const weightedRateSum = segmentResult.segments.reduce(
-      (sum, s) => sum + (s.rate * s.days), 0
-    );
-    const avgRate = totalDays > 0 ? (weightedRateSum / totalDays) * 100 : 0;
+    const lastSegment = segmentResult.segments[segmentResult.segments.length - 1];
 
     // 7. Return enhanced result
     return {
       success: true,
       data: {
         estimatedInterest: segmentResult.totalInterest,
-        currentRate: Math.round(avgRate * 100) / 100, // Weighted average
+        currentRate: lastSegment ? Math.round(lastSegment.rate * 10000) / 100 : 0,
         days: totalDays,
         interestType,
         dayCountBasis,
-        formula: `Segment-based calculation (${previewSegments.length} segments)`,
+        formula: `Segment-based calculation (${segments.length} segments)`,
         // Phase 3.1.1: Segment detayları
         preEnforcementInterest: segmentResult.preEnforcementInterest,
         postEnforcementInterest: segmentResult.postEnforcementInterest,
       },
-      // Phase 3.1.1: Segments array (truncated)
-      segments: previewSegments.map(s => ({
+      segments: segments.map(s => ({
         startDate: s.periodStart,
         endDate: s.periodEnd,
         days: s.days,
@@ -883,13 +817,10 @@ export class InterestEngineService {
         principal: s.principal,
         interest: s.segmentInterest,
         phase: s.phase,
-        rateSource: s.rateSource,
+        rateId: s.rateId,
+        rateSource: [...new Set((s.rateIds ?? [s.rateId]).map((id) => rateRow.get(id)?.sourceReference ?? s.rateSource))].join('; '),
       })),
-      segmentsMeta: {
-        total: segmentResult.segments.length,
-        returned: previewSegments.length,
-        truncated,
-      },
+      segmentsMeta: { total: segments.length, returned: segments.length, truncated: false },
       // Phase 3.1.1: Coverage info
       coverage: {
         percent: coverage.coveragePercent,
@@ -903,30 +834,25 @@ export class InterestEngineService {
       versions: {
         engineVersion: ENGINE_VERSION,
         ruleVersion: this.versionPinning.getRuleVersion(),
-        rateTableVersion: `${new Date().getFullYear()}.01`, // TODO: gerçek version
+        rateTableVersion: generateRateTableVersion(rates),
       },
     };
   }
 
-  /**
-   * Preview için rate'leri getir
-   * Gerçek rate table'dan okur
-   */
-  private getPreviewRates(
-    interestType: string, 
-    currency: string, 
-    startDate: string,
-    endDate: string,
-    fixedRate?: number,
-  ): RateEntry[] {
-    // Fixed rate için tek entry döndür
-    if (fixedRate !== undefined && (
-      interestType === 'COMMERCIAL_FIXED' ||
-      interestType === 'CONTRACTUAL'
-    )) {
+  /** Ön izleme oranları — dosya bakiyesiyle aynı kaynak (`rate_schedule`); sabit türde kullanıcının oranı. */
+  private async getPreviewRates(params: {
+    interestType: InterestTypeCode;
+    currency: string;
+    startDate: string;
+    endDate: string;
+    fixedRate?: number;
+    tenantId?: string;
+  }): Promise<RateEntry[]> {
+    const { interestType, currency, startDate, endDate, fixedRate, tenantId } = params;
+    if (requiresFixedRate(interestType) && fixedRate !== undefined) {
       return [{
         id: 'FIXED',
-        interestType: interestType as InterestTypeCode,
+        interestType,
         validFrom: startDate,
         validTo: endDate,
         annualRate: percentToRate(fixedRate), // E-G2a: % → 0-1
@@ -936,35 +862,10 @@ export class InterestEngineService {
         createdAt: new Date().toISOString(),
       }];
     }
-
-    // Current rates (2025) - gerçek değerler
-    // TODO: RateProviderService'den çekilmeli
-    const currentRates: Record<string, number> = {
-      'LEGAL_3095': 24,
-      'COMMERCIAL_AVANS_3095_2_2': 39.75,
-      'TTK_1530': 39.75,
-      'MEVDUAT_TL_BANKALARCA': 45,
-      'MEVDUAT_TL_KAMU': 42,
-      'TEFE_TUFE': 50,
-      'REESKONT': 35,
-    };
-
-    const rate = currentRates[interestType];
-    if (rate === undefined) {
-      return [];
+    if (!this.rateProvider || !tenantId) {
+      throw new InterestRateUnavailableError('OFFICE_NOT_FOUND', { interestType });
     }
-
-    return [{
-      id: `${interestType}_2025`,
-      interestType: interestType as InterestTypeCode,
-      validFrom: '2025-01-01',
-      validTo: null, // Open-ended
-      annualRate: percentToRate(rate), // E-G2a: % → 0-1
-      source: RateSourceType.TCMB,
-      sourceReference: interestType,
-      versionHash: `${interestType}-2025-01`,
-      createdAt: new Date().toISOString(),
-    }];
+    return (await this.rateProvider.requireRatesForPeriod({ tenantId, interestType, currency, startDate, endDate })).map(toEntityRate);
   }
 }
 
@@ -987,6 +888,8 @@ export interface PreviewSegment {
   principal: number;
   interest: number;
   phase?: 'PRE_ENFORCEMENT' | 'POST_ENFORCEMENT';
+  /** Uygulanan `rate_schedule` satırı; sabit oranda `FIXED`. */
+  rateId?: string;
   rateSource?: string;
 }
 
@@ -1011,7 +914,7 @@ export interface InterestPreviewResult {
     preEnforcementInterest?: number;
     postEnforcementInterest?: number;
   };
-  // Phase 3.1.1: Segment detayları (truncated)
+  /** Hesabın bütün dönemleri. */
   segments?: PreviewSegment[];
   segmentsMeta?: {
     total: number;

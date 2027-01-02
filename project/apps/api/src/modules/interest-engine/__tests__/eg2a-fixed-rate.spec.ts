@@ -5,6 +5,7 @@
  */
 
 import { percentToRate, rateToPercent, requiresFixedRate } from '@shared/types';
+import { calculateSegmentInterest, roundMoney } from '../segments/interest-formula';
 import { InterestEngineService } from '../interest-engine.service';
 import { PolicyGateV2Service } from '../policy-gate/policy-gate-v2.service';
 import { SegmentBuilderService } from '../segments/segment-builder.service';
@@ -64,6 +65,28 @@ describe('E-G2a: birim dönüştürücüler (Q1, saf matematik)', () => {
     for (const x of [24, 39.75, 45, 42, 48]) {
       expect(percentToRate(x)).toBe(x / 100);
     }
+  });
+});
+
+describe('SD-1: birim çevrimi ondalıktır', () => {
+  it('0,01–100 arasındaki bütün iki basamaklı oranlar yazıldığı gibi çevrilir ve geri döner', () => {
+    const wrong: number[] = [];
+    for (let i = 1; i <= 10_000; i++) {
+      const [percent, rate] = [Number((i / 100).toFixed(2)), Number((i / 10_000).toFixed(4))];
+      if (percentToRate(percent) !== rate || rateToPercent(rate) !== percent) wrong.push(percent);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('üstel yazılan ve sayı olmayan değerler bozulmaz', () => {
+    expect(percentToRate(1e-7)).toBeCloseTo(1e-9, 15);
+    expect(rateToPercent(1e-7)).toBeCloseTo(1e-5, 15);
+    expect(percentToRate(NaN)).toBeNaN();
+    expect(percentToRate(Infinity)).toBe(Infinity);
+  });
+
+  it('9.125 TL, %13,7, 31 gün: tam yarım kuruş yukarı yuvarlanır (106,18)', () => {
+    expect(roundMoney(calculateSegmentInterest(9_125, percentToRate(13.7), 31))).toBe(106.18);
   });
 });
 

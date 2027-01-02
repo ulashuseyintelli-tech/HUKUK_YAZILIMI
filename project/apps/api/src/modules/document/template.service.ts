@@ -30,6 +30,8 @@ export interface DocumentData {
     barNumber?: string;
   };
   amounts: {
+    /** Dosyanın para birimi; bütün tutarlar bununla basılır. */
+    currency?: string;
     principal: number;
     interest?: number;
     expenses?: number;
@@ -97,12 +99,12 @@ export class TemplateService {
           table: {
             widths: ["50%", "50%"],
             body: [
-              ["Asıl Alacak:", this.formatCurrency(data.amounts.principal)],
-              ["İşlemiş Faiz:", this.formatCurrency(data.amounts.interest || 0)],
-              ["Masraflar:", this.formatCurrency(data.amounts.expenses || 0)],
+              ["Asıl Alacak:", this.formatCurrency(data.amounts.principal, data.amounts.currency)],
+              ["İşlemiş Faiz:", this.formatCurrency(data.amounts.interest || 0, data.amounts.currency)],
+              ["Masraflar:", this.formatCurrency(data.amounts.expenses || 0, data.amounts.currency)],
               [
                 { text: "TOPLAM:", bold: true },
-                { text: this.formatCurrency(data.amounts.total), bold: true },
+                { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
               ],
             ],
           },
@@ -215,7 +217,7 @@ export class TemplateService {
         { text: "\n" },
 
         {
-          text: `Borçlunun ${this.formatCurrency(data.amounts.total)} tutarındaki borcundan dolayı ${targetText} rica olunur.`,
+          text: `Borçlunun ${this.formatCurrency(data.amounts.total, data.amounts.currency)} tutarındaki borcundan dolayı ${targetText} rica olunur.`,
         },
         { text: "\n\n" },
 
@@ -299,7 +301,7 @@ export class TemplateService {
         { text: "\n" },
 
         { text: "ALACAK MİKTARI:", style: "label" },
-        { text: this.formatCurrency(data.amounts.total) },
+        { text: this.formatCurrency(data.amounts.total, data.amounts.currency) },
         { text: "\n\n" },
 
         { text: "Gereğini saygılarımla arz ederim.", margin: [0, 20, 0, 0] },
@@ -386,7 +388,7 @@ export class TemplateService {
         {
           text: [
             `Borçlunun `,
-            { text: this.formatCurrency(data.amounts.total), bold: true },
+            { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
             ` tutarındaki borcundan dolayı, borçlunun tarafınız ${relationText} üzerine haciz konulmuştur.`,
           ],
         },
@@ -631,7 +633,7 @@ export class TemplateService {
             body: [
               ["Ad Soyad / Unvan:", data.debtor.name],
               ["TC/Vergi No:", data.debtor.identityNo || "-"],
-              ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total)],
+              ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
             ],
           },
           layout: "noBorders",
@@ -669,6 +671,7 @@ export class TemplateService {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      claimCurrency?: string;
     }
   ): TDocumentDefinitions {
     const today = new Date().toLocaleDateString("tr-TR");
@@ -710,7 +713,7 @@ export class TemplateService {
             ` sıfatıyla kayıtlı olduğu ve `,
             { text: externalCaseDetails.counterpartyName, bold: true },
             `'dan `,
-            { text: this.formatCurrency(externalCaseDetails.claimAmount), bold: true },
+            { text: this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency), bold: true },
             ` tutarında alacağı bulunduğu tespit edilmiştir.`,
           ],
         },
@@ -719,7 +722,7 @@ export class TemplateService {
         {
           text: [
             `Borçlumuzun `,
-            { text: this.formatCurrency(data.amounts.total), bold: true },
+            { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
             ` tutarındaki borcundan dolayı, yukarıda belirtilen dosyadaki alacağı üzerine `,
             { text: "HACİZ KONULMASINI", bold: true },
             ` ve tahsil edilecek paranın dairemize gönderilmesini talep ederiz.`,
@@ -737,7 +740,7 @@ export class TemplateService {
               ["Dosya No:", externalCaseDetails.externalCaseNo],
               ["Borçlumuzun Sıfatı:", "ALACAKLI"],
               ["Karşı Borçlu:", externalCaseDetails.counterpartyName],
-              ["Alacak Tutarı:", this.formatCurrency(externalCaseDetails.claimAmount)],
+              ["Alacak Tutarı:", this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency)],
             ],
           },
         },
@@ -751,7 +754,7 @@ export class TemplateService {
             body: [
               ["Alacaklı:", data.creditor.name],
               ["Borçlu:", data.debtor.name],
-              ["Takip Tutarı:", this.formatCurrency(data.amounts.total)],
+              ["Takip Tutarı:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
             ],
           },
         },
@@ -803,10 +806,10 @@ export class TemplateService {
     };
   }
 
-  private formatCurrency(amount: number): string {
+  private formatCurrency(amount: number, currency = "TRY"): string {
     return new Intl.NumberFormat("tr-TR", {
       style: "currency",
-      currency: "TRY",
+      currency,
     }).format(amount);
   }
 }

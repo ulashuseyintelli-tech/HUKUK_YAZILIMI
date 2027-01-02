@@ -30,11 +30,10 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
   PAYMENT_EXCEEDS_CURRENT_OUTSTANDING: "Ödeme mevcut kalan borcu aşıyor.",
   CLIENT_SELECTION_REQUIRED_FOR_DISTRIBUTION: "Çoklu alacaklı dosyada dağıtım için alacaklı seçimi gerekir.",
   NO_ELIGIBLE_CASE_CLIENT_FOR_DISTRIBUTION: "Dağıtım için uygun alacaklı bulunamadı; manuel takip gerekir.",
-  CURRENT_BALANCE_UNAVAILABLE: "Güncel bakiye okunamadı; önizleme yedek verilerle hesaplandı.",
+  CURRENT_BALANCE_UNAVAILABLE: "Güncel kalan borç hesaplanamadı; tutar gösterilmedi.",
   CURRENT_BALANCE_CURRENCY_NOT_COMPUTED:
     "Güncel bakiye bu para biriminde hesaplanamadı; başka para biriminin tutarı kullanılmadı.",
-  CURRENT_BALANCE_SERVICE_UNAVAILABLE: "Bakiye servisi erişilebilir değil; önizleme yedek verilerle hesaplandı.",
-  CLAIM_ITEM_READ_FALLBACK_USED: "Önizleme alacak kalemi okuma yedeğiyle hesaplandı.",
+  CURRENT_BALANCE_SERVICE_UNAVAILABLE: "Bakiye servisi erişilebilir değil; tutar gösterilmedi.",
   PAYER_SCOPED_OUTSTANDING_EXCLUDES_INTEREST:
     "Kalan borç yalnız hesabına ödeme yapılan borçlunun sorumlu olduğu kalemlerden hesaplandı (işleyen faiz hariç).",
   ALLOCATION_HELD_ON_BEHALF_DEBTOR_REQUIRED:
@@ -187,8 +186,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   const isPostedCollection = dispositionStatus === "POSTED";
   const previewAmount = Number.parseFloat(form.amount);
   const hasPreviewAmount = Number.isFinite(previewAmount) && previewAmount > 0;
-  const formatPreviewAmount = (amount: number) =>
-    `${Number(amount || 0).toLocaleString("tr-TR", {
+  // Boş tutar sıfır değildir: sunucu kalan borcu hesaplayamadı
+  const formatPreviewAmount = (amount: number | null) =>
+    amount == null ? "hesaplanamadı" : `${Number(amount).toLocaleString("tr-TR", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })} ${previewResult?.input.currency || form.currency || "TRY"}`;
@@ -583,7 +583,11 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 </div>
               </div>
 
-              {previewResult.balanceImpact.overpaymentAmount > 0 && (
+              {previewResult.balanceImpact.unavailableReason && (
+                <p className="rounded bg-white px-2 py-1 text-amber-800">{previewResult.balanceImpact.unavailableReason}</p>
+              )}
+
+              {(previewResult.balanceImpact.overpaymentAmount ?? 0) > 0 && (
                 <p className="rounded bg-white px-2 py-1 text-amber-800">
                   Fazla ödeme: {formatPreviewAmount(previewResult.balanceImpact.overpaymentAmount)}
                 </p>

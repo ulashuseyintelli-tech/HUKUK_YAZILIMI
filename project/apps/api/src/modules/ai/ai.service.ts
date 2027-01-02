@@ -1,9 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import OpenAI from 'openai';
 import { DecisionType, type Prisma } from '@prisma/client';
 import { sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '../../common/collection-confirmed.util';
+import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { debtUnavailableReason, readCaseDebt } from '../report/report-interest';
 
 export interface AiSuggestion {
   action: string;
@@ -20,6 +23,16 @@ export interface AiPrediction {
   recommendations: string[];
 }
 
+type CaseDebt = Awaited<ReturnType<typeof readCaseDebt>>;
+
+/** Hesap günü: Türkiye takvimine göre bugün. */
+const today = (): string => turkeyTodayAsUtcMidnight().toISOString().slice(0, 10);
+const currencyOf = (caseData: any): string => caseData.currency || 'TRY';
+const money = (amount: number, currency: string): string => `${Math.round(amount * 100) / 100} ${currency === 'TRY' ? 'TL' : currency}`;
+/** Hesaplanamayan tutar yerine nedeni yazılır; sıfır ya da asıl alacak yazılmaz. */
+const moneyOr = (amount: number | null | undefined, currency: string, reason?: string): string =>
+  amount == null ? `hesaplanamadı. ${reason ?? ''}`.trim() : money(amount, currency);
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
@@ -28,6 +41,8 @@ export class AiService {
   constructor(
     private prisma: PrismaService,
     private configService: ConfigService,
+    // İstemdeki toplam ve kalan borç: borç raporu ve kapak hesabıyla aynı kaynak. Yoksa tutar yazılmaz.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {
     const apiKey = this.configService.get<string>('OPENAI_API_KEY');
     if (apiKey && apiKey !== 'sk-your-openai-api-key-here') {
@@ -47,7 +62,7 @@ export class AiService {
 
     // OpenAI varsa gerçek öneri al
     if (this.openai) {
-      return this.getOpenAiSuggestions(caseData);
+      return this.getOpenAiSuggestions(tenantId, caseData);
     }
 
     // Fallback: Kural bazlı öneri
@@ -63,7 +78,7 @@ export class AiService {
     }
 
     if (this.openai) {
-      return this.getOpenAiPrediction(caseData);
+      return this.getOpenAiPrediction(tenantId, caseData);
     }
 
     return this.getRuleBasedPrediction(caseData);
@@ -102,12 +117,11 @@ export class AiService {
   }
 
   // OpenAI ile öneri al
-  private async getOpenAiSuggestions(caseData: any): Promise<AiSuggestion[]> {
+  private async getOpenAiSuggestions(tenantId: string, caseData: any): Promise<AiSuggestion[]> {
     const model = this.configService.get<string>('OPENAI_MODEL') || 'gpt-4';
     
-    const prompt = this.buildSuggestionPrompt(caseData);
-    
     try {
+      const prompt = this.buildSuggestionPrompt(caseData, await this.readDebt(tenantId, caseData));
       const response = await this.openai!.chat.completions.create({
         model,
         messages: [
@@ -140,12 +154,11 @@ export class AiService {
   }
 
   // OpenAI ile tahmin al
-  private async getOpenAiPrediction(caseData: any): Promise<AiPrediction> {
+  private async getOpenAiPrediction(tenantId: string, caseData: any): Promise<AiPrediction> {
     const model = this.configService.get<string>('OPENAI_MODEL') || 'gpt-4';
     
-    const prompt = this.buildPredictionPrompt(caseData);
-    
     try {
+      const prompt = this.buildPredictionPrompt(caseData, await this.readDebt(tenantId, caseData));
       const response = await this.openai!.chat.completions.create({
         model,
         messages: [
@@ -180,22 +193,37 @@ export class AiService {
   }
 
 
+  private readDebt(tenantId: string, caseData: any): Promise<CaseDebt> {
+    return readCaseDebt(this.caseBalance, tenantId, caseData.id, currencyOf(caseData), today());
+  }
+
+  /** Dosyanın para birimindeki, bugüne kadarki tahsilatlar (borç raporu ve kapak hesabıyla aynı kural). */
+  private countedCollections(caseData: any): any[] {
+    const currency = currencyOf(caseData);
+    const asOfDate = today();
+    return (caseData.collections ?? []).filter(
+      (c: any) => (c.currency || currency) === currency && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate),
+    );
+  }
+
   // Prompt oluştur - Öneri
-  private buildSuggestionPrompt(caseData: any): string {
-    const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
-    const allocationHeld = sumAllocationHeldCollections(caseData.collections);
-    const remainingDebt = totalDebt - totalCollected;
+  private buildSuggestionPrompt(caseData: any, { interest, others }: CaseDebt): string {
+    const currency = currencyOf(caseData);
+    const totals = interest.available ? interest.totals : undefined;
+    const collections = this.countedCollections(caseData);
     
     return `
 İCRA DOSYASI ANALİZİ:
 - Dosya No: ${caseData.fileNumber}
 - Takip Türü: ${caseData.type}
 - Mevcut Aşama: ${caseData.workflowStage}
-- Ana Para: ${totalDebt} TL
-- Tahsil Edilen: ${totalCollected} TL
-- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): ${allocationHeld} TL
-- Kalan Borç: ${remainingDebt} TL
+- Ana Para: ${money(totals?.principal ?? Number(caseData.principalAmount || 0), currency)}
+- Tahsil Edilen: ${money(sumAllocatedConfirmedCollections(collections), currency)}
+- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): ${money(sumAllocationHeldCollections(collections), currency)}
+${[
+  `- Kalan Borç: ${moneyOr(totals?.remainingDebt, currency, debtUnavailableReason(interest))}`,
+  ...others.map((row) => `- Kalan Borç (${row.currency}): ${moneyOr(row.remainingDebt, row.currency, row.reason)}`),
+].join('\n')}
 - Risk Skoru: ${caseData.riskScore || 'Hesaplanmadı'}
 - Otomatik Mod: ${caseData.isAutoMode ? 'Açık' : 'Kapalı'}
 
@@ -216,9 +244,11 @@ Bu dosya için en uygun 3 sonraki adımı öner.
   }
 
   // Prompt oluştur - Tahmin
-  private buildPredictionPrompt(caseData: any): string {
-    const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
+  private buildPredictionPrompt(caseData: any, { interest, others }: CaseDebt): string {
+    const currency = currencyOf(caseData);
+    const totals = interest.available ? interest.totals : undefined;
+    const principal = totals?.principal ?? Number(caseData.principalAmount || 0);
+    const totalCollected = sumAllocatedConfirmedCollections(this.countedCollections(caseData));
     const caseAge = Math.floor((Date.now() - new Date(caseData.createdAt).getTime()) / (1000 * 60 * 60 * 24));
     
     return `
@@ -226,9 +256,13 @@ TAHSİLAT TAHMİNİ İÇİN DOSYA VERİLERİ:
 - Takip Türü: ${caseData.type}
 - Dosya Yaşı: ${caseAge} gün
 - Mevcut Aşama: ${caseData.workflowStage}
-- Toplam Borç: ${totalDebt} TL
-- Tahsil Edilen: ${totalCollected} TL
-- Tahsilat Oranı: ${totalDebt > 0 ? ((totalCollected / totalDebt) * 100).toFixed(1) : 0}%
+- Ana Para: ${money(principal, currency)}
+${[
+  `- Toplam Borç: ${moneyOr(totals?.totalClaim, currency, debtUnavailableReason(interest))}`,
+  ...others.map((row) => `- Toplam Borç (${row.currency}): ${moneyOr(row.totalClaim, row.currency, row.reason)}`),
+].join('\n')}
+- Tahsil Edilen: ${money(totalCollected, currency)}
+- Tahsilat Oranı: ${principal > 0 ? ((totalCollected / principal) * 100).toFixed(1) : 0}% (ana paraya göre)
 - Risk Skoru: ${caseData.riskScore || 50}
 
 BORÇLU PROFİLİ:

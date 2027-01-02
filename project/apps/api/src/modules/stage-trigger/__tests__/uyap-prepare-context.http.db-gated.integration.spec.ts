@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -127,6 +128,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
     await prisma.lawyer.create({data:{tenantId,userId:advanceUserId,name:'Synthetic',surname:'Advance',lawyerRank:'PARTNER'}});
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `b-${suffix}@example.test`, name: 'b', surname: 'UPC', role: 'ADMIN' } })).id;
     const office = await prisma.office.create({ data: { tenantId, name: 'UPC Bürosu' } });
+    await sentetikOranSatirlari(prisma, tenantId); // masraf matrahındaki işlemiş faiz oranı
     lawyerUserId = (await prisma.user.create({ data: { tenantId, email: `av-${suffix}@example.test`, name: 'av', surname: 'UPC', role: 'USER' } })).id;
     const lawyerId = (await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: lawyerUserId, name: 'av', surname: 'UPC', lawyerRank: 'LAWYER' } })).id;
     noPoaLawyerUserId = (await prisma.user.create({ data: { tenantId, email: `av2-${suffix}@example.test`, name: 'av2', surname: 'UPC', role: 'USER' } })).id;
@@ -168,6 +170,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
       await prisma.expenseBlockReason.deleteMany({ where: { tenantId: id } });
       await prisma.uyapRequestLog.deleteMany({ where: { tenantId: id } });
       await prisma.auditLog.deleteMany({ where: { tenantId: id } });
+      await sentetikOranSil(prisma, [id]);
       await prisma.tenant.delete({ where: { id } }); // hata YUTULMAZ: temizlik gerçekten silmiyorsa test kırılır
     }
     expect(await prisma.tenant.count({ where: { id: { in: [tenantId, otherTenantId] } } })).toBe(0); // temizlik kanıtı

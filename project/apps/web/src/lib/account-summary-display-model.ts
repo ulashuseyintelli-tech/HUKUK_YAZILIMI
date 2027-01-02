@@ -51,7 +51,7 @@ export interface AccountSummaryDisplayRow {
   label: string;
   sourceAuthority: AccountSummarySourceAuthority;
   cutoverPolicy: AccountSummaryCutoverPolicy;
-  value?: number;
+  value?: number | null;
   textValue?: string;
   itemCount?: number;
   derivedFrom?: AccountSummarySourceAuthority[];
@@ -191,7 +191,7 @@ const ROW_LABELS: Record<AccountSummaryRowId, string> = {
 
 function monetaryRow(
   id: AccountSummaryRowId,
-  value: number,
+  value: number | null,
   sourceAuthority: AccountSummarySourceAuthority,
   cutoverPolicy: AccountSummaryCutoverPolicy,
 ): AccountSummaryDisplayRow {

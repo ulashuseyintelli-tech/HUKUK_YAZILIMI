@@ -19,6 +19,7 @@ type Counts = {
   collection?: number; offset?: number; payout?: number; manualReversal?: number;
   ledgerEntry?: number; claimItem?: number; due?: number; tebligat?: number;
   expenseRequest?: number; task?: number; decisionLog?: number; timelineEntry?: number; caseDocument?: number;
+  calculationRecord?: number;
 };
 
 function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
@@ -40,6 +41,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     decisionLog: mkCount(counts.decisionLog),
     icrabotTimelineEntry: mkCount(counts.timelineEntry),
     caseDocument: mkCount(counts.caseDocument),
+    interestCalculationRecord: mkCount(counts.calculationRecord),
   };
 
   const caseDelete = opts.deleteError
@@ -71,6 +73,7 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     decisionLog: { count: counters.decisionLog },
     icrabotTimelineEntry: { count: counters.icrabotTimelineEntry },
     caseDocument: { count: counters.caseDocument },
+    interestCalculationRecord: { count: counters.interestCalculationRecord },
     $transaction: transaction,
   };
 
@@ -116,6 +119,7 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     ['DecisionLog', { decisionLog: 1 }],
     ['IcrabotTimelineEntry', { timelineEntry: 7 }],
     ['CaseDocument', { caseDocument: 1 }],
+    ['InterestCalculationRecord', { calculationRecord: 1 }],
   ] as [string, Counts][])('CS2: %s var → ConflictException CASE_DELETE_FINANCIAL_ACTIVITY, transaction açılmaz', async (label, counts) => {
     const { service, transaction } = setup(counts);
 

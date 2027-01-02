@@ -54,6 +54,9 @@ import {
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
+import { turkeyTodayAsUtcMidnight } from "../../common/turkey-calendar";
+import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
+import { debtUnavailableReason, interestPeriods, readCaseDebt } from "../report/report-interest";
 import {
   AllocationBreakdown,
   emptyBreakdown,
@@ -106,6 +109,8 @@ const EXTERNAL_SIGNED_SOURCES = new Set<string>([
   CollectionSource.AUCTION,
   CollectionSource.EXTERNAL_CASE,
 ]);
+
+const roundCents = (amount: number): number => Math.round(amount * 100) / 100;
 
 const EXTERNAL_SOURCES = new Set<string>([
   ...EXTERNAL_SIGNED_SOURCES,
@@ -223,6 +228,8 @@ export class CollectionService {
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
     // K3-L: bekletilen mahsup tamamlamada yetkinin İŞLEM ANINDA (tx içi) yeniden doğrulanması.
     @Optional() private readonly receiptAuthorization?: ReceiptObjectScopeAuthorizationService,
+    // Kapak hesabı ve kapanış kontrolü: borcun tek hesap kaynağı. Yoksa tutar yazılmaz, dosya kapatılabilir denmez.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   /// <remarks>
@@ -2043,8 +2050,8 @@ export class CollectionService {
 
     if (!collection) return;
 
-    // Mevcut kapak hesabını al
-    const cover = await this.calculateCover(tenantId, collection.caseId);
+    // Kayıtlı mahsup sırası: canlı yolla (autoAllocateInTx) aynı girdi
+    const cover = await this.calculateCoverInTx(this.prisma, tenantId, collection.caseId);
     
     let remaining = amount;
     const allocations: { type: AllocationType; amount: number }[] = [];
@@ -2184,9 +2191,9 @@ export class CollectionService {
     caseId: string,
     calculationDate?: Date
   ): Promise<CoverCalculation> {
-    const calcDate = calculationDate || new Date();
+    const calcDate = calculationDate || turkeyTodayAsUtcMidnight();
+    const asOfDate = calcDate.toISOString().slice(0, 10);
 
-    // Dosya bilgilerini al
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
     });
@@ -2195,22 +2202,7 @@ export class CollectionService {
       throw new NotFoundException("Dosya bulunamadı");
     }
 
-    // Ana alacak
-    const principalAmount = Number(caseData.principalAmount) || 0;
     const principalCurrency = caseData.currency || "TRY";
-
-    // G5: calculatedInterest DB alanı YOK; faiz computeBalance/ledger entegrasyonu bekler (şu an 0).
-    // Güncel faiz için: POST /interest-engine/calculate (veya GET /interest-engine/case/:caseId/balance).
-    const interestAmount = 0;
-
-    // Masraflar (şimdilik sabit değerler - gerçek sistemde expense tablosundan)
-    const expenseAmount = 0;
-    const feeAmount = 0;
-    const attorneyFeeAmount = 0;
-    const otherAmount = 0;
-
-    // Toplam alacak
-    const totalClaim = principalAmount + interestAmount + expenseAmount + feeAmount + attorneyFeeAmount + otherAmount;
 
     // Tahsilatları al (totalCollected için; kırılım getCollectedBreakdown'dan gelir)
     const collections = await (this.prisma.collection as any).findMany({
@@ -2219,16 +2211,30 @@ export class CollectionService {
         caseId,
         status: CollectionStatus.CONFIRMED,
       },
-      select: { id: true, amount: true },
+      select: { id: true, amount: true, currency: true, date: true },
     });
     // K3-L: mahsubu bekletilen tahsilat borçtan DÜŞÜLMEZ; kapak hesabında ayrı gösterilir.
     const allocationHold = await readActiveAllocationHoldSummary(this.prisma, tenantId, caseId);
-    const allocatedCollections = collections.filter((c: any) => !allocationHold.collectionIds.has(c.id));
-
-    const totalCollected = allocatedCollections.reduce(
-      (sum: number, c: any) => sum + Number(c.amount),
-      0,
+    // Borç raporuyla aynı kural: hesap gününden sonraki ve başka para birimindeki tahsilat bu toplama girmez
+    const totalCollected = roundCents(
+      collections
+        .filter(
+          (c: any) =>
+            !allocationHold.collectionIds.has(c.id) &&
+            (c.currency || principalCurrency) === principalCurrency &&
+            !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate),
+        )
+        .reduce((sum: number, c: any) => sum + Number(c.amount), 0),
     );
+
+    // Faiz, masraf, yan alacak ve kalan borç hesap motorundan, borç raporunun okuduğu yerden okunur; burada ayrı hesap yok
+    const { interest, others } = await readCaseDebt(this.caseBalance, tenantId, caseId, principalCurrency, asOfDate);
+    const totals = interest.available ? interest.totals : undefined;
+    const interestStart = interest.available
+      ? interestPeriods(interest.segments, "0000-01-01", asOfDate).map((period) => period.startDate).sort()[0]
+      : undefined;
+
+    const unavailableReason = debtUnavailableReason(interest);
 
     // G3b: mahsup kırılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation).
     const bd = await this.getCollectedBreakdown(tenantId, caseId);
@@ -2242,26 +2248,25 @@ export class CollectionService {
       other: bd[AllocationType.OTHER] + bd[AllocationType.PENALTY],
     };
 
-    // Kalan borç
-    const remainingDebt = Math.max(0, totalClaim - totalCollected);
-
     return {
-      principalAmount,
+      principalAmount: totals?.principal ?? (Number(caseData.principalAmount) || 0),
       principalCurrency,
-      interestAmount,
-      interestStartDate: caseData.interestStartDate?.toISOString(),
+      interestAmount: interest.available ? roundCents(interest.total) : null,
+      interestStartDate: interestStart ? new Date(interestStart).toISOString() : undefined,
       interestEndDate: calcDate.toISOString(),
-      interestType: caseData.interestType || undefined,
-      expenseAmount,
-      feeAmount,
-      attorneyFeeAmount,
-      otherAmount,
-      totalClaim,
+      interestType: (interest.available && interest.interestType) || undefined,
+      expenseAmount: totals?.claimed.expense ?? null,
+      feeAmount: totals?.claimed.fee ?? null,
+      attorneyFeeAmount: totals?.claimed.attorneyFee ?? null,
+      otherAmount: totals?.claimed.other ?? null,
+      totalClaim: totals?.totalClaim ?? null,
       totalCollected,
       allocationHeldAmount: allocationHold.amount,
       allocationHeldCount: allocationHold.count,
       collectionDetails,
-      remainingDebt,
+      remainingDebt: totals?.remainingDebt ?? null,
+      ...(unavailableReason ? { unavailableReason } : {}),
+      otherCurrencies: others,
       calculationDate: calcDate.toISOString(),
     };
   }
@@ -2339,42 +2344,51 @@ export class CollectionService {
   }
 
   /**
-   * Dosya kapanış kontrolü
-   * Kalan borç 0 veya negatifse dosya kapatılabilir
+   * Dosya kapanış kontrolü: kalan borç hesap motorundan okunur. Bilinmeyen kalan, başka para birimindeki borç ya da mahsubu
+   * bekleyen tahsilat varken "kapatılabilir" denmez.
    */
   async checkCaseCompletion(tenantId: string, caseId: string): Promise<{
     canClose: boolean;
-    remainingDebt: number;
+    /** null: hesaplanamadı; neden `message`da. */
+    remainingDebt: number | null;
     message: string;
     /** K3-L: mahsubu bekleyen tahsilat (varsa) — kapanış önerisi verilmez */
     allocationHeldAmount?: number;
   }> {
     const cover = await this.calculateCover(tenantId, caseId);
+    const { remainingDebt } = cover;
+    const owed = (amount: number | null, currency: string): string => (amount === null ? `hesaplanamadı (${currency})` : `${amount.toLocaleString("tr-TR")} ${currency}`);
+    const remainingText = `Kalan borç: ${owed(remainingDebt, cover.principalCurrency)}`;
 
     // K3-L: mahsubu bekleyen tahsilat varken "kapatılabilir" denmez — para henüz hiçbir borçlu hesabına düşmedi.
     if (cover.allocationHeldCount > 0) {
       return {
         canClose: false,
-        remainingDebt: cover.remainingDebt,
+        remainingDebt,
         allocationHeldAmount: cover.allocationHeldAmount,
         message:
           `Mahsubu bekleyen tahsilat var (${cover.allocationHeldAmount.toLocaleString("tr-TR")} ${cover.principalCurrency}) — ` +
-          `borçtan düşülmedi. Kalan borç: ${cover.remainingDebt.toLocaleString("tr-TR")} ${cover.principalCurrency}`,
+          `borçtan düşülmedi. ${remainingText}`,
       };
     }
 
-    if (cover.remainingDebt <= 0) {
+    if (remainingDebt === null) {
+      return { canClose: false, remainingDebt, message: `Kalan borç hesaplanamadı, dosya kapatılamaz. ${cover.unavailableReason ?? ""}`.trim() };
+    }
+
+    const open = cover.otherCurrencies.filter((row) => row.remainingDebt !== 0);
+    if (remainingDebt <= 0 && open.length === 0) {
       return {
         canClose: true,
-        remainingDebt: cover.remainingDebt,
+        remainingDebt,
         message: "Dosya borcu tamamen tahsil edilmiştir. Dosya kapatılabilir.",
       };
     }
 
     return {
       canClose: false,
-      remainingDebt: cover.remainingDebt,
-      message: `Kalan borç: ${cover.remainingDebt.toLocaleString("tr-TR")} ${cover.principalCurrency}`,
+      remainingDebt,
+      message: [remainingText, ...open.map((row) => owed(row.remainingDebt, row.currency))].join("; "),
     };
   }
 }

@@ -185,6 +185,14 @@ async function materializeInTransaction(
         currency: bucket.currency,
         interestType: toPrismaInterestType(bucket.interestType),
         interestRate: bucket.fixedRate == null ? undefined : bucket.fixedRate * 100,
+        ...(bucket.rateSchedule?.length
+          ? {
+              interestRateSchedule: bucket.rateSchedule.map((row) => ({
+                kind: row.kind, currency: bucket.currency, validFrom: row.validFrom, validTo: row.validTo ?? null,
+                annualRatePercent: row.annualRate * 100, sourceReference: row.source.replace(/^[^:]+: /, ''),
+              })),
+            }
+          : {}),
         interestStartDate: new Date(bucket.startDate),
         interestAccrualStatus: 'ACCRUES',
       },
