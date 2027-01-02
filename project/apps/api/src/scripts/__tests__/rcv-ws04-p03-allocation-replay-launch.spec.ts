@@ -369,7 +369,7 @@ function validPackage(outputRoot: string): AllocationReplayLaunchPackageV1 {
       purpose: 'REPRESENTATIVE_ALLOCATION_REPLAY',
       sourceAccess: 'READ_ONLY',
       startsAt: '2026-01-01T00:00:00.000Z',
-      endsAt: '2026-12-31T23:59:59.000Z',
+      endsAt: '2099-12-31T23:59:59.000Z',
       datasetManifestChecksum: datasetManifest.checksum,
     },
     executionRecord: {
@@ -379,7 +379,7 @@ function validPackage(outputRoot: string): AllocationReplayLaunchPackageV1 {
       purpose: 'REPRESENTATIVE_ALLOCATION_REPLAY',
       singleRun: true,
       startsAt: '2026-01-01T00:00:00.000Z',
-      endsAt: '2026-12-31T23:59:59.000Z',
+      endsAt: '2099-12-31T23:59:59.000Z',
       canonicalSha: SHA,
       datasetManifestChecksum: datasetManifest.checksum,
     },
