@@ -1120,12 +1120,7 @@ export class SummaryEngineService implements OnModuleInit {
    * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
    */
   private allocateBornFeesFirst(items: any[], amount: number, paymentDay: string): LedgerAllocationComputation {
-    const isLater = (item: any): boolean => {
-      if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) return false;
-      if (String(item.itemType).startsWith('TAX_') && !['COST', 'ANCILLARY'].includes(item.metadata?.taxParentCategory)) return false;
-      const day = item.issueDate ?? item.dueDate;
-      return day instanceof Date && turkeyCalendarDate(day) > paymentDay;
-    };
+    const isLater = (item: any): boolean => this.isFeeBornAfter(item, paymentDay);
     const later = items.filter(isLater);
     const first = this.allocateWithTBK100(later.length > 0 ? items.filter((item) => !isLater(item)) : items, amount);
     const left = toKurus(amount) - first.allocations.reduce((sum, row) => sum + toKurus(row.amount), 0n);
@@ -1137,6 +1132,13 @@ export class SummaryEngineService implements OnModuleInit {
       diagnostics: [...first.diagnostics, ...rest.diagnostics],
       excludedOutstanding: roundMoney(first.excludedOutstanding + rest.excludedOutstanding),
     };
+  }
+
+  private isFeeBornAfter(item: any, paymentDay: string): boolean {
+    if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) return false;
+    if (String(item.itemType).startsWith('TAX_') && !['COST', 'ANCILLARY'].includes(item.metadata?.taxParentCategory)) return false;
+    const day = item.issueDate ?? item.dueDate;
+    return day instanceof Date && turkeyCalendarDate(day) > paymentDay;
   }
 
   private async debtorOfCaseDebtor(db: Prisma.TransactionClient, caseId: string, caseDebtorId?: string | null): Promise<string | null> {
@@ -1178,8 +1180,8 @@ export class SummaryEngineService implements OnModuleInit {
 
   /**
    * S22-A (TBK 100-101-102): birden çok asıl alacakta masraf ve fer'iden artan tutar borç borç dağıtılır; sıra ve faiz motorla aynıdır.
-   * Tek alacakta null döner, plan değişmez. Sıra kurulamıyorsa nedeni döner. Bütün borçlar kapandıktan sonra artan tutar eski kuralla
-   * kalan faiz ve anapara kalemlerine yazılır.
+   * Tek alacakta null döner, plan değişmez. Sıra kurulamıyorsa nedeni döner. Bütün borçlar kapandıktan sonra artan tutar önce
+   * günü ödemeden sonra olan masrafa, kalırsa eski kuralla henüz işlememiş faiz kalemlerine yazılır.
    *
    * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
    */
@@ -1208,11 +1210,13 @@ export class SummaryEngineService implements OnModuleInit {
       (String(item.itemType).startsWith('TAX_') && ['PRINCIPAL', 'INTEREST'].includes((item.metadata as any)?.taxParentCategory));
     const debtItems = scopedItems.filter(belongsToDebt);
     const debtItemIds = new Set(debtItems.map((item) => item.id));
-    const before = planned.filter((row) => !debtItemIds.has(row.claimItemId));
+    const paymentDay = turkeyCalendarDate(options.entryDate ?? new Date());
+    const laterFees = scopedItems.filter((item) => this.isFeeBornAfter(item, paymentDay));
+    const before = planned.filter((row) => !debtItemIds.has(row.claimItemId) && !laterFees.some((item) => item.id === row.claimItemId));
     let left = toKurus(amount) - before.reduce((sum, row) => sum + toKurus(row.amount), 0n);
     const dayOf = (value: Date | null | undefined) => (value ? value.toISOString().slice(0, 10) : null);
     const shares = await planLedgerDebtShares(
-      this.caseBalance, db, { ...scope, day: turkeyCalendarDate(options.entryDate ?? new Date()), excludeCollectionId: options.collectionId },
+      this.caseBalance, db, { ...scope, day: paymentDay, excludeCollectionId: options.collectionId },
       {
         availableCents: left,
         firstDebt,
@@ -1240,8 +1244,11 @@ export class SummaryEngineService implements OnModuleInit {
     for (const [id, cents] of shares.principals) take(principals.find((item) => item.id === id), cents);
     for (const row of planned) {
       const item = debtItems.find((candidate) => candidate.id === row.claimItemId);
-      if (item) take(item, remainingOf(item));
+      if (item && !isInterest(item)) take(item, remainingOf(item));
     }
+    // Kayıtlı faiz kalemi o gün işlemiş faizden büyük olabilir; artan para ona değil önce ileri günlü masrafa yazılır, motor da böyle sayar
+    const later = left > 0n && laterFees.length > 0 ? this.allocateWithTBK100(laterFees, fromKurus(left)).allocations : [];
+    left -= later.reduce((sum, row) => sum + toKurus(row.amount), 0n);
     for (const item of [...debtItems.filter(isInterest), ...debtItems.filter((candidate) => !isInterest(candidate))]) take(item, remainingOf(item));
 
     const limited = principals.filter((item) => remainingOf(allPrincipals.find((candidate) => candidate.id === item.id)) !== remainingOf(item));
@@ -1255,7 +1262,7 @@ export class SummaryEngineService implements OnModuleInit {
         }
       : {};
     return {
-      allocations: [...before, ...[...taken].map(([claimItemId, cents]) => ({ claimItemId, amount: fromKurus(cents), allocationOrder: 0 }))]
+      allocations: [...before, ...[...taken].map(([claimItemId, cents]) => ({ claimItemId, amount: fromKurus(cents), allocationOrder: 0 })), ...later]
         .map((row, index) => ({ ...row, allocationOrder: index + 1 })),
       directive: firstDebt || scopedOut || limited.length > 0 ? { v: 1, ...(firstDebt ? { firstDebt } : {}), ...appliesTo } : null,
     };

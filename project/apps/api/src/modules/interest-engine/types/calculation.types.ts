@@ -286,6 +286,7 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
             firstDebt: p.firstDebt,
             appliesTo: p.appliesTo,
             laterFees: p.laterFees,
+            overpaid: p.overpaid,
           }))
       : undefined,
     asOfDate: request.asOfDate,

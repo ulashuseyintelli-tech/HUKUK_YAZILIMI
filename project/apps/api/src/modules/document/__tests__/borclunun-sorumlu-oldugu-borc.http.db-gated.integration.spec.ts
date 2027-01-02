@@ -370,6 +370,77 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     if (ad === 'faizsiz') expect(kalan).toBe(101_000);
   });
 
+  it.each([[568.11, 2_068.11], [700, 2_068.11], [1_000, 2_068.11], [2_000, 2_068.11]])('ödeyenin kayıtlı faizi (%s) işlemiş faizden büyükse artan para ileri günlü masrafına sayılır', async (kayitli, kalanBorc) => {
+    const d = await dosya(FAIZLI());
+    await db.claimItem.update({ where: { id: d.asil }, data: { originalAmount: 20_000, demandedAmount: 20_000, amount: 20_000, isAllDebtorsLiable: false, liableDebtorIds: [d.kesideci.kisi] } });
+    await db.claimItem.update({ where: { id: d.ceza }, data: {
+      itemType: 'PRINCIPAL', originalAmount: 8_000, demandedAmount: 8_000, amount: 8_000, isAllDebtorsLiable: false, liableDebtorIds: [d.ciranta.kisi], noInterestReason: null, noInterestConfirmedById: null, noInterestConfirmedAt: null, ...FAIZLI(),
+    } as never });
+    await ekle(d.id, 'POST_INTEREST', 5_000, TAKIP, [d.kesideci.kisi]);
+    await ekle(d.id, 'POST_INTEREST', kayitli, TAKIP, [d.ciranta.kisi]);
+    await ekle(d.id, 'EXPENSE', 3_000, '2026-07-20', [d.ciranta.kisi]);
+    const gun = new Date(day(TAKIP).getTime() + 108 * 86_400_000).toISOString().slice(0, 10);
+    await tahsil(d.id, d.ciranta.id, 9_500, gun);
+    await dene(d.id, d.ciranta.id, kalanBorc);
+    expect(await denetliKalan(d.id)).not.toBeNull();
+  });
+
+  it('artan para ödeyenin henüz işlememiş faiz kaydına yazıldıysa başka borçlunun faizinden düşülmüş borç gösterilmez', async () => {
+    const d = await dosya(FAIZLI());
+    await db.claimItem.update({ where: { id: d.asil }, data: { isAllDebtorsLiable: false, liableDebtorIds: [d.kesideci.kisi] } });
+    await db.claimItem.update({ where: { id: d.ceza }, data: { itemType: 'PRINCIPAL', isAllDebtorsLiable: false, liableDebtorIds: [d.ciranta.kisi], noInterestReason: null, noInterestConfirmedById: null, noInterestConfirmedAt: null, ...FAIZLI() } as never });
+    await ekle(d.id, 'POST_INTEREST', 9_000, TAKIP, [d.kesideci.kisi]);
+    await ekle(d.id, 'POST_INTEREST', 3_000, TAKIP, [d.ciranta.kisi]);
+    await tahsil(d.id, d.ciranta.id, 11_500, '2026-05-20');
+    expect(await denetliKalan(d.id)).toBeNull();
+  });
+
+  it.each([['faizsiz', FAIZSIZ], ['faizli', FAIZLI]])('%s dosyada tavanı aşan ödemenin fazlası öteki borçlunun borcundan düşülmez', async (_ad, anapara) => {
+    const tavanli = async () => {
+      const d = await dosya(anapara());
+      await db.claimItem.delete({ where: { id: d.ceza } });
+      await db.claimItem.update({ where: { id: d.asil }, data: { isAllDebtorsLiable: false, liableDebtorIds: [] } });
+      await db.claimItemLiabilitySet.create({ data: {
+        tenantId, caseId: d.id, claimItemId: d.asil, version: 1, mode: 'CAPPED', limitScope: 'ITEM_AMOUNT', basis: 'COURT_JUDGMENT', decidedByUserId: admin, decidedAt: new Date(), appliedVia: 'SINGLE',
+        parties: { create: [{ caseDebtorId: d.kesideci.id, unlimited: true, sortOrder: 0 }, { caseDebtorId: d.ciranta.id, unlimited: false, limitAmount: 30_000, sortOrder: 1 }] },
+      } as never });
+      return d;
+    };
+    const tam = await tavanli();
+    await tahsil(tam.id, tam.ciranta.id, 30_000);
+    const beklenen = await denetliKalan(tam.id);
+    expect(beklenen).not.toBeNull();
+    const asan = await tavanli();
+    await tahsil(asan.id, asan.ciranta.id, 31_000);
+    expect(await denetliKalan(asan.id)).toBe(beklenen);
+    await tahsil(tam.id, tam.kesideci.id, 10_000);
+    await tahsil(asan.id, asan.kesideci.id, 10_000);
+    expect(await denetliKalan(asan.id)).toBe(await denetliKalan(tam.id));
+  });
+
+  it('dilekçedeki tutara takip sonrası faiz kaydı eklenmez', async () => {
+    const d = await dosya(FAIZLI());
+    await db.claimItem.delete({ where: { id: d.ceza } });
+    await ekle(d.id, 'POST_INTEREST', 4_000, TAKIP);
+    for (const dilekce of ['itirazin-iptali', 'tasarrufun-iptali', 'dolandiricilik']) {
+      const res = await request(app.getHttpServer()).get(`/template-engine/${dilekce}/case/${d.id}?caseDebtorIds=${d.ciranta.id}`).set('x-test-user-id', admin);
+      expect([dilekce, res.status]).toEqual([dilekce, 200]);
+      expect(res.text).toContain('100.000');
+      expect(res.text).not.toContain('104.000');
+    }
+  });
+
+  it('faizsiz dosyada yalnız faiz payı farkı kalan borcu durdurmaz', async () => {
+    const d = await dosya(FAIZSIZ());
+    await db.claimItem.delete({ where: { id: d.ceza } });
+    await ekle(d.id, 'EXPENSE', 600, TAKIP);
+    await ekle(d.id, 'PRE_INTEREST', 1_200, TAKIP);
+    await tahsil(d.id, d.kesideci.id, 1_000);
+    await tahsil(d.id, d.kesideci.id, 5_000);
+    await iptalEt(d.id);
+    expect(await denetliKalan(d.id)).toBe(96_800);
+  });
+
   it('faizsiz dosyada aynı gün ödeme, iptal ve yeniden girişten sonra hesap defterle aynı kalır', async () => {
     const d = await dosya(FAIZSIZ());
     await db.claimItem.delete({ where: { id: d.ceza } });

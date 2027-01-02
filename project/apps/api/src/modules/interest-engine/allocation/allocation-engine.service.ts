@@ -299,6 +299,9 @@ export class AllocationEngineService {
     if (scope) {
       share((claimId) => scope.claimIds.includes(claimId), scope.principalLimits);
       payLaterFees();
+      // Payı ya da tavanı aşan tutar fazla ödemedir; başka borçlunun borcundan düşülmez
+      const overpaid = toCents(payment.overpaid ?? 0);
+      remainingCents = remainingCents > overpaid ? remainingCents - overpaid : 0n;
     }
     share(() => true);
     if (!scope) payLaterFees();

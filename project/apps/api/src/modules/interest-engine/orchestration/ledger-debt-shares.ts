@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { toCents } from '../allocation/minor-unit';
+import { fromCents, toCents } from '../allocation/minor-unit';
 import { debtOrderHold, orderDebtShares, type OrderedDebt } from '../allocation/tbk102-debt-order';
 import type { ClaimBucket, Payment } from '../types/domain.types';
 import type { CaseBalanceReader } from './accrued-interest-coverage';
@@ -50,7 +50,8 @@ export function readAllocationDirective(metadata: unknown): AllocationDirective 
 }
 
 /**
- * Motorun ödemeyi defterle aynı kalemlere sayması. Günü ödemeden sonra olan masrafa yazılmış artan para her dosyada aktarılır. Hiçbir
+ * Motorun ödemeyi defterle aynı kalemlere sayması. Günü ödemeden sonra olan masrafa yazılmış artan para ve
+ * payı aşan fazla ödeme her dosyada aktarılır. Hiçbir
  * kaleme faiz işlemeyen dosyada sıra toplamı değiştirmez; o dosyada bütün dağılım defterden okunur ki rapordaki kalem dökümü ve borçluya
  * özel tutar defterle aynı olsun. Faiz işleyen dosyada dağılımı motor kendi kuralıyla kurar, farkı measureCollectionSplit() yakalar.
  *
@@ -65,7 +66,10 @@ export function followLedger(payments: readonly Payment[], buckets: readonly Cla
     if (!shares || shares.size === 0) return payment;
     const of = (rows: readonly ClaimBucket[]) => Object.fromEntries(rows.map((bucket) => [bucket.id, shares.get(bucket.id) ?? 0]));
     const later = fees.filter((bucket) => bucket.bornOn && bucket.bornOn > payment.date && (shares.get(bucket.id) ?? 0) > 0);
-    const followed: Payment = later.length > 0 ? { ...payment, laterFees: of(later) } : payment;
+    const overpaid = payment.appliesTo ? toCents(payment.amount) - [...shares.values()].reduce((sum, share) => sum + toCents(share), 0n) : 0n;
+    const followed: Payment = {
+      ...payment, ...(later.length > 0 ? { laterFees: of(later) } : {}), ...(overpaid > 0n ? { overpaid: fromCents(overpaid) } : {}),
+    };
     if (!interestFree) return followed;
     const { firstDebt: _sira, ...rest } = followed;
     const principals = buckets.filter((bucket) => isPrincipal(bucket) && (shares.get(bucket.id) ?? 0) > 0);

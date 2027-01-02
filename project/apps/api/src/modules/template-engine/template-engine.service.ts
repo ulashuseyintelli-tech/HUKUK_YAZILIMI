@@ -3816,17 +3816,19 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   /**
    * Dilekçede yazılan alacak: seçilen borçlulardan (seçim yoksa etkin borçlulardan) en az birinin sorumlu olduğu kalemlerin talebi; yalnız
    * pasif borçludan istenen kalem yazılmaz. Paylı ya da tavanlı kalem ancak bütün borçlular seçiliyse ve tavanların toplamı kalemi
-   * karşılıyorsa tamamıyla yazılır; öteki hâlde dilekçe durur.
+   * karşılıyorsa tamamıyla yazılır; öteki hâlde dilekçe durur. Takip sonrası faiz kaydı takipte istenmiş tutar değildir, yazılmaz.
    */
   /// <remarks>Çağrıldığı yerler: üç dilekçenin üreticisi; borçlu seçimi petitionDebtorsOf() ile denetlendikten sonra.</remarks>
   private async petitionClaimTotal(caseId: string, tenantId: string | undefined, total: number, caseDebtorIds?: readonly string[]): Promise<number> {
     const debtors = await this.prisma.caseDebtor.findMany({ where: { caseId, case: { tenantId } }, select: { id: true, debtorId: true, lifecycleStatus: true } });
     const chosen = debtors.filter((row) => (caseDebtorIds?.length ? caseDebtorIds.includes(row.id) : row.lifecycleStatus === 'ACTIVE'));
-    if (chosen.length === 0) return total;
-    const items = await this.prisma.claimItem.findMany({
+    const recorded = await this.prisma.claimItem.findMany({
       where: { caseId, tenantId },
       include: { liabilitySets: { where: { status: 'ACTIVE', mode: 'CAPPED' }, select: { parties: { select: { limitAmount: true, unlimited: true } } } } },
     });
+    const items = recorded.filter((item) => item.itemType !== 'POST_INTEREST');
+    const requested = items.length === recorded.length ? total : filingClaimsOf({ claimItems: items, currency: 'TRY' }).totals.total;
+    if (chosen.length === 0) return requested;
     const everyone = chosen.length === debtors.length;
     const own = claimItemsOfDebtors(items.map((item) => {
       const shared = !item.isAllDebtorsLiable && item.liableDebtorIds.length === 0;
@@ -3835,7 +3837,7 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
       return everyone && shared && covered ? { ...item, isAllDebtorsLiable: true } : item;
     }), chosen.map(({ debtorId }) => debtorId));
     if (own instanceof BadRequestException) throw own;
-    return own ? filingClaimsOf({ claimItems: own, currency: 'TRY' }).totals.total : total;
+    return own ? filingClaimsOf({ claimItems: own, currency: 'TRY' }).totals.total : requested;
   }
 
   /** Dilekçe başlığındaki taraf bölümü: tek taraf numarasız, birden çoğu numaralı; her birinin adresi altında. */

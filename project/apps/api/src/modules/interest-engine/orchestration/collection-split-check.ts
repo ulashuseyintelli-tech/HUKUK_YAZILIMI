@@ -22,6 +22,8 @@ export interface CollectionSplit {
   readonly recordedAt: Date | null;
   /** Ödemenin borca sayılan toplamı motorla defterde aynı mı? Yalnız kalan borcu gösteren çıktılar bakar. */
   readonly debtMatches?: boolean;
+  /** Fark yalnız anapara / faiz ayrımındadır ve hiçbir kaleme faiz işlemiyordur: ekstreyi durdurur, kalan borcu durdurmaz. */
+  readonly splitOnly?: boolean;
 }
 
 /** Ödeme günü; aynı günde mahsup kaydının yazıldığı an. Tahsilatın kayıt anı kullanılmaz: bekletilen ödeme sonradan mahsup edilebilir. */
@@ -78,25 +80,33 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   const interest = await readAccruedInterest(balances, db, { tenantId, caseId: collection.caseId, day, excludeCollectionId: collectionId });
   if (!interest.resolved) return { matches: false, recordedAt };
   const own = rows.filter((row) => row.own);
-  const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
-  // Faizsiz dosyada sıra toplamı değiştirmez
-  if (interest.interestBearing && await limitsAreStale(db, { tenantId, caseId: collection.caseId }, own)) return { matches: false, recordedAt };
+  const statuses = (await db.claimItem.findMany({
+    where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { interestAccrualStatus: true },
+  })).map((item) => item.interestAccrualStatus);
+  const principals = statuses.length;
+  // Hiçbir asıl alacağa faiz işlemiyorsa sıra toplamı değiştirmez; kayıtlı takip öncesi faiz bunu bozmaz (`interestBearing` onu da sayar)
+  const accrues = interest.interestBearing && !(principals > 0 && statuses.every((status) => status === 'NO_INTEREST'));
+  if (accrues && await limitsAreStale(db, { tenantId, caseId: collection.caseId }, own)) return { matches: false, recordedAt };
   const steps = await compareEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own);
   // Kalan borcu ilgilendirir, ekstredeki anapara / faiz ayrımını değil: yalnız caseAllocationVerified() bakar
   // Defter anaparaya yazmamışken motor anaparadan düştüyse o anaparanın faizi eksik işler.
-  const debtMatches = steps?.total !== false && (!interest.interestBearing || steps?.principal !== false);
-  if (principals > 1 && interest.interestBearing) return { matches: steps?.items === true, recordedAt, debtMatches };
+  const debtMatches = steps?.total !== false && (!accrues || steps?.principal !== false);
+  const splitOnly = !accrues && steps !== null;
+  if (principals > 1 && interest.interestBearing) return { matches: steps?.items === true, recordedAt, debtMatches, splitOnly };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
   const available = toCents(Number(paid.amount)) - beforeInterest;
-  if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt };
+  if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt, debtMatches, splitOnly };
   // Anaparaya sayılmış ödemede motor da aynı tutarı anaparadan düşmüş olmalı. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
   const paysPrincipal = own.some((entry) => entry.allocations.some((row) => classifyClaimItemType(row.claimItem.itemType).category === 'PRINCIPAL'));
   // Faizsiz dosyada motor defterin dağılımını izler (followLedger); sıra farkı kalan toplamı da değiştirmez.
-  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || steps?.items !== false, recordedAt, debtMatches };
+  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || steps?.items !== false, recordedAt, debtMatches, splitOnly };
 }
 
 const PAYER_COLLECTION = { select: { date: true, caseDebtorId: true, allocationHold: { select: { releasedOnBehalfCaseDebtorId: true } } } } as const;
 type PayerSource = { collection: { caseDebtorId: string | null; allocationHold: { releasedOnBehalfCaseDebtorId: string | null } | null } | null };
+const payerOf = (entry: PayerSource) => resolveAttributedCaseDebtorId({
+  releasedOnBehalfCaseDebtorId: entry.collection?.allocationHold?.releasedOnBehalfCaseDebtorId, collectionCaseDebtorId: entry.collection?.caseDebtorId,
+});
 type OwnEntry = PayerSource & { id: string; amount: Prisma.Decimal; createdAt: Date; metadata: Prisma.JsonValue; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string; status: string } }> };
 
 /**
@@ -105,9 +115,6 @@ type OwnEntry = PayerSource & { id: string; amount: Prisma.Decimal; createdAt: D
  * etkisizdir; hiç sorumlu olmadığı kalemin sıfır sınırı eskimez. Caller: measureCollectionSplit().
  */
 async function limitsAreStale(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, own: readonly OwnEntry[]): Promise<boolean> {
-  const payerOf = (entry: PayerSource) => resolveAttributedCaseDebtorId({
-    releasedOnBehalfCaseDebtorId: entry.collection?.allocationHold?.releasedOnBehalfCaseDebtorId, collectionCaseDebtorId: entry.collection?.caseDebtorId,
-  });
   for (const entry of own) {
     const limits = readAllocationDirective(entry.metadata)?.appliesTo;
     const binding = Object.entries({ ...limits?.principalLimits, ...limits?.feeLimits }).filter(([id, limit]) => {
@@ -129,8 +136,20 @@ async function limitsAreStale(db: Prisma.TransactionClient, scope: { tenantId: s
   return false;
 }
 
+/** Ödeyenin sorumlu olmadığı asıl alacaklar. Paylı / tavanlı kalemde sorumlu listesi boştur ve kalem yabancı sayılmaz. Caller: compareEngineSteps(). */
+async function principalsNotOwedByPayer(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, own: readonly OwnEntry[]): Promise<ReadonlySet<string>> {
+  const payer = own.map(payerOf).find((id) => id !== null);
+  if (!payer) return new Set();
+  const debtor = await db.caseDebtor.findFirst({ where: { id: payer, caseId: scope.caseId }, select: { debtorId: true } });
+  const principals = await db.claimItem.findMany({
+    where: { tenantId: scope.tenantId, caseId: scope.caseId, itemType: 'PRINCIPAL', isAllDebtorsLiable: false }, select: { id: true, liableDebtorIds: true },
+  });
+  return new Set(principals.filter((item) => debtor && item.liableDebtorIds.length > 0 && !item.liableDebtorIds.includes(debtor.debtorId)).map(({ id }) => id));
+}
+
 /**
- * S22-A: defterdeki kayıt, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? `items`: faiz ve alacak başına anapara; `principal`: yalnız anapara. `total`: borca
+ * S22-A: defterdeki kayıt, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? `items`: faiz ve alacak başına anapara; `principal`: yalnız anapara, ayrıca
+ * ödeyenin sorumlu olmadığı alacağın faizine para sayılmamış olması. `total`: borca
  * sayılan toplam; iptal ya da feragat edilmiş kaleme yazılan para borca sayılmış değildir. Motor sonuç vermediyse null.
  */
 async function compareEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<{ items: boolean; principal: boolean; total: boolean } | null> {
@@ -143,10 +162,14 @@ async function compareEngineSteps(db: Prisma.TransactionClient, balances: CaseBa
   const sums = new Map<string, bigint>();
   const add = (key: string, cents: bigint) => sums.set(key, (sums.get(key) ?? 0n) + cents);
   let total = 0n;
+  // Defter bu parayı ödeyenin kendi faiz kalemine yazmıştır; faiz toplamı tutsa da iki borçlunun borcu yanlış çıkar
+  const foreign = await principalsNotOwedByPayer(db, scope, own);
+  let foreignInterest = false;
   for (const step of (result.allocations ?? []).filter((candidate) => ids.has(candidate.paymentId))) {
     for (const part of step.allocations) {
       total += toCents(part.amountAllocated);
       if (part.category === 'INTEREST') add('INTEREST', toCents(part.amountAllocated));
+      if (part.category === 'INTEREST' && part.amountAllocated > 0) foreignInterest ||= foreign.has(step.claimBucketId);
       if (part.category === 'PRINCIPAL') add(step.claimBucketId, toCents(part.amountAllocated));
     }
   }
@@ -157,7 +180,7 @@ async function compareEngineSteps(db: Prisma.TransactionClient, balances: CaseBa
     if (category === 'PRINCIPAL') add(row.claimItemId, -toCents(debtShareOf(row)));
   }
   const same = (keys: readonly string[]) => keys.every((key) => sums.get(key) === 0n);
-  return { items: same([...sums.keys()]), principal: same([...sums.keys()].filter((key) => key !== 'INTEREST')), total: total === 0n };
+  return { items: same([...sums.keys()]), principal: !foreignInterest && same([...sums.keys()].filter((key) => key !== 'INTEREST')), total: total === 0n };
 }
 
 /**
@@ -189,7 +212,7 @@ export async function caseAllocationVerified(db: Prisma.TransactionClient, balan
   const collections = await countedCollections(db, scope, until);
   for (const { id } of collections) {
     const split = await measureCollectionSplit(db, balances, scope.tenantId, id);
-    if (!split.matches || split.debtMatches === false) return false;
+    if ((!split.matches && !split.splitOnly) || split.debtMatches === false) return false;
   }
   return true;
 }

@@ -182,6 +182,8 @@ export const PaymentSchema = z.object({
   }).optional(),
   /** Bu ödemeden artan paranın defterde yazıldığı, günü ödemeden sonra olan masraf ve fer'iler. */
   laterFees: z.record(z.number().nonnegative()).optional(),
+  /** Ödeyenin payını ya da tavanını aştığı için defterde hiçbir borca sayılmayan, fazla ödeme olarak tutulan tutar. */
+  overpaid: z.number().nonnegative().optional(),
 });
 
 export const AllocationCategorySchema = z.object({
