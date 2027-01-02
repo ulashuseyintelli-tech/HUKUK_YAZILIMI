@@ -27,6 +27,7 @@ export function MinimumRecoveryModal(props: ModalProps & { caseId: string }) {
     <KayitPenceresi
       {...props}
       baslik="Asgari giderim tutarı"
+      kapali={!satirlar?.length}
       aciklama="TTK m.1530/7: geç ödemede alacağın tahsili masrafları için istenen sabit tutardır, faiz değildir. Onaylanınca ayrı alacak kalemi olur."
       govde={() => {
         if (!satirlar) return okumaHatasi ?? "Onaylı tutarlar henüz okunmadı.";

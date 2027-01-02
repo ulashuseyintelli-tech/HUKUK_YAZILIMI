@@ -592,6 +592,7 @@ describe("S26: mevduat faizi ve asgari giderim", () => {
     vi.spyOn(apiClient, "get").mockImplementation(((url: string) => Promise.resolve({ data: url === "/interest-rates/minimum-recovery" ? { rows: [], warnings: [] } : faizTuruKatalogu })) as never);
     await ac("tedarik", "Asgari giderim");
     expect(await screen.findByText(/Onaylı asgari giderim tutarı yok/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Onaya gönder" })).toBeDisabled();
     const kosulsuz = screen.getByText("Sentetik tedarik alacağı").closest("div.p-4") as HTMLElement;
     expect(within(kosulsuz).queryByRole("button", { name: "Asgari giderim" })).toBeNull();
   });
