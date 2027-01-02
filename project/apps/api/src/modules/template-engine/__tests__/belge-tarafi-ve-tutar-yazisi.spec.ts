@@ -54,6 +54,10 @@ describe('belgedeki taraf', () => {
     ['Sentetik Cad. No:5 İstanbul 34710 TÜRKİYE', 'Kadıköy', 'İstanbul', 'Sentetik Cad. No:5 / Kadıköy / İstanbul 34710 TÜRKİYE'],
     ['Sentetik Cad. No:5 İstanbul/Kadıköy', 'Kadıköy', 'İstanbul', 'Sentetik Cad. No:5 İstanbul/Kadıköy'],
     ['Sentetik Cad. No:5 34710', 'Kadıköy', 'İstanbul', 'Sentetik Cad. No:5 34710 / Kadıköy / İstanbul'],
+    ['Sentetik Sok. No:5 Kadıköy', 'Kadıköy', 'İstanbul', 'Sentetik Sok. No:5 Kadıköy / İstanbul'],
+    ['Sentetik Sok. No:5/A KADIKÖY', 'Kadıköy', 'İstanbul', 'Sentetik Sok. No:5/A KADIKÖY / İstanbul'],
+    ['Sentetik Sok. No:5 Kadıköy 34710', 'Kadıköy', 'İstanbul', 'Sentetik Sok. No:5 Kadıköy 34710 / İstanbul'],
+    ['Sentetik Mah. 5. Konak', 'Konak', 'İzmir', 'Sentetik Mah. 5. Konak / Konak / İzmir'],
   ])('il adıyla biten satıra il yeniden eklenmez, ilçe ilden önce yazılır: %s', (address, district, city, beklenen) => {
     expect(fullAddressLine({ address, district, city })).toBe(beklenen);
   });

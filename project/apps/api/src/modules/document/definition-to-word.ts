@@ -11,6 +11,8 @@ const WORD_FONT = 'Arial';
 const PAGE = { width: 11906, height: 16838 }; // A4
 /** PDF'in sayfa kenarı; tanım kendi kenarını yazmadıysa (bkz. DocumentService.generatePdf). */
 export const DEFAULT_PAGE_MARGINS: [number, number, number, number] = [40, 60, 40, 60];
+/** Taslağın üst bilgisi sayfa kenarının içinde kalır; gövdeye değmez ve gövdeyi aşağı itmez. */
+const PREVIEW_HEADER_TOP = 200;
 const twips = (points: number): number => Math.round(points * 20);
 
 interface TextStyle { fontSize?: number; bold?: boolean; italics?: boolean; color?: string; alignment?: string; margin?: number[] }
@@ -102,7 +104,7 @@ export async function definitionToWord(definition: TDocumentDefinitions, preview
   if (children[children.length - 1] instanceof Table) children.push(new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' }, children: [] }));
   const file = await Packer.toBuffer(new Document({
     sections: [{
-      properties: { page: { size: PAGE, margin: { top: twips(top), right: twips(right), bottom: twips(bottom), left: twips(left) } } },
+      properties: { page: { size: PAGE, margin: { top: twips(top), right: twips(right), bottom: twips(bottom), left: twips(left), ...(preview ? { header: PREVIEW_HEADER_TOP } : {}) } } },
       ...(preview ? { headers: previewWordHeader() } : {}),
       children,
     }],

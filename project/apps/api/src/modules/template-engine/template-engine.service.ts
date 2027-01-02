@@ -110,7 +110,7 @@ import { getTemplatePdfFonts, TEMPLATE_PDF_FONT } from './template-pdf-fonts';
 import { buildGridLine } from './template-pdf-text-grid';
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } from 'docx';
 import { documentedPresentmentDate } from '../../common/presentment-day';
-import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
+import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
 import { tryMapInterestTypeString } from '../interest-engine/mapping/interest-type-bridge';
 import { EXPECTED_LEGACY_MIRROR } from '../uyap/numeric-interest-projection.adapter';
 
@@ -3720,6 +3720,7 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
       title: 'KARŞILIKSIZ ÇEK ŞİKAYET DİLEKÇESİ',
       content: this.renderTemplate(drawerIsCompany ? { ...template, content: companyDrawerComplaint(template.content) } : template, {
         ...data, lawyers: data.lawyers.length > 0 ? data.lawyers : [{ ...MISSING_LAWYER, barNumber: '', barCity: '' }],
+        filingDate: turkeyToday(), // imza günü belgenin üretildiği gündür; takip günü suçtan önce olabilir
       }),
       format: 'text',
       templateCode: 'KARSILIKSIZ_CEK_SIKAYET'
@@ -3946,7 +3947,7 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// </remarks>
   async generateItirazinIptaliWord(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<Buffer> {
     const doc = await this.generateItirazinIptaliFromCase(caseId, tenantId, caseDebtorIds);
-    return this.textToWord(doc.content, doc.title);
+    return this.textToWord(doc.content, 'İtirazın İptali Dilekçesi'); // mahkemeye giden belgede büro numarası yazılmaz
   }
 
 
@@ -3987,7 +3988,7 @@ AÇIKLAMALAR     :
    - Tasarrufun yapıldığı kişi, borçlunun mali durumunu bilmektedir.
    {{EK_IPTAL_NEDENLERI}}
 
-5. İİK m. 280 gereğince, tasarrufun yapıldığı tarihten itibaren 5 yıl içinde dava açılmıştır.
+5. Tasarruf {{TASARRUF_TARIHI}} tarihinde yapılmıştır. İİK m. 284 gereğince iptal davası hakkı, tasarrufun yapıldığı tarihten itibaren beş yıl geçmekle düşer.
 
 HUKUKİ NEDENLER : İİK m. 277-284, TBK, HMK ve ilgili mevzuat.
 
@@ -4067,7 +4068,7 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// </remarks>
   async generateTasarrufunIptaliWord(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<Buffer> {
     const doc = await this.generateTasarrufunIptaliFromCase(caseId, tenantId, caseDebtorIds);
-    return this.textToWord(doc.content, doc.title);
+    return this.textToWord(doc.content, 'Tasarrufun İptali Dilekçesi');
   }
 
   // ==================== DOLANDIRICILIK SUÇ DUYURUSU ====================
@@ -4110,7 +4111,6 @@ DELİLLER        :
 - Sözleşme ve yazışmalar
 - Banka dekontları / Havale makbuzları
 - Tanık beyanları
-- {{DIGER_DELILLER}}
 - Her türlü yasal delil
 
 SONUÇ VE İSTEM  : Yukarıda açıklanan nedenlerle;
@@ -4157,7 +4157,6 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
       .replace(/{{ZARAR_TUTARI}}/g, () => this.formatMoney(claimTotal))
       .replace('{{OLAY_OZETI}}', '[Olayın detaylı anlatımı]')
       .replace('{{HILELI_DAVRANISLAR}}', '[Hileli davranışların listesi]')
-      .replace('{{DIGER_DELILLER}}', '')
       .replace('{{TARIH}}', () => today)
       .replace('{{BARO_SICIL}}', () => vekil?.barNumber ? `${vekil.barCity} Barosu ${vekil.barNumber}` : '');
     
@@ -4173,7 +4172,7 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
   /// </remarks>
   async generateDolandiricilikSucDuyurusuWord(caseId: string, tenantId?: string, caseDebtorIds?: readonly string[]): Promise<Buffer> {
     const doc = await this.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId, caseDebtorIds);
-    return this.textToWord(doc.content, doc.title);
+    return this.textToWord(doc.content, 'Dolandırıcılık Suç Duyurusu');
   }
 
   // ==================== MERKEZI DOKÜMAN ÜRETİM SERVİSİ ====================

@@ -1,4 +1,5 @@
 import { assertStoredPeriodsMatch, paymentOrderPeriodVariables, PERIOD_PLACEHOLDER } from '../template-engine/payment-order-notice';
+import { CaseTypeLabels } from '@shared/types';
 import { PREVIEW_NOTICE } from '../template-engine/approval-preview';
 import { assertTextsApproved } from '../template-engine/document-text-approval';
 import { officialTextNotice, type OfficialTextNotice } from '../template-engine/official-notice-texts';
@@ -421,7 +422,7 @@ export class DocumentTemplateService {
       ...(identityNotice ? { identityNotice } : {}),
       fileNumber: caseData.executionFileNumber || BLANK_EXECUTION_NUMBER, // büro numarası icra dosya numarası diye yazılmaz
       date: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }),
-      caseType: caseData.type,
+      caseType: CaseTypeLabels[caseData.type],
 
       executionOffice: caseData.executionOffice ? {
         name: caseData.executionOffice.name,

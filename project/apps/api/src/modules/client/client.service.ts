@@ -42,6 +42,7 @@ import { activePoaWindow } from './client-poa-validity';
 import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { searchSpellings } from '../case/case-list-search';
 import { financeClientIds, STATEMENT_ADDRESS_FINANCE_DENIED, withFinanceCases } from '../work-scope-permission/client-finance-scope';
 import { clientFinanceHiddenInTx } from '../work-scope-permission/second-finance-approver';
 import { clientEmailDestinationChanged } from '../client-notification/client-email-recipient';
@@ -2523,22 +2524,23 @@ export class ClientService {
 
   // Arama
   async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
+    const matches = searchSpellings(query)?.flatMap((value): Prisma.ClientWhereInput[] => [
+      { name: { contains: value, mode: 'insensitive' } },
+      { displayName: { contains: value, mode: 'insensitive' } },
+      { firstName: { contains: value, mode: 'insensitive' } },
+      { lastName: { contains: value, mode: 'insensitive' } },
+      { companyName: { contains: value, mode: 'insensitive' } },
+      { tckn: { contains: value } },
+      { vkn: { contains: value } },
+      { identityNo: { contains: value } },
+      { email: { contains: value, mode: 'insensitive' } },
+    ]);
     const clients = await this.prisma.client.findMany({
       where: {
         tenantId,
         isActive: true,
         ...(readScope && { AND: [readScope] }),
-        OR: [
-          { name: { contains: query, mode: 'insensitive' } },
-          { displayName: { contains: query, mode: 'insensitive' } },
-          { firstName: { contains: query, mode: 'insensitive' } },
-          { lastName: { contains: query, mode: 'insensitive' } },
-          { companyName: { contains: query, mode: 'insensitive' } },
-          { tckn: { contains: query } },
-          { vkn: { contains: query } },
-          { identityNo: { contains: query } },
-          { email: { contains: query, mode: 'insensitive' } },
-        ],
+        ...(matches && { OR: matches }),
       },
       include: { contacts: true, powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } } },
       orderBy: { name: 'asc' },

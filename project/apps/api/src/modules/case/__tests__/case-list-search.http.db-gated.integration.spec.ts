@@ -5,6 +5,8 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { buildScopeApp, CaseKey, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { ClientModule } from "../../client/client.module";
+import { DebtorModule } from "../../debtor/debtor.module";
 import { CaseModule } from "../case.module";
 
 /**
@@ -34,7 +36,7 @@ if (process.env.CI && !url) throw new Error("Case list search requires TEST_DATA
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule]);
+    app = await buildScopeApp(() => db, [CaseModule, ClientModule, DebtorModule]);
     w = await createScopeWorld(db, "arama");
     flag.on();
     const client = await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", name: "IŞIKLI İNŞAAT LTD", displayName: "Işıklı Yapı" } as never });
@@ -82,6 +84,33 @@ if (process.env.CI && !url) throw new Error("Case list search requires TEST_DATA
     expect(await search("ışıklı", w.u.creator)).toEqual([]);
     expect(await search(w.suffix, w.v.allow)).toEqual(["b1"]);
     expect(await search(w.fileNo("b1"))).toEqual([]);
+  });
+
+  it("müvekkil ve borçlu araması aynı yazılış kuralını uygular: Türkçe harf, % ve _", async () => {
+    const lawyer = await db.lawyer.create({ data: { tenantId: w.tA, userId: w.u.admin, name: "Sentetik", surname: "Arayan", lawyerRank: "LAWYER" } as never });
+    await db.caseLawyer.create({ data: { caseId: w.c.c6, lawyerId: lawyer.id } as never });
+    for (const name of ["Çiğdem Işıklı", "Yüzde 50% Sentetik", "Alt_Çizgi Sentetik"]) {
+      const client = await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name, displayName: name } as never });
+      await db.caseClient.create({ data: { caseId: w.c.c6, clientId: client.id, role: "ORTAK_ALACAKLI" } as never });
+      await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name, displayName: name } as never }); // dosya bağı yok: kapsam dışı
+      const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name } as never });
+      await db.caseDebtor.create({ data: { caseId: w.c.c6, debtorId: debtor.id, role: "ASIL_BORCLU" } });
+      await db.client.create({ data: { tenantId: w.tB, type: "INDIVIDUAL", name, displayName: name } as never });
+      await db.debtor.create({ data: { tenantId: w.tB, type: "INDIVIDUAL", name } as never });
+    }
+    const bulunan: unknown[] = [];
+    const beklenen: unknown[] = [];
+    for (const path of ["/clients", "/debtors"]) {
+      for (const [text, expected] of [
+        ["çiğdem ışıklı", ["Çiğdem Işıklı"]], ["ÇİĞDEM IŞIKLI", ["Çiğdem Işıklı"]], ["  Çiğdem Işıklı ", ["Çiğdem Işıklı"]],
+        ["50%", ["Yüzde 50% Sentetik"]], ["%", ["Yüzde 50% Sentetik"]], ["_", ["Alt_Çizgi Sentetik"]], ["Alt_", ["Alt_Çizgi Sentetik"]], ["\\", []],
+      ] as Array<[string, string[]]>) {
+        const res = await http.get(w.u.admin, `${path}?search=${encodeURIComponent(text)}`);
+        bulunan.push([path, text, res.status, res.body.data?.map((row: { name?: string; displayName?: string }) => row.displayName ?? row.name)]);
+        beklenen.push([path, text, 200, expected]);
+      }
+    }
+    expect(bulunan).toEqual(beklenen);
   });
 
   it("metin olmayan arama 400 ve açık ileti döner", async () => {

@@ -138,6 +138,11 @@ const URL_ = resolveTestDatabaseUrl(process.env);
   });
 
   describe('metin onayı (S5-A, S44-A)', () => {
+    const kenar = (file: Buffer) => {
+      const [satir] = /<w:pgMar [^>]*>/.exec(new AdmZip(file).readAsText('word/document.xml'))!;
+      const oku = (ad: string) => Number(new RegExp(`w:${ad}="(\\d+)"`).exec(satir)![1]);
+      return { top: oku('top'), bottom: oku('bottom'), left: oku('left'), right: oku('right'), header: oku('header') };
+    };
     it.each(BELGELER)('%s: metni onaylı değilse kesin belge hiçbir biçimde çıkmaz; yalnız taslak ibareli önizleme verilir, kayıt oluşmaz', async (_ad, uc, ham, anahtar) => {
       const { id, borclular } = await dosya();
       const govde = await govdeOf(uc, ham, borclular[0]);
@@ -159,11 +164,16 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const ustBilgi = new AdmZip(word.body as Buffer).getEntries().filter(({ entryName }) => /^word\/header\d+\.xml$/.test(entryName)).map((e) => e.getData().toString('utf8')).join('');
       expect([ustBilgi.includes(PREVIEW_NOTICE.replace(/'/g, '&apos;')), ustBilgi.includes('OnayBekleyenTaslak')]).toEqual([true, true]);
       expect(duz(wordMetni(word.body))).toContain(duz('Sentetik Borçlu Çelik & Oğulları Ltd. Şti.'));
+      // 8 puntoluk üst bilgi satırı (en çok 240 twip) gövdeden önce biter; gövdenin yeri onaylı belgedekiyle aynıdır
+      const taslakKenari = kenar(word.body);
+      expect({ ust: taslakKenari.top, bosluk: taslakKenari.top - taslakKenari.header - 240 >= 100 }).toEqual({ ust: taslakKenari.top, bosluk: true });
       expect(await db.interestCalculationRecord.count({ where: { caseId: id } })).toBe(once);
       await onayli(async () => {
         const kesin = await post(path, govde);
         expect(kesin.status).toBe(201);
         expect(duz(extractPdfText(kesin.body).text)).not.toContain(duz(PREVIEW_MARK));
+        const kesinKenari = kenar((await post(`${path}/word`, govde)).body);
+        expect(kesinKenari).toEqual({ ...taslakKenari, header: 708 });
         const gereksiz = await post(`${path}/taslak?format=pdf`, govde);
         expect([gereksiz.status, hata(gereksiz).code]).toEqual([400, 'ONAY_BEKLEYEN_METIN_YOK']);
       }, anahtar);

@@ -16,6 +16,7 @@ import { refuseClosedSection } from "@/common/f03-read.guard";
 import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
+import { searchSpellings } from "@/modules/case/case-list-search";
 import { normalizePersonName } from "@/common/name-match.util";
 import { Prisma, ServiceReturnReason, type AddressSource, type AddressType as CanonicalAddressType, type DebtorAddress, type Task, type TebligatType } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
@@ -563,16 +564,17 @@ export class DebtorService {
     const where: any = { tenantId, ...(scope ? { AND: [scope.debtor] } : {}) };
 
     // Search filter
-    if (search) {
-      where.OR = [
-        { name: { contains: search, mode: "insensitive" } },
-        { identityNo: { contains: search } },
-        { tckn: { contains: search } },
-        { vkn: { contains: search } },
-        { detsisNo: { contains: search } },
-        { email: { contains: search, mode: "insensitive" } },
-        { phone: { contains: search } },
-      ];
+    const searchValues = searchSpellings(search);
+    if (searchValues) {
+      where.OR = searchValues.flatMap((value) => [
+        { name: { contains: value, mode: "insensitive" } },
+        { identityNo: { contains: value } },
+        { tckn: { contains: value } },
+        { vkn: { contains: value } },
+        { detsisNo: { contains: value } },
+        { email: { contains: value, mode: "insensitive" } },
+        { phone: { contains: value } },
+      ]);
     }
 
     // Type filter

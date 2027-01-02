@@ -91,6 +91,7 @@ export const MISSING_LAWYER = { name: '[VEKİL ADI]', address: '[VEKİL ADRESİ]
 /**
  * Sokak satırına ilçe ve ili ekler; satırda zaten yazılı olan ya da satırın sonunda duran parça yinelenmez. Satır, ayırıcısız yazılmış ille
  * bitiyor ama ilçeyi taşımıyorsa ilçe ilin önüne yazılır. Sondaki posta kodu ve "Türkiye" yerinde kalır, aramada atlanır.
+ * Kapı ya da posta numarasından hemen sonra gelen ilçe yazılı sayılır ("No:5 Kadıköy"); "Yeni Konak" gibi bir adın parçası olabilen sayılmaz.
  */
 /// <remarks>Çağrıldığı yerler: TemplateEngineService (metin ve ödeme / icra emri), estateHeirsOf(), DocumentService.prepareDocumentData().</remarks>
 export function fullAddressLine(party: { address?: string | null; district?: string | null; city?: string | null } | null | undefined): string {
@@ -116,7 +117,8 @@ export function fullAddressLine(party: { address?: string | null; district?: str
   if (districtAt >= 0 && startOf(party?.city, districtAt) >= 0) return line; // "… İstanbul/Kadıköy": ikisi de yazılı
   if (cityAt >= 0 && (startOf(party?.district, cityAt) >= 0 || !missing(party?.district))) return line;
   // Virgül ya da eğik çizgiyle ayrılmış ilden sonra ilçe sona eklenir (F08 PR-8 kuralı); ayrılmamış ilde ilçe ilin önüne girer
-  if (cityAt < 0 || !missing(party?.city)) return [line, ...[party?.district, party?.city].filter(missing)].filter(Boolean).join(' / ');
+  const districtWritten = cityAt < 0 && districtAt >= 0 && /\d[^\s.]*\s+$/.test(line.slice(0, words[districtAt].at));
+  if (cityAt < 0 || !missing(party?.city)) return [line, ...[districtWritten ? null : party?.district, party?.city].filter(missing)].filter(Boolean).join(' / ');
   const head = line.slice(0, words[cityAt].at);
   const tail = line.slice(words[cityAt].at);
   return [head.replace(/[\s,/;(–-]+$/, ''), party?.district, /\(\s*$/.test(head) ? tail.replace(')', '') : tail].filter(Boolean).join(' / ');

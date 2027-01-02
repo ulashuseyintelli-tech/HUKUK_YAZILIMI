@@ -495,6 +495,23 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   /** Dilekçenin eski yazımı: tutar kuruşsuzdu, icra dosya numarası yerine büro numarası yazılıyordu. */
   const previousPetition = (text: string): string => withoutToday(text).split('10.250,00').join('10.250').split('[İCRA DOSYA NO]').join('2026/TEK-TRY');
 
+  /** 02.01.2027: süre cümlesi İİK m. 284'e göre yenilendi, boş delil satırı ve Word başlığındaki büro numarası kalktı; her biri bir kez aranıp geri çevrilir. */
+  const PETITION_WORD_TITLES: Record<string, string> = { 'itirazin-iptali': 'İtirazın İptali Dilekçesi', 'tasarrufun-iptali': 'Tasarrufun İptali Dilekçesi', dolandiricilik: 'Dolandırıcılık Suç Duyurusu' };
+  const swapOnce = (text: string, present: string, previous: string): string => {
+    if (text.split(present).length !== 2) throw new Error(`Dilekçede bir kez bulunmalı: ${present}`);
+    return text.replace(present, () => previous);
+  };
+  const previousPetitionRows = (kind: string, text: string): string => {
+    if (kind === 'tasarrufun-iptali') {
+      return swapOnce(text, '5. Tasarruf [TASARRUF TARİHİ] tarihinde yapılmıştır. İİK m. 284 gereğince iptal davası hakkı, tasarrufun yapıldığı tarihten itibaren beş yıl geçmekle düşer.', '5. İİK m. 280 gereğince, tasarrufun yapıldığı tarihten itibaren 5 yıl içinde dava açılmıştır.');
+    }
+    if (kind !== 'dolandiricilik') return text;
+    const witness = text.startsWith('<') ? /<w:p>(?:(?!<\/w:p>).)*>- Tanık beyanları<.*?<\/w:p>/s.exec(text)![0] : '- Tanık beyanları\\n';
+    return swapOnce(text, witness, witness + witness.replace('- Tanık beyanları', '- '));
+  };
+  const previousPetitionWord = (kind: string, part: string): string =>
+    part.startsWith('<') && part.includes('<w:document') ? swapOnce(previousPetitionRows(kind, part), `>${PETITION_WORD_TITLES[kind]}<`, `>${PETITION_WORD_TITLES[kind]} - 2026/TEK-TRY<`) : part;
+
   /** Dosya kaydından üretilen HER belgenin parmak izi (belge çıktısının değişmediğinin ölçüm birimi). */
   async function fingerprintsOf(caseId: string, withPetitions: boolean): Promise<Fingerprints> {
     const fp: Fingerprints = {};
@@ -528,10 +545,10 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     for (const kind of withPetitions ? PETITION_KINDS : []) {
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
       expect(text.status).toBe(200);
-      fp[`dilekce:${kind}`] = sha256(previousPetition(JSON.stringify(text.body)));
+      fp[`dilekce:${kind}`] = sha256(previousPetition(previousPetitionRows(kind, JSON.stringify(text.body))));
       const word = await getBinary(`/template-engine/${kind}/case/${caseId}/word`);
       expect(word.status).toBe(200);
-      fp[`dilekce-word:${kind}`] = sha256(docxEntries(word.body as Buffer, (part) => previousPetition(previousSignature(part))));
+      fp[`dilekce-word:${kind}`] = sha256(docxEntries(word.body as Buffer, (part) => previousPetition(previousPetitionWord(kind, previousSignature(part)))));
     }
     return fp;
   }

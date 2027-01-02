@@ -278,6 +278,23 @@ describe("faiz karşılaştırması (S23)", () => {
     expect(screen.queryByText(/asıl oranı bilinmiyor/)).toBeNull();
   });
 
+  it("seçenek yokken 'Onaya gönder' kapalıdır; seçenek gelince açılır", async () => {
+    const dugme = () => screen.getByRole("button", { name: "Onaya gönder" });
+    m.get.mockImplementation((url: string) => (url.includes("interest-alternatives") ? new Promise(() => undefined) : Promise.resolve({ data: { data: url.endsWith("/summary") ? null : ITEMS } })));
+    await ac("sozlesme", "Faiz karşılaştırması");
+    expect(dugme()).toBeDisabled();
+    cleanup();
+    cevap({ kind: null, asOfDate: "2025-01-01", reason: "Kalemdeki oran sınırı aşmıyor.", rateKindRequired: false, alternatives: [], difference: null });
+    await ac("sozlesme", "Faiz karşılaştırması");
+    await screen.findByText("Kalemdeki oran sınırı aşmıyor.");
+    expect(dugme()).toBeDisabled();
+    cleanup();
+    cevap(SINIR);
+    await ac("sozlesme", "Faiz karşılaştırması");
+    await screen.findAllByRole("radio");
+    expect(dugme()).toBeEnabled();
+  });
+
   it("asıl oranın bildirilemediği hâlde uyarı, olmayan giriş kutusuna yönlendirmez", async () => {
     cevap({ kind: null, asOfDate: "2025-01-01", reason: "Sınır ölçülemedi.", rateKindRequired: false, contractRateUnknown: true, contractRateInput: null, earlierRatePercents: [20], alternatives: [], difference: null });
     await ac("sozlesme", "Faiz karşılaştırması");
@@ -388,6 +405,7 @@ describe("ödeme kuru", () => {
     expect(await screen.findByText(/Türk Lirası ödeme alacağa doğrudan sayılır/)).toBeInTheDocument();
     expect(screen.queryByTestId("odeme-kuru-0")).toBeNull();
     expect(await screen.findByText("Bu dosyada kuru yazılması gereken ödeme yok.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Onaya gönder" })).toBeDisabled();
     cleanup();
     m.getCaseCollections.mockResolvedValue([odeme("p1", "TRY"), odeme("p2", "USD", { allocationHold: { status: "HELD", ratePending: true } })]);
     await ac("usd", "Ödeme kuru", form);

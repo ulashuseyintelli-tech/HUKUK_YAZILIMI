@@ -103,6 +103,7 @@ export function InterestChoiceModal(props: ModalProps) {
       baslik="Faiz karşılaştırması"
       aciklama="Aynı alacak için iki faiz hesabını ve farkını gösterir. Seçiminiz bütün dönem için geçerlidir ve ikinci kişinin onayıyla uygulanır."
       govde={govde}
+      kapali={!veri?.kind}
     >
       {okumaHatasi && <p role="alert" className="text-xs text-red-700">{okumaHatasi}</p>}
       {!veri && !okumaHatasi && <p className="text-xs">Hesaplanıyor…</p>}

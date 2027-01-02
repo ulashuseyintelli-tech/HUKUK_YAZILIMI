@@ -232,6 +232,21 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       for (const yol of ['itirazin-iptali', 'tasarrufun-iptali', 'dolandiricilik']) expect({ yol, tutar: (await oku(get(`${T}/${yol}/case/${id}`))).metin.match(/1\.234,\d+ TL/)?.[0] }).toEqual({ yol, tutar: '1.234,50 TL' });
     });
 
+    it('dilekçe Word başlığında büro numarası, deliller arasında boş satır yoktur', async () => {
+      const { id } = await dosya({}, [{ amount: 1234.5 }]);
+      for (const [yol, baslik] of [['itirazin-iptali', 'İtirazın İptali Dilekçesi'], ['tasarrufun-iptali', 'Tasarrufun İptali Dilekçesi'], ['dolandiricilik', 'Dolandırıcılık Suç Duyurusu']]) {
+        const { status, metin } = await oku(get(`${T}/${yol}/case/${id}/word`));
+        expect({ yol, status, ilk: metin.split('\n')[0], buro: metin.includes('BURO-'), bos: /^- *$/m.test(metin), son: metin.includes('- Her türlü yasal delil') }).toEqual({ yol, status: 200, ilk: baslik, buro: false, bos: false, son: true });
+      }
+    });
+
+    it('tasarrufun iptali dilekçesi süreyi İİK m. 284 ile yazar, davanın süresinde açıldığını kendiliğinden söylemez', async () => {
+      const { id } = await dosya({}, [{ amount: 1234.5 }]);
+      const { metin } = await oku(get(`${T}/tasarrufun-iptali/case/${id}`));
+      expect(metin).toContain('5. Tasarruf [TASARRUF TARİHİ] tarihinde yapılmıştır. İİK m. 284 gereğince iptal davası hakkı, tasarrufun yapıldığı tarihten itibaren beş yıl geçmekle düşer.');
+      expect(metin).not.toMatch(/m\. 280|içinde dava açılmıştır/);
+    });
+
     it('çek tazminatı istenen dosyada cirantanın tazminattan sorumlu tutulmadığı yazılır; metin onaysızsa belge bekler', async () => {
       const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 10000 }, { itemType: 'CHECK_PENALTY', amount: 1000, ad: 'Çek tazminatı' }], { borclu: [{ b: 'b1', role: 'KESIDECI' }, { b: 'b2', role: 'CIRANTA' }], senet: { instrumentType: 'CEK' } });
       const cumle = 'Çek tazminatı yalnız çeki düzenleyen (keşideci) ile onun lehine aval veren borçludan istenmektedir';
@@ -295,6 +310,14 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       const { status, metin } = await sikayet(id);
       expect({ status, sanik: /SANIK +: \[TÜZEL KİŞİNİN .*\]\n +Çek hesabı sahibi tüzel kişi: İKİNCİ Borçlu A\.Ş\.\n/.test(metin), keside: metin.includes('05.12.2025 keşide tarihli'), yazi: metin.includes('BinİkiyüzOtuzDört Amerikan Doları Elli Sent'), uydurma: /TANZİM EDİLDİĞİ|0,00 TRY|TRY lik|baskı tarihli|TCKN: \)|müvekkil şirket|Yargıtay/.test(metin) })
         .toEqual({ status: 200, sanik: true, keside: true, yazi: true, uydurma: false });
+    });
+    it('imza günü takip günü değil, dilekçenin üretildiği gündür (Türkiye takvimi)', async () => {
+      const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 777.43 }], { borclu: ['b2'], senet: cek });
+      const bugun = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
+      for (const yol of [`${T}/karsiliksiz-cek/case/${id}`, `${T}/karsiliksiz-cek/case/${id}/word`, `/related-lawsuits/generate/karsiliksiz-cek/${id}`, `/related-lawsuits/generate/karsiliksiz-cek/${id}/word`]) {
+        const { status, metin } = await oku(get(yol));
+        expect({ yol, status, imza: /(\d{2}\.\d{2}\.\d{4})\s+Müşteki Vekili/.exec(metin.replace(/\\n/g, '\n'))?.[1], takipGunu: metin.includes('01.02.2026') }).toEqual({ yol, status: 200, imza: bugun, takipGunu: false });
+      }
     });
     it('dosyada vekil yazılabilecek avukat yoksa vekil satırı boş kalmaz, doldurulacak yer görünür', async () => {
       const { id } = await dosya({ proceedingType: 'CAMBIO' }, [{ amount: 777.43 }], { borclu: ['b2'], senet: cek });
@@ -366,6 +389,15 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       }
       const numarasiz = await dosya({ executionFileNumber: null }, [{ amount: 777.43 }]);
       expect((await uret(numarasiz.id, 'TAKIP_TALEBI_GENEL')).metin).toContain('DOSYA NO: ....../......');
+    });
+
+    it('takip talebinde alacağın türü kod olarak değil Türkçe adıyla yazılır', async () => {
+      const turler = { CHECK: 'Çek Takibi', BOND: 'Senet Takibi', GENERAL_EXECUTION: 'Genel Haciz Yolu', OTHER: 'Diğer' };
+      for (const [type, ad] of Object.entries(turler)) {
+        const { id } = await dosya({ type }, [{ amount: 777.43 }]);
+        const { status, metin } = await uret(id, 'TAKIP_TALEBI_GENEL');
+        expect({ type, status, tur: /ALACAĞIN TÜRÜ: *([^\n]*)/.exec(metin)?.[1].trim() }).toEqual({ type, status: 200, tur: ad });
+      }
     });
 
     it('vekil yazılabilecek avukatı olmayan dosyada kayıtlı şablonun vekil satırı boş kalmaz', async () => {

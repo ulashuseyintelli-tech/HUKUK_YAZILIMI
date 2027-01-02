@@ -47,13 +47,15 @@ export interface ModalProps {
 const ALAN = "w-full rounded border px-2 py-1.5 text-xs";
 
 /** Ortak pencere: gönderir, sunucunun ret nedenini yazar. Kayıt ikinci kişinin onayıyla değişir. */
-export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, gonderim, children }: ModalProps & {
+export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, aciklama, govde, gonderim, kapali = false, children }: ModalProps & {
   baslik: string;
   aciklama: string;
   /** İstek gövdesi ya da kullanıcıya yazılacak hata. */
   govde: () => Record<string, unknown> | string;
   /** Verilmezse kalem güncelleme talebi gönderilir. */
   gonderim?: (yuk: Record<string, unknown>) => Promise<unknown>;
+  /** Pencerede gönderilecek bir seçenek yok. */
+  kapali?: boolean;
   children: ReactNode;
 }) {
   const id = useId();
@@ -93,7 +95,7 @@ export function KayitPenceresi({ item, kalemAdi, onClose, onRequested, baslik, a
           {gorunenHata && <p role="alert" className="mb-2 text-xs text-red-700">{gorunenHata}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={onClose} disabled={gonderiliyor} className="rounded-lg border px-4 py-2 text-sm">Vazgeç</button>
-            <button type="button" onClick={gonder} disabled={gonderiliyor} className="rounded-lg bg-primary px-4 py-2 text-sm text-white disabled:opacity-50">
+            <button type="button" onClick={gonder} disabled={gonderiliyor || kapali} className="rounded-lg bg-primary px-4 py-2 text-sm text-white disabled:opacity-50">
               {gonderiliyor ? "Gönderiliyor" : "Onaya gönder"}
             </button>
           </div>
@@ -227,7 +229,7 @@ export function PaymentConversionModal(props: ModalProps & { caseId: string; fxC
     };
   };
   return (
-    <KayitPenceresi {...props} baslik="Ödeme kuru" govde={govde} aciklama={cevrildi
+    <KayitPenceresi {...props} baslik="Ödeme kuru" govde={govde} kapali={satirlar?.length === 0 && !item.paymentConversions?.length} aciklama={cevrildi
       ? `${item.currency} alacak, seçilen talep biçimine göre Türk Lirasına çevrildi. Türk Lirası ödeme alacağa doğrudan sayılır, kur istenmez.`
       : `Alacak ${item.currency}, ödeme başka para biriminde. Ödeme, yazdığınız ödeme günü kuruyla ${item.currency} alacağa sayılır.`}>
       {okumaHatasi && <p role="alert" className="text-xs text-red-700">{okumaHatasi}</p>}
