@@ -185,12 +185,16 @@ export class AllocationEngineService {
    * 2. All claims' ancillaries (fer'i, by priority order)
    * 3. Debt by debt (TBK 101-102): its interest, then its principal
    *
+   * `laterStates`: günü ödemeden sonra olan masraf ve fer'iler. Defter artan parayı onlara yazdıysa (`payment.laterFees`) ödeyenin sorumlu
+   * olduğu borçlardan sonra, başka borçlunun borçlarından önce sayılır.
+   *
    * <remarks>Çağrıldığı yerler: InterestEngineService.accrueAndAllocate(), allocateMultiplePayments().</remarks>
    */
   allocateSinglePayment(
     payment: Payment,
     claimDebtStates: ClaimDebtState[],
     options: AllocationOptions,
+    laterStates: ClaimDebtState[] = [],
   ): AllocationStep[] {
     // R3 (961bbaf3 dilimi, PR-3h): negatif ödeme normalize edilmeden ÖNCE, orijinal
     // number girdi üzerinde reddedilir. Sebep: cents dönüşümü HALF_UP away-from-zero
@@ -238,62 +242,28 @@ export class AllocationEngineService {
       return capped < remainingCents ? capped : remainingCents;
     };
 
-    // 1. COSTS (Masraflar) - tüm claim'lerin masrafı, ancillaryPriority sırasıyla
-    for (const ancType of ancillaryPriority) {
-      for (const claimId of claimOrder) {
-        if (remainingCents <= 0n) break;
-        const cds = claimDebtStates.find(c => c.claimId === claimId)!;
-        const costAmount = cds.debtState.costs.get(ancType) || 0;
-        if (costAmount > 0) {
-          const costBeforeCents = toCents(costAmount);
-          const allocatedCents = payable(claimId, costBeforeCents);
+    const payFees = (kind: 'costs' | 'ancillaries', feeStates: readonly ClaimDebtState[], payableOf: (claimId: string, owed: bigint) => bigint) => {
+      for (const code of ancillaryPriority) {
+        for (const cds of feeStates) {
+          if (remainingCents <= 0n) return;
+          const before = toCents(cds.debtState[kind].get(code) || 0);
+          const allocatedCents = before > 0n ? payableOf(cds.claimId, before) : 0n;
           if (allocatedCents <= 0n) continue;
-          cds.debtState.costs.set(ancType, fromCents(costBeforeCents - allocatedCents));
+          cds.debtState[kind].set(code, fromCents(before - allocatedCents));
           remainingCents -= allocatedCents;
-
-          steps.push(this.createAllocationStep(
-            payment,
-            claimId,
-            ancType,
-            this.getAncillaryLabel(ancType),
-            fromCents(costBeforeCents),
-            fromCents(allocatedCents),
-            cds.debtState.principal,
-          ));
+          steps.push(this.createAllocationStep(payment, cds.claimId, code, this.getAncillaryLabel(code), fromCents(before), fromCents(allocatedCents), cds.debtState.principal));
         }
       }
-    }
+    };
+    const states = claimOrder.map((claimId) => claimDebtStates.find((c) => c.claimId === claimId)!);
 
-    // 2. ANCILLARIES (Fer'iler) - tüm claim'lerin fer'isi, ancillaryPriority sırasıyla
-    for (const ancType of ancillaryPriority) {
-      for (const claimId of claimOrder) {
-        if (remainingCents <= 0n) break;
-        const cds = claimDebtStates.find(c => c.claimId === claimId)!;
-        const ancAmount = cds.debtState.ancillaries.get(ancType) || 0;
-        if (ancAmount > 0) {
-          const ancBeforeCents = toCents(ancAmount);
-          const allocatedCents = payable(claimId, ancBeforeCents);
-          if (allocatedCents <= 0n) continue;
-          cds.debtState.ancillaries.set(ancType, fromCents(ancBeforeCents - allocatedCents));
-          remainingCents -= allocatedCents;
-
-          steps.push(this.createAllocationStep(
-            payment,
-            claimId,
-            ancType,
-            this.getAncillaryLabel(ancType),
-            fromCents(ancBeforeCents),
-            fromCents(allocatedCents),
-            cds.debtState.principal,
-          ));
-        }
-      }
-    }
+    // 1-2. Bütün alacakların masrafı, sonra bütün fer'ileri; ancillaryPriority sırasıyla
+    payFees('costs', states, payable);
+    payFees('ancillaries', states, payable);
 
     // 3-4. BORÇ BORÇ (TBK 100-101-102): her borcun önce faizi, sonra anaparası. Vade sırası yalnız varsayılan kuralda aranır;
     // elle verilen öncelik kuralında borçlar o kuralın sırasıyla ödenir.
     const legalOrder = options.claimPriorityRule === ClaimPriorityRule.OLDEST_DUE_FIRST;
-    const states = claimOrder.map((claimId) => claimDebtStates.find((c) => c.claimId === claimId)!);
     const scope = payment.appliesTo;
     const share = (eligible: (claimId: string) => boolean, limits?: Record<string, number>) => {
       const debts = states.filter((cds) => !this.isAssignedDebt(cds.claim) || eligible(cds.claimId)).map((cds, index) => {
@@ -322,8 +292,16 @@ export class AllocationEngineService {
       }
     };
     // Yalnız bazı borçlulara bağlı alacakta ödeme önce o borçlunun sorumlu olduğu borçlara gider; artanı kalan borçlara
-    if (scope) share((claimId) => scope.claimIds.includes(claimId), scope.principalLimits);
+    const payLaterFees = () => {
+      const limit = (claimId: string, owed: bigint): bigint => [owed, toCents(payment.laterFees?.[claimId] ?? 0), remainingCents].reduce((least, value) => (value < least ? value : least));
+      for (const kind of ['costs', 'ancillaries'] as const) payFees(kind, laterStates, limit);
+    };
+    if (scope) {
+      share((claimId) => scope.claimIds.includes(claimId), scope.principalLimits);
+      payLaterFees();
+    }
     share(() => true);
+    if (!scope) payLaterFees();
 
     return steps;
   }

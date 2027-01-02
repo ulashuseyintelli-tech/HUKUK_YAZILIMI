@@ -1144,7 +1144,7 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
-   * Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) masraf ve fer'i kalemlerini yönergeye yazar: motor aynı ödemeyi o kalemlere
+   * Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) kalemleri yönergeye yazar: motor aynı ödemeyi o kalemlere
    * sayarsa ödenmiş asıl alacağa faiz işletirdi. Sınır yoksa yönerge değişmez.
    *
    * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
@@ -1156,17 +1156,24 @@ export class SummaryEngineService implements OnModuleInit {
     };
     const scoped = new Map(scopedItems.map((item) => [item.id, remainingOf(item)]));
     const feeLimits: Record<string, number> = {};
+    const principalLimits: Record<string, number> = {};
+    let foreignPrincipal = false;
     for (const item of allItems) {
-      if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) continue;
+      if (['INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) continue;
       const room = scoped.get(item.id) ?? 0n;
       // Ödeyenin hiç sorumlu olmadığı kalem, kalanı o an sıfır olsa da yazılır: önceki ödeme iptal edilirse motor bu parayı ona saymamalı.
-      // Sorumlu olduğu kapanmış kaleme sınır yazılmaz; iptalden sonra ayrım tutmaz ve hesap durur.
+      // Sorumlu olduğu kapanmış kaleme sınır yazılmaz; iptalden sonra anaparası tutmayan hesap durur.
       const notLiable = item.isAllDebtorsLiable === false && item.liableDebtorIds?.length > 0 && !!payerDebtorId && !isItemLiableForDebtor(item, payerDebtorId);
-      if (notLiable || room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
+      if (item.itemType === 'PRINCIPAL') {
+        // Sorumlu olunmayan asıl alacak yönergede anılmazsa motor bu parayı ona sayar; oysa defter ileri günlü masrafa yazmış olabilir
+        if (!scoped.has(item.id)) foreignPrincipal ||= notLiable || remainingOf(item) > 0n;
+        else if (room < remainingOf(item)) principalLimits[item.id] = fromKurus(room);
+      } else if (notLiable || room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
     }
-    if (Object.keys(feeLimits).length === 0) return directive;
+    const limited = Object.keys(principalLimits).length > 0;
+    if (Object.keys(feeLimits).length === 0 && !limited && !foreignPrincipal) return directive;
     const claimIds = directive?.appliesTo?.claimIds ?? scopedItems.filter((item) => item.itemType === 'PRINCIPAL').map((item) => String(item.id));
-    return { v: 1, ...directive, appliesTo: { ...directive?.appliesTo, claimIds, feeLimits } };
+    return { v: 1, ...directive, appliesTo: { ...directive?.appliesTo, claimIds, ...(limited ? { principalLimits } : {}), feeLimits } };
   }
 
   /**
