@@ -12823,7 +12823,7 @@ function validatePrScope(options) {
   const classification = classifyPrChangeSet(changes, { base, head, headRef, cwd });
 
   if (classification.mode === 'INDEPENDENTLY_APPROVED_ATOMIC_PUBLICATION') {
-    return classification; // External owner, independent review and scope verified above.
+    return classification; // Exact scope, records and remote PR tuple verified above; no human approval is checked.
   }
 
   if (classification.mode === 'NON_COORDINATION_PR') {

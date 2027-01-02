@@ -188,24 +188,22 @@ profile. Existing request/execution/result profiles and their base-side authorit
 checks remain unchanged. This profile is not a task-specific branch exception.
 
 The `codex/gov-atomic-<lowercase-task-id>` profile publishes separate semantic-authority and
-execution-grant records together with an exact, independently reviewed control-plane
-change. Head-side records are proposals until the following external gates all pass:
+execution-grant records together with an exact control-plane change. Authority is
+the repository owner's explicit task-bound `GO-COMPLETE`. By owner decision
+`CI2-DB-PARALLEL-R01-SA01` (2027-01-02) no human approval is machine-verified any
+more: neither an owner comment envelope, nor a second person's review, nor a
+required-review rule on `main`. The mode name is a historical identifier and does
+not assert that an independent approval took place. The guard runs the verifier from
+the pull request itself, so its PASS is not evidence of owner authority. Agents
+still cannot create or ratify authority for their own task (`AGENTS.md` section 4);
+the SA/EG records only transcribe what the owner actually said. The owner may name
+a non-`CODEX_LOCAL` executor for one exact task; the records must identify it.
 
-- GitHub's effective rules for `main` require at least one approving review,
-  dismissal of stale approvals and approval by someone other than the last pusher.
-  These are repository-admin settings outside the pull request. They supplement,
-  never replace, existing required status checks. No bypass actor is configured
-  when installing this protection.
-- An unedited comment from the personal repository owner's numeric GitHub identity
-  contains one `GOV_COORD_ATOMIC_OWNER_APPROVAL` envelope. It binds repository ID,
-  PR number, task, exact base/head/branch, full result scope digest, separate SA/EG
-  identities, nonce and expiry. Its two records explicitly ratify semantics and
-  grant GO-COMPLETE execution. Agents must not submit this owner approval.
-  The latest owner envelope supersedes earlier envelopes, including revocation.
-- A different human with current write/maintain/admin permission approves the
-  same head after the owner comment. The reviewer is neither PR author nor owner;
-  the review body is `GOV_COORD_ATOMIC_REVIEW <scopeDigest>`. A dismissed approval,
-  outstanding changes request, old head or absent permission fails closed.
+The following machine gates must all pass:
+
+- The open, non-draft PR matches the declared repository, base, head and branch,
+  and `main` still equals the declared base.
+- No reviewer's latest decision is an outstanding changes request.
 - Evidence is read from the fixed GitHub API, never PR prose alone, environment
   approval flags or local evidence files. Unavailable evidence fails closed.
 
@@ -213,8 +211,8 @@ The proposal lives at
 `coordination-execution-grants/<TASK-ID>-ATOMIC-EG01.md` in a closed-schema
 `GOV_COORD_ATOMIC_PUBLICATION_JSON` block. The SA marker is appended to
 `decision-log.md`; existing decision bytes cannot be rewritten. The grant path
-must be absent at base and its nonce unused. Base/head drift requires new external
-approval. Expiry is mandatory, at most seven days ahead when validated. Once the
+must be absent at base and its nonce unused. Base drift requires a
+renewed declaration. Expiry is mandatory, at most seven days ahead when validated. Once the
 grant exists at base this publication is consumed; branch renaming cannot reuse it.
 
 The exact positive scope is `.github/workflows/ci.yml`,
@@ -223,12 +221,10 @@ The exact positive scope is `.github/workflows/ci.yml`,
 policy, `project/scripts/orchestration-v2/orchestrator/orchestrator.cjs` for protected-path
 alignment, `decision-log.md` and the single new task grant. Only regular-file A/M
 changes are eligible; rename, deletion, symlink, mode changes and all other paths
-are rejected. The owner envelope hashes every resulting file, including the grant.
+are rejected. The scope digest hashes every resulting file, including the grant.
 No request/result/register may be folded into an atomic publication.
 
-The independent reviewer must inspect the authorization implementation as well as
-the business change, especially when this profile first installs itself. External
-review enforcement must be active before this profile can pass. Required CI,
+Required CI,
 exact-head merge and post-merge verification remain mandatory. This publication
 profile does not grant product, database, migration, live or production authority.
 

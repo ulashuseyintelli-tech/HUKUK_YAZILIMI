@@ -12019,57 +12019,28 @@ const atomicPublication = require('./governance-atomic-publication.cjs');
 function atomicEvidenceFixture() {
   const now = Date.parse('2026-12-26T12:00:00Z');
   const publication = {
-    taskId: 'EXTERNAL-APPROVAL-TEST', base: 'a'.repeat(40), head: 'b'.repeat(40),
-    headRef: 'codex/gov-atomic-external-approval-test', scopeDigest: 'c'.repeat(64),
-    declaration: { semanticAuthorityId: 'EXTERNAL-APPROVAL-TEST-SA01',
-      executionGrantId: 'EXTERNAL-APPROVAL-TEST-ATOMIC-EG01', grantNonce: 'd'.repeat(64),
+    taskId: 'ATOMIC-EVIDENCE-TEST', base: 'a'.repeat(40), head: 'b'.repeat(40),
+    headRef: 'codex/gov-atomic-atomic-evidence-test', scopeDigest: 'c'.repeat(64),
+    declaration: { semanticAuthorityId: 'ATOMIC-EVIDENCE-TEST-SA01',
+      executionGrantId: 'ATOMIC-EVIDENCE-TEST-ATOMIC-EG01', grantNonce: 'd'.repeat(64),
       expiresAt: '2026-12-27T12:00:00Z' },
   };
   const repository = { id: 10, owner: { id: 20, type: 'User' } };
   const pr = { number: 30, state: 'open', draft: false, merged: false, user: { id: 20 },
     base: { sha: publication.base, ref: 'main', repo: { id: 10 } },
     head: { sha: publication.head, ref: publication.headRef, repo: { id: 10 } } };
-  const approval = atomicPublication.ownerEnvelope(publication, repository, pr);
-  const comment = { id: 40, user: repository.owner, created_at: '2026-12-26T10:00:00Z',
-    updated_at: '2026-12-26T10:00:00Z',
-    body: `<!-- ${atomicPublication.SENTINEL}_BEGIN -->\n\`\`\`json\n${JSON.stringify(approval)}\n\`\`\`\n<!-- ${atomicPublication.SENTINEL}_END -->` };
-  const evidence = { repository, pr,
-    rules: [{ type: 'pull_request', parameters: { required_approving_review_count: 1,
-      dismiss_stale_reviews_on_push: true, require_last_push_approval: true } }],
-    comments: [comment], reviews: [{ id: 50, state: 'APPROVED', commit_id: publication.head,
-      user: { id: 60, type: 'User', login: 'independent-reviewer' },
-      submitted_at: '2026-12-26T11:00:00Z', body: `GOV_COORD_ATOMIC_REVIEW ${publication.scopeDigest}` }],
-    reviewerPermissions: { 'independent-reviewer': 'write' } };
+  const evidence = { repository, pr, reviews: [] };
   return { publication, evidence, now };
 }
 
-test('atomic publication accepts only independent external approval of the exact tuple', () => {
+test('atomic publication accepts the exact tuple without any human approval evidence', () => {
   const f = atomicEvidenceFixture();
-  const result = atomicPublication.verifyEvidence(f.publication, f.evidence, f.now);
-  assert.equal(result.mode, atomicPublication.MODE);
-  assert.equal(result.ownerCommentId, 40);
-  assert.equal(result.independentReviewId, 50);
-  f.evidence.comments[0].body = f.evidence.comments[0].body.replace(/\n/g, '\r\n');
-  assert.equal(atomicPublication.verifyEvidence(f.publication, f.evidence, f.now).mode, atomicPublication.MODE);
+  assert.deepEqual(atomicPublication.verifyEvidence(f.publication, f.evidence, f.now), {
+    mode: atomicPublication.MODE, taskId: f.publication.taskId, scopeDigest: f.publication.scopeDigest });
 });
 
 for (const [name, mutate, code] of [
-  ['missing outside rule', (f) => { f.evidence.rules = []; }, 'ATOMIC_INDEPENDENT_REVIEW_RULE_MISSING'],
-  ['stale approvals allowed', (f) => { f.evidence.rules[0].parameters.dismiss_stale_reviews_on_push = false; }, 'ATOMIC_INDEPENDENT_REVIEW_RULE_MISSING'],
-  ['last-push approval disabled', (f) => { f.evidence.rules[0].parameters.require_last_push_approval = false; }, 'ATOMIC_INDEPENDENT_REVIEW_RULE_MISSING'],
-  ['missing owner', (f) => { f.evidence.comments = []; }, 'ATOMIC_OWNER_APPROVAL_MISSING'],
-  ['wrong owner', (f) => { f.evidence.comments[0].user = { id: 99, type: 'User' }; }, 'ATOMIC_OWNER_APPROVAL_MISSING'],
-  ['edited owner record', (f) => { f.evidence.comments[0].updated_at = '2026-12-26T10:30:00Z'; }, 'ATOMIC_OWNER_APPROVAL_MISSING'],
-  ['tampered owner scope', (f) => { f.evidence.comments[0].body = f.evidence.comments[0].body.replace('c'.repeat(64), 'e'.repeat(64)); }, 'ATOMIC_OWNER_APPROVAL_MISMATCH'],
-  ['owner revocation', (f) => { f.evidence.comments.push({ ...f.evidence.comments[0], id: 41, body: f.evidence.comments[0].body.replace('GO_COMPLETE', 'REVOKED') }); }, 'ATOMIC_OWNER_APPROVAL_MISMATCH'],
-  ['same-person approval', (f) => { f.evidence.reviews[0].user.id = 20; }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['bot review', (f) => { f.evidence.reviews[0].user.type = 'Bot'; }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['read-only reviewer', (f) => { f.evidence.reviewerPermissions['independent-reviewer'] = 'read'; }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['old review SHA', (f) => { f.evidence.reviews[0].commit_id = 'e'.repeat(40); }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['review before owner decision', (f) => { f.evidence.reviews[0].submitted_at = '2026-12-26T09:00:00Z'; }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['review not binding scope', (f) => { f.evidence.reviews[0].body = 'LGTM'; }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['withdrawn approval', (f) => { f.evidence.reviews.push({ ...f.evidence.reviews[0], id: 51, state: 'DISMISSED' }); }, 'ATOMIC_INDEPENDENT_APPROVAL_MISSING'],
-  ['requested changes', (f) => { f.evidence.reviews.push({ ...f.evidence.reviews[0], id: 51, state: 'CHANGES_REQUESTED' }); }, 'ATOMIC_CHANGES_REQUESTED'],
+  ['requested changes', (f) => { f.evidence.reviews.push({ id: 51, state: 'CHANGES_REQUESTED', user: { id: 60 } }); }, 'ATOMIC_CHANGES_REQUESTED'],
   ['base drift', (f) => { f.evidence.pr.base.sha = 'e'.repeat(40); }, 'ATOMIC_REMOTE_TUPLE_MISMATCH'],
   ['head drift', (f) => { f.evidence.pr.head.sha = 'e'.repeat(40); }, 'ATOMIC_REMOTE_TUPLE_MISMATCH'],
   ['fork', (f) => { f.evidence.pr.head.repo.id = 99; }, 'ATOMIC_REMOTE_TUPLE_MISMATCH'],
@@ -12106,14 +12077,8 @@ test('atomic publication preserves history, rejects extra scope and consumes its
   external.pr.base.sha = options.base;
   external.pr.head.sha = options.head;
   external.pr.head.ref = options.headRef;
-  const approval = atomicPublication.ownerEnvelope(result, external.repository, external.pr);
-  external.comments[0].body = `<!-- ${atomicPublication.SENTINEL}_BEGIN -->\n\`\`\`json\n${JSON.stringify(approval)}\n\`\`\`\n<!-- ${atomicPublication.SENTINEL}_END -->`;
-  external.comments[0].created_at = new Date(Date.now() - 120000).toISOString();
-  external.comments[0].updated_at = external.comments[0].created_at;
-  external.reviews[0].submitted_at = new Date(Date.now() - 60000).toISOString();
-  external.reviews[0].commit_id = options.head;
-  external.reviews[0].body = `GOV_COORD_ATOMIC_REVIEW ${result.scopeDigest}`;
   let unavailable = false;
+  let mainSha = options.base;
   const apiMock = t.mock.method(require('node:child_process'), 'spawnSync', (command, args) => {
     assert.equal(command, 'gh');
     assert.deepEqual(args.slice(0, 5), ['api', '--hostname', 'github.com', '--method', 'GET']);
@@ -12121,18 +12086,20 @@ test('atomic publication preserves history, rejects extra scope and consumes its
     const endpoint = args[5];
     let payload;
     if (endpoint === 'repos/test-owner/test-repo') payload = external.repository;
-    else if (endpoint.endsWith('/branches/main')) payload = endpoint.includes('/rules/') ? external.rules : { commit: { sha: options.base } };
+    else if (endpoint.endsWith('/branches/main')) payload = { commit: { sha: mainSha } };
     else if (endpoint.includes('/pulls?')) payload = [[external.pr]];
     else if (endpoint.endsWith('/pulls/30')) payload = external.pr;
-    else if (endpoint.includes('/comments?')) payload = [external.comments];
     else if (endpoint.includes('/reviews?')) payload = [external.reviews];
-    else if (endpoint.endsWith('/permission')) payload = { permission: 'write' };
     else assert.fail(`unexpected endpoint ${endpoint}`);
     return { status: 0, stdout: JSON.stringify(payload) };
   });
   assert.equal(coordination.validatePrScope(options).mode, atomicPublication.MODE);
-  external.rules = [];
-  expectCode(() => coordination.validatePrScope(options), 'ATOMIC_INDEPENDENT_REVIEW_RULE_MISSING');
+  external.reviews = [{ id: 51, state: 'CHANGES_REQUESTED', user: { id: 60 } }];
+  expectCode(() => coordination.validatePrScope(options), 'ATOMIC_CHANGES_REQUESTED');
+  external.reviews = [];
+  mainSha = 'e'.repeat(40);
+  expectCode(() => coordination.validatePrScope(options), 'ATOMIC_MAIN_BASE_CHANGED');
+  mainSha = options.base;
   unavailable = true;
   expectCode(() => coordination.validatePrScope(options), 'ATOMIC_GITHUB_EVIDENCE_UNAVAILABLE');
   apiMock.mock.restore();

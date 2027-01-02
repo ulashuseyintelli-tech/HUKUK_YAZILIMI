@@ -2,9 +2,9 @@
 
 const childProcess = require('node:child_process');
 
+// Historical identifier. Human approval evidence is no longer checked (CI2-DB-PARALLEL-R01-SA01).
 const MODE = 'INDEPENDENTLY_APPROVED_ATOMIC_PUBLICATION';
 const BRANCH = /^codex\/gov-atomic-([a-z0-9][a-z0-9-]*)$/;
-const SENTINEL = 'GOV_COORD_ATOMIC_OWNER_APPROVAL';
 const DECLARATION = 'atomic_publication';
 const GRANTS = 'project/docs/governance/coordination-execution-grants/';
 const DECISIONS = 'project/docs/governance/decision-log.md';
@@ -37,7 +37,7 @@ function readPublication({ base, head, headRef, changes, cwd }) {
   if (!taskId || !/^[a-f0-9]{40}$/.test(base || '') || !/^[a-f0-9]{40}$/.test(head || '')) {
     fail('ATOMIC_CONTEXT_INVALID');
   }
-  // The external approval binds an exact base, not merely a common ancestor.
+  // The declaration binds an exact base, not merely a common ancestor.
   g.assertRequestBaseAncestor(base, head, cwd);
   const grantPath = `${GRANTS}${taskId}-ATOMIC-EG01.md`;
   const hasAtBase = (p) => g.runGit(['ls-tree', base, '--', p], cwd).stdout.trim() !== '';
@@ -99,20 +99,8 @@ function githubGet(endpoint, paginate = false) {
   return paginate ? value.flat() : value;
 }
 
-function ownerEnvelope(publication, repository, pr) {
-  return {
-    schemaVersion: 1, repositoryId: repository.id, prNumber: pr.number,
-    taskId: publication.taskId, baseSha: publication.base, headSha: publication.head,
-    headRef: publication.headRef, targetBranch: 'main', scopeDigest: publication.scopeDigest,
-    semanticAuthority: { recordId: publication.declaration.semanticAuthorityId, decision: 'RATIFIED' },
-    executionGrant: { recordId: publication.declaration.executionGrantId, decision: 'GO_COMPLETE',
-      nonce: publication.declaration.grantNonce, expiresAt: publication.declaration.expiresAt },
-  };
-}
-
 function verifyEvidence(publication, evidence, now = Date.now()) {
-  const g = require('./governance-coordination.cjs');
-  const { repository, pr, rules, comments, reviews, reviewerPermissions } = evidence;
+  const { repository, pr, reviews } = evidence;
   const expires = Date.parse(publication.declaration.expiresAt);
   if (!Number.isFinite(now) || expires <= now || expires - now > 7 * 86400000) fail('ATOMIC_GRANT_EXPIRED');
   if (repository.owner?.type !== 'User' || !Number.isSafeInteger(repository.owner.id) ||
@@ -120,44 +108,12 @@ function verifyEvidence(publication, evidence, now = Date.now()) {
       pr.head?.sha !== publication.head || pr.head?.ref !== publication.headRef ||
       pr.base?.ref !== 'main' || pr.base?.repo?.id !== repository.id ||
       pr.head?.repo?.id !== repository.id) fail('ATOMIC_REMOTE_TUPLE_MISMATCH');
-  if (!rules.some((r) => r.type === 'pull_request' &&
-      r.parameters?.required_approving_review_count >= 1 &&
-      r.parameters.dismiss_stale_reviews_on_push === true &&
-      r.parameters.require_last_push_approval === true)) fail('ATOMIC_INDEPENDENT_REVIEW_RULE_MISSING');
-
-  // The latest owner envelope is authoritative, including an invalidation/revocation.
-  const ownerComments = comments.filter((c) => c.user?.id === repository.owner.id &&
-    c.user.type === 'User' && c.body?.includes(`<!-- ${SENTINEL}_BEGIN -->`))
-    .sort((a, b) => b.id - a.id);
-  const comment = ownerComments[0];
-  if (!comment || comment.created_at !== comment.updated_at) fail('ATOMIC_OWNER_APPROVAL_MISSING');
-  const created = Date.parse(comment.created_at);
-  if (!Number.isFinite(created) || created > now || created >= expires) fail('ATOMIC_OWNER_APPROVAL_TIME_INVALID');
-  const begin = `<!-- ${SENTINEL}_BEGIN -->`;
-  const end = `<!-- ${SENTINEL}_END -->`;
-  if (g.countOccurrences(comment.body, begin) !== 1 || g.countOccurrences(comment.body, end) !== 1) fail('ATOMIC_OWNER_APPROVAL_INVALID');
-  let approved;
-  try {
-    const body = comment.body.split(begin)[1].split(end)[0].replace(/\r\n/g, '\n').trim();
-    if (!body.startsWith('```json\n') || !body.endsWith('\n```')) fail('ATOMIC_OWNER_APPROVAL_INVALID');
-    approved = JSON.parse(body.slice(8, -4));
-  } catch { fail('ATOMIC_OWNER_APPROVAL_INVALID'); }
-  if (g.canonicalize(approved) !== g.canonicalize(ownerEnvelope(publication, repository, pr))) {
-    fail('ATOMIC_OWNER_APPROVAL_MISMATCH');
-  }
   const latest = new Map();
   for (const review of [...reviews].sort((a, b) => a.id - b.id)) {
     if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.user.id, review);
   }
   if ([...latest.values()].some((r) => r.state === 'CHANGES_REQUESTED')) fail('ATOMIC_CHANGES_REQUESTED');
-  const independent = [...latest.values()].find((r) => r.state === 'APPROVED' &&
-    r.user.type === 'User' && r.user.id !== pr.user.id && r.user.id !== repository.owner.id &&
-    r.commit_id === publication.head && Date.parse(r.submitted_at) >= created &&
-    Date.parse(r.submitted_at) <= now && r.body?.trim() === `GOV_COORD_ATOMIC_REVIEW ${publication.scopeDigest}` &&
-    ['write', 'maintain', 'admin'].includes(reviewerPermissions[r.user.login]));
-  if (!independent) fail('ATOMIC_INDEPENDENT_APPROVAL_MISSING');
-  return { mode: MODE, taskId: publication.taskId, ownerCommentId: comment.id,
-    independentReviewId: independent.id, scopeDigest: publication.scopeDigest };
+  return { mode: MODE, taskId: publication.taskId, scopeDigest: publication.scopeDigest };
 }
 
 function remoteContext(publication, cwd) {
@@ -179,16 +135,9 @@ function remoteContext(publication, cwd) {
 function validateAtomicPublication(options) {
   const publication = readPublication(options);
   const { repo, repository, pr } = remoteContext(publication, options.cwd);
-  const rules = githubGet(`repos/${repo}/rules/branches/main`);
-  const comments = githubGet(`repos/${repo}/issues/${pr.number}/comments?per_page=100`, true);
   const reviews = githubGet(`repos/${repo}/pulls/${pr.number}/reviews?per_page=100`, true);
-  const reviewerPermissions = {};
-  for (const login of new Set(reviews.filter((r) => r.user?.type === 'User').map((r) => r.user.login))) {
-    if (!/^[A-Za-z0-9-]+$/.test(login)) fail('ATOMIC_REVIEWER_IDENTITY_INVALID');
-    reviewerPermissions[login] = githubGet(`repos/${repo}/collaborators/${login}/permission`).permission;
-  }
-  const result = verifyEvidence(publication, { repository, pr, rules, comments, reviews, reviewerPermissions });
-  // Re-read mutable remote state after collecting approvals; merge still pins this exact head.
+  const result = verifyEvidence(publication, { repository, pr, reviews });
+  // Re-read mutable remote state after collecting evidence; merge still pins this exact head.
   const current = githubGet(`repos/${repo}/pulls/${pr.number}`);
   if (current.head?.sha !== publication.head || current.base?.sha !== publication.base ||
       current.state !== 'open' || current.draft || current.merged ||
@@ -198,4 +147,4 @@ function validateAtomicPublication(options) {
   return result;
 }
 
-module.exports = { MODE, BRANCH, SENTINEL, readPublication, ownerEnvelope, verifyEvidence, validateAtomicPublication };
+module.exports = { MODE, BRANCH, readPublication, verifyEvidence, validateAtomicPublication };

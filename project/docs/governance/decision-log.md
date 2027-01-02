@@ -1219,3 +1219,17 @@ Owner explicitly authorizes the atomic publication route to resolve the #3488 de
 Task-bound GO-COMPLETE covers governance implementation, isolated worktree, validation, PR and conditional merge. The owner requires a concrete human-approval handoff when necessary. The canonical publication procedure is the INDEPENDENTLY_APPROVED_ATOMIC_PUBLICATION section of governance-writer-coordination-contract.md; this record alone cannot satisfy its external approval gates. Separate proposed grant: CI1-TIMEOUT60-R01-ATOMIC-EG01.
 
 The implementation preserves test scope, workers, existing security checks and every other timeout. The guard receives only read-only GitHub PR metadata access. R05, live systems, production, databases and other Decision 5 patches are excluded. #3488 is retained as unmerged historical evidence until the atomic delivery succeeds; it does not authorize duplicate execution. Repository effect begins only after independent approval and successful required checks permit merge.
+
+## CI2-DB-PARALLEL-R01 — parallel database CI jobs and removal of approval gates (2027-01-02)
+
+<!-- GOV-COORD-AUTHORITY kind=SEMANTIC_AUTHORITY recordId=CI2-DB-PARALLEL-R01-SA01 -->
+
+Owner statements, verbatim (Claude Code session, 2027-01-02): "Evet, taslağı yaz"; "if go complete olsun ama onayları da kaldır"; "birde illa codex mi yapmalı ben ownerım bu hatayı sen düzelt"; "yetkiyi veriyorum sana".
+
+Decision 1: `db/core-lifecycle` and `db/domain-integration` leave the Test Suite job and run as two parallel jobs, each with its own disposable PostgreSQL. Test lists, commands, worker counts and existing timeouts are unchanged. Architectural Guardrails requires both new jobs to succeed.
+
+Decision 2: the atomic publication profile no longer requires the owner comment envelope, a second person's approval or a required-review rule on `main`. This supersedes those gates of CI1-TIMEOUT60-R01-SA01; its historical record is unchanged. Consequence: no human approval of control-plane changes is machine-verified; authority rests on the owner's task-bound GO-COMPLETE.
+
+Decision 3: for this task only, the owner authorized the Claude Code session instead of CODEX_LOCAL to write the protected paths. The general writer rule is unchanged.
+
+Excluded: product code, test content, live systems, databases, GitHub ruleset settings and PRs #3484, #3496, #3497 and #3498.
