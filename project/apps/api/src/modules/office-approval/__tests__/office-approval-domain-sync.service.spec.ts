@@ -12,7 +12,8 @@ import {
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
 } from '../../case-status/financial-case-close.constants';
 import { OfficeApprovalDomainSyncService } from '../office-approval-domain-sync.service';
-import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
+import { cleanCloseFinance } from '../../../common/__tests__/clean-close-finance.mock';
+import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 const decidedAt = new Date('2026-01-01T12:00:00.000Z');
 
@@ -91,6 +92,9 @@ const collectionVoidTx = () => ({
   },
   collectionOverpayment: {
     findMany: jest.fn().mockResolvedValue([]),
+    updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+  },
+  collectionDisposition: {
     updateMany: jest.fn().mockResolvedValue({ count: 0 }),
   },
   // K3-L: iptal yürütücüsü COL-LOCK-001 (advisory lock) + tahsilat satırını FOR UPDATE okur; bekletme kaydını kapatır
@@ -237,7 +241,8 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
     ...over,
   });
 
-  const financialCloseTx = (count = 1) => withCaseOrderTransaction({
+  const financialCloseTx = (count = 1) => withCaseFinance(withCaseOrderTransaction({
+    ...cleanCloseFinance(),
     officeApprovalRequest: {
       updateMany: jest.fn().mockResolvedValue({ count }),
     },
@@ -251,7 +256,7 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
     decisionLog: {
       create: jest.fn().mockResolvedValue({ id: 'decision-1' }),
     },
-  });
+  }, [{ caseStatus: 'DERDEST', isAutomationEnabled: true }] as never), { tenantId: 't1', viewers: ['approver-u'] }); // onaylayan mali izinli
 
   it('FINAL-R01 A-10: yeniden denenen kapanışta geçmiş satırı gerçek deneme sayısını taşır', async () => {
     const db = financialCloseTx();
@@ -364,8 +369,8 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
       svc.syncAfterDecision(db as any, financialCloseReq({ savedIntent: {
         version: FINANCIAL_CASE_CLOSE_INTENT_VERSION,
         caseId: 'case-1',
-        status: 'AZIL',
-        reason: 'vekalet sona erdi',
+        status: 'ISLEMDE',
+        reason: 'kapanış değil',
       } }) as any),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(db.officeApprovalRequest.updateMany).not.toHaveBeenCalled();
@@ -567,8 +572,9 @@ describe('OWN-29-D OfficeApprovalDomainSyncService claim item high-impact', () =
 
   function claimItemTx(over: Record<string, any> = {}): any {
     return {
-      // Kalem güncelleme / silme onayı dosya kilidini (COL-LOCK-001) kalemi okumadan ÖNCE alır.
+      // Kalem güncelleme / silme onayı dosya kilidini (COL-LOCK-001) kalemi okumadan ÖNCE alır; dosya satırını da kilitleyip okur.
       $executeRaw: jest.fn().mockResolvedValue(undefined),
+      $queryRaw: jest.fn().mockResolvedValue([{ caseStatus: 'DERDEST', status: 'ACTIVE', isArchived: false }]),
       officeApprovalRequest: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },

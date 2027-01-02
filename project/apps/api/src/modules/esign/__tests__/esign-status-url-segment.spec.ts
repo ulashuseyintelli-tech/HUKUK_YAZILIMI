@@ -24,17 +24,17 @@ describe('ESignService.checkStatus — sağlayıcı adresi', () => {
     const env: Record<string, string> = {
       ESIGN_PROVIDER: provider, ESIGN_API_URL: 'https://imza.test.invalid', ESIGN_API_KEY: 'sentetik', ESIGN_API_SECRET: 'sentetik',
     };
-    return new ESignService({ get: (key: string, fallback?: string) => env[key] ?? fallback } as never, {} as never);
+    return new ESignService({ get: (key: string, fallback?: string) => env[key] ?? fallback } as never, { esignLog: { findFirst: async () => ({ id: 'kayit' }), updateMany: async () => ({ count: 1 }) } } as never);
   };
 
   describe.each(PROVIDERS)('%s', (provider, prefix) => {
     it('olağan numarada adres değişmez', async () => {
-      await build(provider).checkStatus('TX-2026_0001.a~b');
+      await build(provider).checkStatus('TX-2026_0001.a~b', 'buro-sentetik');
       expect(fetchMock.mock.calls[0][0]).toBe(`${prefix}TX-2026_0001.a~b`);
     });
 
     it.each(['../yonetim', 'a/../../yonetim', 'x?iptal=1', 'x#y', '%2e%2e'])('%s tek yol parçası olarak kalır', async (id) => {
-      await build(provider).checkStatus(id);
+      await build(provider).checkStatus(id, 'buro-sentetik');
       const requested = new URL(fetchMock.mock.calls[0][0]);
       const base = new URL(prefix);
       expect(requested.origin).toBe(base.origin);
@@ -44,7 +44,7 @@ describe('ESignService.checkStatus — sağlayıcı adresi', () => {
     });
 
     it.each(['.', '..'])('üst dizine çıkan %s için istek gönderilmez', async (id) => {
-      const result = await build(provider).checkStatus(id);
+      const result = await build(provider).checkStatus(id, 'buro-sentetik');
       expect(fetchMock).not.toHaveBeenCalled();
       expect(result.status).toBe('ERROR');
     });

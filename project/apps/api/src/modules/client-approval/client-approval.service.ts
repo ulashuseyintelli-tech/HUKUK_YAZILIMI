@@ -1,5 +1,7 @@
 import { assertClientObjectScope, clientObjectScope } from '../client/client-object-scope';
 import { assertOwnedObjectClientScope } from '../client/client-owned-object-scope';
+import { refuseOutOfScopeFinanceRecord } from '../work-scope-permission/client-finance-scope';
+import { approvalRequestMessageKey, CLIENT_APPROVAL_MESSAGE_TYPE } from '../work-scope-permission/notification-finance-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import {
@@ -113,7 +115,8 @@ export class ClientApprovalService {
   }
 
   /**
-   * Müvekkile gönderildi olarak işaretle (DRAFT → SENT). MAIL GÖNDERMEZ — yalnız state + event.
+   * Müvekkile gönderildi olarak işaretle (DRAFT → SENT), ardından ileti. Avukat olmayan kişinin iletisi hemen gitmez, dosyanın sorumlu
+   * avukatının onayını bekler (S34-A); kaydın durumu bundan etkilenmez.
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -223,7 +226,7 @@ export class ClientApprovalService {
       include: { events: { orderBy: { createdAt: 'asc' } } },
     });
     if (!record) throw new NotFoundException(APPROVAL_NOT_FOUND);
-    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
+    await this.assertApprovalScope(this.prisma, tenantId, actorUserId, record.clientId, record.caseId);
     return record;
   }
 
@@ -280,8 +283,20 @@ export class ClientApprovalService {
 
   // ==================== iç yardımcılar ====================
 
+  /** Kapsam dışındaki onay talebi, var olmayan taleple aynı yanıtı alır; mali izni eksik kişide bu yanıt uç kapısının 403'üdür (soru 17-B). */
+  private async assertApprovalScope(
+    db: Prisma.TransactionClient, tenantId: string, userId: string | undefined, clientId: string, caseId: string,
+  ): Promise<void> {
+    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, db, tenantId, userId, clientId, caseId).catch((error) => {
+      if (error instanceof NotFoundException) return refuseOutOfScopeFinanceRecord(db, tenantId, userId, APPROVAL_NOT_FOUND);
+      throw error;
+    });
+  }
+
   /**
    * Ortak geçiş: tenant-sahipli kaydı bul, terminal/izin kontrolü, atomik update + event.
+   *
+   * <remarks>Çağrıldığı yerler: send, decision, cancel, expire. Son üçü bekleyen "Onayınız Gerekiyor" iletisini aynı işlemde geri çeker.</remarks>
    */
   private async transition(
     tenantId: string,
@@ -302,7 +317,7 @@ export class ClientApprovalService {
       select: { id: true, status: true, clientId: true, caseId: true },
     });
     if (!existing) throw new NotFoundException(APPROVAL_NOT_FOUND);
-    await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, this.prisma, tenantId, userId, existing.clientId, existing.caseId);
+    await this.assertApprovalScope(this.prisma, tenantId, userId, existing.clientId, existing.caseId);
 
     if (TERMINAL.includes(existing.status)) {
       throw new BadRequestException(
@@ -318,7 +333,7 @@ export class ClientApprovalService {
     return this.prisma.$transaction(async (tx) => {
       const current = await tx.clientApprovalRequest.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
       if (!current) throw new NotFoundException(APPROVAL_NOT_FOUND);
-      await assertOwnedObjectClientScope(APPROVAL_NOT_FOUND, tx, tenantId, userId, current.clientId, current.caseId);
+      await this.assertApprovalScope(tx, tenantId, userId, current.clientId, current.caseId);
       // Durum yazımından ve olaydan ÖNCE, aynı işlemde: ret halinde olay 0, e-posta 0.
       if (opts.requireActiveClient) await this.assertActiveClient(tx, tenantId, current.clientId);
       const updated = await tx.clientApprovalRequest.update({
@@ -337,6 +352,7 @@ export class ClientApprovalService {
         byUserId: userId,
         note: opts.note,
       });
+      if (existing.status === ClientApprovalStatus.SENT) await this.withdrawPendingRequestMessage(tx, tenantId, id);
       return updated;
     });
   }
@@ -357,6 +373,21 @@ export class ClientApprovalService {
         reasonCode: 'CLIENT_APPROVAL_CLIENT_INACTIVE',
       });
     }
+  }
+
+  /**
+   * S34 (A) — kapanan talebin (karar, iptal, süre dolumu) avukat onayı bekleyen ya da kesin gönderilememiş "Onayınız Gerekiyor" iletisi
+   * artık gönderilemez. Gönderimi başlamış (`PENDING`) ve gönderilmiş satıra dokunulmaz; sonuç iletisi ayrı satırdır.
+   *
+   * <remarks>Çağrıldığı yer: transition. Kilit sırası talep satırı → bildirim satırıdır (HeldClientMessageService.send ile aynı).</remarks>
+   */
+  private async withdrawPendingRequestMessage(tx: Prisma.TransactionClient, tenantId: string, id: string): Promise<void> {
+    await tx.clientNotification.updateMany({
+      where: {
+        tenantId, type: CLIENT_APPROVAL_MESSAGE_TYPE, status: { in: ['QUEUED', 'FAILED'] }, dedupeKey: approvalRequestMessageKey(id),
+      },
+      data: { status: 'CANCELLED', errorMessage: null },
+    });
   }
 
   private async writeEvent(

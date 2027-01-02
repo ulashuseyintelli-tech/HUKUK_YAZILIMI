@@ -47,6 +47,10 @@ const SOURCE_TYPE_LABEL: Record<MovementSourceType, string> = {
   CASE_BALANCE: 'Dosya Avans Hareketi',
 };
 
+/** Müvekkilin iadesi ödemeyle aynı kaynaktan gelir ama borcu artırır; "ödeme yapıldı" diye yazılmaz. */
+const movementLabel = (m: { sourceType: MovementSourceType; clientEffect: string }): string =>
+  m.sourceType === 'CLIENT_PAYOUT' && m.clientEffect === 'INCREASE_CLIENT_PAYABLE' ? 'Müvekkil Ödemeyi İade Etti' : SOURCE_TYPE_LABEL[m.sourceType];
+
 /** Teknik durum kodları → Türkçe. Bilinmeyen değer ham gösterilir (sızıntı değil, güvenli fallback). */
 const STATUS_LABEL: Record<string, string> = {
   POSTED: 'İşlendi',
@@ -250,7 +254,8 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
           )}
           <p className="text-[11px] text-gray-400">
             Birleşik hareket görünümüdür; tek bir yürüyen bakiye değildir. <strong>Dosya geneli</strong> satırlar
-            (borçlu tahsilatı, masraf/avans hareketi) çoklu alacaklıda doğrudan müvekkile atfedilmez.
+            (borçlu tahsilatı, masraf/avans hareketi) çoklu alacaklıda doğrudan müvekkile atfedilmez. Ortak dosyada
+            yalnız bu müvekkilin masraf/avans hareketleri listelenir.
           </p>
           {data?.expensePaymentReversalsUnavailable && (
             <p role="note" className="text-[11px] text-amber-700">Ödeme geri alma bilgisi bu kurulumda okunamıyor; geri alınmış bir tahsilat bu listede ayrıca görünmez.</p>
@@ -296,7 +301,7 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
                     {new Date(m.occurredAt).toLocaleDateString('tr-TR')}
                   </td>
                   <td className="px-2">
-                    <div className="text-gray-900">{SOURCE_TYPE_LABEL[m.sourceType]}</div>
+                    <div className="text-gray-900">{movementLabel(m)}</div>
                     {m.description && <div className="text-[10px] text-gray-400">{m.description}</div>}
                   </td>
                   <td className="px-2 whitespace-nowrap">{m.caseNo || '—'}</td>
@@ -315,7 +320,7 @@ export function ClientMovementsTable({ clientId, currency = 'TRY', cases, classN
                   </td>
                   <td
                     className="px-2 whitespace-nowrap font-mono text-[10px] text-gray-400"
-                    title={`${SOURCE_TYPE_LABEL[m.sourceType]} · ${ref.full}`}
+                    title={`${movementLabel(m)} · ${ref.full}`}
                   >
                     {ref.short}
                   </td>

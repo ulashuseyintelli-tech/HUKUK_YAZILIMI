@@ -64,6 +64,7 @@ import {
   clientTypeKind,
   clientTypeLabel,
 } from '@/lib/client-display';
+import { RECOVERY_HIDDEN_REASON, RECOVERY_HIDDEN_VALUE } from '@/lib/recovery-scope';
 
 interface ClientCaseRow {
   id: string;
@@ -71,8 +72,12 @@ interface ClientCaseRow {
   caseStatus?: string | null;
   /** FINAL-R01 B13-b-fx: dosyanın para birimi kodu (sunucu satırda döner); tutarlar bu kodla biçimlenir, çevrilmez. */
   currency?: string | null;
+  /** null: kalemler birden çok para biriminde; tutarlar `claimTotals`ta ayrı ayrı. */
   totalClaim?: number | null;
+  claimTotals?: Array<{ currency: string; total: number }> | null;
   totalCollected?: number | null;
+  /** Soru 61: tahsilat görüntüleyene kapalı; tutar null gelir, sıfır değildir. */
+  recoveryHidden?: boolean;
   /** CL-R06: müvekkilin bu dosyadaki rolü (ortak alacaklı etiketi için). */
   clientRole?: 'ALACAKLI' | 'ORTAK_ALACAKLI' | null;
   /** D05-3: dosyanın birden çok alacaklısı var; tutarlar "Dosya toplamı" diye etiketlenir (pay hesaplanmaz). */
@@ -579,16 +584,19 @@ export function ClientProfile({ clientId }: ClientProfileProps) {
                       <div>
                         <p className="text-gray-500">Toplam Alacak</p>
                         <p className="font-medium">
-                          {fmtCaseAmount(c.totalClaim, c.currency)}
+                          {c.totalClaim == null && c.claimTotals?.length
+                            ? c.claimTotals.map((line) => fmtCaseAmount(line.total, line.currency)).join(' + ')
+                            : fmtCaseAmount(c.totalClaim, c.currency)}
                           {c.hasMultipleCreditors && caseTotalLabel}
                         </p>
                       </div>
                       <div>
                         <p className="text-gray-500">Tahsil Edilen</p>
                         <p className="font-medium text-green-600">
-                          {fmtCaseAmount(c.totalCollected, c.currency)}
-                          {c.hasMultipleCreditors && caseTotalLabel}
+                          {c.recoveryHidden ? <span className="text-gray-500">{RECOVERY_HIDDEN_VALUE}</span> : fmtCaseAmount(c.totalCollected, c.currency)}
+                          {!c.recoveryHidden && c.hasMultipleCreditors && caseTotalLabel}
                         </p>
+                        {c.recoveryHidden && <p className="text-xs text-gray-500">{RECOVERY_HIDDEN_REASON}</p>}
                       </div>
                     </div>
                   </div>

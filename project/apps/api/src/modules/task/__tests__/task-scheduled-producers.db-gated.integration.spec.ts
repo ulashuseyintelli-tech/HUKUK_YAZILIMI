@@ -65,7 +65,7 @@ describeDb('F05 PR-8 — zamanlanmış görevlerin oluşturma geçmişi (Postgre
     const guard = new CaseDebtorLifecycleGuardService(prisma);
     const scheduler = new SchedulerService(prisma, undefined!, undefined!, undefined!, guard, undefined!);
     return producer === 'THIRD_PARTY_NOTICE'
-      ? scheduler['createIhbarnameReminderTask']({ caseDebtor, name: 'Sentetik Kurum' }, '89/2')
+      ? scheduler['createIhbarnameReminderTask']({ caseDebtor, name: 'Sentetik Kurum', ihbarname89_1_date: new Date('2026-01-05'), ihbarname89_1_served_on: new Date('2026-01-07') }, '89_2')
       : scheduler['createExternalCaseFollowupTask']({ caseDebtor, externalOffice: 'Sentetik Daire', externalCaseNo: '2026/1' });
   }
 

@@ -19,7 +19,7 @@ import { FactStoreService, FactSnapshot } from './factstore.service';
 import { TimelineService } from './timeline.service';
 import { OutboxService } from './outbox.service';
 import { ExpressionEvaluatorService, EvaluationContext, WhenClause } from './expression-evaluator.service';
-import { ComputeRegistryService } from './compute-registry.service';
+import { COMPUTE_UNAVAILABLE, computeUnavailableReason, ComputeRegistryService } from './compute-registry.service';
 import { OutboxScope } from './outbox-scope';
 import * as crypto from 'crypto';
 
@@ -297,12 +297,14 @@ export class EngineRunnerService {
       return { runId: run.id, matched: true, actionsCreated };
 
     } catch (error: any) {
-      // Handle failure
+      // Hesaplanamayan değer beklenen durumdur: olgu ve işlem yazılmaz, koşu nedeniyle kapanır.
+      const unavailable = computeUnavailableReason(error);
+      const failure = unavailable ? { code: COMPUTE_UNAVAILABLE, error: unavailable } : { error: error.message };
       await (this.prisma as any).icrabotEngineRun.update({
         where: { id: run.id },
         data: {
           status: 'failed',
-          error: { error: error.message },
+          error: failure,
           finishedAt: new Date(),
         },
       });
@@ -311,9 +313,9 @@ export class EngineRunnerService {
         caseId,
         tenantId,
         type: 'OUTCOME',
-        title: 'Engine run failed',
-        severity: 'critical',
-        body: { error: error.message },
+        title: unavailable ? 'Engine run stopped: hesaplanamadı' : 'Engine run failed',
+        severity: unavailable ? 'warn' : 'critical',
+        body: failure,
         runId: run.id,
         source: 'system',
       });
@@ -340,7 +342,9 @@ export class EngineRunnerService {
           matched.push(result);
         }
       } catch (error: any) {
-        this.logger.error(`Rule ${rule.rule_id} failed: ${error.message}`);
+        const unavailable = computeUnavailableReason(error);
+        if (unavailable) this.logger.warn(`Rule ${rule.rule_id} stopped: ${unavailable}`);
+        else this.logger.error(`Rule ${rule.rule_id} failed: ${error.message}`);
       }
     }
 

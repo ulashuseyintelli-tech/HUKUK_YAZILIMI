@@ -4,6 +4,7 @@ import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { CasePaymentPreviewService } from "./case-payment-preview.service";
 import { PaymentPreviewRequestDto } from "./dto/payment-preview.dto";
 import { CaseViewScoped } from "./case-view-scope.guard";
+import { ClientFinanceScoped } from "../work-scope-permission/client-finance-scope.guard";
 
 @Controller("cases")
 @UseGuards(JwtAuthGuard)
@@ -18,6 +19,7 @@ export class CasePaymentPreviewController {
   /// - CasePaymentPreviewController.previewPayment() -> POST /cases/:caseId/payment-preview (backend dry-run odeme onizleme endpoint'i)
   /// </remarks>
   @Post(":caseId/payment-preview")
+  @ClientFinanceScoped("case", "caseId") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   previewPayment(
     @CurrentUser("tenantId") tenantId: string,

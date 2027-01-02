@@ -14,13 +14,18 @@ import { Request } from 'express';
 // CPE Integration - Phase 3
 import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
-import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { expensePaymentReversalInput } from './expense-payment-reversal-http.dto';
+import { requireIsoCalendarDay } from '../../common/calendar-day.validator';
 import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
 import { AUTOMATION_TRANSITION_KEY_EXCLUSIVE } from './automatic-stage-expense-set';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string };
 }
+
+/** Son ödeme günü yazıldıysa Türkiye günü olur, bozuksa 400. Callers: create, createFromPackage, update. */
+const withDueDay = <T extends { dueDate?: string }>(dto: T): T =>
+  dto?.dueDate ? { ...dto, dueDate: requireIsoCalendarDay(dto.dueDate, 'Son ödeme tarihi') } : dto;
 
 @Controller('expense-requests')
 // Sıra bağlayıcıdır: ExpenseWriteScopeGuard bütün yazma uçlarının hedefini (talep ya da dosya; görünmüyorsa 404) dosya politikası
@@ -59,6 +64,7 @@ export class ExpenseRequestController {
   @Get('by-case/:caseId')
   async findByCaseId(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     // S2: dosyanın talep listesi aktörün masraf kapsamıyla daralır (GET /expense-requests ile aynı kural).
+    await this.service.assertCaseFinanceVisible(req.user.tenantId, req.user.id, caseId); // boş liste "kayıt yok" gibi okunurdu
     return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id), req.user.id);
   }
 
@@ -114,7 +120,7 @@ export class ExpenseRequestController {
   @Get('case-buckets')
   async getCaseBuckets(@Req() req: AuthRequest, @Query('caseIds') caseIds?: string | string[]) {
     const ids = (Array.isArray(caseIds) ? caseIds : [caseIds ?? '']).flatMap((value) => String(value).split(',')).map((value) => value.trim()).filter(Boolean);
-    // Satır süzgeci büro sınırı + aktörün masraf kapsamıdır (GET /expense-requests ile aynı kural).
+    // Satır süzgeci büro sınırı + aktörün masraf ve dosya kapsamıdır (GET /expense-requests?caseId ile aynı kural).
     return this.viewService.getCaseExpenseBuckets(req.user.tenantId, ids, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
@@ -133,8 +139,8 @@ export class ExpenseRequestController {
   @Post(':id/payments/:paymentId/reverse')
   reversePayment(@Req() req: AuthRequest, @Param('id') id: string,
     @Param('paymentId') paymentId: string, @Body() body: unknown) {
-    return this.service.reversePaymentForActor(req.user.tenantId, id, paymentId,
-      expensePaymentReversalReason(body), req.user.id);
+    const { reason, documentId } = expensePaymentReversalInput(body);
+    return this.service.reversePaymentForActor(req.user.tenantId, id, paymentId, reason, req.user.id, documentId);
   }
 
   /**
@@ -143,7 +149,7 @@ export class ExpenseRequestController {
    */
   @Post()
   async create(@Req() req: AuthRequest, @Body() dto: CreateExpenseRequestDto & { idempotencyKey?: unknown }) {
-    return this.service.create(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
+    return this.service.create(req.user.tenantId, req.user.id, withDueDay(dto), { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
   }
 
   /**
@@ -180,12 +186,12 @@ export class ExpenseRequestController {
       idempotencyKey?: unknown;
     },
   ) {
-    return this.service.createFromPackage(req.user.tenantId, req.user.id, dto, { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
+    return this.service.createFromPackage(req.user.tenantId, req.user.id, withDueDay(dto), { idempotencyKey: this.userIdempotencyKey(dto?.idempotencyKey, true) });
   }
 
   @Put(':id')
   async update(@Req() req: AuthRequest, @Param('id') id: string, @Body() dto: UpdateExpenseRequestDto) {
-    return this.service.update(req.user.tenantId, id, dto, req.user.id);
+    return this.service.update(req.user.tenantId, id, withDueDay(dto), req.user.id);
   }
 
   // F06 R03 PR-3: `POST :id/send`, `POST :id/remind` ve `POST :id/finalize` KALDIRILDI. Üçünün de ürün çağıranı yoktu ve
@@ -338,7 +344,7 @@ export class ExpenseRequestController {
     return {
       idempotencyKey: input.idempotencyKey as string,
       amount: input[amountField] as number,
-      paymentDate: new Date(input.paymentDate),
+      paymentDate: new Date(requireIsoCalendarDay(input.paymentDate, 'Ödeme tarihi')),
       method: input.method as string,
       reference: input.reference as string | undefined,
       notes: input.notes as string | undefined,
@@ -487,6 +493,7 @@ export class ExpenseRequestController {
   @Get('client/:clientId/requests')
   async getClientRequests(@Req() req: AuthRequest, @Param('clientId') clientId: string) {
     // S2: müvekkilin talepleri aktörün masraf kapsamıyla daralır
+    await this.service.assertFinanceVisible(req.user.tenantId, req.user.id, { clientIds: [clientId] }); // boş liste "kayıt yok" gibi okunurdu
     return this.viewService.getExpenseClientRequests(req.user.tenantId, clientId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 
@@ -507,6 +514,12 @@ export class ExpenseRequestController {
       caseType: body.caseType || 'ILAMSIZ',
     };
 
+    if (!Number.isFinite(body.principalAmount) || body.principalAmount < 0) {
+      throw new BadRequestException('Asıl alacak tutarı belirtilmemiş ya da geçersiz; masraf hesaplanamadı');
+    }
+    if (body.stageCode && !this.calculatorService.getTemplate(body.stageCode)) {
+      throw new BadRequestException(`Bilinmeyen masraf aşaması: ${String(body.stageCode)}`);
+    }
     if (body.stageCode && body.stageCode !== 'OPENING') {
       const items = this.calculatorService.calculateStageExpenses(body.stageCode, caseData);
       const total = this.calculatorService.calculateTotal(items);

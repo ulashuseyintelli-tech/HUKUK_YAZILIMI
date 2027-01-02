@@ -115,6 +115,7 @@ const KEY_LABEL: Record<string, string> = {
   'office.tasks.view_all': 'Görevler — büro geneli görünüm',
   'office.expenses.view_all': 'Masraflar — büro geneli görünüm',
   'office.cases.view_all': 'Dosyalar — büro geneli görünüm', // F02 P3-D1: hesap açma incelemesinde aynı F02 ALLOW listesi
+  'office.case_tasks.create': 'Dosyaya bağlı görev açma', // owner kararı 27.12.2026, soru 5
   'office.contact.manage': 'Büro iletişimini düzenle (G1)',
   'staff.contact.manage': 'Personel iletişimini düzenle (G2)',
 };
@@ -146,8 +147,8 @@ export function reopenConsequences(review: StaffAccountReopenReview): string[] {
     'Açık parola sıfırlama bağlantıları iptal edilir.',
     `Rol değişmez: ${roleLabel(review.account?.role ?? '')}.`,
     review.allowGrants.length > 0
-      ? 'İşaretlemediğiniz büro geneli görünüm izinleri sona erer; yalnız işaretlediğiniz izinler korunur.'
-      : 'Sona erecek büro geneli görünüm izni yok.',
+      ? 'İşaretlemediğiniz büro geneli görünüm ve görev açma izinleri sona erer; yalnız işaretlediğiniz izinler korunur.'
+      : 'Sona erecek büro geneli görünüm ya da görev açma izni yok.',
   ];
   if (review.denyKeys.length > 0) {
     out.push(`Açık ret (DENY) kayıtları değişmez: ${review.denyKeys.map(grantLabel).join(', ')}.`);

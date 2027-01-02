@@ -13,6 +13,7 @@ const activeCaseDebtor = {
 const makeCase = (debtors: any[]) => ({
   id: "case-1",
   fileNumber: "2026/1",
+  proceedingType: 'GENERAL_EXECUTION',
   principalAmount: 100,
   interestRate: 0,
   createdAt: new Date("2026-01-01"),
@@ -33,7 +34,7 @@ describe("PR-RE2 document passive policy", () => {
   it("DocumentService ACTIVE-only debtor filtresi ve tenant-safe lookup kullanir", async () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(makeCase([activeCaseDebtor])) },
-      claimItem: { findMany: jest.fn().mockResolvedValue([]) },
+      collection: { findFirst: async () => null }, claimItem: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new DocumentService(prisma, {} as any);
 
@@ -55,7 +56,7 @@ describe("PR-RE2 document passive policy", () => {
   it("DocumentService all-PASSIVE case icin kontrollu hata verir", async () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(makeCase([])) },
-      claimItem: { findMany: jest.fn().mockResolvedValue([]) },
+      collection: { findFirst: async () => null }, claimItem: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new DocumentService(prisma, {} as any);
 
@@ -67,7 +68,7 @@ describe("PR-RE2 document passive policy", () => {
   it("DocumentTemplateService template degiskenlerinde ACTIVE-only debtor kullanir", async () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(makeCase([activeCaseDebtor])) },
-      claimItem: { findMany: jest.fn().mockResolvedValue([]) },
+      collection: { findFirst: async () => null }, claimItem: { findMany: jest.fn().mockResolvedValue([]) },
       documentTemplate: {
         findUnique: jest.fn().mockResolvedValue({
           templateContent: "Borclu: {{debtor.name}}",
@@ -76,7 +77,7 @@ describe("PR-RE2 document passive policy", () => {
     };
     const service = new DocumentTemplateService(prisma);
 
-    await service.generateDocument("case-1", "ODEME_EMRI", "tenant-1");
+    await service.generateDocument("case-1", "BORCLU_BILGISI", "tenant-1");
 
     expect(prisma.case.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({

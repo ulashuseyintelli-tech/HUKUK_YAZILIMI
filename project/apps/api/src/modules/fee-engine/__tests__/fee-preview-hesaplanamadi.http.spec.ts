@@ -16,7 +16,7 @@ import { FeeEngineService, TARIFF_REPOSITORY } from '../fee-engine.service';
  * (denetleyici `BASVURMA_HARCI`… ararken servis `application_fee`… üretiyordu); tarife yokken / eksikken yanıt
  * `success: true, estimatedFees: 0` idi. Sihirbaz panelinde "0,00 ₺" gerçek 0'dan ayırt edilemiyordu.
  *
- * Sözleşme (owner kararı 12; tutar / oran / tarife tablosu DEĞİŞMEDİ):
+ * Sözleşme (owner kararı 12; tutarlar S42 ile resmî 2026 tarifesinden):
  *  - Takip türü kodu (`takipTuruCode`) tek eşlemeyle masraf profiline çevrilir; çözülemezse `success:false` (sıfır DEĞİL).
  *  - Satırlar servisin ürettiği kalemlerden gelir; satırların toplamı `estimatedFees`'e eşittir.
  *  - Tarife yok / tarifede gerekli kalem yok → `success:false`. Tarifede olup bu takip türüne uygulanmayan kalem
@@ -71,42 +71,40 @@ describe('POST /fee-engine/preview — gerçek 2026 tarifesi, takip türü kodu'
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
     expect(res.body.data.breakdown).toEqual({
-      basvurmaHarci: 738.5,
-      vekaletHarci: 105,
-      pesinHarc: 120,
+      basvurmaHarci: 732,
+      vekaletHarci: 104,
+      pesinHarc: 50, // binde beş; asgari tutar yok (492 s. Kanun m.29)
       dosyaGideri: 50,
-      tebligatGideri: 252,
-      vekaletPulu: 165.6,
+      tebligatGideri: 300,
+      vekaletPulu: 164,
     });
-    expect(res.body.data.estimatedFees).toBe(1431.1);
+    expect(res.body.data.estimatedFees).toBe(1400);
     expect(sum(res.body.data.breakdown)).toBe(res.body.data.estimatedFees);
     expect(res.body.data.tariffYear).toBe(2026);
   });
 
-  // NOT: tahliye / ilamlı / rehin / iflasta "peşin harç 0" masraf YAPILANDIRMASINA göredir (fee-profiles.yaml: nispi kalem yok;
-  // 2026.yaml ilamsiz_pesin_harc yalnız ILAMSIZ + KIRA). Dosya hesap özeti bu türlerde de binde 5 yazıyor: hangisinin hukuken doğru
-  // olduğu KARAR MADDESİ'nde (satır 14, ikinci hukuki soru); bu testler hukuki doğruluğu KİLİTLEMEZ, mevcut yapılandırmayı izler.
+  // S42: ilama dayanmayan her takipte peşin harç alacağın binde beşidir; yalnız ilamlıda alınmaz (492 s. Kanun m.29).
   it.each([
-    ['ILAMSIZ_GENEL', 120],
-    ['ILAMSIZ_KIRA', 120],
-    ['KAMBIYO_CEK', 120],
-    ['KAMBIYO_SENET', 120],
-    ['ILAMSIZ_TAHLIYE', 0],
+    ['ILAMSIZ_GENEL', 50],
+    ['ILAMSIZ_KIRA', 50],
+    ['KAMBIYO_CEK', 50],
+    ['KAMBIYO_SENET', 50],
+    ['ILAMSIZ_TAHLIYE', 50],
     ['ILAMLI', 0],
-    ['REHIN_TASINIR', 0],
-    ['REHIN_TASINMAZ', 0],
-    ['IFLAS_ADI', 0],
-    ['IFLAS_KAMBIYO', 0],
-  ])('%s: satırlar dolu ve toplamla tutar; peşin harç %s (masraf yapılandırmasına göre; hukuki doğruluğu karar maddesinde)', async (takipTuruCode, pesinHarc) => {
+    ['REHIN_TASINIR', 50],
+    ['REHIN_TASINMAZ', 50],
+    ['IFLAS_ADI', 50],
+    ['IFLAS_KAMBIYO', 50],
+  ])('%s: satırlar dolu ve toplamla tutar; peşin harç %s', async (takipTuruCode, pesinHarc) => {
     const res = await preview({ principalAmount: 10_000, takipTuruCode, debtorCount: 1 });
 
     expect(res.body.success).toBe(true);
     const b = res.body.data.breakdown;
-    expect(b.basvurmaHarci).toBe(738.5);
-    expect(b.vekaletHarci).toBe(105);
-    expect(b.vekaletPulu).toBe(165.6);
+    expect(b.basvurmaHarci).toBe(732);
+    expect(b.vekaletHarci).toBe(104);
+    expect(b.vekaletPulu).toBe(164);
     expect(b.dosyaGideri).toBe(50);
-    expect(b.tebligatGideri).toBe(252);
+    expect(b.tebligatGideri).toBe(300);
     expect(b.pesinHarc).toBe(pesinHarc);
     expect(sum(b)).toBe(res.body.data.estimatedFees);
   });
@@ -124,7 +122,7 @@ describe('POST /fee-engine/preview — gerçek 2026 tarifesi, takip türü kodu'
 
   it('tebligat gideri borçlu sayısıyla çarpılır (2 borçlu)', async () => {
     const res = await preview({ principalAmount: 10_000, takipTuruCode: 'ILAMSIZ_GENEL', debtorCount: 2 });
-    expect(res.body.data.breakdown.tebligatGideri).toBe(504);
+    expect(res.body.data.breakdown.tebligatGideri).toBe(600);
     expect(sum(res.body.data.breakdown)).toBe(res.body.data.estimatedFees);
   });
 
@@ -140,13 +138,13 @@ describe('POST /fee-engine/preview — gerçek 2026 tarifesi, takip türü kodu'
   );
 
   it('takip türü hiç gönderilmezse eski varsayılana (ILAMSIZ_GENEL → 0) düşülmez: success:false', async () => {
-    const res = await preview({ principalAmount: 10_000 });
+    const res = await preview({ principalAmount: 10_000, hesapTarihi: '2026-12-15' });
 
     expect(res.body).toEqual({
       success: false,
       error: { code: 'CASE_TYPE_UNRESOLVED', message: 'Takip türü belirtilmedi; masraflar hesaplanamadı.' },
-      // Vekalet ücreti masraf profiline bağlı değil: satır kaybolmaz (tabandaki gibi hesaplanır)
-      partial: { estimatedAttorneyFee: 11000 },
+      // Vekâlet ücreti ayrı tarifededir: satır kaybolmaz. Maktu 12.500, takip miktarını (10.000) geçemez.
+      partial: { estimatedAttorneyFee: 10_000, attorneyFee: expect.objectContaining({ hesaplandi: true, tutar: 10_000, odemeSuresindeTutar: 7_500 }) },
       cached: false,
     });
   });
@@ -199,7 +197,8 @@ describe('POST /fee-engine/preview — tarife yok / eksik: "hesaplanamadı", ses
       expect(res.body.success).toBe(false);
       expect(res.body.error.code).toBe('TARIFF_NOT_FOUND');
       // Kullanıcıya görünen metin Türkçe ve "hesaplanamadı" der (eskiden İngilizce "Tariff not found for year")
-      expect(res.body.error.message).toBe(`Tarife bulunamadı (${new Date().getFullYear()}); masraflar hesaplanamadı.`);
+      const turkiyeYili = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Istanbul', year: 'numeric' }).format(new Date());
+      expect(res.body.error.message).toBe(`Tarife bulunamadı (${turkiyeYili}); masraflar hesaplanamadı.`);
       expect(res.body).not.toHaveProperty('data');
     } finally {
       await app.close();
@@ -289,14 +288,14 @@ describe('POST /fee-engine/preview — masraf hesaplanamasa da vekalet satırı 
     expect(message).not.toMatch(/not found|unavailable|must be/i);
   };
 
-  it('vekalet ücreti masraf profiline / tarifeye bağlı değil: hata yanıtında `partial` olarak tabandaki değerle gelir (10 bin ve 1 M TL)', async () => {
+  it('vekalet ücreti masraf profiline / tarifeye bağlı değil: hata yanıtında `partial` olarak aynı değerle gelir (10 bin ve 1 M TL)', async () => {
     const ok = await createApp(repoOf(REAL_2026));
     const eksik = await createApp(repoOf((() => { const t = clone(REAL_2026); delete t.fixedFees['file_expense']; return t; })()));
     const yok = await createApp(repoOf(null));
     try {
       for (const amount of [10_000, 1_000_000]) {
         const basarili = await post(ok, { principalAmount: amount, takipTuruCode: 'ILAMSIZ_GENEL' });
-        const vekalet = basarili.body.data.estimatedAttorneyFee;
+        const { estimatedAttorneyFee, attorneyFee } = basarili.body.data;
         expect(basarili.body).not.toHaveProperty('partial');
 
         const cases: Array<[string, INestApplication, Record<string, unknown>, string]> = [
@@ -312,7 +311,7 @@ describe('POST /fee-engine/preview — masraf hesaplanamasa da vekalet satırı 
             ad,
             success: false,
             kod,
-            partial: { estimatedAttorneyFee: vekalet },
+            partial: { estimatedAttorneyFee, attorneyFee },
           });
           expect(res.body).not.toHaveProperty('data');
         }
@@ -341,9 +340,9 @@ describe('POST /fee-engine/preview — masraf hesaplanamasa da vekalet satırı 
       const svc = new FeeEngineService(repoOf(REAL_2026));
       await svc.onModuleInit();
       jest.spyOn(svc, 'calculateOpeningFeesDetailed').mockReturnValue({ items: [], missingTariffCodes: [], tariffFound: true, profileFound: false });
-      const profilYok = svc.previewCalculation({ principalAmount: 10_000, takipTuruCode: 'ILAMSIZ_GENEL', tariffYear: 2026 });
+      const profilYok = svc.previewCalculation({ principalAmount: 10_000, takipTuruCode: 'ILAMSIZ_GENEL', tariffYear: 2026, hesapTarihi: '2026-12-15' });
       expect(profilYok.error?.code).toBe('FEE_PROFILE_NOT_FOUND');
-      expect(profilYok.partial).toEqual({ estimatedAttorneyFee: 11000 });
+      expect(profilYok.partial).toMatchObject({ estimatedAttorneyFee: 10_000 });
       kullaniciMetniMi(profilYok.error!.message);
     } finally {
       await ok.close();
@@ -362,6 +361,87 @@ describe('POST /fee-engine/preview — masraf hesaplanamasa da vekalet satırı 
       expect(gecersiz.body.error.code).toBe('INVALID_INPUT');
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe('POST /fee-engine/preview — tarife günü ve dayanağı (S42)', () => {
+  let app: INestApplication;
+  const preview = (body: Record<string, unknown>) =>
+    request(app.getHttpServer()).post('/fee-engine/preview').send({ principalAmount: 777_430, takipTuruCode: 'ILAMSIZ_GENEL', takipTarihi: '2026-11-20', hesapTarihi: '2026-11-20', ...body });
+
+  // Uç yalnız normal tebligatı sorar; öteki türler aynı serviste
+  const posta = (takipTarihi: string, postageType: string) =>
+    app.get(FeeEngineService).previewCalculation({ principalAmount: 777.43, takipTuruCode: 'ILAMSIZ_GENEL', takipTarihi, hesapTarihi: takipTarihi, postageType });
+
+  beforeAll(async () => {
+    app = await createApp(real); // yılı seçen gerçek tarife deposu
+  });
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it('vekâlet ücreti hesap gününün tarifesinden: 02.11.2026 ile 03.11.2026 farklı; dayanak yanıtta', async () => {
+    const once = await preview({ hesapTarihi: '2026-11-02' });
+    const sonra = await preview({ hesapTarihi: '2026-11-03' });
+    // 600.000 x %16 + 177.430 x %15; yeni tarifede ilk dilim 800.000
+    expect([once.body.data.estimatedAttorneyFee, sonra.body.data.estimatedAttorneyFee]).toEqual([122_614.5, 124_388.8]);
+    expect(sonra.body.data.attorneyFee).toMatchObject({ odemeSuresindeTutar: 93_291.6, tarife: { yururluk: '2026-11-03', kaynak: expect.stringContaining('resmigazete.gov.tr') } });
+  });
+
+  it('tahsil harcı takip tutarının %4,55\'idir; masraf matraha girmez, peşin harç düşülür', async () => {
+    const { data } = (await preview({})).body;
+    expect(data.breakdown.pesinHarc).toBe(3_887.15);
+    expect(data.tahsilHarci).toEqual({ oran: 0.0455, tutar: 35_373.07, pesinHarcDusulmus: 31_485.92 });
+  });
+
+  it('2025 takibi 2025 harçlarıyla; vekâlet ücreti yine hesap gününden', async () => {
+    const { data } = (await preview({ takipTarihi: '2025-12-20' })).body;
+    expect(data.tariffYear).toBe(2025);
+    expect(data.breakdown).toMatchObject({ basvurmaHarci: 615.4, vekaletHarci: 87.5, tebligatGideri: 210, vekaletPulu: 138 });
+    expect(data.estimatedAttorneyFee).toBe(124_388.8);
+  });
+
+  it.each([['2027-01-04', 'TARIFF_NOT_FOUND'], ['2025-03-09', 'TARIFF_ITEM_MISSING']])('takip günü %s: tarife yok / tebligat ücreti yürürlükte değil → %s; önceki tutar kullanılmaz', async (takipTarihi, kod) => {
+    const { body } = await preview({ takipTarihi });
+    expect([body.success, body.error.code]).toEqual([false, kod]);
+    expect(body.partial.estimatedAttorneyFee).toBe(124_388.8);
+  });
+
+  it.each([
+    ['2025-03-10', 'NORMAL', 210], ['2025-03-10', 'UETS', 15],
+    ['2026-01-15', 'NORMAL', 210], ['2026-02-03', 'NORMAL', 210], ['2026-02-04', 'NORMAL', 265], ['2026-09-30', 'NORMAL', 265], ['2026-10-01', 'NORMAL', 300],
+    ['2026-01-15', 'UETS', 15], ['2026-06-14', 'UETS', 15], ['2026-06-15', 'UETS', 20], ['2026-10-01', 'FAST', 600],
+  ])('takip günü %s, %s tebligat: o gün yürürlükteki ücret %s TL (D05-07)', (takipTarihi, postageType, ucret) => {
+    expect(posta(takipTarihi, postageType).data?.breakdown.tebligatGideri).toBe(ucret);
+  });
+
+  it.each([['2025-01-15', 'NORMAL'], ['2025-03-09', 'NORMAL'], ['2025-03-09', 'UETS'], ['2025-01-15', 'FAST'], ['2026-09-30', 'FAST']])('takip günü %s, %s tebligat: ücretin resmî belgesi okunamadı, hesaplanamaz (D05-07, 08)', (takipTarihi, postageType) => {
+    const sonuc = posta(takipTarihi, postageType);
+    expect([sonuc.success, sonuc.error?.code]).toEqual([false, 'TARIFF_ITEM_MISSING']);
+  });
+
+  it('ödeme emrindeki faiz takip miktarına girer; geçersiz gün ve asıl alacak reddedilir', async () => {
+    expect((await preview({ asilAlacak: 700_000 })).body.data.estimatedAttorneyFee).toBe(124_388.8);
+    for (const body of [{ hesapTarihi: '2026-02-30' }, { takipTarihi: 'dün' }, { asilAlacak: 800_000 }]) {
+      expect((await preview(body)).body.error.code).toBe('INVALID_INPUT');
+    }
+  });
+
+  it('tahliye takibinde maktu tahliye ücreti', async () => {
+    expect((await preview({ takipTuruCode: 'ILAMSIZ_TAHLIYE' })).body.data.estimatedAttorneyFee).toBe(26_000);
+  });
+
+  it('eski tarife metnindeki asgari peşin harç uygulanmaz; tahliyeyi saymayan metin 0 değil eksik sayılır', async () => {
+    const eski = clone(REAL_2026);
+    eski.rateFees['ilamsiz_pesin_harc'] = { ...eski.rateFees['ilamsiz_pesin_harc'], minAmount: 120, appliesTo: ['ILAMSIZ', 'KIRA'] };
+    const eskiApp = await createApp(repoOf(eski));
+    try {
+      const post = (takipTuruCode: string) => request(eskiApp.getHttpServer()).post('/fee-engine/preview').send({ principalAmount: 10_000, takipTuruCode });
+      expect((await post('ILAMSIZ_GENEL')).body.data.breakdown.pesinHarc).toBe(50);
+      expect((await post('ILAMSIZ_TAHLIYE')).body.error.code).toBe('TARIFF_ITEM_MISSING');
+    } finally {
+      await eskiApp.close();
     }
   });
 });

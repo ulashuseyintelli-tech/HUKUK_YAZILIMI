@@ -35,7 +35,6 @@ import {
   clientAnchorWarning,
   type ClientMatchResult,
 } from "@/lib/client-match";
-import { caseDebtorIdentityFields } from "@/lib/debtor-identity-ref";
 
 // Borç evrakı tarama sonucu tipi
 interface DebtDocumentResult {
@@ -367,7 +366,7 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
   });
 
 
-  const addDebtorToCase = (debtor: Debtor, identityNo?: string) => {
+  const addDebtorToCase = (debtor: Debtor) => {
     // Elektronik tebligat zorunlu mu?
     const isElectronicRequired = 
       debtor.type === DebtorType.COMPANY || 
@@ -380,7 +379,6 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
     
     const newCaseDebtor: CaseDebtor = {
       debtorId: debtor.id,
-      ...(identityNo ? { identityNo } : {}),
       debtor,
       role: DebtorRole.ASIL_BORCLU,
       notificationMode: debtor.kepAddress ? NotificationMode.KEP : NotificationMode.NORMAL,
@@ -452,20 +450,8 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
   const handleUseExistingDebtor = async (candidate: ExistingDebtorCandidate) => {
     lastUseExistingCandidateRef.current = candidate;
     // Zaten bu dosyaya eklenmişse tekrar ekleme (addDebtorToCase mükerrer korumasız).
-    // Görünmeyen kayıtta id bilinmez; aynı tür + kimlik numarası aynı borçludur.
-    const outside = candidate.outsideViewScope;
-    if (selectedDebtors.some((sd) => sd.debtorId === candidate.id
-      || (!!outside && sd.debtor?.type === outside.type && caseDebtorIdentityFields(sd).identityNo === outside.identityNo))) {
+    if (selectedDebtors.some((sd) => sd.debtorId === candidate.id)) {
       setUseExistingDebtorError(null);
-      setShowNewDebtorModal(false);
-      setEditingDebtor(null);
-      return;
-    }
-    if (outside) {
-      // FINAL R04 8-A: kart kullanıcıya kapalıdır (GET 404 döner); kullanıcının girdiği ad gösterilir, bağlama kimlik numarasıyla doğrulanır.
-      const { type, identityNo } = outside;
-      setUseExistingDebtorError(null);
-      addDebtorToCase({ id: candidate.id, name: candidate.name, type, identityNo } as Debtor, identityNo);
       setShowNewDebtorModal(false);
       setEditingDebtor(null);
       return;
@@ -747,7 +733,8 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    // Telefonda rehber ile seçili borçlular alt alta dizilir ve adım kayar; geniş ekranda iki sütun.
+    <div data-testid="debtor-step" className="h-full flex flex-col overflow-y-auto md:overflow-hidden">
       {/* 🧠 Akıllı Borçlu Sihirbazı - Kompakt Üst Panel */}
       {!showWizard && !wizardResult && (
         <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-yellow-50 border border-amber-200 rounded-lg p-2 mb-2 flex-shrink-0">
@@ -1106,7 +1093,7 @@ export function DebtorStep({ selectedDebtors, onDebtorsChange, onDebtInfoDetecte
         </div>
       )}
 
-      <div className="flex-1 grid grid-cols-2 gap-2 min-h-0 overflow-hidden">
+      <div className="shrink-0 md:shrink md:flex-1 grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0 md:overflow-hidden">
         {/* Sol Panel: Borçlu Rehberi */}
         <div className="border rounded p-2 flex flex-col min-h-0 overflow-hidden">
           <h3 className="font-medium mb-1 flex items-center gap-1 text-xs flex-shrink-0">

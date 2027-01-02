@@ -1,5 +1,4 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { TebligatChannel } from './dto/tebligat.dto';
 
 export interface UetsRecipient {
@@ -35,227 +34,85 @@ export interface UetsSendResult {
 
 export interface UetsDeliveryStatus {
   uetsNo: string;
-  status: 'GONDERILDI' | 'TESLIM_EDILDI' | 'OKUNAMADI' | 'HATA';
+  /** BILINMIYOR: durum sorgulanamadı; gönderildi ya da teslim edildi anlamına gelmez. */
+  status: 'GONDERILDI' | 'TESLIM_EDILDI' | 'OKUNAMADI' | 'HATA' | 'BILINMIYOR';
   deliveredAt?: Date;
   readAt?: Date;
   errorMessage?: string;
 }
 
+export const UETS_REGISTRATION_UNKNOWN = 'UETS_REGISTRATION_UNKNOWN';
+export const UETS_STATUS_UNAVAILABLE = 'UETS_STATUS_UNAVAILABLE';
+const REGISTRATION_UNKNOWN_TEXT = 'Alıcının UETS/KEP kaydı bilinmiyor: UETS/KEP bağlantısı henüz kurulu değil, sorgu yapılmadı. Kaydı UETS ya da KEP sayfasından kontrol edin.';
+const STATUS_UNAVAILABLE_TEXT = 'Elektronik tebligatın durumu sorgulanamadı: UETS/KEP bağlantısı henüz kurulu değil. Tebligat kaydı değiştirilmedi; sonucu UETS ya da KEP sayfasından kontrol edin.';
+
+/** 409 (ikisi de): bağlantının kurulu olmaması beklenen durumdur; 5xx olsaydı her sorgu hata günlüğüne sunucu hatası yazardı. */
+const registrationUnknown = () => new ConflictException({ code: UETS_REGISTRATION_UNKNOWN, message: REGISTRATION_UNKNOWN_TEXT });
+export const uetsStatusUnavailable = (message: string) => new ConflictException({ code: UETS_STATUS_UNAVAILABLE, message });
+
+/**
+ * UETS/KEP bağlantısı yoktur: alıcı kaydı, adres, kanal, gönderim ya da teslim uydurulmaz. Bağlantı kurulduğunda gerçek çağrılar bu
+ * yöntemlerin içine yazılır; gönderim yalnız sağlayıcının verdiği numarayla başarılı sayılır.
+ */
 @Injectable()
 export class UetsService {
   private readonly logger = new Logger(UetsService.name);
 
-  // UETS API URL'leri (gercek URL'ler UYAP/PTT'den alinmali)
-  private readonly UETS_API_URL = process.env.UETS_API_URL || 'https://uets.gov.tr/api';
-  private readonly KEP_API_URL = process.env.KEP_API_URL || 'https://kep.gov.tr/api';
-
-  constructor(private prisma: PrismaService) {}
-
-  /**
-   * Alicinin UETS/KEP kayitli olup olmadigini kontrol et
-   */
-  async checkRecipientRegistration(tcVkn: string): Promise<UetsRecipient> {
-    this.logger.log(`UETS/KEP kayit kontrolu: ${tcVkn}`);
-
-    try {
-      // Gercek API cagirisi burada yapilacak
-      // const response = await fetch(`${this.UETS_API_URL}/check/${tcVkn}`);
-      // const data = await response.json();
-
-      // Mock response - gercek entegrasyonda kaldirilacak
-      // Tuzel kisiler (VKN) genellikle KEP'e kayitli
-      const isTuzelKisi = tcVkn.length === 10;
-      
-      return {
-        tcVkn,
-        name: 'ALICI ADI', // Gercek API'den gelecek
-        kepAddress: isTuzelKisi ? `${tcVkn}@hs01.kep.tr` : undefined,
-        uetsAddress: `${tcVkn}@uets.gov.tr`,
-        isRegistered: true, // Gercek API'den gelecek
-      };
-    } catch (error) {
-      this.logger.error(`UETS kayit kontrolu hatasi: ${error.message}`);
-      return {
-        tcVkn,
-        name: '',
-        isRegistered: false,
-      };
-    }
+  /** Alıcının UETS/KEP kaydı. Sorgulanamadığı için "kayıtlı" da "kayıtsız" da denmez. */
+  /// <remarks>
+  /// Çağrıldığı yerler: TebligatController.checkUetsRegistration() → GET /tebligat/uets-check/:tcVkn
+  /// </remarks>
+  async checkRecipientRegistration(_tcVkn: string): Promise<UetsRecipient> {
+    throw registrationUnknown();
   }
 
-  /**
-   * UETS ile tebligat gonder
-   */
   async sendViaUets(request: UetsSendRequest): Promise<UetsSendResult> {
-    this.logger.log(`UETS tebligat gonderiliyor: ${request.tebligatId}`);
-
-    try {
-      // Alici kayitli mi kontrol et
-      const recipient = await this.checkRecipientRegistration(request.recipientTcVkn);
-      
-      if (!recipient.isRegistered) {
-        return {
-          success: false,
-          errorMessage: 'Alici UETS sistemine kayitli degil',
-        };
-      }
-
-      // Gercek UETS API cagirisi burada yapilacak
-      // const response = await fetch(`${this.UETS_API_URL}/send`, {
-      //   method: 'POST',
-      //   headers: { 'Content-Type': 'application/json' },
-      //   body: JSON.stringify({
-      //     recipient: recipient.uetsAddress,
-      //     subject: request.subject,
-      //     content: request.content,
-      //     attachments: request.attachments,
-      //   }),
-      // });
-
-      // NOT_INTEGRATED: gercek UETS API entegrasyonu henuz yok.
-      // Gonderilmis gibi sahte basari durumu (GONDERILDI + uydurma barkod) YAZILMAZ.
-      this.logger.warn(`UETS entegrasyonu aktif degil, tebligat ${request.tebligatId} GONDERILMEDI (NOT_INTEGRATED)`);
-
-      return {
-        success: false,
-        errorMessage: 'UETS entegrasyonu henüz aktif değil (NOT_INTEGRATED)',
-      };
-    } catch (error) {
-      this.logger.error(`UETS gonderim hatasi: ${error.message}`);
-      return {
-        success: false,
-        errorMessage: error.message,
-      };
-    }
+    return this.notSent('UETS', request.tebligatId);
   }
 
-  /**
-   * KEP ile tebligat gonder
-   */
   async sendViaKep(request: UetsSendRequest): Promise<UetsSendResult> {
-    this.logger.log(`KEP tebligat gonderiliyor: ${request.tebligatId}`);
+    return this.notSent('KEP', request.tebligatId);
+  }
 
-    try {
-      // Alici kayitli mi kontrol et
-      const recipient = await this.checkRecipientRegistration(request.recipientTcVkn);
-      
-      if (!recipient.kepAddress) {
-        return {
-          success: false,
-          errorMessage: 'Alicinin KEP adresi bulunamadi',
-        };
-      }
-
-      // Gercek KEP API cagirisi burada yapilacak
-      // const response = await fetch(`${this.KEP_API_URL}/send`, {
-      //   method: 'POST',
-      //   headers: { 'Content-Type': 'application/json' },
-      //   body: JSON.stringify({
-      //     recipient: recipient.kepAddress,
-      //     subject: request.subject,
-      //     content: request.content,
-      //     attachments: request.attachments,
-      //   }),
-      // });
-
-      // NOT_INTEGRATED: gercek KEP API entegrasyonu henuz yok.
-      // Gonderilmis gibi sahte basari durumu (GONDERILDI + uydurma barkod) YAZILMAZ.
-      this.logger.warn(`KEP entegrasyonu aktif degil, tebligat ${request.tebligatId} GONDERILMEDI (NOT_INTEGRATED)`);
-
-      return {
-        success: false,
-        errorMessage: 'KEP entegrasyonu henüz aktif değil (NOT_INTEGRATED)',
-      };
-    } catch (error) {
-      this.logger.error(`KEP gonderim hatasi: ${error.message}`);
-      return {
-        success: false,
-        errorMessage: error.message,
-      };
-    }
+  private notSent(channel: 'UETS' | 'KEP', tebligatId: string): UetsSendResult {
+    this.logger.warn(`${channel} bağlantısı yok, tebligat ${tebligatId} GÖNDERİLMEDİ`);
+    return { success: false, errorMessage: `Tebligat ${channel} ile gönderilmedi: ${channel} bağlantısı henüz kurulu değil.` };
   }
 
   /**
-   * UETS/KEP teslim durumunu sorgula
+   * UETS/KEP teslim durumu. Sorgulanamayan durum BILINMIYOR döner: recordElectronicResult bunu terminal sonuç saymaz, tebligat ve borçlu
+   * kaydına yazmaz ('HATA' dönseydi tebligat iptal edilirdi).
    */
+  /// <remarks>
+  /// Çağrıldığı yerler: TebligatService.recordElectronicResult(); TebligatController.checkUetsDeliveryStatus() → GET /tebligat/uets-status/:uetsNo
+  /// </remarks>
   async checkDeliveryStatus(uetsOrKepNo: string): Promise<UetsDeliveryStatus> {
-    this.logger.log(`UETS/KEP durum sorgulaniyor: ${uetsOrKepNo}`);
-
-    // Gercek API cagirisi burada yapilacak
-    // const isKep = uetsOrKepNo.startsWith('KEP');
-    // const apiUrl = isKep ? this.KEP_API_URL : this.UETS_API_URL;
-    // const response = await fetch(`${apiUrl}/status/${uetsOrKepNo}`);
-
-    // NOT_INTEGRATED: gercek UETS/KEP durum sorgu API'si henuz yok.
-    // Teslim edilmis gibi sahte basari YAZILMAZ. 'GONDERILDI' donuyoruz cunku
-    // recordElectronicResult (tebligat.service.ts) bunu "ara durum, terminal
-    // sonuc degil" olarak ele alip Tebligat/CaseDebtor'a HICBIR yazma yapmiyor
-    // ('HATA' ise IPTAL'e eslenip yanlislikla terminal-negatif durum yazdirirdi).
-    this.logger.warn(`UETS/KEP entegrasyonu aktif degil, ${uetsOrKepNo} icin gercek durum sorgulanamadi`);
-
-    return {
-      uetsNo: uetsOrKepNo,
-      status: 'GONDERILDI',
-      errorMessage: 'UETS/KEP durum sorgu entegrasyonu henüz aktif değil (NOT_INTEGRATED)',
-    };
+    return { uetsNo: uetsOrKepNo, status: 'BILINMIYOR', errorMessage: STATUS_UNAVAILABLE_TEXT };
   }
 
-  /**
-   * Elektronik tebligat icin en uygun kanali belirle
-   */
+  /** Elektronik tebligat kanalı alıcının kaydına göre seçilir; kayıt bilinmiyorken kanal da önerilmez. */
+  /// <remarks>
+  /// Çağrıldığı yerler: TebligatController.determineElectronicChannel() → GET /tebligat/electronic-channel/:tcVkn
+  /// </remarks>
   async determineElectronicChannel(tcVkn: string): Promise<TebligatChannel | null> {
     const recipient = await this.checkRecipientRegistration(tcVkn);
-
-    if (!recipient.isRegistered) {
-      return null;
-    }
-
-    // Tuzel kisiler icin KEP tercih edilir
-    if (recipient.kepAddress) {
-      return TebligatChannel.KEP;
-    }
-
-    // Gercek kisiler icin UETS
-    if (recipient.uetsAddress) {
-      return TebligatChannel.UETS;
-    }
-
-    return null;
+    if (!recipient.isRegistered) return null;
+    // Tüzel kişiler için KEP tercih edilir
+    return recipient.kepAddress ? TebligatChannel.KEP : recipient.uetsAddress ? TebligatChannel.UETS : null;
   }
 
-  /**
-   * Toplu elektronik tebligat gonder
-   */
+  /** Toplu gönderim: kanalı bilinmeyen alıcıya gönderilmez, satır nedeniyle birlikte döner. */
   async sendBulkElectronic(requests: UetsSendRequest[]): Promise<Map<string, UetsSendResult>> {
     const results = new Map<string, UetsSendResult>();
-
     for (const request of requests) {
-      // Kanal belirle
-      const channel = await this.determineElectronicChannel(request.recipientTcVkn);
-      
-      let result: UetsSendResult;
-      
-      if (channel === TebligatChannel.KEP) {
-        result = await this.sendViaKep(request);
-      } else if (channel === TebligatChannel.UETS) {
-        result = await this.sendViaUets(request);
-      } else {
-        result = {
-          success: false,
-          errorMessage: 'Alici elektronik tebligat sistemine kayitli degil',
-        };
-      }
-
-      results.set(request.tebligatId, result);
-      
-      // Rate limiting
-      await this.delay(1000);
+      const channel = await this.determineElectronicChannel(request.recipientTcVkn).catch((error) => {
+        if (error instanceof ConflictException) return undefined;
+        throw error;
+      });
+      results.set(request.tebligatId, channel === TebligatChannel.KEP ? await this.sendViaKep(request)
+        : channel === TebligatChannel.UETS ? await this.sendViaUets(request)
+        : { success: false, errorMessage: channel === null ? 'Alıcı elektronik tebligat sistemine kayıtlı değil' : REGISTRATION_UNKNOWN_TEXT });
     }
-
     return results;
-  }
-
-  private delay(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
   }
 }

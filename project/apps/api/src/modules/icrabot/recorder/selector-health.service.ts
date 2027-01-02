@@ -8,7 +8,7 @@
  * - Click test API (selector tıklanabilir mi test et)
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 
 export interface SelectorHealthStats {
@@ -28,6 +28,12 @@ export interface ClickTestResult {
   error: string | null;
   screenshotPath: string | null;
 }
+
+/** 409: tıklama testi yapacak tarayıcı bağlantısı yoktur (beklenen durum); "başarılı" sonucu uydurulmaz. */
+export const clickTestUnavailable = () => new ConflictException({
+  code: 'CLICK_TEST_UNAVAILABLE',
+  message: 'Tıklama testi yapılamadı: test için tarayıcı bağlantısı kurulu değil. Seçiciyi test etmeden onaylamak için testsiz onayı seçin.',
+});
 
 @Injectable()
 export class SelectorHealthService {
@@ -184,38 +190,12 @@ export class SelectorHealthService {
   }
 
   /**
-   * Click test - Test if selector is clickable (v34)
-   * 
-   * MVP: Sadece log kaydı oluşturur.
-   * Production'da Playwright ile gerçek click testi yapılır.
+   * Tıklama testi (v34). Tarayıcı bağlantısı yoktur: test yapılmaz, sonuç uydurulmaz ve sağlık günlüğüne yazılmaz.
    */
-  async clickTest(
-    tenantId: string,
-    selector: string,
-    _baseUrl?: string,
-  ): Promise<ClickTestResult> {
-    // MVP: Simulate click test without Playwright
-    // Production'da Playwright ile gerçek click testi yapılır
-    const ok = true; // MVP always succeeds
-    const error = null;
-    const screenshotPath = null;
-
-    // Log the test result
-    await this.prisma.selectorHealthLog.create({
-      data: {
-        tenantId,
-        selectorKey: selector,
-        success: ok,
-        errorMessage: error,
-      },
-    });
-
-    this.logger.log(`Click test for selector: ${selector}, result: ${ok ? 'OK' : 'FAIL'}`);
-
-    return {
-      ok,
-      error,
-      screenshotPath,
-    };
+  /// <remarks>
+  /// Çağrıldığı yerler: RecorderTestController.clickTest() → POST /icrabot/recorder-test/click-test; UiMapRecorderService.approveRecording()
+  /// </remarks>
+  async clickTest(_tenantId: string, _selector: string, _baseUrl?: string): Promise<ClickTestResult> {
+    throw clickTestUnavailable();
   }
 }

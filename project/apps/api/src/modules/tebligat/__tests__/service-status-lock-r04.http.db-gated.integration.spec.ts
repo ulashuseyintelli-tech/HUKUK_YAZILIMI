@@ -8,6 +8,7 @@ jest.mock("pdf-poppler", () => ({
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { buildScopeApp, createScopeWorld, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AddressDiscoveryModule } from "../../address-discovery/address-discovery.module";
@@ -43,6 +44,7 @@ describeDb("FINAL R04 ADR-3 — borçlu durum kilidi ve öteki yazma yolları (g
     await db.$connect();
     app = await buildScopeApp(() => db, [CaseModule, TaskModule, TebligatModule, DebtorModule, AddressDiscoveryModule]);
     w = await createScopeWorld(db, "durumkilit");
+    await allowCaseTaskCreate(db, w.tA, ...Object.values(w.u)); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     flag.off();
   });
   afterAll(async () => {
@@ -73,10 +75,10 @@ describeDb("FINAL R04 ADR-3 — borçlu durum kilidi ve öteki yazma yolları (g
       const [t1, t2, t3] = [await tebligat(a), await tebligat(b), await tebligat(c)]; // c aynı anda silinir
       const service = `/debtors/case/${w.c.c4}/${caseDebtorId}/service`;
       const calls: Record<string, () => request.Test> = {
-        "posta sonucu (muhtar)": () => post(`/tebligat/${t1}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: "2026-07-10", tk21Type: "TK_21_2", ilanDate: "2026-07-10" }),
+        "posta sonucu (muhtar)": () => post(`/tebligat/${t1}/ptt-result`, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: "2026-07-10", tk21Type: "TK_21_2", ilanDate: "2026-07-10", pttResultNote: "Sentetik gerekçe" }),
         "posta sonucu (iade)": () => post(`/tebligat/${t2}/ptt-result`, { pttResult: "TASINMIS", pttResultDate: "2026-07-12" }),
         "silinen adresin sonucu": () => post(`/tebligat/${t3}/ptt-result`, { pttResult: "TASINMIS", pttResultDate: "2026-07-14" }),
-        "aynı tebligata ikinci sonuç": () => post(`/tebligat/${t1}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-11" }),
+        "aynı tebligata ikinci sonuç": () => post(`/tebligat/${t1}/ptt-result`, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-11", pttResultNote: "Sentetik gerekçe" }),
         "elle durum": () => put(service, { status: "RETURNED", returnedAt: "2026-07-13", returnReason: "MOVED", directEntry: true }),
         "yeni deneme": () => post(`${service}/retry`, { newAddressId: b }),
         "UYAP sorgusu": () => post("/address-discovery/uyap-query", { caseDebtorId, queryType: "NUFUS_ADRES" }),

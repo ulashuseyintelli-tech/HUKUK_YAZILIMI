@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { describeDb } from '../../../../test/describe-db';
 import { ClientFinancialDisclosureApprovalService } from '../client-financial-disclosure-approval.service';
 import {
@@ -13,6 +14,8 @@ import {
   serializeClientFinancialDisclosureRenderOutput,
 } from '../client-financial-disclosure-renderer.contract';
 import { ClientFinancialDisclosureWriterService } from '../client-financial-disclosure-writer.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover } from '../../../../test/finance-access';
 
 /**
  * CLIENT-P2-U03-TRACK-B-I04 — gerçek PostgreSQL send/publication/reversal suite.
@@ -167,6 +170,10 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ${lw(uP1, tA, 'PARTNER', false)}, ${lw(uP2, tA, 'PARTNER', false)},
       ${lw(uPlain, tA, 'LAWYER', false)}, ${lw(uOther, tB, 'PARTNER', false)}, ${lw(uActor, tA, 'PARTNER', false)}`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2, uPlain, uActor]);
+    // Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ile ikinci mali yetkili verir.
+    await appointFinanceManager(prisma, tA, uP1);
+    await appointSecondFinanceApprover(prisma, tA, uP2);
   });
 
   afterAll(async () => {
@@ -181,6 +188,8 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     await sql(`DELETE FROM "CollectionDisposition" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Collection" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" IN ('${tA}','${tB}')`);
@@ -776,5 +785,42 @@ describeDb('CLIENT-P2-U03-TRACK-B-I04 — disclosure publication (gerçek Postgr
     for (const forbidden of ['P20', '1750.50', '2500.75', '@example.test', 'prisma', 'stack']) {
       expect(body.toLowerCase()).not.toContain(forbidden.toLowerCase());
     }
+  });
+
+  it('soru 51 (B): ikinci mali yetkili yokken bildirim onaylanmaz; onaydan sonra yetki geri alınırsa e-posta gitmez', async () => {
+    const versionId = await contentApproved(`s51-${S}`);
+    const dispatcher = new FakeDispatcher('smtp', ok);
+    const service = svcWith(dispatcher);
+    const input = { tenantId: tA, disclosureVersionId: versionId, actorUserId: uP1 };
+    const outcome = (work: Promise<unknown>) => work.then(() => 'TAMAM', (e) => e.response?.code ?? e.code ?? e.message);
+    await withFinanceRule(prisma, tA, uP1, async (rule) => {
+      await rule.dropSecond(); // takımın atadığı ikinci yetkili bu vakanın başında yoktur
+      const created = await writer.createDisclosureVersion({
+        tenantId: tA, caseId: caseA, caseClientId: ccA, collectionDispositionId: await seedSource(`s51b-${S}`), sendIdempotencyKey: `i04-send-s51b-${S}`,
+      });
+      const request = await approval.requestOfficeApproval({ tenantId: tA, disclosureVersionId: created.versionId, requesterUserId: uReq });
+      const office = (approverUserId: string) => approval.completeOfficeApproval({ tenantId: tA, disclosureVersionId: created.versionId, approvalRequestId: request.approvalRequestId!, approverUserId });
+      const content = (contentApproverUserId: string) => approval.completeContentApproval({ tenantId: tA, disclosureVersionId: created.versionId, contentApproverUserId });
+      expect(await outcome(office(uP1))).toBe('SECOND_FINANCE_APPROVER_MISSING');
+      expect(await outcome(service.beginSend(input))).toBe('SECOND_FINANCE_APPROVER_MISSING');
+      await rule.appointSecond(uP2);
+      expect(await outcome(office(uActor))).toBe('FINANCE_APPROVER_NOT_AUTHORIZED');
+      expect(await outcome(office(uP2))).toBe('TAMAM');
+      await approval.requestContentApproval({ tenantId: tA, disclosureVersionId: created.versionId, requesterUserId: uReq, approvedRecipientEmail: `client-s51b-${S}@example.test` });
+      expect(await outcome(content(uActor))).toBe('FINANCE_APPROVER_NOT_AUTHORIZED');
+      await rule.appointSecond(uActor); // ofis onayını veren artık yetkili değil: içerik onayı da ilerlemez
+      expect(await outcome(content(uP1))).toBe('FINANCE_APPROVAL_SUPERSEDED');
+      await rule.appointSecond(uP2);
+      expect(await outcome(content(uP1))).toBe('TAMAM');
+      expect(await outcome(service.beginSend(input))).toBe('TAMAM');
+      await rule.dropSecond();
+      expect(await outcome(service.dispatchAndPublish(input))).toBe('SECOND_FINANCE_APPROVER_MISSING');
+      await rule.appointSecond(uActor);
+      expect(await outcome(service.dispatchAndPublish(input))).toBe('FINANCE_APPROVAL_SUPERSEDED');
+      expect([dispatcher.calls.length, (await readVersion(versionId)).status]).toEqual([0, 'SEND_PENDING']);
+      await rule.appointSecond(uP2);
+      expect(await outcome(service.dispatchAndPublish(input))).toBe('TAMAM');
+      expect([dispatcher.calls.length, (await readVersion(versionId)).status]).toEqual([1, 'PUBLISHED']);
+    });
   });
 });

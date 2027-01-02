@@ -164,6 +164,7 @@ const CEK_KALEMI = (currency: string) => ({
   takipSonrasiFaiz: "TICARI_DEGISEN",
   cekBilgileri: {
     ibrazTarihi: "2026-08-01",
+    ibrazDayanagi: "Sentetik banka şerhi",
     duzenlemeYeri: "",
     cekSeriNo: "CK-1",
     hesapNo: "",
@@ -348,12 +349,14 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
     });
   });
 
+  // S42: harç takip gününün, vekâlet ücreti hesap gününün tarifesinden; ücret tavanı asıl alacağa göre
+  const TARIFE_GUNLERI = { asilAlacak: 10000, takipTarihi: "2026-09-01", hesapTarihi: "2026-10-01" };
   it("önizleme istekleri kalemin ve dosyanın para birimini taşır (faiz isteği dövizli kalem için TRY göndermez)", async () => {
     await goster({ dosya: "USD", kalem: "USD" });
 
     expect(masrafIstekleri.length).toBeGreaterThan(0);
     for (const istek of masrafIstekleri) {
-      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "USD", caseCurrency: "USD" });
+      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "USD", caseCurrency: "USD", ...TARIFE_GUNLERI });
     }
     expect(faizIstekleri.length).toBeGreaterThan(0);
     for (const istek of faizIstekleri) expect(istek).toMatchObject({ principalAmount: 10000, currency: "USD" });
@@ -363,7 +366,7 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
     await goster({ dosya: "TRY", kalem: "TRY" });
 
     for (const istek of masrafIstekleri) {
-      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "TRY", caseCurrency: "TRY" });
+      expect(istek).toEqual({ principalAmount: 10000, takipTuruCode: "ILAMSIZ_GENEL", debtorCount: 1, currency: "TRY", caseCurrency: "TRY", ...TARIFE_GUNLERI });
     }
     for (const istek of faizIstekleri) {
       expect(istek).toMatchObject({ principalAmount: 10000, currency: "TRY", interestType: "LEGAL_3095", startDate: "2026-09-01", endDate: "2026-10-01" });
@@ -421,7 +424,7 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
       previewHash: "h1",
       girdiOzeti: { cekSayisi: 1, karsiliksizCekSayisi: 1, takipEdilenBorcluSayisi: 1 },
     });
-    const { rows } = await goster({ dosya: "USD", kalem: "USD", kalemVerisi: CEK_KALEMI("USD"), takipTuruCode: "KAMBIYO_CEK" });
+    const { rows } = await goster({ dosya: "USD", kalem: "USD", kalemVerisi: { ...CEK_KALEMI("USD"), kambiyoKomisyonu: true }, takipTuruCode: "KAMBIYO_CEK" });
 
     const tazminat = Object.entries(rows).find(([etiket]) => etiket.startsWith("Karşılıksız Çek Tazminatı"));
     expect(tazminat?.[1]).toBe("1.000,00 $");
@@ -433,6 +436,15 @@ describe("Alacak kalemi formu — Hesap Özeti para birimi gösterimi", () => {
       "Vekalet Ücreti =": "hesaplanamadı",
       "TOPLAM BORÇ": "gösterilemez",
     });
+  });
+
+  it("S25: komisyon kendiliğinden eklenmez; istenince satır ve takip tutarı değişir", async () => {
+    const { rows, panel } = await goster({ dosya: "TRY", kalem: "TRY", kalemVerisi: CEK_KALEMI("TRY"), takipTuruCode: "KAMBIYO_CEK" });
+    expect(rows).not.toHaveProperty("Komisyon");
+    const once = rows["TAKİP TUTARI"];
+    fireEvent.click(screen.getByRole("checkbox", { name: /Kambiyo komisyonu iste/ }));
+    await waitFor(() => expect(satirlar(panel)).toMatchObject({ Komisyon: "30,00 ₺" }), { timeout: 4000 });
+    expect(satirlar(panel)["TAKİP TUTARI"]).not.toBe(once);
   });
 
   it("dövizli çekte tazminat verisi eksikse açıklama satırı kalemin para biriminde kalır (döviz tutar ₺ ile yazılmaz)", async () => {

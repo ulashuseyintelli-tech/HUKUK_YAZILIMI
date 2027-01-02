@@ -12,6 +12,7 @@
  * "allowlist + tam-form PUT" tuzağı: ekranın (settings/office/page.tsx) bugün gönderdiği alanların
  * TAMAMI tanınmalı; tanınmayan alan 400 verir ve ekranı kırar (FB0105'te aynı tuzak yaşandı).
  */
+import { withFinanceManager } from '../../work-scope-permission/__tests__/finance-manager-stub';
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
@@ -199,6 +200,7 @@ function make() {
     },
   };
   const audit = { log: jest.fn() };
+  withFinanceManager(prisma, 'u1');
   const service = new OfficeService(prisma as any, audit as any, undefined);
   const applyTargetState = jest.fn(async (params: { legacyPassthrough?: Record<string, unknown> }) => ({
     office: { ...OFFICE_ROW, ...(params.legacyPassthrough ?? {}) },

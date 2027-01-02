@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, CASE_NOT_FOUND, CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AccountingJournalTrialBalanceModule } from "../../accounting-journal/accounting-journal-trial-balance.module";
 import { BalanceDisplayShadowDiffModule } from "../../balance-display-shadow-diff/balance-display-shadow-diff.module";
@@ -17,7 +18,7 @@ import { ClaimItemModule } from "../../claim-item/claim-item.module";
 import { CollectionModule } from "../../collection/collection.module";
 import { CollectionService } from "../../collection/collection.service";
 import { CostPackageModule } from "../../cost-package/cost-package.module";
-import { AuditWriterService } from "../../interest-engine/audit/audit-writer.service";
+import { CalculationRecordService } from "../../interest-engine/calculation-record/calculation-record.service";
 import { InterestEngineModule } from "../../interest-engine/interest-engine.module";
 import { PaymentInstructionModule } from "../../payment-instruction/payment-instruction.module";
 import { SummaryEngineModule } from "../../summary-engine/summary-engine.module";
@@ -72,10 +73,11 @@ describeDb("F02 P3 tarama S1 — dosya düzeyi mali okumalar (gerçek HTTP + tek
       SummaryEngineModule,
     ]);
     w = await createScopeWorld(db, "fin");
-    for (const tenantId of [w.tA, w.tB]) {
-      client[tenantId] = (await db.client.create({ data: { tenantId, type: "COMPANY", name: `MUVEKKIL-${w.suffix}` } as never })).id;
-    }
-    const writer = app.get(AuditWriterService);
+    // Bu testin konusu dosya kapsamıdır: ölçülen kişilerin hepsi müvekkilin mali iznini taşır (soru 17-B / 61-A), 404 yalnız kapsamdan gelir.
+    const { admin, resp, creator, link, staff, noView, allow, deny, nobody } = w.u;
+    const clients = await bindScopeWorldClients(db, w, [admin, resp, creator, link, staff, noView, allow, deny, nobody, w.v.allow, w.v.nobody]);
+    Object.assign(client, { [w.tA]: clients.A, [w.tB]: clients.B });
+    const writer = app.get(CalculationRecordService);
     for (const k of ALL) {
       const tenantId = tenantOf(k);
       const caseId = w.c[k];
@@ -89,10 +91,7 @@ describeDb("F02 P3 tarama S1 — dosya düzeyi mali okumalar (gerçek HTTP + tek
           data: { tenantId, caseId, amount: amount(k), currency: "TRY", type: "TAHSILAT", date: new Date("2026-10-01T00:00:00.000Z"), idempotencyKey: `fin-${k}-${w.suffix}`, status: "CONFIRMED" } as never,
         })
       ).id;
-      record[k] = await writer.writeRecord(
-        { caseId, inputHash: "0".repeat(64), request: { iz: `KAYIT-${k}-${w.suffix}` }, totalInterest: amount(k), totalDue: amount(k), segmentCount: 0, warningCount: 0, rateTableVersion: "t", engineVersion: "t", interpretationProfileId: "t", mode: "PREVIEW" } as never,
-        tenantId,
-      );
+      record[k] = (await writer.record({ tenantId, caseId, hesapGunu: "2026-10-02", amac: "KAPSAM_SINAMASI" })).id;
     }
     // Nesne–kiracı uyuşmazlığı: satır büro A'da, gösterdiği dosya büro B'de (tenantId ile dosya arasında DB kısıtı yok).
     mismatch.claimItem = (await db.claimItem.create({ data: { tenantId: w.tA, caseId: w.c.b1, itemType: "PRINCIPAL", originalAmount: 1, demandedAmount: 1, amount: 1, currency: "TRY" } as never })).id;
@@ -150,7 +149,7 @@ describeDb("F02 P3 tarama S1 — dosya düzeyi mali okumalar (gerçek HTTP + tek
     { name: "GET interest-engine/case/:caseId/balance/display", ...get((k) => `/interest-engine/case/${id(k)}/balance/display`) },
     { name: "GET interest-engine/records/:id", ...get((k) => `/interest-engine/records/${obj(record, k)}`, (k) => nf(`Record ${obj(record, k)} not found`)) },
     { name: "GET interest-engine/records?caseId", ...get((k) => `/interest-engine/records?caseId=${id(k)}`, "empty") },
-    { name: "GET interest-engine/trace/:recordId", ...get((k) => `/interest-engine/trace/${obj(record, k)}`, (k) => nf(`Trace for record ${obj(record, k)} not found`)) },
+    { name: "GET interest-engine/records/:id/diff", ...get((k) => `/interest-engine/records/${obj(record, k)}/diff`, (k) => nf(`Record ${obj(record, k)} not found`)) },
     { name: "POST payment-instructions (gövde caseId)", ...post(() => `/payment-instructions`, (k) => ({ caseId: id(k), payerType: "DEBTOR", purpose: "DEBT_PAYMENT", amount: 10 })) },
     { name: "POST payment-instructions/debtor (gövde caseId)", ...post(() => `/payment-instructions/debtor`, (k) => ({ caseId: id(k), amount: 10, debtorName: "x" })) },
     { name: "POST payment-instructions/fee (gövde caseId)", ...post(() => `/payment-instructions/fee`, (k) => ({ caseId: id(k), purpose: "APPLICATION_FEE", amount: 10 })) },
@@ -197,7 +196,7 @@ describeDb("F02 P3 tarama S1 — dosya düzeyi mali okumalar (gerçek HTTP + tek
       const one = await http.get(w.u.nobody, `/collections/${collection.c6}`);
       expect([one.status, one.body.id, Number(one.body.amount)]).toEqual([200, collection.c6, amount("c6")]);
       const rec = await http.get(w.u.nobody, `/interest-engine/records/${record.c6}`);
-      expect([rec.status, rec.body.caseId, rec.body.totalDue]).toEqual([200, w.c.c6, amount("c6")]);
+      expect([rec.status, rec.body.caseId, JSON.stringify(rec.body.input).includes(String(amount("c6")))]).toEqual([200, w.c.c6, true]);
       const list = await http.get(w.u.nobody, `/interest-engine/records?caseId=${w.c.c6}`);
       expect((list.body as Array<{ id: string }>).map((x) => x.id)).toEqual([record.c6]);
     });

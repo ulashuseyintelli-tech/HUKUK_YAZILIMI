@@ -90,11 +90,12 @@ describe('ExpenseBlockReasonService', () => {
 
     it('başka case’e ait expenseRequest reddedilir', async () => {
       mockPrisma.case.findFirst.mockResolvedValue({ id: CASE });
-      mockPrisma.expenseRequest.findFirst.mockResolvedValue({ id: 'er-9', caseId: 'OTHER-CASE' });
+      mockPrisma.expenseRequest.findFirst.mockImplementation(async ({ where }: any) => (where.caseId === 'OTHER-CASE' ? { id: 'er-9' } : null));
 
       await expect(
         service.create(TENANT, CASE, USER, { ...dto, expenseRequestId: 'er-9' }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(NotFoundException);
+      expect(mockPrisma.expenseRequest.findFirst.mock.calls[0][0].where).toEqual({ id: 'er-9', tenantId: TENANT, caseId: CASE });
       expect(mockPrisma.expenseBlockReason.create).not.toHaveBeenCalled();
     });
   });

@@ -57,6 +57,15 @@ describe('BalanceWidget — okuma hatası', () => {
     expect(screen.queryByText(/₺/)).toBeNull();
   });
 
+  it('ortak dosya: tutar gelmezse sunucunun nedeni yazar; rakam, eşik ve hata yok', async () => {
+    mocked.getCaseBalance.mockResolvedValue({ ...REAL_BALANCE, exists: true, balance: null, lowThreshold: null, isLow: null, balanceNotice: 'Dosyada birden çok müvekkil var.' });
+    render(<BalanceWidget caseId="c1" />);
+
+    expect(await screen.findByText('Dosyada birden çok müvekkil var.')).toBeTruthy();
+    expect(screen.queryByText(/₺/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('başarılı okuma: gerçek rakam gösterilir, hata YOK', async () => {
     mocked.getCaseBalance.mockResolvedValue(REAL_BALANCE);
     render(<BalanceWidget caseId="c1" />);

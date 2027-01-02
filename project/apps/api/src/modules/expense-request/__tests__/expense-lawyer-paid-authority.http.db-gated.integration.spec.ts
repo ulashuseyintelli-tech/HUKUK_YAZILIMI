@@ -15,6 +15,10 @@ import { ExpenseRequestModule } from "../expense-request.module";
 import {
   cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, INELIGIBLE_ACTORS, OfficeActor, officeFootprint,
 } from "./expense-office-world.fixture";
+import { grantClientFinance } from "../../../../test/finance-access";
+import { useTariff2026 } from "../../tariff/__tests__/tariff-2026.fixture";
+
+useTariff2026();
 
 /**
  * FINAL R03 — F07 K5 (b), yalnız İLK ADIM: "avukat karşıladı" işaretli masraf talebi müvekkil avansına kredi yazar; bu ilk
@@ -36,6 +40,7 @@ describeDb("FINAL R03 F07 K5 — avukatın karşıladığı masrafın ilk kredis
   let tenantId = "";
   let otherTenantId = "";
   let caseId = "";
+  let clientId = "";
 
   const post = (actorId: string, path: string, body: object) => request(app.getHttpServer()).post(path).set("x-test-user-id", actorId).send(body);
   const newKey = () => `f07k5-${randomUUID()}`;
@@ -45,12 +50,16 @@ describeDb("FINAL R03 F07 K5 — avukatın karşıladığı masrafın ilk kredis
   });
   const fromPackage = (actorId: string, extra: object = {}) => post(actorId, "/expense-requests/from-package", {
     caseId, packageCode: "F07-K5-SENTETIK", idempotencyKey: newKey(), paidByLawyer: true,
-    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 150, finalAmount: 150 }], ...extra,
+    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 300, finalAmount: 150 }], ...extra,
   });
   const ROUTES = { "elle talep": manual, "paket talebi": fromPackage };
   const footprint = () => officeFootprint(db, tenantId);
-  /** Kartı dosyaya bağlı aktör: ret yalnız yetkiden doğar, dosya ilişkisinin yokluğundan değil. */
-  const linkedActor = (actor: OfficeActor) => createActor(db, tenantId, actor, caseId);
+  /** Kartı dosyaya bağlı, mali izinli aktör: ret yalnız yetkiden doğar, dosya ilişkisinin ya da mali iznin yokluğundan değil. */
+  const linkedActor = async (actor: OfficeActor) => {
+    const created = await createActor(db, tenantId, actor, caseId);
+    await grantClientFinance(db, tenantId, created.userId, clientId);
+    return created;
+  };
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -61,7 +70,8 @@ describeDb("FINAL R03 F07 K5 — avukatın karşıladığı masrafın ilk kredis
     flag.off();
     tenantId = await createOffice(db, "f07k5");
     otherTenantId = await createOffice(db, "f07k5-b");
-    caseId = await createCase(db, tenantId, [[await createClient(db, tenantId), "ALACAKLI"]]);
+    clientId = await createClient(db, tenantId);
+    caseId = await createCase(db, tenantId, [[clientId, "ALACAKLI"]]);
   });
   afterEach(() => cleanupOffices(db, [tenantId, otherTenantId]));
   afterAll(async () => {
@@ -143,6 +153,7 @@ describeDb("FINAL R03 F07 K5 — avukatın karşıladığı masrafın ilk kredis
     flag.on();
     const { userId: foreignPartnerId } = await createActor(db, otherTenantId, ELIGIBLE_ACTORS.ortak);
     const { userId: outsiderId } = await createActor(db, tenantId, INELIGIBLE_ACTORS.avukat);
+    await grantClientFinance(db, tenantId, outsiderId, clientId); // 404 dosya kapsamındandır
     const { userId: linkedId } = await linkedActor(INELIGIBLE_ACTORS.avukat);
     const before = [await footprint(), await officeFootprint(db, otherTenantId)];
     for (const create of Object.values(ROUTES)) {

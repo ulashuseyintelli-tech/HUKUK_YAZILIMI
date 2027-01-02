@@ -10,11 +10,13 @@ import { CpeRequiredGuard } from '../../policy-engine';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { TariffService } from '../../tariff/tariff.service';
 import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { resolveExpenseTarget } from '../expense-target';
 import { stageExpenseRequestFingerprint } from '../stage-expense-idempotency';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('3B: disposable TEST_DATABASE_URL required in CI');
@@ -23,13 +25,15 @@ const dbDescribe = url ? describe : describe.skip;
 /** Real HTTP + production controllers, role guard, Prisma transactions and journal.
  * No transport is connected. No live DB or fixture outside the disposable DB.
  */
+const TARIFF = new TariffService().getTariff(2026);
+
 dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
   jest.setTimeout(90_000);
   let db: PrismaClient, app: INestApplication, service: ExpenseRequestService;
   let tenantId: string, foreignTenant: string, userId: string, viewerId: string, adminId: string, foreignId: string;
   let a: string, b: string, outsider: string, foreignClient: string;
   const suffix = randomUUID().slice(0, 8);
-  const calculator = new ExpenseCalculatorService({ getActiveSharedTariff: () => undefined } as never);
+  const calculator = new ExpenseCalculatorService({ getActiveSharedTariff: () => TARIFF, getTariff: () => TARIFF } as never);
   const transport = { dispatch: jest.fn(), sendEmail: jest.fn() };
   const send = (actor: string, path: string, body: object) => request(app.getHttpServer()).post(path).set('x-user', actor).send(body);
   const paths = ['manual', 'package', 'opening', 'stage'] as const;
@@ -37,17 +41,17 @@ dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
   const create = (path: Path, caseId: string, target: unknown = undefined, actor = userId, key?: string) => {
     const body = { ...(target !== undefined ? { clientId: target } : {}), ...(key ? { idempotencyKey: key } : {}) };
     if (path === 'manual') return send(actor, '/expense-requests', { idempotencyKey: randomUUID(), ...body, caseId, items: [{ type: 'TEBLIGAT_GIDERI', description: 'Tebligat gideri', amount: 100 }] });
-    if (path === 'package') return send(actor, '/expense-requests/from-package', { idempotencyKey: randomUUID(), ...body, caseId, packageCode: '3b-fixture', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Gider', suggestedAmount: 100, finalAmount: 100 }] });
+    if (path === 'package') return send(actor, '/expense-requests/from-package', { idempotencyKey: randomUUID(), ...body, caseId, packageCode: '3b-fixture', items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Gider', suggestedAmount: 300, finalAmount: 100 }] });
     return send(actor, `/expense-requests/case/${caseId}/${path === 'opening' ? 'opening' : 'stage/RE_NOTIFICATION'}`, body);
   };
   const fixture = async (clients: string[], legacy: string | null = outsider) => {
-    const c = await db.case.create({ data: { tenantId, fileNumber: `3b-${randomUUID()}`, type: 'GENERAL_EXECUTION', currency: 'TRY', clientId: legacy } });
+    const c = await db.case.create({ data: { tenantId, fileNumber: `3b-${randomUUID()}`, type: 'GENERAL_EXECUTION', currency: 'TRY', clientId: legacy, principalAmount: 10_000 } });
     for (const clientId of clients) await db.caseClient.create({ data: { caseId: c.id, clientId } });
     return c.id;
   };
   const footprint = async (caseId: string) => ({
     requests: await db.expenseRequest.findMany({ where: { caseId }, include: { requestItems: true, auditLogs: true }, orderBy: { id: 'asc' } }),
-    journals: await db.accountingJournalEntry.findMany({ where: { caseId }, include: { lines: true }, orderBy: { id: 'asc' } }),
+    journals: await db.accountingJournalEntry.findMany({ where: { caseId }, include: { lines: { orderBy: { lineNo: 'asc' } } }, orderBy: { id: 'asc' } }),
     notifications: await db.clientNotification.count({ where: { tenantId } }),
     tasks: await db.task.count({ where: { tenantId } }),
     dispatches: transport.dispatch.mock.calls.length + transport.sendEmail.mock.calls.length,
@@ -60,6 +64,9 @@ dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
     userId = await user('USER'); adminId = await user('ADMIN'); viewerId = await user('VIEWER'); foreignId = await user('USER', foreignTenant);
     const client = async (tenant = tenantId) => (await db.client.create({ data: { tenantId: tenant, type: 'COMPANY', displayName: `3b-${randomUUID()}` } })).id;
     a = await client(); b = await client(); outsider = await client(); foreignClient = await client(foreignTenant);
+    // Soru 17 (B): yazan iki hesap ile rol reddi ölçülen VIEWER dosyalardaki bütün müvekkilleri görür; ret yalnız hedef, rol ya da büro kuralındandır.
+    for (const actor of [userId, adminId, viewerId]) await grantClientFinance(db, tenantId, actor, a, b, outsider, foreignClient);
+    await grantClientFinance(db, foreignTenant, foreignId, a); // yabancı büro reddi mali izinden değil büro sınırından doğar
     service = new ExpenseRequestService(db as unknown as PrismaService, {} as never, calculator, {} as never, transport as never, {} as never);
     const identity: CanActivate = { canActivate: async (ctx: ExecutionContext) => {
       const req = ctx.switchToHttp().getRequest(); const u = await db.user.findUnique({ where: { id: String(req.headers['x-user']) } });

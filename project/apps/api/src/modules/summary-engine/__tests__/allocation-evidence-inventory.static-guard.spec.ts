@@ -3,6 +3,7 @@ import * as path from 'path';
 import {
   COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1,
 } from '../allocation-evidence-qualification';
+import { withCoveredInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../summary-engine.service';
 
 const apiRoot = process.cwd();
@@ -155,7 +156,7 @@ describe('WS04-P02 allocation evidence inventory guards', () => {
   });
 
   it('negative harness legacy fallback aktivasyonunu diagnostic olmadan geçirmez', async () => {
-    const service = new SummaryEngineService({} as never, undefined);
+    const service = withCoveredInterest(new SummaryEngineService({} as never, undefined));
     (service as unknown as { rules: unknown }).rules = {
       version: 1,
       engine: 'evidence',
@@ -180,6 +181,7 @@ describe('WS04-P02 allocation evidence inventory guards', () => {
         }),
       },
       ledgerEntry: {
+        findMany: async () => [],
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({
           id: 'ledger-1',
           currency: 'TRY',

@@ -22,6 +22,7 @@ import { UyapXmlService } from "../../uyap/uyap-xml.service";
 import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { caseAddressWarnings } from "../address-warning.interceptor";
 import { DebtorModule } from "../debtor.module";
+import { sentetikOranSatirlari, sentetikOranSil } from "../../../../test/sentetik-oran-satirlari";
 
 /**
  * FINAL R04 §3 ikinci tur — adresin kime ait olduğu bilgisi kalıcıdır; dosya borçlusunun adresini sistemin mi kullanıcının mı seçtiği
@@ -75,15 +76,16 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
 
   /** Belge verisi, UYAP çıktısı ve haciz öncesi denetimin aynı borçlu için kullandığı adres ile uyarılar. */
   const service = (type: { prototype: object }): any =>
-    Object.assign(Object.create(type.prototype), { prisma: db, feeEngine: { getInterestRate: () => 0 }, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
+    Object.assign(Object.create(type.prototype), { prisma: db, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
   const outputs = async (d: D) => {
     const caseData = await service(TemplateEngineService).getCaseData(w.c.c4, w.tA);
-    const exchange = await service(UyapXmlService).getCaseDataForExchange(w.c.c4, w.tA);
+    // S19 faiz karşılaştırması gerçek belge verisiyle çalışır.
+    const exchange = await Object.assign(service(UyapXmlService), { templateEngine: service(TemplateEngineService) }).getCaseDataForExchange(w.c.c4, w.tA);
     const gate = await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4);
     const detail = (await get(`/debtors/case/${w.c.c4}/${d.link}`)).body;
     return {
       document: caseData.debtors.find((x: any) => x.name === d.name).address,
-      uyap: exchange.taraflar.find((t: any) => (t.kisi?.ad ?? t.kurum?.unvan) === d.name)?.adres?.tamAdres,
+      uyap: exchange.taraflar.find((t: any) => (t.kisi?.ad ?? t.kurum?.unvan) === d.name)?.adres?.adres,
       gate: gate.warnings.filter((x: any) => x.path === `debtor.${d.id}` && /SELECTION|NO_ADDRESS/.test(x.id)).map((x: any) => x.id),
       detail: detail.address?.split(",")[0],
       warning: detail.selectedAddressWarning,
@@ -104,12 +106,17 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     await db.$connect();
     app = await buildScopeApp(() => db, [AuditModule, DebtorModule, AddressDiscoveryModule, CaseModule, TemplateEngineModule, UyapModule]);
     w = await createScopeWorld(db, "adressecim");
+    await sentetikOranSatirlari(db, w.tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
+    // 69-A: alacaksız dosyadan belge ve UYAP çıktısı çıkmaz; faiz istenmeyen tek kalem
+    await db.due.create({ data: { caseId: w.c.c4, type: "EXPENSE", amount: 777.43, currency: "TRY", dueDate: new Date("2026-02-01"), accruesInterest: false } });
+    await db.claimItem.create({ data: { tenantId: w.tA, caseId: w.c.c4, itemType: "EXPENSE", description: "Sentetik masraf", originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: "TRY", status: "ACTIVE", interestAccrualStatus: "NO_INTEREST", dueDate: new Date("2026-02-01") } as never });
     flag.off();
   });
   afterAll(async () => {
     flag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
+      await sentetikOranSil(db, tenants);
       const where = { tenantId: { in: tenants } };
       const ofDebtor = { debtor: where };
       await db.debtorIntelligence.deleteMany({ where });
@@ -257,20 +264,23 @@ describeDb("FINAL R04 §3 — adres kökeni, seçim kaynağı, silme geçmişi (
     it("belge ve UYAP uçlarının yanıtı uyarıyı taşır: JSON'da metin, indirmede yalnız kod; uyarısız dosyanın yanıtı değişmez", async () => {
       const { d, chosen } = await refusedLater();
       await post(`/case-debtors/${d.link}/active-address`, { addressId: chosen });
+      // UYAP dosyası verilmez; adres uyarısı ret yanıtında da kodla söylenir
+      const statusOf = (url: string) => (url.startsWith("/uyap/") ? 400 : 200);
       const urls = (caseId: string) => [`/template-engine/takip-talebi/case/${caseId}`, `/uyap/xml/case/${caseId}`, `/uyap/xml/case/${caseId}/download`];
       for (const url of urls(w.c.c4)) {
         const res = await get(url);
-        expect([url, res.status, res.headers["x-adres-uyari"]]).toEqual([url, 200, expect.stringContaining("SELECTION_NOT_USABLE")]);
+        expect([url, res.status, res.headers["x-adres-uyari"]]).toEqual([url, statusOf(url), expect.stringContaining("SELECTION_NOT_USABLE")]);
         expect(res.headers["x-adres-uyari"]).toMatch(/^[A-Z_,]+$/);
-        if (!url.endsWith("download")) expect(res.body.addressWarnings).toContainEqual(`${d.name}: ${(await outputs(d)).warning}`);
+        if (res.status === 200) expect(res.body.addressWarnings).toContainEqual(`${d.name}: ${(await outputs(d)).warning}`);
       }
       const clean = await post("/cases", {
         fileNumber: `R04-TEMIZ-${w.suffix}`, type: "GENERAL_EXECUTION", creditors: [{ type: "INDIVIDUAL", name: "Sentetik Alacaklı" }], lawyers: [{ name: `Sentetik${++sequence}`, surname: "Vekil", barNumber: `R04-${sequence}-${w.suffix}` }], caseDebtors: [{ debtorId: (await debtor()).id, role: "ASIL_BORCLU" }],
+        dues: [{ type: "EXPENSE", description: "Sentetik masraf", amount: 777.43, dueDate: "2026-01-15", interestAccrualStatus: "NO_INTEREST", noInterestReason: "Sentetik gerekçe" }],
       });
       expect([clean.status, clean.body.message]).toEqual([201, undefined]);
       for (const url of urls(clean.body.id)) {
         const res = await get(url);
-        expect([url, res.status, res.headers["x-adres-uyari"], res.body.addressWarnings]).toEqual([url, 200, undefined, undefined]);
+        expect([url, res.status, res.headers["x-adres-uyari"], res.body.addressWarnings]).toEqual([url, statusOf(url), undefined, undefined]);
       }
     });
 

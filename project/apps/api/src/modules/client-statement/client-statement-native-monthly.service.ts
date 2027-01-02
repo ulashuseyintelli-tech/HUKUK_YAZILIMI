@@ -4,14 +4,17 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { NotificationDispatcherService } from '../client-notification/notification-dispatcher.service';
+import { assertFinanceMessageLawyer } from '../work-scope-permission/notification-finance-scope';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
-import { ClientStatementNativeService, type NativeStatementActor } from './client-statement-native.service';
-import { sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
+import { ClientStatementNativeService, SET_NOT_FOUND, type NativeStatementActor } from './client-statement-native.service';
+import { isCollectionSplitRefusal, STATEMENT_SPLIT_UNVERIFIED } from './client-statement-collection-split';
+import { ClientStatementService } from './client-statement.service';
+import { carriesUnverifiedInterest, sharedInterestCheck, STATEMENT_RENEWAL_REQUIRED } from './client-statement-shared-interest';
 import { isEmptyPeriodRefusal, nativeMonthlyDedupeKey, nativeMonthlyLockKey } from './client-statement-native.contract';
 import { buildStatementAttachmentFilename, buildStatementDeliveryTokens } from './client-statement-delivery.contract';
 import { formatClosingBalanceLine, formatTrAmount } from './client-statement-pdf.document';
-import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON } from '../notification/outbound-messaging-switch';
-import { computeNextRetryAt, decideDeliveryClaim, HELD_DELIVERY, HELD_DELIVERY_BATCH, heldDeliveryData, isDeliveryClosed } from './client-statement-delivery-ledger.contract';
+import { isOutboundMessagingDisabled, OUTBOUND_DISABLED_REASON, OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
+import { assertStatementApprovalConfirmed, AWAITING_LAWYER_APPROVAL, computeNextRetryAt, decideDeliveryClaim, heldDeliveryData, isDeliveryClosed, isHeldDelivery, STATEMENT_LAWYER_REASON } from './client-statement-delivery-ledger.contract';
 import { maskEmail } from '../../common/pii-mask.util';
 import { identifyMonthlyStatementPeriod, type MonthlyStatementPeriod } from './client-statement-monthly-period';
 import type { MonthlyDeliveryTargetResult } from './client-statement-monthly-delivery.service';
@@ -30,7 +33,7 @@ export function resolveStatementRecipient(client: { email: string | null; contac
 export class ClientStatementNativeMonthlyService {
   constructor(private readonly prisma: PrismaService, private readonly native: ClientStatementNativeService,
     private readonly dispatcher: NotificationDispatcherService, private readonly approval: OfficeApprovalService,
-    private readonly audit: AuditService) {}
+    private readonly audit: AuditService, private readonly statements: ClientStatementService) {}
 
   /** Callers: existingTarget/process/recover and the existing H6 currency-refusal branch. */
   isEnabled(): boolean {
@@ -63,47 +66,36 @@ export class ClientStatementNativeMonthlyService {
     } catch (error) {
       if (error instanceof ForbiddenException) throw error;
       if (isEmptyPeriodRefusal(error)) return { ...base, statementSource: 'NONE', outcome: 'SKIPPED_EMPTY_PERIOD' };
+      if (isCollectionSplitRefusal(error)) return { ...base, statementSource: 'NONE', outcome: 'RECONCILIATION_REQUIRED', reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };
       return { ...base, statementSource: 'NONE', outcome: 'FAILED', reason: 'native-set-not-ready' };
     }
   }
 
-  /** Caller: runMonthlyDelivery(). Gönderim anahtarı kapalıyken bekletilmiş ÖNCEKİ dönemlerden gönderilebilenleri bir kez dener (denenemeyen satır bekler; koşu başına en eski 500); kapsam ve taraf denetimi `deliver` içindedir. */
-  async deliverHeld(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string, now: Date): Promise<MonthlyDeliveryTargetResult[]> {
-    if (!this.isEnabled() || isOutboundMessagingDisabled()) return [];
-    const rows = await this.prisma.clientStatementNativeDelivery.findMany({
-      where: { ...HELD_DELIVERY, ...scope, periodKey: { not: exceptPeriodKey }, statementSet: { status: 'ACTIVE', client: { isActive: true, tenant: ACTIVE_TENANT_WHERE } } },
-      select: { tenantId: true, clientId: true, setId: true }, orderBy: [{ periodKey: 'asc' }, { id: 'asc' }], take: HELD_DELIVERY_BATCH,
-    });
-    const targets: MonthlyDeliveryTargetResult[] = [];
-    for (const { tenantId, clientId, setId } of rows) {
-      const base = { tenantId, clientId, statementSource: 'REUSED' as const };
-      try { targets.push({ ...base, ...await this.deliver(tenantId, setId, now) }); }
-      catch { targets.push({ ...base, outcome: 'FAILED', reason: 'native-set-not-ready' }); }
-    }
-    return targets;
-  }
-
   /** Caller: native HTTP retry. Existing approver policy plus complete canonical object scope, never title/ADMIN alone. */
-  async retry(tenantId: string, setId: string, actor: NativeStatementActor, now = new Date()) {
-    return this.recover(tenantId, setId, actor, now, false);
+  async retry(tenantId: string, setId: string, actor: NativeStatementActor, confirmed = false, now = new Date()) {
+    return this.recover(tenantId, setId, actor, now, false, confirmed);
   }
 
   /** F07 K14 — Caller: native HTTP reopen. Kapalı teslimi aynı yetki ve kapsamla açar: bugünkü adrese TEK deneme, otomatik tekrar yok. */
-  async reopen(tenantId: string, setId: string, actor: NativeStatementActor, now = new Date()) {
-    return this.recover(tenantId, setId, actor, now, true);
+  async reopen(tenantId: string, setId: string, actor: NativeStatementActor, confirmed = false, now = new Date()) {
+    return this.recover(tenantId, setId, actor, now, true, confirmed);
   }
 
-  private async recover(tenantId: string, setId: string, actor: NativeStatementActor, now: Date, reopen: boolean) {
-    await this.prisma.$transaction(async tx => {
+  private async recover(tenantId: string, setId: string, actor: NativeStatementActor, now: Date, reopen: boolean, confirmed: boolean) {
+    const row = await this.prisma.$transaction(async tx => {
       const set = await this.native.findSet(tx, tenantId, setId);
-      await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true).catch(error => {
-        // Kapsam dışı set, var olmayan setle aynı yanıtı alır.
-        throw error instanceof NotFoundException ? new NotFoundException('Belge seti bulunamadı') : error;
+      await this.native.assertSetScope(tx, tenantId, set.clientId, actor, true).catch(error => {
+        // Kapalı müvekkilin seti de var olmayan setle aynı 404'ü alır.
+        throw error instanceof NotFoundException ? new NotFoundException(SET_NOT_FOUND) : error;
       });
       if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
-      if (!await tx.clientStatementNativeDelivery.findFirst({ where: { tenantId, setId } })) throw new NotFoundException('Aylık teslim bulunamadı');
+      await assertFinanceMessageLawyer(tx, tenantId, actor.userId, STATEMENT_LAWYER_REASON); // S34 (A): onay yetkisi verilmiş stajyer de geçmez
+      const delivery = await tx.clientStatementNativeDelivery.findFirst({ where: { tenantId, setId } });
+      if (!delivery) throw new NotFoundException('Aylık teslim bulunamadı');
+      return delivery;
     });
     if (!this.isEnabled()) return { enabled: false, target: null };
+    assertStatementApprovalConfirmed(row, confirmed);
     return { enabled: true, target: await this.deliver(tenantId, setId, now, actor, reopen) };
   }
 
@@ -124,6 +116,7 @@ export class ClientStatementNativeMonthlyService {
       if (actor) {
         await this.native.assertActorScope(tx, tenantId, set.clientId, actor, true);
         if (!await this.approval.isApproverEligibleInTx(tx, actor.userId, tenantId)) throw new ForbiddenException('MONTHLY_DELIVERY_AUTHORITY_REQUIRED');
+        await assertFinanceMessageLawyer(tx, tenantId, actor.userId, STATEMENT_LAWYER_REASON); // kilit altında yeniden
       }
       const client = await this.activeClient(tx, tenantId, set.clientId);
       if (!client) throw new NotFoundException('Müvekkil bulunamadı');
@@ -152,17 +145,27 @@ export class ClientStatementNativeMonthlyService {
       }
       if (pair.status === 'PENDING' || pair.status === 'CONFLICT' || row?.status === 'SENT') return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: 'native-notification-unresolved' };
       const decision = decideDeliveryClaim(row, now);
-      if (reopen && !isDeliveryClosed(row, recipientChanged)) return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: 'delivery-not-closed' };
+      if (reopen && !isHeldDelivery(row) && !isDeliveryClosed(row, recipientChanged)) return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: 'delivery-not-closed' };
       if (!reopen && decision.action === 'SKIP') return { outcome: 'SKIPPED_LEDGER_CLAIM_LOST' as const, reason: decision.reason };
-      // K1-B: ortak dosyanın toplam faizini taşıyan belge müvekkile gitmez; ne denenir ne bekletilir, kayıt değişmez.
-      if (await sharedInterestCheck(tx, tenantId).set(current)) return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+      // K1-B: ortak dosyanın toplam faizini ya da doğrulanmamış faiz tutarını (soru 56-A) taşıyan belge müvekkile gitmez; ne denenir ne bekletilir, kayıt değişmez.
+      if (carriesUnverifiedInterest(current.documents) || await sharedInterestCheck(tx, tenantId).set(current)) return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_RENEWAL_REQUIRED, periodKey: period.periodKey };
+      // YR-4b: anapara / faiz ayrımı doğrulanamayan belge de gitmez; ne denenir ne bekletilir, kayıt değişmez.
+      if (!await this.statements.collectionSplitVerified({ tenantId, clientId: set.clientId, caseId: null, periodStart: set.periodStart, periodEnd: set.periodEnd, documentAt: set.sourceCutAt }, tx)) {
+        return { outcome: 'RECONCILIATION_REQUIRED' as const, reason: STATEMENT_SPLIT_UNVERIFIED, periodKey: period.periodKey };
+      }
       // İlk teslim kaydı seti bağlar: set satırına da yazılır ki bu kilidi bekleyen yenileme, kaydı görmeyen eski görüntüsüyle seti kapatamasın (çakışır, 409).
       if (!row) await tx.clientStatementNativeSet.update({ where: { id: setId }, data: { status: 'ACTIVE' } });
       if (isOutboundMessagingDisabled()) {
         // Hiç denenmemiş gönderim hak düşürmez: otomatik ilk teslim bekletilir, var olan kayda dokunulmaz.
-        if (!row && !actor) await this.auditDelivery(tx, await tx.clientStatementNativeDelivery.create({ data: { ...heldDeliveryData(now), tenantId, clientId: set.clientId, setId,
+        if (!row && !actor) await this.auditDelivery(tx, await tx.clientStatementNativeDelivery.create({ data: { ...heldDeliveryData(now, OUTBOUND_MESSAGING_DISABLED.code), tenantId, clientId: set.clientId, setId,
           periodKey: period.periodKey, memberHash: set.memberHash, recipientEmail, dedupeKey } }), 'HELD_OUTBOUND_DISABLED');
         return { outcome: 'SKIPPED_OUTBOUND_DISABLED' as const, reason: OUTBOUND_DISABLED_REASON };
+      }
+      if (!actor) {
+        // S34 (A): koşu belge setini yalnız hazırlar; taşıyıcıya giden tek yol yetkili avukatın onayıdır (retry / reopen).
+        if (!row) await this.auditDelivery(tx, await tx.clientStatementNativeDelivery.create({ data: { ...heldDeliveryData(now, AWAITING_LAWYER_APPROVAL), tenantId, clientId: set.clientId, setId,
+          periodKey: period.periodKey, memberHash: set.memberHash, recipientEmail, dedupeKey } }), AWAITING_LAWYER_APPROVAL);
+        return { outcome: 'SKIPPED_AWAITING_APPROVAL' as const };
       }
       const data = { status: 'PENDING' as const, attempts: (row?.attempts ?? 0) + 1, reservedAt: now, lastAttemptAt: now, nextRetryAt: null, lastError: null, recipientEmail };
       const claim = row ? await tx.clientStatementNativeDelivery.update({ where: { id: row.id }, data })

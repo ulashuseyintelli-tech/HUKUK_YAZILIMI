@@ -13,14 +13,17 @@ const baseClient = {
 
 function build(clientOver: Record<string, unknown>) {
   const caseRecord = {
-    id: 'case-1', tenantId: 't1', fileNumber: '2026/7', executionOffice: null,
+    id: 'case-1', tenantId: 't1', proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/7', caseDate: new Date('2026-07-01'), executionOffice: null,
     caseClients: [{ client: { ...baseClient, ...clientOver } }],
     lawyers: [],
     debtors: [{ debtor: { id: 'd1', type: 'INDIVIDUAL', name: 'Borçlu', tckn: '22222222220', debtorAddresses: [] } }],
-    claims: [], dues: [],
+    claims: [], dues: [], caseInstruments: [],
+    claimItems: [{ id: 'ci-1', itemType: 'EXPENSE', amount: 777.43, demandedAmount: 777.43, currency: 'TRY', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST' }], // 69-A: alacaksız dosyadan çıktı yok
   };
-  const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) } };
-  return { svc: new UyapXmlService(prisma), prisma };
+  const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) }, caseInstrument: { findMany: async () => [] } };
+  // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
+  const templateEngine: any = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }), settleTakipUyap: async () => ({ farklar: [], engel: null }) };
+  return { svc: new UyapXmlService(prisma, undefined, templateEngine), prisma };
 }
 
 describe('C2-I08 E2 — uyap-xml creditor address parity', () => {
@@ -28,24 +31,24 @@ describe('C2-I08 E2 — uyap-xml creditor address parity', () => {
     const { svc } = build({
       addresses: [{ street: 'Yapısal Sok. 9', city: 'İzmir', district: 'Konak', region: null, postalCode: null, isPrimary: true }],
     });
-    const xml = await svc.generateFromCase('case-1', 't1');
+    const { xml } = await svc.buildInternalCheckXml('case-1', 't1');
     expect(xml).toContain('Yapısal Sok. 9');
     expect(xml).not.toContain('Legacy Cad. 3');
   });
 
   it('[2] yapısal satır yoksa legacy flat fallback ÇALIŞIR (mevcut semantik korunur)', async () => {
     const { svc } = build({ addresses: [] });
-    const xml = await svc.generateFromCase('case-1', 't1');
+    const { xml } = await svc.buildInternalCheckXml('case-1', 't1');
     expect(xml).toContain('Legacy Cad. 3');
   });
 
   it('[3] sorgu addresses ilişkisini I01/I03 sözleşmesiyle yükler (isCurrent + sıralama)', async () => {
     const { svc, prisma } = build({ addresses: [] });
-    await svc.generateFromCase('case-1', 't1');
+    await svc.buildInternalCheckXml('case-1', 't1');
     const include = prisma.case.findFirst.mock.calls[0][0].include;
     expect(include.caseClients.include.client.include.addresses).toEqual({
       where: { isCurrent: true },
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
   });
 });

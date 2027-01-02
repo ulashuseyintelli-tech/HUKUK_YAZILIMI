@@ -41,7 +41,7 @@ function fakeServer(total: number, seed: Row[] = []) {
 }
 
 const open = async () => { fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' })); await screen.findByLabelText('Masraf ödeme tutarı'); };
-const fill = (amount: string, date = '2031-03-09', reference = '') => {
+const fill = (amount: string, date = '2025-03-09', reference = '') => {
   fireEvent.change(screen.getByLabelText('Masraf ödeme tutarı'), { target: { value: amount } });
   fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: date } });
   fireEvent.change(screen.getByLabelText('Masraf ödeme referansı'), { target: { value: reference } });
@@ -54,7 +54,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('Ödeme ekranı — kalan, önceki ödemeler, ikinci kısmi ödeme', () => {
   it('açılışta sunucunun kalan değerini ve önceki ödemeleri gösterir', async () => {
-    fakeServer(1000, [{ id: 'pay-seed', amount: 250.5, date: '2031-02-01T12:00:00.000Z', method: 'CASH', reference: 'SENTETIK-ONCEKI' }]);
+    fakeServer(1000, [{ id: 'pay-seed', amount: 250.5, date: '2025-02-01T12:00:00.000Z', method: 'CASH', reference: 'SENTETIK-ONCEKI' }]);
     render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="PARTIAL" />);
     await open();
     const summary = await screen.findByTestId('expense-payment-remaining');
@@ -63,7 +63,7 @@ describe('Ödeme ekranı — kalan, önceki ödemeler, ikinci kısmi ödeme', ()
     expect(summary.textContent).toContain('250,50 TRY');
     const history = within(screen.getByRole('list', { name: 'Önceki ödemeler' })).getAllByRole('listitem');
     expect(history).toHaveLength(1);
-    expect(history[0].textContent).toContain('01.02.2031');
+    expect(history[0].textContent).toContain('01.02.2025');
     expect(history[0].textContent).toContain('250,50 TRY');
     expect(history[0].textContent).toContain('Nakit');
     expect(history[0].textContent).toContain('SENTETIK-ONCEKI');

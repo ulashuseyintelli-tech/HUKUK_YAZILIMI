@@ -14,11 +14,16 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Masraf okuma uçlarında büronun varsayılan banka hesabı (IBAN) — GERÇEK HTTP + disposable PostgreSQL.
@@ -126,6 +131,7 @@ describeWithDisposableDb('Masraf okuma uçları — büro IBAN’ı yanıtta yok
     await prisma.office.create({
       data: { tenantId: office.b.tenantId, name: 'CI EVI B bürosu', bankAccounts: { create: [{ bankName: 'Sentetik Banka', iban: IBAN.bDefault, isDefault: true }] } },
     });
+    for (const { tenantId } of [office.a, office.b]) await sentetikOranSatirlari(prisma, tenantId);
 
     const createUser = async (tenantId: string, key: string, role: 'ADMIN' | 'USER' | 'VIEWER') =>
       (
@@ -146,6 +152,10 @@ describeWithDisposableDb('Masraf okuma uçları — büro IBAN’ı yanıtta yok
       await prisma.lawyer.create({ data: { tenantId: office.a.tenantId, userId, name: lawyerRank, surname: 'EVI', lawyerRank } });
     }
 
+    // Soru 17 (B): A'nın aktörleri kendi müvekkilini, B'nin yöneticisi iki müvekkili de görür; ret yalnız büro sınırındandır.
+    for (const actor of Object.values(actorsOfA)) await grantClientFinance(prisma, office.a.tenantId, actor, office.a.clientId, office.b.clientId);
+    await grantClientFinance(prisma, office.b.tenantId, adminOfB, office.a.clientId, office.b.clientId);
+
     // Müvekkilli dosya → ürünün kendi açılış masraf talebi
     for (const [entry, actor] of [
       [office.a, actorsOfA.admin],
@@ -160,6 +170,7 @@ describeWithDisposableDb('Masraf okuma uçları — büro IBAN’ı yanıtta yok
     await app?.close();
     for (const entry of [office.a, office.b]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: entry.tenantId } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [entry.tenantId]);
       await prisma.tenant.deleteMany({ where: { id: entry.tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();

@@ -61,7 +61,7 @@ describe('F08 K12 — başlıkta işlevsiz düğme yok', () => {
     const header = within((await screen.findByTitle('Yenile')).parentElement as HTMLElement);
     expect(screen.queryByTitle('Sil')).toBeNull();
     expect(screen.queryByTitle('Paylaş')).toBeNull();
-    for (const title of ['Ödeme Talimatı', 'Word İndir', 'PDF İndir', 'XML İndir', 'Düzenle']) expect(header.getByTitle(title)).toBeTruthy();
+    for (const title of ['Ödeme Talimatı', 'Word İndir', 'PDF İndir', 'XML İndir (UYAP dosyası değildir)', 'Düzenle']) expect(header.getByTitle(title)).toBeTruthy();
   });
 });
 

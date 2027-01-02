@@ -1,6 +1,7 @@
 /** ADR-014 W0.2 materializer validation on a disposable database (PAYMENT + Conditional Option B REVERSAL). */
 import { PrismaClient } from '@prisma/client';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import {
   cleanupMaterializedScenario,
   materializeScenario,
@@ -156,12 +157,13 @@ describeWithDisposableDb('W0.2 PAYMENT-only materializer - disposable DB', () =>
 
   async function seedRate(tenantId: string): Promise<void> {
     await prisma.office.create({ data: { id: tenantId, tenantId, name: `W0.2 Office (${tenantId})` } });
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId,
         interestType: 'LEGAL_3095',
         validFrom: new Date(RATE.validFrom),
-        validTo: null,
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: ANNUAL_RATE,
         source: 'MANUAL',
         versionHash: 'w02-test-hash',

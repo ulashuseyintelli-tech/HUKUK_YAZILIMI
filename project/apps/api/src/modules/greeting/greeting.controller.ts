@@ -23,9 +23,10 @@ export class GreetingController {
   @Post("special-days")
   upsertSpecialDay(
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Body() data: UpsertSpecialDayDto
   ) {
-    return this.service.upsertSpecialDay(tenantId, data);
+    return this.service.upsertSpecialDay(tenantId, userId, data);
   }
 
   // Varsayılan özel günleri oluştur

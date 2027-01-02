@@ -50,7 +50,8 @@ export class ClientSpecialCategoryAccessService {
       const canManage = actor.role === 'ADMIN' && !actor.staffMember;
       await this.requireClient(tx, tenantId, scope);
       if (!canManage && !await k73ObjectInScope(tx, tenantId, actorUserId, scope.clientId, scope.caseId)) {
-        throw new ForbiddenException({ code: 'K73_ACCESS_DENIED' });
+        // Kapsam dışı müvekkil ya da dosya, olmayanla aynı yanıtı alır (requireClient).
+        throw new NotFoundException('Müvekkil veya dosya bağı bulunamadı.');
       }
       const operations = {} as Record<K73Operation, { allowed: boolean; validUntil: string | null }>;
       for (const operation of K73_OPERATIONS) {

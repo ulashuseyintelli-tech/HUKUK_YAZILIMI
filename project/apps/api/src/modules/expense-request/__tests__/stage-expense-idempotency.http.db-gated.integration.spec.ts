@@ -21,6 +21,10 @@ import { AutomationModule } from '../../automation/automation.module';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Aşama masraf seti — İSTEK ANAHTARI (idempotency). GERÇEK HTTP + disposable PostgreSQL.
@@ -120,6 +124,8 @@ describeWithDisposableDb('Aşama masraf seti istek anahtarı — tekrar, çakı�
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `admin-b-${suffix}@example.test`, name: 'adminb', surname: 'SEIK', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'SEIK müvekkil', displayName: 'SEIK müvekkil' } })).id;
     otherClientId = (await prisma.client.create({ data: { tenantId: otherTenantId, type: 'COMPANY', companyName: 'SEIK B müvekkil', displayName: 'SEIK B müvekkil' } })).id;
+    // Soru 17 (B): aktörler iki müvekkili de görür; ret yalnız rol, büro ya da anahtar kuralındandır
+    for (const [office, actor] of [[tenantId, adminId], [tenantId, viewerId], [otherTenantId, otherAdminId]]) await grantClientFinance(prisma, office, actor, clientId, otherClientId);
   });
 
   afterAll(async () => {
@@ -209,8 +215,8 @@ describeWithDisposableDb('Aşama masraf seti istek anahtarı — tekrar, çakı�
       expect(first.body.idempotentReplay).toBe(false);
       expect(second.body.idempotentReplay).toBe(true);
       expect(second.body.id).toBe(first.body.id);
-      expect(second.body.totalAmount).toBe('4750');
-      expect(first.body.totalAmount).toBe('4750');
+      expect(second.body.totalAmount).toBe('2068.8');
+      expect(first.body.totalAmount).toBe('2068.8');
 
       const footprint = await stageFootprint(caseId);
       const mine = footprint.requests.filter((row) => row.idempotencyKey === key);

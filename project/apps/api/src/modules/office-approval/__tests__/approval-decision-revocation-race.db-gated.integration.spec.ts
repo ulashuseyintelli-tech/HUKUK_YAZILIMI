@@ -34,6 +34,7 @@ import { LawyerService } from '../../lawyer/lawyer.service';
 import { OfficeApprovalDomainSyncService } from '../office-approval-domain-sync.service';
 import { OfficeApprovalService } from '../office-approval.service';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
@@ -97,6 +98,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
   afterAll(async () => {
     await app?.close();
     for (const tenantId of tenantIds) {
+      await prisma.permissionGrant.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
@@ -145,6 +147,12 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
     const legalCase = await prisma.case.create({
       data: { tenantId, fileNumber: `CI-K41-${label}-${suffix}`, type: 'GENERAL_EXECUTION' },
     });
+    const client = await prisma.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'CI K41' } });
+    await prisma.caseClient.create({ data: { caseId: legalCase.id, clientId: client.id } });
+    // Soru 17-B: talep eden ve karar verenler bu müvekkilde mali izinlidir. Soru 51-B: mali yetki sahibi ortak, ikinci mali yetkili onaylayandır.
+    for (const userId of [requester.userId, approver.userId, partner.userId]) await grantClientFinance(prisma, tenantId, userId, client.id);
+    await appointFinanceManager(prisma, tenantId, partner.userId);
+    await appointSecondFinanceApprover(prisma, tenantId, approver.userId);
     await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: requester.lawyerId, casePermissions: { canEditFinance: true } },
     });
@@ -163,7 +171,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
         liableDebtorIds: [],
       },
     });
-    return { tenantId, requester, approver, admin, partner, claimItemId: item.id };
+    return { tenantId, requester, approver, admin, partner, claimItemId: item.id, caseId: legalCase.id };
   }
   type Seed = Awaited<ReturnType<typeof seed>>;
 
@@ -227,8 +235,9 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
     ).toBe(0);
   }
 
+  // S39 (owner 31.12.2026): onaylayan ikinci mali yetkilidir; yetki alanını yalnız mali yetki sahibi (ortak) değiştirebilir.
   const revokeDelegation = (s: Seed) =>
-    lawyers.update(s.tenantId, s.approver.lawyerId, { canApproveOfficeActions: false } as never, { userId: s.admin.userId, role: 'ADMIN' } as never);
+    lawyers.update(s.tenantId, s.approver.lawyerId, { canApproveOfficeActions: false } as never, { userId: s.partner.userId, role: 'USER' } as never);
 
   describe('meşru kararlar çalışır', () => {
     it('approve: delege avukat onaylar → APPROVED, ClaimItem faiz değişikliği uygulanır', async () => {
@@ -435,7 +444,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
         targetType: 'CLIENT_PAYOUT_REQUEST',
         targetRef: idempotencyKey,
         requesterUserId: s.requester.userId,
-        savedIntent: { caseId: 'case-x', caseClientId: 'cc-x', amount: '400', currency: 'TRY', note: null, idempotencyKey },
+        savedIntent: { caseId: s.caseId, caseClientId: 'cc-x', amount: '400', currency: 'TRY', note: null, idempotencyKey },
         idempotencyKey: `client-payout-request:${idempotencyKey}`,
       });
       return req.id;
@@ -474,7 +483,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
       expect((await payoutDecisionState(requestId)).status).toBe(OfficeApprovalStatus.PENDING_APPROVAL);
     });
 
-    it('öz-onay yasağı değişmedi: yetkili talep sahibi KENDİ talebini değiştirerek onaylayamaz (SELF_APPROVAL_FORBIDDEN); öz-onay istisnası yalnız normal onay', async () => {
+    it('öz-onay yasağı değişmedi: yetkili talep sahibi KENDİ talebini değiştirerek onaylayamaz (SELF_APPROVAL_FORBIDDEN); R06 / S34: normal onayda da istisna yok, başka yetkili onaylar', async () => {
       const s = await seed('payout-awc-self');
       const own = await approvals.createPendingRequest({
         tenantId: s.tenantId,
@@ -482,7 +491,7 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
         targetType: 'CLIENT_PAYOUT_REQUEST',
         targetRef: `req-${randomUUID().slice(0, 8)}`,
         requesterUserId: s.partner.userId,
-        savedIntent: { amount: '10' },
+        savedIntent: { caseId: s.caseId, amount: '10' },
       });
 
       await expect(approvals.approveWithChanges(own.id, s.partner.userId, { amount: '1' })).rejects.toMatchObject({
@@ -490,8 +499,9 @@ describeWithDisposableDb('K4-1 — genel onay kararı ile yetki iptali gerçek P
         message: expect.stringContaining('SELF_APPROVAL_FORBIDDEN'),
       });
       expect((await payoutDecisionState(own.id)).status).toBe(OfficeApprovalStatus.PENDING_APPROVAL);
-      // Kontrol: öz-onay istisnası (yalnız approve) korunuyor.
-      await expect(approvals.approve(own.id, s.partner.userId)).resolves.toEqual(expect.objectContaining({ status: OfficeApprovalStatus.APPROVED }));
+      await expect(approvals.approve(own.id, s.partner.userId)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('SELF_APPROVAL_FORBIDDEN') });
+      expect(await payoutDecisionState(own.id)).toEqual({ status: OfficeApprovalStatus.PENDING_APPROVAL, approverUserId: null, decidedAt: null, audits: 0 });
+      await expect(approvals.approve(own.id, s.approver.userId)).resolves.toEqual(expect.objectContaining({ status: OfficeApprovalStatus.APPROVED }));
     });
 
     it('durum kapısı değişmedi: onaylanmış talepte değiştirerek onay → 409 (400 değil)', async () => {

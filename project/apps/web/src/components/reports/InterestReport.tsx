@@ -4,23 +4,34 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { TrendingUp, Loader2, Search, Calendar } from "lucide-react";
+import { UnverifiedInterestNotice } from "@/components/interest/UnverifiedInterestNotice";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { CaseNumberChoices, loadByCaseNumber, type ReportCaseMatch } from "./report-case-number";
+import { formatReportAmount as formatCurrency, reportInterestTypeLabel } from "./report-interest-display";
 
 interface InterestReportData {
   caseInfo: {
     id: string;
     fileNumber: string;
-    principalAmount: number;
+    principalAmount: number | null;
     currency: string;
   };
   interestDetails: {
-    type: string;
-    rate: number;
+    type: string | null;
+    rate: number | null;
     startDate: string;
     endDate: string;
     days: number;
-    calculatedAmount: number;
+    /** Hesaplanamadıysa null (0 değil); neden unavailableReason'dadır */
+    calculatedAmount: number | null;
+    unavailableReason?: string;
+    /** Hesaplanan faizin içindeki, kayıttan gelen takip öncesi faiz */
+    recordedInterest?: number | null;
+    /** false: tutar doğrulanmamış oranla hesaplandı. */
+    interestVerified?: boolean;
   };
+  /** Oranın ya da matrahın değiştiği dönemler (bitiş günü hariç) */
+  periods?: { startDate: string; endDate: string; days: number; rate: number; principal: number; interest: number }[];
   dailyBreakdown?: {
     date: string;
     principal: number;
@@ -30,8 +41,8 @@ interface InterestReportData {
   }[];
   summary: {
     totalDays: number;
-    averageRate: number;
-    totalInterest: number;
+    averageRate: number | null;
+    totalInterest: number | null;
   };
   generatedAt: string;
 }
@@ -44,21 +55,28 @@ export function InterestReport() {
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<InterestReportData | null>(null);
   const [error, setError] = useState("");
+  const [choices, setChoices] = useState<ReportCaseMatch[]>([]);
   const [showDaily, setShowDaily] = useState(false);
 
-  const loadReport = async () => {
+  /** `pickedId`: aynı numaralı dosyalar arasından seçilen dosya. */
+  const loadReport = async (pickedId?: string) => {
     if (!caseId.trim()) {
-      setError("Lütfen dosya ID girin");
+      setError("Lütfen dosya numarası girin");
       return;
     }
     setLoading(true);
     setError("");
+    setChoices([]);
     try {
       const params = new URLSearchParams();
       if (startDate) params.append("startDate", startDate);
       if (endDate) params.append("endDate", endDate);
-      const res = await api.get(`/reports/interest/${caseId}?${params}`);
-      setReport(res.data?.data);
+      const read = (id: string) => api.get(`/reports/interest/${id}?${params}`);
+      const result = pickedId ? { data: await read(pickedId) } : await loadByCaseNumber(caseId, read);
+      if ("choices" in result) {
+        setChoices(result.choices);
+        setReport(null);
+      } else setReport(result.data.data?.data);
     } catch (err) {
       // Sunucunun iletisi hata nesnesinin gövdesindedir; kapsam dışı dosya var olmayanla aynı "Dosya bulunamadı"yı alır (K-EK-09).
       setError(toActionErrorMessage(err, "Rapor yüklenemedi"));
@@ -68,18 +86,11 @@ export function InterestReport() {
     }
   };
 
-  const formatCurrency = (amount: number, currency = "TRY") => {
-    return new Intl.NumberFormat("tr-TR", { style: "currency", currency }).format(amount);
-  };
-
-  const formatDate = (dateStr: string) => new Date(dateStr).toLocaleDateString("tr-TR");
-
-  const interestTypeLabels: Record<string, string> = {
-    YASAL: "Yasal Faiz",
-    TICARI: "Ticari Faiz",
-    AVANS: "Avans Faizi",
-    OZEL: "Özel Faiz",
-  };
+  const formatDate = (dateStr: string) =>
+    new Date(dateStr).toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+  // Dönem içinde oran değiştiyse tek sayı tutar ve güne göre ortalamadır; dönemler ayrıca listelenir
+  const rateLabel = (report?.periods?.length ?? 0) > 1 ? "Ortalama Oran" : "Yıllık Oran";
+  const rateText = report?.interestDetails.rate == null ? "-" : `%${report.interestDetails.rate}`;
 
   return (
     <div className="space-y-6">
@@ -91,12 +102,13 @@ export function InterestReport() {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
-            <label className="block text-sm font-medium mb-1">Dosya ID</label>
+            <label htmlFor="interest-dosya-no" className="block text-sm font-medium mb-1">Dosya numarası</label>
             <input
+              id="interest-dosya-no"
               type="text"
               value={caseId}
               onChange={(e) => setCaseId(e.target.value)}
-              placeholder="Dosya ID girin..."
+              placeholder="Dosya numarası girin..."
               className="w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-primary"
             />
           </div>
@@ -120,7 +132,7 @@ export function InterestReport() {
           </div>
           <div className="flex items-end">
             <button
-              onClick={loadReport}
+              onClick={() => loadReport()}
               disabled={loading}
               className="w-full px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 flex items-center justify-center gap-2"
             >
@@ -129,12 +141,20 @@ export function InterestReport() {
             </button>
           </div>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">Büro dosya numarası ya da icra dosya numarası (ör. 2026/123).</p>
+        <CaseNumberChoices choices={choices} onPick={loadReport} />
         {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
       </div>
 
       {/* Rapor Sonucu */}
       {report && (
         <div className="space-y-4">
+          {report.interestDetails.interestVerified === false && <UnverifiedInterestNotice />}
+          {report.interestDetails.unavailableReason && (
+            <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+              {report.interestDetails.unavailableReason}
+            </p>
+          )}
           {/* Özet Kartları */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border p-4">
@@ -144,11 +164,9 @@ export function InterestReport() {
               </p>
             </div>
             <div className="bg-white rounded-xl border p-4">
-              <p className="text-sm text-muted-foreground">Faiz Oranı</p>
-              <p className="text-xl font-bold">%{report.interestDetails.rate}</p>
-              <p className="text-xs text-muted-foreground">
-                {interestTypeLabels[report.interestDetails.type] || report.interestDetails.type}
-              </p>
+              <p className="text-sm text-muted-foreground">{rateLabel}</p>
+              <p className="text-xl font-bold">{rateText}</p>
+              <p className="text-xs text-muted-foreground">{reportInterestTypeLabel(report.interestDetails.type)}</p>
             </div>
             <div className="bg-white rounded-xl border p-4">
               <p className="text-sm text-muted-foreground">Toplam Gün</p>
@@ -176,11 +194,11 @@ export function InterestReport() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-gray-50 rounded-lg">
               <div>
                 <p className="text-sm text-muted-foreground">Faiz Türü</p>
-                <p className="font-medium">{interestTypeLabels[report.interestDetails.type] || report.interestDetails.type}</p>
+                <p className="font-medium">{reportInterestTypeLabel(report.interestDetails.type)}</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Yıllık Oran</p>
-                <p className="font-medium">%{report.interestDetails.rate}</p>
+                <p className="text-sm text-muted-foreground">{rateLabel}</p>
+                <p className="font-medium">{rateText}</p>
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">Gün Sayısı</p>
@@ -191,9 +209,47 @@ export function InterestReport() {
                 <p className="font-medium text-green-600">
                   {formatCurrency(report.interestDetails.calculatedAmount, report.caseInfo.currency)}
                 </p>
+                {Number(report.interestDetails.recordedInterest ?? 0) > 0 && (
+                  <p className="text-xs text-muted-foreground" data-testid="kayitli-faiz">
+                    {formatCurrency(report.interestDetails.recordedInterest ?? null, report.caseInfo.currency)} tutarındaki kısmı kayıtlı takip öncesi faizdir; dönem tablosunda yer almaz.
+                  </p>
+                )}
               </div>
             </div>
           </div>
+
+          {/* Oran dönemleri */}
+          {report.periods && report.periods.length > 0 && (
+            <div className="bg-white rounded-xl border p-6">
+              <h4 className="font-semibold mb-4">Faiz Dönemleri</h4>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="text-left px-3 py-2">Başlangıç</th>
+                      <th className="text-left px-3 py-2">Bitiş (hariç)</th>
+                      <th className="text-right px-3 py-2">Gün</th>
+                      <th className="text-right px-3 py-2">Oran</th>
+                      <th className="text-right px-3 py-2">Ana Para</th>
+                      <th className="text-right px-3 py-2">Faiz</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {report.periods.map((p, i) => (
+                      <tr key={i} data-testid="faiz-donemi">
+                        <td className="px-3 py-2">{formatDate(p.startDate)}</td>
+                        <td className="px-3 py-2">{formatDate(p.endDate)}</td>
+                        <td className="px-3 py-2 text-right">{p.days}</td>
+                        <td className="px-3 py-2 text-right">%{p.rate}</td>
+                        <td className="px-3 py-2 text-right">{formatCurrency(p.principal, report.caseInfo.currency)}</td>
+                        <td className="px-3 py-2 text-right">{formatCurrency(p.interest, report.caseInfo.currency)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Günlük Dağılım */}
           {report.dailyBreakdown && report.dailyBreakdown.length > 0 && (

@@ -12,6 +12,7 @@ import * as ExcelJS from "exceljs";
 import * as request from "supertest";
 import { ScopeWorld, buildScopeApp, createScopeWorld } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
+import { sentetikOranSatirlari, sentetikOranSil } from "../../../../test/sentetik-oran-satirlari";
 import { maskIdentity } from "../../../common/pii-mask.util";
 import { AuditModule } from "../../audit/audit.module";
 import { ExportImportModule } from "../../export-import/export-import.module";
@@ -155,19 +156,22 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
 
   beforeEach(async () => {
     w = await createScopeWorld(db, "kek20");
+    await sentetikOranSatirlari(db, w.tA); // belge, takip gününün oranı olmadan üretilmez
     tckn = syntheticTckn(nineDigits("1"));
     vkn = syntheticVkn(nineDigits("2"));
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { lawyerRank: "PARTNER" } });
-    await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", principalAmount: 1000, currency: "TRY" } });
+    // Çek dosyasında faiz türü açıkça seçilir. Ticari faizin UYAP kodu doğrulanana kadar belge durduğundan (soru 22-A) seçilen tür yasaldır.
+    await db.case.update({ where: { id: w.c.c4 }, data: { type: "CHECK", principalAmount: 1000, currency: "TRY", interestType: "YASAL", metadata: { interestTypeSource: "REQUEST_EXPLICIT" } } });
     // Resmî çıktı etkin borçlu ister.
     const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: "Sentetik Borçlu" } });
-    await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "ASIL_BORCLU" } });
+    await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: debtor.id, role: "KESIDECI" } });
     await db.caseInstrument.create({
-      data: { tenantId: w.tA, caseId: w.c.c4, instrumentType: "CEK", serialNo: "SNT-1", amount: 1000, issueDate: new Date("2026-02-01") },
+      data: { tenantId: w.tA, caseId: w.c.c4, instrumentType: "CEK", serialNo: "SNT-1", bankName: "Sentetik Banka", amount: 1000, issueDate: new Date("2026-02-01"), isBounced: true, bounceDate: new Date("2026-02-02"), presentmentDate: new Date("2026-02-02"), presentmentDateSource: "Sentetik banka şerhi" },
     });
   });
   afterEach(async () => {
     await w.cleanup(async (tenants) => {
+      await sentetikOranSil(db, tenants);
       for (const tenantId of tenants) {
         await db.caseInstrument.deleteMany({ where: { tenantId } });
         await db.caseDebtor.deleteMany({ where: { case: { tenantId } } });
@@ -200,15 +204,30 @@ describeDb("FINAL-R03 K-EK-20 — müvekkil kimliği etkin türe göre okunur (g
       await expectDocuments(vkn, [tckn]);
     });
 
-    it.each(["KIRA", "NAFAKA"] as const)("%s takip talebi metni de şirketin VKN'sini yazar (bu şablonlarda vergi numarası satırı yoktu)", async (subCategory) => {
-      await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory } });
+    it("NAFAKA takip talebi metni de şirketin VKN'sini yazar (bu şablonda vergi numarası satırı yoktu)", async () => {
+      const { tenantId } = await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory: "NAFAKA" } });
+      // Nafaka takip talebi ilam bilgisi olmadan üretilmez (YR-1)
+      await db.caseJudgment.create({
+        data: { tenantId, caseId: w.c.c4, courtName: "Sentetik Aile Mahkemesi", caseNo: "2025/1", decisionNo: "2025/2", decisionDate: new Date("2025-12-01") },
+      });
       await seed({ type: "PERSON", tckn, identityNo: tckn });
       await update({ type: "COMPANY", companyName: COMPANY_NAME, vkn });
 
       const { templateCode, content } = await json(`/template-engine/takip-talebi/case/${w.c.c4}`);
-      expect(templateCode).toBe(`ORNEK_1_${subCategory}`);
+      expect(templateCode).toBe("ORNEK_1_NAFAKA");
       expect(content).toContain(`${COMPANY_NAME} (Vergi No:${vkn})`);
       expect(content).not.toContain(tckn);
+    });
+
+    it("KIRA takip talebi kira bilgisi kaydedilemediğinden üretilmez (YR-1b); eski kimlik yanıtta görünmez", async () => {
+      await db.case.update({ where: { id: w.c.c4 }, data: { type: "GENERAL_EXECUTION", subCategory: "KIRA" } });
+      await seed({ type: "PERSON", tckn, identityNo: tckn });
+      await update({ type: "COMPANY", companyName: COMPANY_NAME, vkn });
+
+      const res = await call("get", `/template-engine/takip-talebi/case/${w.c.c4}`);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("KIRA_BILGISI_EKSIK");
+      expect(JSON.stringify(res.body)).not.toContain(tckn);
     });
 
     it("VKN girilmeden tür değişir → alan boş kalır; gerçek kişinin TCKN'si şirket kimliği yerine yazılmaz", async () => {

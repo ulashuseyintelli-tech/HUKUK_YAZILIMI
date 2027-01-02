@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient } from "@/lib/api/client";
+import { readFailureText } from "./read-failure-text";
 import { toActionError } from "@/lib/action-error";
 
 export interface AutomaticExpenseSetGap {
@@ -39,6 +40,13 @@ const REASON_LABEL: Record<string, string> = {
   STAGE_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
   OPENING_EXPENSE_FX_BASIS_POLICY_MISSING: "Dövizli matrah",
   EXPENSE_CLOSED_CASE_REASON_REQUIRED: "Gerekçe gerekli",
+  TARIFF_ITEM_MISSING: "Tarife kayıtlı değil",
+  OPENING_EXPENSE_PRINCIPAL_MISSING: "Asıl alacak kayıtlı değil",
+  OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED: "Peşin harç matrahı belirlenmedi",
+  OPENING_EXPENSE_PRINCIPAL_CONFLICT: "Alacak kayıtları uyuşmuyor",
+  INTEREST_RATE_UNAVAILABLE: "Faiz oranı eksik",
+  DUE_CANONICAL_BINDING_AMBIGUOUS: "Alacak kaydının bağı okunamadı",
+  DUE_CANONICAL_CURRENCY_MISMATCH: "Alacak kaydının bağı okunamadı",
   AUTOMATIC_EXPENSE_SET_UNEXPECTED_FAILURE: "Beklenmeyen hata",
 };
 
@@ -53,7 +61,7 @@ interface Props {
 
 export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Props) {
   const [status, setStatus] = useState<AutomaticExpenseSetStatus | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -65,7 +73,7 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
   useEffect(() => {
     currentCase.current = caseId;
     inFlight.current = false;
-    setStatus(null); setSelected({}); setReasons({}); setBusyKey(null); setResult(null); setLoadFailed(false);
+    setStatus(null); setSelected({}); setReasons({}); setBusyKey(null); setResult(null); setLoadFailure(null);
   }, [caseId]);
 
   useEffect(() => {
@@ -76,11 +84,11 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
         const response = await apiClient.get<AutomaticExpenseSetStatus>(`/expense-requests/case/${caseId}/automatic-sets`);
         if (!active) return;
         setStatus(response?.data ?? null);
-        setLoadFailed(false);
-      } catch {
+        setLoadFailure(null);
+      } catch (error) {
         if (!active) return;
         setStatus(null);
-        setLoadFailed(true);
+        setLoadFailure(readFailureText(error, "Otomatik masraf setlerinin durumu"));
       }
     })();
     return () => {
@@ -121,11 +129,11 @@ export function AutomaticExpenseSetNotice({ caseId, refreshKey, onCreated }: Pro
     }
   }, [caseId, onCreated]);
 
-  if (loadFailed) {
+  if (loadFailure) {
     // Okuma hatası "eksik set yok" ile karıştırılmaz
     return (
       <div data-testid="otomatik-masraf-seti-okunamadi" className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-        Otomatik masraf setlerinin durumu okunamadı.
+        {loadFailure}
       </div>
     );
   }

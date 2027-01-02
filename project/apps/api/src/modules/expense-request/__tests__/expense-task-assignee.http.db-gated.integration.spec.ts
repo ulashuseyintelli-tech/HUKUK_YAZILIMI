@@ -5,6 +5,7 @@ import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException 
 import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import * as http from 'supertest';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyToday } from '../../../common/turkey-calendar';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -24,7 +25,7 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestModule } from '../expense-request.module';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldUser, D, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('FINAL R03 F07 K7 follow-up task assignee requires disposable TEST_DATABASE_URL');
@@ -119,7 +120,7 @@ dbDescribe('FINAL R03 F07 K7 — masraf takip görevinin sorumlusu (HTTP + Postg
     const audit = new AuditService(db);
     const scope = new WorkScopePermissionService(db, audit);
     notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never,
-      new TaskAssignmentService(audit, new PersonAvailabilityService(), scope));
+      new TaskAssignmentService(audit, new PersonAvailabilityService(), scope), scope);
     const requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never, notification, { dispatch: jest.fn() } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer, undefined, scope,
       undefined, undefined, undefined, new CaseViewScopeService(db, scope));
@@ -136,6 +137,8 @@ dbDescribe('FINAL R03 F07 K7 — masraf takip görevinin sorumlusu (HTTP + Postg
   beforeEach(async () => {
     for (const name of FLAGS) delete process.env[name];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
+    await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     await db.office.create({ data: { tenantId: w.tenantId, name: 'Synthetic Office',
       bankAccounts: { create: { bankName: 'Synthetic Bank', iban: 'TR000000000000000000000000', accountName: 'Synthetic Office', isDefault: true } } } });
     const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: w.adminId } });

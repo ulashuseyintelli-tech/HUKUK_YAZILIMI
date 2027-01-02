@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -24,6 +25,10 @@ import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { formatTrAmount } from '../../client-statement/client-statement-pdf.document';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Masraf kapısı durum uçları ve paket hesabı — büro (tenant) sınırı. GERÇEK HTTP + disposable PostgreSQL.
@@ -94,34 +99,35 @@ const PACKAGE_ITEMS = [
 /** B dosyasının anaparası: sızan değerin (calcParams.baseValue) yanıtta aranabilmesi için ayırt edici seçildi. */
 const B_PRINCIPAL = 777_000;
 
-/** 777.000 TL anaparalı, borçlusuz dosyada yukarıdaki paketin bugünkü hesabı (değişmemeli). */
+/** 777.000 TL anaparalı, borçlusuz dosyada yukarıdaki paketin hesabı: resmî kalemler 2026 tarifesinden, pakette kayıtlı 2025 tutarlarından değil (KAYNAK-2027 A1). */
 const B_PACKAGE_COMPUTATION = {
   items: [
-    { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4, isEditable: false, sortOrder: 1 },
-    { itemCode: 'VEKALET_HARCI', label: 'Vekalet Harcı', suggestedAmount: 87.5, finalAmount: 87.5, isEditable: false, sortOrder: 2 },
+    { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 732, finalAmount: 732, isEditable: false, calcParams: { source: 'YIL_TARIFESI' }, sortOrder: 1 },
+    { itemCode: 'VEKALET_HARCI', label: 'Vekalet Harcı', suggestedAmount: 104, finalAmount: 104, isEditable: false, calcParams: { source: 'YIL_TARIFESI' }, sortOrder: 2 },
     {
       itemCode: 'PESIN_HARC',
       label: 'Peşin Harç',
       suggestedAmount: 3885,
       finalAmount: 3885,
       isEditable: true,
-      calcParams: { rate: 0.005, base: 'principalAmount', baseValue: B_PRINCIPAL },
+      calcParams: { source: 'YIL_TARIFESI', base: 'principalAmount', baseValue: B_PRINCIPAL },
       sortOrder: 3,
     },
     { itemCode: 'DOSYA_GIDERI', label: 'Dosya Gideri', suggestedAmount: 2, finalAmount: 2, isEditable: false, sortOrder: 4 },
     {
       itemCode: 'TEBLIGAT_GIDERI',
       label: 'Tebligat Gideri',
-      suggestedAmount: 15,
-      finalAmount: 15,
+      suggestedAmount: 300,
+      finalAmount: 300,
       isEditable: true,
-      calcParams: { unitAmount: 15, multiplier: 'debtorCount', multiplierValue: 1 },
+      calcParams: { source: 'YIL_TARIFESI' },
       sortOrder: 5,
     },
-    { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 138, finalAmount: 138, isEditable: false, sortOrder: 6 },
+    { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 164, finalAmount: 164, isEditable: false, calcParams: { source: 'YIL_TARIFESI' }, sortOrder: 6 },
   ],
-  totalSuggested: 4742.9,
+  totalSuggested: 5187,
   messageTemplateCode: null,
+  notices: [{ code: 'AMOUNT_YEAR_UNKNOWN', itemCodes: ['DOSYA_GIDERI'], message: 'Dosya Gideri: tutar yılın tarifesinden değil, paketteki kayıttan gelir; hangi yıla ait olduğu bilinmiyor. Kaydetmeden önce denetleyin.' }],
 };
 
 describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) sınırı (HTTP + disposable PostgreSQL)', () => {
@@ -180,6 +186,7 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
 
     for (const [key, entry] of Object.entries(office)) {
       await prisma.tenant.create({ data: { id: entry.tenantId, name: `CI ETB ${key}`, slug: entry.tenantId } });
+      await sentetikOranSatirlari(prisma, entry.tenantId);
       const admin = await prisma.user.create({
         data: { tenantId: entry.tenantId, email: `admin-${key}-${suffix}@example.test`, name: 'admin', surname: `ETB-${key}`, role: 'ADMIN' },
       });
@@ -189,6 +196,8 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
       });
       entry.clientId = client.id;
     }
+    // Soru 17 (B): iki yönetici de iki müvekkili görür; ret ve eksik satır yalnız büro sınırından doğar.
+    for (const entry of Object.values(office)) await grantClientFinance(prisma, entry.tenantId, entry.adminId, office.a.clientId, office.b.clientId);
 
     const packageItems = { create: PACKAGE_ITEMS.map((item) => ({ ...item, isRequired: true })) };
     await prisma.costPackage.create({
@@ -203,7 +212,9 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
     caseOfB = await openCase(office.b, 'b-muvekkilli', { ...withClient(office.b), dues: [principal(B_PRINCIPAL)] });
     caseOfA = await openCase(office.a, 'a-muvekkilli', { ...withClient(office.a), dues: [principal(10_000)] });
     unblockedCaseOfB = await openCase(office.b, 'b-talepsiz', { dues: [principal(5_000)] });
+    // Müvekkili hiç yazılı olmayan dosyanın masraf kapısı herkese kapalıdır (soru 17-B); alacaklısız iki dosyanın müvekkili dosya kaydında yazılır.
     mixedStampCaseOfB = await openCase(office.b, 'b-karma-damga', { dues: [principal(5_000)] });
+    await prisma.case.updateMany({ where: { id: { in: [unblockedCaseOfB, mixedStampCaseOfB] } }, data: { clientId: office.b.clientId } });
     await waitForOpeningRequest(office.b.tenantId, caseOfB);
     await waitForOpeningRequest(office.a.tenantId, caseOfA);
 
@@ -239,6 +250,7 @@ describeWithDisposableDb('Masraf kapısı ve paket hesabı — büro (tenant) s�
     // Önce B: dosyaları silinince üzerlerindeki (A damgalı olan dahil) masraf talepleri de gider
     for (const entry of [office.b, office.a]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: entry.tenantId } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [entry.tenantId]);
       await prisma.tenant.deleteMany({ where: { id: entry.tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();

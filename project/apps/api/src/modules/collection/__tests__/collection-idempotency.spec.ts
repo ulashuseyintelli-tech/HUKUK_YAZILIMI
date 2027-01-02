@@ -11,6 +11,7 @@
  *  - P2002 external dedup → key satırı yok → DUPLICATE_EXTERNAL_PAYMENT
  */
 import { CollectionService } from '../collection.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 import { CollectionType } from '../dto/collection.dto';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -59,6 +60,7 @@ function setup(
     collectionOverpayment: { create: jest.fn() },
     auditLog: { create: jest.fn() },
   };
+  withFakeFinance(tx, { tenantId: 't1', views: { u1: ['cl1'], u2: ['cl1'] } }, [{ id: 'c1', tenantId: 't1', clientId: 'cl1' }]);
   const prisma: any = {
     $transaction: jest.fn(async (fn: any) => fn(tx)),
     collection: {

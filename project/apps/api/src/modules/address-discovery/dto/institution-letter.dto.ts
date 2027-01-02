@@ -1,4 +1,4 @@
-import { IsString, IsEnum, IsOptional, IsNumber, IsArray, ValidateNested } from 'class-validator';
+import { IsString, IsEnum, IsOptional, IsNumber, IsArray, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export enum InstitutionType {
@@ -105,6 +105,16 @@ export class MarkLetterAsRespondedDto {
   @ValidateNested({ each: true })
   @Type(() => AddressFromLetterDto)
   addresses?: AddressFromLetterDto[];
+
+  /** Yanıtta yazan kaynak sistem ve sorgu tarihi (YYYY-AA-GG); yalnız nüfus adres yanıtında kullanılır (soru 24-B) */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  registrySource?: string;
+
+  @IsOptional()
+  @IsString()
+  registryQueriedAt?: string;
 }
 
 export class AddressFromLetterDto {

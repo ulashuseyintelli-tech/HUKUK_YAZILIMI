@@ -51,6 +51,11 @@ describe('karar reddi — neden kodundan açık metin', () => {
     expect(text).not.toMatch(/APPROVED|PENDING_APPROVAL|SELF_APPROVAL_FORBIDDEN|PARTNER|tenant|degistir|eszamanli/);
   });
 
+  it('tahsilatsız "tahsil edildi" onayı reddedilince sunucunun açık metni görünür (soru 41-A)', async () => {
+    const message = 'Bu kalem "tahsil edildi" yapılamaz: tutarının tamamını karşılayan, onaylı ve mahsubu yapılmış tahsilat kaydı yok. Önce tahsilatı dosyaya kaydedin.';
+    expect(await approveRefusedWith(refused(409, 'CLAIM_ITEM_COLLECTED_WITHOUT_COLLECTION', message))).toBe(message);
+  });
+
   it('süresi dolan ve geri alınan devir ayrı ayrı görünür (sunucunun açık metni)', async () => {
     for (const [code, message] of [
       ['APPROVAL_DELEGATION_EXPIRED', 'Onay yetkisi yok: size verilen onay devrinin süresi doldu.'],

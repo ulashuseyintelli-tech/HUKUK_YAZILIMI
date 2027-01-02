@@ -56,9 +56,8 @@ function mapperWith(caseLawyerRows: Array<{ caseId: string; lawyer: any }>) {
     },
   };
   const mapper = new UyapCaseMapperService(prisma as any);
-  jest
-    .spyOn(mapper as any, 'mapCaseToTakipTalebi')
-    .mockImplementation(async (caseId: any) => ({ dosyaBelirleyici: String(caseId) }) as any);
+  jest.spyOn(mapper as any, 'readExportableCase').mockImplementation(async (caseId: any) => caseId);
+  jest.spyOn(mapper as any, 'toTakipTalebi').mockImplementation(async (caseId: any) => ({ dosyaBelirleyici: String(caseId) }));
   return { mapper, prisma };
 }
 
@@ -123,6 +122,15 @@ describe('UB-8 — UYAP ortak vekiller dosya ekibinden gelir', () => {
     ]);
     const dosya = await mapper.mapCasesToETakipDosyasi(['case-1', 'case-2'], 'tenant-a');
     expect(vekilAdlari(dosya)).toEqual([]);
+  });
+
+  it('[6b] stajyer, avukat kaydında ya da yalnız bu dosyada stajyer olsa da vekil yazılmaz', async () => {
+    const { mapper } = mapperWith([
+      { caseId: 'case-1', lawyer: A, role: 'INTERN' },
+      { caseId: 'case-1', lawyer: B },
+      { caseId: 'case-1', lawyer: { ...C, lawyerRank: 'INTERN' } },
+    ] as never);
+    expect(vekilAdlari(await mapper.mapCasesToETakipDosyasi(['case-1'], 'tenant-a'))).toEqual(['Onay Veren']);
   });
 
   it('[7] sorgu büro sınırını ve yalnız etkin avukatı ister', async () => {

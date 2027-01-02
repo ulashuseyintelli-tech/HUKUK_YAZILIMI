@@ -4,14 +4,10 @@ import { ServiceStatusBadge } from "../components/debtor/ServiceStatusBadge";
 import { DebtorDetailDrawer } from "../components/debtor/DebtorDetailDrawer";
 
 /**
- * MPB-028(a) PR-4 (owner revizyonu, 2026-07-14 — "PR-4 dar düzeltme") — frontend.
+ * Kesinleştirme talebi uygunluğu (MPB-028(a) PR-4; owner kararı 27.12.2026, soru 27 ve 71; karar 10-C).
  *
- * `finalizationDate` (LEGACY PROJECTION — GERÇEK bir kesinleşme olgusu DEĞİLDİR, yalnız
- * tebliğ+7 gün tahmini) ile `finalizationRequestEligibleDate` (kanonik hukuki süre motorunun
- * ürettiği, kesinleştirme talebi için uygunluk süre hesabı) KESİNLİKLE ayrı tutulur. Owner kararı:
- * flag AÇIKKEN (finalizationEligibilitySource !== LEGACY) "Kesinleşti"/"Kesinleşme tarihi"
- * ifadesi ASLA gösterilmez — itiraz/durdurucu-etki fact'i henüz kanonik olarak
- * modellenmediği için sistem bunu bilerek nötr/UNRESOLVED bırakır.
+ * `finalizationRequestEligibleDate` bir süre hesabıdır, kesinleşme olgusu değildir. Kart gününe yedi gün eklenerek üretilen tahmini
+ * kesinleşme günü kalktı: bayraktan bağımsız olarak hiçbir yerde "Kesinleşti" / "Kesinleşme" yazılmaz.
  */
 
 const apiMock = vi.hoisted(() => ({
@@ -75,23 +71,10 @@ const baseDebtor = {
   quickNote: "",
 };
 
-describe("MPB-028(a) PR-4: ServiceStatusBadge — finalizationDate vs finalizationRequestEligibleDate", () => {
-  it("flag kapalıyken (finalizationEligibilitySource yok) finalizationDate geçmişteyse FINALIZED/Kesinleşti gösterir — davranış değişmez", () => {
-    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    render(<ServiceStatusBadge status={"DELIVERED" as any} finalizationDate={past} />);
-    expect(screen.getByText(/Kesinleşti/)).toBeInTheDocument();
-  });
-
-  it("flag açık (finalizationEligibilitySource=CANONICAL) iken finalizationDate geçmişte OLSA BİLE ASLA 'Kesinleşti' göstermez", () => {
-    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    render(
-      <ServiceStatusBadge
-        status={"DELIVERED" as any}
-        finalizationDate={past}
-        finalizationEligibilitySource="CANONICAL"
-        finalizationRequestEligibleDate={new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()}
-      />
-    );
+describe("ServiceStatusBadge — kesinleştirme talebi uygunluğu", () => {
+  it.each(["LEGACY", "CANONICAL", "UNRESOLVED", undefined] as const)("eski tahmini kesinleşme günü gelse de (%s) 'Kesinleşti' yazmaz", (source) => {
+    const old = { finalizationDate: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() };
+    render(<ServiceStatusBadge status={"DELIVERED" as any} finalizationEligibilitySource={source} {...old} />);
     expect(screen.getByText("Tebliğ Edildi")).toBeInTheDocument();
     expect(screen.queryByText(/Kesinleşti/)).not.toBeInTheDocument();
   });
@@ -121,25 +104,23 @@ describe("MPB-028(a) PR-4: ServiceStatusBadge — finalizationDate vs finalizati
   });
 });
 
-describe("MPB-028(a) PR-4: DebtorDetailDrawer — finalizationDate ve finalizationRequestEligibility ayrımı", () => {
+describe("DebtorDetailDrawer — kesinleştirme talebi uygunluğu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.getCrossFileDebtorAlerts.mockResolvedValue({ hasAlert: false });
   });
 
-  it("LEGACY (flag kapalı / backward-compat): yalnız mevcut client-side +7 gün göstergesi render edilir, eligibility bloğu HİÇ render edilmez", async () => {
-    const deliveredAt = "2026-05-01T00:00:00.000Z";
+  it("LEGACY: karttaki günden tahmini kesinleşme üretilmez, uygunluk bloğu da çıkmaz", async () => {
     apiMock.getCaseDebtorDetail.mockResolvedValue({
       ...baseDebtor,
-      service: { status: "DELIVERED", deliveredAt },
-      finalizationDate: undefined,
-      finalizationRequestEligibleDate: undefined,
+      service: { status: "DELIVERED", deliveredAt: "2026-05-01T00:00:00.000Z" },
       finalizationEligibilitySource: "LEGACY",
     });
 
     render(<DebtorDetailDrawer isOpen onClose={vi.fn()} caseId="case-1" caseDebtorId="case-debtor-1" />);
 
-    expect(await screen.findByText("✓ Kesinleşti")).toBeInTheDocument();
+    expect(await screen.findByText("Tebliğ Tarihi")).toBeInTheDocument();
+    expect(screen.queryByText(/Kesinleşti|Kesinleşme:|gün kaldı/)).not.toBeInTheDocument();
     expect(screen.queryByText("Kesinleştirme Talebi Uygunluğu")).not.toBeInTheDocument();
   });
 

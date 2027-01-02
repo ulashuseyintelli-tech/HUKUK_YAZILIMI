@@ -161,12 +161,12 @@ describe("DebtorService.findAll — PR-D4d completeness sinyali", () => {
     const svc = new DebtorService(prisma, { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any, {} as any);
 
     await svc.findAll("t1", { sortBy: "name", sortOrder: "asc" });
-    expect(prisma.debtor.findMany.mock.calls[0][0].orderBy).toEqual({ name: "asc" });
+    expect(prisma.debtor.findMany.mock.calls[0][0].orderBy).toEqual([{ name: "asc" }, { id: "asc" }]);
 
     await svc.findAll("t1", { sortBy: "evil_col", sortOrder: "asc" }); // allowlist dışı
-    expect(prisma.debtor.findMany.mock.calls[1][0].orderBy).toEqual({ createdAt: "desc" });
+    expect(prisma.debtor.findMany.mock.calls[1][0].orderBy).toEqual([{ createdAt: "desc" }, { id: "asc" }]);
 
     await svc.findAll("t1", { sortBy: "type", sortOrder: "bogus" }); // geçersiz yön → desc
-    expect(prisma.debtor.findMany.mock.calls[2][0].orderBy).toEqual({ type: "desc" });
+    expect(prisma.debtor.findMany.mock.calls[2][0].orderBy).toEqual([{ type: "desc" }, { id: "asc" }]);
   });
 });

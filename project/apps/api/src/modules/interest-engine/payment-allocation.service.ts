@@ -217,6 +217,6 @@ export class PaymentAllocationService {
    * Format date for display
    */
   private formatDate(dateStr: string): string {
-    return new Date(dateStr).toLocaleDateString('tr-TR');
+    return new Date(dateStr).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
   }
 }

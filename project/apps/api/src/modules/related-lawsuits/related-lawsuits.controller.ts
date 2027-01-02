@@ -6,6 +6,7 @@ import { RelatedLawsuitsService, LawsuitAvailability, LawsuitRecommendation } fr
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
+import { dayInput, requireIsoCalendarDay } from '../../common/calendar-day.validator';
 
 // ============================================
 // DTO'LAR
@@ -30,6 +31,23 @@ export class CheckAvailableLawsuitsDto {
     objectionDate?: string;
   };
 }
+
+/**
+ * Evrak günleri: bozuk gün 400, saatli gün Türkiye günü.
+ * <remarks>Çağrıldığı yerler: checkAvailableLawsuits(), getRecommendations().</remarks>
+ */
+const instrumentDays = (dates: CheckAvailableLawsuitsDto['instrumentDates']) => dates && {
+  presentationDate: dayInput(dates.presentationDate, 'İbraz tarihi') ?? undefined,
+  maturityDate: dayInput(dates.maturityDate, 'Vade tarihi') ?? undefined,
+  objectionDate: dayInput(dates.objectionDate, 'İtiraz tarihi') ?? undefined,
+};
+
+/**
+ * Dilekçe verisine yazılan isteğe bağlı gün: bozuk gün 400, saatli gün Türkiye günü.
+ * <remarks>Çağrıldığı yer: prepareKarsiliksizCek().</remarks>
+ */
+const writtenDay = <T extends string | undefined>(value: T, label: string): T =>
+  (value ? requireIsoCalendarDay(value, label) : value) as T;
 
 export class PrepareKarsiliksizCekDto {
   @IsObject()
@@ -133,11 +151,7 @@ export class RelatedLawsuitsController {
       caseType: dto.caseType,
       stage: dto.stage,
       instrumentType: dto.instrumentType,
-      instrumentDates: dto.instrumentDates ? {
-        presentationDate: dto.instrumentDates.presentationDate ? new Date(dto.instrumentDates.presentationDate) : undefined,
-        maturityDate: dto.instrumentDates.maturityDate ? new Date(dto.instrumentDates.maturityDate) : undefined,
-        objectionDate: dto.instrumentDates.objectionDate ? new Date(dto.instrumentDates.objectionDate) : undefined,
-      } : undefined,
+      instrumentDates: instrumentDays(dto.instrumentDates),
     });
 
     return { lawsuits };
@@ -153,11 +167,7 @@ export class RelatedLawsuitsController {
       caseType: dto.caseType,
       stage: dto.stage,
       instrumentType: dto.instrumentType,
-      instrumentDates: dto.instrumentDates ? {
-        presentationDate: dto.instrumentDates.presentationDate,
-        maturityDate: dto.instrumentDates.maturityDate,
-        objectionDate: dto.instrumentDates.objectionDate,
-      } : undefined,
+      instrumentDates: instrumentDays(dto.instrumentDates),
     });
 
     return { recommendations };
@@ -172,7 +182,11 @@ export class RelatedLawsuitsController {
     const data = this.relatedLawsuitsService.prepareKarsiliksizCekData({
       creditor: dto.creditor,
       debtor: dto.debtor,
-      instrument: dto.instrument,
+      instrument: {
+        ...dto.instrument,
+        presentationDate: writtenDay(dto.instrument.presentationDate, 'İbraz tarihi'),
+        dishonorDate: writtenDay(dto.instrument.dishonorDate, 'Karşılıksız işlem tarihi'),
+      },
       lawyer: dto.lawyer,
     });
 
@@ -236,8 +250,9 @@ export class RelatedLawsuitsController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
+    @Query('instrumentId') instrumentId?: string,
   ) {
-    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId);
+    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId, instrumentId);
     return { document };
   }
 
@@ -256,14 +271,15 @@ export class RelatedLawsuitsController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
+    @Query('instrumentId') instrumentId?: string,
   ) {
-    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId);
+    const document = await this.relatedLawsuitsService.generateKarsiliksizCekSikayet(caseId, tenantId, userId, instrumentId);
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${document.content.replace(/\n/g, '<br>')}
       </div>
     `;
-    return { html };
+    return { html, ...(document.warnings ? { warnings: document.warnings } : {}) };
   }
 
   /**
@@ -281,9 +297,10 @@ export class RelatedLawsuitsController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('instrumentId') instrumentId?: string,
   ) {
-    const wordBuffer = await this.relatedLawsuitsService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId);
+    const wordBuffer = await this.relatedLawsuitsService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId, instrumentId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.docx"`);

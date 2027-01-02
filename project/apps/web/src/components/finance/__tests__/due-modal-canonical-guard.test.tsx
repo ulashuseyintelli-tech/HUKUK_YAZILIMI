@@ -44,8 +44,9 @@ describe("buildDueUpdatePayload — yalnız değişen alanlar", () => {
     ["tutar", { amount: "1500" }, { amount: 1500 }],
     ["vade", { dueDate: "2025-02-20" }, { dueDate: "2025-02-20" }],
     ["tür", { type: "KIRA" }, { type: "KIRA" }],
-    ["faiz türü", { interestType: "TICARI_SABIT" }, { interestType: "TICARI_SABIT" }],
-  ])("yalnız %s değişince yalnız o alan gider", (_label, change, expected) => {
+    ["faiz türü", { interestType: "TICARI_SABIT", interestRate: "36" }, { interestTypeCode: "COMMERCIAL_FIXED", interestType: "SABIT", interestRate: 36, interestAccrualStatus: "UNKNOWN" }],
+    ["faiz türü (TTK 1530)", { interestType: "TTK_1530" }, { interestTypeCode: "TTK_1530", interestType: null, interestRate: null, interestAccrualStatus: "UNKNOWN" }],
+  ])("yalnız %s değişince yalnız onun alanları gider", (_label, change, expected) => {
     expect(buildDueUpdatePayload(initial, { ...initial, ...change })).toEqual(expected);
   });
 

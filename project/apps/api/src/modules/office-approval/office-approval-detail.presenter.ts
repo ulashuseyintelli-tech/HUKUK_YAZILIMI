@@ -1,5 +1,7 @@
 import { OfficeApprovalRequest } from '@prisma/client';
 import { OfficeApprovalDetailDto, toDetailDto } from './dto/office-approval.dto';
+import { CLIENT_FINANCE_HIDDEN_NOTICE } from '../work-scope-permission/client-finance-scope';
+import { hiddenLedgerIntent, ledgerEffectHiddenNotice } from './ledger-correction-visibility';
 import type { OfficeApprovalDisplayContextDto } from './office-approval-display-context.service';
 
 type JsonRecord = Record<string, unknown>;
@@ -11,6 +13,10 @@ export interface OfficeApprovalDetailViewerContext {
   tenantId: string;
   isRequester: boolean;
   isEligibleApprover: boolean;
+  /** R06b: avans düzeltmesinin tutarları bu kişiye kapalı (`ledgerEffectHiddenFrom`). Talep eden için de geçerlidir. */
+  ledgerEffectHidden?: boolean;
+  /** Soru 17: müvekkil mali izni eksik. Talep eden için de geçerlidir. */
+  clientFinanceHidden?: boolean;
 }
 
 export interface OfficeApprovalDetailMaskingMetadata {
@@ -47,6 +53,20 @@ export function toDetailDtoForViewer(
   context: OfficeApprovalDetailViewerContext,
 ): OfficeApprovalSafeDetailDto {
   const dto = toDetailDto(request) as OfficeApprovalSafeDetailDto;
+  if (context.ledgerEffectHidden || context.clientFinanceHidden) {
+    return {
+      ...dto,
+      savedIntent: hiddenLedgerIntent(dto.savedIntent, context.clientFinanceHidden ? CLIENT_FINANCE_HIDDEN_NOTICE : ledgerEffectHiddenNotice(request)),
+      replacementSavedIntent: null,
+      // Özet, bilinen alanlarla tutarı deneyerek buldurur; karar notu serbest metindir ve tutar taşıyabilir.
+      payloadHash: null,
+      replacementPayloadHash: null,
+      decisionNote: null,
+      // Soru 59 (A): gerekçe de serbest metindir; talebi açan kişiye istisna yoktur.
+      ...(context.clientFinanceHidden ? { reason: null } : {}),
+      financeVisibility: { applied: true, level: 'MASKED', contractVersion: null, maskedFields: ['savedIntent', 'decisionNote', ...(context.clientFinanceHidden ? ['reason'] : [])] },
+    };
+  }
   const shouldMaskSavedIntent = requiresServerSideFinanceMasking(dto.savedIntent);
   const shouldMaskReplacementIntent =
     requiresServerSideFinanceMasking(dto.replacementSavedIntent) || shouldMaskSavedIntent;

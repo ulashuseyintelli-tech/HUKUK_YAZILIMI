@@ -56,7 +56,7 @@ describe('CLIENT-SEC-H1 (S2) — PDF takip-talebi auth + tenant', () => {
   describe('TemplateEngineService.getCaseData fail-closed (fail-open kaldırıldı)', () => {
     it('tenantId yoksa ForbiddenException; hiçbir tenantsız sorgu yapılmaz', async () => {
       const prisma: any = { case: { findFirst: jest.fn(), findUnique: jest.fn() } };
-      const svc = new TemplateEngineService(prisma, {} as any);
+      const svc = new TemplateEngineService(prisma, {} as never);
 
       await expect((svc as any).getCaseData('case-1', undefined)).rejects.toBeInstanceOf(ForbiddenException);
       // Guard prisma'ya ulaşmadan çalışır (fallback `{id: caseId}` YOK):

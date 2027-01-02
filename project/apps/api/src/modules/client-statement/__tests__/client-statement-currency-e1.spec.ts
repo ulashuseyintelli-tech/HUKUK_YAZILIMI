@@ -29,6 +29,7 @@ const grp = (currency: string | null, count = 1) => ({ currency, _count: { _all:
 
 const mockPrisma: any = {
   case: { findFirst: jest.fn() },
+  collection: { findFirst: async () => null },
   client: { findFirst: jest.fn() },
   caseClient: { findFirst: jest.fn(), findMany: jest.fn() },
   caseBalance: { findFirst: jest.fn() },
@@ -39,6 +40,7 @@ const mockPrisma: any = {
   collectionDisposition: { findMany: jest.fn(), groupBy: jest.fn() },
   collectionDispositionLine: { findMany: jest.fn(), aggregate: jest.fn() },
   ledgerAllocation: { findMany: jest.fn() },
+  accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
   clientPayout: { findMany: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn() },
   clientOffset: { findMany: jest.fn(), groupBy: jest.fn() },
   clientStatement: { create: jest.fn(), update: jest.fn(), findFirst: jest.fn(), count: jest.fn() },

@@ -14,6 +14,7 @@ import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CaseViewScopeModule } from "../../case/case-view-scope.module";
 import { ClientSettlementModule } from "../../client-settlement/client-settlement.module";
 import { ExpenseRequestModule } from "../expense-request.module";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * F06 R03 PR-4 — dağıtım kararındaki masraf iadesi satırına bağlanabilecek masraf talepleri (sunucu taraflı seçici):
@@ -117,6 +118,8 @@ describeDb("F06 R03 PR-4 — iade satırına bağlanabilir masraf talepleri (ger
     await mkClient("b", w.tA);
     await mkClient("x", w.tA); // dosyada alacaklı OLMAYAN rol
     await mkClient("f", w.tB);
+    // Soru 17 (B): dosyanın avukatı, ilişkisiz kişi ve görüntüleyici dosyadaki müvekkilleri görür; ret yalnız dosya kapsamı ya da rolden doğar
+    for (const actor of [w.u.link, w.u.nobody, w.u.viewer]) await grantClientFinance(db, w.tA, actor, cl.a, cl.b, cl.x, cl.f);
     cc.a = await linkClient(db, w.c.c4, cl.a, w.u.admin);
     cc.b = await linkClient(db, w.c.c4, cl.b, w.u.admin, "ORTAK_ALACAKLI");
     cc.x = (await db.caseClient.create({ data: { caseId: w.c.c4, clientId: cl.x, role: "DIGER", assignedById: w.u.admin } })).id;

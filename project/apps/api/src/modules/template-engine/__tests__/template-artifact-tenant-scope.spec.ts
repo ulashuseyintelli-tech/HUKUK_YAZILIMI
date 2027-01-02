@@ -19,7 +19,7 @@ describe('CLIENT-SEC-H1 (S4) — Template artifact tenant/ownership scoping', ()
         findUnique: jest.fn(),
       },
     };
-    const svc = new TemplateEngineService(prisma, {} as any);
+    const svc = new TemplateEngineService(prisma, {} as never);
     return { svc, prisma };
   };
 

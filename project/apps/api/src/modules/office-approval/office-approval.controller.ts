@@ -24,6 +24,8 @@ import {
 } from './dto/office-approval.dto';
 import { toDetailDtoForViewer, type OfficeApprovalDetailViewerContext } from './office-approval-detail.presenter';
 import { approvalRefusal, approvalRequestNotFound } from './office-approval-refusal';
+import { isLedgerCorrection } from './ledger-correction-approval';
+import { isClientFinanceApproval } from './office-approval-case-scope';
 import { OfficeApprovalDisplayContextService } from './office-approval-display-context.service';
 
 // P4-4 — OfficeApprovalController (Inbox / Approve API). KESİN (Ulaş kilidi):
@@ -70,6 +72,8 @@ export class OfficeApprovalController {
     const genericEligible = await this.service.isApproverEligible(actorUserId, tenantId);
     const payout = !genericEligible && await this.service.isPayoutApproverEligible(actorUserId, tenantId);
     const delegated = !genericEligible && await this.service.hasDelegatedInbox(actorUserId, tenantId);
+    const staffSecond = !genericEligible && !payout && !delegated && await this.service.staffSecondApproverInbox(tenantId, actorUserId, parseStatus(status));
+    if (staffSecond) return { success: true, data: await this.withRequesterNames(tenantId, staffSecond, actorUserId) };
     if (!genericEligible && !payout && !delegated) throw approvalRefusal(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE', 'Yetkiniz yok');
     if (delegated) {
       const { rows, availability } = await this.service.delegatedInbox(tenantId, actorUserId, payout, parseStatus(status));
@@ -108,9 +112,9 @@ export class OfficeApprovalController {
   ) {
     const req = await this.service.getForReader(id, tenantId, actorUserId); // çapraz-tenant ya da görülemeyen dosya → 404
     const isRequester = req.requesterUserId === actorUserId;
-    const direct = isRequester ? false : req.actionCode === ActionCode.CLIENT_PAYOUT_POST
+    const direct = !isRequester && ((req.actionCode === ActionCode.CLIENT_PAYOUT_POST
       ? await this.service.isPayoutApproverEligible(actorUserId, tenantId)
-      : await this.service.isApproverEligible(actorUserId, tenantId);
+      : await this.service.isApproverEligible(actorUserId, tenantId)) || await this.service.isStaffSecondApproverFor(req, actorUserId));
     const projection = !isRequester && !direct && req.status === OfficeApprovalStatus.PENDING_APPROVAL
       ? await this.service.approvalAvailability([req], actorUserId) : undefined;
     const eligible = direct || projection?.get(req.id)?.viaDelegation === true;
@@ -219,7 +223,9 @@ export class OfficeApprovalController {
   /** Liste satırlarına talep edenin adı (yalnız talebin kiracısından; okunamazsa null — liste bozulmaz). */
   private async withRequesterNames(tenantId: string, rows: OfficeApprovalRequest[], actorUserId: string, known?: Map<string, Availability>) {
     const availability = known ?? await this.service.approvalAvailability(rows, actorUserId);
-    const dtos = rows.map(toSummaryDto);
+    // Gerekçe serbest metindir, tutar taşıyabilir: mali izni olmayan kişiye, talebi kendisi açmış olsa da verilmez (soru 59-A).
+    const hidden = rows.some(isClientFinanceApproval) ? await this.service.clientFinanceHidden(tenantId, rows, actorUserId) : undefined;
+    const dtos = rows.map((row) => ({ ...toSummaryDto(row), ...(hidden?.has(row.id) ? { reason: null } : {}) }));
     let names = new Map<string, string>();
     if (this.displayContext && rows.length > 0) {
       try {
@@ -232,10 +238,14 @@ export class OfficeApprovalController {
   }
 
   private async presentDetail(request: OfficeApprovalRequest, context: OfficeApprovalDetailViewerContext, known?: Map<string, Availability>) {
-    const detail = toDetailDtoForViewer(request, context);
+    // R06b: avans düzeltmesinin tutarları, dosyanın bütün masraflarını göremeyen kişiye hiçbir yanıtta dönmez (Y-76 ile aynı kural).
+    // Soru 17: bütün mali taleplerde müvekkil mali izni de aranır; talep eden de tabidir.
+    const clientFinanceHidden = isClientFinanceApproval(request) && (await this.service.clientFinanceHidden(request.tenantId, [request], context.actorUserId)).has(request.id);
+    const ledgerEffectHidden = !clientFinanceHidden && isLedgerCorrection(request) && await this.service.ledgerEffectHidden(request, context.actorUserId);
+    const detail = toDetailDtoForViewer(request, { ...context, ledgerEffectHidden, clientFinanceHidden });
     if (this.displayContext) {
       try {
-        detail.displayContext = await this.displayContext.build(request, context.actorUserId);
+        detail.displayContext = await this.displayContext.build(request, context.actorUserId, clientFinanceHidden);
       } catch {
         // Görünüm bağlamı yalnız bilgi amaçlıdır: okunamaması kararı / yanıtı bozmaz; web eksikliği açıkça gösterir.
         this.logger.warn('Approval display context unavailable; detail returned without it.');

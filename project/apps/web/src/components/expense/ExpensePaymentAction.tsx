@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { toActionError } from '@/lib/action-error';
+import { resolveMoneyInput } from '@/lib/money-input';
+import { turkeyToday } from '@/lib/turkey-calendar';
 import {
   canonicalPaymentContent, clearStoredAttempt, decideExpensePaymentAttempt, readStoredAttempt, reconcileExpensePaymentAttempt,
   writeStoredAttempt, type ExpensePaymentReconciliation, type ExpensePaymentScope, type StoredExpensePaymentAttempt,
@@ -117,8 +119,14 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
     if (pending.current || !currency || closed) return;
     pending.current = true; setBusy(true); setOutcome(null);
     try {
+      const resolved = resolveMoneyInput(amount);
+      if (!resolved.ok) { setOutcome({ key, ok: false, message: resolved.message }); return; }
       const content = canonicalPaymentContent({ amount, date, method, reference });
-      if (!content) { setOutcome({ key, ok: false, message: 'Pozitif tutar ve ödeme tarihi gereklidir.' }); return; }
+      if (!content) { setOutcome({ key, ok: false, message: 'Geçerli bir ödeme tarihi seçin.' }); return; }
+      if (content.paymentDate > turkeyToday()) {
+        setOutcome({ key, ok: false, message: 'İleri tarihli ödeme kaydedilemez. Ödeme tarihi bugün ya da geçmiş bir gün olmalıdır.' });
+        return;
+      }
       let decision;
       try {
         decision = decideExpensePaymentAttempt({
@@ -217,7 +225,7 @@ export function ExpensePaymentAction({ expenseId, caseId, status, onRecorded }: 
       {openAttempt && <button type="button" onClick={discard} disabled={busy} className="rounded border px-2 py-1"
         title="Bırakılan deneme sunucuda kaydedildiyse önceki ödemelerde görünür; sonraki ödeme yeni işlem anahtarıyla gönderilir.">Denemeyi bırak</button>}
       <label>Tutar<input aria-label="Masraf ödeme tutarı" value={amount} onChange={e => setAmount(e.target.value)} disabled={busy} inputMode="decimal" className="ml-1 w-24 rounded border px-1 py-0.5" /></label>
-      <label>Ödeme tarihi<input aria-label="Masraf ödeme tarihi" type="date" value={date} onChange={e => setDate(e.target.value)} disabled={busy} className="ml-1 rounded border px-1 py-0.5" /></label>
+      <label>Ödeme tarihi<input aria-label="Masraf ödeme tarihi" type="date" max={turkeyToday()} value={date} onChange={e => setDate(e.target.value)} disabled={busy} className="ml-1 rounded border px-1 py-0.5" /></label>
       <label>Yöntem<select aria-label="Masraf ödeme yöntemi" value={method} onChange={e => setMethod(e.target.value)} disabled={busy} className="ml-1 rounded border px-1 py-0.5">
         <option value="BANK_TRANSFER">Banka kaydı</option><option value="CASH">Nakit</option><option value="OTHER">Diğer</option>
       </select></label>

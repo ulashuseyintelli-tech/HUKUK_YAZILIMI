@@ -689,6 +689,7 @@ function collectionDispositionLineSource(overrides: CollectionDispositionLineSou
     clientId: 'client-1',
     collectionId: 'collection-1',
     dispositionLineId: overrides.sourceId ?? 'line-1',
+    debitAccountCode: 'CASE_COLLECTION_CLEARING',
     creditAccountCode: 'CLIENT_PAYABLE',
     manualReversalRequiredAt: null,
   };
@@ -742,7 +743,7 @@ describe('AccountingJournalBuilder CollectionDispositionLine posting contract', 
     ['CONTRACTUAL_FEE_WITHHELD', 'ATTORNEY_FEE_REVENUE'],
     ['FIRM_EXPENSE_REIMBURSEMENT', 'FIRM_EXPENSE_REIMBURSEMENT'],
     ['OFFSET_CLIENT_ADVANCE', 'CLIENT_ADVANCE_BALANCE'],
-  ] as const)('maps %s to CASH_CLEARING debit and %s credit', (lineType, creditAccountCode) => {
+  ] as const)('maps %s to CASE_COLLECTION_CLEARING debit and %s credit; kasa bacağı yoktur', (lineType, creditAccountCode) => {
     const source = collectionDispositionLineSource({
       payload: {
         lineType,
@@ -752,13 +753,23 @@ describe('AccountingJournalBuilder CollectionDispositionLine posting contract', 
     });
 
     const draft = buildDispositionDraft(source);
-    const cash = lineByAccount(draft, 'CASH_CLEARING');
+    const clearing = lineByAccount(draft, 'CASE_COLLECTION_CLEARING');
     const credit = lineByAccount(draft, creditAccountCode);
 
     expect(draft.entryType).toBe('COLLECTION_DISTRIBUTION_POSTED');
-    expect(cash).toEqual(expect.objectContaining({ direction: 'DEBIT', collectionId: 'collection-1', dispositionLineId: 'line-1' }));
+    expect(draft.lines.some((line) => line.accountCode === 'CASH_CLEARING')).toBe(false);
+    expect(clearing).toEqual(expect.objectContaining({ direction: 'DEBIT', collectionId: 'collection-1', dispositionLineId: 'line-1' }));
     expect(credit).toEqual(expect.objectContaining({ direction: 'CREDIT', collectionId: 'collection-1', dispositionLineId: 'line-1' }));
     expect(validateJournalDraft(draft).ok).toBe(true);
+  });
+
+  it('tahsilat fişi olmayan eski kayıtta kasa bacağı geçerlidir; iki kaynak bacağı ya da kasa alacağı reddedilir', () => {
+    const legacy = buildDispositionDraft(collectionDispositionLineSource({ payload: { debitAccountCode: 'CASH_CLEARING' } }));
+    expect(lineByAccount(legacy, 'CASH_CLEARING').direction).toBe('DEBIT');
+    expect(validateJournalDraft(legacy).ok).toBe(true);
+    const wrong = buildDispositionDraft();
+    lineByAccount(wrong, 'CLIENT_PAYABLE').accountCode = 'CASH_CLEARING';
+    expect(validateJournalBusiness(wrong).ok).toBe(false);
   });
 
   it('rejects OTHER and manual reversal marker before live journal posting', () => {
@@ -789,7 +800,7 @@ describe('AccountingJournalBuilder CollectionDispositionLine posting contract', 
 
   it('business validator blocks case and dispositionLine dimension mismatches', () => {
     const caseMismatch = buildDispositionDraft();
-    lineByAccount(caseMismatch, 'CASH_CLEARING').caseId = 'case-other';
+    lineByAccount(caseMismatch, 'CASE_COLLECTION_CLEARING').caseId = 'case-other';
     const caseResult = validateJournalBusiness(caseMismatch);
     expect(caseResult.ok).toBe(false);
     if (caseResult.ok) throw new Error('Expected case mismatch to fail.');

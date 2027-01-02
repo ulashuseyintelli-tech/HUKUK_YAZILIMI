@@ -5,8 +5,8 @@
  *
  * KIRMIZI ÇİZGİ — UYDURMA YOK: yalnız engine çıktısında DOĞRULANMIŞ alanlar map'lenir.
  *  - `interest`        = CalculationResult.totalInterest  → BRÜT işlemiş faiz (segment'lerden; ödeme tahsisinden BAĞIMSIZ).
- *  - `claimRemaining`  = CalculationResult.totalDue        → ödeme TAHSİSİ sonrası NET kalan alacak (anapara+faiz, claim-only).
- *  - `costs`/`ancillaries` = Σ CaseBalanceResult.projections.costs / .ancillaries (CASE-level; currency-split DEĞİL).
+ *  - `claimRemaining`  = `claimRemainingOf(result)`        → ödeme TAHSİSİ sonrası NET kalan anapara+faiz (masraf / fer'i hariç).
+ *  - `costs`/`ancillaries` = Σ CaseBalanceResult.projections.costs / .ancillaries (ödemeden ÖNCEKİ kayıtlı tutarlar).
  *  - `collected`       = best-effort: ödeme-bazında dedup Σ allocations.paymentAmount (ödeme yoksa 0).
  *  Standalone "kalan anapara" (PRICIPAL bucket) satırı yalnız CalculationResult.finalDebtStates VARSA
  *  üretilir (computeBalance() bunu claim/allocation state'inden zaten dolduruyor — bkz. finalDebtStatesPresent
@@ -16,7 +16,7 @@
 
 import { AncillaryType } from '../types/domain.types';
 import { isSupportedCurrency } from '../types/common.types';
-import type { FinalDebtState } from '../types/calculation.types';
+import type { CalculationResult, FinalDebtState } from '../types/calculation.types';
 import type { CaseBalanceResult } from './case-balance.service';
 import type { CaseBalanceFeeProjection } from './case-balance-fee-projection';
 import {
@@ -208,8 +208,8 @@ export interface BalanceDisplayReceipts {
   notAppliedAmount: number | null;
   /** Hesap tarihinden sonra tarihli olduğu için bu toplamlara girmeyen ödeme + bekletilen tahsilat (kayıt değişmedi). */
   afterAsOfExcludedAmount: number;
-  /** Masraf ve fer'i kanonik mahsupta henüz yok (TK-6): borca uygulanan yalnız anapara + faiz kovalarına tahsistir. */
-  appliedScope: 'PRINCIPAL_AND_INTEREST_ONLY';
+  /** Borca uygulanan hangi bölümlere tahsisi kapsar: masraf, fer'i, faiz ve anapara (TBK 100 sırası). */
+  appliedScope: 'COSTS_INTEREST_AND_PRINCIPAL';
   /** appliedToDebtAmount null ise neden (ör. INTEREST_UNRESOLVED, ENGINE_ERROR, NO_BUCKETS). */
   appliedUnavailableReason?: string;
 }
@@ -222,6 +222,13 @@ export interface BalanceDisplayReceipts {
 export interface BalanceDisplayClaimedInterest {
   includedInCalculation: false;
   reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL';
+  amountByCurrency: Record<string, number>;
+  items: Array<{ claimItemId: string; itemType: string; amount: number; currency: string }>;
+}
+
+/** Hesaba kayıtlı tutarıyla GİREN takip öncesi işlemiş faiz; faiz toplamının içindedir, ayrıca eklenmez. */
+export interface BalanceDisplayRecordedInterest {
+  includedInCalculation: true;
   amountByCurrency: Record<string, number>;
   items: Array<{ claimItemId: string; itemType: string; amount: number; currency: string }>;
 }
@@ -286,6 +293,7 @@ export interface CaseBalanceDisplay {
   receiptsUnavailableReason?: string;
   /** K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz kaydı (yalnız varsa yazılır; hesaba dahil DEĞİL). */
   claimedInterest?: BalanceDisplayClaimedInterest;
+  recordedInterest?: BalanceDisplayRecordedInterest;
   diagnostics: BalanceDisplayDiagnostic[];
   unsafeSources?: BalanceDisplayUnsafeSource[];
   provenance: BalanceDisplayProvenance;
@@ -416,28 +424,45 @@ function buildReceipts(
       unappliedPaymentAmount: unappliedCents == null ? null : fromCents(unappliedCents),
       notAppliedAmount: unappliedCents == null ? null : fromCents(heldCents + unappliedCents),
       afterAsOfExcludedAmount: fromCents(afterAsOfCents),
-      appliedScope: 'PRINCIPAL_AND_INTEREST_ONLY',
+      appliedScope: 'COSTS_INTEREST_AND_PRINCIPAL',
       ...(appliedUnavailableReason ? { appliedUnavailableReason } : {}),
     },
   };
 }
 
+/**
+ * Ödemeden sonra kalan anapara + faiz. `totalDue` masraf ve fer'iyi de içerir; masraf toplamını ayrıca ekleyen görünüm bu
+ * değeri kullanır, aynı tutar iki kez toplanmaz.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - toCaseBalanceDisplay() → currencies[].claimRemaining
+ * - CaseService.getCalculationSummary() → gölge karşılaştırma
+ * </remarks>
+ */
+export function claimRemainingOf(result: Pick<CalculationResult, 'finalDebtStates' | 'totalDue'>): number {
+  const feeCents = (result.finalDebtStates ?? []).reduce(
+    (sum, state) => [...Object.values(state.costs ?? {}), ...Object.values(state.ancillaries ?? {})].reduce((inner, value) => inner + toCents(value), sum),
+    0,
+  );
+  return fromCents(toCents(result.totalDue) - feeCents);
+}
+
 /** K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz bloğu (yalnız kayıt varsa). */
 function buildClaimedInterest(balance: CaseBalanceResult): BalanceDisplayClaimedInterest | undefined {
-  const items = balance.claimedInterestItems ?? [];
+  const block = interestItemsBlock(balance.claimedInterestItems);
+  return block && { includedInCalculation: false, reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL', ...block };
+}
+
+function interestItemsBlock(
+  items: ReadonlyArray<{ claimItemId: string; itemType: string; amount: number; currency: string }> = [],
+): Pick<BalanceDisplayRecordedInterest, 'amountByCurrency' | 'items'> | undefined {
   if (items.length === 0) return undefined;
   const amountByCurrency: Record<string, number> = {};
   for (const item of items) amountByCurrency[item.currency] = round2((amountByCurrency[item.currency] ?? 0) + item.amount);
   return {
-    includedInCalculation: false,
-    reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL',
     amountByCurrency,
-    items: items.map((item) => ({
-      claimItemId: item.claimItemId,
-      itemType: item.itemType,
-      amount: round2(item.amount),
-      currency: item.currency,
-    })),
+    items: items.map((item) => ({ claimItemId: item.claimItemId, itemType: item.itemType, amount: round2(item.amount), currency: item.currency })),
   };
 }
 
@@ -605,7 +630,7 @@ function buildDiagnostics(
     [
       'INTEREST_UNRESOLVED',
       'UNRESOLVED',
-      // K3-L TK-2: oran verisi faiz donemini kapsamayan anapara da bu tanıya düşer (reasonCode RATE_COVERAGE_MISSING).
+      // K3-L TK-2: oran verisi faiz donemini kapsamayan anapara da bu tanıya düşer (reasonCode RATE_COVERAGE_MISSING / RATE_CURRENCY_UNSUPPORTED).
       // K3-L TK-9/TK-10: denetimi eksik faizsizlik beyanı (NO_INTEREST_AUDIT_INCOMPLETE) ve politika bekletmeli
       // oluşum kalemi (INTEREST_POLICY_HOLD) de bu tanıya düşer; gözlemdeki reasonCode nedeni ayırır.
       'Faiz ayari, oran verisi, faizsizlik denetimi veya politika bekletmesi nedeniyle faizi cozulemeyen anapara var; faizi sifir SAYILMADI ve bu para biriminde kismi bakiye uretilmedi.',
@@ -1034,10 +1059,10 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
   const status: 'OK' | 'UNAVAILABLE' = readiness.blockers.length > 0 ? 'UNAVAILABLE' : 'OK';
 
   const currencies: CaseBalanceDisplayCurrency[] = (balance.currencyResults ?? []).map((cr) => {
-    // Anaparasız satırda (NO_PRINCIPAL_BASIS) da faiz ve kalan BİLİNMİYOR → null (0 değil)
+    // Anaparasız satırda (NO_PRINCIPAL_BASIS) ve doğrulanamayan tahsilat ayrımında da faiz ve kalan BİLİNMİYOR → null (0 değil)
     const principalNotSimulated =
       cr.skippedReason === 'INTEREST_UNRESOLVED' || cr.skippedReason === 'NON_ACCRUING_NOT_SIMULATED'
-      || cr.skippedReason === 'NO_PRINCIPAL_BASIS';
+      || cr.skippedReason === 'NO_PRINCIPAL_BASIS' || cr.skippedReason === 'COLLECTION_SPLIT_UNVERIFIED';
     return {
     currency: cr.currency,
     grossPrincipal: round2(cr.grossPrincipal),
@@ -1049,7 +1074,7 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
     postEnforcementInterest: cr.result == null
       ? null
       : round2(cr.result.postEnforcementInterest ?? 0),
-    claimRemaining: principalNotSimulated ? null : round2(cr.result?.totalDue ?? 0),
+    claimRemaining: principalNotSimulated ? null : cr.result ? claimRemainingOf(cr.result) : 0,
     collected: round2(sumCollected(cr.result?.allocations)),
     skipped: cr.result == null,
     skippedReason: cr.skippedReason ?? null,
@@ -1083,6 +1108,7 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
   // K3-L KP-7: tahsilat bloğu — hesap tarihi kapsamlı; durum UNAVAILABLE iken de bilinen tutarlar görünür
   const { receipts, unavailableReason: receiptsUnavailableReason } = buildReceipts(balance, displayCurrency);
   const claimedInterest = buildClaimedInterest(balance);
+  const recordedInterest = interestItemsBlock(balance.recordedInterestItems);
   const diagnostics = buildDiagnostics(balance, displayCurrency, blockedOverpayment, noBucketCurrencies, {
     present: finalDebtStatesPresent,
     currencyMismatch: finalDebtStatesCurrencyMismatch,
@@ -1099,17 +1125,21 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
       },
     });
   }
-  if (receipts?.unappliedPaymentAmount != null && receipts.unappliedPaymentAmount > 0 && costs + ancillaries > 0) {
+  // Kalan masraf / fer'i = kayıtlı tutarlar − ödemelerden bu kalemlere mahsup edilen
+  const paidFeeCents = (balance.currencyResults ?? []).flatMap((cr) => cr.result?.allocations ?? []).flatMap((step) => step.allocations ?? [])
+    .reduce((sum, row) => sum + (row.category === 'INTEREST' || row.category === 'PRINCIPAL' ? 0 : toCents(row.amountAllocated)), 0);
+  const remainingFees = fromCents(toCents(costs + ancillaries) - paidFeeCents);
+  if (receipts?.unappliedPaymentAmount != null && receipts.unappliedPaymentAmount > 0 && remainingFees > 0) {
     diagnostics.push({
       code: 'UNAPPLIED_MAY_BELONG_TO_COSTS',
       severity: 'WARNING',
-      message: "Borca uygulanmayan odeme var ve dosyada masraf/fer'i var; kanonik mahsup masraf ve fer'iyi henuz icermedigi icin bu tutarin bir kismi kurala gore masraf/fer'iye ait olabilir.",
-      details: { unappliedPaymentAmount: receipts.unappliedPaymentAmount, costs, ancillaries },
+      message: "Borca uygulanmayan odeme var ve odenmemis masraf/fer'i var; odeme gununde henuz dogmamis masraf/fer'iye mahsup yapilmadi. Masraf tarihlerini denetleyin.",
+      details: { unappliedPaymentAmount: receipts.unappliedPaymentAmount, remainingFees },
     });
   }
   const unsafeSources = buildUnsafeSources(diagnostics);
 
-  const outstandingAmount = singleCurrency ? round2(claimRemaining + costs + ancillaries) : null;
+  const outstandingAmount = singleCurrency ? round2(claimRemaining + remainingFees) : null;
   // ALC-AUTH-3B: gross toplam borç = gross anapara + gross faiz + masraf + fer'i (hepsi ödeme-öncesi/bağımsız).
   const totalDebtAmount = singleCurrency ? round2(grossPrincipal + interest + costs + ancillaries) : null;
   // K3-L TK-5 / KP-7: üst toplamlar tahsilat bloğuyla AYNI kaynaktan (UI = API = rapor, ADR-014 I-10). Para birimi
@@ -1177,6 +1207,7 @@ export function toCaseBalanceDisplay(input: ToCaseBalanceDisplayInput): CaseBala
     receipts,
     ...(receiptsUnavailableReason ? { receiptsUnavailableReason } : {}),
     ...(claimedInterest ? { claimedInterest } : {}),
+    ...(recordedInterest ? { recordedInterest: { includedInCalculation: true as const, ...recordedInterest } } : {}),
     diagnostics,
     ...(unsafeSources ? { unsafeSources } : {}),
     provenance: {

@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -24,6 +25,10 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { OPENING_EXPENSE_EMAIL_WAIT_MS } from '../opening-expense-email-outcome';
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
 import { approvedExpenseSendFixture } from './approved-expense-send.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Açılış masraf talebi — istenen masraf e-postası GÖNDERİLEMEDİĞİNDE sonuç. GERÇEK HTTP + disposable PostgreSQL + süreç
@@ -66,6 +71,11 @@ class DbUserIdentityGuard implements CanActivate {
   }
 }
 
+/** Türkçe harfli konu satırı kodlanmış gelir (RFC 2047). */
+const decodeSubject = (value: string) => value.replace(/\?=\s+=\?/g, '?==?').replace(/=\?utf-8\?([qb])\?(.*?)\?=/gi, (_all, kind: string, text: string) =>
+  kind.toLowerCase() === 'b' ? Buffer.from(text, 'base64').toString('utf8')
+    : Buffer.from(text.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (_hex, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1').toString('utf8'));
+
 interface SinkMessage {
   to: string[];
   subject: string | null;
@@ -102,7 +112,7 @@ function startSmtpServer(mode: 'accept' | 'slow') {
           buffer = buffer.slice(end + 5);
           inData = false;
           const subject = raw.replace(/\r\n[ \t]+/g, ' ').match(/^Subject:\s*(.*)$/im);
-          messages.push({ to: rcpt, subject: subject ? subject[1].trim() : null });
+          messages.push({ to: rcpt, subject: subject ? decodeSubject(subject[1].trim()) : null });
           rcpt = [];
           send('250 2.0.0 accepted');
           continue;
@@ -169,7 +179,7 @@ async function closedPort(): Promise<number> {
 
 const ACCOUNT = { bankName: 'Test Bankası', accountName: 'Test Hukuk Bürosu', iban: 'TR000000000000000000000001' };
 const NOT_RESENT = 'Bu e-posta kendiliğinden yeniden gönderilmez.';
-const OPENING_TOTAL = 1431.1;
+const OPENING_TOTAL = 1400.56; // peşin harç: (10.000 + takip öncesi faiz) x binde beş = 50,56
 
 type SmtpMode = 'sink' | 'none' | 'closed' | 'slow';
 
@@ -240,6 +250,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     for (const tenantId of tenantIds) {
       await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await prisma.taskHistoryEvent.deleteMany({ where: { tenantId } });
+      await sentetikOranSil(prisma, [tenantId]);
       await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -269,10 +280,12 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
         bankAccounts: { create: setup.accounts.map((account) => ({ ...ACCOUNT, ...(account.iban !== undefined ? { iban: account.iban } : {}), isDefault: account.isDefault })) },
       },
     });
+    await sentetikOranSatirlari(prisma, tenantId);
     if (setup.templates) await templates.seedDefaultTemplates(tenantId);
     const client = await prisma.client.create({
       data: { tenantId, type: 'COMPANY', companyName: 'OEML müvekkil', displayName: 'OEML müvekkil', ...(setup.clientEmail ? { email: setup.clientEmail } : {}) },
     });
+    await grantClientFinance(prisma, tenantId, admin.id, client.id); // Soru 17 (B): yönetici rolü izin yerine geçmez
     return { tenantId, adminId: admin.id, clientId: client.id, label };
   };
   type Office = Awaited<ReturnType<typeof setupOffice>>;
@@ -378,14 +391,14 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
       expect(state.requests[0].audit.map((log) => log.action)).toEqual(['CREATED', 'EMAIL_SENT']);
       expect(state.notifications).toEqual([{ status: 'SENT', errorMessage: null }]);
       expect(state.tasks.map((task) => task.title)).toEqual([`Masraf Takibi - ${run.fileNumber}`]);
-      expect(state.tasks[0].description).toContain('1.431,10 TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.');
+      expect(state.tasks[0].description).toContain('1.400,56 TL masraf talebi müvekkile gönderildi. Ödeme takibi yapılmalı.');
       // F07 R03 PR-4 (§3.8): takip görevi talebe üretici anahtarıyla bağlıdır (önceki beklenti: anahtar yok).
       expect(state.tasks[0].dedupeKey).toBe(`EXPENSE_SENT_FOLLOWUP:${state.requests[0].id}`);
     });
 
     it('TAŞIMA: e-posta sahte alıcıya ulaştı', () => {
-      expect(sink.messages.filter((message) => message.subject === `${run.fileNumber} - Masraf Talebi`)).toEqual([
-        { to: ['<muvekkil@olcum.example.test>'], subject: `${run.fileNumber} - Masraf Talebi` },
+      expect(sink.messages.filter((message) => message.subject === 'Masraf Avansı Talebi')).toEqual([
+        { to: ['<muvekkil@olcum.example.test>'], subject: 'Masraf Avansı Talebi' }, // soru 15-A: konuda dosya numarası yazmaz
       ]);
     });
 
@@ -556,7 +569,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
           createdById: null,
         },
       ]);
-      expect(state.tasks[0].description).toContain('1.431,10 TL tutarındaki açılış masraf talebi için müvekkile masraf e-postası istenmişti.');
+      expect(state.tasks[0].description).toContain('1.400,56 TL tutarındaki açılış masraf talebi için müvekkile masraf e-postası istenmişti.');
       expect(state.tasks[0].description).toContain(`Gereken bilgi: ${requiredInfo.join('; ')}`);
       expect(state.tasks[0].description).not.toMatch(/550|5\.1\.1/);
     });
@@ -652,6 +665,58 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
       expect(state.tasks.map((task) => task.title)).toEqual([`Masraf e-postası gönderilemedi - ${run.fileNumber}`]);
       expect((await openingStatus(office, run.opened.id)).openingRequestEmail).toMatchObject({ status: 'NOT_SENT', reasonCode: 'DELIVERY_TEMPORARILY_UNAVAILABLE' });
       expect(logLines(warnSpy, run.fileNumber)).toEqual([`Masraf talebi maili GÖNDERİLEMEDİ: ${run.fileNumber} (neden: DELIVERY_TEMPORARILY_UNAVAILABLE)`]);
+    });
+  });
+
+  describe('dosyayı açan kişi dosya ekibinde değil (gerçek gönderim onayı kapısı)', () => {
+    let real: INestApplication;
+
+    beforeAll(async () => {
+      const identity = new DbUserIdentityGuard(() => prisma);
+      const moduleRef = await Test.createTestingModule({
+        imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), StorageModule, ErrorLogModule, MetricsRegistryModule, CaseModule],
+      }).overrideGuard(JwtAuthGuard).useValue(identity).overrideGuard(AuthGuard('jwt')).useValue(identity).compile();
+      real = moduleRef.createNestApplication();
+      real.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
+      await real.init();
+    });
+    afterAll(async () => { await real?.close(); });
+
+    const open = async (office: Office, body: Record<string, unknown> = {}) => {
+      const res = await request(real.getHttpServer()).post('/cases').set('x-test-user-id', office.adminId).send({
+        fileNumber: `CI-OEML-${office.label}-${suffix}`, type: 'GENERAL_EXECUTION', interestType: 'YASAL', startDate: '2026-02-01', currency: 'TRY',
+        creditors: [{ id: office.clientId, type: 'COMPANY', name: 'OEML müvekkil' }],
+        dues: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 10_000, dueDate: '2026-01-15' }], sendExpenseEmail: true, ...body,
+      });
+      expect(res.status).toBe(201);
+      return res.body as Record<string, any>;
+    };
+    const lawyerOf = async (office: Office) => (await prisma.lawyer.create({ data: { tenantId: office.tenantId, userId: office.adminId, name: 'Av', surname: 'OEML', isActive: true, tckn: '10000000146' } })).id;
+
+    it('yanıt ve görev nedeni söyler; e-posta çıkmaz, onay talebi açılmaz', async () => {
+      const office = await setupOffice('ekip-disi', READY);
+      await lawyerOf(office);
+      const before = sink.messages.length;
+      const opened = await open(office);
+      expect(opened.openingExpenseRequest).toEqual({
+        status: 'EMAIL_NOT_SENT', reasonCode: 'SENDER_NOT_ON_CASE_TEAM',
+        message: `Dosyayı açan kişi dosyanın ekibinde olmadığı için masraf e-postası gönderilmedi; masraf talebini müvekkile yalnız dosya ekibindeki kişi gönderebilir. ${NOT_RESENT}`,
+        requiredInfo: ['Dosyayı açan kişinin dosya ekibine eklenmesi ya da ekipteki bir avukatın masraf talebini dosyanın Finans bölümünden göndermesi'],
+        expenseEmailRequested: true, expenseEmailSent: false,
+      });
+      const state = await footprint(office, opened.id);
+      expect(state.requests.map((row) => [row.status, row.sentAt])).toEqual([['PENDING', null]]);
+      expect(state.tasks).toHaveLength(1);
+      expect(state.tasks[0].description).toContain('dosyanın ekibinde olmadığı için');
+      expect(sink.messages.length).toBe(before);
+      expect(await prisma.officeApprovalRequest.count({ where: { tenantId: office.tenantId } })).toBe(0);
+    });
+
+    it('KONTROL: ekipteki avukat açarsa gönderim bugünkü gibi onaya gider', async () => {
+      const office = await setupOffice('ekipte', READY);
+      const lawyerId = await lawyerOf(office);
+      const opened = await open(office, { lawyers: [{ id: lawyerId, name: 'Av', surname: 'OEML' }] });
+      expect(opened.openingExpenseRequest).toMatchObject({ approvalRequired: true });
     });
   });
 

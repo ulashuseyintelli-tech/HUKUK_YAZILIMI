@@ -6,6 +6,7 @@ import { NotificationDispatcherService, DispatchInput } from './notification-dis
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { UnresolvedTemplateTokenError } from '@/modules/message-template/message-template.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
+import { fakeFinanceGrants } from '../../../test/finance-access';
 
 // F07 R03 PR-7: resendForActor'ın müvekkil kapsam denetimi bu saf dosyada ölçülmez (gerçek
 // PostgreSQL eşi: client-notification-f07-write-paths.http.db-gated.integration.spec.ts).
@@ -14,7 +15,13 @@ jest.mock('../client/client-object-scope', () => ({ assertClientObjectScope: jes
 const TENANT = 'tenant-1';
 const USER = 'user-1';
 
-const mockPrisma: any = { clientNotification: { findFirst: jest.fn() } };
+// Soru 17-B: mali şablonu yeniden gönderen kişinin `c-1` müvekkilinde mali izni vardır.
+const mockPrisma: any = {
+  clientNotification: { findFirst: jest.fn() },
+  // S34 (A): mali iletiyi yeniden gönderen kişi etkin avukattır.
+  user: { findFirst: jest.fn() },
+  permissionGrant: fakeFinanceGrants({ tenantId: TENANT, views: { [USER]: ['c-1'] } }),
+};
 const mockClientNotification: any = {
   sendEmail: jest.fn(),
   claimNotificationSlot: jest.fn(),
@@ -39,6 +46,7 @@ describe('NotificationDispatcherService (G4 atomik claim/reclaim)', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockPrisma.user.findFirst.mockResolvedValue({ id: USER });
     mockTemplate.findByCode.mockResolvedValue({ id: 't-1', subject: 'Konu', body: 'Merhaba {{clientName}}' });
     mockTemplate.renderTemplate.mockReturnValue({ subject: 'Konu', body: 'Merhaba Ahmet' });
     const module: TestingModule = await Test.createTestingModule({
@@ -284,6 +292,16 @@ describe('NotificationDispatcherService (G4 atomik claim/reclaim)', () => {
       await expect(
         service.resendForActor(TENANT, USER, { ...neutral, templateCode: 'EXPENSE_REQUEST', refType: 'ClientStatement' }),
       ).rejects.toMatchObject({ response: { code: 'EXPENSE_SEND_DOMAIN_REQUIRED' } });
+    });
+
+    it('S34 (A) — avukat olmayan kişi mali iletiyi yeniden gönderemez; masraf ve ödeme bildirimi avukatça da buradan gitmez', async () => {
+      mockPrisma.user.findFirst.mockResolvedValue(null);
+      await expect(service.resendForActor(TENANT, USER, neutral)).rejects.toMatchObject({ response: { code: 'FINANCE_MESSAGE_LAWYER_REQUIRED' } });
+      mockPrisma.user.findFirst.mockResolvedValue({ id: USER });
+      for (const patch of [{ templateCode: 'EXPENSE_ACTUAL_POSTED' }, { type: 'PAYMENT_INFO' }, { templateCode: 'PAYMENT_RECEIVED', force: true }]) {
+        await expect(service.resendForActor(TENANT, USER, { ...neutral, ...patch })).rejects.toMatchObject({ response: { code: 'FINANCE_MESSAGE_APPROVAL_REQUIRED' } });
+      }
+      expect(mockClientNotification.sendEmail).not.toHaveBeenCalled();
     });
 
     it('ekstre dışı şablon geçer: dispatch yolu değişmedi → sent', async () => {

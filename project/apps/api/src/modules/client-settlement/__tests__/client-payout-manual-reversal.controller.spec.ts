@@ -1,3 +1,5 @@
+import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { financeCaseWhere } from '../../work-scope-permission/client-finance-scope';
 import { ClientPayoutManualReversalController } from '../client-payout-manual-reversal.controller';
 
 describe('ClientPayoutManualReversalController', () => {
@@ -9,7 +11,8 @@ describe('ClientPayoutManualReversalController', () => {
       list: jest.fn().mockResolvedValue({ items: [], page: 1, limit: 50, total: 0 }),
       detail: jest.fn().mockResolvedValue({ id: 'mr-1', status: 'OPEN' }),
     } as any;
-    return { service, readService, controller: new ClientPayoutManualReversalController(service, readService) };
+    const prisma = { $queryRaw: jest.fn().mockResolvedValue([]), permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-from-jwt', views: { 'actor-from-jwt': ['client-1'] } }) } as any;
+    return { service, readService, controller: new ClientPayoutManualReversalController(service, readService, undefined, prisma) };
   }
 
   it('passes tenant from request context to read-only list', async () => {
@@ -19,7 +22,8 @@ describe('ClientPayoutManualReversalController', () => {
     const result = await controller.list({ user: { tenantId: 'tenant-from-jwt', id: 'actor-from-jwt' } }, query);
 
     expect(result).toEqual({ data: { items: [], page: 1, limit: 50, total: 0 } });
-    expect(readService.list).toHaveBeenCalledWith('tenant-from-jwt', query);
+    // Owner kararı 27.12.2026, soru 17-B: kuyruk her istekte aktörün mali izinli müvekkillerinin dosyalarıyla sınırlanır.
+    expect(readService.list).toHaveBeenCalledWith('tenant-from-jwt', query, { AND: [{}, { tenantId: 'tenant-from-jwt', AND: [financeCaseWhere(['client-1'])] }] });
   });
 
   it('passes tenant from request context to read-only detail', async () => {

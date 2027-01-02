@@ -28,6 +28,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'PAYMENT_IBAN_MISSING',
   'PAYMENT_ACCOUNT_HOLDER_MISSING',
   'REQUEST_ITEMS_INVALID',
+  // Owner kararı 27.12.2026, soru 4 (satır 31): hazır paketle açılan talep müvekkile e-postayla gönderilmez.
+  'PACKAGE_REQUEST_SEND_DISABLED',
   'TEMPLATE_MISSING',
   // F07 R03 PR-3 (7.2b): şablon VAR ama karşılığı bulunmayan alan içeriyor (eksik şablondan ayrı neden).
   'TEMPLATE_FIELD_UNRESOLVED',
@@ -48,6 +50,8 @@ export const OPENING_EXPENSE_EMAIL_REASON_CODES = [
   'DELIVERY_UNCERTAIN',
   'DELIVERY_NOT_CONFIRMED',
   'OPENING_REQUEST_NOT_CREATED',
+  // Gönderim onayı yalnız dosya ekibindeki kişiye açıktır; dosyayı ekipte yer almadan açan kişinin gönderimi durur (kesin gönderilmedi).
+  'SENDER_NOT_ON_CASE_TEAM',
   'SEND_ERROR',
 ] as const;
 
@@ -141,6 +145,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
     requiredInfo: ['Masraf talebinin kalemleri ve tutarları'],
     taskTitle: TITLE_NOT_SENT,
   },
+  PACKAGE_REQUEST_SEND_DISABLED: {
+    message: `Hazır paketle açılan masraf talebi müvekkile e-postayla gönderilemiyor; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
+    requiredInfo: ['E-posta gerekiyorsa bu talep iptal edilip kalemleri elle girilen yeni bir masraf talebi açılması'],
+    taskTitle: TITLE_NOT_SENT,
+  },
   TEMPLATE_MISSING: {
     message: `Masraf talebi e-posta şablonu tanımlı değil; masraf e-postası gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: ['Masraf talebi e-posta şablonu (EXPENSE_REQUEST)'],
@@ -211,6 +220,11 @@ const FAILURES: Record<OpeningExpenseEmailReasonCode, Omit<OpeningExpenseEmailFa
     requiredInfo: [],
     taskTitle: TITLE_NOT_SENT,
   },
+  SENDER_NOT_ON_CASE_TEAM: {
+    message: `Dosyayı açan kişi dosyanın ekibinde olmadığı için masraf e-postası gönderilmedi; masraf talebini müvekkile yalnız dosya ekibindeki kişi gönderebilir. ${NOT_RESENT}`,
+    requiredInfo: ['Dosyayı açan kişinin dosya ekibine eklenmesi ya da ekipteki bir avukatın masraf talebini dosyanın Finans bölümünden göndermesi'],
+    taskTitle: TITLE_NOT_SENT,
+  },
   SEND_ERROR: {
     message: `Masraf e-postası gönderilirken beklenmeyen bir hata oluştu; e-posta gönderilmedi. ${NOT_RESENT}`,
     requiredInfo: [],
@@ -227,6 +241,7 @@ const GATE_OUTCOME_REASONS: Record<string, OpeningExpenseEmailReasonCode> = {
   'account-holder-missing': 'PAYMENT_ACCOUNT_HOLDER_MISSING',
   'items-missing': 'REQUEST_ITEMS_INVALID',
   'non-positive-amount': 'REQUEST_ITEMS_INVALID',
+  'package-request': 'PACKAGE_REQUEST_SEND_DISABLED',
 };
 
 const isDispatchFailureReason = (value: unknown): value is ExpenseEmailDispatchFailureReason =>
@@ -358,9 +373,9 @@ export const EXPENSE_EMAIL_UNCERTAIN_REASON_CODES = ['DELIVERY_UNCERTAIN', 'DELI
 
 /**
  * Aynı talep üzerinden yeniden denemenin sonuç değiştirmeyeceği nedenler: belirsiz sonuçlar + talebin kalemleri e-posta için geçersiz
- * (kalem satırı yok / tutar <= 0 — talep oluşunca düzeltilemez; yeniden deneme her seferinde aynı reddi üretir).
+ * (kalem satırı yok / tutar <= 0 — talep oluşunca düzeltilemez; yeniden deneme her seferinde aynı reddi üretir) + hazır paket talebi.
  */
-export const EXPENSE_EMAIL_NOT_RETRYABLE_REASON_CODES = [...EXPENSE_EMAIL_UNCERTAIN_REASON_CODES, 'REQUEST_ITEMS_INVALID'] as const;
+export const EXPENSE_EMAIL_NOT_RETRYABLE_REASON_CODES = [...EXPENSE_EMAIL_UNCERTAIN_REASON_CODES, 'REQUEST_ITEMS_INVALID', 'PACKAGE_REQUEST_SEND_DISABLED'] as const;
 
 export interface ExpenseEmailNotSentResult extends OpeningExpenseEmailFailureOutcomeFields {
   readonly success: false;

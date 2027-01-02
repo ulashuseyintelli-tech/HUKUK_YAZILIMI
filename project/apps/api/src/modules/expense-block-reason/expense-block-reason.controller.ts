@@ -5,8 +5,9 @@ import { Request } from 'express';
 import { ExpenseBlockStatus, Prisma } from '@prisma/client';
 import { ExpenseBlockReasonService } from './expense-block-reason.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EXPENSE_VIEW_ALL_KEY, assertCaseExpensesVisible, expenseCaseLinkWhere, isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { assertCaseExpensesVisible, expenseCaseLinkWhere, expenseFlagScopeWhere } from '../expense-request/expense-view-scope';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import {
@@ -56,17 +57,15 @@ export class ExpenseBlockReasonController {
    */
   private async requestCaseFilter(tenantId: string, userId: string): Promise<Prisma.CaseWhereInput | undefined> {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, userId);
-    if (!isExpenseViewScopeEnabled()) return caseFilter;
-    if ((await this.workScope?.resolve(this.prisma as never, tenantId, userId, EXPENSE_VIEW_ALL_KEY)) === 'ALLOW') return caseFilter;
+    if (!(await expenseFlagScopeWhere(this.prisma, this.workScope as never, tenantId, userId))) return caseFilter;
     return { AND: [caseFilter ?? {}, expenseCaseLinkWhere(tenantId, userId)] };
   }
 
   /**
    * K-EK-09: çözme / iptal de okuma ucunun masraf kapısını (S2) arar; masraflarını göremediği dosyanın gerekçesi olmayan kayıtla
-   * aynı 404'ü alır. Bayrak kapalı → ek sorgu yok. Çağıranlar: resolve, cancel.
+   * aynı 404'ü alır. Çağıranlar: resolve, cancel.
    */
   private async assertReasonExpensesVisible(tenantId: string, userId: string, id: string): Promise<void> {
-    if (!isExpenseViewScopeEnabled()) return;
     const reason = await this.prisma?.expenseBlockReason.findFirst({ where: { id, tenantId }, select: { caseId: true } });
     try {
       await assertCaseExpensesVisible(this.prisma as never, this.workScope as never, tenantId, reason?.caseId, userId);
@@ -79,6 +78,7 @@ export class ExpenseBlockReasonController {
    * Gerekçeyi çöz (OPEN → RESOLVED)
    * POST /expense-block-reasons/:id/resolve
    */
+  @ClientFinanceScoped('expenseBlockReason', 'id')
   @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/resolve')
   async resolve(
@@ -94,6 +94,7 @@ export class ExpenseBlockReasonController {
    * Gerekçeyi iptal et (OPEN → CANCELLED) — silinmez
    * POST /expense-block-reasons/:id/cancel
    */
+  @ClientFinanceScoped('expenseBlockReason', 'id')
   @CaseViewScopedByObject('expenseBlockReason', 'id') // K-EK-09: dosya kayıttan çözülür (kapsam dışı / yok aynı 404)
   @Post(':id/cancel')
   async cancel(

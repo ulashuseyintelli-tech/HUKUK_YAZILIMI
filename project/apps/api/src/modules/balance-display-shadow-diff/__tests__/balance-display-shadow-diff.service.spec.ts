@@ -139,7 +139,7 @@ function makeService(
     persistBalanceDisplay: jest.fn(),
   };
   const caseService = {
-    getCalculationSummary: jest.fn().mockImplementation(async () => {
+    getLegacyCalculationSummary: jest.fn().mockImplementation(async () => {
       if (legacy instanceof Error) throw legacy;
       return legacy;
     }),
@@ -341,7 +341,7 @@ describe('BalanceDisplayShadowDiffService', () => {
 
     const report = await service.compare('tenant-1', 'case-1', '2026-06-24', GENERATED_AT);
 
-    expect(caseService.getCalculationSummary).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-24');
+    expect(caseService.getLegacyCalculationSummary).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-24');
     expect(caseBalance.computeCaseBalance).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-24');
     expect(report).toMatchObject({
       tenantId: 'tenant-1',
@@ -989,6 +989,17 @@ describe('BalanceDisplayShadowDiffService', () => {
       expect(report.cutoverReadiness.safeForPrimaryDisplay).toBe(false);
     },
   );
+
+  it('eski özet faizi hesaplamadıysa 0 TL gösterilmez; fark ve kesme engeli sürer', async () => {
+    const { service } = makeService(legacySummary({ takipOncesiFaiz: null, takipSonrasiFaiz: null }));
+
+    const report = await service.compare('tenant-1', 'case-1', '2026-06-24', GENERATED_AT);
+
+    expect(report.totals.legacy?.interestAmount).toBeNull();
+    expect(report.totals.diffs.find((diff) => diff.code === 'INTEREST_DELTA')).toMatchObject({ legacyAmount: null, status: 'CANONICAL_ONLY' });
+    expect(report.comparability.warnings.map((warning) => warning.code)).toContain('LEGACY_INTEREST_STUB_OR_EMPTY');
+    expect(report.cutoverReadiness.blockers).toContain('INTEREST_DELTA');
+  });
 
   it('currency mismatch varsa amount comparison yapmaz ve RED blocker döner', async () => {
     const { service } = makeService(legacySummary({ currency: 'USD' }));

@@ -531,6 +531,14 @@ describe('F03-C — işaret (K4-b, K8) ve kontrole gönderme', () => {
     expect(screen.getByTestId('task-status-label').textContent).toBe('Kontrolde');
   });
 
+  it('R06 / S34: kontrol edecek kişinin kartı eksikse sunucunun bilgisi teslim notuna eklenir', async () => {
+    rows = [row('a', { reviewRequired: true })];
+    mocked.put.mockImplementation(async () => { rows = [awaiting('a', { reviewSubmittedByUserId: 'creator' })]; return { data: { ...rows[0], reviewIdentityNotice: 'Sentetik kart nedeni.' } }; });
+    await renderTasks();
+    fireEvent.click(document.querySelector('button.mt-0\\.5') as HTMLButtonElement);
+    expect((await screen.findByTestId('task-review-notice')).textContent).toContain('onaylanınca tamamlanmış sayılır. Sentetik kart nedeni.');
+  });
+
   it('hızlı yeniden açmada izin teyidini kullanıcı adına vermez, düzenlemeye yönlendirir', async () => {
     rows = [row('a', { status: 'COMPLETED', assigneeId: 'doer' })];
     mocked.put.mockRejectedValue(buildApiHttpError({

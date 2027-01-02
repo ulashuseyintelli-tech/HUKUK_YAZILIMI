@@ -13,6 +13,7 @@
  *     LEGACY düz-metin formatında (enc:v1: öneki yok) — geriye-uyumluluk testi için.
  */
 
+import { withFinanceManager } from '../../work-scope-permission/__tests__/finance-manager-stub';
 import { OfficeService } from "../office.service";
 import { isEncryptedCredential } from "../office-credential-encryption.util";
 
@@ -44,6 +45,7 @@ function makeService(officeRow: any) {
     tenant: { findUnique: jest.fn().mockResolvedValue({ id: "t1", name: "B" }) },
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  withFinanceManager(prisma, "user-1");
   const service = new OfficeService(prisma as any, audit as any);
   return { service, prisma, audit };
 }

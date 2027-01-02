@@ -59,6 +59,17 @@ describe('ClientMovementsTable (Faz A-MOV-FE)', () => {
     getMovementsMock.mockResolvedValue(SAMPLE);
   });
 
+  it('müvekkilin iadesi "ödeme yapıldı" diye değil iade diye yazılır', async () => {
+    const payout = { ...SAMPLE.items[0], sourceType: 'CLIENT_PAYOUT' as const, amount: '777.43' };
+    getMovementsMock.mockResolvedValue({ ...SAMPLE, items: [
+      { ...payout, id: 'payout:1', clientEffect: 'DECREASE_CLIENT_PAYABLE', status: 'RECORDED' },
+      { ...payout, id: 'payout-refund:1', clientEffect: 'INCREASE_CLIENT_PAYABLE', status: 'REFUNDED' },
+    ] });
+    renderTable();
+    expect(await screen.findByText('Müvekkil Ödemeyi İade Etti')).toBeTruthy();
+    expect(screen.getAllByText('Müvekkile Ödeme Yapıldı')).toHaveLength(1);
+  });
+
   it('default: scope=client, page=1, pageSize=25 (group/caseId yok) ile çağrılır', async () => {
     renderTable();
     await waitFor(() => expect(getMovementsMock).toHaveBeenCalledTimes(1));

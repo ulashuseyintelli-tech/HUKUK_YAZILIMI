@@ -209,12 +209,15 @@ src/modules/scheduler/__tests__/scheduler-required-ci-coverage.static.spec.ts
 src/modules/scheduler/__tests__/scheduler-tebligat-synced-path.spec.ts
 src/modules/address-task/address-task.controller.spec.ts
 src/modules/address-task/address-task.service.spec.ts
+# R06j: gonderilmeyen kanal gonderilmis gosterilmez
+src/modules/address-task/__tests__/address-request-channel-truth.spec.ts
 src/modules/ai/ai.service.tenant-boundary.spec.ts
 src/modules/audit/__tests__/audit-metadata-builder.spec.ts
 src/modules/audit/__tests__/audit.service.attribution.spec.ts
 src/modules/automation/__tests__/all-passive-case-automation-stop.spec.ts
 src/modules/automation/__tests__/automation-tenant-guard-propagation.spec.ts
 src/modules/automation/__tests__/automation-manual-http-errors.spec.ts
+src/modules/automation/__tests__/case-finalization-closed.static.spec.ts
 src/modules/automation/__tests__/enforcement-action-guarded-write-path.spec.ts
 src/modules/automation/__tests__/enforcement-action-guarded-write-path.static-guard.spec.ts
 src/modules/automation/__tests__/enforcement-action-passivation-guard.spec.ts
@@ -226,11 +229,14 @@ src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.spe
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.static-guard.spec.ts
 src/modules/case-balance/__tests__/advance-sufficiency.spec.ts
 src/modules/case-balance/__tests__/case-balance-tenant-isolation.spec.ts
+src/modules/case-balance/__tests__/case-receipt.static.spec.ts
 src/modules/case-balance/__tests__/f03-balance-read.spec.ts
 # FINAL-R01 K-1/K-2/K-3: kisitli profilde salt okunur iliskilere yazan uclarin koruma bagi (metadata + gercek koruma).
 src/common/f03-read-guard-wiring.spec.ts
 # K-EK-12: kisitli profilde varsayilan ret (belgeli izin matrisi <-> gercek rotalar; HTTP sirasi).
 src/common/f03-write-matrix.spec.ts
+src/common/f03-release-rights.spec.ts
+src/common/eski-surum-kapisi.spec.ts
 src/common/f03-write-matrix.http.spec.ts
 # K-EK-13: kisitli profil, veritabanindaki f03_guard islevi olmadan acilmaz ve nedenini yazar.
 src/common/f03-startup-check.spec.ts
@@ -249,6 +255,8 @@ src/modules/debtor/case-debtor-aval-beneficiary.spec.ts
 src/modules/debtor/case-debtor.service.spec.ts
 src/modules/debtor/debtor-identity-format.spec.ts
 src/modules/debtor/ihbarname-summary.tenant-boundary.spec.ts
+src/modules/debtor/garnishment-notice-period.spec.ts
+src/modules/task/__tests__/reminder-source.spec.ts
 # K-EK-23: borcluya SMS / e-posta canli kipte sahte "gonderildi" kaydi uretmez
 src/modules/debtor/__tests__/debtor-communication-no-fake-success.spec.ts
 src/modules/debtor/quick-note-passive-writer.spec.ts
@@ -287,7 +295,9 @@ src/modules/document/__tests__/document-creditor-address.spec.ts
 #
 #   C2-I08 E2 — document-template alacakli adresi kanonik resolver'dan (parity)
 src/modules/document/__tests__/document-template-creditor-resolver-e2.spec.ts
+src/modules/document/__tests__/document-template-preview-gate.http.spec.ts
 src/modules/document/__tests__/document-fail-closed-tenant.spec.ts
+src/modules/document/__tests__/garnishment-notice-layout.spec.ts
 src/modules/template-engine/__tests__/template-engine-creditor-address.spec.ts
 # F08 R03 PR-8: alacakli adres satirinda il / ilce bir kez (PDF + Word; saf, DB yok)
 # FINAL-R03 F08 EK-4: vergi dairesi bos tuzel kiside satira ilce basilmaz, yalniz vergi numarasi (ayni spec)
@@ -308,6 +318,8 @@ src/modules/error-log/__tests__/public-intake-token-log-redaction.spec.ts
 src/modules/error-log/__tests__/resolve-error-log.dto.spec.ts
 src/modules/error-log/__tests__/server-log.builder.spec.ts
 src/modules/esign/__tests__/esign-h2a-containment.spec.ts
+# R06j: saglayici yokken imza / durum / dogrulama uydurulmaz (HTTP, DB yok)
+src/modules/esign/__tests__/esign-no-fabricated-signature.http.spec.ts
 # R04 CodeQL js/request-forgery: islem numarasi saglayici adresinde tek yol parcasi (fetch taklit; ag yok)
 src/modules/esign/__tests__/esign-status-url-segment.spec.ts
 src/modules/esign/__tests__/esign-tenant-write-population.spec.ts
@@ -315,9 +327,11 @@ src/modules/interest-engine/__tests__/golden-fixture-matrix.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.static.spec.ts
 src/modules/interest-engine/__tests__/scenario-evidence.spec.ts
 src/modules/interest-engine/__tests__/scenario-materializer.static.spec.ts
+src/modules/interest-engine/__tests__/timed-record-turkey-day.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/payment-mapper.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-principal-free.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance.service.spec.ts
+src/modules/legal-deadline/__tests__/execution-period-r06g.spec.ts
 src/modules/legal-deadline/__tests__/legal-deadline-legacy-path-containment.static-guard.spec.ts
 src/modules/legal-deadline/__tests__/legal-deadline.service.spec.ts
 src/modules/legal-deadline/__tests__/legal-period-calculation.service.spec.ts
@@ -331,6 +345,7 @@ src/modules/legal-time-shadow/__tests__/legal-time-shadow.controller.spec.ts
 src/modules/legal-time-shadow/__tests__/legal-time-shadow.service.spec.ts
 src/modules/notification/notification.service.tenant-boundary.spec.ts
 src/modules/pdf/__tests__/pdf-takip-talebi-authz.spec.ts
+src/modules/pdf/__tests__/pdf-footer-pages.spec.ts
 src/modules/policy-engine/__tests__/case-policy-engine.spec.ts
 # Asamadan bagimsiz eylem kilidi (owner karari 8): GERCEK CasePolicyEngine + StateMachineService (veri erisimi, olgu deposu ve karar gunlugu
 #   sahte; kapi denetleyicisi YALNIZ kapali / arsiv / bayat-olgu testlerinde gercek, matris testlerinde saplama). 48 eylem x 13 asama beklenen
@@ -345,6 +360,15 @@ src/modules/summary-engine/__tests__/allocate-payment-ledger-in-tx.spec.ts
 src/modules/summary-engine/__tests__/allocation-authority.static-guard.spec.ts
 src/modules/summary-engine/__tests__/allocation-drift-baseline.spec.ts
 src/modules/template-engine/__tests__/template-artifact-tenant-scope.spec.ts
+# R06b YR-1 / YR-1b / S18-e: belge icin zorunlu bilgi denetimi (saf yardimci)
+src/modules/template-engine/__tests__/case-document-requirements.spec.ts
+src/modules/template-engine/__tests__/interest-rate-gate.spec.ts
+src/modules/template-engine/__tests__/kambiyo-text-gate.spec.ts
+src/modules/template-engine/__tests__/belge-tarafi-ve-tutar-yazisi.spec.ts
+src/modules/template-engine/__tests__/check-complaint-gate.spec.ts
+src/modules/template-engine/__tests__/split-interest-sentence.spec.ts
+src/modules/template-engine/__tests__/document-text-registry.spec.ts
+src/modules/template-engine/__tests__/takip-talebi-interest-parity.spec.ts
 # CLIENT-ARC-07-OFFICIAL-CONSUMER-ADAPTER-I07 discovery: four sibling template-engine
 # specs existed and passed locally but were never referenced by any CI manifest or
 # ci.yml (narrow-allowlist stale-test gap). This adds no new test behavior; all four
@@ -354,9 +378,20 @@ src/modules/template-engine/__tests__/template-artifact-tenant-scope.spec.ts
 src/modules/template-engine/__tests__/template-engine-claim-item-guard.spec.ts
 src/modules/template-engine/__tests__/template-engine-endorsers-compat.spec.ts
 src/modules/template-engine/__tests__/template-engine-multi-instrument.spec.ts
+src/modules/template-engine/__tests__/word-alacak-satirlari.spec.ts
+src/modules/template-engine/__tests__/recorded-interest-period.spec.ts
+src/modules/template-engine/__tests__/interest-description-days.spec.ts
 src/modules/template-engine/__tests__/template-engine-passive-policy.spec.ts
 # K3-L Faz 2 (owner GO 2026-09-29 §5): şablon seçimi takip yolu + belge türü, kalem filtresi/toplamlar, çok borçlu,
 # rol/unvan, DocumentArtifact + denetim, istemci önizlemesi TASLAK; controller PII-log statik guard'ı.
+src/modules/template-engine/__tests__/payment-order-notice.spec.ts
+src/modules/template-engine/__tests__/payment-order-parity.spec.ts
+src/modules/template-engine/__tests__/last-filing-request.spec.ts
+src/modules/template-engine/__tests__/accrued-interest.spec.ts
+src/modules/template-engine/__tests__/card-claim-conflict.spec.ts
+src/modules/template-engine/__tests__/pledge-documents.spec.ts
+src/modules/template-engine/__tests__/official-notice-texts.spec.ts
+src/modules/template-engine/__tests__/template-leftover-marks.spec.ts
 src/modules/template-engine/__tests__/template-engine-proceeding-selection.spec.ts
 src/modules/template-engine/__tests__/template-engine-controller-no-pii-log.static.spec.ts
 # F02-D-2 dilim 2 (30.10.2026): template-engine VIEWER saf uretim POST bekcisi (controller + servis kaynagi; DB/HTTP yok)
@@ -374,8 +409,11 @@ src/modules/validation-gate/__tests__/validation-gate-authz-tenant.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-classifier.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.report-hardening.spec.ts
 src/scripts/__tests__/enforcement-action-backfill-profiler.static-purity.spec.ts
+src/scripts/__tests__/live-impact-count.spec.ts
 # K-EK-25: dogrulanmis geri yukleme betigi yalniz yerel tek kullanimlik sunucuda calisir (veritabani gerekmez).
 src/scripts/__tests__/verified-restore.spec.ts
+src/common/__tests__/excel-reader.spec.ts
+src/common/__tests__/excel-import-delete-order.spec.ts
 
 # ── GH-04 BATCH A — Priority 0 (guvenlik / tenant sinir / yetkilendirme) ──
 # Bu spec'ler daha once hicbir CI step'ine bagli degildi. Admission oncesi
@@ -383,6 +421,7 @@ src/scripts/__tests__/verified-restore.spec.ts
 # yazmadiklari ve askida kalmadiklari teyit edildi.
 src/modules/bank/__tests__/settlement-verifier-authorization.service.spec.ts
 src/modules/calc-preview/__tests__/calc-preview-trace-security.spec.ts
+src/modules/calc-preview/__tests__/calc-preview-tariff-missing.spec.ts
 src/modules/calc-preview/cache/versioned-cache.lifecycle.spec.ts
 src/modules/calc-preview/diagnostics/__tests__/diagnostics-rate-limit.guard.spec.ts
 src/modules/calc-preview/diagnostics/__tests__/diagnostics-rbac.guard.spec.ts
@@ -444,6 +483,9 @@ src/scripts/__tests__/adr014-session-observation-facts.security.spec.ts
 src/modules/report/__tests__/pre-haciz-risk-distribution.spec.ts
 src/modules/report/__tests__/dashboard-risk-summary.spec.ts
 src/modules/report/__tests__/report-passive-policy.spec.ts
+src/modules/report/__tests__/report-engine-totals.spec.ts
+src/modules/report/__tests__/report-interest.spec.ts
+src/modules/report/__tests__/debt-change.spec.ts
 src/modules/report/__tests__/report-person-filter-g5a.spec.ts
 src/modules/report/__tests__/report-personel-real-person-g5b.spec.ts
 src/modules/report/__tests__/report-warn-only.spec.ts
@@ -560,9 +602,16 @@ src/common/__tests__/test-db-env.spec.ts
 src/common/__tests__/upload-file.interceptor.http.spec.ts
 src/modules/address-task/utils/address-normalizer.spec.ts
 # R04 CodeQL js/reflected-xss: AI taslak indirmesi ek dosya + nosniff (yalniz sentetik HTTP; DB / dis cagri yok)
+src/modules/ai/ai-document-interest-amount.spec.ts
 src/modules/ai/ai-document-download-content-safety.http.spec.ts
+src/modules/ai/ai-document-template.http.spec.ts
+src/modules/ai/ai.controller.batch-suggest.spec.ts
+# Rota taramasında 500 dönen uçlar: hatalı girdi 400, olmayan kural 404 (gerçek HTTP; servisler taklit).
+src/common/__tests__/bad-input-not-500.http.spec.ts
 src/modules/ai/ai.service.collection-status.spec.ts
+src/modules/ai/ai.service.engine-remaining.spec.ts
 src/modules/automation/__tests__/automation.service.spec.ts
+src/modules/automation/__tests__/waiting-response-reason.spec.ts
 src/modules/automation/__tests__/poa-expiry-delivery.service.spec.ts
 src/modules/automation/__tests__/rfa007-enforcement-guard.spec.ts
 src/modules/automation/automation.service.collection-status.spec.ts
@@ -759,6 +808,9 @@ src/modules/debtor/__tests__/debtor-update-duplicate-guard.spec.ts
 src/modules/debtor/debtor.service.risk-very-high-mapping.spec.ts
 src/modules/document/__tests__/document-passive-policy.spec.ts
 src/modules/greeting/__tests__/greeting-schedule.spec.ts
+src/modules/greeting/__tests__/business-calendar-boundary.static.spec.ts
+src/modules/greeting/__tests__/business-calendar.spec.ts
+src/modules/greeting/__tests__/default-special-days.spec.ts
 src/modules/greeting/__tests__/turkey-business-days.spec.ts
 src/modules/interest-engine/__tests__/calculate-determinism.characterization.spec.ts
 src/modules/interest-engine/__tests__/cek-tazminat.characterization.spec.ts
@@ -769,6 +821,8 @@ src/modules/interest-engine/__tests__/interest-engine.controller.case-balance.sp
 src/modules/interest-engine/__tests__/interest-engine.pr4-interest-base.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.pr5-enforcement-date.spec.ts
 src/modules/interest-engine/__tests__/interest-engine.property.spec.ts
+src/modules/interest-engine/__tests__/interest-preview-periods.spec.ts
+src/modules/interest-engine/supported-types/__tests__/interest-type-catalog.spec.ts
 src/modules/interest-engine/__tests__/kvkk-audit.spec.ts
 src/modules/interest-engine/__tests__/mese-comparison.spec.ts
 src/modules/interest-engine/__tests__/operational.spec.ts
@@ -783,6 +837,8 @@ src/modules/interest-engine/__tests__/sprint-5.spec.ts
 src/modules/interest-engine/__tests__/strategy.spec.ts
 src/modules/interest-engine/allocation/__tests__/allocation-engine.characterization.spec.ts
 src/modules/interest-engine/allocation/__tests__/allocation-engine.p0-order.spec.ts
+src/modules/interest-engine/allocation/__tests__/tbk102-debt-order.spec.ts
+src/modules/case-security-deposit/__tests__/security-deposit-text.spec.ts
 src/modules/interest-engine/allocation/__tests__/minor-unit.spec.ts
 src/modules/interest-engine/allocation/__tests__/tbk100-allocator.characterization.spec.ts
 src/modules/interest-engine/allocation/__tests__/tbk100-allocator.p0-order.spec.ts
@@ -790,9 +846,11 @@ src/modules/interest-engine/assembler/__tests__/claim-bucket-assembler.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/currency-grouper.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/rate-requirements.spec.ts
 src/modules/interest-engine/calc-prep/__tests__/rate-coverage.spec.ts
+src/modules/interest-engine/calc-prep/__tests__/rate-line.spec.ts
 src/modules/interest-engine/classification/__tests__/claim-item-classifier.spec.ts
 # Yargilama Gideri turu (owner 12.11.2026 GO-COMPLETE P02): kayit / motor (TEBLIGAT_MASRAFI degil) / TBK 100 / faiz varsayilani UNKNOWN / ozet / belge + eski turler AYNEN.
 src/modules/interest-engine/classification/__tests__/yargilama-gideri-type.spec.ts
+src/modules/interest-engine/engine-account/__tests__/engine-account.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/apply-allocation-core.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/canonical-snapshot-validator.spec.ts
 src/modules/interest-engine/legal-application-plan/__tests__/i06-writer-compatibility-contract.spec.ts
@@ -801,6 +859,23 @@ src/modules/interest-engine/legal-application-plan/__tests__/legal-application-p
 src/modules/interest-engine/legal-application-plan/__tests__/plan-fingerprint.spec.ts
 src/modules/interest-engine/mapping/__tests__/interest-type-bridge.spec.ts
 src/modules/interest-engine/orchestration/__tests__/canonical-summary-rows.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-interest-type-choice.spec.ts
+src/modules/exchange-rate/__tests__/exchange-rate-unit.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-consistent-read.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-fee-buckets.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-fx-claim.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-legal-warnings.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-negotiable-instrument.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-recorded-interest.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-rate-schedule.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-akdi-donem.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-faiz-secimi.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-kanuni-faiz-gecis.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-tl-mevduat.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-ttk1530-kosul.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.spec.ts
+src/modules/interest-engine/orchestration/__tests__/faiz-referans.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-principal-scope.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-display.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-explainability.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-fee-projection.spec.ts
@@ -808,7 +883,11 @@ src/modules/interest-engine/orchestration/__tests__/case-balance-rate-coverage.s
 src/modules/interest-engine/orchestration/__tests__/case-balance-asof-gross-received.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-currency-order-determinism.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-receipts-kp7.spec.ts
+src/common/__tests__/impossible-calendar-day.spec.ts
 src/common/turkey-calendar.spec.ts
+src/common/__tests__/turkey-calendar-year-turn.spec.ts
+src/common/__tests__/turkey-process-clock.spec.ts
+src/modules/calendar/calendar-upcoming-today.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-kp2-case-interest-type.spec.ts
 src/modules/interest-engine/orchestration/__tests__/case-balance-snapshot-readiness.spec.ts
 src/modules/interest-engine/segments/__tests__/day-count-calculator.characterization.spec.ts
@@ -835,17 +914,22 @@ src/modules/policy-engine/diagnostics/__tests__/k1-reviewed-linkage.core.spec.ts
 src/modules/policy-engine/fact-store/__tests__/fact-store-archived.spec.ts
 src/modules/policy-engine/fact-store/fact-store.service.collection-status.spec.ts
 src/modules/policy-engine/state-machine/__tests__/state-machine.approve-expense.spec.ts
+src/modules/policy-engine/state-machine/__tests__/stage-name-mapping.spec.ts
+src/modules/risk/risk-score-uncomputed-debt.spec.ts
 src/modules/risk/risk.service.collection-status.spec.ts
 src/modules/summary-engine/__tests__/allocation-evidence-qualification.spec.ts
 src/modules/summary-engine/__tests__/allocation-representative-replay-adapter.spec.ts
 src/modules/summary-engine/__tests__/classification-pr-ao-3.spec.ts
 src/modules/summary-engine/__tests__/summary-engine-demanded-amount-approval.spec.ts
+# Özet motorunun faiz, toplam ve kalan borç satırları motor hesabından
+src/modules/summary-engine/__tests__/summary-engine-engine-totals.spec.ts
 src/modules/summary-engine/__tests__/summary-engine-secondary-payment-path.spec.ts
 src/modules/summary-engine/__tests__/summary-engine.allocation-divergence.spec.ts
 src/modules/summary-engine/__tests__/tax-parent-category.spec.ts
 src/modules/task/__tests__/task-include.spec.ts
 src/modules/task/__tests__/task.service.spec.ts
 src/modules/task/__tests__/task-view-scope.spec.ts
+src/modules/task/__tests__/limitation-task-writers.static.spec.ts
 src/modules/task/__tests__/task-history.spec.ts
 src/modules/task/__tests__/manual-leave-confirmation.spec.ts
 src/modules/task/__tests__/task-review.spec.ts
@@ -963,7 +1047,10 @@ src/modules/policy-engine/__tests__/kvkk-compliance.spec.ts
 #   (servis baglantisi; saf yardimci testleri ve belge govdesi karakterizasyonu gecer). Kardes template-engine spec'leri
 #   bu manifestte.
 src/modules/template-engine/__tests__/template-totals-currency.spec.ts
+src/modules/template-engine/__tests__/item-interest-demands.spec.ts
+src/modules/template-engine/__tests__/uyap-line-rates.spec.ts
 
 # F02-K1 baslatici dinleyici sozlesmesi (start-api / start-web / host pin): LISTENER sinifi + port + adres ailesi + sahip pid; sorgu hatasi BELIRSIZ;
 #   belirsizlik tek basina cocugu sonlandirmaz; kaynak = kurulu uclu. Gercek fonksiyonlar + gercek node cocugu, izole dizin; tek golge ham Windows sorgusu. pwsh yoksa DUSER.
 src/scripts/__tests__/ops-runtime-launcher-listener-contract.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06i-elle-oran-bandi.spec.ts

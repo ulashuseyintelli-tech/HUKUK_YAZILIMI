@@ -20,6 +20,10 @@ import { AutomationModule } from '../../automation/automation.module';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Elle ve paket masraf talebi — İSTEK ANAHTARI (F06 R03 PR-1). GERÇEK HTTP + disposable PostgreSQL, sentetik veri.
@@ -96,6 +100,13 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `admin-ueik-b-${suffix}@example.test`, name: 'adminb', surname: 'UEIK', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UEIK müvekkil', displayName: 'UEIK müvekkil' } })).id;
     secondClientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UEIK ikinci', displayName: 'UEIK ikinci' } })).id;
+    // Soru 17 (B): aktörler iki müvekkili de görür; ret yalnız rol, büro ya da anahtar kuralındandır
+    for (const [office, actor] of [[tenantId, adminId], [tenantId, viewerId], [otherTenantId, otherAdminId]]) await grantClientFinance(prisma, office, actor, clientId, secondClientId);
+
+    // Büronun paketleri: öneri denetimi tarifede olmayan kalemi pakette arar
+    for (const code of [`UEIK-SENTETIK-${suffix}`, `UEIK-BASKA-${suffix}`]) {
+      await prisma.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket', items: { create: [{ itemCode: 'DIGER', label: 'Sentetik diğer', defaultAmount: 40, sortOrder: 1 }] } } });
+    }
 
     caseId = await openCase('tek');
     twoCreditorCaseId = await openCase('cift');
@@ -106,6 +117,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     await app?.close();
     for (const id of [tenantId, otherTenantId]) {
       await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await prisma.costPackage.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
       await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -152,7 +164,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
     clientId,
     packageCode: `UEIK-SENTETIK-${suffix}`,
     items: [
-      { itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 100, finalAmount: 110 },
+      { itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 300, finalAmount: 110 },
       { itemCode: 'DIGER', label: 'Sentetik diğer', suggestedAmount: 40, finalAmount: 40 },
     ],
     dueDate: '2026-03-01',
@@ -254,6 +266,23 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
       const after = await footprint();
       expect(delta(after, before)).toEqual({ count: 0, items: 0, journals: 0, credits: 0 });
       expect(await prisma.expenseRequest.count({ where: { tenantId, idempotencyKey: key } })).toBe(1);
+    });
+
+    it('KURUŞ: ikiden çok ondalık haneli ya da sınırı aşan kalem 400 alır, kayıt yazılmaz; toplam kaydedilen kalemlerin tam toplamıdır', async () => {
+      const before = await footprint();
+      const line = (amount: number) => ({ type: 'DIGER', description: 'Sentetik kalem', amount });
+      for (const items of [Array.from({ length: 5 }, () => line(1.234)), [line(100), line(0.001)], [line(10_000_000_000_000)], [line(9_999_999_999_999), line(9_999_999_999_999)]]) {
+        const res = await manual(manualBody({ idempotencyKey: newKey('kurus-ret'), items }));
+        expect([res.status, res.body.code]).toEqual([400, 'EXPENSE_ITEM_AMOUNT_INVALID']);
+        expect(res.body.message).toMatch(/iki ondalık/);
+      }
+      expect(delta(await footprint(), before)).toEqual({ count: 0, items: 0, journals: 0, credits: 0 });
+
+      const res = await manual(manualBody({ idempotencyKey: newKey('kurus'), paidByLawyer: true, items: [line(0.1), line(0.2)] }));
+      expect(res.status).toBe(201);
+      const row = await prisma.expenseRequest.findUniqueOrThrow({ where: { id: res.body.id }, include: { requestItems: true } });
+      expect([row.totalAmount.toString(), row.requestItems.map((item) => item.finalAmount.toString()).sort()]).toEqual(['0.3', ['0.1', '0.2']]);
+      expect((await prisma.expenseAuditLog.findFirstOrThrow({ where: { expenseRequestId: row.id, action: 'CREATED' } })).details).toMatchObject({ totalAmount: 0.3 });
     });
 
     it('KALEM SIRASI: aynı kalemlerin sırası değişse de aynı işlemdir (kanonik sıra) → tekrar', async () => {
@@ -391,7 +420,7 @@ describeWithDisposableDb('Elle ve paket masraf talebi istek anahtarı — tekrar
 
       const attempts = await Promise.all([
         fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, packageCode: `UEIK-BASKA-${suffix}` })),
-        fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 100, finalAmount: 111 }, { itemCode: 'DIGER', label: 'Sentetik diğer', suggestedAmount: 40, finalAmount: 40 }] })),
+        fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, items: [{ itemCode: 'TEBLIGAT_GIDERI', label: 'Sentetik tebligat', suggestedAmount: 300, finalAmount: 111 }, { itemCode: 'DIGER', label: 'Sentetik diğer', suggestedAmount: 40, finalAmount: 40 }] })),
         fromPackage(packageBody({ caseId: twoCreditorCaseId, idempotencyKey: key, clientId: secondClientId })),
         manual(manualBody({ caseId: twoCreditorCaseId, idempotencyKey: key })),
       ]);

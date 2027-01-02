@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CaseBalanceService } from '../case-balance.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 import { withOwnerReads } from './owner-reads.fixture';
 
 const D = (value: number | string) => new Prisma.Decimal(value);
@@ -21,7 +22,8 @@ function buildHarness(options: { balance?: Prisma.Decimal } = {}) {
   };
   const prisma = {
     case: {
-      findFirst: jest.fn().mockResolvedValue({ id: balance.caseId }),
+      // Gider yalnız müvekkili bağlı dosyada yazılır (R06b A4).
+      findFirst: jest.fn().mockResolvedValue({ id: balance.caseId, clientId: 'client-1' }),
     },
     caseBalance: {
       findUnique: jest.fn().mockResolvedValue(balance),
@@ -44,6 +46,7 @@ function buildHarness(options: { balance?: Prisma.Decimal } = {}) {
   Object.assign(tx, { user: { findFirst: jest.fn().mockResolvedValue({role:'USER',lawyer:{tenantId:'tenant-1',isActive:true,lawyerRank:'PARTNER'},staffMember:null}) }, case: prisma.case, $executeRaw: jest.fn().mockResolvedValue(1) });
   Object.assign(tx.caseBalance, { findUnique: prisma.caseBalance.findUnique, create: prisma.caseBalance.create });
   withOwnerReads(tx);
+  withFakeFinance(tx, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'], 'user-2': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
   const service = new CaseBalanceService(prisma as never, journalWriter as never);
 
   return { balance, tx, prisma, journalWriter, service };
@@ -118,10 +121,10 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
         await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1', 'k')).resolves.toMatchObject({ success: true, ledgerId: 'bl-keyed' });
         const data = h.tx.balanceLedger.create.mock.calls[0][0].data;
         expect(data.postingKey).toBe('advance-debit|k'); expect(data.entryKind).toBeUndefined(); expect(data.amount).toBe(-100);
-        // Kilit sırası kredi ile aynı: yetki → anahtar kilidi → dosya para birimi kilidi.
+        // Kilit sırası kredi ile aynı: müvekkil mali izni (soru 17-B) → yetki → anahtar kilidi → dosya para birimi kilidi.
         const locks = ((h.tx as any).$executeRaw as jest.Mock).mock.calls.map(call => String(call[1]));
-        expect(locks).toEqual(['advance-debit-key|tenant-1|advance-debit|k', 'advance-currency|tenant-1|case-1']);
-        expect(((h.tx as any).user.findFirst as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(((h.tx as any).$executeRaw as jest.Mock).mock.invocationCallOrder[0]);
+        expect(locks).toEqual(['finance-authority:tenant-1', 'advance-debit-key|tenant-1|advance-debit|k', 'advance-currency|tenant-1|case-1']);
+        expect(((h.tx as any).user.findFirst as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(((h.tx as any).$executeRaw as jest.Mock).mock.invocationCallOrder[1]);
         expect(h.journalWriter.write).toHaveBeenCalledTimes(1);
       });
       it('keeps the legacy keyless debit unchanged: no key lookup, no posting key', async () => {
@@ -130,7 +133,7 @@ describe('CaseBalanceService ACCT-1D-1 BalanceLedger journal wiring', () => {
         await expect(h.service.debit('tenant-1', 'case-1', dto, 'user-1')).resolves.toMatchObject({ success: true, ledgerId: 'bl-legacy' });
         expect(h.tx.balanceLedger.findUnique).not.toHaveBeenCalled();
         expect('postingKey' in h.tx.balanceLedger.create.mock.calls[0][0].data).toBe(false);
-        expect(((h.tx as any).$executeRaw as jest.Mock).mock.calls.map(call => String(call[1]))).toEqual(['advance-currency|tenant-1|case-1']);
+        expect(((h.tx as any).$executeRaw as jest.Mock).mock.calls.map(call => String(call[1]))).toEqual(['finance-authority:tenant-1', 'advance-currency|tenant-1|case-1']);
       });
     });
     it.each([0,-1,NaN,Infinity,1.001,10000000000000])('rejects invalid direct monetary input %s', async amount => {

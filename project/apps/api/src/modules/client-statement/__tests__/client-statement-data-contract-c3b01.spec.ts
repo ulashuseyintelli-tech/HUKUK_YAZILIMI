@@ -34,6 +34,9 @@ import {
 } from '../client-statement-interest-projection';
 import { ClientStatementService } from '../client-statement.service';
 
+// YR-4b: tahsilat ayrımının ölçümü kendi veritabanı testindedir; bu taklit dünya kayıtlarının ayrımı doğrulanmış sayılır.
+jest.mock('../client-statement-collection-split', () => ({ ...jest.requireActual('../client-statement-collection-split'), statementSplitVerified: async () => true }));
+
 const D = (n: number) => new Prisma.Decimal(n);
 const TENANT = 'tenant-1';
 const OTHER_TENANT = 'tenant-2';
@@ -56,6 +59,7 @@ export const C3_RENDER_FORBIDDEN_LINE_FIELDS = [
 
 const buildPrisma = () => ({
   case: { findFirst: jest.fn().mockResolvedValue({ id: CASE_A, clientId: CLIENT, caseClients: [], expenseRequests: [] }) }, // Y-77: başka müvekkil izi yok
+  collection: { findFirst: async () => null },
   client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT }) },
   caseClient: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
   caseBalance: { findFirst: jest.fn().mockResolvedValue({ id: 'cb-1' }) },
@@ -70,6 +74,7 @@ const buildPrisma = () => ({
   collectionDisposition: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) },
   collectionDispositionLine: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
   ledgerAllocation: { findMany: jest.fn().mockResolvedValue([]) },
+  accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
   clientPayout: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), groupBy: jest.fn().mockResolvedValue([]) },
   clientOffset: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) },
   clientStatement: {

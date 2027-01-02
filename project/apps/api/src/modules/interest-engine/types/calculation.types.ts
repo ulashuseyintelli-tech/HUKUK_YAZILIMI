@@ -6,7 +6,7 @@
  * - Tüm parametreler açık
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { createHash } from 'crypto';
 import {
   Currency,
@@ -264,6 +264,16 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
         fixedRate: c.fixedRate,
         costs: normMap(c.costs),
         ancillaries: normMap(c.ancillaries),
+        // Yokken undefined → JSON'dan düşer; bu alanları taşımayan eski girdinin özeti değişmez
+        ibrazTarihi: c.ibrazTarihi,
+        priorityDate: c.priorityDate,
+        endDate: c.endDate,
+        nonAccruing: c.nonAccruing,
+        component: c.component,
+        componentCode: c.componentCode,
+        bornOn: c.bornOn,
+        sequence: c.sequence,
+        rateSchedule: c.rateSchedule && [...c.rateSchedule].sort((a, b) => a.id.localeCompare(b.id)),
       })),
     payments: request.payments
       ? [...request.payments]
@@ -273,6 +283,11 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
             date: p.date,
             amount: p.amount,
             currency: p.currency,
+            recordedAt: p.recordedAt,
+            firstDebt: p.firstDebt,
+            appliesTo: p.appliesTo,
+            laterFees: p.laterFees,
+            overpaid: p.overpaid,
           }))
       : undefined,
     asOfDate: request.asOfDate,

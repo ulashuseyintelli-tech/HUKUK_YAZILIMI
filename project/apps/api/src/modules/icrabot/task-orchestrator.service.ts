@@ -1,3 +1,4 @@
+import { turkeyDayStart } from '@/common/turkey-calendar';
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { writeCaseInOrder } from '@/common/case-task-order';
@@ -454,8 +455,7 @@ export class TaskOrchestratorService {
       throw new ForbiddenException('Tenant context required');
     }
     const where = { tenantId };
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = turkeyDayStart();
 
     const [pending, queued, running, needsApproval, failed, completedToday] = await Promise.all([
       this.prisma.botTask.count({ where: { ...where, status: 'PENDING' } }),

@@ -40,11 +40,11 @@ describe("ResponsibilityAtPanel (read-only temporal panel)", () => {
     apiGet.mockResolvedValue({ data: { data: [] } });
   });
 
-  it("EVENT_CONFIRMED → 'Audit kaydıyla doğrulandı' etiketi görünür", async () => {
+  it("EVENT_CONFIRMED → 'Değişiklik kaydıyla doğrulandı' etiketi görünür", async () => {
     getResp.mockResolvedValue(result());
     render(<ResponsibilityAtPanel caseId="c1" />);
     await waitFor(() => expect(getResp).toHaveBeenCalled());
-    const labels = await screen.findAllByText("Audit kaydıyla doğrulandı");
+    const labels = await screen.findAllByText("Değişiklik kaydıyla doğrulandı");
     expect(labels.length).toBeGreaterThanOrEqual(1);
     // Kanonik alan başlıkları
     expect(screen.getByText("Dosya Operasyon Sorumlusu")).toBeTruthy();

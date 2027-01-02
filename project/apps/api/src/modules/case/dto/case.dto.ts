@@ -1,9 +1,10 @@
+import { NAFAKA_PERIOD_KEY } from '../nafaka-period';
+import { CommissionBasis } from '../../claim-item/commission-basis';
 import {
   IsString,
   IsOptional,
   IsEnum,
   IsNumber,
-  IsDateString,
   IsArray,
   ValidateNested,
   IsBoolean,
@@ -19,7 +20,11 @@ import {
 import { Type } from "class-transformer";
 import { DebtorType, DocumentSourceType, InterestAccrualStatus, InterestTypeCode } from "@prisma/client";
 import { AttorneyFeeBasis } from "../../claim-item/attorney-fee-basis";
-import { IsClaimDescription } from "../../claim-item/claim-description.validator";
+import { FX_CLAIM_FORMS, FX_RATE_TYPES, type FxClaimForm, type FxRateType } from "../fx-claim/fx-claim";
+import { IsClaimDescription, IsClaimDescriptionLength } from "../../claim-item/claim-description.validator";
+import { IsKurusAmount } from "../../claim-item/claim-amount.validator";
+import { IsIsoCalendarDay, IsIsoCalendarDayAsWritten } from "../../../common/calendar-day.validator";
+import { ClaimRateRowDto, Ttk1530TermsDto } from "../../claim-item/dto/claim-item.dto";
 
 export enum CaseType {
   GENERAL_EXECUTION = "GENERAL_EXECUTION",
@@ -159,8 +164,8 @@ export class CaseDebtorDto {
   debtorId: string;
 
   /**
-   * Borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası (FINAL R04 8-A).
-   * Görünen borçluda verilirse kullanılmaz; sihirbaz, borçlu gönderimden önce kapsam dışına çıkmış olabileceği için her zaman yollar.
+   * Yalnız kimlik başvurusunda (`kimlik-ref:…`) okunur: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası. Görünmeyen borçluyu
+   * bağlatmaz (R06b S25).
    */
   @IsString()
   @IsOptional()
@@ -195,6 +200,15 @@ export class CaseDebtorDto {
   @IsIn(["USER"])
   @IsOptional()
   selectedAddressSource?: "USER";
+
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
 
   @IsBoolean()
   @IsOptional()
@@ -301,14 +315,16 @@ export class DueDto {
   type: DueType;
 
   @IsClaimDescription()
+  @IsClaimDescriptionLength()
   @IsString()
   @IsOptional()
   description?: string;
 
+  @IsKurusAmount()
   @IsNumber()
   amount: number;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   dueDate: string;
 
   @IsEnum(InterestType)
@@ -331,11 +347,11 @@ export class DueDto {
   @IsOptional()
   noInterestReason?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   interestStartDate?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   interestEndDate?: string;
 
@@ -344,6 +360,17 @@ export class DueDto {
   @IsEnum(AttorneyFeeBasis)
   @IsOptional()
   attorneyFeeBasis?: AttorneyFeeBasis;
+
+  // S25: komisyonun hukuki dayanağı. Yalnız KOMISYON; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsEnum(CommissionBasis)
+  @IsOptional()
+  commissionBasis?: CommissionBasis;
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsString()
+  @Matches(NAFAKA_PERIOD_KEY, { message: 'Nafaka ayı ya da türü geçersiz' })
+  @IsOptional()
+  nafakaPeriodKey?: string;
 
   @IsNumber()
   @IsOptional()
@@ -385,25 +412,25 @@ export class DueDto {
   @IsOptional()
   ilamKararNo?: string; // → referenceNo birleşik + metadata.ilam.kararNo
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   davaTarihi?: string; // → metadata.ilam.davaTarihi (faiz motoru DEĞİŞMEZ; yalnız kayıt)
 
   // İlamın kesinleşme tarihi → metadata.ilam.kesinlesmeTarihi. YALNIZ kayıt: faiz başlangıcı bu alandan TÜRETİLMEZ;
   // faiz başlangıcı ve dayanağı ayrıca ve açıkça beyan edilir (açılışta `openingClaimRequests`).
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   ilamKesinlesmeTarihi?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   issueDate?: string; // FATURA/İLAM düzenleme tarihi → ClaimItem.issueDate (tipli kolon)
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   kiraDonemBaslangic?: string; // → metadata.kira.donemBaslangic
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   kiraDonemBitis?: string; // → metadata.kira.donemBitis
 }
@@ -418,20 +445,31 @@ export class CreateDueDto extends DueDto {
   isPrimary?: boolean;
 }
 
+/** POST /cases/:id/dues/minimum-recovery: tutar istemciden alınmaz. */
+export class MinimumRecoveryRequestDto {
+  @IsString()
+  claimItemId: string;
+
+  @IsInt()
+  year: number;
+}
+
 export class UpdateDueDto {
   @IsEnum(DueType)
   @IsOptional()
   type?: DueType;
 
+  @IsClaimDescriptionLength()
   @IsString()
   @IsOptional()
   description?: string;
 
+  @IsKurusAmount()
   @IsNumber()
   @IsOptional()
   amount?: number;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   dueDate?: string;
 
@@ -459,11 +497,11 @@ export class UpdateDueDto {
   @IsOptional()
   noInterestReason?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   interestStartDate?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   interestEndDate?: string;
 
@@ -471,6 +509,17 @@ export class UpdateDueDto {
   @IsEnum(AttorneyFeeBasis)
   @IsOptional()
   attorneyFeeBasis?: AttorneyFeeBasis;
+
+  // S25: komisyonun hukuki dayanağı. Yalnız KOMISYON; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsEnum(CommissionBasis)
+  @IsOptional()
+  commissionBasis?: CommissionBasis;
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; Due'da saklanmaz, alacak kalemine taşınır.
+  @IsString()
+  @Matches(NAFAKA_PERIOD_KEY, { message: 'Nafaka ayı ya da türü geçersiz' })
+  @IsOptional()
+  nafakaPeriodKey?: string;
 
   @IsString()
   @IsOptional()
@@ -488,7 +537,7 @@ export class UpdateDueDto {
   @IsOptional()
   isFinalized?: boolean;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   finalizationDate?: string;
 
@@ -537,10 +586,11 @@ export class CaseInstrumentInputDto {
   @IsEnum(OcrInstrumentInputType)
   type: OcrInstrumentInputType;
 
+  @IsKurusAmount()
   @IsNumber()
   amount: number; // ZORUNLU — CaseInstrument.amount şema-zorunlu
 
-  @IsDateString()
+  @IsIsoCalendarDay('Düzenleme tarihi')
   issueDate: string; // YYYY-MM-DD (keşide) — CaseInstrument.issueDate şema-ZORUNLU
 
   @IsString()
@@ -549,9 +599,18 @@ export class CaseInstrumentInputDto {
   @IsEnum(Currency)
   currency: Currency; // ZORUNLU — sessiz TRY-default YOK (OCR Instrument.currency zaten zorunlu)
 
-  @IsDateString()
+  @IsIsoCalendarDay('Vade tarihi')
   @IsOptional()
-  dueDate?: string; // CEK→presentmentDate · SENET/BONO/POLICE→maturityDate (K2)
+  dueDate?: string; // SENET/BONO/POLICE→maturityDate. Çekte yazılmaz: ibraz günü vadeden türetilmez (S41)
+
+  // S41: çekin ibraz günü; yalnız dayanağıyla birlikte ve yalnız çekte (kural: caseInstrumentRejectionReason)
+  @IsIsoCalendarDay('İbraz günü')
+  @IsOptional()
+  presentmentDate?: string;
+
+  @IsString()
+  @IsOptional()
+  presentmentSource?: string;
 
   @IsString()
   @IsOptional()
@@ -596,7 +655,7 @@ export class CaseInstrumentInputDto {
 
   // Karşılıksız işareti TARİHSİZ kabul edilmez: sessizce düşürülmek yerine 400 (fail-closed)
   @ValidateIf((o) => o.isBounced === true || o.bounceDate !== undefined)
-  @IsDateString()
+  @IsIsoCalendarDay('Karşılıksız tarihi')
   bounceDate?: string;
 }
 
@@ -651,7 +710,7 @@ export class OpeningInterestAccrualDto {
   dueIndex: number;
 
   // Dayanak "takip tarihi" değilse zorunlu (sonradan düzenlemeyle aynı kural; `validateInterestAccrualState`).
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   interestStartDate?: string;
 
@@ -725,6 +784,36 @@ export class OpeningLiabilitySelectionDto {
   basisNote?: string;
 }
 
+/** Kalemin sözleşme oranı dönemleri; dosya sayfasındaki oran çizelgesiyle aynı satır ve kural. */
+export class OpeningRateScheduleDto {
+  @IsInt()
+  @Min(0)
+  dueIndex: number;
+
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ClaimRateRowDto)
+  rows: ClaimRateRowDto[];
+}
+
+/** Kalemin faiz türüne bağlı kaydı; dosya sayfasındaki "TTK 1530 koşulları" ve "İlam faizi" ile aynı kural. */
+export class OpeningInterestConditionDto {
+  @IsInt()
+  @Min(0)
+  dueIndex: number;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => Ttk1530TermsDto)
+  ttk1530Terms?: Ttk1530TermsDto;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  judgmentInterestSource?: string;
+}
+
 export class OpeningClaimDeclarationsDto {
   @IsOptional()
   @IsArray()
@@ -739,6 +828,20 @@ export class OpeningClaimDeclarationsDto {
   @ValidateNested({ each: true })
   @Type(() => OpeningLiabilitySelectionDto)
   liabilitySelections?: OpeningLiabilitySelectionDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => OpeningRateScheduleDto)
+  rateSchedules?: OpeningRateScheduleDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => OpeningInterestConditionDto)
+  interestConditions?: OpeningInterestConditionDto[];
 }
 
 export class OpeningClaimRequestsDto extends OpeningClaimDeclarationsDto {
@@ -846,7 +949,7 @@ export class CreateCaseDto {
   @IsOptional()
   interestType?: InterestType;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   interestStartDate?: string;
 
@@ -855,7 +958,7 @@ export class CreateCaseDto {
   interestDescription?: string;
 
   // Döviz Alacağı Bilgileri
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   @IsOptional()
   exchangeDate?: string;
 
@@ -863,8 +966,30 @@ export class CreateCaseDto {
   @IsOptional()
   exchangeRateType?: "TAKIP_TARIHI" | "ODEME_TARIHI";
 
+  // K-20: döviz talep biçimi. Alanların birbiriyle tutarlılığını fx-claim.ts denetler.
+  @IsIn(FX_CLAIM_FORMS)
+  @IsOptional()
+  fxClaimForm?: FxClaimForm;
+
+  @IsIn(FX_RATE_TYPES)
+  @IsOptional()
+  fxRateType?: FxRateType;
+
+  @IsNumber()
+  @IsOptional()
+  fxRate?: number;
+
+  @IsString()
+  @MaxLength(200)
+  @IsOptional()
+  fxRateSource?: string;
+
+  @IsNumber()
+  @IsOptional()
+  fxTlEquivalent?: number;
+
   // Nafaka Bilgileri
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   nafakaStartDate?: string;
 
@@ -888,7 +1013,7 @@ export class CreateCaseDto {
   @IsOptional()
   interestRate?: number;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   startDate?: string;
 
@@ -1087,17 +1212,49 @@ export class UpdateCaseDto {
   @IsOptional()
   principalAmount?: number;
 
+  // Kart ile kalem çelişkisi kartta düzeltilebilsin (soru 28-A); gönderilen tür açık seçimdir
+  @IsEnum(InterestType)
+  @IsOptional()
+  interestType?: InterestType;
+
   @IsNumber()
   @IsOptional()
   interestRate?: number;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   startDate?: string;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   @IsOptional()
   caseDate?: string;
+
+  // Döviz talebi: null alanı boşaltır (belirlenmedi)
+  @IsIsoCalendarDayAsWritten()
+  @IsOptional()
+  exchangeDate?: string | null;
+
+  // K-20: döviz talep biçimi. Alanların birbiriyle tutarlılığını fx-claim.ts denetler.
+  @IsIn(FX_CLAIM_FORMS)
+  @IsOptional()
+  fxClaimForm?: FxClaimForm | null;
+
+  @IsIn(FX_RATE_TYPES)
+  @IsOptional()
+  fxRateType?: FxRateType | null;
+
+  @IsNumber()
+  @IsOptional()
+  fxRate?: number | null;
+
+  @IsString()
+  @MaxLength(200)
+  @IsOptional()
+  fxRateSource?: string | null;
+
+  @IsNumber()
+  @IsOptional()
+  fxTlEquivalent?: number | null;
 
   @IsString()
   @IsOptional()

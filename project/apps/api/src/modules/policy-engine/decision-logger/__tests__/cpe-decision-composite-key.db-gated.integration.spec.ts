@@ -1,4 +1,6 @@
 import { PrismaClient } from '@prisma/client';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * POLICY-CPE-DECISION-COMPOSITE-KEY-P05C-P01 — disposable PostgreSQL 16 integration.
@@ -98,9 +100,25 @@ maybe('P05C-P01 — CpeDecisionLog composite key (DB)', () => {
     expect(row?.id).toBe('p05c-log-3');
   });
 
-  it('migration HIC veri yazmadi (yalnizca test verisi mevcut)', async () => {
-    const seeded = await prisma.cpeDecisionLog.count({ where: { caseId: { in: [caseId, otherCaseId] } } });
-    const total = await prisma.cpeDecisionLog.count();
-    expect(total).toBe(seeded); // migration kaynakli ek satir YOK
+  it('migration HIC veri yazmadi: yeniden calistirilinca tablonun satirlari aynen kalir', async () => {
+    // Ayni veritabaninda onceki testlerin satirlari kalabilir; toplam satir sayisi migration'i olcmez.
+    // Migration islem icinde geri alinip yeniden calistirilir, onceki ve sonraki icerik karsilastirilir, islem geri sarilir.
+    const sql = readFileSync(join(__dirname, '../../../../../prisma/migrations/20260722230000_cpe_decision_composite_reference_key/migration.sql'), 'utf8');
+    const content = `SELECT count(*)::int AS satir, md5(string_agg(t::text, '|' ORDER BY t."id")) AS ozet FROM "CpeDecisionLog" t`;
+    const index = `SELECT count(*)::int AS adet FROM pg_indexes WHERE indexname = 'CpeDecisionLog_id_caseId_key'`;
+    const olcum: Record<string, unknown> = {};
+    const geriSar = new Error('olcum bitti');
+    await expect(prisma.$transaction(async (tx) => {
+      olcum.once = await tx.$queryRawUnsafe(content);
+      await tx.$executeRawUnsafe('DROP INDEX "CpeDecisionLog_id_caseId_key" CASCADE');
+      olcum.indexKalkti = await tx.$queryRawUnsafe(index);
+      await tx.$executeRawUnsafe(sql);
+      olcum.indexKuruldu = await tx.$queryRawUnsafe(index);
+      olcum.sonra = await tx.$queryRawUnsafe(content);
+      throw geriSar;
+    })).rejects.toBe(geriSar);
+    expect([olcum.indexKalkti, olcum.indexKuruldu]).toEqual([[{ adet: 0 }], [{ adet: 1 }]]);
+    expect((olcum.once as Array<{ satir: number }>)[0].satir).toBeGreaterThanOrEqual(3);
+    expect(olcum.sonra).toEqual(olcum.once);
   });
 });

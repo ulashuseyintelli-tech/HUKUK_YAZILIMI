@@ -1,8 +1,22 @@
 import { Injectable } from "@nestjs/common";
 import { TDocumentDefinitions, Content } from "pdfmake/interfaces";
+import { isSpecialPaymentOrderPath, PAYMENT_ORDER_FORM_NUMBERS, paymentOrderNotice, SPECIAL_PATH_TITLES, type PaymentOrderPath } from "../template-engine/payment-order-notice";
+import { BLANK_EXECUTION_NUMBER, executionOfficeAccount, hasVisibleText } from "../template-engine/document-party";
+import { formatLawyerTitled } from "../template-engine/template-case-classification";
+import { letterParts, letterText, RECEIVABLE_SEIZURE_LETTER, SALE_REQUEST_LETTER, SEIZURE_LETTERS, type FeeParts, type SaleAssetKind, type SeizureTarget } from "../template-engine/enforcement-letter-texts";
+import { garnishedRights, GARNISHMENT_LETTERS, garnishmentNotice, garnishmentStatute, salarySeizureNoticeText, type GarnishmentNoticeStage } from "../template-engine/official-notice-texts";
+
+export interface DocumentParty {
+  name: string;
+  identityNo?: string;
+  address?: string;
+}
 
 export interface DocumentData {
+  /** Büro dosya numarası; belgeye basılmaz. */
   fileNumber: string;
+  /** İcra dosya numarası; yoksa belgede boş yer bırakılır. */
+  executionFileNumber?: string;
   executionOffice?: string;
   // İcra Dairesi Detay Bilgileri
   executionOfficeDetails?: {
@@ -20,21 +34,34 @@ export interface DocumentData {
   };
   /** Y-60: alacaklı numarası maskeli yazıldıysa nedeni. */
   identityNotice?: string;
-  debtor: {
-    name: string;
-    identityNo?: string;
-    address?: string;
-  };
+  /** Tek borçluya ilişkin belgenin borçlusu. */
+  debtor: DocumentParty;
+  /** Ödeme emrinde bütün alacaklılar ve borçlular; verilmezse yukarıdakiler basılır. */
+  creditors?: DocumentParty[];
+  debtors?: DocumentParty[];
   lawyer?: {
     name: string;
     barNumber?: string;
   };
+  /** 89 ihbarnamelerinde adresleriyle yazılan alacaklı vekilleri ve (kayıtlıysa) borçlu vekili (Yönetmelik m. 42/2). */
+  lawyers?: DocumentParty[];
+  debtorLawyer?: DocumentParty;
   amounts: {
     principal: number;
     interest?: number;
     expenses?: number;
+    /** `expenses` içindeki gider ve öteki alacak (çek tazminatı, cezai şart, vergi). */
+    feeParts?: FeeParts;
     total: number;
+    /** Tutarın kapsamı ("faiz ve giderler dahil"); yalnız belge üretilirken dolar. */
+    scope?: string;
+    /** Dosya para birimi; tutarlar bu para birimiyle basılır. */
+    currency: string;
+    /** Dövizli talepte Türk Lirası karşılığı, kur ve talep biçimi satırları. */
+    fxLines?: string[];
   };
+  /** Önizlemede: bu tutarlarla belge üretilmez, nedeni (kayıtlı bir alacak tutara girmiyor). */
+  amountsWarning?: string;
   dates: {
     created: Date;
     dueDate?: Date;
@@ -43,21 +70,25 @@ export interface DocumentData {
   notes?: string;
 }
 
+/** 89 ihbarnamelerinde bölüm arası: taraf adresleriyle de tek sayfaya sığsın diye dar tutulur. */
+const NOTICE_GAP: Content = { text: "\n", fontSize: 5 };
+
 @Injectable()
 export class TemplateService {
   // Ödeme Emri şablonu
-  getPaymentOrderTemplate(data: DocumentData): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+  getPaymentOrderTemplate(data: DocumentData, path: PaymentOrderPath = 'ILAMSIZ', demand = '', pledgeLines: readonly string[] = [], heirs: ReadonlyArray<{ name: string; address: string }> = []): TDocumentDefinitions {
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
         { text: "ÖDEME EMRİ", style: "title", alignment: "center" },
+        ...(isSpecialPaymentOrderPath(path) ? [{ text: `${SPECIAL_PATH_TITLES[path]} (Örnek No: ${PAYMENT_ORDER_FORM_NUMBERS[path]})`, alignment: "center" as const }] : []),
         { text: "\n\n" },
 
         // Alacaklı bilgileri
@@ -66,9 +97,11 @@ export class TemplateService {
           table: {
             widths: ["30%", "70%"],
             body: [
-              ["Ad Soyad / Unvan:", data.creditor.name],
-              ["TC/Vergi No:", data.creditor.identityNo || "-"],
-              ["Adres:", data.creditor.address || "-"],
+              ...(data.creditors ?? [data.creditor]).flatMap((party) => [
+                ["Ad Soyad / Unvan:", party.name],
+                ["TC/Vergi No:", party.identityNo || "-"],
+                ["Adres:", party.address || "-"],
+              ]),
             ],
           },
           layout: "noBorders",
@@ -82,13 +115,20 @@ export class TemplateService {
           table: {
             widths: ["30%", "70%"],
             body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-              ["Adres:", data.debtor.address || "-"],
+              ...(data.debtors ?? [data.debtor]).flatMap((party) => [
+                ["Ad Soyad / Unvan:", party.name],
+                ["TC/Vergi No:", party.identityNo || "-"],
+                ["Adres:", party.address || "-"],
+              ]),
             ],
           },
           layout: "noBorders",
         },
+        ...(heirs.length > 0 ? [
+          { text: "\n" },
+          { text: "MİRASÇILAR:", style: "label" }, // takip terekeye karşı (İİK m. 60/1, m. 58/2-2)
+          { table: { widths: ["30%", "70%"], body: heirs.flatMap(({ name, address }) => [["Ad Soyad:", name], ["Adres:", address]]) }, layout: "noBorders" },
+        ] : []),
         { text: "\n" },
 
         // Alacak bilgileri
@@ -97,60 +137,31 @@ export class TemplateService {
           table: {
             widths: ["50%", "50%"],
             body: [
-              ["Asıl Alacak:", this.formatCurrency(data.amounts.principal)],
-              ["İşlemiş Faiz:", this.formatCurrency(data.amounts.interest || 0)],
-              ["Masraflar:", this.formatCurrency(data.amounts.expenses || 0)],
+              ["Asıl Alacak:", this.formatCurrency(data.amounts.principal, data.amounts.currency)],
+              ["İşlemiş Faiz:", this.formatCurrency(data.amounts.interest || 0, data.amounts.currency)],
+              ...this.expenseRows(data.amounts),
               [
                 { text: "TOPLAM:", bold: true },
-                { text: this.formatCurrency(data.amounts.total), bold: true },
+                { text: this.formatCurrency(data.amounts.total, data.amounts.currency), bold: true },
               ],
             ],
           },
         },
+        ...(data.amounts.fxLines ?? []).map((text) => ({ text })),
+        ...(demand ? [{ text: "\n" }, { text: demand }] : []),
+        ...(pledgeLines.length > 0 ? [{ text: "REHİN BİLGİSİ:", style: "label" }, ...pledgeLines.map((text) => ({ text }))] : []),
         { text: "\n\n" },
 
-        // Uyarı metni
+        // İhtar, daire hesabı ve imza tek parçadır: imza yeri son sayfaya metinsiz düşmez
         {
-          text: [
-            "İşbu ödeme emrinin tebliğinden itibaren ",
-            { text: "10 GÜN", bold: true },
-            " içinde yukarıda yazılı borcu ödemeniz, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa ",
-            { text: "7 GÜN", bold: true },
-            " içinde icra dairesine bildirmeniz, aksi halde cebri icraya devam olunacağı ihtar olunur.",
-          ],
-          style: "warning",
-        },
-        { text: "\n\n" },
-
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "\n" },
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-                ...(data.executionOfficeDetails.taxNumber ? [["Vergi No:", data.executionOfficeDetails.taxNumber]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] : []),
-        { text: "\n\n" },
-
-        // İmza
-        {
-          columns: [
-            { text: "" },
-            {
-              text: [
-                "İcra Müdürü\n\n\n",
-                "İmza - Mühür",
-              ],
-              alignment: "center",
-            },
+          unbreakable: true,
+          stack: [
+            { text: paymentOrderNotice(path).map((part) => ({ ...part })), style: "warning" },
+            { text: "\n\n" },
+            { text: "\n" },
+            ...this.officeAccountContent(data),
+            { text: "\n\n" },
+            { columns: [{ text: "" }, { text: ["İcra Müdürü\n\n\n", "İmza - Mühür"], alignment: "center" }] },
           ],
         },
       ],
@@ -165,58 +176,81 @@ export class TemplateService {
     };
   }
 
+  /** Gider olmayan yan alacak masraf diye yazılmaz; ayrım bilinmiyor ya da toplamı tutmuyorsa tutar "Masraf ve yan alacaklar" adıyla bir satırdır. */
+  /// <remarks>Çağrıldığı yerler: getPaymentOrderTemplate().</remarks>
+  private expenseRows({ expenses = 0, feeParts, currency }: DocumentData["amounts"]): string[][] {
+    if (feeParts && Math.abs(feeParts.costs + feeParts.others - expenses) >= 0.01) return [["Masraf ve yan alacaklar:", this.formatCurrency(expenses, currency)]];
+    if (!feeParts || feeParts.others < 0.01) return [["Masraflar:", this.formatCurrency(expenses, currency)]];
+    return [...(feeParts.costs >= 0.01 ? [["Masraflar:", this.formatCurrency(feeParts.costs, currency)]] : []), ["Diğer alacaklar:", this.formatCurrency(feeParts.others, currency)]];
+  }
+
+  /** Paranın yatırılacağı icra dairesi hesabı; kayıtta yoksa yeri görünür biçimde boş kalır. */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - getPaymentOrderTemplate(), getSeizureNoticeTemplate(), getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template()
+  /// </remarks>
+  private officeAccountContent(data: DocumentData): Content[] {
+    const { bank, iban } = executionOfficeAccount(data.executionOfficeDetails);
+    const taxNumber = data.executionOfficeDetails?.taxNumber;
+    return [
+      { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
+      { table: { widths: ["30%", "70%"], body: [["Banka:", bank], ["IBAN:", iban], ...(taxNumber ? [["Vergi No:", taxNumber]] : [])] }, layout: "noBorders" },
+    ];
+  }
+
   // Haciz Müzekkeresi şablonu
   getSeizureNoticeTemplate(
     data: DocumentData,
     targetType: string,
     targetDetails: any
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
-    let targetText = "";
     let recipientText = "";
-
     switch (targetType) {
       case "BANK":
-        recipientText = targetDetails.bankName || "İLGİLİ BANKA";
-        targetText = `Borçlu ${data.debtor.name}'ın bankanızdaki tüm hesaplarına haciz konulması`;
+        recipientText = targetDetails.bankName;
         break;
       case "VEHICLE":
         recipientText = "TRAFİK TESCİL ŞUBE MÜDÜRLÜĞÜ";
-        targetText = `Borçlu ${data.debtor.name} adına kayıtlı ${targetDetails.plate || "araç"} üzerine haciz şerhi konulması`;
         break;
       case "PROPERTY":
         recipientText = "TAPU MÜDÜRLÜĞÜ";
-        targetText = `Borçlu ${data.debtor.name} adına kayıtlı taşınmaz üzerine haciz şerhi konulması`;
         break;
       case "SALARY":
-        recipientText = targetDetails.employer || "İŞVEREN";
-        targetText = `Borçlu ${data.debtor.name}'ın maaşının 1/4'üne haciz konulması`;
+        recipientText = targetDetails.employer;
         break;
     }
+    const letter = SEIZURE_LETTERS[targetType as SeizureTarget]; // hedef türü DocumentService'te doğrulanır
+    const values = {
+      alacaklı: data.creditor.name,
+      borçlu: data.debtor.name,
+      ...this.amountValues(data),
+      "alacaklı adresi": this.creditorAddresses(data),
+      araç: String(targetDetails.plate),
+      taşınmaz: hasVisibleText(targetDetails.description) ? `${targetDetails.description.trim()} taşınmaz` : "taşınmaz",
+    };
 
     return {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
-        { text: "HACİZ MÜZEKKERESİ", style: "title", alignment: "center" },
+        { text: letter.title, style: "title", alignment: "center" },
         { text: "\n\n" },
 
         { text: `Sayın: ${recipientText}`, style: "label" },
         { text: "\n" },
 
-        {
-          text: `Dairemizin yukarıda numarası yazılı dosyasından alacaklı ${data.creditor.name} tarafından borçlu ${data.debtor.name} aleyhine başlatılan icra takibinde;`,
-        },
+        { text: letterText(letter.intro, values) },
         { text: "\n" },
 
-        {
-          text: `Borçlunun ${this.formatCurrency(data.amounts.total)} tutarındaki borcundan dolayı ${targetText} rica olunur.`,
-        },
+        { text: letterText(letter.request, values) },
+        ...("address" in letter ? [{ text: "\n" }, { text: letterText(letter.address, values) }] : []),
+        ...(targetType === "SALARY" ? [{ text: "\n" }, { text: salarySeizureNoticeText() }] : []),
         { text: "\n\n" },
 
         // Borçlu bilgileri
@@ -226,33 +260,20 @@ export class TemplateService {
             widths: ["30%", "70%"],
             body: [
               ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
+              ...(data.debtor.identityNo ? [["TC/Vergi No:", data.debtor.identityNo]] : []),
             ],
           },
           layout: "noBorders",
         },
         { text: "\n\n" },
 
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "\n" },
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-                ...(data.executionOfficeDetails.taxNumber ? [["Vergi No:", data.executionOfficeDetails.taxNumber]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] : []),
-        { text: "\n\n" },
-
-        // İmza
+        // Daire hesabı ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
         {
+          unbreakable: true,
+          stack: [
+          ...this.officeAccountContent(data),
+          { text: "\n\n" },
+          {
           columns: [
             { text: "" },
             {
@@ -260,6 +281,7 @@ export class TemplateService {
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {
@@ -273,50 +295,53 @@ export class TemplateService {
   }
 
   // Satış Talebi şablonu
-  getSaleRequestTemplate(data: DocumentData, assetDetails: any): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+  getSaleRequestTemplate(data: DocumentData, assetDetails: { items: string[]; assetKind: SaleAssetKind; expensesPaid?: boolean }): TDocumentDefinitions {
+    const vehicle = assetDetails.assetKind === "ARAC";
+    const expenses = vehicle ? SALE_REQUEST_LETTER.vehicleExpenses : SALE_REQUEST_LETTER.expenses;
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
     return {
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
-        { text: "SATIŞ TALEBİ", style: "title", alignment: "center" },
+        { text: SALE_REQUEST_LETTER.title, style: "title", alignment: "center" },
         { text: "\n\n" },
 
-        {
-          text: `Dairenizin yukarıda numarası yazılı dosyasından alacaklı vekili olarak, borçlu ${data.debtor.name}'a ait aşağıda belirtilen hacizli malların satışını talep ediyorum.`,
-        },
+        { text: letterText(vehicle ? SALE_REQUEST_LETTER.vehicleRequest : SALE_REQUEST_LETTER.request, { alacaklı: data.creditor.name, borçlu: data.debtor.name }) },
+        ...(assetDetails.expensesPaid === true ? [{ text: "\n" }, { text: expenses }] : []),
         { text: "\n\n" },
 
         { text: "HACİZLİ MALLAR:", style: "label" },
         {
-          ul: assetDetails.items?.map((item: string) => item) || ["Hacizli mal bilgisi"],
+          ul: assetDetails.items.map((item: string) => item),
         },
         { text: "\n" },
 
-        { text: "ALACAK MİKTARI:", style: "label" },
-        { text: this.formatCurrency(data.amounts.total) },
-        { text: "\n\n" },
-
-        { text: "Gereğini saygılarımla arz ederim.", margin: [0, 20, 0, 0] },
-        { text: "\n\n" },
-
-        // İmza
+        // Alacak miktarı, son cümle ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
         {
+          unbreakable: true,
+          stack: [
+          { text: "ALACAK MİKTARI:", style: "label" },
+          { text: this.formatCurrency(data.amounts.total, data.amounts.currency) },
+          { text: "\n\n" },
+          { text: SALE_REQUEST_LETTER.closing, margin: [0, 20, 0, 0] },
+          { text: "\n\n" },
+          {
           columns: [
             { text: "" },
             {
               text: [
-                `${data.lawyer?.name || "Alacaklı Vekili"}\n`,
+                `${formatLawyerTitled(data.lawyer?.name, " ") || "Alacaklı Vekili"}\n`,
                 data.lawyer?.barNumber ? `Baro Sicil No: ${data.lawyer.barNumber}` : "",
               ],
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {
@@ -329,6 +354,22 @@ export class TemplateService {
     };
   }
 
+  /** İhbarnamenin ihtarı ve muhataba bildirilen kanun fıkraları (tek kaynak: official-notice-texts). */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - TemplateService.getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template()
+  /// </remarks>
+  private garnishmentNoticeContent(stage: GarnishmentNoticeStage): Content[] {
+    const { title, paragraphs } = garnishmentStatute(stage);
+    return [
+      { text: garnishmentNotice(stage).map((part) => ({ ...part })) },
+      NOTICE_GAP,
+      { text: title, bold: true, fontSize: 8 },
+      ...paragraphs.map((text): Content => ({ text, fontSize: 8, margin: [0, 2, 0, 0] })),
+      NOTICE_GAP,
+    ];
+  }
+
   // 89/1 Haciz İhbarnamesi (Birinci Haciz İhbarnamesi)
   getIhbarname89_1Template(
     data: DocumentData,
@@ -339,116 +380,56 @@ export class TemplateService {
       address?: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
 
-    let relationText = "";
-    switch (thirdPartyDetails.type) {
-      case "BANKA":
-        relationText = "nezdinde bulunan mevduat, hak ve alacakları";
-        break;
-      case "ISVEREN":
-        relationText = "nezdinde bulunan maaş ve ücret alacakları";
-        break;
-      case "KIRACI":
-        relationText = "nezdinde bulunan kira alacakları";
-        break;
-      default:
-        relationText = "nezdinde bulunan hak ve alacakları";
-    }
+    const letter = GARNISHMENT_LETTERS["89_1"];
+    const values = { alacaklı: data.creditor.name, borçlu: data.debtor.name, ...this.amountValues(data), "hak ve alacak": garnishedRights(thirdPartyDetails.type) };
 
     return {
+      pageMargins: [40, 28, 40, 28],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
-        { text: "BİRİNCİ HACİZ İHBARNAMESİ (89/1)", style: "title", alignment: "center" },
-        { text: "(İİK m. 89/1)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        NOTICE_GAP,
+        { text: letter.title, style: "title", alignment: "center" },
+        { text: letter.subtitle, style: "subtitle", alignment: "center" },
+        NOTICE_GAP,
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        NOTICE_GAP,
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
-            { text: data.creditor.name, bold: true },
-            ` tarafından borçlu `,
-            { text: data.debtor.name, bold: true },
-            ` aleyhine başlatılan icra takibinde;`,
-          ],
-        },
-        { text: "\n" },
+        { text: letterParts(letter.intro, values) },
+        NOTICE_GAP,
 
-        {
-          text: [
-            `Borçlunun `,
-            { text: this.formatCurrency(data.amounts.total), bold: true },
-            ` tutarındaki borcundan dolayı, borçlunun tarafınız ${relationText} üzerine haciz konulmuştur.`,
-          ],
-        },
-        { text: "\n\n" },
+        { text: letterParts(letter.finding, values) },
+        NOTICE_GAP,
 
-        {
-          text: "İşbu ihbarnamenin tebliğinden itibaren 7 (yedi) gün içinde:",
-          style: "label",
-        },
-        {
-          ol: [
-            "Borçlunun nezdinizdeki hak ve alacaklarını icra dairesine bildirmeniz,",
-            "Borçluya ait hak ve alacakları icra dairesine ödemeniz veya icra dairesi adına bloke etmeniz,",
-            "Borçlunun nezdinizdeki hak ve alacağı yoksa bu durumu yazılı olarak bildirmeniz,",
-          ],
-          margin: [20, 5, 0, 10],
-        },
-        { text: "\n" },
+        ...this.garnishmentNoticeContent("89_1"),
 
-        {
-          text: "gerekmektedir. Aksi halde İİK m. 89/4 gereğince borçlunun nezdinizdeki hak ve alacakları oranında sorumlu tutulacağınız ve cezai yaptırımlarla karşılaşabileceğiniz ihtar olunur.",
-          style: "warning",
-        },
-        { text: "\n\n" },
+        // Taraf sayısı sınırsızdır: bölünmeyen bloğa girerse bir sayfayı aşan blok PDF'ten bütünüyle düşer
+        ...this.noticePartiesContent(data),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n" },
+          unbreakable: true,
+          stack: [
 
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "İCRA DAİRESİ HESAP BİLGİLERİ:", style: "label" },
-          {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] as Content[] : []),
-        { text: "\n\n" },
+            // İcra Dairesi Hesap Bilgileri
+            ...this.officeAccountContent(data),
+            NOTICE_GAP,
 
-        // İmza
-        {
-          columns: [
-            { text: "" },
+            // İmza
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -473,81 +454,55 @@ export class TemplateService {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
-      firstIhbarnameDate: string;
+      /** Birinci ihbarnamenin tebliğ günü (üçüncü kişi kaydından). */
+      firstServedOn: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
+
+    const letter = GARNISHMENT_LETTERS["89_2"];
+    const values = { alacaklı: data.creditor.name, borçlu: data.debtor.name, ...this.amountValues(data), gün: today, "hak ve alacak": garnishedRights(thirdPartyDetails.type), "birinci ihbarnamenin tebliğ tarihi": thirdPartyDetails.firstServedOn };
 
     return {
+      pageMargins: [40, 28, 40, 28],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
-        { text: "İKİNCİ HACİZ İHBARNAMESİ (89/2)", style: "title", alignment: "center" },
-        { text: "(İİK m. 89/2)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        NOTICE_GAP,
+        { text: letter.title, style: "title", alignment: "center" },
+        { text: letter.subtitle, style: "subtitle", alignment: "center" },
+        NOTICE_GAP,
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        NOTICE_GAP,
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından `,
-            { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
-            ` tarihinde tarafınıza gönderilen Birinci Haciz İhbarnamesine (89/1) yasal süre içinde cevap verilmediği tespit edilmiştir.`,
-          ],
-        },
-        { text: "\n\n" },
+        { text: letterParts(letter.intro, values) },
+        NOTICE_GAP,
 
-        {
-          text: "İşbu İkinci Haciz İhbarnamesinin tebliğinden itibaren 7 (yedi) gün içinde:",
-          style: "label",
-        },
-        {
-          ol: [
-            "Borçlunun nezdinizdeki hak ve alacaklarını icra dairesine bildirmeniz,",
-            "Borçluya ait hak ve alacakları icra dairesine ödemeniz,",
-            "Borçlunun nezdinizdeki hak ve alacağı yoksa bu durumu yazılı olarak bildirmeniz,",
-          ],
-          margin: [20, 5, 0, 10],
-        },
-        { text: "\n" },
+        ...this.garnishmentNoticeContent("89_2"),
 
-        {
-          text: [
-            { text: "UYARI: ", bold: true, color: "#8B0000" },
-            "Bu ihbarnameye de süresinde cevap verilmemesi halinde, İİK m. 89/3 gereğince Üçüncü Haciz İhbarnamesi gönderilecek ve borçlunun nezdinizdeki hak ve alacakları oranında ",
-            { text: "kesin olarak sorumlu tutulacaksınız.", bold: true },
-          ],
-          style: "warning",
-        },
-        { text: "\n\n" },
+        // Taraf sayısı sınırsızdır: bölünmeyen bloğa girerse bir sayfayı aşan blok PDF'ten bütünüyle düşer
+        ...this.noticePartiesContent(data),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n\n" },
+          unbreakable: true,
+          stack: [
+            ...this.officeAccountContent(data),
+            NOTICE_GAP,
 
-        // İmza
-        {
-          columns: [
-            { text: "" },
+            // İmza
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -572,79 +527,55 @@ export class TemplateService {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
-      firstIhbarnameDate: string;
-      secondIhbarnameDate: string;
+      /** İkinci ihbarnamenin tebliğ günü (üçüncü kişi kaydından). */
+      secondServedOn: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
+
+    const letter = GARNISHMENT_LETTERS["89_3"];
+    const values = { alacaklı: data.creditor.name, borçlu: data.debtor.name, ...this.amountValues(data), gün: today, "hak ve alacak": garnishedRights(thirdPartyDetails.type), "ikinci ihbarnamenin tebliğ tarihi": thirdPartyDetails.secondServedOn };
 
     return {
+      pageMargins: [40, 28, 40, 28],
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
-        { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
-        { text: "\n\n" },
-        { text: "ÜÇÜNCÜ HACİZ İHBARNAMESİ (89/3)", style: "title", alignment: "center" },
-        { text: "(İİK m. 89/3)", style: "subtitle", alignment: "center" },
-        { text: "\n\n" },
+        NOTICE_GAP,
+        { text: letter.title, style: "title", alignment: "center" },
+        { text: letter.subtitle, style: "subtitle", alignment: "center" },
+        NOTICE_GAP,
 
         { text: `Sayın: ${thirdPartyDetails.name}`, style: "label" },
         { text: thirdPartyDetails.address || "", fontSize: 9 },
-        { text: "\n\n" },
+        NOTICE_GAP,
 
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından `,
-            { text: thirdPartyDetails.firstIhbarnameDate, bold: true },
-            ` tarihli Birinci ve `,
-            { text: thirdPartyDetails.secondIhbarnameDate, bold: true },
-            ` tarihli İkinci Haciz İhbarnamelerine yasal süre içinde cevap verilmediği tespit edilmiştir.`,
-          ],
-        },
-        { text: "\n\n" },
+        { text: letterParts(letter.intro, values) },
+        NOTICE_GAP,
 
-        {
-          text: [
-            { text: "KESİN İHTAR: ", bold: true, color: "#8B0000" },
-            "İşbu Üçüncü Haciz İhbarnamesinin tebliğinden itibaren ",
-            { text: "15 (onbeş) gün", bold: true },
-            " içinde menfi tespit davası açmamanız halinde, borçlunun nezdinizdeki hak ve alacakları oranında ",
-            { text: "KESİN OLARAK SORUMLU TUTULACAKSINIZ", bold: true, color: "#8B0000" },
-            " ve hakkınızda haciz işlemi yapılacaktır.",
-          ],
-        },
-        { text: "\n\n" },
+        ...this.garnishmentNoticeContent("89_3"),
 
-        {
-          text: "Menfi tespit davası açmanız halinde, dava açtığınıza dair belgeyi 15 gün içinde icra dairesine ibraz etmeniz gerekmektedir.",
-          style: "warning",
-        },
-        { text: "\n\n" },
+        // Taraf sayısı sınırsızdır: bölünmeyen bloğa girerse bir sayfayı aşan blok PDF'ten bütünüyle düşer
+        ...this.noticePartiesContent(data),
 
-        // Borçlu bilgileri
-        { text: "BORÇLU BİLGİLERİ:", style: "label" },
+        // Kapanış bölünmez: imza sonraki sayfaya tek başına düşmez
         {
-          table: {
-            widths: ["30%", "70%"],
-            body: [
-              ["Ad Soyad / Unvan:", data.debtor.name],
-              ["TC/Vergi No:", data.debtor.identityNo || "-"],
-              ["Talep Edilen Tutar:", this.formatCurrency(data.amounts.total)],
-            ],
-          },
-          layout: "noBorders",
-        },
-        { text: "\n\n" },
+          unbreakable: true,
+          stack: [
+            ...this.officeAccountContent(data),
+            NOTICE_GAP,
 
-        // İmza
-        {
-          columns: [
-            { text: "" },
+            // İmza
             {
-              text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
-              alignment: "center",
+              columns: [
+                { text: "" },
+                {
+                  text: ["İcra Müdürü\n\n\n", "İmza - Mühür"],
+                  alignment: "center",
+                },
+              ],
             },
           ],
         },
@@ -669,65 +600,76 @@ export class TemplateService {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      claimCurrency?: string;
     }
   ): TDocumentDefinitions {
-    const today = new Date().toLocaleDateString("tr-TR");
+    const today = new Date().toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
+
+    const values = {
+      alacaklı: data.creditor.name,
+      borçlu: data.debtor.name,
+      ...this.amountValues(data),
+      "öteki icra dairesi": externalCaseDetails.externalOffice,
+      "öteki dosya no": externalCaseDetails.externalCaseNo,
+      "karşı borçlu": externalCaseDetails.counterpartyName,
+      "öteki dosyadaki alacak": this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency),
+    };
+
+    // Alacaklı satırı uzun olabilir (çok alacaklı): bölünmeyen kapanışa girmesin diye ayrı tablodadır
+    const ownCreditors: Content[] = [
+      { text: "BİZİM DOSYA BİLGİLERİ:", style: "label" },
+      { table: { widths: ["35%", "65%"], body: [["Alacaklı:", data.creditor.name]] } },
+    ];
+    const ownDebt: Content[] = [
+      {
+        table: {
+          widths: ["35%", "65%"],
+          body: [
+            ["Borçlu:", data.debtor.name],
+            ["Takip Tutarı:", this.formatCurrency(data.amounts.total, data.amounts.currency)],
+          ],
+        },
+      },
+      { text: "\n\n" },
+    ];
+    // İcra dairesinin hesabı kayıtlıysa belgenin son bilgi bölümüdür
+    const officeAccount: Content[] = data.executionOfficeDetails?.iban ? [
+      { text: "PARANIN GÖNDERİLECEĞİ HESAP:", style: "label" },
+      {
+        table: {
+          widths: ["30%", "70%"],
+          body: [
+            ["İcra Dairesi:", data.executionOffice || "-"],
+            ["Dosya No:", data.executionFileNumber || BLANK_EXECUTION_NUMBER],
+            ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
+            ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
+          ],
+        },
+        layout: "noBorders",
+      },
+    ] : [];
 
     return {
+      // Bölüm başlığı sayfanın son satırı olmaz. Başlık ile tablo bölünmez blok yapılmaz: bir sayfayı aşan blok PDF'ten düşer
+      pageBreakBefore: (node, followingNodesOnPage) => node.style === "label" && followingNodesOnPage.length === 0,
       content: [
         { text: "T.C.", style: "header", alignment: "center" },
         { text: data.executionOffice || "İCRA DAİRESİ", style: "header", alignment: "center" },
         { text: "\n" },
-        { text: `Dosya No: ${data.fileNumber}`, style: "subheader" },
+        { text: `Dosya No: ${data.executionFileNumber || BLANK_EXECUTION_NUMBER}`, style: "subheader" },
         { text: `Tarih: ${today}`, alignment: "right" },
         { text: "\n\n" },
-        { text: "ALACAK HACZİ TALEBİ", style: "title", alignment: "center" },
-        { text: "(Dosya Haczi - İİK m. 89)", style: "subtitle", alignment: "center" },
+        { text: RECEIVABLE_SEIZURE_LETTER.title, style: "title", alignment: "center" },
+        { text: RECEIVABLE_SEIZURE_LETTER.subtitle, style: "subtitle", alignment: "center" },
         { text: "\n\n" },
 
-        { text: `Sayın: ${externalCaseDetails.externalOffice}`, style: "label" },
-        { text: "\n" },
-
-        {
-          text: [
-            `Dairemizin yukarıda numarası yazılı dosyasından alacaklı `,
-            { text: data.creditor.name, bold: true },
-            ` tarafından borçlu `,
-            { text: data.debtor.name, bold: true },
-            ` aleyhine başlatılan icra takibinde;`,
-          ],
-        },
+        { text: letterParts(RECEIVABLE_SEIZURE_LETTER.finding, values) },
         { text: "\n\n" },
 
-        {
-          text: [
-            `Borçlumuz `,
-            { text: data.debtor.name, bold: true },
-            `'ın, dairenizin `,
-            { text: externalCaseDetails.externalCaseNo, bold: true },
-            ` sayılı dosyasında `,
-            { text: "ALACAKLI", bold: true },
-            ` sıfatıyla kayıtlı olduğu ve `,
-            { text: externalCaseDetails.counterpartyName, bold: true },
-            `'dan `,
-            { text: this.formatCurrency(externalCaseDetails.claimAmount), bold: true },
-            ` tutarında alacağı bulunduğu tespit edilmiştir.`,
-          ],
-        },
+        { text: letterParts(RECEIVABLE_SEIZURE_LETTER.request, values) },
         { text: "\n\n" },
 
-        {
-          text: [
-            `Borçlumuzun `,
-            { text: this.formatCurrency(data.amounts.total), bold: true },
-            ` tutarındaki borcundan dolayı, yukarıda belirtilen dosyadaki alacağı üzerine `,
-            { text: "HACİZ KONULMASINI", bold: true },
-            ` ve tahsil edilecek paranın dairemize gönderilmesini talep ederiz.`,
-          ],
-        },
-        { text: "\n\n" },
-
-        // Haciz Konulacak Dosya Bilgileri
+        // Haciz Konulacak Dosya Bilgileri; başlık ayrı kalırsa pageBreakBefore onu tablosunun sayfasına taşır
         { text: "HACİZ KONULACAK DOSYA BİLGİLERİ:", style: "label" },
         {
           table: {
@@ -737,59 +679,35 @@ export class TemplateService {
               ["Dosya No:", externalCaseDetails.externalCaseNo],
               ["Borçlumuzun Sıfatı:", "ALACAKLI"],
               ["Karşı Borçlu:", externalCaseDetails.counterpartyName],
-              ["Alacak Tutarı:", this.formatCurrency(externalCaseDetails.claimAmount)],
+              ["Alacak Tutarı:", this.formatCurrency(externalCaseDetails.claimAmount, externalCaseDetails.claimCurrency)],
             ],
           },
         },
         { text: "\n" },
 
-        // Bizim Dosya Bilgileri
-        { text: "BİZİM DOSYA BİLGİLERİ:", style: "label" },
-        {
-          table: {
-            widths: ["35%", "65%"],
-            body: [
-              ["Alacaklı:", data.creditor.name],
-              ["Borçlu:", data.debtor.name],
-              ["Takip Tutarı:", this.formatCurrency(data.amounts.total)],
-            ],
-          },
-        },
-        { text: "\n\n" },
+        ...ownCreditors,
+        ...(officeAccount.length > 0 ? ownDebt : []),
 
-        // İcra Dairesi Hesap Bilgileri
-        ...(data.executionOfficeDetails?.iban ? [
-          { text: "PARANIN GÖNDERİLECEĞİ HESAP:", style: "label" },
+        // Son bilgi bölümü, son cümle ve imza tek parçadır: imza sonraki sayfaya tek başına düşmez
+        {
+          unbreakable: true,
+          stack: [
+          ...(officeAccount.length > 0 ? officeAccount : ownDebt),
+          { text: "\n\n" },
+          { text: RECEIVABLE_SEIZURE_LETTER.closing, margin: [0, 10, 0, 0] },
+          { text: "\n\n" },
           {
-            table: {
-              widths: ["30%", "70%"],
-              body: [
-                ["İcra Dairesi:", data.executionOffice || "-"],
-                ["Dosya No:", data.fileNumber],
-                ...(data.executionOfficeDetails.bankName ? [["Banka:", `${data.executionOfficeDetails.bankName}${data.executionOfficeDetails.branchName ? ` - ${data.executionOfficeDetails.branchName}` : ''}`]] : []),
-                ...(data.executionOfficeDetails.iban ? [["IBAN:", data.executionOfficeDetails.iban]] : []),
-              ],
-            },
-            layout: "noBorders",
-          },
-        ] as Content[] : []),
-        { text: "\n\n" },
-
-        { text: "Gereğini saygılarımla arz ederim.", margin: [0, 10, 0, 0] },
-        { text: "\n\n" },
-
-        // İmza
-        {
           columns: [
             { text: "" },
             {
               text: [
-                `${data.lawyer?.name || "Alacaklı Vekili"}\n`,
+                `${formatLawyerTitled(data.lawyer?.name, " ") || "Alacaklı Vekili"}\n`,
                 data.lawyer?.barNumber ? `Baro Sicil No: ${data.lawyer.barNumber}` : "",
               ],
               alignment: "center",
             },
           ],
+          }],
         },
       ],
       styles: {
@@ -803,10 +721,36 @@ export class TemplateService {
     };
   }
 
-  private formatCurrency(amount: number): string {
+  /** Metne yazılan borç tutarı ve kapsamı. */
+  /// <remarks>Çağrıldığı yerler: getSeizureNoticeTemplate(), getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template(), getAlacakHacziTalebiTemplate().</remarks>
+  private amountValues({ amounts }: DocumentData): Record<string, string> {
+    return { tutar: this.formatCurrency(amounts.total, amounts.currency), ...(amounts.scope ? { kapsam: amounts.scope } : {}) };
+  }
+
+  /** Alacaklının tebliğe yarar adresi; birden çok alacaklıda her adres kendi adıyla. */
+  /// <remarks>Çağrıldığı yerler: getSeizureNoticeTemplate() (taşınmaz haczi, İİK m. 91/1).</remarks>
+  private creditorAddresses(data: DocumentData): string {
+    const creditors = data.creditors ?? [data.creditor];
+    return creditors.length === 1 ? creditors[0].address ?? "" : creditors.map(({ name, address }) => `${name}: ${address}`).join("; ");
+  }
+
+  /** İhbarnamede alacaklının, borçlunun ve vekillerinin adı ile adresi (Yönetmelik m. 42/2, 43, 44). */
+  /// <remarks>Çağrıldığı yerler: getIhbarname89_1Template(), getIhbarname89_2Template(), getIhbarname89_3Template().</remarks>
+  private noticePartiesContent(data: DocumentData): Content[] {
+    const line = ({ name, identityNo, address }: DocumentParty) => [name, identityNo ? `TC/Vergi No: ${identityNo}` : "", address ? `Adres: ${address}` : ""].filter(Boolean).join(", ");
+    const rows = [
+      ...(data.creditors ?? [data.creditor]).map(({ name, address }) => ["Alacaklı:", line({ name, address })]), // alacaklının numarası bu belgede yazılmaz
+      ...(data.lawyers ?? []).map((lawyer) => ["Alacaklı vekili:", line(lawyer)]),
+      ["Borçlu:", line(data.debtor)],
+      ...(data.debtorLawyer ? [["Borçlu vekili:", line(data.debtorLawyer)]] : []),
+    ];
+    return [{ text: "TARAF BİLGİLERİ:", style: "label" }, { table: { widths: ["18%", "82%"], body: rows.map((cells) => cells.map((text) => ({ text, fontSize: 8 }))) }, layout: "noBorders" }]; // tek sayfaya sığsın diye küçük punto
+  }
+
+  private formatCurrency(amount: number, currency = "TRY"): string {
     return new Intl.NumberFormat("tr-TR", {
       style: "currency",
-      currency: "TRY",
+      currency,
     }).format(amount);
   }
 }

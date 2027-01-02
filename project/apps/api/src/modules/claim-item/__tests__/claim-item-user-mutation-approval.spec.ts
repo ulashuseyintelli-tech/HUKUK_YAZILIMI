@@ -1,3 +1,4 @@
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { OfficeApprovalStatus } from '@prisma/client';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
@@ -72,6 +73,8 @@ function makeSvc(opts: {
     },
   };
   Object.assign(tx, { case: prisma.case, officeApprovalRequest: prisma.officeApprovalRequest });
+  // Kalem tahsil edilen tutarı taşır (soru 61-A): testlerin iki aktörü müvekkilin mali iznini taşır; başka kimse taşımaz.
+  for (const db of [prisma, tx]) withCaseFinance(db, { tenantId: 't1', viewers: ['requester-u', 'u1'] });
   const audit = {
     logInTransaction: jest.fn((auditTx, input) => auditTx.auditLog.create({ data: input })),
   };
@@ -284,6 +287,32 @@ describe('OWN-29-D ClaimItemService user mutation gate', () => {
     expect(domainEventIngest.appendInTransaction).not.toHaveBeenCalled();
   });
 
+  const quickAdds = [
+    ['add-expense', (c: ClaimItemController, issueDate: string) => c.addExpense('t1', 'requester-u', 'case-1', { amount: 10, description: 'Masraf', issueDate })],
+    ['add-fee', (c: ClaimItemController, issueDate: string) => c.addFee('t1', 'requester-u', 'case-1', { amount: 20, description: 'Harc', issueDate })],
+    ['add-attorney-fee', (c: ClaimItemController, issueDate: string) => c.addAttorneyFee('t1', 'requester-u', 'case-1', { amount: 30, issueDate })],
+  ] as const;
+
+  it.each(quickAdds)('%s kalemin gununu yazim komutuna tasir; gecersiz gun kapidan once reddedilir', async (_name, invoke) => {
+    const { svc, writerRouter } = makeSvc();
+    const controller = new ClaimItemController(svc);
+
+    await expect(invoke(controller, '2025-01-10')).rejects.toMatchObject({ response: { code: 'FORMATION_CONTEXT_REQUIRED' } });
+    expect(new Date((writerRouter.evaluateHuman.mock.calls[0][0] as any).payload.issueDate).toISOString()).toBe('2025-01-10T00:00:00.000Z');
+
+    await expect(invoke(controller, '2025-02-30')).rejects.toMatchObject({ status: 400, message: 'Kalemin günü geçerli bir gün değil.' });
+    expect(writerRouter.evaluateHuman).toHaveBeenCalledTimes(1);
+  });
+
+  it('soru 61-A: müvekkilin mali izni olmayan kişi kalemi değiştiremez; yazım ve onay talebi oluşmaz', async () => {
+    const { svc, tx, officeApproval } = makeSvc();
+    for (const attempt of [() => svc.updateFromUser('t1', 'izinsiz-u', 'ci-1', { description: 'new' }), () => svc.updateFromUser('t1', 'izinsiz-u', 'ci-1', { amount: 1200 } as any)]) { // silme ucunun kapısı dekoratördedir
+      await expect(attempt()).rejects.toMatchObject({ response: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+    }
+    expect(tx.claimItem.update).not.toHaveBeenCalled();
+    expect(officeApproval.createPendingRequest).not.toHaveBeenCalled();
+  });
+
   it('metadata edit capability sahibi aktorce transaction icinde uygulanir ve immutable audit yazar', async () => {
     const { svc, tx, domainEventIngest } = makeSvc();
 
@@ -371,10 +400,11 @@ describe('OWN-29-D ClaimItemService user mutation gate', () => {
   it('rich code high-impact olur ve variable rate null-normalize edilir', async () => {
     const { svc, officeApproval } = makeSvc();
 
-    await svc.updateFromUser('t1', 'requester-u', 'ci-1', {
-      interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2',
-      interestRate: 99,
-    } as any);
+    // Yazılan oran sessizce düşürülmez, reddedilir; oransız istek null oranla onaya gider
+    await expect(svc.updateFromUser('t1', 'requester-u', 'ci-1', { interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2', interestRate: 99 } as any))
+      .rejects.toMatchObject({ response: { code: 'FAIZ_ORANI_KAYDEDILEMEZ' } });
+    expect(officeApproval.createPendingRequest).not.toHaveBeenCalled();
+    await svc.updateFromUser('t1', 'requester-u', 'ci-1', { interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' } as any);
 
     expect(officeApproval.createPendingRequest).toHaveBeenCalledWith(expect.objectContaining({
       savedIntent: expect.objectContaining({

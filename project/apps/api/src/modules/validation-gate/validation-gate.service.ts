@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit, Logger, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { addressRows } from '@/common/f03-read-fields';
+import { addressRows, collateralRows } from '@/common/f03-read-fields';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -135,6 +135,7 @@ export class ValidationGateService implements OnModuleInit {
         debtor: { select: { id: true, name: true, debtorAddresses: { select: ADDRESS_SELECT } } },
         selectedAddress: { select: ADDRESS_SELECT },
       },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
     const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
@@ -449,6 +450,7 @@ export class ValidationGateService implements OnModuleInit {
         include: {
           client: true,
           debtors: {
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             include: {
               debtor: {
                 include: { debtorAddresses: addressRows(true), estateHeirs: true }
@@ -484,7 +486,7 @@ export class ValidationGateService implements OnModuleInit {
       } catch { /* Model sorgusu başarısız */ }
 
       try {
-        collateral = await this.prisma.caseCollateral.findFirst({ where: { caseId } });
+        collateral = await this.prisma.caseCollateral.findFirst(collateralRows({ where: { caseId } }));
       } catch { /* Model sorgusu başarısız */ }
 
       // Dosyadan çıkarılmış (pasif) borçlu için bilgi aranmaz.

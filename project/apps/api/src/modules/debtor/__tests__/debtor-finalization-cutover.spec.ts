@@ -1,25 +1,24 @@
 import { DebtorService } from "../debtor.service";
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 
 /**
- * MPB-028(a) PR-4 (owner revizyonu, 2026-07-14 — "PR-4 dar düzeltme").
+ * Kesinleştirme talebi uygunluğu (MPB-028(a) PR-4; owner kararı 27.12.2026, soru 27 ve 71).
  *
- * `finalizationDate` (LEGACY COMPATIBILITY alanı — GERÇEK bir kesinleşme OLGUSU DEĞİLDİR,
- * yalnız tebliğ + sabit 7 gün eski/kaba bir TAHMİN formülüdür) ve
- * `finalizationRequestEligibleDate` (kesinleştirme TALEBİ için uygunluk hesabı — kanonik
- * hukuki süre motorunun ürettiği bir HESAPLAMA, o da GERÇEK bir kesinleşme olgusu DEĞİLDİR)
- * KESİNLİKLE ayrı alanlardır:
- * - `finalizationDate`: flag'den TAMAMEN bağımsız, HER ZAMAN mevcut LEGACY (+7 gün) formülü.
- *   Bu PR hiçbir canonical hesapla doldurmaz, yeniden anlamlandırmaz, otomatik üretmez.
- * - `finalizationRequestEligibleDate` + `finalizationEligibilitySource`: flag kapalıyken
- *   LEGACY (+7 gün, AYNI değer — yalnız geriye dönük tutarlılık için), flag açıkken CANONICAL
- *   (kanonik motor) veya UNRESOLVED (fail-closed, tahmini tarih YOK).
+ * Kart tarihine yedi gün eklenerek üretilen tahmini `finalizationDate` kalktı. Uygunluk yalnız evrakın kendi doğrulanmış gününden hesaplanır,
+ * LEGAL_TIME_CUTOVER bayrağına bağlı değildir: CANONICAL (tarih var), UNRESOLVED (belirlenemedi, tarih yok), LEGACY (henüz tebliğ yok).
+ * Hesap, kesinleşme olgusu değildir; hiçbir dosya kendiliğinden kesinleşmez.
  */
-describe("MPB-028(a) PR-4: DebtorService finalizationDate vs finalizationRequestEligibleDate", () => {
+describe("DebtorService finalizationRequestEligibleDate", () => {
   const ORIGINAL_ENV = process.env.LEGAL_TIME_CUTOVER;
   const tenantId = "tenant-1";
   const caseId = "case-1";
   const deliveredAt = new Date("2026-05-01T00:00:00.000Z");
-  const legacyExpected = new Date(deliveredAt.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  /** Kartla aynı günde teslim edilmiş ödeme emri. */
+  const served = {
+    id: "tebligat-1", caseId, caseDebtorId: "cd-1", tebligatType: "ODEME_EMRI", channel: "PTT", status: "TESLIM_EDILDI", tk21Type: null,
+    deliveredAt, ilanDate: null, tebligSayilmaDate: null, metadata: null, createdAt: deliveredAt,
+  };
+  const period = { firstDay: new Date("2026-05-02T00:00:00.000Z"), lastDay: new Date("2026-05-08T00:00:00.000Z"), holidayNote: null, objectionDays: 7 };
 
   afterEach(() => {
     if (ORIGINAL_ENV === undefined) {
@@ -68,7 +67,7 @@ describe("MPB-028(a) PR-4: DebtorService finalizationDate vs finalizationRequest
 
   function makeService(options: {
     caseDebtors?: Array<Record<string, unknown>>;
-    tebligat?: { id: string } | null;
+    tebligat?: object | null;
     canonicalResult?: unknown;
     withLegalPeriodService?: boolean;
   } = {}) {
@@ -81,13 +80,15 @@ describe("MPB-028(a) PR-4: DebtorService finalizationDate vs finalizationRequest
         findFirst: jest.fn().mockResolvedValue(caseDebtors[0] ?? null),
       },
       debtorAddress: { findMany: jest.fn().mockResolvedValue([]) },
+      debtor: { findUnique: jest.fn().mockResolvedValue({ type: "INDIVIDUAL" }) }, // tereke evrakında süre verilmez; tür okunur
       addressResearch: { findUnique: jest.fn().mockResolvedValue(null) },
-      tebligat: { findFirst: jest.fn().mockResolvedValue(tebligat) },
+      tebligat: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn(async ({ where }: any) => (tebligat && !where.status ? [tebligat] : [])) },
       collection: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
+    withCaseFinance(prisma, { tenantId }); // Kesinleşme uygunluğu mali izin istemez: kimseye izin verilmez.
     const legalPeriodCalculationService = withLegalPeriodService
-      ? { computeCanonicalLegalPeriod: jest.fn().mockResolvedValue(canonicalResult) }
+      ? { computeCanonicalLegalPeriod: jest.fn().mockResolvedValue(canonicalResult), termFor: jest.fn().mockResolvedValue(period) }
       : undefined;
 
     const service = new DebtorService(
@@ -102,148 +103,45 @@ describe("MPB-028(a) PR-4: DebtorService finalizationDate vs finalizationRequest
     return { service, prisma, legalPeriodCalculationService };
   }
 
-  describe("getDebtorsForCase", () => {
-    it("finalizationDate HER ZAMAN LEGACY (+7 gün) — flag açık/kapalı FARK ETMEZ", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const { service } = makeService({
-        tebligat: { id: "tebligat-1" },
-        canonicalResult: { status: "RESOLVED", nextActionEligibleDate: new Date("2099-01-01T00:00:00.000Z") },
-      });
+  const eligibleDate = new Date("2026-05-10T00:00:00.000Z");
+  const RESOLVED = { status: "RESOLVED", nextActionEligibleDate: eligibleDate };
+  const list = async (service: DebtorService) => (await service.getDebtorsForCase(tenantId, caseId)).items[0] as any;
+  const detail = async (service: DebtorService) => (await service.getCaseDebtorDetail(tenantId, caseId, "cd-1")) as any;
 
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      // finalizationDate kanonik sonuçtan (2099) DEĞİL, her zaman +7 gün formülünden gelir.
-      expect(result.items[0].finalizationDate).toBe(legacyExpected);
+  describe.each([["getDebtorsForCase", list], ["getCaseDebtorDetail", detail]] as const)("%s", (_name, read) => {
+    it.each([["açık", "true"], ["kapalı", undefined]])("bayrak %s: uygunluk evraktan (CANONICAL), +7 günlük tahmini kesinleşme günü yok", async (_label, value) => {
+      if (value) process.env.LEGAL_TIME_CUTOVER = value;
+      else delete process.env.LEGAL_TIME_CUTOVER;
+      const { service, legalPeriodCalculationService } = makeService({ tebligat: served, canonicalResult: RESOLVED });
+      const item = await read(service);
+      expect([item.finalizationEligibilitySource, item.finalizationRequestEligibleDate]).toEqual(["CANONICAL", eligibleDate.toISOString()]);
+      expect(item).not.toHaveProperty("finalizationDate");
+      expect(item.serviceTerm).toMatchObject({ status: "OK", serviceDay: "2026-05-01", lastDay: "2026-05-08" });
+      expect(legalPeriodCalculationService?.computeCanonicalLegalPeriod).toHaveBeenCalledWith({ tenantId, tebligatId: "tebligat-1", caseId });
     });
 
-    it("flag kapalıyken finalizationEligibilitySource=LEGACY, kanonik motor hiç çağrılmaz", async () => {
-      delete process.env.LEGAL_TIME_CUTOVER;
-      const { service, prisma, legalPeriodCalculationService } = makeService({
-        canonicalResult: { status: "RESOLVED", nextActionEligibleDate: new Date("2099-01-01T00:00:00.000Z") },
-      });
+    it.each([
+      ["süre servisi yoksa", { tebligat: served, withLegalPeriodService: false }],
+      ["kartın tarihi hiçbir evraka dayanmıyorsa", { tebligat: null }],
+      ["kart evraktan farklıysa", { tebligat: { ...served, deliveredAt: new Date("2026-05-03T00:00:00.000Z") } }],
+      ["kanonik motor UNRESOLVED dönerse", { tebligat: served, canonicalResult: { status: "UNRESOLVED", reason: "LEGAL_PERIOD_RULE_UNRESOLVED" } }],
+    ])("%s UNRESOLVED döner, tarih üretilmez", async (_label, options) => {
+      const item = await read(makeService(options).service);
+      expect([item.finalizationEligibilitySource, item.finalizationRequestEligibleDate]).toEqual(["UNRESOLVED", undefined]);
+    });
 
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      expect(result.items[0].finalizationEligibilitySource).toBe("LEGACY");
-      expect(result.items[0].finalizationRequestEligibleDate).toBe(legacyExpected);
-      expect(result.items[0].finalizationDate).toBe(legacyExpected);
-      expect(prisma.tebligat.findFirst).not.toHaveBeenCalled();
+    it("tebliğ yoksa tarih ve süre uyarısı yoktur (LEGACY)", async () => {
+      const { service, legalPeriodCalculationService } = makeService({ caseDebtors: [makeCaseDebtor({ serviceStatus: "SENT", deliveredAt: null })] });
+      const item = await read(service);
+      expect([item.finalizationEligibilitySource, item.finalizationRequestEligibleDate, item.serviceTerm]).toEqual(["LEGACY", undefined, undefined]);
       expect(legalPeriodCalculationService?.computeCanonicalLegalPeriod).not.toHaveBeenCalled();
-    });
-
-    it("flag açık ama legalPeriodCalculationService inject edilmemişse eligibility LEGACY'ye düşer", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const { service } = makeService({ withLegalPeriodService: false });
-
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      expect(result.items[0].finalizationEligibilitySource).toBe("LEGACY");
-      expect(result.items[0].finalizationRequestEligibleDate).toBe(legacyExpected);
-      expect(result.items[0].finalizationDate).toBe(legacyExpected);
-    });
-
-    it("flag açık + ilgili Tebligat yoksa eligibility UNRESOLVED döner (finalizationDate ETKİLENMEZ)", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const { service, prisma, legalPeriodCalculationService } = makeService({ tebligat: null });
-
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      expect(result.items[0].finalizationEligibilitySource).toBe("UNRESOLVED");
-      expect(result.items[0].finalizationRequestEligibleDate).toBeUndefined();
-      expect(result.items[0].finalizationDate).toBe(legacyExpected); // ETKİLENMEDİ
-      expect(prisma.tebligat.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { tenantId, caseDebtorId: "cd-1" } })
-      );
-      expect(legalPeriodCalculationService?.computeCanonicalLegalPeriod).not.toHaveBeenCalled();
-    });
-
-    it("flag açık + kanonik motor RESOLVED dönerse finalizationRequestEligibleDate=nextActionEligibleDate (finalizationDate ETKİLENMEZ)", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const eligibleDate = new Date("2026-05-10T00:00:00.000Z");
-      const { service, legalPeriodCalculationService } = makeService({
-        tebligat: { id: "tebligat-1" },
-        canonicalResult: { status: "RESOLVED", nextActionEligibleDate: eligibleDate },
-      });
-
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      expect(result.items[0].finalizationEligibilitySource).toBe("CANONICAL");
-      expect(result.items[0].finalizationRequestEligibleDate).toBe(eligibleDate.toISOString());
-      expect(result.items[0].finalizationDate).toBe(legacyExpected); // ETKİLENMEDİ
-      expect(legalPeriodCalculationService?.computeCanonicalLegalPeriod).toHaveBeenCalledWith({
-        tenantId,
-        tebligatId: "tebligat-1",
-        caseId,
-      });
-    });
-
-    it("flag açık + kanonik motor UNRESOLVED dönerse fail-closed UNRESOLVED döner", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const { service } = makeService({
-        tebligat: { id: "tebligat-1" },
-        canonicalResult: { status: "UNRESOLVED", reason: "LEGAL_PERIOD_RULE_UNRESOLVED" },
-      });
-
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      expect(result.items[0].finalizationEligibilitySource).toBe("UNRESOLVED");
-      expect(result.items[0].finalizationRequestEligibleDate).toBeUndefined();
-    });
-
-    it("deliveredAt yoksa flag'den bağımsız LEGACY (undefined tarih) döner", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const { service, prisma } = makeService({
-        caseDebtors: [makeCaseDebtor({ deliveredAt: null })],
-      });
-
-      const result = await service.getDebtorsForCase(tenantId, caseId);
-
-      expect(result.items[0].finalizationEligibilitySource).toBe("LEGACY");
-      expect(result.items[0].finalizationRequestEligibleDate).toBeUndefined();
-      expect(result.items[0].finalizationDate).toBeUndefined();
-      expect(prisma.tebligat.findFirst).not.toHaveBeenCalled();
-    });
-
-    it("Tebligat sorgusu her zaman doğru tenantId ile filtrelenir (cross-tenant sızıntısı yok)", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const otherTenantId = "tenant-OTHER";
-      const { service, prisma } = makeService({ tebligat: null });
-
-      await service.getDebtorsForCase(otherTenantId, caseId);
-
-      expect(prisma.tebligat.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { tenantId: otherTenantId, caseDebtorId: "cd-1" } })
-      );
     });
   });
 
-  describe("getCaseDebtorDetail", () => {
-    it("liste ile AYNI kaynak/flag mantığını uygular (CANONICAL), finalizationDate ETKİLENMEZ", async () => {
-      process.env.LEGAL_TIME_CUTOVER = "true";
-      const eligibleDate = new Date("2026-05-10T00:00:00.000Z");
-      const { service, prisma } = makeService({
-        tebligat: { id: "tebligat-1" },
-        canonicalResult: { status: "RESOLVED", nextActionEligibleDate: eligibleDate },
-      });
-      prisma.caseDebtor.findFirst = jest.fn().mockResolvedValue(makeCaseDebtor());
-
-      const detail = await service.getCaseDebtorDetail(tenantId, caseId, "cd-1");
-
-      expect(detail.finalizationEligibilitySource).toBe("CANONICAL");
-      expect(detail.finalizationRequestEligibleDate).toBe(eligibleDate.toISOString());
-      expect(detail.finalizationDate).toBe(legacyExpected);
-    });
-
-    it("flag kapalıyken LEGACY hesabını korur", async () => {
-      delete process.env.LEGAL_TIME_CUTOVER;
-      const { service, prisma } = makeService();
-      prisma.caseDebtor.findFirst = jest.fn().mockResolvedValue(makeCaseDebtor());
-
-      const detail = await service.getCaseDebtorDetail(tenantId, caseId, "cd-1");
-
-      expect(detail.finalizationEligibilitySource).toBe("LEGACY");
-      expect(detail.finalizationRequestEligibleDate).toBe(legacyExpected);
-      expect(detail.finalizationDate).toBe(legacyExpected);
-    });
+  it("Tebligat sorgusu her zaman doğru tenantId ile filtrelenir (cross-tenant sızıntısı yok)", async () => {
+    const { service, prisma } = makeService();
+    await service.getDebtorsForCase("tenant-OTHER", caseId);
+    for (const [args] of prisma.tebligat.findMany.mock.calls) expect(args.where.tenantId).toBe("tenant-OTHER");
+    expect(prisma.tebligat.findMany).toHaveBeenCalled();
   });
 });

@@ -2,9 +2,13 @@ import {
   IsString,
   IsOptional,
   IsEnum,
-  IsDateString,
   IsBoolean,
+  IsInt,
+  Max,
+  Min,
+  MaxLength,
 } from "class-validator";
+import { IsIsoCalendarDay, IsIsoCalendarDayAsWritten } from "../../../common/calendar-day.validator";
 
 // Tebligat Türü
 export enum TebligatType {
@@ -145,6 +149,47 @@ export class CreateTebligatDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  /** Tereke / kamu kurumu borçlusunda görevli avukatın muhatap kararı (soru 26/A): terekede mirasçı, her ikisinde gerekçe. */
+  @IsOptional()
+  @IsString()
+  recipientHeirId?: string;
+
+  @IsOptional()
+  @IsString()
+  recipientReason?: string;
+
+  /** Kamu kurumunda elektronik yol dışında zorunlu. */
+  @IsOptional()
+  @IsString()
+  electronicNotPossibleReason?: string;
+
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
+}
+
+/** Bekleyen incelemeyi kapatan muhatap kararı (soru 26/A). Tarih ve rejim alanı yoktur; bu karar onları yazmaz. */
+export class CloseRecipientReviewDto {
+  @IsOptional()
+  @IsString()
+  recipientHeirId?: string;
+
+  @IsOptional()
+  @IsString()
+  recipientName?: string;
+
+  @IsString()
+  reason: string;
+
+  @IsOptional()
+  @IsString()
+  electronicNotPossibleReason?: string;
 }
 
 // PTT Sonucu Kaydetme DTO
@@ -152,8 +197,13 @@ export class RecordPttResultDto {
   @IsEnum(TebligatPttResult)
   pttResult: TebligatPttResult;
 
+  /** Yalnız borçlu bağı olmayan eski tebligatta: sonucun ait olduğu dosya borçlusu (R06b S21 K7). */
   @IsOptional()
-  @IsDateString()
+  @IsString()
+  caseDebtorId?: string;
+
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
   pttResultDate?: string;
 
   @IsOptional()
@@ -169,13 +219,20 @@ export class RecordPttResultDto {
   @IsEnum(Tk21Type)
   tk21Type?: Tk21Type;
 
+  /** Evrakın muhtara / kolluğa bırakıldığı gün; tebliğ günü değildir (soru 57). */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   muhtarlikDate?: string;
 
+  /** TK 21/1, 21/2 ve 20'de ihbarnamenin kapıya yapıştırıldığı gün; ilanen tebliğde son ilan günü. */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   ilanDate?: string;
+
+  /** Kullanıcının açık işareti: ihbarname, evrakın muhtara bırakıldığı gün kapıya yapıştırıldı (soru 57). */
+  @IsOptional()
+  @IsBoolean()
+  noticeSameDay?: boolean;
 
   // DEBTOR-OF01-HISTORY-P04-A1-R2 STOP-03 çözümü: tk21Type=TK_20 olduğunda ZORUNLU, aksi
   // halde GÖNDERİLEMEZ (bkz. TebligatService.determinePttResultAction fail-closed kontrolü —
@@ -186,13 +243,92 @@ export class RecordPttResultDto {
   tk20CompletionMode?: Tk20CompletionMode;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   tk20CompletionDate?: string;
 
   // Yalnız tk20CompletionMode=DELIVERED_TO_AUTHORIZED_PERSON için ZORUNLU (bkz. determinePttResultAction).
   @IsOptional()
   @IsEnum(SubstituteRecipientBasis)
   substituteRecipientBasis?: SubstituteRecipientBasis;
+}
+
+/**
+ * Evrakta tebliğ tarihinin gerekçeli düzeltmesi (owner kararı 27.12.2026, soru 71); elektronik ve ilanen tebligatta ilk girişi de budur.
+ * Yalnız evrakın kendi rejiminin günleri verilir, verilmeyen gün değişmez.
+ */
+export class CorrectServiceDateDto {
+  /** Tebliğ edilmiş evrakta ve elektronik tebligatın her sonucunda zorunlu; ilanen tebligatın ilk girişinde istenmez. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  reason?: string;
+
+  /** Sonucun dayandığı belge (teslim kaydı, delil no); elektronik tebligatta gün yazılırken zorunlu (soru 26/A). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  evidence?: string;
+
+  /** Yalnız elektronik tebligat: evrak elektronik adrese ulaşmadı; sonuç kaydındaki gün. Tebliğ günü doğurmaz. */
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  notDeliveredDate?: string;
+
+  /** Evrakın çıkarıldığı gün; yanlış yazılmışsa tebliğ günüyle çelişir ve süre hesaplanmaz. */
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  sentDate?: string;
+
+  /** Teslim günü; elektronik tebligatta elektronik adrese ulaştığı gün. */
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  deliveredDate?: string;
+
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  muhtarlikDate?: string;
+
+  /** Kapıya yapıştırma günü; ilanen tebligatta son ilan günü (birden çok ilanda sonuncusu). */
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  ilanDate?: string;
+
+  /** İlanen tebligatta merciin belirlediği süre (TK 31): yedi gün olağandır, en çok on beş gün. Uzun sürede `evidence` karardır. */
+  @IsOptional()
+  @IsInt({ message: "İlan süresi tam gün olmalıdır." })
+  @Min(7, { message: "İlan süresi yedi günden az olamaz (TK 31)." })
+  @Max(15, { message: "İlan süresi on beş günü geçemez (TK 31)." })
+  publicationDays?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  noticeSameDay?: boolean;
+
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  pttResultDate?: string;
+
+  @IsOptional()
+  @IsEnum(Tk20CompletionMode)
+  tk20CompletionMode?: Tk20CompletionMode;
+
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  tk20CompletionDate?: string;
+
+  @IsOptional()
+  @IsEnum(SubstituteRecipientBasis)
+  substituteRecipientBasis?: SubstituteRecipientBasis;
+
+  /** Usulsüz tebliğ (TK 32): true işaretler, false işareti kaldırır. */
+  @IsOptional()
+  @IsBoolean()
+  irregular?: boolean;
+
+  /** Muhatabın öğrendiğini beyan ettiği gün; yalnız usulsüz tebliğde. */
+  @IsOptional()
+  @IsIsoCalendarDayAsWritten()
+  declaredDate?: string;
 }
 
 // Tebligat Güncelleme DTO
@@ -202,11 +338,11 @@ export class UpdateTebligatDto {
   status?: TebligatStatus;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay("Gönderim tarihi")
   sentAt?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten()
   deliveredAt?: string;
 
   @IsOptional()

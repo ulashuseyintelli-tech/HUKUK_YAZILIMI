@@ -72,14 +72,28 @@ const BY_ALIAS = new Map(
   EXPENSE_ITEM_CATALOG.flatMap((e) => e.legacyAliases.map((a) => [a, e] as const)),
 );
 
-/** Kod veya legacy alias → katalog kaydı (yoksa undefined — çağıran fail-closed karar verir). */
-export function findExpenseCatalogEntry(codeOrAlias: string): ExpenseItemCatalogEntry | undefined {
-  return BY_CODE.get(codeOrAlias) ?? BY_ALIAS.get(codeOrAlias);
+const ASCII_LETTERS: Readonly<Record<string, string>> = { Ç: 'C', Ğ: 'G', İ: 'I', Ö: 'O', Ş: 'S', Ü: 'U', Â: 'A', Î: 'I', Û: 'U' };
+
+/**
+ * Kalem kodunun tek yazımı: kenar boşluğu, harf büyüklüğü, Türkçe harf ve ayraç farkı aynı koddur ("başvurma harcı" → BASVURMA_HARCI).
+ *
+ * <remarks>Çağrıldığı yerler: findExpenseCatalogEntry(), resolveCanonicalExpenseCode()</remarks>
+ */
+export function normalizeExpenseCode(code: string): string {
+  return String(code ?? '').normalize('NFKC').trim().toUpperCase().normalize('NFC').replace(/[ÇĞİÖŞÜÂÎÛ]/g, (letter) => ASCII_LETTERS[letter]).replace(/[\s\u200B-\u200D\u2060\uFEFF_-]+/g, '_').replace(/^_|_$/g, '');
 }
 
-/** Alias'ı kanonik koda çözer; bilinmeyen kod olduğu gibi döner (legacy okunabilirlik). */
+/** Kod veya legacy alias → katalog kaydı; yazım farkı sonucu değiştirmez (yoksa undefined — çağıran fail-closed karar verir). */
+export function findExpenseCatalogEntry(codeOrAlias: string): ExpenseItemCatalogEntry | undefined {
+  const exact = BY_CODE.get(codeOrAlias) ?? BY_ALIAS.get(codeOrAlias);
+  if (exact) return exact;
+  const code = normalizeExpenseCode(codeOrAlias);
+  return BY_CODE.get(code) ?? BY_ALIAS.get(code);
+}
+
+/** Alias'ı kanonik koda çözer; katalogda olmayan kod yalnız tek yazıma çevrilir. */
 export function resolveCanonicalExpenseCode(codeOrAlias: string): string {
-  return findExpenseCatalogEntry(codeOrAlias)?.code ?? codeOrAlias;
+  return findExpenseCatalogEntry(codeOrAlias)?.code ?? normalizeExpenseCode(codeOrAlias);
 }
 
 /** YENİ yazım için geçerli mi: yalnız kanonik kod veya bilinen alias kabul edilir. */

@@ -41,7 +41,8 @@ export type ProceedingSelectionWarning =
   | 'KAMBIYO_SENEDI_VAR_TAKIP_YOLU_SECILMEDI'
   | 'TAKIP_YOLU_ICIN_OZEL_SABLON_YOK'
   | 'KAMBIYO_BELGE_TURU_BELIRSIZ'
-  | 'KAMBIYO_BELGE_TURU_KARISIK';
+  | 'KAMBIYO_BELGE_TURU_KARISIK'
+  | 'ILAMSIZ_SECILDI_ILAM_KAYDI_VAR';
 
 export interface ProceedingSelection {
   readonly kind: ProceedingKind;
@@ -145,6 +146,11 @@ function selectionFromExplicitLabel(
     case 'ILAMSIZ_TAHLIYE':
     case 'KIRA_ALACAK':
     case 'TAHLIYE':
+    case 'HACIZ_TAHLIYE':
+    case 'KIRA':
+    case 'RENTAL':
+    case 'RENT':
+    case 'EVICTION':
       return plain('KIRA');
     case 'ILAMLI':
     case 'ILAMLI_GENEL':
@@ -192,6 +198,20 @@ function withExecutionPath(selection: ProceedingSelection, source: ProceedingCla
     .filter((w) => w !== 'KAMBIYO_BELGE_TURU_BELIRSIZ' && w !== 'KAMBIYO_BELGE_TURU_KARISIK')
     .concat(selection.warnings.includes('TAKIP_YOLU_ICIN_OZEL_SABLON_YOK') ? [] : ['TAKIP_YOLU_ICIN_OZEL_SABLON_YOK']);
   return { ...selection, kind: 'ILAMSIZ', warnings };
+}
+
+/**
+ * Dosyanın HERHANGİ bir sınıflandırma alanı kira / tahliye diyor mu (dosya türü, alt kategori, takip yolu, takip türü, alt
+ * tür, form). Başka alan başka yol gösterse de işaret düşmez: çelişkili dosyada kira maddesi boş belge çıkmasın.
+ *
+ * /// <remarks>
+ * /// Çağrıldığı yerler:
+ * ///  - resolveProceedingSelection(), assertCaseDocumentRequirements(), assertClientDraftRequirements(), findCaseOutputBlock()
+ * /// </remarks>
+ */
+export function hasRentMark(source: ProceedingClassificationSource): boolean {
+  const labels = [source.type, source.subCategory, source.executionPath, source.proceedingType, source.takipTuruCode, source.subType, source.formType?.procedureType];
+  return Boolean(source.formType?.isRental) || labels.some((label) => selectionFromExplicitLabel(label, 'CLIENT_LABEL', [], [])?.kind === 'KIRA');
 }
 
 function notSelected(hasKambiyoDocument: boolean): ProceedingSelection {
@@ -269,7 +289,7 @@ export function resolveProceedingSelection(
 
   const subCategory = String(source.subCategory ?? '').toUpperCase();
   if (subCategory === 'NAFAKA') return { kind: 'NAFAKA', basis: 'LEGACY_SUBCATEGORY', explicit: true, warnings: [] };
-  if (subCategory === 'KIRA') return { kind: 'KIRA', basis: 'LEGACY_SUBCATEGORY', explicit: true, warnings: [] };
+  if (hasRentMark(source)) return { kind: 'KIRA', basis: 'LEGACY_SUBCATEGORY', explicit: true, warnings: [] };
 
   const hasKambiyoDocument =
     instrumentTypes.some((t) => documentKindOfInstrument(t) !== null) || source.type === 'CHECK' || source.type === 'BOND';
@@ -335,6 +355,17 @@ export function isTemplateEligibleClaimItem(item: { status?: string | null; isVi
   return true;
 }
 
+/** Kalem kaydı olan ama hepsi elenen dosyada UYAP çıktısı kalemsiz ya da eski tutarla üretilmez. */
+export const NO_ACTIVE_CLAIM_CODE = 'UYAP_ETKIN_ALACAK_YOK';
+export const NO_ACTIVE_CLAIM_MESSAGE = 'Dosyada etkin alacak kalemi yok (kalemlerin hepsi iptal edilmiş, feragat edilmiş ya da sanal); UYAP dosyası oluşturulmadı.';
+/** Aynı neden (aynı kod), takip talebi / ödeme emri / icra emri için. */
+export const NO_ACTIVE_CLAIM_DOCUMENT_MESSAGE = 'Dosyada belgeye girecek etkin alacak kalemi yok (kalemlerin hepsi iptal edilmiş, feragat edilmiş ya da sanal); belge oluşturulmadı.';
+
+/** Hiç alacak girilmemiş (ya da tutarı sıfır) dosyada 0,00 tutarlı belge üretilmez (owner kararı 27.12.2026, soru 69-A). */
+export const NO_CLAIM_CODE = 'ALACAK_KALEMI_YOK';
+export const NO_CLAIM_DOCUMENT_MESSAGE = 'Dosyaya alacak kalemi girilmemiş ya da tutarı sıfır; belge oluşturulmadı. Alacak kalemini tutarıyla ekleyip yeniden deneyin.';
+export const NO_CLAIM_UYAP_MESSAGE = 'Dosyada UYAP dosyasına yazılacak alacak yok; UYAP dosyası oluşturulmadı. Dosyanın alacak kalemlerini kontrol edin.';
+
 const CLAIM_ITEM_TYPE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   PRINCIPAL: 'Asıl Alacak',
   ASIL_ALACAK: 'Asıl Alacak',
@@ -375,7 +406,22 @@ export function getClaimItemTypeLabel(type: string): string {
 
 // Asıl alacak niteliğindeki türler (ClaimItem + eski Due türleri)
 const PRINCIPAL_TYPES = new Set(['PRINCIPAL', 'ASIL_ALACAK', 'KIRA_ALACAGI', 'NAFAKA', 'KIRA', 'AIDAT', 'PRIM']);
+/** Belge toplamında asıl alacak kovasına giren kalem türü mü. */
+export function isPrincipalClaimType(type: unknown): boolean {
+  return PRINCIPAL_TYPES.has(String(type).toUpperCase());
+}
+
 const INTEREST_TYPES = new Set(['INTEREST', 'ISLEMIS_FAIZ', 'PRE_INTEREST', 'POST_INTEREST']);
+/** Kalemin kendisi işlemiş faiz tutarı mı. */
+export function isInterestClaimType(type: unknown): boolean {
+  return INTEREST_TYPES.has(String(type).toUpperCase());
+}
+
+/** Kalemin toplamdaki kovası (`computeTemplateTotals`); faiz çözümü de aynı ayrımı kullanır. */
+export function templateTotalsBucket(type: string): 'principal' | 'interest' | 'fees' {
+  const key = String(type).toUpperCase();
+  return PRINCIPAL_TYPES.has(key) ? 'principal' : INTEREST_TYPES.has(key) ? 'interest' : 'fees';
+}
 
 export interface TemplateTotals {
   principal: number;
@@ -409,9 +455,9 @@ export function computeTemplateTotals(
   let fees = 0;
   for (const item of claimItems) {
     const amount = Number(item.amount) || 0;
-    const type = String(item.type).toUpperCase();
-    if (PRINCIPAL_TYPES.has(type)) principal += amount;
-    else if (INTEREST_TYPES.has(type)) interest += amount;
+    const bucket = templateTotalsBucket(item.type);
+    if (bucket === 'principal') principal += amount;
+    else if (bucket === 'interest') interest += amount;
     else fees += amount;
   }
   principal = money(principal);
@@ -471,6 +517,10 @@ export function orderLawyersForSignature<T extends { hasSignatureAuthority?: boo
 const CLIENT_CLAIM_TYPE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   COMMISSION: 'OTHER',
   KOMISYON: 'OTHER',
+  // Eski web sürümü asıl alacağı ekrandaki kalem türüyle gönderiyordu
+  ...Object.fromEntries(
+    ['CEK', 'SENET', 'FATURA', 'KREDI', 'BANKA', 'IPOTEK', 'REHIN', 'ILAM', 'NAFAKA_BIRIKIMIS', 'NAFAKA_ISLEYECEK'].map((type) => [type, 'PRINCIPAL']),
+  ),
 });
 
 export function normalizeClientClaimItemType(type: string): string {
@@ -499,13 +549,14 @@ export type ServerDraftPenalty =
   | { status: 'VERI_EKSIK'; reason: string; previewHash: string };
 
 /** İstemcinin gönderdiği, KAYITLI kalemden gelmeyen çek tazminatı satırı türleri (istemci hesabı) */
-const CLIENT_PENALTY_TYPES = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PENALTY']);
+export const CLIENT_PENALTY_TYPES: ReadonlySet<string> = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PENALTY']);
 
 /**
  * İstemci verisiyle üretilen takip talebi (POST /template-engine/takip-talebi/*) için normalizasyon:
  *  - istemcinin kendi hesapladığı ÇEK TAZMİNATI satırı (kör "asıl alacak × %10") belgeye ve toplama GİRMEZ: kayıtlı
  *    kalem değildir; `draftExcludedItems` içinde raporlanır ve taslakta not olarak belirtilir;
  *  - toplamlar SUNUCUDA kalan kalemlerden yeniden hesaplanır (istemci toplamı ezilir);
+ *  - işlemiş faizi yalnız toplamda gönderen eski istemcide o tutar faiz satırı olur: belgeden düşmez, dönemi ikinci kez istenmez;
  *  - takip yolu yalnız AÇIK etiketten çözülür; avukat adı veride değiştirilmez (unvan üretim yerinde tek kez);
  *  - K3-L Faz 2b: SUNUCU taslak hesabı verildiyse (`serverDraftPenalty`) çek tazminatı satırı O tutarla, açıkça
  *    "TASLAK — onay bekliyor" etiketiyle eklenir ve toplama girer; istemcinin kendi satırı yine kullanılmaz;
@@ -513,7 +564,7 @@ const CLIENT_PENALTY_TYPES = new Set(['COMPENSATION', 'CEK_TAZMINATI', 'CHECK_PE
  *
  * /// <remarks>
  * /// Çağrıldığı yerler:
- * ///  - TemplateEngineService.generateTakipTalebiWord()/generateTakipTalebiPdf() (istemci yolu)
+ * ///  - TemplateEngineService.normalizeClientDraft() (istemci yolu, bütün biçimler)
  * /// </remarks>
  */
 export function normalizeClientTemplateData<T extends {
@@ -546,6 +597,10 @@ export function normalizeClientTemplateData<T extends {
     claimItems.push({ ...item, type, description: item.description || getClaimItemTypeLabel(type), amount: Number(item.amount) || 0 });
   }
   const currency = data.totals?.currency || claimItems[0]?.currency || 'TRY';
+  const interestTotal = Number(data.totals?.interest) || 0;
+  if (interestTotal > 0 && !claimItems.some((item) => item.amount > 0 && templateTotalsBucket(item.type) === 'interest')) {
+    claimItems.push({ type: 'INTEREST', description: getClaimItemTypeLabel('INTEREST'), amount: interestTotal, currency } as T['claimItems'][number]);
+  }
   const draftComputedItems: Array<{ type: 'CHECK_PENALTY'; amount: number; currency: string; source: 'SERVER_PREVIEW'; previewHash: string }> = [];
   let draftPenaltyNotice: string | undefined;
   if (serverDraftPenalty?.status === 'HESAPLANDI' && serverDraftPenalty.amount > 0) {

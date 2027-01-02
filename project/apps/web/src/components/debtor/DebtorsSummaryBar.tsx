@@ -26,7 +26,7 @@ export function DebtorsSummaryBar({ summary, isLoading }: DebtorsSummaryBarProps
   const actionNeeded = summary.pending + summary.returned;
 
   return (
-    <div className="flex items-center gap-3 text-[10px]">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px]">
       {/* Total debtors */}
       <div className="flex items-center gap-1 text-slate-600">
         <Users className="w-3 h-3" />

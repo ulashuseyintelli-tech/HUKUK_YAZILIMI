@@ -46,6 +46,8 @@ export const CASE_DUE_CREATE_FIELDS = [
   'interestStartDate',
   'interestEndDate',
   'attorneyFeeBasis',
+  'commissionBasis',
+  'nafakaPeriodKey',
   'sourceDocumentNo',
   'hasKdv',
   'kdvRate',
@@ -77,8 +79,13 @@ export interface CaseDueCreateRequestResult {
   approvalRequired: true;
   approvalRequestId: string;
   status: string;
+  /** Aynı içerikli talep zaten bekliyordu: bu istek yeni talep açmadı. */
+  alreadyPending?: true;
   message: string;
 }
+
+export const CASE_DUE_CREATE_ALREADY_PENDING_MESSAGE =
+  'Bu kalemin ekleme talebi zaten onay bekliyor; yeni talep açılmadı. İkinci bir kişinin onayından sonra dosyaya eklenir.';
 
 export const CASE_DUE_CREATE_REQUESTED_MESSAGE =
   'Kalem ekleme talebi onaya gönderildi. İkinci bir kişinin onayından sonra dosyaya eklenir; o zamana kadar ' +
@@ -218,6 +225,7 @@ export interface CaseDueEffectiveState {
   readonly interestRate: unknown;
   readonly interestStartDate: Date | null;
   readonly interestEndDate: Date | null;
+  readonly accruesInterest?: boolean;
 }
 
 const fixed2 = (value: unknown): string | null =>
@@ -236,6 +244,8 @@ export function caseDueEffectiveSnapshot(due: CaseDueEffectiveState): Record<str
     interestRate: fixed2(due.interestRate),
     interestStartDate: isoDate(due.interestStartDate),
     interestEndDate: isoDate(due.interestEndDate),
+    // Yalnız "faiz işlemez" kaydında yazılır: önceden açılmış taleplerin özeti değişmez
+    ...(due.accruesInterest === false ? { interestAccrualStatus: 'NO_INTEREST' } : {}),
   };
 }
 

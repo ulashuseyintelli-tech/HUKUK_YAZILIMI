@@ -1,10 +1,15 @@
 "use client";
 
+import { NafakaMonthsForm } from "@/components/claim-item/NafakaMonthsForm";
+import { claimInterestStart, nafakaClaimRaw, nafakaDueFields, type NafakaMonth } from "@/lib/nafaka-months";
+import { instrumentCommissionDue } from "@/lib/instrument-commission";
 import React, { type Dispatch, type SetStateAction, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Loader2, Check, Plus, X, AlertTriangle, Calculator, TrendingUp, Receipt, Banknote, FileCheck, Calendar, XCircle, Info, Search, Users, Building2, Landmark, Edit2, Trash2, Phone, Mail, AlertCircle, Settings } from "lucide-react";
 import { ProfessionalClaimItemForm } from "@/components/claim-item";
+import { FxClaimFields } from "@/components/case/FxClaimFields";
+import { EMPTY_FX_CLAIM, fxClaimGap, fxClaimPayload } from "@/lib/fx-claim";
 import { assertCaseClaimDraftCurrencies, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 import { lawyerCreationReviewMessage } from "@/lib/office-lifecycle-api";
 import { api } from "@/lib/api";
@@ -15,17 +20,23 @@ import {
   buildOpeningDueFields,
   describeOpeningClaimRequestsOutcome,
   formatOpeningClaimCreateError,
+  openingRateScheduleError,
   listedItemOpeningChips,
   OPENING_DECLARATION_NOT_SENT_LABEL,
   type OpeningClaimPreviewDTO,
   type OpeningDueDeclaration,
+  JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE,
+  judgmentFeeInterestUnchosen,
 } from "@/lib/case-opening-claims";
+import { OPENING_RATE_SCHEDULE_REMINDER } from "@/lib/claim-rate-records";
 import { runMutation } from "@/lib/mutation-outcome";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
-import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
-import { buildUiInterestWriteIntent, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
+import { documentedPresentmentDay, withoutCopiedPresentmentDay } from "@/lib/presentment-day";
+import { unsavedInstrumentNotice } from "@/lib/unsaved-instrument-fields";
+import { assertNafakaMonth, assertPresentmentDay, ClaimPresentmentDayError, buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
+import { buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
@@ -126,6 +137,7 @@ import {
 } from "@/lib/case-wizard-reopen";
 import { usePreSubmitValidation } from "@/hooks/useValidation";
 import { ValidationError } from "@/lib/api";
+import { linkLimitationWarnings, uncheckedLimitationInput } from "@/components/limitation/limitation-warnings";
 import { useLimitationCheck, LimitationCheckResult } from "@/hooks/useLimitationCheck";
 import { LimitationWarningModal, LimitationBanner } from "@/components/limitation/LimitationWarningModal";
 import { isCalendarDay, turkeyToday } from "@/lib/turkey-calendar";
@@ -158,19 +170,6 @@ const KALEM_TURU_LABELS: Record<string, string> = {
   BSMV: "BSMV",
   KKDF: "KKDF",
   DIGER: "Diğer",
-};
-
-// Faiz oranları (2024 güncel)
-// NOT: YASAL faiz dönemsel hesaplanmalı (2006-2024: %9, 2024+: %24)
-// Bu sabitler sadece referans içindir, gerçek hesaplama backend'de yapılır
-const FAIZ_ORANLARI: Record<string, number> = {
-  TICARI: 48,
-  TICARI_2007_ONCESI: 57,
-  YASAL: 24, // 2024 sonrası oran, 2024 öncesi %9
-  BANKA_TL: 50,
-  KAMU_BANKA_TL: 45,
-  KAMU_BANKA_USD: 5,
-  KAMU_BANKA_EUR: 4,
 };
 
 interface Lawyer { 
@@ -242,6 +241,8 @@ interface DueItem {
   // Açılış beyanları: vekâlet ücreti kaynağı + ilam kesinleşme tarihi açılışta kaleme yazılır; `opening` GEÇİCİDİR
   // ("faiz işler" beyanı + sorumluluk seçimi) ve due gövdesiyle gönderilmez (bkz. buildOpeningClaimRequests).
   attorneyFeeBasis?: "JUDGMENT_AWARDED" | "ENFORCEMENT_TARIFF";
+  commissionBasis?: "KAMBIYO_SENEDI" | "DIGER";
+  nafakaPeriodKey?: string;
   ilamKesinlesmeTarihi?: string;
   opening?: OpeningDueDeclaration;
 }
@@ -307,7 +308,7 @@ function claimItemKalemLabel(kalemTuru?: string): string {
 // Tek bir alacak kalemini (form çıktısı) DueItem[]'a çevirir — MEVCUT KÖPRÜ.
 // (Eski onItemsChange mantığının BİREBİR aynısı; tek-kalem → çok-kalem refactor'unda
 // tekrar kullanılabilir saf fonksiyona çıkarıldı.) Çek kimliği persist EDİLMEZ (PR-2a kapsamı:
-// yalnız ibrazTarihi → interestStartDate, eskisiyle aynı). startDate = caseData.startDate.
+// yalnız dayanaklı ibrazTarihi → interestStartDate). startDate = caseData.startDate.
 // `openingDebtorIds`: dosyanın o anki borçluları (kişi kimliği) — açılış sorumluluk seçimindeki taraflar bununla süzülür.
 function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: readonly string[] = []): DueItem[] {
   const newDues: DueItem[] = [];
@@ -316,6 +317,8 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   // (type/amount/description/dueDate/interest), normal köprü mantığına girmeden.
   if (item.__legacyDue) return [item.__legacyDue as DueItem];
   const kalemTuru = item.kalemTuru as string;
+  assertPresentmentDay(item);
+  assertNafakaMonth(item);
 
   // 1. Ana Alacak Kalemi
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
@@ -327,6 +330,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
           item.takipOncesiFaiz as UiInterestTypeCode,
           item.faizOrani,
           item.faizsizGerekce,
+          item.takipSonrasiFaiz as UiInterestTypeCode | undefined,
         );
     // Açılış beyanları: yalnız kullanıcının açıkça girdiği bilgi. "Faiz işler" beyanı varsa kaleme açılışta faiz
     // başlangıç / bitiş tarihi YAZILMAZ (beyan edilen başlangıç onaya gider; onay beklenirken başka tarih hesaba girmesin).
@@ -342,16 +346,19 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
       interestAccrualStatus: interestIntent?.interestAccrualStatus,
       noInterestReason: interestIntent?.noInterestReason,
       interestAmount: 0,
-      interestStartDate: opening.omitInterestDates
+      interestStartDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" // faizsiz kaleme faiz tarihi yazılmaz
         ? undefined
-        : kalemTuru === 'CEK' && item.cekBilgileri?.ibrazTarihi
-          ? item.cekBilgileri.ibrazTarihi
-          : item.vadeTarihi,
-      interestEndDate: opening.omitInterestDates ? undefined : startDate,
+        // S41: çekte başlangıç yalnız dayanaklı ibraz günüdür; yoksa boş kalır ve faiz hesaplanmaz
+        : kalemTuru === 'CEK'
+          ? documentedPresentmentDay(item.cekBilgileri)
+          : claimInterestStart(item),
+      interestEndDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" ? undefined : startDate,
       // PR-2c-2: belge-özel alanlar (FATURA/İLAM/KİRA) → PRINCIPAL due (kambiyo-dışı; CEK/SENET → {})
       ...buildClaimDocumentFields(item),
       // K3-L KP-8: taramadan gelen fatura KDV bilgisi — yalnız kalem tutarı taramadaki tutarla aynı kaldıysa
       ...ocrKdvFieldsForDue(item),
+      // S27: aylık nafakanın ay anahtarı ve adı
+      ...nafakaDueFields(item),
       // Açılış beyanları: ilamdan doğan fer'i kalemin ilam bilgisi, kesinleşme tarihi, vekâlet ücreti kaynağı
       ...(opening.sourceDocumentType ? { sourceDocumentType: opening.sourceDocumentType } : {}),
       ...(opening.ilamMahkeme ? { ilamMahkeme: opening.ilamMahkeme } : {}),
@@ -418,7 +425,9 @@ function claimItemsToDues(
     mapClaimKalemTuruToDueType(item.raw?.kalemTuru);
   }
   const { remainingForDues } = routeClaimRawsForManualInstruments(items.map(ci => ci.raw), manualInstrumentsEnabled);
-  return remainingForDues.flatMap(raw => buildDuesFromClaimItem(raw, startDate, openingDebtorIds));
+  // S25: istenen kambiyo komisyonu, çek / senet evrak olarak gitse de dosyaya kendi kalemiyle yazılır (sona eklenir: sıra değişmez)
+  const komisyonlar = items.flatMap(ci => (ci.raw?.__legacyDue ? [] : instrumentCommissionDue(ci.raw, startDate) ?? []));
+  return [...remainingForDues.flatMap(raw => buildDuesFromClaimItem(raw, startDate, openingDebtorIds)), ...komisyonlar];
 }
 
 // Açılış önizlemesi isteği (SAF): dosya açılış isteğiyle AYNI kalem ve beyan kurucularını kullanır; sunucunun önizleme
@@ -509,10 +518,10 @@ export default function NewCasePage() {
     currency: "TRY" as "TRY" | "USD" | "EUR" | "GBP" | "CHF",
     // K3-L KP-2 (owner kararı 2026-10-01): yeni dosyada faiz türü KULLANICI seçmeden atanmaz (sessiz YASAL yok). Belge/akış
     // önerisi ayrı tutulur; kullanıcı seçimi `interestTypeSelected` ile işaretlenir (taslakta ayırt edilir).
-    interestType: "" as "" | "YASAL" | "TICARI" | "SABIT", interestDescription: "",
+    interestType: "" as "" | "YASAL" | "TICARI" | "SABIT",
     interestTypeSuggestion: "" as "" | "YASAL" | "TICARI" | "SABIT", interestTypeSelected: false,
     nafakaStartDate: "", monthlyNafakaAmount: "",
-    exchangeDate: "", exchangeRateType: "ODEME_TARIHI" as "TAKIP_TARIHI" | "ODEME_TARIHI",
+    ...EMPTY_FX_CLAIM, // K-20: döviz talep biçimi ve kur günü kendiliğinden seçilmez
     // Yeni lookup alanları
     takipTuruId: "", asamaId: "", riskId: "", durumEtiketiId: "",
     mahiyetTipiId: "", mahiyetKodu: "",
@@ -580,6 +589,8 @@ export default function NewCasePage() {
       return instruments;
     }
   }, [instruments, claimDraftItems]);
+  // Listeye alınmış asıl alacak (evraklar dahil); döviz karşılığı bununla karşılaştırılır
+  const draftPrincipal = [...dues.filter((due) => due.type === "PRINCIPAL"), ...caseOpenInstruments].reduce((sum, row) => sum + Number(row.amount || 0), 0);
   const cekFormationAvailable = isCheckPenaltyFormationAvailable({ instrumentsToCreate: caseOpenInstruments });
   const caseOpenCekPreviewRequest = useMemo(
     () => (cekFormationAvailable ? buildCaseOpenCekPreviewRequest(caseOpenInstruments, submitCaseDebtors) : null),
@@ -715,6 +726,8 @@ export default function NewCasePage() {
    * Engel varsa okunur metin, yoksa null. Beyan yoksa kapı uygulanmaz (açılış bugünkü gibidir).
    */
   const openingPreviewGate = (duesList: DueItem[]): string | null => {
+    const rateError = openingRateScheduleError(duesList);
+    if (rateError) return rateError;
     const declarations = buildOpeningClaimRequests(duesList);
     if (!declarations) return null;
     const key = JSON.stringify(buildOpeningPreviewRequest(duesList, caseData.currency, openingDebtorIds));
@@ -812,7 +825,7 @@ export default function NewCasePage() {
       if (savedState.claimDraftItems?.length > 0) {
         // PR-i3: eski draft'taki nested ilamYanAlacaklar'ı AYRI fer'i kalemlere düzleştir (göç; kayıp yok).
         setClaimDraftItems(
-          flattenNestedYanAlacaklarRaws(savedState.claimDraftItems.map((i: any) => i.raw))
+          flattenNestedYanAlacaklarRaws(savedState.claimDraftItems.map((i: any) => withoutCopiedPresentmentDay(i.raw)))
             .map((raw: any) => ({ id: genClaimDraftItemId(), raw })),
         );
       } else if (savedState.dues?.length > 0) {
@@ -1570,6 +1583,20 @@ export default function NewCasePage() {
       .reduce((sum, d) => sum + parseFloat(d.amount || '0'), 0);
     if (principalTotal > 0) setCaseData(prev => ({ ...prev, principalAmount: principalTotal }));
   };
+  // S27: nafaka ay ay ayrı kalemdir
+  const nafakaCase = caseData.subCategory === "NAFAKA" || caseData.mahiyetKodu === "NAFAKA" || lookups.takipTuru.find(t => t.id === caseData.takipTuruId)?.code === "NAFAKA"
+    || String(claimFormBuffer?.kalemTuru ?? "").startsWith("NAFAKA");
+  const addNafakaMonths = (rows: NafakaMonth[]) => {
+    try {
+      assertCaseClaimDraftCurrencies(caseData.currency, rows.map(nafakaClaimRaw));
+      applyClaimDraftItems([...claimDraftItems, ...rows.map((row) => ({ id: genClaimDraftItemId(), raw: { id: row.key, ...nafakaClaimRaw(row) } }))]);
+      setError("");
+      return true;
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : "Nafaka ayları eklenemedi.");
+      return false;
+    }
+  };
   const resetClaimEditor = () => {
     setEditingItemIndex(null);
     setClaimFormBuffer(null);
@@ -1589,6 +1616,10 @@ export default function NewCasePage() {
         return;
       }
       throw classificationError;
+    }
+    if (judgmentFeeInterestUnchosen(claimFormBuffer)) {
+      setError(JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE);
+      return;
     }
     // K3-L: evrak taramasından zaten eklenmiş evrak elle ikinci kez eklenmez (iki anapara kaydı oluşurdu)
     const ocrDuplicate = findOcrDuplicateOfClaimRaw(claimFormBuffer, instruments);
@@ -1619,7 +1650,7 @@ export default function NewCasePage() {
         applyClaimDraftItems([...claimDraftItems, entry]);
       }
     } catch (classificationError) {
-      if (classificationError instanceof ClaimKalemTuruValidationError) {
+      if (classificationError instanceof ClaimKalemTuruValidationError || classificationError instanceof InterestSelectionError || classificationError instanceof ClaimPresentmentDayError) {
         setError(classificationError.message);
         return;
       }
@@ -1799,6 +1830,8 @@ export default function NewCasePage() {
     }
   };
 
+  const unsavedInstrumentText = unsavedInstrumentNotice([...claimDraftItems.map((item) => item.raw), claimFormBuffer], FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
+
   // Takip oluştur butonuna basınca - önce validasyon, sonra modal
   const handleSubmitClick = () => {
     setError("");
@@ -1815,6 +1848,13 @@ export default function NewCasePage() {
     if (pendingOcrDrafts.length > 0) {
       setError(pendingOcrDraftsMessage(pendingOcrDrafts.length));
       setCurrentStep(5);
+      return;
+    }
+
+    const fxClaimError = caseData.currency !== "TRY" ? fxClaimGap(caseData, draftPrincipal) : null;
+    if (fxClaimError) {
+      setError(fxClaimError);
+      setCurrentStep(1);
       return;
     }
 
@@ -1837,6 +1877,10 @@ export default function NewCasePage() {
       return;
     }
     for (const raw of [...claimDraftItems.map((ci) => ci.raw), ...(pendingRaw ? [pendingRaw] : [])]) {
+      if (judgmentFeeInterestUnchosen(raw)) {
+        setError(JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE);
+        return;
+      }
       const ocrDuplicate = findOcrDuplicateOfClaimRaw(raw, instruments);
       if (ocrDuplicate) {
         setError(ocrDuplicateMessage(ocrDuplicate));
@@ -1866,6 +1910,8 @@ export default function NewCasePage() {
       manualInstruments = claimItemsToManualInstruments(effClaimItems, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
     } catch (classificationError) {
       if (classificationError instanceof ClaimKalemTuruValidationError
+        || classificationError instanceof InterestSelectionError
+        || classificationError instanceof ClaimPresentmentDayError
         || (classificationError instanceof Error && classificationError.message === CASE_CLAIM_CURRENCY_MESSAGE)) {
         setError(classificationError.message);
         return;
@@ -1985,7 +2031,7 @@ export default function NewCasePage() {
         hasArticle4Request: caseData.hasArticle4Request, subCategory: backendSubCategory, currency: caseData.currency,
         interestType: caseData.interestType || undefined, nafakaStartDate: caseData.nafakaStartDate || undefined,
         monthlyNafakaAmount: caseData.monthlyNafakaAmount ? parseFloat(caseData.monthlyNafakaAmount) : undefined,
-        exchangeDate: caseData.exchangeDate || undefined, exchangeRateType: caseData.exchangeRateType,
+        ...(caseData.currency !== "TRY" ? fxClaimPayload(caseData) : {}),
         // Yeni lookup alanları
         takipTuruId: caseData.takipTuruId || undefined, asamaId: caseData.asamaId || undefined,
         riskId: caseData.riskId || undefined,
@@ -2030,6 +2076,8 @@ export default function NewCasePage() {
           notificationMode: cd.notificationMode,
           selectedAddressId: cd.selectedAddressId,
           selectedAddressSource: cd.selectedAddressSource,
+          addressReason: cd.addressReason,
+          addressBasis: cd.addressBasis,
           prepareNotification: cd.prepareNotification,
           ilanenJustification: cd.ilanenJustification,
           caseNote: cd.caseNote,
@@ -2059,6 +2107,12 @@ export default function NewCasePage() {
       // Açılış kalem beyanlarının sonucu: açılan onay talepleri ve (varsa) açılamayanların nedeni
       const openingClaimMessage = describeOpeningClaimRequestsOutcome(response?.openingClaimRequests);
       if (openingClaimMessage) alert(openingClaimMessage);
+      // R06 / S30: kalemlerin zamanaşımı uyarıları ve denetlenmemiş kalemler açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
+      const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]); // düzenlenip kaydedilmemiş kopya dosyaya girmez
+      if (limitationMessage) alert(limitationMessage);
+      const formdaCizelge = editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 && claimFormBuffer?.oranCizelgesi?.length > 0;
+      const cizelgeSayisi = claimDraftItems.filter((item) => item.raw?.oranCizelgesi?.length > 0).length + (formdaCizelge ? 1 : 0);
+      if (cizelgeSayisi > (openingDeclarations?.rateSchedules?.length ?? 0)) alert(OPENING_RATE_SCHEDULE_REMINDER);
       if (selectedForm) recordUsage(selectedForm.code);
       // Başarılı kayıt sonrası taslağı temizle
       clearCaseWizardDraftState({ tenantId: wizardTenantId, userId: wizardUserId });
@@ -2108,7 +2162,8 @@ export default function NewCasePage() {
   );
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    // En az yükseklik: alçak ekranda (yatay telefon) form alanı sıfıra inmez, sayfa kayar.
+    <div className="flex min-h-[540px] flex-col" style={{ height: 'calc(100vh - 120px)' }}>
       {loadFailures.length > 0 && (
         /* WSMR-A4l: dogrulanamayan kaynaklar ISIMLE gorunur ve HER adimda
            gorunur kalir. Bos secim havuzu "kayit yok" olarak yorumlanamaz;
@@ -2152,7 +2207,7 @@ export default function NewCasePage() {
         {/* Stepper - Kompakt */}
         <div className="flex items-center">
           {steps.map((step, index) => (
-            <div key={step.id} className="flex items-center flex-1">
+            <div key={step.id} className="flex items-center flex-1 max-lg:last:flex-none">
               {/* Step Circle */}
               <button
                 type="button"
@@ -2174,7 +2229,8 @@ export default function NewCasePage() {
                     <span>{step.id + 1}</span>
                   )}
                 </div>
-                <span className={`mt-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                {/* Altı ad telefona sığmaz: orada yalnız etkin adımın adı yazar, ötekiler ekran okuyucuya kalır. */}
+                <span className={`mt-1 text-[10px] font-medium whitespace-nowrap transition-colors ${currentStep === step.id ? '' : 'max-md:sr-only'} ${
                   currentStep === step.id 
                     ? 'text-primary' 
                     : currentStep > step.id 
@@ -2222,7 +2278,7 @@ export default function NewCasePage() {
               <DocumentSourceSelector onSelect={handleDocumentSourceSelect} onSkip={() => { setShowDocumentSelector(false); setShowWizard(false); }} onPoaScan={handlePoaScan} />
             ) : wizardResult ? (
               <WizardResultCard result={wizardResult} onAccept={() => {
-                setCaseData(prev => ({ ...prev, subCategory: wizardResult.subCategory, currency: wizardResult.currency as any, interestTypeSuggestion: wizardResult.interestRateType === "DEGISKEN" ? "YASAL" : "SABIT", interestDescription: wizardResult.interestDescription }));
+                setCaseData(prev => ({ ...prev, subCategory: wizardResult.subCategory, currency: wizardResult.currency as any, interestTypeSuggestion: wizardResult.interestRateType === "DEGISKEN" ? "YASAL" : "SABIT" }));
                 setWizardResult(null); if (selectedForm) setCurrentStep(1);
               }} onRestart={() => { setWizardResult(null); setShowWizard(true); }} />
             ) : showWizard && documentSource === "ILAM" ? (
@@ -2258,7 +2314,6 @@ export default function NewCasePage() {
                   subCategory: result.subCategory, 
                   currency: result.currency as any, 
                   interestTypeSuggestion: result.interestRateType === "DEGISKEN" ? "YASAL" : "SABIT", 
-                  interestDescription: result.interestDescription,
                   takipTuruId: takipTuru?.id || prev.takipTuruId,
                   mahiyetTipiId: mahiyet?.id || prev.mahiyetTipiId,
                   mahiyetKodu: mahiyetKodu,
@@ -2301,9 +2356,6 @@ export default function NewCasePage() {
                     mahiyetKodu: mahiyetCode,
                     subCategory: isCek ? "CEK" : "SENET",
                     interestTypeSuggestion: "TICARI", // K3-L KP-2: kambiyo için ÖNERİ (kullanıcı seçer)
-                    interestDescription: isCek 
-                      ? "Çek bedeline takip tarihinden itibaren ticari faiz işletilmesini talep ederiz."
-                      : "Senet bedeline vade tarihinden itibaren ticari faiz işletilmesini talep ederiz.",
                   }));
                   
                   // Çek için otomatik alacak kalemleri oluştur (ana para + %10 tazminat)
@@ -2443,6 +2495,29 @@ export default function NewCasePage() {
               </div>
             </div>
             <div className="p-2 bg-gray-50 rounded-lg">
+              <label htmlFor="case-currency" className="block text-xs font-medium mb-0.5">Alacağın para birimi</label>
+              <select
+                id="case-currency"
+                value={caseData.currency}
+                onChange={(e) => {
+                  const currency = e.target.value as typeof caseData.currency;
+                  setCaseData(prev => ({
+                    ...prev,
+                    currency,
+                    subCategory: currency === "TRY"
+                      ? (prev.subCategory === "DOVIZ" ? "GENEL" : prev.subCategory)
+                      : (prev.subCategory === "GENEL" ? "DOVIZ" : prev.subCategory),
+                  }));
+                }}
+                className="w-full max-w-xs rounded border px-2 py-1.5 text-xs outline-none focus:border-primary"
+              >
+                {["TRY", "USD", "EUR", "GBP", "CHF"].map(code => <option key={code} value={code}>{code === "TRY" ? "TRY (Türk Lirası)" : code}</option>)}
+              </select>
+              {caseData.currency !== "TRY" && (
+                <FxClaimFields value={caseData} currency={caseData.currency} principal={draftPrincipal} onChange={(patch) => setCaseData(prev => ({ ...prev, ...patch }))} />
+              )}
+            </div>
+            <div className="p-2 bg-gray-50 rounded-lg">
               <h3 className="text-xs font-semibold mb-2">İcra Dairesi</h3>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                 <div><label className="block text-xs font-medium mb-0.5">İl</label><select value={selectedCity} onChange={e => setSelectedCity(e.target.value)} className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-primary"><option value="">Tüm İller</option>{cities.map(city => <option key={city} value={city}>{city}</option>)}</select></div>
@@ -2486,7 +2561,8 @@ export default function NewCasePage() {
         )}
 
         {currentStep === 2 && (
-          <div className="h-full flex flex-col overflow-hidden">
+          // Telefonda paneller alt alta dizilir ve adımın kendisi kayar; geniş ekranda iki sütun, her panel kendi içinde kayar.
+          <div data-testid="wizard-step-2" className="h-full flex flex-col overflow-y-auto md:overflow-hidden">
             {/* Header - Kompakt */}
             <div className="flex items-center justify-between mb-1 flex-shrink-0">
               <div>
@@ -2499,7 +2575,7 @@ export default function NewCasePage() {
             </div>
 
             {/* İki Sütunlu Layout */}
-            <div className="flex-1 grid grid-cols-2 gap-2 min-h-0 overflow-hidden">
+            <div className="shrink-0 md:shrink md:flex-1 grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0 md:overflow-hidden">
               {/* Sol: Seçili Avukatlar */}
               <div className="border rounded p-2 flex flex-col min-h-0 overflow-hidden">
                 <h3 className="font-medium mb-1 flex items-center gap-1 text-xs flex-shrink-0">
@@ -2635,7 +2711,8 @@ export default function NewCasePage() {
         )}
 
         {currentStep === 3 && (
-          <div className="h-full flex flex-col overflow-hidden">
+          // Telefonda paneller alt alta dizilir ve adımın kendisi kayar; geniş ekranda iki sütun, her panel kendi içinde kayar.
+          <div data-testid="wizard-step-3" className="h-full flex flex-col overflow-y-auto md:overflow-hidden">
             {/* Header - Kompakt */}
             <div className="flex items-center justify-between flex-shrink-0 mb-1">
               <div>
@@ -2708,7 +2785,7 @@ export default function NewCasePage() {
               </div>
             </div>
 
-            <div className="flex-1 grid grid-cols-2 gap-2 min-h-0 overflow-hidden">
+            <div className="shrink-0 md:shrink md:flex-1 grid grid-cols-1 md:grid-cols-2 gap-2 min-h-0 md:overflow-hidden">
               {/* Sol Panel: Müvekkil Rehberi */}
               <div className="border rounded p-2 flex flex-col min-h-0 overflow-hidden">
                 <h3 className="font-medium mb-1 flex items-center gap-1 text-xs flex-shrink-0">
@@ -2997,9 +3074,10 @@ export default function NewCasePage() {
                       className={`flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-sm bg-white ${editingItemIndex === i ? 'ring-2 ring-blue-400' : ''}`}
                     >
                       <span className="truncate">
-                        <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
+                        <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || nafakaDueFields(ci.raw).description || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
                         {ci.raw?.bakiyeTutar ? ` — ${Number(ci.raw.bakiyeTutar).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${ci.raw?.currency || 'TRY'}` : ''}
                         {ci.raw?.vadeTarihi ? ` · ${ci.raw.vadeTarihi}` : ''}
+                        {uncheckedLimitationInput(ci.raw) ? <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800" data-testid="claim-item-limitation-unchecked">Zamanaşımı denetlenemedi</span> : null}
                         {ci.raw?.ocrDraftId ? <span className="ml-2 text-[11px] text-emerald-700" data-testid="claim-item-ocr-source">Kaynak: evrak tarama (incelendi)</span> : null}
                         {/* Evrak kaydına yönlenen kalemde (çek / senet) açılış beyanı GÖNDERİLMEZ: önceki türde girilmiş beyan "onaya gidecek" diye gösterilmez. */}
                         {(() => {
@@ -3042,6 +3120,9 @@ export default function NewCasePage() {
                   </div>
                 )}
               </div>
+            )}
+            {nafakaCase && (
+              <NafakaMonthsForm existingKeys={claimDraftItems.flatMap((ci) => ci.raw?.nafakaAnahtari ?? [])} onSubmit={addNafakaMonths} />
             )}
             {hasBouncedCheckItem(claimDraftItems.map((ci) => ci.raw)) && !cekFormationAvailable && (
               <p
@@ -3195,6 +3276,13 @@ export default function NewCasePage() {
           );
         })()}
 
+        {/* Çek / senet kaydı kapalıyken kaydedilmeyecek bilgiler: düğmenin hemen üstünde, kaydetmeden önce (henüz eklenmemiş kalem dahil) */}
+        {currentStep === steps.length - 1 && unsavedInstrumentText && (
+          <p role="status" data-testid="unsaved-instrument-notice" className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+            {unsavedInstrumentText}
+          </p>
+        )}
+
         {/* Wizard açıkken ana sayfa butonlarını gizle - wizard kendi butonlarını kullanır */}
         {!(currentStep === 0 && showWizard && !showDocumentSelector) && (
           // Son adımda (Alacak Kalemleri) alt boşluk kaydırma alanına geri verilir: düğme satırı sıkıştırılır ve sağ alttaki
@@ -3202,7 +3290,7 @@ export default function NewCasePage() {
           <div
             data-testid="wizard-footer"
             className={`flex flex-col sm:flex-row justify-between gap-3 border-t ${
-              currentStep === steps.length - 1 ? "mt-2 pt-2 mb-1 sm:pr-24" : "mt-8 pt-4 mb-16"
+              currentStep === steps.length - 1 ? "mt-2 pt-2 mb-1 pr-24" : "mt-8 pt-4 mb-16"
             }`}
           >
             <button type="button" onClick={prevStep} className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-gray-100 border border-gray-300 text-gray-700 font-medium rounded-lg hover:bg-gray-200 hover:border-gray-400 transition-colors order-2 sm:order-1"><ArrowLeft className="h-4 w-4" /> Geri</button>

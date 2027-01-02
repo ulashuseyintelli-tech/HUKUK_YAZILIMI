@@ -25,6 +25,7 @@ import { ClientNotificationService } from '../client-notification.service';
 import { CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from '../inactive-client';
 import { NotificationDispatchController } from '../notification-dispatch.controller';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Owner kararı 3 (24.12.2026) + F09 K20 — etkinlik denetiminden SONRA, büronun SMTP / SMS ayarı okunurken pasifleşen müvekkil:
@@ -121,6 +122,8 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `R05-K3-${key}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
+    // Soru 17-B: şablonla gönderimde kişi, müvekkilin mali izniyle davranır; ölçülen ret pasiflikten gelir.
+    await grantClientFinance(db, tenantId, actorId, clientId);
     whileReadingSettings = null;
     smtp.accepted.length = 0;
     fetchSpy.mockClear();
@@ -143,8 +146,9 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
   const greet = (channel: 'EMAIL' | 'SMS' | 'BOTH') => post('/greetings/send', { clientId, type: 'BIRTHDAY', channel });
   const bySms = () => post('/client-notifications/send-sms', manual());
   const resend = (force: boolean) => post('/client-notifications/resend', { clientId, templateCode: 'K3_GENEL', type: 'CLIENT_INFO', refType: 'Client', refId: clientId, force });
+  // S34 (A): ödeme bildirimi avukat onayı bekler, kuyruktan gitmez; kuyruğun kendisi mali olmayan türle ölçülür.
   const queue = () => db.clientNotification.create({ data: {
-    tenantId, clientId, caseId, channel: 'EMAIL', type: 'PAYMENT_INFO', subject: 'Kuyrukta', body: 'Kuyrukta', status: 'QUEUED', sentById: actorId,
+    tenantId, clientId, caseId, channel: 'EMAIL', type: 'CLIENT_INFO', subject: 'Kuyrukta', body: 'Kuyrukta', status: 'QUEUED', sentById: actorId,
     dedupeKey: `K3_GENEL:Client:${clientId}:kuyruk`, metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'K3_GENEL', tokens: {} },
   } });
   const drain = () => post('/client-notifications/process-queued', {});
@@ -170,7 +174,7 @@ dbDescribe('Pasif müvekkil — taşıyıcıdan hemen önceki son denetim (HTTP 
       expect(await rows()).toEqual([refused(channel)]);
     });
 
-    it('kuyruktaki PAYMENT_INFO: gitmez ve kuyruk onu yeniden denemez', async () => {
+    it('kuyruktaki bildirim: gitmez ve kuyruk onu yeniden denemez', async () => {
       await queue();
       deactivateMidSend();
 

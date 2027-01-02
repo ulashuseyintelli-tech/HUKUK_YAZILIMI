@@ -13,6 +13,7 @@ import { EscalationModule } from "../escalation/escalation.module";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorModule } from "../debtor/debtor.module";
 import { LegalDeadlineModule } from "../legal-deadline/legal-deadline.module";
+import { InterestEngineModule } from "../interest-engine/interest-engine.module";
 import { CaseViewScopeModule } from "../case/case-view-scope.module";
 
 /**
@@ -33,6 +34,7 @@ import { CaseViewScopeModule } from "../case/case-view-scope.module";
     CaseViewScopeModule, // F02 P3 tarama: dosya kapısı
     ScheduleModule.forRoot(SCHEDULE_OPTIONS),
     PrismaModule,
+    InterestEngineModule, // S30-A: risk puanı hesaplanmış borca dayanır
     forwardRef(() => ExpenseRequestModule),
     forwardRef(() => PolicyEngineModule), // CPE entegrasyonu iÃ§in
     EscalationModule,

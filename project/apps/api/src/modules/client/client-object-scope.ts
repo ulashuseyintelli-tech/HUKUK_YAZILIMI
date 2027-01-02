@@ -49,6 +49,21 @@ export async function clientCaseObjectScope(
   };
 }
 
+/**
+ * Kişi dosyanın ekibinde mi (etkin avukat ya da görüntüleme yetkili personel)? Gönderim onayı kapısının yüklemiyle aynıdır; izin vermez.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.openerOutsideCaseTeam()</remarks>
+ */
+export async function isActorOnCaseTeam(
+  db: Pick<Prisma.TransactionClient, 'user' | 'case'>,
+  tenantId: string,
+  actorUserId: string,
+  caseId: string,
+): Promise<boolean> {
+  const scope = await clientCaseObjectScope(db as unknown as ClientScopeDb, tenantId, actorUserId, caseId);
+  return (await db.case.findFirst({ where: scope, select: { id: true } })) !== null;
+}
+
 export async function assertClientObjectScope(
   db: ClientScopeDb,
   tenantId: string,
@@ -69,9 +84,10 @@ export async function isClientObjectInScope(
   tenantId: string,
   actorUserId: string | null | undefined,
   clientId: string,
+  caseId?: string,
 ): Promise<boolean> {
   try {
-    await assertClientObjectScope(db, tenantId, actorUserId, clientId);
+    await assertClientObjectScope(db, tenantId, actorUserId, clientId, caseId);
     return true;
   } catch (error) {
     if (error instanceof ForbiddenException || error instanceof NotFoundException) return false;

@@ -231,7 +231,7 @@ describeWithDatabase('F08 PR-2 bilgi talebi e-postası ve gönderim sonucu (ger�
       await service.createRequest(tenantId, { ...base(), emailBody: edited, attachIntakeLink: true } as any, actor());
       expect(sent).toHaveLength(1);
       const link = await prisma.clientIntakeLink.findFirstOrThrow({ where: { tenantId }, select: { expiresAt: true } });
-      const deadline = link.expiresAt!.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      const deadline = link.expiresAt!.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Istanbul' });
       const intro = 'Bilgileri güvenli formumuz üzerinden iletebilirsiniz:';
       const url = /https:\/\/form\.example\.test\/intake\/\S+/.exec(sent[0].text)?.[0];
       expect(url).toBeTruthy();

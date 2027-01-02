@@ -186,7 +186,7 @@ describe('DistributionRecommendationService (S8-B FAZ-1a)', () => {
     });
     expect(prisma.collectionAllocationHold.findFirst).toHaveBeenCalledWith({
       where: { collectionId: 'col-1', status: 'HELD', tenantId: 't1' },
-      select: { id: true, holdReason: true },
+      select: { id: true, holdReason: true, metadata: true },
     });
     expect(prisma.caseClient.findFirst).toHaveBeenCalledWith({
       where: { id: 'cc-1', client: { tenantId: 't1' } },

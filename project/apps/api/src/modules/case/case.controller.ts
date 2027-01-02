@@ -19,7 +19,7 @@ import {
   HttpStatus,
 } from "@nestjs/common";
 import { CaseService } from "./case.service";
-import { CreateCaseDto, CreateDueDto, OpeningClaimPreviewRequestDto, UpdateCaseDto, UpdateDueDto } from "./dto/case.dto";
+import { CreateCaseDto, CreateDueDto, MinimumRecoveryRequestDto, OpeningClaimPreviewRequestDto, UpdateCaseDto, UpdateDueDto } from "./dto/case.dto";
 import { CaseOpeningClaimRequestsService } from "./case-opening-claim-requests.service";
 import { HistoricalCaseImportDto } from "./dto/historical-case-import.dto";
 import { isCaseHistoricalImportEnabled } from "./historical-import/case-historical-import";
@@ -28,6 +28,7 @@ import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/vi
 import { F03ReadGuard } from "../../common/f03-read.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { CaseViewScoped } from "./case-view-scope.guard";
+import { ClientFinanceScoped } from "../work-scope-permission/client-finance-scope.guard";
 import { OcrService } from "../ocr/ocr.service";
 import { ResponsibleCandidatesService } from "./responsible-candidates.service";
 import { TemporalResponsibilityService } from "./temporal-responsibility.service";
@@ -41,11 +42,14 @@ import { GuidedOpenObserveService } from "../permission-diagnostics/guided-open-
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { getRequestId } from "../../common/request-id.middleware";
 import { turkeyToday } from "../../common/turkey-calendar";
+import { calendarDayInput } from "../../common/calendar-day-input";
 import {
   RECEIPT_AUTHORIZATION_SURFACES,
   ReceiptObjectScopeAuthorizationService,
 } from "../collection/receipt-object-scope-authorization.service";
+import type { DebtDesignation } from "../collection/debt-designation";
 import { CollectionChannel } from "../collection/dto/collection.dto";
+import { requireIsoCalendarDay } from "../../common/calendar-day.validator";
 
 @Controller("cases")
 @UseGuards(JwtAuthGuard, F03ReadGuard, ViewerWriteDenyGuard)
@@ -82,7 +86,8 @@ export class CaseController {
     // CS4: "Arşiv dahil" checkbox'ı bu parametre olmadığı için hiç okunmuyordu (no-op).
     @Query("includeArchived") includeArchived?: string,
     @Query("page") page?: string,
-    @Query("limit") limit?: string
+    @Query("limit") limit?: string,
+    @Query("search") search?: unknown,
   ) {
     return this.caseService.findAll(tenantId, {
       status,
@@ -94,6 +99,7 @@ export class CaseController {
       responsibleLawyerId,
       responsibleStaffId,
       includeArchived: includeArchived === "1" || includeArchived === "true",
+      ...(search === undefined ? {} : { search }),
       page: page ? parseInt(page) : undefined,
       limit: limit ? parseInt(limit) : undefined,
     }, userId);
@@ -465,9 +471,10 @@ export class CaseController {
   @Get(":id/timeline")
   async getTimeline(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    return this.caseService.getTimeline(tenantId, id);
+    return this.caseService.getTimeline(tenantId, id, actorUserId);
   }
 
   // ==================== TEBLİGAT TAKİP ====================
@@ -692,6 +699,22 @@ export class CaseController {
   }
 
   /**
+   * TTK m.1530/7 asgari giderim tutarını ekleme TALEBİ (iki kişi onayı); tutarı sunucu onaylı ilandan okur.
+   * POST /cases/:id/dues/minimum-recovery → 202
+   */
+  @CaseViewScoped("id")
+  @Post(":id/dues/minimum-recovery")
+  @HttpCode(HttpStatus.ACCEPTED)
+  async requestMinimumRecovery(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("id") id: string,
+    @Body() body: MinimumRecoveryRequestDto,
+  ) {
+    return this.caseService.requestMinimumRecovery(tenantId, id, body, actorUserId);
+  }
+
+  /**
    * Alacak kalemi güncelle
    * PATCH /cases/:id/dues/:dueId
    */
@@ -736,19 +759,22 @@ export class CaseController {
    * Dosyanın tahsilatlarını getir
    * GET /cases/:id/collections
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/collections")
   async getCaseCollections(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @CurrentUser("id") actorUserId?: string
   ) {
-    return this.caseService.getCaseCollections(tenantId, id);
+    return this.caseService.getCaseCollections(tenantId, id, actorUserId);
   }
 
   /**
    * Tahsilat ekle
    * POST /cases/:id/collections
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections")
   async createCollection(
@@ -772,6 +798,8 @@ export class CaseController {
       // K3-L Faz 1e: gönderen / ileten icra dairesi (borçlu kimliği DEĞİL)
       payerName?: string;
       forwardingOfficeName?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
+      debtDesignation?: DebtDesignation; // S22-A (TBK 101)
       confirmationToken?: string;
     },
     @Req() req: any,
@@ -782,7 +810,13 @@ export class CaseController {
       throw new BadRequestException(`Geçersiz ödeme kanalı. Geçerli değerler: ${channels.join(", ")}`);
     }
     const receiptAuthorization = this.requireReceiptAuthorization();
-    const { confirmationToken, ...collectionInput } = body;
+    const { confirmationToken, valueDate, ...input } = body;
+    // V-1: gün de doğrulayıcıdan geçmez; `new Date` "2026" ya da "01.02.2026" yazımını başka güne çevirirdi.
+    const collectionInput = {
+      ...input,
+      date: requireIsoCalendarDay(input.date, "Tahsilat tarihi"),
+      ...(valueDate ? { valueDate: requireIsoCalendarDay(valueDate, "Valör tarihi") } : {}),
+    };
     const authorization = await receiptAuthorization.authorize({
       tenantId,
       actorUserId: userId,
@@ -813,6 +847,7 @@ export class CaseController {
    * Tahsilat güncelle
    * PATCH /cases/:id/collections/:collectionId
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/collections/:collectionId")
   async updateCollection(
@@ -831,6 +866,7 @@ export class CaseController {
       bankName?: string;
       notes?: string;
       status?: string;
+      confirmedNotSecurityDeposit?: boolean; // soru 25-A
     },
     @Req() req: any,
   ) {
@@ -838,7 +874,11 @@ export class CaseController {
       tenantId,
       id,
       collectionId,
-      body,
+      {
+        ...body,
+        ...(body.date !== undefined ? { date: requireIsoCalendarDay(body.date, "Tahsilat tarihi") } : {}),
+        ...(body.valueDate !== undefined ? { valueDate: requireIsoCalendarDay(body.valueDate, "Valör tarihi") } : {}),
+      },
       actorUserId,
       getRequestId(req),
     );
@@ -848,6 +888,7 @@ export class CaseController {
    * Tahsilat iptal et
    * POST /cases/:id/collections/:collectionId/cancel
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections/:collectionId/cancel")
   async cancelCollection(
@@ -869,11 +910,47 @@ export class CaseController {
   }
 
   /**
+   * S32-A — iptal edilmiş tahsilatı gerekçeyle yeniden kaydet (tahsilat kaydıyla aynı RECORD_COLLECTION L2 kapısı)
+   * POST /cases/:id/collections/:collectionId/reentry
+   */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
+  @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
+  @Post(":id/collections/:collectionId/reentry")
+  async reenterCollection(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
+    @Param("id") id: string,
+    @Param("collectionId") collectionId: string,
+    @Body() body: { reason?: string; confirmedNotSecurityDeposit?: boolean; confirmationToken?: string },
+    @Req() req: any,
+  ) {
+    const receiptAuthorization = this.requireReceiptAuthorization();
+    const confirmedNotSecurityDeposit = body?.confirmedNotSecurityDeposit === true;
+    const authorization = await receiptAuthorization.authorize({
+      tenantId,
+      actorUserId: userId,
+      caseId: id,
+      surface: RECEIPT_AUTHORIZATION_SURFACES.REENTER_COLLECTION,
+      payload: { caseId: id, collectionId, reason: body?.reason, ...(confirmedNotSecurityDeposit ? { confirmedNotSecurityDeposit } : {}) },
+      confirmationToken: body?.confirmationToken,
+    });
+    if (authorization.kind === 'ENVELOPE') return authorization.envelope;
+
+    return this.caseService.reenterCollection(
+      tenantId,
+      { caseId: id, collectionId, reason: body?.reason, confirmedNotSecurityDeposit },
+      userId,
+      getRequestId(req),
+    );
+  }
+
+  /**
    * K3-L — bekletilen mahsubu tamamla (hesabına ödeme yapılan borçlu girilir)
    * POST /cases/:id/collections/:collectionId/allocation/complete
    * Tahsilat kaydıyla AYNI RECORD_COLLECTION L2 kapısı (üye → ALLOW; üye değil → onay zarfı). Yetki, transaction
    * içinde yeniden doğrulanır (ReceiptObjectScopeAuthorizationService.assertStillAuthorizedInTx).
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections/:collectionId/allocation/complete")
   async completeCollectionAllocation(
@@ -881,7 +958,7 @@ export class CaseController {
     @CurrentUser("id") userId: string,
     @Param("id") id: string,
     @Param("collectionId") collectionId: string,
-    @Body() body: { caseDebtorId: string; confirmationToken?: string },
+    @Body() body: { caseDebtorId?: string; paymentRate?: unknown; confirmationToken?: string },
     @Req() req: any,
   ) {
     const receiptAuthorization = this.requireReceiptAuthorization();
@@ -900,7 +977,7 @@ export class CaseController {
       tenantId,
       id,
       collectionId,
-      { caseDebtorId: completionInput.caseDebtorId, authorizationBasis: authorization.basis },
+      { caseDebtorId: completionInput.caseDebtorId, paymentRate: completionInput.paymentRate, authorizationBasis: authorization.basis },
       userId,
       getRequestId(req),
     );
@@ -910,6 +987,7 @@ export class CaseController {
    * Tahsilat sil
    * DELETE /cases/:id/collections/:collectionId
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/collections/:collectionId")
   async deleteCollection(
@@ -924,6 +1002,7 @@ export class CaseController {
    * Dosya finans özeti
    * GET /cases/:id/finance-summary
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/finance-summary")
   async getCaseFinanceSummary(
@@ -944,6 +1023,7 @@ export class CaseController {
    * 
    * @see ARCHITECTURE.md - Source of Truth Matrix
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/calculation-summary")
   async getCalculationSummary(
@@ -952,7 +1032,7 @@ export class CaseController {
     @Query("date") date?: string
   ) {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün (UTC günü değil)
-    const calculationDate = date || turkeyToday();
+    const calculationDate = calendarDayInput(date) ?? turkeyToday();
     return this.caseService.getCalculationSummary(tenantId, id, calculationDate);
   }
 
@@ -960,6 +1040,7 @@ export class CaseController {
    * K3-L Faz 1c — borçlu bazlı bakiye (kalıcı defterden; işleyen faiz hariç).
    * GET /cases/:id/debtor-balances — hesap özetiyle aynı kiracı kapsamı.
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/debtor-balances")
   async getDebtorLedgerBalances(
@@ -973,6 +1054,7 @@ export class CaseController {
    * Seçimlik sorumluluk — kalem başına sorumluluk durumu (salt okuma; bayraktan bağımsız).
    * GET /cases/:id/claim-liability — hesap özetiyle aynı kiracı kapsamı.
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/claim-liability")
   async getClaimLiabilityState(

@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseService } from '../../case/case.service';
@@ -81,8 +82,9 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
     tenantIds.add(tenantId);
     await prisma.tenant.create({ data: { id: tenantId, name: `CI K3 CEK ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `CI K3 CEK ofis ${label}` } });
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-K3-CEK-${label}-${suffix}`, type: 'GENERAL_EXECUTION' },
+      data: { tenantId, fileNumber: `CI-K3-CEK-${label}-${suffix}`, clientId, type: 'GENERAL_EXECUTION' },
     });
     // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
     let kisi = 0;
@@ -109,6 +111,10 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
     const approver = await actor('appr', 'USER', 'PARTNER', null);
     const approver2 = await actor('appr2', 'USER', 'PARTNER', null);
     const viewerPartner = await actor('vpartner', 'VIEWER', 'PARTNER', null);
+    // Ölçülen kişiler görme iznini taşır (soru 17-B); ret, sınanan rol ve dosya yetkisinden gelir. İki onaycı sahip ve ikinci mali yetkilidir (51-B).
+    for (const { userId } of [requester, viewer, financeViewer, approver, approver2, viewerPartner]) await grantClientFinance(prisma, tenantId, userId, clientId);
+    await appointFinanceManager(prisma, tenantId, approver.userId);
+    await appointSecondFinanceApprover(prisma, tenantId, approver2.userId);
     // K3-L: keşideci + yalnız ciranta (çek tazminatı yalnız keşideciye; owner kararı 2026-09-28).
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `K3 kesideci ${label}` } as never });
     await prisma.caseDebtor.create({ data: { caseId: legalCase.id, debtorId: debtor.id, role: 'KESIDECI' } });
@@ -333,11 +339,23 @@ describeWithDisposableDb('K3 ÇEK auto-generate formation (HTTP + ikinci avukat 
   });
 
   describe('K3-L hesap özeti — kesin tazminat yalnız kalemden (owner kararı 2026-09-28)', () => {
-    /** Hesap özeti (GET /cases/:id/calculation-summary) servis yolu; kanonik bakiye servisi bu grafikte yok → UNAVAILABLE. */
+    /** Hesap özeti (GET /cases/:id/calculation-summary) servis yolu; hesap servisi yerine faizi olmayan asıl alacak satırı. */
+    const canonicalCaseBalance = {
+      computeCaseBalance: async () => ({
+        asOfDate: '2026-09-28', source: 'LEDGER', projections: { costs: {}, ancillaries: {} }, feeProjection: { groups: [] }, overpayments: { held: [], blocked: [] },
+        diagnostics: { fatal: [], assembler: [], payments: [], currency: [], perCurrency: [] },
+        currencyResults: [{
+          currency: 'TRY', grossPrincipal: 12345.67,
+          result: { totalInterest: 0, preEnforcementInterest: 0, postEnforcementInterest: 0, allocations: [], segments: [], finalDebtStates: [{ claimId: 'k', currency: 'TRY', principal: 12345.67, accruedInterest: 0 }] },
+        }],
+      }),
+    };
     const summaryOf = (f: Fixture) => {
       const service = Object.assign(Object.create(CaseService.prototype), {
         prisma: app.get(PrismaService, { strict: false }),
         logger: new Logger('K3L-summary'),
+        collectionService: { allocationVerified: async () => true }, // tahsilatsız dosya
+        canonicalCaseBalance,
       }) as CaseService;
       return service.getCalculationSummary(f.tenantId, f.caseId, '2026-09-28') as Promise<any>;
     };

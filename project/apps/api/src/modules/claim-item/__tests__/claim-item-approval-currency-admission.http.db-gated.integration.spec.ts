@@ -8,7 +8,10 @@ import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } fro
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { createApprovedDue } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -109,12 +112,13 @@ describeWithDisposableDb('Kalem değişikliği onayında dosya–kalem para biri
     await prisma.tenant.create({ data: { id: tenantId, name: `Kalem para birimi ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `Sentetik büro ${label}` } });
     officeIds.add(office.id);
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId: office.id,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2024-01-01T00:00:00.000Z'),
-        validTo: null,
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: '0.120000',
         source: 'MANUAL',
         sourceRef: 'sentetik test oranı',
@@ -131,6 +135,9 @@ describeWithDisposableDb('Kalem değişikliği onayında dosya–kalem para biri
     const yetkili = await mkLawyer('Yetkili', 'USER', 'AUTHORIZED');
     const onayci = await mkLawyer('Onayci', 'ADMIN', 'PARTNER');
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik müvekkil', displayName: 'Sentetik müvekkil' } as never });
+    // Talep eden görür; onaylayan büronun mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, yetkili.userId, client.id);
+    await appointFinanceApprovers(prisma, tenantId, onayci.userId, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never });
     const legalCase = await prisma.case.create({
       data: {
@@ -196,6 +203,20 @@ describeWithDisposableDb('Kalem değişikliği onayında dosya–kalem para biri
     expect(await itemState(f)).toMatchObject({ amount: 41000, demandedAmount: 41000, currency: 'TRY' });
     const req = await requestRow(id);
     expect([req.status, req.executionStatus]).toEqual([OfficeApprovalStatus.APPROVED, OfficeApprovalExecutionStatus.SUCCEEDED]);
+  });
+
+  it('1b. vadeyi boşaltma talebi onaylanınca vade gerçekten boşalır; gönderilmeyen vade aynen kalır', async () => {
+    const f = await fixture('vade');
+    const due = async () => (await prisma.claimItem.findUniqueOrThrow({ where: { id: f.claimItemId } })).dueDate;
+    const before = await due();
+    expect(before).not.toBeNull();
+    expect((await approveHttp(f, await openChange(f, { amount: 777.43 }))).status).toBe(201);
+    expect(await due()).toEqual(before);
+    const id = await openChange(f, { dueDate: null });
+    expect(await due()).toEqual(before); // onaydan önce değişmez
+    expect((await approveHttp(f, id)).status).toBe(201);
+    expect(await due()).toBeNull();
+    expect((await requestRow(id)).executionStatus).toBe(OfficeApprovalExecutionStatus.SUCCEEDED);
   });
 
   it('2. dosyadan farklı para birimi talep anında reddedilir; talep açılmaz, kalem değişmez', async () => {

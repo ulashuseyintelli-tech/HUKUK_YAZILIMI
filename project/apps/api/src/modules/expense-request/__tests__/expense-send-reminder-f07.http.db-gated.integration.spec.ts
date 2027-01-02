@@ -24,7 +24,7 @@ import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
-import { numberTrace } from './expense-remaining-world.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-3 send / reminder result requires disposable TEST_DATABASE_URL');
@@ -132,6 +132,11 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
     await account('ADMIN', 'ADMIN');
     await account('FOREIGN', 'USER', '40000000082', 'PARTNER', otherTenantId);
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Synthetic client', email: 'recipient@example.test' } })).id;
+    // Soru 17 (B): hesaplar müvekkili görür; ret yalnız dosya bağı, rol ya da büro kuralındandır. Soru 51 (B): onayı APPROVER verir.
+    for (const key of ['REQUESTER', 'APPROVER', 'UNRELATED', 'ADMIN']) await grantClientFinance(db, tenantId, ids[key], clientId);
+    await grantClientFinance(db, otherTenantId, ids.FOREIGN, clientId);
+    await appointFinanceManager(db, tenantId, ids.APPROVER);
+    await appointSecondFinanceApprover(db, tenantId, ids.REQUESTER);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p3-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     for (const key of ['REQUESTER', 'APPROVER']) {
@@ -323,7 +328,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect([attempts, await approvals(id)]).toEqual([before, approvalsBefore]);
     });
 
-    it('kısmi ödemede kalan tutar ve talebin para birimi yazılır; durum PARTIAL kalır, sayaç bir kez artar; tekrar "Yeniden gönderilmedi"', async () => {
+    it('kısmi ödemede hatırlatma tutar yazmadan gider; durum PARTIAL kalır, sayaç bir kez artar; tekrar "Yeniden gönderilmedi"', async () => {
       const id = await makeExpense(); await firstSend(id);
       await db.expenseRequest.update({ where: { id }, data: { paidTotal: 400, status: 'PARTIAL' } });
       const before = attempts, tasksBefore = await tasks();
@@ -334,8 +339,8 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(attempts - before).toBe(1);
       const [notification] = await reminderRows(id);
       expect(notification.status).toBe('SENT');
-      expect(notification.body).toContain('600,00 TL');
-      expect(notification.body).not.toContain('1.000,00');
+      expect(notification.body).toContain('Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+      expect(notification.body).not.toMatch(/600,00|1\.000,00/);
       const after = await row(id);
       expect([after.status, after.reminderCount, after.paidTotal.toFixed(2)]).toEqual(['PARTIAL', 1, '400.00']);
       expect(after.lastReminderAt).toBeInstanceOf(Date);
@@ -352,13 +357,12 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(await tasks()).toBe(tasksBefore);
     });
 
-    it('dövizli talepte hatırlatma talebin para birimini yazar ("TL" yazmaz); ödenmemiş talepte durum REMINDED olur', async () => {
+    it('dövizli talepte de hatırlatmada tutar ve para birimi yazmaz; ödenmemiş talepte durum REMINDED olur', async () => {
       const id = await makeExpense({ currency: 'USD' }); await firstSend(id);
       await approveReminder(id);
       expect((await remind(id)).body).toMatchObject({ success: true, newlySent: true });
       const [notification] = await reminderRows(id);
-      expect(notification.body).toContain('1.000,00 USD');
-      expect(notification.body).not.toMatch(/\d TL\b/);
+      expect(notification.body).not.toMatch(/1\.000,00|USD|\bTL\b/);
       const after = await row(id);
       expect([after.status, after.reminderCount]).toEqual(['REMINDED', 1]);
     });
@@ -424,7 +428,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(await audits(id, 'REMINDER_SENT')).toHaveLength(0);
       const failures = await audits(id, 'REMINDER_FAILED');
       expect(failures.map(a => (a.details as { reason?: string }).reason)).toEqual(['DELIVERY_REJECTED']);
-      expect(JSON.stringify(failures[0].details)).not.toMatch(numberTrace('550'));
+      expect(JSON.stringify(failures[0].details)).not.toMatch(/isolated test|SMTP|550[ :)]/); // sunucunun ham yanıtı kayda geçmez
       smtpMode = 'accept';
       expect((await remind(id)).body).toMatchObject({ success: true, newlySent: true });
       expect(attempts - before).toBe(1);
@@ -470,6 +474,70 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect((await row(id)).reminderCount).toBe(1);
       expect(await audits(id, 'REMINDER_SENT')).toHaveLength(1);
       expect((await reminderRows(id)).map(n => n.status)).toEqual(['SENT']);
+    });
+  });
+
+  describe('S34 (A): gönderen ya da onaylayan, stajyer olmayan etkin bir avukat değilse mali ileti çıkmaz', () => {
+    const approveAs = async (actor: string, approvalId: string) => expect((await post(actor, `/office-approvals/${approvalId}/approve`)).status).toBe(201);
+    const ask = async (call: () => ReturnType<typeof post>) => {
+      const asked = await call(); expect([asked.status, asked.body.approvalRequired]).toEqual([201, true]);
+      return asked.body.approvalRequestId as string;
+    };
+    const refusedWithoutSend = async (call: () => ReturnType<typeof post>, approvalId: string) => {
+      const before = attempts, refused = await call();
+      expect([refused.status, refused.body.code]).toEqual([403, 'FINANCE_MESSAGE_LAWYER_REQUIRED']);
+      expect(refused.body.message).toMatch(/gönderilmedi.*avukat/);
+      expect(attempts).toBe(before);
+      expect(await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).toMatchObject({ status: 'APPROVED', executionStatus: 'NOT_RUN' });
+    };
+
+    beforeAll(async () => {
+      const user = (key: string) => db.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: 'f07p3', role: 'USER' } });
+      ids.CLERK = (await user('CLERK')).id; ids.INTERN = (await user('INTERN')).id;
+      const clerk = await db.staffMember.create({ data: { tenantId, userId: ids.CLERK, firstName: 'CLERK', lastName: 'f07p3', staffType: 'SEKRETER', tckn: '50000000050' } });
+      await db.caseStaff.create({ data: { caseId, staffMemberId: clerk.id, roleOnCase: 'OPERATION', canView: true } });
+      const intern = await db.lawyer.create({ data: { tenantId, userId: ids.INTERN, name: 'INTERN', surname: 'f07p3', tckn: '60000000028', lawyerRank: 'INTERN', canApproveOfficeActions: true } });
+      await db.caseLawyer.create({ data: { caseId, lawyerId: intern.id } });
+      for (const key of ['CLERK', 'INTERN']) await grantClientFinance(db, tenantId, ids[key], clientId);
+    });
+    afterEach(() => appointFinanceManager(db, tenantId, ids.APPROVER));
+
+    it('ilk gönderim: katip isteyip stajyer onayladıysa katibin gönderimi 403 alır; aynı onayla avukat gönderir', async () => {
+      await appointFinanceManager(db, tenantId, ids.INTERN);
+      const id = await makeExpense(), approvalId = await ask(() => send(id, 'CLERK'));
+      await approveAs('INTERN', approvalId);
+      await refusedWithoutSend(() => send(id, 'CLERK'), approvalId);
+      expect((await row(id)).status).toBe('PENDING');
+      const before = attempts, sent = await send(id, 'REQUESTER');
+      expect([sent.status, sent.body.success, attempts - before]).toEqual([201, true, 1]);
+    });
+
+    it('hatırlatma: katip isteyip stajyer onayladıysa katibin gönderimi 403 alır; aynı onayla avukat gönderir', async () => {
+      const id = await makeExpense(); await firstSend(id);
+      await appointFinanceManager(db, tenantId, ids.INTERN);
+      const approvalId = await ask(() => remind(id, 'CLERK'));
+      await approveAs('INTERN', approvalId);
+      await refusedWithoutSend(() => remind(id, 'CLERK'), approvalId);
+      expect((await row(id)).reminderCount).toBe(0);
+      const before = attempts, sent = await remind(id, 'REQUESTER');
+      expect([sent.status, sent.body.success, attempts - before]).toEqual([201, true, 1]);
+    });
+
+    it('avukat onayladıysa katibin ilk gönderimi ve hatırlatması gider', async () => {
+      const id = await makeExpense(), before = attempts;
+      for (const call of [() => send(id, 'CLERK'), () => remind(id, 'CLERK')]) {
+        await approveAs('APPROVER', await ask(call));
+        const sent = await call(); expect([sent.status, sent.body.success]).toEqual([201, true]);
+      }
+      expect(attempts - before).toBe(2);
+    });
+
+    it('onaylayan avukat gönderimden önce stajyere düşürülürse onayı yetmez', async () => {
+      const id = await makeExpense(), approvalId = await ask(() => send(id, 'CLERK'));
+      await approveAs('APPROVER', approvalId);
+      await db.lawyer.update({ where: { userId: ids.APPROVER }, data: { lawyerRank: 'INTERN', canApproveOfficeActions: true } });
+      try { await refusedWithoutSend(() => send(id, 'CLERK'), approvalId); }
+      finally { await db.lawyer.update({ where: { userId: ids.APPROVER }, data: { lawyerRank: 'PARTNER', canApproveOfficeActions: false } }); }
     });
   });
 });

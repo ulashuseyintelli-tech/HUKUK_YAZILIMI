@@ -11,7 +11,8 @@ import { TebligatPanel } from "@/components/tebligat/TebligatPanel";
  * aksiyonlar (oluştur / gönder / PTT sonucu / MERNİS). UETS/KEP elektronik gönderim + mock sorgu uçları
  * UI'ya BAĞLANMAZ (guardrail testiyle zorlanır). case/TebligatPanel ve (ölü) CaseDetailTabs'a DOKUNULMAZ.
  */
-export function TebligatCard({ caseId, readOnly = true }: { caseId: string; readOnly?: boolean }) {
+/** `refreshKey` değişince açık panel yeniden okur: borçlu kartındaki kayıt, tebligat satırındaki tarih uyarısını değiştirebilir. */
+export function TebligatCard({ caseId, readOnly = true, refreshKey = 0 }: { caseId: string; readOnly?: boolean; refreshKey?: number }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
@@ -32,7 +33,7 @@ export function TebligatCard({ caseId, readOnly = true }: { caseId: string; read
       </button>
       {open && (
         <div className="mt-2">
-          <TebligatPanel caseId={caseId} readOnly={readOnly} />
+          <TebligatPanel key={refreshKey} caseId={caseId} readOnly={readOnly} />
         </div>
       )}
     </div>

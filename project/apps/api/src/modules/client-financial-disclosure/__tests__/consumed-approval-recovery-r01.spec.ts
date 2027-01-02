@@ -11,6 +11,8 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_INTENT_CONTRACT_VERSION,
 } from '../client-financial-disclosure-approval.contract';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 /**
  * PR-1.3 — TÜKETİLMİŞ ONAY KARARI RECONCILIATION.
@@ -77,6 +79,7 @@ function buildService(opts: {
   updateCount?: number;
 }) {
   const updateMany = jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 });
+  const people = syntheticPeople(T);
   const tx = {
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn().mockResolvedValue([]), // B10: aktör satırı FOR SHARE kilidi
@@ -90,14 +93,17 @@ function buildService(opts: {
         .mockResolvedValue(opts.request === null ? null : baseRequest(opts.request ?? {})),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    // Soru 51-B: kaydedilmiş kararı veren kişi büronun mali yetki sahibidir; ikinci mali yetkili ayrı bir kişidir.
+    permissionGrant: fakeFinanceGrants({ tenantId: T, manager: APPROVER, second: 'second-approver' }),
     user: {
-      findUnique: jest.fn().mockResolvedValue(
+      findFirst: jest.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),
+      findUnique: jest.fn(async (args: { where: { id: string } }) =>
         opts.approverCandidate === null
           ? null
           : {
+              ...(await people(args)),
               id: APPROVER,
               isActive: true,
-              tenantId: T,
               lawyer: { lawyerRank: 'PARTNER', canApproveOfficeActions: false },
               ...(opts.approverCandidate ?? {}),
             },

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { AddressWarningList } from "./AddressWarningList";
+import { UyapFileNotice } from "@/components/uyap-export/UyapFileNotice";
 import JSZip from "jszip";
 
 interface BulkXmlExportProps {
@@ -23,7 +24,7 @@ interface ExportResult {
   fileNumber: string;
   success: boolean;
   error?: string;
-  addressWarnings?: string[];
+  warnings?: string[];
 }
 
 export function BulkXmlExport({ caseIds, onComplete }: BulkXmlExportProps) {
@@ -56,7 +57,7 @@ export function BulkXmlExport({ caseIds, onComplete }: BulkXmlExportProps) {
           caseId,
           fileNumber: fileName,
           success: true,
-          addressWarnings: data.addressWarnings,
+          warnings: [...(data.pathWarnings ?? []), ...(data.addressWarnings ?? [])],
         });
       } catch (err: any) {
         exportResults.push({
@@ -93,6 +94,7 @@ export function BulkXmlExport({ caseIds, onComplete }: BulkXmlExportProps) {
 
   return (
     <div className="space-y-4">
+      <UyapFileNotice />
       {/* Export Button */}
       <button
         onClick={handleExport}
@@ -144,7 +146,7 @@ export function BulkXmlExport({ caseIds, onComplete }: BulkXmlExportProps) {
             </span>
           </div>
           
-          <AddressWarningList warnings={results.flatMap(r => (r.addressWarnings ?? []).map(warning => `${r.fileNumber}: ${warning}`))} />
+          <AddressWarningList warnings={results.flatMap(r => (r.warnings ?? []).map(warning => `${r.fileNumber}: ${warning}`))} />
 
           {results.filter(r => !r.success).length > 0 && (
             <div className="max-h-32 overflow-y-auto space-y-1">

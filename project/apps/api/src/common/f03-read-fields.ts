@@ -75,12 +75,58 @@ export const addressRows = <T extends true | Prisma.DebtorAddressFindManyArgs>(a
   return { ...rest, select: { ...debtorAddress, ...include } } as unknown as T;
 };
 
+/** Politika 07'nin CaseCollateral sütunları. S45 ile gelen rehin bilgisi sütunları (malik, ipoteğin niteliği…) listede yoktur. */
+const caseCollateral = {
+  id: true, tenantId: true, caseId: true, collateralType: true, description: true,
+  propertyType: true, propertyAddress: true, propertyCity: true, propertyDistrict: true, tapuInfo: true,
+  vehiclePlate: true, vehicleType: true, vehicleBrand: true, vehicleModel: true, vehicleYear: true,
+  collateralAmount: true, currency: true, pledgorName: true, pledgorIdentity: true, isPledgorDebtor: true,
+  registrationDate: true, registrationNo: true, registrationOffice: true, rank: true, documentId: true,
+  notes: true, metadata: true, createdAt: true, updatedAt: true,
+} as const satisfies Prisma.CaseCollateralSelect;
+
+/**
+ * Bütün teminat satırını isteyen okumanın bağımsız değişkeni. Kısıtlı profilde yalnız okunabilen sütunları ister; gelmeyen rehin
+ * bilgisi boş sayılır, rehinli takip belgesi bu nedenle durur.
+ * <remarks>Çağrıldığı yerler: CaseCollateralService.findAllByCase(), findOne(); readPledgeRows(); ValidationGateService.</remarks>
+ */
+export const collateralRows = <T extends object>(args: T): T => (limited ? { ...args, select: caseCollateral } : args);
+
 export const notificationWithCase = { ...notificationQueue, case: { select: { fileNumber: true } } } as const;
 export const unmatched = {
   ...bankTransaction, bankAccount: { select: { bankName: true } },
 } as const satisfies Prisma.BankTransactionSelect;
 
+/** Aynı yazımda üretilen satırlar tarih ve anı paylaşır; kimlik yazım sırasını izler ve ara bakiye satırlarla uyumlu kalır. */
+export const statementLineOrder = [{ lineDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] satisfies Prisma.ClientStatementLineOrderByWithRelationInput[];
+
 export const statementDetail = {
   ...clientStatement,
-  lines: { select: clientStatementLine, orderBy: [{ lineDate: 'asc' }, { createdAt: 'asc' }] },
+  lines: { select: clientStatementLine, orderBy: statementLineOrder },
 } satisfies Prisma.ClientStatementSelect;
+
+/**
+ * Ödemenin kur dayanağı (`CollectionFxConversion`) okunabilir mi? Tam profilde hep; kısıtlı profilde rolün bugünkü hakkına bakılır
+ * (ek hak dosyası `scripts/f03-rights-r06-ek.sql` bu sütunları okunur yapabilir).
+ * `columns`: çağıranın okuduğu sütunlar (bağlantı sütunuyla); biri bile kapalıysa kayıt hiç istenmez, uç kapanmaz.
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CaseService.getCaseCollections().</remarks>
+ */
+export async function readsPaymentRates(db: Pick<Prisma.TransactionClient, '$queryRaw'>, columns: (keyof Prisma.CollectionFxConversionSelect)[]): Promise<boolean> {
+  return roleReads(db, 'CollectionFxConversion', ['id', ...columns]);
+}
+
+/**
+ * Ödemenin kalem dağılımı (`LedgerAllocation`) okunabilir mi? Kısıtlı profilde kapalıdır, ek hak dosyası açar. Kapalıyken faiz motoru
+ * dağılımı kendi kuralıyla kurar; kalan borcu doğrulayan denetim ayrıca kapanır, doğrulanmamış borç gösterilmez.
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CasePaymentPreviewService.preview(), caseAllocationVerified().</remarks>
+ */
+export const readsLedgerShares = (db: Pick<Prisma.TransactionClient, '$queryRaw'>): Promise<boolean> =>
+  roleReads(db, 'LedgerAllocation', ['id', 'ledgerEntryId', 'claimItemId', 'amount', 'debtAmount']);
+
+async function roleReads(db: Pick<Prisma.TransactionClient, '$queryRaw'>, table: Prisma.ModelName, columns: string[]): Promise<boolean> {
+  if (!limited) return true;
+  const [row] = await db.$queryRaw<{ open: boolean }[]>`
+    SELECT bool_and(has_column_privilege(${`public."${table}"`}::text, name, 'SELECT')) AS "open"
+      FROM unnest(${columns}::text[]) AS name`;
+  return row?.open === true;
+}

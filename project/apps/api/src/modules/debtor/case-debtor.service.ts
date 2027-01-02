@@ -8,6 +8,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 import { addressRows } from "@/common/f03-read-fields";
+import { ADDRESS_ORIGIN_SELECT, foreignSelectionAudit, justifyForeignAddress } from "./foreign-address-selection";
 import { Prisma, TebligatStatus } from "@prisma/client";
 import {
   AddDebtorToCaseDto,
@@ -21,7 +22,20 @@ import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/
 import type { AuditActor } from "@/modules/client/client.service";
 import { buildCaseDebtorFieldDiff } from "./case-debtor-audit.util";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
-import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, resolveIdentityReferences } from "./debtor-case-binding";
+import { assertDebtorsInViewScope, resolveIdentityReferences } from "./debtor-case-binding";
+
+const ALREADY_IN_CASE_MESSAGE = "Bu borçlu zaten bu takipte aynı rolle mevcut";
+
+/** Eşzamanlı eklemede ön denetimi geçen ikinci yazma: yalnız `[caseId, debtorId, role]` benzersizliği aynı 409'a çevrilir. */
+function rethrowCaseDebtorConflict(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    const target = error.meta?.target;
+    if (Array.isArray(target) && target.length === 3 && ["caseId", "debtorId", "role"].every((column) => target.includes(column))) {
+      throw new ConflictException(ALREADY_IN_CASE_MESSAGE);
+    }
+  }
+  throw error;
+}
 
 @Injectable()
 export class CaseDebtorService {
@@ -91,7 +105,7 @@ export class CaseDebtorService {
         },
         selectedAddress: addressRows(true),
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
     return caseDebtors.map((row) => withCaseDebtorAddressFields(row));
   }
@@ -111,9 +125,8 @@ export class CaseDebtorService {
       throw new NotFoundException("Takip bulunamadı");
     }
 
-    // FINAL R04 8-A: görünmeyen kayıtlı borçluya id'siyle değil, kimlik numarasıyla başvurulur.
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    const references = await resolveIdentityReferences(this.prisma, tenantId, [input], visibleCase);
+    const references = await resolveIdentityReferences(this.prisma, tenantId, actorUserId, [input], visibleCase);
     const dto: AddDebtorToCaseDto = { ...input, debtorId: references.get(input.debtorId) ?? input.debtorId };
 
     // Verify debtor belongs to tenant
@@ -126,8 +139,7 @@ export class CaseDebtorService {
       throw new NotFoundException("Borçlu bulunamadı");
     }
 
-    // FINAL R04 8-A: görünmeyen borçlu ancak kimlik numarası bilinerek bağlanır (yoksa var olmayan borçluyla aynı 404).
-    const boundOutsideScope = (await assertHiddenDebtorsIdentified(this.prisma, tenantId, [dto], visibleCase)).length > 0;
+    await assertDebtorsInViewScope(this.prisma, tenantId, actorUserId, [dto.debtorId], visibleCase); // R06b S25
 
     // Check if debtor already exists in case with same role
     const existing = await this.prisma.caseDebtor.findFirst({
@@ -139,7 +151,7 @@ export class CaseDebtorService {
     });
 
     if (existing) {
-      throw new ConflictException("Bu borçlu zaten bu takipte aynı rolle mevcut");
+      throw new ConflictException(ALREADY_IN_CASE_MESSAGE);
     }
 
     // Validate notification mode
@@ -148,6 +160,7 @@ export class CaseDebtorService {
     const avalForDebtorId = await this.resolveAvalBeneficiary(caseId, dto.debtorId, dto.role || "ASIL_BORCLU", dto.avalForDebtorId);
 
     await this.assertSelectedAddressBelongsToDebtor(dto.debtorId, dto.selectedAddressId);
+    const foreign = dto.selectedAddressId ? justifyForeignAddress(debtor.debtorAddresses.find((row) => row.id === dto.selectedAddressId), dto) : undefined;
 
     const create = (db: Prisma.TransactionClient) => db.caseDebtor.create({
       data: {
@@ -170,17 +183,14 @@ export class CaseDebtorService {
         debtor: { include: { debtorAddresses: true } },
         selectedAddress: true,
       },
-    });
+    }).catch(rethrowCaseDebtorConflict);
 
     // TODO: If prepareNotification is true, create notification record
 
-    if (!boundOutsideScope) return withCaseDebtorAddressFields(await create(this.prisma));
+    if (!foreign) return withCaseDebtorAddressFields(await create(this.prisma));
     return this.prisma.$transaction(async (tx) => {
       const caseDebtor = await create(tx);
-      await this.audit.logInTransaction(tx, {
-        tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: "CASE", entityId: caseId, userId: actorUserId,
-        metadata: { debtorIds: [dto.debtorId] },
-      });
+      await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtor.id, actorUserId, foreign));
       return withCaseDebtorAddressFields(caseDebtor);
     });
   }
@@ -239,10 +249,16 @@ export class CaseDebtorService {
 
     // K3-L: lehine aval bilgisi yalnız AVAL rolünde; rol AVAL'dan çıkarsa bilgi temizlenir (DB CHECK ile aynı kural).
     const effectiveRole = dto.role ?? caseDebtor.role;
-    const data: Record<string, unknown> = { ...dto };
+    const { addressReason, addressBasis, ...fields } = dto; // gerekçe ve dayanak sütun değildir, denetim kaydına yazılır
+    const data: Record<string, unknown> = { ...fields };
+    let foreign: ReturnType<typeof justifyForeignAddress>;
     // Başka adres seçmek kullanıcının açık seçimidir. Ekranın aynı adresi geri göndermesi seçim sayılmaz; kaynak değişmez.
     if (dto.selectedAddressId !== undefined && dto.selectedAddressId !== caseDebtor.selectedAddressId) {
       data.selectedAddressSource = dto.selectedAddressId ? "USER" : null;
+      const address = dto.selectedAddressId
+        ? await this.prisma.debtorAddress.findUnique({ where: { id: dto.selectedAddressId }, select: { id: true, ...ADDRESS_ORIGIN_SELECT } })
+        : null;
+      foreign = justifyForeignAddress(address, { addressReason, addressBasis });
     }
     if (dto.avalForDebtorId !== undefined) {
       data.avalForDebtorId = await this.resolveAvalBeneficiary(
@@ -255,7 +271,7 @@ export class CaseDebtorService {
       data.avalForDebtorId = null;
     }
 
-    const result = await this.prisma.caseDebtor.update({
+    const update = (db: Prisma.TransactionClient) => db.caseDebtor.update({
       where: { id: caseDebtorId },
       data,
       include: {
@@ -263,6 +279,13 @@ export class CaseDebtorService {
         selectedAddress: true,
       },
     });
+    const result = foreign
+      ? await this.prisma.$transaction(async (tx) => {
+          const updated = await update(tx);
+          await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, actor?.userId, foreign!));
+          return updated;
+        })
+      : await update(this.prisma);
 
     // DBND-D2: role/liabilityAmount dahil değişen alanlar audit'e yazılır; gerçek değişiklik
     // yoksa (fieldDiff boş) audit YOK.

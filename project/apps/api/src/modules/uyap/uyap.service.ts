@@ -1,3 +1,4 @@
+import { UYAP_ATTEMPTED, UYAP_NOT_CONNECTED, UYAP_QUERY_UNAVAILABLE, UYAP_SIMULATED } from './uyap-query-unavailable';
 import { Injectable, Logger, BadRequestException, ForbiddenException, Inject, forwardRef, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PoaService, POA_SCOPE_NOT_EVALUATED, type PoaScopeAssessment } from '../poa/poa.service';
@@ -108,6 +109,14 @@ export interface PoaValidationResult extends PoaScopeAssessment {
   daysRemaining?: number;
   poaId?: string;
 }
+
+/** Sorgu yapılamadıysa sonuç alanı (`data`) hiç dönmez: "bekliyor" ya da boş liste, sorgulanmış sonuç gibi okunur. */
+const queryUnavailable = <T>(requestId: string, what: string): UyapResponse<T> => ({
+  success: false,
+  requestId,
+  errorCode: UYAP_QUERY_UNAVAILABLE,
+  errorMessage: `${what} sorgulanamadı: ${UYAP_NOT_CONNECTED}. Bilgiyi UYAP’ın kendi ekranından kontrol edin.`,
+});
 
 /**
  * TRANSPORT-CONTAIN-01: gerçek transport bulunmayan (REAL-TRANSPORT=0) tüm stub-success
@@ -766,15 +775,7 @@ export class UyapService {
       // TODO: Gerçek UYAP SOAP çağrısı
       this.logger.log(`[STUB] Tebligat durumu sorgulanıyor: ${tebligatId}`);
 
-      const response: UyapResponse<TebligatStatus> = {
-        success: true,
-        requestId,
-        data: {
-          tebligatId,
-          status: 'PENDING',
-          // Gerçek implementasyonda UYAP'tan gelecek
-        },
-      };
+      const response = queryUnavailable<TebligatStatus>(requestId, 'Tebligat durumu');
 
       await this.logResponse(requestId, response);
       return response;
@@ -969,11 +970,7 @@ export class UyapService {
       // TODO: Gerçek e-imza doğrulama
       this.logger.log(`[STUB] E-imza doğrulanıyor: ${userId}`);
 
-      const response: UyapResponse<boolean> = {
-        success: true,
-        requestId,
-        data: true, // Stub: her zaman geçerli
-      };
+      const response = queryUnavailable<boolean>(requestId, 'E-imza sertifikası');
 
       await this.logResponse(requestId, response);
       return response;
@@ -999,14 +996,7 @@ export class UyapService {
     try {
       this.logger.log(`[STUB] UYAP'tan dosya çekiliyor: ${uyapDosyaId}`);
 
-      const response: UyapResponse = {
-        success: true,
-        requestId,
-        data: {
-          message: 'UYAP dosya sorgusu henüz aktif değil (STUB)',
-          uyapDosyaId,
-        },
-      };
+      const response = queryUnavailable<never>(requestId, 'Dosya');
 
       await this.logResponse(requestId, response);
       return response;
@@ -1162,16 +1152,17 @@ export class UyapService {
         },
       });
 
+      // Sorgu yapılmadı: yanıt ve kalıcı kayıt başarı göstermez; yerel durum ayrı alanda döner.
       const response: UyapResponse = {
-        success: true,
-        requestId,
+        ...queryUnavailable(requestId, 'Dosya durumu'),
         data: {
           caseId,
           localStatus: caseData?.status || 'UNKNOWN',
           uyapDosyaId: caseData?.uyapDosyaId || uyapDosyaId,
-          uyapStatus: 'PENDING', // UYAP'tan gelecek
-          lastSync: new Date(),
-          message: 'UYAP durum sorgusu henüz aktif değil (STUB)',
+          // UYAP sorgulanmadı: yalnız yerel durum bilinir
+          uyapStatus: null,
+          lastSync: null,
+          message: `UYAP durumu sorgulanamadı: ${UYAP_NOT_CONNECTED}. Gösterilen durum yereldir.`,
           // Gerçek implementasyonda UYAP'tan gelecek alanlar:
           // uyapStatus: 'ACIK' | 'KAPALI' | 'ARSIV' | 'BEKLEMEDE'
           // lastAction: string
@@ -1214,28 +1205,10 @@ export class UyapService {
     try {
       this.logger.log(`[STUB] Borçlu mal varlığı sorgulanıyor: ${maskIdentity(debtorIdentityNo)}`);
 
-      const response: UyapResponse = {
-        success: true,
-        requestId,
-        data: {
-          debtorIdentityNo,
-          queryDate: new Date(),
-          assets: {
-            bankAccounts: [], // Banka hesapları
-            vehicles: [], // Araçlar
-            properties: [], // Taşınmazlar
-            companies: [], // Şirket ortaklıkları
-          },
-          message: 'Mal varlığı sorgusu henüz aktif değil (STUB)',
-        },
-      };
+      // Boş liste "mal varlığı yok" diye okunur; sorgu yapılmadığı için liste dönmez.
+      const response = queryUnavailable<never>(requestId, 'Borçlunun mal varlığı');
 
-      // Durable responseData ham debtorIdentityNo taşımamalı: caller'a dönen `response` DEĞİŞMEZ,
-      // yalnız log kopyası sanitize edilir (public/runtime response ile durable-log kopyası ayrılır).
-      const safeData = { ...(response.data as Record<string, unknown>) };
-      delete safeData.debtorIdentityNo;
-      const responseForLog: UyapResponse = { ...response, data: safeData };
-      await this.logResponse(requestId, responseForLog);
+      await this.logResponse(requestId, response);
       return response;
     } catch (error: any) {
       const errorResponse: UyapResponse = {
@@ -1286,15 +1259,7 @@ export class UyapService {
     try {
       this.logger.log(`[STUB] MTS durumu sorgulanıyor: ${mtsReferenceNo}`);
 
-      const response: UyapResponse = {
-        success: true,
-        requestId,
-        data: {
-          mtsReferenceNo,
-          status: 'PENDING', // PENDING, PAID, RETURNED
-          message: 'MTS sorgusu henüz aktif değil (STUB)',
-        },
-      };
+      const response = queryUnavailable<never>(requestId, 'MTS durumu');
 
       await this.logResponse(requestId, response);
       return response;
@@ -1409,7 +1374,7 @@ export class UyapService {
         responseData: response as any,
         responseAt: new Date(),
         status: response.success ? 'SUCCESS' : 'FAILED',
-        errorMessage,
+        errorMessage: errorMessage ?? response.errorMessage,
         evkNo: response.evkNo,
       },
     });
@@ -1418,7 +1383,8 @@ export class UyapService {
 
     // PR-3: TÜM UYAP operasyon başarısızlıkları bu ortak yoldan geçer → ErrorLog (source=UYAP).
     // report() fire-and-forget + swallow + PII-redacted; ham UYAP payload/taraf verisi/TCKN YAZILMAZ.
-    if (!response.success) {
+    // Bağlantının kurulu olmaması beklenen durumdur: istek izi FAILED kalır ama hata günlüğü dolmaz.
+    if (!response.success && response.errorCode !== UYAP_QUERY_UNAVAILABLE) {
       void this.errorReporter.report({
         source: 'UYAP',
         operation: `uyap.${updated.requestType ?? 'request'}`,
@@ -1470,9 +1436,8 @@ export class UyapService {
    * UYAP bağlantı durumunu kontrol et
    */
   async checkConnection(): Promise<boolean> {
-    // TODO: Gerçek UYAP health check
-    this.logger.log('[STUB] UYAP bağlantı kontrolü');
-    return true;
+    // Gerçek UYAP bağlantısı yoktur.
+    return false;
   }
 
   /**
@@ -1496,14 +1461,17 @@ export class UyapService {
 
     const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, actorUserId, await this.requestLogCaseIds(tenantId));
     const where = { tenantId, ...(visible ? { caseId: { in: [...visible] } } : {}) };
-    const [total, pending, success, failed] = await Promise.all([
+    const [total, pending, success, failed, simulated] = await Promise.all([
       this.prisma.uyapRequestLog.count({ where }),
       this.prisma.uyapRequestLog.count({ where: { ...where, status: 'PENDING' } }),
       this.prisma.uyapRequestLog.count({ where: { ...where, status: 'SUCCESS' } }),
-      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'FAILED' } }),
+      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'FAILED', ...UYAP_ATTEMPTED } }),
+      this.prisma.uyapRequestLog.count({ where: { ...where, status: 'SUCCESS', ...UYAP_SIMULATED } }),
     ]);
 
-    return { total, pending, success, failed };
+    // Yerel simülasyon başarı, yapılmamış sorgu başarısızlık sayılmaz; ikisi de yalnız toplamda görünür. Çıkarma, NOT süzgecinin alanı
+    // taşımayan satırı düşürmesini önler; sayımlar arasında yazılan satır sonucu eksiye indiremez.
+    return { total, pending, success: Math.max(0, success - simulated), failed };
   }
 
   /** Büronun UYAP istek kayıtlarında geçen dosya kimlikleri (kapsam süzgecinin girdisi). */
@@ -1791,21 +1759,7 @@ export class UyapService {
     try {
       this.logger.log(`[STUB] İlgili dava durumu sorgulanıyor: ${evkNo}`);
 
-      const response: UyapResponse = {
-        success: true,
-        requestId,
-        data: {
-          evkNo,
-          status: 'PENDING', // PENDING, ACCEPTED, REJECTED, IN_PROGRESS, COMPLETED
-          queryDate: new Date(),
-          message: 'İlgili dava durumu sorgusu henüz aktif değil (STUB)',
-          // Gerçek implementasyonda UYAP'tan gelecek:
-          // mahkemeEsasNo: string
-          // durusmatarihi: Date
-          // sonrakiIslem: string
-          // kararOzeti: string
-        },
-      };
+      const response = queryUnavailable<never>(requestId, 'Dava durumu');
 
       await this.logResponse(requestId, response);
       return response;

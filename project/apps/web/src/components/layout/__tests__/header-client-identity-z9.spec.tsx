@@ -21,6 +21,17 @@ async function search(client: Record<string, unknown>) {
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
+describe('Üst arama — takip türü', () => {
+  it('icra dosya numarası yoksa takip türü Türkçe adıyla görünür, ham kod yazılmaz', async () => {
+    vi.mocked(api.get).mockImplementation((async (url: string) => ({ data: { data: url.startsWith('/cases') ? [{ id: 'k1', fileNumber: '2026/1', type: 'GENERAL_EXECUTION' }] : [] } })) as any);
+    render(<Header />);
+    fireEvent.change(screen.getAllByPlaceholderText(/ara/i)[0], { target: { value: '2026' } });
+    const satir = (await screen.findByText('2026/1', {}, { timeout: 3000 })).closest('button')!;
+    expect(satir.textContent).toContain('Takip • Genel Haciz');
+    expect(satir.textContent).not.toContain('GENERAL_EXECUTION');
+  });
+});
+
 describe('Üst arama — müvekkil kimliği etkin türe göre', () => {
   it('şirket: VKN görünür, eski TCKN görünmez', async () => {
     await search({ id: 'c1', type: 'COMPANY', displayName: 'Sentetik A.Ş.', tckn: TCKN, vkn: VKN });

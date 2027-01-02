@@ -299,14 +299,13 @@ describe("PR-L7b passive CaseDebtor UI safety", () => {
     expect(within(section).getByText("Tahsilat Ozeti")).toBeInTheDocument();
     expect(within(section).queryByTestId("debtor-financial-allocation-held")).toBeNull();
     expect(within(section).getByText("5 kayit")).toBeInTheDocument();
-    expect(within(section).getByText("Onayli tahsilat")).toBeInTheDocument();
-    expect(within(section).getByText("125,50 TRY")).toBeInTheDocument();
-    expect(within(section).getByText("Bekleyen")).toBeInTheDocument();
-    expect(within(section).getByText("10,00 TRY")).toBeInTheDocument();
-    expect(within(section).getByText("Iptal")).toBeInTheDocument();
-    expect(within(section).getByText("7,00 TRY")).toBeInTheDocument();
-    expect(within(section).getByText("Iade")).toBeInTheDocument();
-    expect(within(section).getByText("2,00 TRY")).toBeInTheDocument();
+    // S7-A: iki para biriminde kayıt varken ortak toplam yazılmaz; 7 USD iptal "7,00 TRY" görünmez
+    expect(within(section).queryByTestId("debtor-financial-totals")).toBeNull();
+    expect(section.textContent).toContain("125,50 TRY");
+    expect(section.textContent).toContain("10,00 TRY");
+    expect(section.textContent).toContain("7,00 USD");
+    expect(section.textContent).toContain("2,00 USD");
+    expect(section.textContent).not.toMatch(/7,00 TRY|2,00 TRY/);
     expect(within(section).getByText("05.07.2026")).toBeInTheDocument();
     expect(within(section).getByText("TRY")).toBeInTheDocument();
     expect(within(section).getByText("USD")).toBeInTheDocument();

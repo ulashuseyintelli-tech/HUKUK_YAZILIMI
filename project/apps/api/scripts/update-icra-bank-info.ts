@@ -8,7 +8,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 
@@ -51,9 +51,8 @@ async function updateBankInfo() {
   console.log(`Kaynak dosya: ${EXCEL_FILE_PATH}`);
   
   // Excel dosyasını oku
-  const workbook = XLSX.readFile(EXCEL_FILE_PATH);
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
+  const workbook = await readExcelFile(EXCEL_FILE_PATH);
+  const sheet = workbook.sheets[0];
   
   // Mevcut icra dairelerini al
   const existingOffices = await prisma.executionOffice.findMany({
@@ -87,21 +86,19 @@ async function updateBankInfo() {
   const matchedList: string[] = [];
   
   // Satır satır oku
-  const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
-  
-  for (let r = 9; r <= range.e.r; r++) { // 10. satırdan başla (0-indexed: 9)
-    const nameCell = sheet[XLSX.utils.encode_cell({ r, c: 0 })]; // A sütunu
-    const taxCell = sheet[XLSX.utils.encode_cell({ r, c: 1 })];  // B sütunu
-    const ibanCell = sheet[XLSX.utils.encode_cell({ r, c: 2 })]; // C sütunu
-    const branchCodeCell = sheet[XLSX.utils.encode_cell({ r, c: 3 })]; // D sütunu
-    const branchNameCell = sheet[XLSX.utils.encode_cell({ r, c: 4 })]; // E sütunu
+  for (let r = 9; r <= sheet.lastRow; r++) { // 10. satırdan başla (0-indexed: 9)
+    const nameCell = sheet.cell(r, 0); // A sütunu
+    const taxCell = sheet.cell(r, 1);  // B sütunu
+    const ibanCell = sheet.cell(r, 2); // C sütunu
+    const branchCodeCell = sheet.cell(r, 3); // D sütunu
+    const branchNameCell = sheet.cell(r, 4); // E sütunu
     
-    if (!nameCell || !nameCell.v) continue;
+    if (!nameCell) continue;
     
-    const name = nameCell.v.toString().trim();
-    const taxNumber = taxCell?.v?.toString().trim();
-    const iban = ibanCell?.v?.toString().trim();
-    const branchName = branchNameCell?.v?.toString().trim();
+    const name = nameCell.toString().trim();
+    const taxNumber = taxCell?.toString().trim();
+    const iban = ibanCell?.toString().trim();
+    const branchName = branchNameCell?.toString().trim();
     
     // Eşleştirme yap
     const normalizedName = normalizeName(name);
@@ -171,7 +168,7 @@ async function updateBankInfo() {
     }
     
     if ((r - 9) % 100 === 0 && r > 9) {
-      console.log(`İlerleme: ${r - 9}/${range.e.r - 9}`);
+      console.log(`İlerleme: ${r - 9}/${sheet.lastRow - 9}`);
     }
   }
   

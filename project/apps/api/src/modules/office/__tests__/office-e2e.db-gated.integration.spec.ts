@@ -548,7 +548,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     const pending = await officeApproval.createPendingRequest({
       tenantId: fixture.tenantAId,
       actionCode: ActionCode.CHANGE_STATUS,
-      targetType: 'CASE',
+      targetType: 'LegalCase', // ürünün yazdığı tür; dosya durumu onayı mali değildir (soru 51-B)
       targetRef: `f03-authorized-${randomUUID()}`,
       requesterUserId: fixture.plainUserId,
       savedIntent: { status: 'CLOSED' },
@@ -579,7 +579,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     const pending = await officeApproval.createPendingRequest({
       tenantId: fixture.tenantAId,
       actionCode: ActionCode.CHANGE_STATUS,
-      targetType: 'CASE',
+      targetType: 'LegalCase', // ürünün yazdığı tür; dosya durumu onayı mali değildir (soru 51-B)
       targetRef: `f03-unauthorized-${randomUUID()}`,
       requesterUserId: fixture.partnerUserId,
       savedIntent: { status: 'CLOSED' },
@@ -602,7 +602,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     const pending = await officeApproval.createPendingRequest({
       tenantId: fixture.tenantAId,
       actionCode: ActionCode.CHANGE_STATUS,
-      targetType: 'CASE',
+      targetType: 'LegalCase', // ürünün yazdığı tür; dosya durumu onayı mali değildir (soru 51-B)
       targetRef: `f03-cross-tenant-${randomUUID()}`,
       requesterUserId: fixture.plainUserId,
       savedIntent: { status: 'CLOSED' },
@@ -624,7 +624,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     const pending = await officeApproval.createPendingRequest({
       tenantId: fixture.tenantAId,
       actionCode: ActionCode.CHANGE_STATUS,
-      targetType: 'CASE',
+      targetType: 'LegalCase', // ürünün yazdığı tür; dosya durumu onayı mali değildir (soru 51-B)
       targetRef: `f03-self-approval-${randomUUID()}`,
       requesterUserId: fixture.partnerUserId,
       savedIntent: { status: 'CLOSED' },
@@ -754,7 +754,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
     const pending = await officeApproval.createPendingRequest({
       tenantId: fixture.tenantAId,
       actionCode: ActionCode.CHANGE_STATUS,
-      targetType: 'CASE',
+      targetType: 'LegalCase', // ürünün yazdığı tür; dosya durumu onayı mali değildir (soru 51-B)
       targetRef: `synthetic-case-${randomUUID()}`,
       requesterUserId: fixture.plainUserId,
       savedIntent: { status: 'CLOSED' },
@@ -787,7 +787,7 @@ describeWithDisposableDatabase('OFFICE E2E A-J - controlled Nest HTTP and dispos
       actorUserId: fixture.plainUserId,
       tenantId: fixture.tenantAId,
       actionCode: ActionCode.CHANGE_STATUS,
-      targetType: 'CASE',
+      targetType: 'LegalCase', // ürünün yazdığı tür; dosya durumu onayı mali değildir (soru 51-B)
       targetRef,
       payload: { status: 'CLOSED' },
     };

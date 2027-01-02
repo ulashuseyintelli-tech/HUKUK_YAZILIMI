@@ -1,3 +1,5 @@
+import { INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING } from '../template-engine/verified-interest-rate';
+import { carriesUnverifiedInterest } from './client-statement-shared-interest';
 import { Body, Controller, Get, NotFoundException, Optional, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { IsDateString, IsString, MaxLength, MinLength } from 'class-validator';
@@ -6,7 +8,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
+import { assertClientStatementCasesVisible } from '../work-scope-permission/client-finance-scope';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { ClientStatementNativeService } from './client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from './client-statement-native-monthly.service';
 
@@ -30,28 +33,27 @@ export class ClientStatementNativeController {
     @Optional() private readonly prisma?: PrismaService,
   ) {}
 
-  /** Y-73: set masraf tutarı taşır. Bayrak kapalıyken ek sorgu yok; müvekkil / set kapsamından SONRA sorulur. */
+  /** Y-73: set masraf tutarı taşır. Müvekkil / set kapsamından SONRA sorulur. */
   private assertExpensesVisible(req: NativeRequest, clientId: string): Promise<void> {
     return assertStatementExpensesVisible(this.prisma, this.caseViewScope, req.user.tenantId, req.user.id, { clientId });
   }
 
   /** Kimliğiyle yazılan set. Bulunamayan / kapsam dışı set burada karara bağlanmaz: servis kendi 404'ünü verir ve hiçbir şey yazmaz. */
-  private async assertSetExpensesVisible(req: NativeRequest, id: string): Promise<void> {
-    if (!isExpenseViewScopeEnabled()) return;
+  private async assertSetExpensesVisible(req: NativeRequest, id: string): Promise<string | undefined> {
     const set = await this.native.get(req.user.tenantId, id, this.actor(req)).catch(error => {
       if (error instanceof NotFoundException) return null;
       throw error;
     });
     if (set) await this.assertExpensesVisible(req, set.clientId);
+    return set?.clientId;
   }
 
   /** Caller: nativeStatementApi.create -> POST /client-statement-sets/client/:clientId. */
   @Post('client/:clientId')
   async create(@Req() req: NativeRequest, @Param('clientId') clientId: string, @Body() dto: NativeStatementPeriodDto) {
-    if (isExpenseViewScopeEnabled()) {
-      await this.native.assertClientVisible(req.user.tenantId, clientId, this.actor(req));
-      await this.assertExpensesVisible(req, clientId);
-    }
+    await this.native.assertClientVisible(req.user.tenantId, clientId, this.actor(req));
+    await this.assertExpensesVisible(req, clientId);
+    await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, clientId);
     return this.native.create(req.user.tenantId, clientId, this.actor(req), dto);
   }
 
@@ -65,6 +67,7 @@ export class ClientStatementNativeController {
 
   /** Caller: bounded HTTP detail consumers -> GET /client-statement-sets/:id. */
   @Get(':id')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async get(@Req() req: NativeRequest, @Param('id') id: string) {
     const set = await this.native.get(req.user.tenantId, id, this.actor(req));
     await this.assertExpensesVisible(req, set.clientId);
@@ -73,24 +76,29 @@ export class ClientStatementNativeController {
 
   /** Caller: nativeStatementApi.pdf -> GET /client-statement-sets/:id/pdf/:currency. */
   @Get(':id/pdf/:currency')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async download(@Req() req: NativeRequest, @Param('id') id: string, @Param('currency') currency: string, @Res() res: Response) {
     await this.assertSetExpensesVisible(req, id);
     const artifact = await this.native.download(req.user.tenantId, id, currency, this.actor(req));
     res.type('application/pdf').setHeader('Content-Disposition', `attachment; filename="ekstre-${artifact.currency}.pdf"`);
     res.setHeader('X-Content-SHA256', artifact.sha256);
+    if (carriesUnverifiedInterest([artifact])) res.setHeader(INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING); // soru 56-A: eski belge uyarıyla iner
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(artifact.content);
   }
 
   /** Caller: nativeStatementApi.supersede -> POST /client-statement-sets/:id/supersede. */
   @Post(':id/supersede')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async supersede(@Req() req: NativeRequest, @Param('id') id: string) {
-    await this.assertSetExpensesVisible(req, id);
+    const clientId = await this.assertSetExpensesVisible(req, id);
+    if (clientId) await assertClientStatementCasesVisible(this.prisma, req.user.tenantId, req.user.id, clientId);
     return this.native.supersede(req.user.tenantId, id, this.actor(req));
   }
 
   /** Caller: nativeStatementApi.void -> POST /client-statement-sets/:id/void. */
   @Post(':id/void')
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
   async void(@Req() req: NativeRequest, @Param('id') id: string, @Body() dto: NativeStatementVoidDto) {
     await this.assertSetExpensesVisible(req, id);
     return this.native.void(req.user.tenantId, id, this.actor(req), dto.note);
@@ -98,16 +106,18 @@ export class ClientStatementNativeController {
 
   /** Caller: nativeStatementApi.retry -> POST /client-statement-sets/:id/monthly-delivery/retry. */
   @Post(':id/monthly-delivery/retry')
-  async retry(@Req() req: NativeRequest, @Param('id') id: string) {
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
+  async retry(@Req() req: NativeRequest, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) {
     await this.assertSetExpensesVisible(req, id);
-    return this.monthly.retry(req.user.tenantId, id, this.actor(req));
+    return this.monthly.retry(req.user.tenantId, id, this.actor(req), confirmed === true);
   }
 
   /** F07 K14 — Caller: nativeStatementApi.reopen -> POST /client-statement-sets/:id/monthly-delivery/reopen. */
   @Post(':id/monthly-delivery/reopen')
-  async reopen(@Req() req: NativeRequest, @Param('id') id: string) {
+  @ClientFinanceScoped('clientStatementNativeSet', 'id')
+  async reopen(@Req() req: NativeRequest, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) {
     await this.assertSetExpensesVisible(req, id);
-    return this.monthly.reopen(req.user.tenantId, id, this.actor(req));
+    return this.monthly.reopen(req.user.tenantId, id, this.actor(req), confirmed === true);
   }
 
   private actor(req: NativeRequest) { return { userId: req.user.id, role: req.user.role }; }

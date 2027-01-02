@@ -3,7 +3,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import * as XLSX from 'xlsx';
+import { readExcelFile } from './lib/excel-reader';
 
 const prisma = new PrismaClient();
 const TENANT_ID = 'cmj4m2jek0000mvu2om5rcjv2';
@@ -11,10 +11,8 @@ const EXCEL_PATH = 'C:\\Users\\ulas.htelli\\Desktop\\excel icra müd\\icra daire
 
 async function check() {
   // Excel'i oku
-  const workbook = XLSX.readFile(EXCEL_PATH);
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-  const data = XLSX.utils.sheet_to_json(sheet) as any[];
+  const workbook = await readExcelFile(EXCEL_PATH);
+  const data = workbook.sheets[0].records();
   
   console.log(`Excel'de ${data.length} kayıt var\n`);
   

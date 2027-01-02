@@ -126,7 +126,7 @@ describeWithDisposableDb("ServiceOccurrenceDeadlineCalculationService — dispos
     return {
       tenantId: fx.tenantId,
       serviceOccurrenceId: occurrenceId,
-      calculationVersion: "occurrence-deadline-v1",
+      calculationVersion: "occurrence-deadline-v3",
       objectionPeriodDays: 7,
       ...overrides,
     };
@@ -145,7 +145,7 @@ describeWithDisposableDb("ServiceOccurrenceDeadlineCalculationService — dispos
     expect(result.caseId).toBe(fx.caseId);
     expect(result.caseDebtorId).toBe(fx.caseDebtorId);
     expect(result.legalServiceDate).toEqual(new Date("2026-01-10T00:00:00Z"));
-    expect(result.dueDate).toEqual(new Date("2026-01-17T00:00:00Z"));
+    expect(result.dueDate).toEqual(new Date("2026-01-19T00:00:00Z")); // 17.01 cumartesi, izleyen iş günü
     expect(result.deadlineReasonCode).toBe("DIRECT_DELIVERY");
 
     const rows = await prisma.legalDeadlineSnapshot.findMany({ where: { tenantId: fx.tenantId } });
@@ -185,7 +185,7 @@ describeWithDisposableDb("ServiceOccurrenceDeadlineCalculationService — dispos
         legalServiceDate: new Date("2099-01-01T00:00:00Z"),
         dueDate: new Date("2099-01-08T00:00:00Z"),
         calculationRule: "OCCURRENCE_DIRECT_DELIVERY_NO_DELAY",
-        calculationVersion: "occurrence-deadline-v1",
+        calculationVersion: "occurrence-deadline-v3",
         deadlineReasonCode: "DIRECT_DELIVERY",
         status: "ACTIVE",
       },

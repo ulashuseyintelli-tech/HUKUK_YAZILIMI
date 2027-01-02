@@ -2,12 +2,11 @@ import * as f03 from '../../common/f03-read-fields';
 import type { Prisma } from "@prisma/client";
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
-import { writeCaseInOrder } from "@/common/case-task-order";
+import { TURKEY_CALENDAR_TIME_ZONE } from "../../common/turkey-calendar";
 import {
   NotificationType,
   NotificationChannel,
   NotificationStatus,
-  WorkflowStage,
   TriggerType,
 } from "@prisma/client";
 
@@ -24,6 +23,12 @@ export interface CreateNotificationDto {
   expiresAt?: Date;
   metadata?: any;
 }
+
+/** Kuyruk kaydını gönderen bir bağlantı yoktur; kaydın açılması iletinin gittiği anlamına gelmez. */
+const NOT_DISPATCHED = {
+  dispatched: false,
+  message: 'İleti gönderilmedi: yalnız bildirim kuyruğuna kayıt açıldı, bu kaydı gönderen bir bağlantı yok.',
+} as const;
 
 /** Dosyanın çağırana görünüp görünmediği; bayrak kapalıyken verilmez. */
 type CaseVisibility = (caseId: string) => Promise<boolean>;
@@ -73,59 +78,6 @@ export class NotificationService {
     });
   }
 
-  // Ödeme emri tebligatı oluştur
-  async createPaymentOrderNotification(
-    tenantId: string,
-    caseId: string,
-    debtorInfo: { tcNo: string; name: string; address?: string }
-  ) {
-    const caseData = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId },
-      include: { formType: true },
-    });
-
-    if (!caseData) throw new NotFoundException("Case not found");
-
-    // 10 günlük süre hesapla
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 10);
-
-    const notification = await this.create({
-      caseId,
-      type: NotificationType.PAYMENT_ORDER,
-      channel: NotificationChannel.E_TEBLIGAT,
-      recipient: debtorInfo.tcNo,
-      recipientName: debtorInfo.name,
-      subject: `Ödeme Emri - ${caseData.fileNumber}`,
-      templateCode: "ODEME_EMRI_" + (caseData.formType?.code || "GENEL"),
-      expiresAt,
-      metadata: {
-        fileNumber: caseData.fileNumber,
-        principalAmount: caseData.principalAmount,
-        debtorAddress: debtorInfo.address,
-      },
-    });
-
-    // Dosya aşamasını güncelle
-    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
-      where: { id: caseId },
-      data: { workflowStage: WorkflowStage.PAYMENT_ORDER },
-    }));
-
-    // Lifecycle event ekle
-    await this.prisma.caseLifecycle.create({
-      data: {
-        caseId,
-        stage: WorkflowStage.PAYMENT_ORDER,
-        action: "Ödeme emri tebligatı oluşturuldu",
-        description: `Borçlu: ${debtorInfo.name}`,
-        triggeredBy: TriggerType.MANUAL,
-      },
-    });
-
-    return notification;
-  }
-
   // Tebligat durumunu güncelle
   async updateStatus(
     tenantId: string,
@@ -147,19 +99,15 @@ export class NotificationService {
       include: { case: true },
     });
 
-    // Tebligat teslim edildiyse dosya aşamasını güncelle
-    if (status === NotificationStatus.DELIVERED && notification.caseId) {
-      await writeCaseInOrder(this.prisma, [notification.caseId], this.prisma.case.update({
-        where: { id: notification.caseId },
-        data: { workflowStage: WorkflowStage.WAITING_RESPONSE },
-      }));
-
+    // S32 / 45-b: teslim yalnız dosya hareketine yazılır. Dosyanın aşaması burada DEĞİŞMEZ; önceki aşamaya bakılmadan
+    // yazıldığında ilerlemiş dosya geri dönüyordu.
+    if (status === NotificationStatus.DELIVERED && notification.case) {
       await this.prisma.caseLifecycle.create({
         data: {
-          caseId: notification.caseId,
-          stage: WorkflowStage.WAITING_RESPONSE,
+          caseId: notification.case.id,
+          stage: notification.case.workflowStage,
           action: "Tebligat teslim edildi",
-          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR")}`,
+          description: `Teslim tarihi: ${details?.deliveredAt?.toLocaleDateString("tr-TR", { timeZone: TURKEY_CALENDAR_TIME_ZONE }) ?? "belirtilmedi"}`,
           triggeredBy: TriggerType.SYSTEM,
         },
       });
@@ -228,24 +176,23 @@ export class NotificationService {
       : this.prisma.notificationQueue.findMany({ ...args, include: { case: true } }));
   }
 
-  // SMS gönder (simülasyon)
+  // SMS kaydı açar; gönderim yapılmaz, yanıt bunu söyler
   async sendSMS(tenantId: string, caseId: string, phone: string, message: string) {
     await this.assertCaseOwnership(tenantId, caseId);
-    // Gerçek sistemde SMS API'si çağrılacak
-    return this.create({
+    const queued = await this.create({
       caseId,
       type: NotificationType.REMINDER,
       channel: NotificationChannel.SMS,
       recipient: phone,
       content: message,
     });
+    return { ...queued, ...NOT_DISPATCHED };
   }
 
-  // Email gönder (simülasyon)
+  // E-posta kaydı açar; gönderim yapılmaz, yanıt bunu söyler
   async sendEmail(tenantId: string, caseId: string, email: string, subject: string, content: string) {
     await this.assertCaseOwnership(tenantId, caseId);
-    // Gerçek sistemde Email API'si çağrılacak
-    return this.create({
+    const queued = await this.create({
       caseId,
       type: NotificationType.INFO,
       channel: NotificationChannel.EMAIL,
@@ -253,9 +200,10 @@ export class NotificationService {
       subject,
       content,
     });
+    return { ...queued, ...NOT_DISPATCHED };
   }
 
-  // 10 günlük ödeme süresi sayacı
+  // Ödeme süresi sayacı: son gün bildirim kaydındaki `expiresAt` alanıdır
   async getPaymentDeadline(tenantId: string, caseId: string): Promise<{ deadline: Date | null; daysRemaining: number }> {
     const notification = await this.prisma.notificationQueue.findFirst({
       ...(f03.limited ? { select: { expiresAt: true } } : {}),
@@ -331,7 +279,7 @@ export class NotificationService {
     message += `${formattedAmount} ${currencySymbol} tutarındaki borcunuzun `;
     
     if (dueDate) {
-      const dueDateFormatted = new Date(dueDate).toLocaleDateString("tr-TR");
+      const dueDateFormatted = new Date(dueDate).toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
       message += `${dueDateFormatted} tarihinde vadesi dolmuştur.\n\n`;
     } else {
       message += `ödenmesi gerekmektedir.\n\n`;
@@ -374,7 +322,7 @@ export class NotificationService {
     
     const currencySymbol = currency === "TRY" ? "TL" : currency;
     const formattedAmount = amount.toLocaleString("tr-TR", { minimumFractionDigits: 2 });
-    const dueDateFormatted = dueDate ? new Date(dueDate).toLocaleDateString("tr-TR") : null;
+    const dueDateFormatted = dueDate ? new Date(dueDate).toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' }) : null;
     
     // Konu
     const subject = `Ödeme Hatırlatması - ${formattedAmount} ${currencySymbol}${fileNumber ? ` (${fileNumber})` : ""}`;

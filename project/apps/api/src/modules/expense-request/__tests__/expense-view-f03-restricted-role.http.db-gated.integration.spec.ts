@@ -16,8 +16,11 @@ import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
+import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { readableDocumentText } from '../../template-engine/__tests__/pdf-text-extract';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('Y-38 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
@@ -48,6 +51,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
   beforeAll(async () => {
     await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
     await f03.create();
+    await db.$executeRawUnsafe(`GRANT SELECT ON public."DocumentTextApproval" TO "${f03.role}"`); // sürümün istediği okuma hakkı (YAYIN-NOTLARI); yazma hakkı yok
     await f03.install();
     Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
     restricted = new PrismaClient({ datasources: { db: { url: f03.url } } });
@@ -71,6 +75,8 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', displayName: 'Sentetik Müvekkil' } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     const user = await db.user.create({ data: { tenantId, email, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN', passwordHash: await bcrypt.hash(password, 4) } });
+    await metinOnayla(db, tenantId, user.id); // resmî ihtar ve işlemiş faiz metni onaylı büro; onaysız hâli belge-metni-onayi testinde
+    await grantClientFinance(db, tenantId, user.id, clientId); // Soru 17 (B): yönetici rolü izin yerine geçmez
     const lawyer = await db.lawyer.create({ data: { tenantId, officeId, userId: user.id, name: 'Sentetik', surname: 'Yönetici', lawyerRank: 'PARTNER', email } });
     await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
 
@@ -138,6 +144,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
    * `sourceId`) bu role kapalıdır. Mahsup yoksa panel açıktır; masrafı gizli mahsup varsa kapının kendi 403'ü döner (rol reddi değil).
    */
   it('GET /accounting-journal/financial-statements: masraf görünüm bayrağı açıkken de rol reddi almaz', async () => {
+    const { EXPENSE_VIEW_SCOPE_FLAG } = await import('../expense-view-scope'); // yukarıda içe aktarılsa kısıtlı profil ortamdan önce okunurdu
     const before = process.env[EXPENSE_VIEW_SCOPE_FLAG];
     const path = `/accounting-journal/financial-statements?statementType=CLIENT_CASE_STATEMENT&dateBasis=postedAt&from=2026-01-01&to=2026-12-31&currency=TRY&caseId=${caseId}&clientId=${clientId}`;
     const caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } })).id;
@@ -174,13 +181,24 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
    * R04 Y-60 — dosyadan üretilen belge erişim izini bu rolle yazabilir (AuditLog ekleme hakkı belgelidir); numara görevliye tam.
    * Şablon motorunun dosya belgeleri bu profilde ayrı nedenle kapalıdır: `EstateHeir` okuma hakkı yoktur.
    */
-  it('GET /documents/case/:caseId/uyap-xml: görevliye tam numara, erişim izi yazılır; rol reddi yok', async () => {
+  it('GET /documents/case/:caseId/payment-order: görevliye tam numara, erişim izi yazılır; rol reddi yok. UYAP dosyası verilmez, iz yazmaz', async () => {
     const debtor = await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } });
     await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
     await db.client.update({ where: { id: clientId }, data: { tckn: '10000000146' } });
     await db.case.update({ where: { id: caseId }, data: { clientId } });
-    const response = await get(`/documents/case/${caseId}/uyap-xml`);
-    expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
+    await seedClaimItem(db, { tenantId, caseId }, 'EXPENSE', 777.43, INTEREST_FREE); // alacaksız dosyadan UYAP dosyası çıkmaz (69-A)
+    const uyap = await get(`/documents/case/${caseId}/uyap-xml`);
+    expect({ status: uyap.status, code: uyap.body.code, number: JSON.stringify(uyap.body).includes('10000000146') }).toEqual({ status: 400, code: 'UYAP_DOSYASI_VERILMIYOR', number: false });
+    expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' } })).toBe(0);
+    // Hesap kaydı hakkı politikada bekliyor: kurulana kadar belge çıkmaz, nedeni yazılır ve erişim izi kalmaz
+    const stopped = await get(`/documents/case/${caseId}/payment-order`);
+    expect({ status: stopped.status, code: stopped.body.code, message: stopped.body.message }).toEqual({ status: 400, code: 'HESAP_KAYDI_YAZILAMADI', message: expect.stringContaining('veritabanı yetkisi hesap kaydını kapsamıyor') });
+    expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS' } })).toBe(0);
+    await f03.grantPending();
+    const response = await get(`/documents/case/${caseId}/payment-order`).responseType('blob').then((sent) => sent).finally(() => f03.revokePending());
+    expect(await db.interestCalculationRecord.count({ where: { tenantId, caseId, purpose: 'ODEME_EMRI' } })).toBe(1);
+    expect(response.status).toBe(200);
+    expect(readableDocumentText(response.body as Buffer)).toContain('10000000146'); // belge gerçek PDF'tir
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);
   });
 

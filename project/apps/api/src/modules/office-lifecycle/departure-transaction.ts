@@ -5,12 +5,16 @@ import { refresh } from "./lifecycle-locks";
 import { Prisma } from "@prisma/client";
 import type { PrismaService } from "../../prisma/prisma.service";
 import { revokeDistributionAccessInTx } from "../task/assignment-pool-lifecycle";
+import { assertSecondApproverClosable } from "../work-scope-permission/finance-authority-protection";
+import { lockFinanceAuthorityInTx } from "../work-scope-permission/second-finance-approver";
 
 type Departure = Parameters<typeof revokeDistributionAccessInTx>[1];
 
 /**
  * Çağrıldığı yerler: OfficeLifecycleService.freezeAccess, LawyerService.delete, StaffService.remove.
- * F05 önce büro, havuzlar, kiracı, kart ve hesapları kilitler. Kapanışa karar verilene kadar
+ * İlk kilit mali yetkidir (owner kararı 27.12.2026, soru 17-B ve 51-B): hesabın kapanması mali izni de sona erdirir. İzni okumuş para
+ * yazımı bitmeden kapanış tamamlanamaz; kapanış önce sıraya girdiyse yoldaki yazım izni kapalı bulur.
+ * F05 sonra büro, havuzlar, kiracı, kart ve hesapları kilitler. Kapanışa karar verilene kadar
  * iptal ve izi de aynı işlemde bekler. Tekrarda önceki yanıtı ayrı bir iz yazmadan koru.
  */
 export async function runDeparture<T>(
@@ -25,6 +29,9 @@ export async function runDeparture<T>(
   };
   try {
     return await db.$transaction(async tx => {
+      await lockFinanceAuthorityInTx(tx, input.tenantId, "CHANGE");
+      // S39 (owner 31.12.2026): ikinci mali yetkilinin hesabını yalnız mali yetki sahibi kapatır. Hesap bağını çağıran kilit altında yeniden doğrular.
+      await assertSecondApproverClosable(tx, input.tenantId, input.actorUserId, input.userId);
       let missingOffice = false;
       try {
         await revokeDistributionAccessInTx(tx, input);

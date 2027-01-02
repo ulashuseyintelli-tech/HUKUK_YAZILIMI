@@ -31,6 +31,7 @@ import {
 } from "@/lib/client-mutation-capabilities";
 import { PoaScannerWizard } from "@/components/client/PoaScannerWizard";
 import { PoaCaseLinks } from "@/components/client/PoaCaseLinks";
+import { PoaDismissalDocuments } from "@/components/client/PoaDismissalDocuments";
 import { BulkEmailModal } from "@/components/bulk-email-modal";
 
 const CLIENT_TYPES = [
@@ -359,14 +360,14 @@ export default function ClientsSettingsPage() {
   if (loading) return <div className="p-4 text-center">Yükleniyor...</div>;
 
   return (
-    <div className="h-full flex flex-col overflow-hidden p-4">
+    <div className="flex flex-col p-4 lg:h-full lg:overflow-x-clip">
       {/* WSMR-A4h: detay okunamadi -> modal ACILMAZ, gorunur hata basilir. */}
       {deepLinkError && (
         <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {deepLinkError}
         </div>
       )}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <h1 className="text-xl font-semibold">Müvekkiller (Alacaklılar)</h1>
           <p className="text-sm text-muted-foreground">Büronuzun müvekkil kayıtlarını yönetin</p>
@@ -416,8 +417,8 @@ export default function ClientsSettingsPage() {
       </div>
 
       {/* Filtreler ve Toplu İşlemler */}
-      <div className="flex gap-2 mb-4">
-        <div className="relative flex-1">
+      <div className="flex flex-wrap gap-2 mb-4">
+        <div className="relative flex-1 max-md:basis-full">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Ad, TCKN/VKN veya e-posta ile ara..." className="w-full pl-8 pr-3 py-1.5 border rounded text-sm" />
         </div>
@@ -445,6 +446,8 @@ export default function ClientsSettingsPage() {
         )}
       </div>
 
+      <p className="mb-2 text-xs text-muted-foreground">Bu liste yalnız görevli olduğunuz dosyaların müvekkillerini gösterir.</p>
+
       {/* Liste - Tablo Görünümü */}
       {clientsLoadError && (
         // WSMR-A4p: liste ZATEN yukluyken bir YENILEME basarisiz olursa
@@ -460,7 +463,7 @@ export default function ClientsSettingsPage() {
           </button>
         </div>
       )}
-      <div className="flex-1 overflow-auto border rounded-lg">
+      <div className="overflow-auto border rounded-lg pb-24 scroll-pb-24 lg:flex-1 lg:min-h-80">
         {clientsLoadError && clients.length === 0 ? (
           // WSMR-A4p: okuma HATASI "Henüz müvekkil eklenmedi" ile AYNI UI DEGILDIR.
           <div className="text-center py-12" role="alert">
@@ -662,7 +665,7 @@ export default function ClientsSettingsPage() {
       </div>
       
       {/* Toplam Sayı */}
-      <div className="mt-2 text-xs text-muted-foreground text-right">
+      <div className="mt-2 pr-20 text-xs text-muted-foreground text-right">
         Toplam {filtered.length} müvekkil {filtered.length !== clients.length && `(${clients.length} kayıttan)`}
       </div>
 
@@ -1525,9 +1528,14 @@ function SendEmailModal({ client, onClose }: { client: any; onClose: () => void 
             >
               <option value="">Şablon seçin veya manuel yazın</option>
               {templates.map(t => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+                <option key={t.id} value={t.id} disabled={!!t.unavailableReason}>
+                  {t.unavailableReason ? `${t.name} (kullanılamaz)` : t.name}
+                </option>
               ))}
             </select>
+            {templates.filter(t => t.unavailableReason).map(t => (
+              <p key={t.id} className="mt-1 text-xs text-amber-800">{t.name}: {t.unavailableReason}</p>
+            ))}
           </div>
 
           {/* Bildirim Türü */}
@@ -1949,10 +1957,17 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
     }
   };
 
-  const handleDelete = async (poaId: string) => {
-    if (!confirm("Bu vekalet silinmez; hukuki geçmiş korunarak iptal edilir. Devam edilsin mi?")) return;
+  // R06 / S31: süresi dolmuş vekâletin iptali yetkili avukatın açık teyidini ister; sunucu teyitsiz isteği reddeder.
+  const isPoaExpired = (poa: any) =>
+    poa.status === "EXPIRED" || (poa.status !== "REVOKED" && poa.isLimited && !!poa.validUntil && new Date(poa.validUntil).getTime() < Date.now());
+
+  const handleDelete = async (poa: any) => {
+    const expired = isPoaExpired(poa);
+    if (!confirm(expired
+      ? "Bu vekaletin süresi dolmuş. İptal ederseniz durumu “İptal Edilmiş” olur; hukuki sonucunu değerlendirdiğinizi teyit ediyor musunuz? Yalnız gelen belgeyi kaydetmek için “Azil belgesi al” işlemini kullanın."
+      : "Bu vekalet silinmez; hukuki geçmiş korunarak iptal edilir. Devam edilsin mi?")) return;
     try {
-      await api.delete(`/poa/${poaId}`);
+      await api.delete(`/poa/${poa.id}${expired ? "?confirmExpired=true" : ""}`);
       await loadPoas();
     } catch (e: any) {
       alert(e.message || "İptal edilemedi");
@@ -2108,6 +2123,7 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
                         {poa.canRelease && <span className="px-1.5 py-0.5 bg-green-100 text-green-700 rounded text-xs">İbra</span>}
                       </div>
                       <PoaCaseLinks clientId={client.id} poaId={poa.id} poaUpdatedAt={poa.updatedAt} />
+                      <PoaDismissalDocuments poaId={poa.id} />
                       {/* Dosya Yükleme/İndirme */}
                       <div className="flex items-center gap-2 mt-2 pt-2 border-t">
                         {(poa.hasFile ?? !!poa.filePath) ? (
@@ -2132,7 +2148,7 @@ function ClientPoaModal({ client, onClose }: { client: any; onClose: () => void 
                         )}
                       </div>
                     </div>
-                    <button onClick={() => handleDelete(poa.id)} className="p-1.5 text-red-500 hover:bg-red-50 rounded" title="Vekaleti iptal et">
+                    <button onClick={() => handleDelete(poa)} className="p-1.5 text-red-500 hover:bg-red-50 rounded" title="Vekaleti iptal et">
                       <Trash2 className="h-4 w-4" />
                     </button>
                   </div>

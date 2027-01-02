@@ -20,6 +20,7 @@ import {
   ClientStatementDeliveryLedgerInvariantError,
   ClientStatementPrismaDeliveryLedgerAdapter,
 } from '../client-statement-prisma-delivery-ledger.adapter';
+import { runApprovedMonthlyDelivery } from './approved-monthly-run';
 import { ClientStatementModule } from '../client-statement.module';
 
 /**
@@ -154,6 +155,7 @@ function makeHarness(options: { withLedger?: boolean; claimResult?: ClientStatem
   const statements: any = {
     resolveCurrencySkipTasks: jest.fn().mockResolvedValue({ outcome: 'NO_MATCH', completed: 0 }),
     createClientLevel: jest.fn().mockResolvedValue({ id: 'stmt-1' }),
+    collectionSplitVerified: jest.fn().mockResolvedValue(true), // YR-4b: ölçümün kendisi client-statement-collection-split testindedir
     findOne: jest.fn().mockResolvedValue(makeStatement()),
   };
   const office: any = { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Deneme Hukuk Bürosu' }) };
@@ -458,22 +460,34 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
 
   it('[B05-9] defter bağlıyken koşu bunu dürüstçe raporlar', async () => {
     const h = makeHarness({ withLedger: true });
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(result.persistentDeliveryLedger).toBe(true);
     expect(result.targets[0].outcome).toBe('DELIVERED');
   });
 
+  it('S34 (A) — onaysız koşu rezervasyon almaz ve göndermez; teslimi avukat onayına bırakır', async () => {
+    const h = makeHarness({ withLedger: true });
+    const holdDelivery = jest.fn().mockResolvedValue(undefined);
+    Object.assign(h.ledger, { holdDelivery });
+    const result = await h.service.runMonthlyDelivery(NOW);
+
+    expect(result.targets[0].outcome).toBe('SKIPPED_AWAITING_APPROVAL');
+    expect(holdDelivery).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT, dedupeKey: DEDUPE }), 'AWAITING_LAWYER_APPROVAL');
+    expect(h.ledger.claim).not.toHaveBeenCalled();
+    expect(h.port.send).not.toHaveBeenCalled();
+  });
+
   it('[B05-10] defter bağlı DEĞİLKEN kalıcılık iddia edilmez', async () => {
     const h = makeHarness();
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(result.persistentDeliveryLedger).toBe(false);
   });
 
   it('[B05-11] rezervasyonu kaybeden koşu GÖNDERMEZ (çift gönderim yapısal olarak engellenir)', async () => {
     const h = makeHarness({ withLedger: true, claimResult: null });
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(h.ledger.claim).toHaveBeenCalledTimes(1);
     expect(h.port.send).not.toHaveBeenCalled();
@@ -483,7 +497,7 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
 
   it('[B05-12] rezervasyon gönderim ÖNCESİ alınır ve tenant + dönem + alıcı kapsamını taşır', async () => {
     const h = makeHarness({ withLedger: true });
-    await h.service.runMonthlyDelivery(NOW);
+    await runApprovedMonthlyDelivery(h.service, NOW);
 
     const claim = h.ledger.claim.mock.calls[0][0];
     expect(claim.tenantId).toBe(TENANT);
@@ -497,14 +511,14 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
 
   it('[B05-13] defter bağlıyken idempotency otoritesi defterdir — bildirim tablosu sorgulanmaz', async () => {
     const h = makeHarness({ withLedger: true });
-    await h.service.runMonthlyDelivery(NOW);
+    await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(h.prisma.clientNotification.findFirst).not.toHaveBeenCalled();
   });
 
   it('[B05-14] başarılı gönderim kalıcı olarak SENT damgalanır', async () => {
     const h = makeHarness({ withLedger: true });
-    await h.service.runMonthlyDelivery(NOW);
+    await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(h.ledger.markSent).toHaveBeenCalledWith(DEDUPE, NOW);
     expect(h.ledger.markFailed).not.toHaveBeenCalled();
@@ -514,7 +528,7 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
     const h = makeHarness({ withLedger: true });
     h.ledger.markSent.mockRejectedValue(new Error('ledger down'));
 
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     // Retry ikinci bir mail göndermesin diye sonuç DELIVERED kalır...
     expect(result.targets[0].outcome).toBe('DELIVERED');
@@ -528,7 +542,7 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
     const h = makeHarness({ withLedger: true });
     h.port.send.mockResolvedValue({ success: false, errorCode: 'SMTP_REFUSED' });
 
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(result.targets[0].outcome).toBe('FAILED');
     expect(h.ledger.markFailed).toHaveBeenCalledTimes(1);
@@ -545,7 +559,7 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
     });
     h.port.send.mockResolvedValue({ success: false, errorCode: 'SMTP_REFUSED' });
 
-    await h.service.runMonthlyDelivery(NOW);
+    await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(h.reporter.report).toHaveBeenCalledTimes(1);
     const payload = h.reporter.report.mock.calls[0][0];
@@ -560,7 +574,7 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
     const h = makeHarness({ withLedger: true, claimResult: ledgerRecord({ attempts: 1 }) });
     h.port.send.mockResolvedValue({ success: false, errorCode: 'SMTP_TIMEOUT' });
 
-    await h.service.runMonthlyDelivery(NOW);
+    await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(h.reporter.report).not.toHaveBeenCalled();
     expect(h.ledger.markFailed).toHaveBeenCalledTimes(1);
@@ -571,7 +585,7 @@ describe('CAD C3-B05 — koşunun kalıcı deftere bağlanması', () => {
     h.port.send.mockResolvedValue({ success: false, errorCode: 'SMTP_REFUSED' });
     h.ledger.markFailed.mockRejectedValue(new Error('ledger down'));
 
-    const result = await h.service.runMonthlyDelivery(NOW);
+    const result = await runApprovedMonthlyDelivery(h.service, NOW);
 
     expect(result.failed).toBe(1);
     expect(result.targets).toHaveLength(1);

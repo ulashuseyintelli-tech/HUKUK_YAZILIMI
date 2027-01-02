@@ -26,6 +26,8 @@ export interface ClientStatementLine {
   credit: string;
   runningBalance: string;
   note: string | null;
+  /** Decimal string; yalnız faiz satırlarında dolu. */
+  interestAmount?: string | null;
 }
 
 export interface ClientStatement {
@@ -44,6 +46,8 @@ export interface ClientStatement {
   generatedById: string;
   createdAt: string;
   lines?: ClientStatementLine[]; // findOne (detay) içerir
+  /** Aylık ekstre üretildi, hiç gönderilmedi; yetkili avukatın onayını bekliyor (S34-A). Genel ekstre listesinde gelir. */
+  awaitingApproval?: true;
 }
 
 export interface CreateStatementInput {
@@ -80,7 +84,7 @@ export interface AffectedStatement {
   periodStart: string;
   periodEnd: string;
   createdAt: string;
-  reasons: ('OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER')[];
+  reasons: ('OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER' | 'COLLECTION_SPLIT_UNVERIFIED' | 'UNVERIFIED_INTEREST')[];
   /** Müvekkil pasif olduğu için bu set yenilenemez; yalnız doğruyken bulunur. */
   clientInactive?: true;
 }
@@ -99,9 +103,9 @@ export const clientStatementApi = {
     const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/retry`);
     return response.data;
   },
-  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme; alıcı seçilemez. */
-  async reopenMonthlyDelivery(statementId: string): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
-    const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/reopen`);
+  /** F07 K14 — kapanan aylık teslimi yetkili yeniden açar: müvekkilin kayıtlı güncel adresine tek deneme; alıcı seçilemez. `confirmed`: avukat onayı (S34-A). */
+  async reopenMonthlyDelivery(statementId: string, confirmed = false): Promise<{ enabled: boolean; target: { outcome: string; reason?: string } | null }> {
+    const response = await apiClient.post(`/client-statements/${encodeURIComponent(statementId)}/monthly-delivery/reopen`, ...(confirmed ? [{ confirmed: true }] : []));
     return response.data;
   },
   /** Dosya bazlı liste (default ACTIVE). */
@@ -178,5 +182,6 @@ export const CLIENT_STATEMENT_LINE_LABELS: Record<string, string> = {
 /** Satırın işlem adı. Y-55: masraf tahsilatının geri alınması "Düzeltme Kaydı" türünde saklanır; adı kaynağından yazılır. */
 export function clientStatementLineLabel(line: Pick<ClientStatementLine, 'lineType' | 'refType'>): string {
   if (line.refType === 'ExpensePaymentReversal') return 'Masraf Tahsilatı Geri Alındı';
+  if (line.refType === 'ClientPayoutRefund') return 'Müvekkil Ödemeyi İade Etti';
   return CLIENT_STATEMENT_LINE_LABELS[line.lineType] ?? line.lineType;
 }

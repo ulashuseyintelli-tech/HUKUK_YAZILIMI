@@ -185,7 +185,16 @@ async function materializeInTransaction(
         currency: bucket.currency,
         interestType: toPrismaInterestType(bucket.interestType),
         interestRate: bucket.fixedRate == null ? undefined : bucket.fixedRate * 100,
+        ...(bucket.rateSchedule?.length
+          ? {
+              interestRateSchedule: bucket.rateSchedule.map((row) => ({
+                kind: row.kind, currency: bucket.currency, validFrom: row.validFrom, validTo: row.validTo ?? null,
+                annualRatePercent: row.annualRate * 100, sourceReference: row.source.replace(/^[^:]+: /, ''),
+              })),
+            }
+          : {}),
         interestStartDate: new Date(bucket.startDate),
+        interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE',
         interestAccrualStatus: 'ACCRUES',
       },
     });
@@ -258,6 +267,8 @@ async function materializeInTransaction(
         amount: payment.amount,
         currency: payment.currency,
         entryDate: new Date(payment.date),
+        // Senaryo kayıt anı taşımaz: aynı günkü ödemeler bellekteki koşudaki gibi kimlik sırasındadır
+        createdAt: new Date(payment.date),
       },
     });
     paymentLedgerEntryIds.push(ledger.id);
@@ -288,6 +299,8 @@ async function materializeInTransaction(
       },
     });
     reversalLedgerEntryIds.push(reversal.id);
+    // Ödemesi terslenen tahsilat iptal edilmiştir; onaylı kalsaydı mahsup kaydı eksik sayılıp hesabı durdururdu (soru 50-A)
+    if (original.collectionId) await tx.collection.update({ where: { id: original.collectionId }, data: { status: 'CANCELLED', cancelledAt: original.entryDate } });
   }
 
   return {

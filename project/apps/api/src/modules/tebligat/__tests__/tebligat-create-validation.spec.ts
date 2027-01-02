@@ -36,7 +36,7 @@ describe("PR-2b TebligatService.create() create validation", () => {
     }) as any;
 
   const build = (
-    opts: { caseDebtor?: any; debtorAddress?: any; tebligat?: any; debtor?: any } = {}
+    opts: { caseDebtor?: any; debtorAddress?: any; tebligat?: any; debtor?: any; caseDebtorTypes?: DebtorType[] } = {}
   ) => {
     const prisma: any = {
       case: {
@@ -48,6 +48,7 @@ describe("PR-2b TebligatService.create() create validation", () => {
           .mockResolvedValue(opts.debtor ?? { type: DebtorType.INDIVIDUAL }),
       },
       caseDebtor: {
+        findMany: jest.fn().mockResolvedValue((opts.caseDebtorTypes ?? []).map((type) => ({ debtor: { type } }))),
         findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
           const caseDebtor = opts.caseDebtor ?? null;
           if (!caseDebtor) return null;
@@ -67,6 +68,7 @@ describe("PR-2b TebligatService.create() create validation", () => {
       },
       debtorAddress: {
         findUnique: jest.fn().mockResolvedValue(opts.debtorAddress ?? null),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       tebligat: {
         findFirst: jest.fn().mockResolvedValue(opts.tebligat ?? null),
@@ -248,7 +250,7 @@ describe("PR-2b TebligatService.create() create validation", () => {
     await expect(
       svc.create("tenant-1", buildDto({ caseDebtorId: "case-debtor-1" }))
     ).rejects.toThrow(
-      "Tereke borçlu için tebligat üretimi henüz desteklenmiyor. Mirasçı/temsilci bazlı tebligat modeli için hukukî-domain karar bekleniyor."
+      "Tereke borçlusuna tebligat buradan oluşturulamaz; ayrı inceleme gerekir. Muhatabı ve tebligat yolunu görevli avukat belirlesin."
     );
 
     expect(prisma.tebligat.create).not.toHaveBeenCalled();
@@ -285,6 +287,63 @@ describe("PR-2b TebligatService.create() create validation", () => {
 
     expect(prisma.tebligat.create).toHaveBeenCalled();
     expect(result.caseDebtorId).toBe("case-debtor-1");
+  });
+
+  describe("R06b S21 K8 — tereke ve kamu borçlusu ayrı incelemeye gider", () => {
+    const KAMU = "Kamu kurumu borçluya tebligat buradan oluşturulamaz; ayrı inceleme gerekir. Muhatabı ve tebligat yolunu görevli avukat belirlesin.";
+    const TEREKE = "Tereke borçlusuna tebligat buradan oluşturulamaz; ayrı inceleme gerekir. Muhatabı ve tebligat yolunu görevli avukat belirlesin.";
+    const failed = (caseDebtorId: string | null) => ({
+      id: "failed-tebligat-1",
+      tenantId: "tenant-1",
+      caseId: "case-1",
+      caseDebtorId,
+      tebligatType: TebligatType.ODEME_EMRI,
+      addressType: TebligatAddressType.BILINEN,
+      recipientName: "Borçlu Adı",
+      channel: TebligatChannel.PTT,
+      pttResult: TebligatPttResult.ADRESTE_BULUNAMADI,
+      nextAction: TebligatNextAction.MERNIS_TEBLIGAT,
+    });
+
+    it("kamu kurumu borçluya tebligat oluşturulmaz", async () => {
+      const { svc, prisma } = build({ caseDebtor: validCaseDebtor, debtor: { type: DebtorType.PUBLIC_INSTITUTION } });
+      await expect(svc.create("tenant-1", buildDto({ caseDebtorId: "case-debtor-1" }))).rejects.toThrow(KAMU);
+      expect(prisma.tebligat.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [DebtorType.ESTATE, TEREKE],
+      [DebtorType.PUBLIC_INSTITUTION, KAMU],
+    ])("borçlu bağı verilmeden dosya düzeyinde de oluşturulmaz: %s", async (type, message) => {
+      const { svc, prisma } = build({ caseDebtorTypes: [type] });
+      await expect(svc.create("tenant-1", buildDto())).rejects.toThrow(message);
+      expect(prisma.tebligat.create).not.toHaveBeenCalled();
+      expect(prisma.caseDebtor.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { caseId: "case-1", case: { tenantId: "tenant-1" }, lifecycleStatus: "ACTIVE" } }),
+      );
+    });
+
+    it("karışık dosyada borçlu seçilmesi istenir; öteki borçlu seçilince oluşturulur", async () => {
+      const caseDebtorTypes = [DebtorType.INDIVIDUAL, DebtorType.PUBLIC_INSTITUTION];
+      const { svc, prisma } = build({ caseDebtor: validCaseDebtor, caseDebtorTypes });
+      await expect(svc.create("tenant-1", buildDto())).rejects.toThrow(
+        "Dosyada tereke ya da kamu kurumu borçlu var. Tebligatın hangi borçluya çıkarılacağını seçin.",
+      );
+      expect(prisma.tebligat.create).not.toHaveBeenCalled();
+      await svc.create("tenant-1", buildDto({ caseDebtorId: "case-debtor-1" }));
+      expect(prisma.tebligat.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [DebtorType.ESTATE, "case-debtor-1", TEREKE],
+      [DebtorType.PUBLIC_INSTITUTION, "case-debtor-1", KAMU],
+      [DebtorType.PUBLIC_INSTITUTION, null, KAMU],
+    ])("MERNİS tebligatına çevirme de durur ve önceki tebligat değişmez: %s, bağ %s", async (type, link, message) => {
+      const { svc, prisma } = build({ caseDebtor: validCaseDebtor, debtor: { type }, caseDebtorTypes: [type], tebligat: failed(link) });
+      await expect(svc.createMernisTebligat("tenant-1", "failed-tebligat-1", "MERNIS adresi")).rejects.toThrow(message);
+      expect(prisma.tebligat.create).not.toHaveBeenCalled();
+      expect(prisma.tebligat.update).not.toHaveBeenCalled();
+    });
   });
 
   it("undefined caseDebtorId/addressId still accepted", async () => {

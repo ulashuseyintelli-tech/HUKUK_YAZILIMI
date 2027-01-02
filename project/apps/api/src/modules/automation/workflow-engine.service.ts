@@ -1,3 +1,5 @@
+import { serviceTermsOf } from "../debtor/service-term";
+import { isThirdPartyNotice } from "../debtor/tebligat-debtor-link";
 import { Injectable, Logger, Optional, Inject, forwardRef, NotFoundException, BadRequestException, ConflictException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { lockCaseOrderForChange, writeCaseInOrder } from "@/common/case-task-order";
@@ -15,7 +17,8 @@ import { ExpenseRequestService } from "../expense-request/expense-request.servic
 import { CasePolicyEngine } from "../policy-engine/case-policy-engine.service";
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
-import { sumConfirmedCollections } from "../../common/collection-confirmed.util";
+import { DEBT_SIDE_LEDGER, sumConfirmedCollections, sumConfirmedInCaseCurrency } from "../../common/collection-confirmed.util";
+import { needsObjectionReview, OBJECTION_REVIEW_STAGE_MESSAGE, recordObjectionReview, recordObjectionReviewInTx } from "./objection-review";
 import { claimNotificationEvent, eventIdempotencyKey } from "./event-consumption";
 import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from "../expense-request/automatic-stage-expense-set";
 
@@ -72,6 +75,9 @@ export interface CreateEnforcementActionInput {
  * 
  * @see ARCHITECTURE.md
  */
+/** Dosyanın otomatik işlem sayacı. @remarks Çağrıldığı yerler: WorkflowEngine.executeRule(), updateCaseStage(). */
+const countedAutoAction = () => ({ autoActionsCount: { increment: 1 }, lastAutoActionAt: new Date() });
+
 @Injectable()
 export class WorkflowEngine {
   private readonly logger = new Logger(WorkflowEngine.name);
@@ -98,7 +104,7 @@ export class WorkflowEngine {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        collections: true,
+        collections: { include: { ledgerEntries: DEBT_SIDE_LEDGER } },
         debtors: {
           include: {
             debtor: {
@@ -110,6 +116,8 @@ export class WorkflowEngine {
           orderBy: { createdAt: "desc" },
           take: 1,
         },
+        // İtiraz SON kayıtta değil bütün geçmişte aranır (YR-3).
+        _count: { select: { lifecycleEvents: { where: { stage: WorkflowStage.OBJECTION } } } },
         enforcementActions: {
           where: { status: EnforcementStatus.COMPLETED },
         },
@@ -132,21 +140,22 @@ export class WorkflowEngine {
     // ayridir. Yalniz CONFIRMED Collection "payment exists" kanitidir; gross receipt
     // toplami FULL_PAYMENT/CLOSE_CASE otoritesi olamaz. Official Receivable legal
     // balance runtime'a baglanana kadar payment-derived rule'lar fail-closed no-op olur.
-    const collectedAmount = sumConfirmedCollections(caseData.collections);
+    const hasPayment = sumConfirmedCollections(caseData.collections) > 0;
+    // Tutar yalnız dosyanın para birimindedir; karışık para birimi bilinmiyor (0) sayılır, ödemenin varlığı ayrıca bildirilir
+    const collectedAmount = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency) ?? 0;
 
     const debtorAssets = caseData.debtors.flatMap((cd) => cd.debtor.assets);
 
     // İtiraz kontrolü
-    const hasObjection = caseData.lifecycleEvents.some(
-      (e) => e.stage === WorkflowStage.OBJECTION
-    );
+    const hasObjection = caseData._count.lifecycleEvents > 0;
 
     return {
       caseId,
       tenantId: caseData.tenantId,
       currentStage: caseData.workflowStage,
       daysSinceLastAction,
-      hasPayment: collectedAmount > 0,
+      lastActionAt: lastEvent?.createdAt ?? caseData.createdAt,
+      hasPayment,
       hasObjection,
       totalDebt,
       collectedAmount,
@@ -229,6 +238,12 @@ export class WorkflowEngine {
   ): Promise<void> {
     this.logger.log(`Executing rule for case ${caseId}: ${rule.action}`);
 
+    // YR-3: aşama değişmediği için politika kapısından önce; olay kuralı uyarıyı kendi işleminde yazar.
+    if (rule.requiresObjectionReview && !rule.eventRef) {
+      await recordObjectionReview(this.prisma, { caseId, since: context.lastActionAt, trigger: rule.reason });
+      return;
+    }
+
     // CPE Gate kontrolü (varsa)
     const cpeActionCode = ACTION_TO_CPE_CODE[rule.action];
     let cpeTraceId: string | undefined;
@@ -302,9 +317,9 @@ export class WorkflowEngine {
     });
 
     // Aşama değişikliği
-    if (rule.nextStage) {
-      await this.updateCaseStage(caseId, context.tenantId, rule.nextStage, rule.reason);
-    }
+    const counted = rule.nextStage
+      ? await this.updateCaseStage(caseId, context.tenantId, rule.nextStage, rule.reason, TriggerType.AUTO, true)
+      : false;
 
     // İcra işlemi oluştur
     if (rule.enforcementType) {
@@ -320,14 +335,10 @@ export class WorkflowEngine {
       });
     }
 
-    // Otomatik işlem sayacını güncelle
-    await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({
-      where: { id: caseId },
-      data: {
-        autoActionsCount: { increment: 1 },
-        lastAutoActionAt: new Date(),
-      },
-    }));
+    // Otomatik işlem sayacını güncelle (aşama değiştiyse sayaç geçişle aynı işlemde yazılmıştır)
+    if (!counted) {
+      await writeCaseInOrder(this.prisma, [caseId], this.prisma.case.update({ where: { id: caseId }, data: countedAutoAction() }));
+    }
   }
 
   /**
@@ -390,6 +401,9 @@ export class WorkflowEngine {
         },
       });
 
+      if (rule.requiresObjectionReview) {
+        await recordObjectionReviewInTx(tx, { caseId, since: context.lastActionAt, trigger: rule.reason, withDecision: false });
+      }
       if (rule.nextStage) {
         // Geçiş satırı beklenen masraf setini ve olayın istek anahtarını taşır (set yazılamadıysa Finans bölümünde görünür).
         await this.applyStageChangeInTx(tx, caseId, tenantId, rule.nextStage, rule.reason,
@@ -455,6 +469,7 @@ export class WorkflowEngine {
     reason: string,
     expenseSet?: { stageCode: string; idempotencyKey: string },
   ): Promise<void> {
+    if (needsObjectionReview(newStage)) throw new ConflictException(OBJECTION_REVIEW_STAGE_MESSAGE);
     const caseRow = await tx.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseRow) {
       throw new NotFoundException("Dosya bulunamadı");
@@ -474,13 +489,17 @@ export class WorkflowEngine {
 
   // Dosya aşamasını güncelle (tenant boundary: caseId yalnız verilen tenantId altında aranır,
   // cross-tenant erişim generic NotFoundException ile reddedilir — mutation gerçekleşmez).
+  // `countAutoAction`: otomatik işlem sayacı geçişle AYNI işlemde yazılır (R06i S18, EK-E23). Dönüş: aşama değişti mi.
+  /// <remarks>Çağrıldığı yerler: WorkflowEngine.executeRule(); testler.</remarks>
   async updateCaseStage(
     caseId: string,
     tenantId: string,
     newStage: WorkflowStage,
     reason: string,
-    triggerType: TriggerType = TriggerType.AUTO
-  ): Promise<void> {
+    triggerType: TriggerType = TriggerType.AUTO,
+    countAutoAction = false,
+  ): Promise<boolean> {
+    if (needsObjectionReview(newStage)) throw new ConflictException(OBJECTION_REVIEW_STAGE_MESSAGE);
     // Get case data for tenant info
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -504,6 +523,7 @@ export class WorkflowEngine {
       if (moved.count === 0) {
         return null;
       }
+      if (countAutoAction) await tx.case.update({ where: { id: caseId }, data: countedAutoAction() });
       return tx.caseLifecycle.create({
         data: {
           caseId,
@@ -517,7 +537,7 @@ export class WorkflowEngine {
     }, { maxWait: 10_000, timeout: 10_000 }); // toplu işlemede havuz beklemesi: önceki dizi biçimli işlemle aynı tolerans
     if (!lifecycle) {
       this.logger.log(`Case ${caseId} already at stage ${newStage}; no transition written`);
-      return;
+      return false;
     }
 
     this.logger.log(`Case ${caseId} stage updated to ${newStage}`);
@@ -539,6 +559,7 @@ export class WorkflowEngine {
           this.logger.warn(`Otomatik masraf seti oluşturulamadı (${expenseStageCode}): ${err.message}`);
         });
     }
+    return true;
   }
 
   // RFA-007: aynı caseId+type için AÇIK (terminal olmayan) sayılan statüler. Bunlardan biri varsa
@@ -639,6 +660,8 @@ export class WorkflowEngine {
     switch (caseData.workflowStage) {
       case WorkflowStage.PAYMENT_ORDER:
       case WorkflowStage.WAITING_RESPONSE: {
+        const fromNotice = await this.nextActionFromNotices(tenantId, caseId);
+        if (fromNotice !== undefined) return fromNotice;
         const canonicalDate = await this.computeCanonicalNextActionTime(tenantId, caseId);
         if (canonicalDate) {
           return canonicalDate;
@@ -670,6 +693,23 @@ export class WorkflowEngine {
     return null;
   }
 
+  /**
+   * Tebliğ edilmiş evrakı olan dosyada zaman evraktan okunur (owner kararı 27.12.2026, soru 27 ve 71): bütün borçluların süresi belliyse en
+   * geç biten, biri bile belirsizse null; "tebliğden 10 gün sonra" gibi bir tahmin yazılmaz. Tebliğ yoksa undefined.
+   */
+  private async nextActionFromNotices(tenantId: string, caseId: string): Promise<Date | null | undefined> {
+    if (!this.legalPeriodCalculationService) return undefined;
+    const cards = await this.prisma.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" },
+      select: { id: true, caseId: true, serviceStatus: true, deliveredAt: true },
+    });
+    const terms = [...(await serviceTermsOf(this.prisma, this.legalPeriodCalculationService, tenantId, caseId, cards)).values()];
+    if (!terms.length) return undefined;
+    if (terms.some((term) => term.status !== "OK")) return null;
+    const ends = await Promise.all(terms.map((term) => this.legalPeriodCalculationService!.computeCanonicalLegalPeriod({ tenantId, tebligatId: term.tebligatId!, caseId })));
+    return ends.reduce<Date | null>((latest, end) => (end.status !== "RESOLVED" || !latest ? null : end.nextActionEligibleDate > latest ? end.nextActionEligibleDate : latest), new Date(0));
+  }
+
   private isLegalTimeCutoverEnabled(): boolean {
     return process.env.LEGAL_TIME_CUTOVER === "true";
   }
@@ -695,7 +735,8 @@ export class WorkflowEngine {
       where: { tenantId, caseId },
       orderBy: { createdAt: "desc" },
     });
-    if (!tebligat) {
+    // 89 ihbarnamesinin üçüncü kişiye tebliği borçlunun süresini başlatmaz (R06g T6).
+    if (!tebligat || isThirdPartyNotice(tebligat.tebligatType)) {
       return null;
     }
 

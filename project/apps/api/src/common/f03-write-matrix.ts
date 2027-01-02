@@ -16,6 +16,14 @@
 type Columns = true | readonly string[];
 export type F03TableRights = Readonly<{ INSERT?: Columns; UPDATE?: Columns }>;
 
+/** Belgenin dayandığı hesap kaydının bütün sütunları; kayıt yazılırken aynı satır geri okunur. */
+const CALCULATION_RECORD = [
+  'calculationDate', 'caseId', 'createdAt', 'createdById', 'engineVersion', 'id', 'input', 'purpose', 'rateRows', 'rateTableVersion', 'referenceId', 'result',
+  'ruleVersion', 'status', 'tenantId',
+] as const;
+
+const FINANCE_AUTHORITY_CHANGE = ['action', 'actorUserId', 'createdAt', 'id', 'permissionKey', 'reason', 'reopenedApprovals', 'subjectUserId', 'tenantId'] as const;
+
 /** `true` = tablonun her sütunu. Listede olmayan tabloya yazılamaz. */
 export const F03_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
   AuditLog: { INSERT: true },
@@ -67,8 +75,31 @@ export const F03_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights>> = {
   User: { UPDATE: ['updatedAt'] },
 };
 
+/**
+ * Politikada HENÜZ OLMAYAN, kurulumu ayrı onay bekleyen ek hak (owner kararı 27.12.2026, soru 5-B: görev açma iznini yönetici
+ * kişi kartından verir). Politika listesi bilerek değişmedi: bu hak veritabanında kurulana kadar izin yazan iki uç rol reddi
+ * (403 F03_ROLE_DENIED) alır, satır kalmaz ve kimse dosyaya bağlı görev açamaz. Silme ve satırın sahibini, anahtarını, etkisini
+ * değiştirme hakkı istenmez.
+ *
+ * `InterestCalculationRecord` (K-14): takip talebi, ödeme / icra emri ve müzekkereler dayandığı faiz hesabını saklar. Hak kurulana kadar bu
+ * belgeler 400 `HESAP_KAYDI_YAZILAMADI` ile nedenini söyleyerek durur; hesapsız belge çıkmaz. Yalnız ekleme ve okuma istenir;
+ * değiştirme ve silmeyi tablo zaten reddeder.
+ */
+export const F03_PENDING_DB_WRITE_RIGHTS: Readonly<Record<string, F03TableRights & { SELECT?: readonly string[] }>> = {
+  InterestCalculationRecord: { SELECT: CALCULATION_RECORD, INSERT: CALCULATION_RECORD },
+  PermissionGrant: {
+    INSERT: [
+      'createdAt', 'effect', 'grantedByUserId', 'id', 'permissionKey', 'reason', 'scope', 'subjectUserId', 'tenantId', 'updatedAt',
+      'validFrom', 'validUntil',
+    ],
+    UPDATE: ['updatedAt', 'validUntil'],
+  },
+  // S2 (owner 31.12.2026): ikinci mali yetkilinin geçmişi. Yalnız eklenir; UPDATE / DELETE hakkı istenmez.
+  FinanceAuthorityChange: { SELECT: FINANCE_AUTHORITY_CHANGE, INSERT: FINANCE_AUTHORITY_CHANGE },
+};
+
 export type F03WriteRoute = Readonly<{
-  /** Uç çalışırken yazılabilen tablolar (`Tablo:İŞLEM`); hepsi `F03_DB_WRITE_RIGHTS` içindedir. Boş = hiç yazmaz. */
+  /** Uç çalışırken yazılabilen tablolar (`Tablo:İŞLEM`); hepsi `F03_DB_WRITE_RIGHTS` ya da `F03_PENDING_DB_WRITE_RIGHTS` içindedir. Boş = hiç yazmaz. */
   writes: readonly string[];
   /** Satırın dayanağı. */
   basis: string;
@@ -77,6 +108,7 @@ export type F03WriteRoute = Readonly<{
 const MEASURED = 'F03 paketlerinde kısıtlı rolle başarılı ölçüldü';
 const COVERED = 'yazdığı her sütun belgeli haklarda; ekranı bu ucu kullanıyor';
 const REFUSES = 'işleyici veritabanına gitmeden kendi nedeniyle 403 verir';
+const PENDING = 'ek hak (`F03_PENDING_DB_WRITE_RIGHTS`) kurulana kadar rol reddeder; hak kurulunca kısıtlı rolle başarılı ölçüldü';
 const READS = 'POST ile okur, hiçbir satır yazmaz; ekranı bu ucu kullanıyor';
 
 const AUDIT = 'AuditLog:INSERT';
@@ -112,6 +144,11 @@ export const F03_WRITE_ROUTES: Readonly<Record<string, F03WriteRoute>> = {
   'PUT /office/poa-expiry-settings': { writes: OFFICE, basis: MEASURED },
   'PATCH /office-contact/office': { writes: OFFICE, basis: COVERED },
   'PATCH /office-contact/staff/:id': { writes: STAFF, basis: COVERED },
+
+  // Owner kararı 27.12.2026, soru 5-B ve 17-B: yalnız dosyaya bağlı görev açma ve müvekkil mali bilgisini görme izinleri (büro geneli
+  // görünüm izinlerini servis F03_READ_ONLY ile reddeder).
+  'POST /office/view-all-permissions': { writes: ['PermissionGrant:INSERT', 'PermissionGrant:UPDATE', 'FinanceAuthorityChange:INSERT', AUDIT], basis: PENDING },
+  'POST /office/view-all-permissions/revoke': { writes: ['PermissionGrant:UPDATE', 'FinanceAuthorityChange:INSERT', AUDIT], basis: PENDING },
 
   'POST /reporting-lines/assign': { writes: REPORTING, basis: MEASURED },
   'POST /reporting-lines/end': { writes: ['ReportingLine:UPDATE', AUDIT], basis: MEASURED },

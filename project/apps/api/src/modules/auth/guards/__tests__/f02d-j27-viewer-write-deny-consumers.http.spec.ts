@@ -120,6 +120,8 @@ import { CaseJudgmentController } from '../../../case-judgment/case-judgment.con
 import { CaseJudgmentService } from '../../../case-judgment/case-judgment.service';
 import { CaseCollateralController } from '../../../case-collateral/case-collateral.controller';
 import { CaseCollateralService } from '../../../case-collateral/case-collateral.service';
+import { CaseSecurityDepositController } from '../../../case-security-deposit/case-security-deposit.controller';
+import { CaseSecurityDepositService } from '../../../case-security-deposit/case-security-deposit.service';
 import { CaseStatusController } from '../../../case-status/case-status.controller';
 import { CaseStatusService } from '../../../case-status/case-status.service';
 import { FinancialCaseCloseApprovalService } from '../../../case-status/financial-case-close-approval.service';
@@ -173,6 +175,7 @@ import { BankSettlementEvidenceWriterService } from '../../../bank/bank-settleme
 import { BankCandidateSettlementTransitionService } from '../../../bank/bank-candidate-settlement-transition.service';
 // R04 (F02-D-2 dilim 2): tarife yazma + belge artifact üretimi
 import { TariffController } from '../../../tariff/tariff.controller';
+import { TariffChangeService } from '../../../tariff/tariff-change.service';
 import { TariffService } from '../../../tariff/tariff.service';
 import { GazetteWatcherService } from '../../../tariff/gazette-watcher.service';
 import { TemplateEngineController } from '../../../template-engine/template-engine.controller';
@@ -198,10 +201,10 @@ import { OcrService } from '../../../ocr/ocr.service';
 import { OcrFeedbackService } from '../../../ocr/ocr-feedback.service';
 import { LimitationEngineController } from '../../../limitation-engine/limitation-engine.controller';
 import { LimitationEngineService } from '../../../limitation-engine/limitation-engine.service';
+import { LimitationWarningService } from '../../../limitation-engine/limitation-warning.service';
 import { InterestEngineController } from '../../../interest-engine/interest-engine.controller';
 import { InterestEngineService } from '../../../interest-engine/interest-engine.service';
-import { AuditWriterService } from '../../../interest-engine/audit/audit-writer.service';
-import { TraceExporterService } from '../../../interest-engine/trace/trace-exporter.service';
+import { CalculationRecordService } from '../../../interest-engine/calculation-record/calculation-record.service';
 import { InterestEngineMetricsService } from '../../../interest-engine/metrics/interest-engine-metrics.service';
 import { CaseBalanceService } from '../../../interest-engine/orchestration/case-balance.service';
 // R06 (F02-D-2 dilim 4): UYAP / icrabot yolları
@@ -342,7 +345,7 @@ function stubService(name: string, results: Record<string, unknown> = {}): objec
 const CLASS_GUARDED = [
   ClientApprovalController, ClientStatementController, ClientIntelStatementController,
   DocumentController, TaskController,
-  CaseInstrumentController, CaseLeaseController, CaseJudgmentController, CaseCollateralController,
+  CaseInstrumentController, CaseLeaseController, CaseJudgmentController, CaseCollateralController, CaseSecurityDepositController,
   ClientLegalHoldController, ClientConsentController, ClientSpecialCategoryController, ClientKvkkRightsController,
   // R02: Codex şeridinden alınan consumer'lar
   PoaController, NotificationHistoryPermissionController, GreetingController,
@@ -373,8 +376,6 @@ const METHOD_GUARDED: ReadonlyArray<readonly [Type<unknown>, string]> = [
   [ClientNotificationController, 'testSmtpConnection'], [ClientNotificationController, 'testSmsConnection'],
   [ClientNotificationController, 'testSend'], [ClientNotificationController, 'sendBulkEmail'],
   [NotificationDispatchController, 'resend'],
-  // R05: interest-engine sınıf düzeyinde guard taşımaz (`health` açık); yalnız `calculate` denetim kaydı yazar → metot düzeyi.
-  [InterestEngineController, 'calculate'],
   // R07: seed (sınıf guard yok; D03 metot düzeyi JwtAuthGuard korunur) ve validation-gate (metot düzeyi; validateGate ValidationResult yazar)
   ...(['seedAll', 'seedLookups', 'seedLawyers', 'seedClients', 'seedDebtors', 'seedCases', 'seedExecutionOffices', 'seedStaff', 'fixClients', 'fixLawyers',
     'seedOffice', 'seedBankAccounts', 'seedPublicInstitutions', 'seedPublicInstitutionDebtors'] as const).map((h) => [SeedController, h] as const),
@@ -451,6 +452,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: CaseLeaseService, useValue: stubService('CaseLeaseService') },
         { provide: CaseJudgmentService, useValue: stubService('CaseJudgmentService') },
         { provide: CaseCollateralService, useValue: stubService('CaseCollateralService') },
+        { provide: CaseSecurityDepositService, useValue: stubService('CaseSecurityDepositService') },
         { provide: CaseStatusService, useValue: stubService('CaseStatusService') },
         { provide: FinancialCaseCloseApprovalService, useValue: stubService('FinancialCaseCloseApprovalService') },
         { provide: GuidedOpenObserveService, useValue: stubService('GuidedOpenObserveService') },
@@ -482,6 +484,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: BankCandidateSettlementTransitionService, useValue: stubService('BankCandidateSettlementTransitionService') },
         // R04 (F02-D-2 dilim 2) servisleri (stub; dosya yazma YOK, dış RSS çekimi YOK, artifact kaydı YOK)
         { provide: TariffService, useValue: stubService('TariffService') },
+        { provide: TariffChangeService, useValue: stubService('TariffChangeService') },
         { provide: GazetteWatcherService, useValue: stubService('GazetteWatcherService') },
         { provide: TemplateEngineService, useValue: stubService('TemplateEngineService') },
         { provide: DraftClientIdentityService, useValue: stubService('DraftClientIdentityService') },
@@ -497,9 +500,9 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: OcrService, useValue: stubService('OcrService') },
         { provide: OcrFeedbackService, useValue: stubService('OcrFeedbackService') },
         { provide: LimitationEngineService, useValue: stubService('LimitationEngineService') },
+        { provide: LimitationWarningService, useValue: stubService('LimitationWarningService') },
         { provide: InterestEngineService, useValue: stubService('InterestEngineService') },
-        { provide: AuditWriterService, useValue: stubService('AuditWriterService') },
-        { provide: TraceExporterService, useValue: stubService('TraceExporterService') },
+        { provide: CalculationRecordService, useValue: stubService('CalculationRecordService') },
         { provide: InterestEngineMetricsService, useValue: stubService('InterestEngineMetricsService') },
         { provide: CaseBalanceService, useValue: stubService('CaseBalanceService') },
         // R06 (F02-D-2 dilim 4) servisleri (stub; UYAP'a / tarayıcıya / zamanlayıcıya çağrı YOK, DB yazma YOK)

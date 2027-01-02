@@ -1,8 +1,12 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { collateralRows } from '../../common/f03-read-fields';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 import { CollateralType } from '@prisma/client';
+import { pledgeWriteData, type PledgeFields } from './pledge-record';
+import { dayInput } from '../../common/calendar-day.validator';
 
-export interface CreateCollateralDto {
+export interface CreateCollateralDto extends PledgeFields {
   caseId: string;
   collateralType: CollateralType;
   description: string;
@@ -71,25 +75,26 @@ export class CaseCollateralService {
         pledgorName: dto.pledgorName,
         pledgorIdentity: dto.pledgorIdentity,
         isPledgorDebtor: dto.isPledgorDebtor ?? true,
-        registrationDate: dto.registrationDate ? new Date(dto.registrationDate) : null,
+        registrationDate: dayInput(dto.registrationDate, 'Tescil tarihi'),
         registrationNo: dto.registrationNo,
         registrationOffice: dto.registrationOffice,
         notes: dto.notes,
+        ...pledgeWriteData(dto, dto.collateralType),
       },
     });
   }
 
   async findAllByCase(tenantId: string, caseId: string) {
-    return this.prisma.caseCollateral.findMany({
+    return this.prisma.caseCollateral.findMany(collateralRows({
       where: { tenantId, caseId },
-      orderBy: { rank: 'asc' },
-    });
+      orderBy: { rank: 'asc' as const },
+    }));
   }
 
   async findOne(tenantId: string, id: string) {
-    const collateral = await this.prisma.caseCollateral.findFirst({
+    const collateral = await this.prisma.caseCollateral.findFirst(collateralRows({
       where: { id, tenantId },
-    });
+    }));
     if (!collateral) {
       throw new NotFoundException('Teminat bulunamadi');
     }
@@ -97,7 +102,7 @@ export class CaseCollateralService {
   }
 
   async update(tenantId: string, id: string, dto: UpdateCollateralDto) {
-    await this.findOne(tenantId, id);
+    const current = await this.findOne(tenantId, id);
 
     return this.prisma.caseCollateral.update({
       where: { id },
@@ -120,17 +125,18 @@ export class CaseCollateralService {
         ...(dto.pledgorName !== undefined && { pledgorName: dto.pledgorName }),
         ...(dto.pledgorIdentity !== undefined && { pledgorIdentity: dto.pledgorIdentity }),
         ...(dto.isPledgorDebtor !== undefined && { isPledgorDebtor: dto.isPledgorDebtor }),
-        ...(dto.registrationDate !== undefined && { registrationDate: dto.registrationDate ? new Date(dto.registrationDate) : null }),
+        ...(dto.registrationDate !== undefined && { registrationDate: dayInput(dto.registrationDate, 'Tescil tarihi') }),
         ...(dto.registrationNo !== undefined && { registrationNo: dto.registrationNo }),
         ...(dto.registrationOffice !== undefined && { registrationOffice: dto.registrationOffice }),
         ...(dto.notes !== undefined && { notes: dto.notes }),
+        ...pledgeWriteData(dto, dto.collateralType || current.collateralType, current),
       },
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseCollateral.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseCollateral', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam teminat degeri

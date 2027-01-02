@@ -7,6 +7,8 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance, revokeClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { seedTm47dHappyPathFixture, cleanupTm47dHappyPathFixture, Tm47dHappyPathSeedResult } from '../../../scripts/tm47d-happy-path-seed';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -102,7 +104,7 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     seedKey = 'm4-' + randomUUID().slice(0, 12);
     fixture = await seedTm47dHappyPathFixture(prisma, { seedKey });
     await prisma.lawyer.update({ where: { userId: fixture.actorUserId }, data: { tckn: testTckn(1) } });
-    await prisma.lawyer.update({ where: { userId: fixture.plainUserId }, data: { tckn: testTckn(2) } });
+    await prisma.lawyer.update({ where: { userId: fixture.plainUserId }, data: { tckn: testTckn(2), lawyerRank: 'MANAGER' } }); // talebi yalnız ortak / yönetici avukat açar (soru 51-B)
     otherTenant = seedKey + '-other';
     await prisma.tenant.create({ data: { id: otherTenant, name: 'M4 other test tenant', slug: otherTenant } });
     actors = {};
@@ -125,6 +127,13 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
       if (value.name === 'staff') await prisma.staffMember.create({ data: { tenantId, userId: user.id,
         firstName: 'M4', lastName: 'Staff', staffType: 'MUHASEBE', tckn: testTckn(index + 3), canApproveFinance: true } });
     }
+    // Owner kararı 27.12.2026, soru 17-B: bu müvekkilin mali izni, reddi ölçülen kişilerde de vardır; ret kendi kapılarından gelir.
+    for (const userId of [fixture.actorUserId, fixture.plainUserId, ...['manager', 'delegate', 'partner', 'viewer', 'inactive', 'staff', 'admin'].map((name) => actors[name])]) {
+      await grantClientFinance(prisma, fixture.tenantId, userId, fixture.clientId);
+    }
+    // Soru 51-B: mali yetki sahibi yönetici ortak, ikinci mali yetkili ayrı bir ortak.
+    await appointFinanceManager(prisma, fixture.tenantId, fixture.actorUserId);
+    await appointSecondFinanceApprover(prisma, fixture.tenantId, actors.partner);
   });
 
   afterEach(async () => {
@@ -157,6 +166,23 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect(rows.successAudit).toHaveLength(1);
   });
 
+  it('müvekkilin mali izni olmayan kişi, gövdeye başka ya da olmayan dosya yazsa da ödeme onayının varlığını ve durumunu öğrenemez', async () => {
+    const pending = (await post('/client-payouts/request', fixture.plainUserId, dto()).expect(201)).body.data.approvalRequestId as string;
+    await revokeClientFinance(prisma, fixture.tenantId, actors.manager);
+    const ownClient = await prisma.client.create({ data: { tenantId: fixture.tenantId, displayName: 'M4 öteki müvekkil', type: 'INDIVIDUAL' } });
+    try {
+      await grantClientFinance(prisma, fixture.tenantId, actors.manager, ownClient.id);
+      const ask = async (id: string) => { const r = await post(`/client-payouts/${id}/finalize`, actors.manager, dto({ caseId: 'olmayan-dosya' })); return [r.status, r.body]; };
+      const missing = await ask(randomUUID());
+      expect(missing[0]).toBe(404);
+      expect(await ask(pending)).toEqual(missing);
+      await post(`/office-approvals/${pending}/approve`, fixture.actorUserId, {}).expect(201);
+      expect(await ask(pending)).toEqual(missing);
+    } finally {
+      await prisma.client.delete({ where: { id: ownClient.id } });
+    }
+  });
+
   it.each([['staff', 403], ['admin', 403], ['viewer', 403], ['inactive', 401], ['foreign', 404]] as const)(
     'actor %s is denied before financial effects (%i)', async (name, status) => {
       const id = await approved();
@@ -177,12 +203,69 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     await get(`/office-approvals/${id}`, actors.foreign).expect(404);
   });
 
-  it('VER-36 self approve is retained but self reject and revision remain denied', async () => {
+  it('R06 / S34: talep eden kendi ödeme talebini onaylayamaz, reddedemez, geri gönderemez; başka yetkili onaylayınca kesinleşir', async () => {
     const id = (await post('/client-payouts/request', fixture.actorUserId, dto()).expect(201)).body.data.approvalRequestId;
     await post(`/office-approvals/${id}/reject`, fixture.actorUserId, { note: 'self reject' }).expect(400);
     await post(`/office-approvals/${id}/request-revision`, fixture.actorUserId, { note: 'self revision' }).expect(400);
-    await post(`/office-approvals/${id}/approve`, fixture.actorUserId, {}).expect(201);
+    // Aynı hesap ve aynı kişinin ikinci hesabı (aynı TCKN).
+    await prisma.lawyer.update({ where: { userId: actors.manager }, data: { tckn: testTckn(1) } });
+    for (const self of [fixture.actorUserId, actors.manager]) {
+      expect((await post(`/office-approvals/${id}/approve`, self, {}).expect(400)).body.code).toBe('SELF_APPROVAL_FORBIDDEN');
+    }
+    expect((await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING_APPROVAL');
+    await post(`/office-approvals/${id}/approve`, actors.partner, {}).expect(201);
     await post(`/client-payouts/${id}/finalize`, fixture.actorUserId, dto()).expect(201);
+  });
+
+  it('R06 / S34: bağımsız kişi onayı taşımayan eski onaylı talep kesinleşmez; kayıtlı ödemenin tekrar yanıtı değişmez', async () => {
+    const id = await approved();
+    await prisma.lawyer.update({ where: { userId: actors.manager }, data: { tckn: testTckn(2) } });
+    const before = await financialRows();
+    // Önceki kuralla onaylanmış: aynı hesap, talep edenin ikinci hesabı, karar vereni yazılmamış.
+    for (const approverUserId of [fixture.plainUserId, actors.manager, null]) {
+      await prisma.officeApprovalRequest.update({ where: { id }, data: { approverUserId } });
+      const refused = await post(`/client-payouts/${id}/finalize`, actors.partner, dto()).expect(409);
+      expect(refused.body.code).toBe('PAYOUT_APPROVAL_NOT_INDEPENDENT');
+      expect(await financialRows()).toEqual(before);
+    }
+    await prisma.officeApprovalRequest.update({ where: { id }, data: { approverUserId: fixture.actorUserId } });
+    const paid = await post(`/client-payouts/${id}/finalize`, actors.partner, dto()).expect(201);
+    await prisma.officeApprovalRequest.update({ where: { id }, data: { approverUserId: fixture.plainUserId } });
+    const replay = await post(`/client-payouts/${id}/finalize`, actors.partner, dto());
+    expect(replay.body.data).toMatchObject({ payoutId: paid.body.data.payoutId, idempotentReplay: true });
+  });
+
+  it.each([
+    ['onaylayanın kartında TCKN yok', 'karar verenin', () => prisma.lawyer.update({ where: { userId: fixture.actorUserId }, data: { tckn: null } })],
+    ['onaylayanın kişi kartı yok', 'karar verenin', () => prisma.lawyer.update({ where: { userId: fixture.actorUserId }, data: { userId: null } })],
+    ['talep edenin kartında TCKN yok', 'talep edenin', () => prisma.lawyer.update({ where: { userId: fixture.plainUserId }, data: { tckn: null } })],
+  ] as [string, string, () => Promise<unknown>][])('R06b / S34, B2: %s → onaylı talep kesinleşmez, ekran da sunmaz; kayıtlı ödemenin tekrar yanıtı değişmez', async (_label, party, unprove) => {
+    const id = await approved();
+    const cards = await prisma.lawyer.findMany({ where: { userId: { in: [fixture.actorUserId, fixture.plainUserId] } } });
+    await unprove();
+    const before = await financialRows();
+    const refused = await post(`/client-payouts/${id}/finalize`, actors.partner, dto());
+    if (party === 'karar verenin') {
+      // Owner kararı 27.12.2026, soru 51-B: karar veren mali yetki sahibidir; kimliği kanıtsızsa ayrı ikinci kişi de kanıtlanamaz, mali yürütme kapanır.
+      expect([refused.status, refused.body.code]).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+    } else {
+      expect([refused.status, refused.body.code]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN']);
+      expect(refused.body.message).toContain(party);
+      expect(refused.body.message).toContain('yeni ödeme talebi');
+    }
+    expect(await financialRows()).toEqual(before);
+    const state = async () => (await get(`/office-approvals/${id}`, actors.partner).expect(200)).body.data.payoutExecution.canFinalize;
+    expect(await state()).toBe(false);
+
+    const restore = () => Promise.all(cards.map(({ id: cardId, userId, tckn }) => prisma.lawyer.update({ where: { id: cardId }, data: { userId, tckn } })));
+    await restore();
+    expect(await state()).toBe(true);
+    const paid = await post(`/client-payouts/${id}/finalize`, actors.partner, dto()).expect(201);
+    await unprove();
+    expect(await state()).toBe(true); // ödeme kayıtlı: yalnız önceki sonuç döner
+    const replay = await post(`/client-payouts/${id}/finalize`, actors.partner, dto());
+    expect(replay.body.data).toMatchObject({ payoutId: paid.body.data.payoutId, idempotentReplay: true });
+    await restore();
   });
 
   it.each([HOURS_168 + 1000, null])('expired or missing original decision date (%s) rejects 409 with unchanged financial rows', async (age) => {
@@ -203,9 +286,15 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect((await financialRows()).payouts).toHaveLength(1);
   });
 
-  it('later revocation of the historical approver does not revoke another currently eligible finalizer', async () => {
+  it('soru 51 (B): onayı veren mali yetki sahibinin hesabı kapanınca onaylı ödeme yürümez; hesap açılınca başka yetkili kesinleştirir', async () => {
     const id = await approved();
     await prisma.user.update({ where: { id: fixture.actorUserId }, data: { isActive: false } });
+    // Owner kararı 27.12.2026, soru 51-B: hesabı kapalı mali yetki sahibi yok sayılır; mali onay ve yürütme kapalıdır.
+    const before = await financialRows();
+    const refused = await post(`/client-payouts/${id}/finalize`, actors.manager, dto()).expect(409);
+    expect(refused.body.code).toBe('SECOND_FINANCE_APPROVER_MISSING');
+    expect(await financialRows()).toEqual(before);
+    await prisma.user.update({ where: { id: fixture.actorUserId }, data: { isActive: true } });
     await post(`/client-payouts/${id}/finalize`, actors.manager, dto()).expect(201);
     expect((await financialRows()).payouts[0].paidById).toBe(actors.manager);
   });
@@ -274,12 +363,28 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     expect(rows.find((r) => r.id === id)?.status).toBe('APPROVED');
     expect(rows.find((r) => r.id === fresh)?.savedIntent).toEqual((await prisma.officeApprovalRequest.findUniqueOrThrow({ where: { id } })).savedIntent);
     expect((await financialRows()).payouts).toHaveLength(0);
-    await post(`/office-approvals/${fresh}/approve`, actors.manager, {}).expect(201);
+    await post(`/office-approvals/${fresh}/approve`, actors.partner, {}).expect(201);
     const staleRenewal = await post('/client-payouts/request', actors.partner, dto({ renewApprovalRequestId: id })).expect(201);
     expect(staleRenewal.body.data).toMatchObject({ approvalRequestId: fresh, status: 'APPROVED' });
     expect(await prisma.officeApprovalRequest.count({ where: { tenantId: fixture.tenantId, actionCode: 'CLIENT_PAYOUT_POST' } })).toBe(2);
     await post(`/client-payouts/${fresh}/finalize`, actors.partner, dto()).expect(201);
     expect((await financialRows()).payouts[0].idempotencyKey).toBe(dto().idempotencyKey);
+  });
+
+  it.each(['1.234', '0.001', '1e-3', '10000000000000'])('kaydedilemeyecek tutar (%s) talep açılmadan Türkçe nedenle reddedilir', async (amount) => {
+    const before = await financialRows();
+    const refused = await post('/client-payouts/request', fixture.plainUserId, dto({ amount }));
+    expect([refused.status, refused.body.code]).toEqual([400, 'PAYOUT_AMOUNT_INVALID']);
+    expect(refused.body.message).toMatch(/iki ondalık/);
+    expect(await prisma.officeApprovalRequest.count({ where: { tenantId: fixture.tenantId } })).toBe(0);
+    expect(await financialRows()).toEqual(before);
+  });
+
+  it('iki ondalık haneli tutar aynen talep edilir ve kesinleşir', async () => {
+    const id = (await post('/client-payouts/request', fixture.plainUserId, dto({ amount: '1.23' })).expect(201)).body.data.approvalRequestId;
+    await post(`/office-approvals/${id}/approve`, fixture.actorUserId, {}).expect(201);
+    await post(`/client-payouts/${id}/finalize`, actors.partner, dto({ amount: '1.23' })).expect(201);
+    expect((await financialRows()).payouts[0].amount.toString()).toBe('1.23');
   });
 
   it.each([{ amount: '401' }, { currency: 'USD' }, { caseId: 'wrong-parent' }, { caseClientId: 'wrong-creditor' }])(
@@ -312,5 +417,30 @@ describeDb('M-4/J-08 payout actor A, 168 hours and idempotency (HTTP + disposabl
     failing.mockRestore();
     await post(`/client-payouts/${id}/finalize`, actors.manager, dto()).expect(201);
     expect((await financialRows()).payouts).toHaveLength(1);
+  });
+
+  it('soru 51 (B): ikinci mali yetkili yokken talep açılır ama onaylanamaz ve kesinleşmez; yetki geri alınınca onaylı ödeme de yürümez', async () => {
+    await withFinanceRule(prisma, fixture.tenantId, fixture.actorUserId, async (rule) => {
+      await rule.dropSecond();
+      await prisma.lawyer.update({ where: { userId: fixture.plainUserId }, data: { lawyerRank: 'LAWYER' } });
+      // Tutarı görmek ödeme talebi açma hakkı vermez: ortak ya da yönetici konumu olmayan kişi 403 alır.
+      expect((await post('/client-payouts/request', fixture.plainUserId, dto()).expect(403)).body.code).toBe('CLIENT_PAYOUT_FORBIDDEN');
+      const id = (await post('/client-payouts/request', actors.manager, dto()).expect(201)).body.data.approvalRequestId as string;
+      const approve = async (who: string) => { const { status, body } = await post(`/office-approvals/${id}/approve`, who, {}); return [status, body.code]; };
+      const finalize = async () => { const { status, body } = await post(`/client-payouts/${id}/finalize`, fixture.actorUserId, dto()); return [status, body.code]; };
+      const before = await financialRows();
+      for (const who of [fixture.actorUserId, actors.partner]) expect(await approve(who)).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      await rule.appointSecond(actors.partner);
+      for (const who of [actors.delegate]) expect(await approve(who)).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      expect(await approve(actors.partner)).toEqual([201, undefined]);
+      await rule.dropSecond();
+      expect(await finalize()).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      await rule.appointSecond(actors.delegate); // yeni kişi, eski kişinin verdiği onayı yürürlüğe sokmaz
+      expect(await finalize()).toEqual([409, 'FINANCE_APPROVAL_SUPERSEDED']);
+      expect(await financialRows()).toEqual(before);
+      await rule.appointSecond(actors.partner);
+      expect(await finalize()).toEqual([201, undefined]);
+      expect((await financialRows()).payouts).toHaveLength(1);
+    });
   });
 });

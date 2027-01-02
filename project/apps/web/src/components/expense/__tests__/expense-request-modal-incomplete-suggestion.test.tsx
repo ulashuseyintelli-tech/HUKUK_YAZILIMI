@@ -85,6 +85,25 @@ const USD_SUGGESTION = {
   },
 };
 
+/** Yılın tarifesi onaylı değil: resmî kalemlerin hiçbiri tutarla gelmez; yalnız büro tahmini kalem vardır (KAYNAK-2027 A1). */
+const TARIFF_MESSAGE = "UYAP Öncesi / Takip Açılış Masrafları paketinin önerisi eksik: 2027 yılı harç ve masraf tarifesi kayıtlı değil.";
+const missingOf = ({ itemCode, label, isEditable, sortOrder }: ReturnType<typeof item>) => ({ itemCode, label, isEditable, sortOrder });
+const TARIFF_MISSING_SUGGESTION = {
+  ...USD_SUGGESTION,
+  items: FIXED_ITEMS.filter((row) => row.itemCode === "DOSYA_GIDERI"),
+  totalSuggested: 2,
+  incompleteSuggestion: {
+    reasonCode: "COST_PACKAGE_TARIFF_MISSING",
+    message: TARIFF_MESSAGE,
+    tariffReason: "2027 yılı harç ve masraf tarifesi kayıtlı değil",
+    requiredInfo: ["Başvurma Harcı tutarı (TL)"],
+    notCalculableItems: [...FIXED_ITEMS.filter((row) => row.itemCode !== "DOSYA_GIDERI"), PESIN_HARC].map(missingOf),
+    caseCurrency: "TRY",
+    basisCurrencies: ["TRY"],
+    tariffCurrency: "TRY",
+  },
+};
+
 const SEIZURE_SUGGESTION = {
   packageCode: SEIZURE,
   packageName: "Haciz İşlemi Masrafları",
@@ -108,7 +127,7 @@ const renderModal = (initialPackageCode: string = OPENING) =>
 
 const submitButton = () => screen.getByRole("button", { name: "Oluştur" });
 /** Paket kalemi satırlarındaki tutar girişleri (son ödeme tarihi vb. diğer girişler hariç). */
-const amountInputs = () => screen.getAllByRole("spinbutton") as HTMLInputElement[];
+const amountInputs = () => screen.getAllByLabelText(/ tutarı$/) as HTMLInputElement[];
 const totalBox = () => screen.getByText("Toplam Tutar").closest("div")!.parentElement as HTMLElement;
 
 describe("ExpenseRequestModal — paket önerisi", () => {
@@ -169,6 +188,18 @@ describe("ExpenseRequestModal — paket önerisi", () => {
     });
   });
 
+  it("yılın tarifesi onaylı değil: resmî kalemlerde tutar yok, neden yazılır, paketten talep kapalıdır", async () => {
+    mocked.computeExpenseRequest.mockResolvedValue(TARIFF_MISSING_SUGGESTION);
+    renderModal();
+
+    expect(await screen.findByTestId("paket-oneri-eksik")).toHaveTextContent(TARIFF_MESSAGE);
+    expect(screen.getAllByTestId("paket-kalem-hesaplanamadi")).toHaveLength(5);
+    expect(amountInputs().map((input) => input.value)).toEqual(["2"]);
+    expect(document.body.textContent).not.toMatch(/615|87,5|138/);
+    expect(screen.getByTestId("masraf-toplam-gosterilemez")).toHaveTextContent("gösterilemez");
+    expect(submitButton()).toBeDisabled();
+  });
+
   describe("dövizli dosya: sunucu peşin harç için tutar üretmedi", () => {
     beforeEach(() => {
       mocked.computeExpenseRequest.mockResolvedValue(USD_SUGGESTION);
@@ -189,7 +220,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
       expect(missing).toHaveTextContent("Peşin Harç");
       expect(missing).toHaveTextContent("Tutar yok — hesaplanamadı (sıfır değildir)");
       expect(missing).toHaveTextContent("HESAPLANAMADI");
-      expect(within(missing).queryByRole("spinbutton")).toBeNull();
+      expect(within(missing).queryByRole("textbox")).toBeNull();
       expect(missing.textContent).not.toMatch(/\d/);
       // Tutarı olan kalemler: yalnız sunucunun gönderdiği beş kalem
       expect(amountInputs().map((input) => input.value)).toEqual(["615.4", "87.5", "2", "15", "138"]);
@@ -293,7 +324,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
       // Katalog yüklenince kalem türü seçilebilir (seçenekler katalogdan gelir)
       const kalemTuru = (await screen.findByRole("option", { name: "Peşin Harç" })).closest("select") as HTMLSelectElement;
       fireEvent.change(kalemTuru, { target: { value: "PESIN_HARC" } });
-      fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "2150" } });
+      fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: "2150" } });
       expect(totalBox()).toHaveTextContent("Toplam Tutar2.150 ₺");
       expect(submitButton()).toBeEnabled();
 
@@ -313,7 +344,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
       renderModal();
       await screen.findByTestId("paket-oneri-eksik");
       fireEvent.click(screen.getByRole("button", { name: /Manuel Giriş/ }));
-      fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "150" } });
+      fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: "150" } });
 
       fireEvent.click(submitButton());
 
@@ -324,7 +355,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
         items: [{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 150 }],
       });
       // Kayıt sonrası form sıfırlanır; pencere yeniden paket moduna alınınca (paket seçili değil) eski uyarı görünmez
-      await waitFor(() => expect((screen.getAllByRole("spinbutton")[0] as HTMLInputElement).value).toBe(""));
+      await waitFor(() => expect((screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement).value).toBe(""));
       fireEvent.click(screen.getByRole("button", { name: /Paket Seç/ }));
 
       expect((screen.getByRole("combobox", { name: "Masraf Paketi" }) as HTMLSelectElement).value).toBe("");
@@ -341,7 +372,7 @@ describe("ExpenseRequestModal — paket önerisi", () => {
     expect(await screen.findByTestId("paket-kalem-hesaplanamadi")).toHaveTextContent("Peşin Harç");
     expect(screen.getByTestId("paket-oneri-eksik")).toHaveTextContent(SUNUCU_MESAJI);
     expect(screen.queryByText("Kalem bulunamadı")).toBeNull();
-    expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
+    expect(screen.queryAllByLabelText(/ tutarı$/)).toHaveLength(0);
     expect(submitButton()).toBeDisabled();
   });
 
@@ -358,8 +389,33 @@ describe("ExpenseRequestModal — paket önerisi", () => {
     await screen.findByText("Kalem bulunamadı");
     expect(alertSpy).toHaveBeenCalledWith("Masraf hesaplama hatası: Sunucu hatası");
     expect(screen.queryByText("Peşin Harç")).toBeNull();
-    expect(screen.queryAllByRole("spinbutton")).toHaveLength(0);
+    expect(screen.queryAllByLabelText(/ tutarı$/)).toHaveLength(0);
     expect(totalBox()).toHaveTextContent("Toplam Tutar0 ₺");
     expect(submitButton()).toBeDisabled();
+  });
+
+  it("önerinin sınırı (tutarın yılı bilinmiyor) sunucunun metniyle gösterilir; tutar ve kayıt değişmez", async () => {
+    const message = "Haciz Harcı: hangi yıla ait olduğu bilinmiyor.";
+    mocked.computeExpenseRequest.mockResolvedValue({ ...SEIZURE_SUGGESTION, notices: [{ code: "AMOUNT_YEAR_UNKNOWN", message, itemCodes: ["HACIZ_HARCI"] }] });
+    renderModal(SEIZURE);
+
+    expect((await screen.findByTestId("paket-oneri-uyarisi")).textContent).toBe(message);
+    expect(amountInputs().map((input) => input.value)).toEqual(["500", "350"]);
+    expect((submitButton() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("öneri eskidiyse (yıl dönümünde açık kalan pencere) sunucunun nedeni gösterilir ve öneri yeniden alınır; talep kendiliğinden oluşturulmaz", async () => {
+    mocked.computeExpenseRequest.mockResolvedValueOnce(SEIZURE_SUGGESTION);
+    renderModal(SEIZURE);
+    await waitFor(() => expect(amountInputs().map((input) => input.value)).toEqual(["500", "350"]));
+
+    const message = "Masraf önerisi güncel değil: Haciz Harcı.";
+    mocked.createExpenseRequestFromPackage.mockRejectedValueOnce(Object.assign(new Error(message), { body: { code: "COST_PACKAGE_SUGGESTION_STALE", message } }));
+    mocked.computeExpenseRequest.mockResolvedValue({ ...SEIZURE_SUGGESTION, items: [item("HACIZ_HARCI", "Haciz Harcı", 777.43, 1, true)], totalSuggested: 777.43 });
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(amountInputs().map((input) => input.value)).toEqual(["777.43"]));
+    expect(alertSpy).toHaveBeenCalledWith(message);
+    expect(mocked.createExpenseRequestFromPackage).toHaveBeenCalledTimes(1);
   });
 });

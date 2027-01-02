@@ -4,6 +4,8 @@ import { AppModule } from "./app.module";
 import { applyTrustProxy } from "./common/trust-proxy.config";
 import { listenAlsoOn, resolveListenHosts } from "./listen-address";
 import { ADDRESS_WARNING_HEADER } from "./modules/debtor/address-warning.interceptor";
+import { PATH_WARNING_HEADER } from "./modules/template-engine/path-warning.interceptor";
+import { INTEREST_WARNING_HEADER } from "./modules/template-engine/verified-interest-rate";
 import { PublicIntakeRateLimitStore } from "./modules/client-intake-public/public-intake-rate-limit.store";
 
 async function bootstrap() {
@@ -20,7 +22,7 @@ async function bootstrap() {
   app.enableCors({
     origin: process.env.CORS_ORIGIN?.split(",") || ["http://localhost:3000"],
     credentials: true,
-    exposedHeaders: [ADDRESS_WARNING_HEADER], // tarayıcı indirilen belgenin adres uyarısını okuyabilsin
+    exposedHeaders: [ADDRESS_WARNING_HEADER, PATH_WARNING_HEADER, INTEREST_WARNING_HEADER], // tarayıcı indirilen belgenin uyarılarını okuyabilsin
   });
 
   app.useGlobalPipes(

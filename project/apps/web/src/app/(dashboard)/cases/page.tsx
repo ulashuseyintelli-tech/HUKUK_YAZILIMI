@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import { CASE_STATUS_OPTIONS } from "@/lib/case-statuses";
 import { Badge } from "@hukuk/ui";
+import { caseTextMatches, nameMatches } from "@/lib/case-list-search";
 import { api } from "@/lib/api";
+import { caseTypeLabels } from "@/lib/case-type-labels";
 import { isDefiniteRefusal, toActionErrorMessage } from "@/lib/action-error";
 import { bulkAssignResponsible, type BulkAssignResult } from "@/lib/bulk-assign-responsible";
 import { BulkDocumentGenerator } from "@/components/case";
@@ -56,8 +58,12 @@ interface CaseItem {
   notificationStatus?: string;
   automationStatus?: string;
   lastCollectionDate?: string;
+  /** Soru 61: tahsilat bilgisi görüntüleyene kapalı; tarihin boş olması "tahsilat yok" demek değildir. */
+  recoveryHidden?: boolean;
   // Masraf talebi alanları
   expenseRequestStatus?: string;
+  /** `null`: dosyanın masrafı var ya da olabilir, ama kişinin görme izni yok. */
+  expenseTotals?: unknown[] | null;
   latestExpenseRequest?: {
     id: string;
     status: string;
@@ -156,17 +162,6 @@ interface SavedFilter {
   filters: Partial<FilterState>;
   isDefault?: boolean;
 }
-
-const caseTypeLabels: Record<string, string> = {
-  GENERAL_EXECUTION: "Genel Haciz",
-  MORTGAGE: "İpotekli",
-  PLEDGE: "Rehinli",
-  CHECK: "Çek",
-  BOND: "Senet",
-  RENTAL: "Kira",
-  BANKRUPTCY: "İflas",
-  OTHER: "Diğer",
-};
 
 const statusLabels: Record<string, string> = {
   ACTIVE: "Aktif",
@@ -1320,17 +1315,11 @@ export default function CasesPage() {
     fetchCases();
   }, [filters.status, filters.caseType, filters.includeArchived, filters.noOwner, filters.legalResponsibleMissing, ownerFilter, urlClientId]);
 
+  const searchText = filters.search.trim();
+  // Ortak alacaklının adı satırda gelmez; yüklenmiş müvekkil listesinden bulunur
+  const searchedClientIds: string[] = searchText ? clients.filter((client) => nameMatches(client, searchText)).map((client) => client.id) : [];
   const filteredCases = cases.filter((c) => {
-    if (filters.search) {
-      const searchLower = filters.search.toLowerCase();
-      const matchesSearch = 
-        c.fileNumber.toLowerCase().includes(searchLower) ||
-        c.executionFileNumber?.toLowerCase().includes(searchLower) ||
-        c.client?.name?.toLowerCase().includes(searchLower) ||
-        c.client?.displayName?.toLowerCase().includes(searchLower) ||
-        c.debtors?.some((d) => d.debtor.name.toLowerCase().includes(searchLower));
-      if (!matchesSearch) return false;
-    }
+    if (searchText && !caseTextMatches(c, searchText) && !caseBelongsToAnyClient(c, searchedClientIds)) return false;
     if (filters.city.length > 0 && !filters.city.includes(c.executionOffice?.city || '')) return false;
     if (filters.executionOfficeId.length > 0 && !filters.executionOfficeId.includes(c.executionOffice?.id || '')) return false;
     if (filters.clientId.length > 0 && !caseBelongsToAnyClient(c, filters.clientId)) return false;
@@ -1439,6 +1428,7 @@ export default function CasesPage() {
           break;
         }
         case "no-collection-90d": {
+          if (caseAny.recoveryHidden) return false;
           if (caseAny.lastCollectionDate) {
             const collDate = new Date(caseAny.lastCollectionDate);
             if (collDate >= day90Ago) return false;
@@ -1567,6 +1557,19 @@ export default function CasesPage() {
     }
   };
 
+  /** Arşivdeki dosyada tahsilat iptali durur; onay penceresinin söylediği geri alma yolu budur. */
+  const handleUnarchive = async (caseId: string) => {
+    try {
+      setProcessingIds(prev => [...prev, caseId]);
+      await api.patch(`/cases/${caseId}`, { isArchived: false });
+      fetchCases();
+    } catch (error: any) {
+      alert(error.message || 'Dosya arşivden çıkarılamadı');
+    } finally {
+      setProcessingIds(prev => prev.filter(id => id !== caseId));
+    }
+  };
+
   const handleHardDelete = async (caseId: string) => {
     try {
       setProcessingIds(prev => [...prev, caseId]);
@@ -1585,12 +1588,21 @@ export default function CasesPage() {
     if (selectedCases.length === 0) return;
     try {
       setProcessingIds(selectedCases);
+      // Sunucu bir dosyayı reddedebilir (ör. işlemiş faizi yazılmamış dosya, soru 19-A): ötekiler yine arşivlenir, ret nedeniyle yazılır.
+      const failures: string[] = [];
+      const refusedIds: string[] = [];
       for (const caseId of selectedCases) {
-        await api.patch(`/cases/${caseId}`, { isArchived: true });
+        try {
+          await api.patch(`/cases/${caseId}`, { isArchived: true });
+        } catch (error: any) {
+          refusedIds.push(caseId);
+          failures.push(`${cases.find(c => c.id === caseId)?.fileNumber ?? caseId}: ${error.message || 'Arşivleme başarısız'}`);
+        }
       }
       fetchCases();
-      setSelectedCases([]);
+      setSelectedCases(refusedIds);
       setShowBulkActionConfirm(null);
+      if (failures.length > 0) alert(`Arşivlenemeyen dosyalar:\n${failures.join('\n')}`);
     } catch (error: any) {
       alert(error.message || 'Toplu arşivleme başarısız');
     } finally {
@@ -1821,7 +1833,8 @@ export default function CasesPage() {
 
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    // Dar ekranda süzgeçler ekranı doldurur, tabloya yer kalmaz; orada sayfanın tamamı kayar. Alçak pencerede de tablo ezilmez, sayfa kayar.
+    <div className="flex flex-col lg:h-full lg:overflow-x-clip">
       {casesLoadError && cases.length > 0 && (
         /* WSMR-A4o: liste ZATEN yukluyken bir YENILEME basarisiz olursa mevcut
            veri SILINMEZ — yalnizca bu gorunur uyari belirir (tablo govdesindeki
@@ -1875,7 +1888,7 @@ export default function CasesPage() {
         </div>
       )}
       {/* Header */}
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h1 className="text-lg font-bold">Takip Yönetimi</h1>
           <p className="text-xs text-muted-foreground">
@@ -2128,6 +2141,19 @@ export default function CasesPage() {
       {expenseBuckets.failed && (
         <p data-testid="expense-buckets-fallback-notice" className="mb-3 text-xs text-amber-700">
           Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı, vadeye bakılmadı.
+        </p>
+      )}
+
+      {/* Soru 17: gizli masraf "masraf talebi yok" gibi okunmasın. */}
+      {cases.some((c) => c.expenseTotals === null) && (
+        <p data-testid="expense-hidden-notice" className="mb-3 text-xs text-amber-700">
+          Bazı dosyaların masraf bilgisi, görme izniniz olmadığı için gösterilmiyor; bu dosyalar masraf süzgeçlerine ve sayaçlarına eksik yansır.
+        </p>
+      )}
+
+      {cases.some((c) => c.recoveryHidden) && (
+        <p data-testid="recovery-hidden-notice" className="mb-3 text-xs text-amber-700">
+          Bazı dosyaların tahsilat bilgisi, müvekkilin mali bilgisini görme izniniz olmadığı için gösterilmiyor; bu dosyalar tahsilat süzgeçlerine ve sayaçlarına girmez.
         </p>
       )}
 
@@ -2557,8 +2583,8 @@ export default function CasesPage() {
         </div>
       )}
 
-      {/* Tablo */}
-      <div className="flex-1 overflow-auto border rounded-lg">
+      {/* Tablo. pb-24: son satır, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir; klavyeyle gelince de orada durur. */}
+      <div className="overflow-auto border rounded-lg pb-24 scroll-pb-24 lg:flex-1 lg:min-h-80">
         <table className="w-full text-sm">
           <thead className="bg-muted sticky top-0 z-10 shadow-sm">
             <tr className="border-b">
@@ -2741,9 +2767,11 @@ export default function CasesPage() {
                   {/* 1. Takip No */}
                   <td className="p-3">
                     <span className="font-medium text-muted-foreground">{c.fileNumber}</span>
-                    {c.isArchived && (
+                    {c.isArchived && (<>
                       <Badge variant="default" className="ml-1 text-xs">Arşiv</Badge>
-                    )}
+                      <button type="button" className="ml-1 text-xs underline disabled:opacity-50" disabled={processingIds.includes(c.id)}
+                        onClick={(e) => { e.stopPropagation(); handleUnarchive(c.id); }}>Arşivden çıkar</button>
+                    </>)}
                   </td>
                   {/* 2. Tarih */}
                   <td className="p-3 text-muted-foreground">
@@ -2904,7 +2932,7 @@ export default function CasesPage() {
                             className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-green-50 w-full text-left text-green-600"
                           >
                             <FileText className="h-4 w-4" />
-                            {processingIds.includes(`${c.id}-xml`) ? 'İndiriliyor...' : 'XML (.xml)'}
+                            {processingIds.includes(`${c.id}-xml`) ? 'İndiriliyor...' : 'XML (.xml, UYAP dosyası değildir)'}
                           </button>
                           {/* Tek takibi liste olarak (Excel/PDF) indir - /export-import/cases ids filtresi */}
                           <div className="px-3 py-1.5 text-xs text-muted-foreground font-medium">
@@ -3185,10 +3213,7 @@ export default function CasesPage() {
       <BulkDocumentGenerator
         selectedCaseIds={selectedCases}
         isOpen={showBulkDocModal}
-        onClose={() => {
-          setShowBulkDocModal(false);
-          setSelectedCases([]);
-        }}
+        onClose={() => setShowBulkDocModal(false)}
       />
 
       {/* Click outside to close action menu */}

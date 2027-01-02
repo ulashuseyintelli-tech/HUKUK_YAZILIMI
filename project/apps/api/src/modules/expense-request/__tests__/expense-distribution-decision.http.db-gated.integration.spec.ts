@@ -24,6 +24,8 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 import { SYSTEM_EXPENSE_REQUESTER } from '../expense-request.service';
+import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * O-7 — Masraf DAĞITIM kararı (POST /expense-requests/:id/{approve,reject}): öz-onay, onaycı yeterliliği ve eşzamanlılık.
@@ -128,12 +130,17 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
     await account('TALEP_IKINCI', 'USER', { lawyer: { rank: 'PARTNER', tckn: TCKN_P1 } }); // AYNI kişinin ikinci hesabı
     await account('ORTAK_A', 'USER', { lawyer: { rank: 'PARTNER', tckn: TCKN_P2 } });
     await account('ORTAK_B', 'USER', { lawyer: { rank: 'PARTNER', tckn: TCKN_P3 } });
-    await account('DELEGE', 'USER', { lawyer: { rank: 'LAWYER', delegate: true } });
+    await account('DELEGE', 'USER', { lawyer: { rank: 'LAWYER', delegate: true, tckn: syntheticTckn(4) } });
+    await account('KARTSIZ_TCKN', 'USER', { lawyer: { rank: 'PARTNER' } }); // kartında TCKN yok: kişi kimliği kanıtsız
     await account('AVUKAT', 'USER', { lawyer: { rank: 'LAWYER' } });
     await account('YONETICI', 'USER', { lawyer: { rank: 'MANAGER' } });
     await account('PERSONEL', 'USER', { staff: true });
     await account('IZLEYICI', 'VIEWER');
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'O7 müvekkil', displayName: 'O7 müvekkil' } })).id;
+    // Soru 17 (B): karar yetkisi ölçülen her hesap bu müvekkili görür; ret böylece yalnız yetki, kimlik ya da öz-onay kuralından doğar.
+    for (const key of ['ADMIN', 'TALEP', 'TALEP_IKINCI', 'ORTAK_A', 'ORTAK_B', 'DELEGE', 'KARTSIZ_TCKN', 'AVUKAT', 'YONETICI', 'PERSONEL', 'IZLEYICI']) {
+      await grantClientFinance(prisma, tenantId, ids[key], clientId);
+    }
     const res = await postAs(ids.ADMIN, '/cases', {
       fileNumber: `CI-O7-${suffix}`,
       type: 'GENERAL_EXECUTION',
@@ -146,6 +153,7 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
     expect(res.status).toBe(201);
     caseId = res.body.id as string;
   });
+  beforeEach(() => authority('ORTAK_A', 'ORTAK_B'));
 
   afterAll(async () => {
     await app?.close();
@@ -154,6 +162,11 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
     await prisma.$disconnect();
   });
 
+  /** Soru 51 (B): onayı yalnız mali yetki sahibi ya da ikinci mali yetkili verir; test kimin olduğunu adıyla seçer. */
+  const authority = async (manager: string, second: string) => {
+    await appointFinanceManager(prisma, tenantId, ids[manager]);
+    await appointSecondFinanceApprover(prisma, tenantId, ids[second]);
+  };
   const http = () => request(app.getHttpServer());
   function postAs(userId: string, path: string, body?: object) {
     const req = http().post(path).set('x-test-user-id', userId);
@@ -186,6 +199,7 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
 
   describe('öz-onay (kişi düzeyi)', () => {
     it('talep eden kendi talebini onaylayamaz ve reddedemez (400 SELF_APPROVAL_FORBIDDEN); yazım yok', async () => {
+      await authority('TALEP', 'ORTAK_B'); // mali onay hakkı olsa da kendi talebi
       const id = await makeRow();
       for (const res of [await approve('TALEP', id), await reject('TALEP', id)]) {
         expect({ status: res.status, code: res.body?.code }).toEqual({ status: 400, code: 'SELF_APPROVAL_FORBIDDEN' });
@@ -194,6 +208,7 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
     });
 
     it('aynı kişinin İKİNCİ hesabı (aynı karttaki TCKN) da karar veremez; yazım yok', async () => {
+      await authority('TALEP_IKINCI', 'ORTAK_B');
       const id = await makeRow();
       for (const res of [await approve('TALEP_IKINCI', id), await reject('TALEP_IKINCI', id)]) {
         expect({ status: res.status, code: res.body?.code }).toEqual({ status: 400, code: 'SELF_APPROVAL_FORBIDDEN' });
@@ -202,6 +217,7 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
     });
 
     it('ELLE oluşturulan talep istisnaya giremez: HTTP ile açılan talebin talep edeni oturum sahibidir ve kendi kararı reddedilir', async () => {
+      await authority('TALEP', 'ORTAK_B');
       const created = await postAs(ids.TALEP, '/expense-requests', {
         idempotencyKey: randomUUID(), caseId, clientId, items: [{ type: 'BASVURMA_HARCI', description: 'O7 elle talep', amount: 120 }],
       });
@@ -246,12 +262,55 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
 
   describe('sunucunun ürettiği (system) talep — owner D1-A', () => {
     it('yetkili onaycı karar verebilir (kişi karşılaştırması yok); yetkisiz aktör yine 403', async () => {
+      await authority('TALEP', 'ORTAK_B');
       const id = await makeRow({ createdById: SYSTEM_EXPENSE_REQUESTER });
       const denied = await approve('ADMIN', id);
       expect({ status: denied.status, code: denied.body?.code }).toEqual({ status: 403, code: 'EXPENSE_APPROVER_NOT_ELIGIBLE' });
       expect(await snapshot(id)).toMatchObject(pending);
       expect((await approve('TALEP', id)).status).toBe(201);
       expect(await snapshot(id)).toMatchObject({ approval: 'APPROVED', approvedById: ids.TALEP, decisions: [{ action: 'APPROVAL_GRANTED', userId: ids.TALEP }] });
+    });
+  });
+
+  describe('kişi kimliği kanıtı (R06 / S34, EK-B2)', () => {
+    const outcome = (res: request.Response) => [res.status, res.body?.code, res.body?.unproven];
+    it('kartında TCKN olmayan onaycı onaylayamaz ve reddedemez; sistem talebinde de; talep bekler', async () => {
+      for (const createdById of [ids.TALEP, SYSTEM_EXPENSE_REQUESTER]) {
+        const id = await makeRow({ createdById });
+        // Soru 51 (B): kimliği kanıtsız kişi mali onay hakkı taşıyamaz; onay bu yüzden daha erken reddedilir. Ret (geri çevirme) kimlik kanıtı ister.
+        expect(outcome(await approve('KARTSIZ_TCKN', id))).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED', undefined]);
+        expect(outcome(await reject('KARTSIZ_TCKN', id))).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN', ['APPROVER']]);
+        // Hak yazılmış olsa bile kart ve TCKN kanıtı yoksa ikinci mali yetkili sayılmaz: kimse onaylayamaz.
+        await authority('ORTAK_A', 'KARTSIZ_TCKN');
+        expect(outcome(await approve('KARTSIZ_TCKN', id))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING', undefined]);
+        await authority('ORTAK_A', 'ORTAK_B');
+        expect(await snapshot(id)).toMatchObject(pending);
+      }
+    });
+
+    it('mali onay hakkı olmayan yetkili onaycı onaylayamaz (403), talebi geri çevirebilir (owner kararı 27.12.2026, soru 51-B)', async () => {
+      const id = await makeRow();
+      expect(outcome(await approve('DELEGE', id))).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED', undefined]);
+      expect(await snapshot(id)).toMatchObject(pending);
+      expect((await reject('DELEGE', id)).status).toBe(201);
+    });
+
+    it('kimliği kanıtsız kişinin talebi, kişi aynı mı farklı mı bilinemeyeceği için karara bağlanmaz; kart tamamlanınca aynı talep açılır', async () => {
+      const id = await makeRow({ createdById: ids.ADMIN });
+      for (const res of [await approve('ORTAK_A', id), await reject('ORTAK_A', id)]) {
+        expect(outcome(res)).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN', ['REQUESTER']]);
+      }
+      expect(await snapshot(id)).toMatchObject(pending);
+      const card = await prisma.staffMember.create({
+        data: { tenantId, userId: ids.ADMIN, firstName: 'Sentetik', lastName: 'O7', staffType: 'SEKRETER', tckn: TCKN_P2 },
+      });
+      try {
+        expect(outcome(await approve('ORTAK_A', id))).toEqual([400, 'SELF_APPROVAL_FORBIDDEN', undefined]); // aynı kişinin öteki hesabı
+        expect((await approve('ORTAK_B', id)).status).toBe(201);
+        expect(await snapshot(id)).toMatchObject({ approval: 'APPROVED', approvedById: ids.ORTAK_B });
+      } finally {
+        await prisma.staffMember.delete({ where: { id: card.id } });
+      }
     });
   });
 
@@ -282,6 +341,7 @@ describeWithDisposableDb('O-7 masraf dağıtım kararı — öz-onay, yeterlilik
       expect(await snapshot(id)).toEqual(after);
       const reverse = await reject('ORTAK_B', id);
       expect({ status: reverse.status, message: String(reverse.body?.message) }).toMatchObject({ status: 400, message: expect.stringContaining('Yalnız PENDING_APPROVAL') });
+      await authority('TALEP', 'ORTAK_B');
       const self = await approve('TALEP', id);
       expect({ status: self.status, code: self.body?.code }).toEqual({ status: 400, code: 'SELF_APPROVAL_FORBIDDEN' });
       const ineligible = await approve('PERSONEL', id);

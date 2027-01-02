@@ -19,6 +19,7 @@ import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { revokeApprovalDelegationsInTx } from '../approval-delegation-policy';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalService } from '../office-approval.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Approval delegation requires TEST_DATABASE_URL in CI.');
@@ -75,6 +76,7 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     await app?.close();
     const where = { tenantId: { in: tenants } };
     await db.approvalDelegation.deleteMany({ where });
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.expenseRequest.deleteMany({ where });
@@ -94,6 +96,8 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Sentetik' } });
     const { id: caseId } = await db.case.create({ data: { tenantId, fileNumber: tenantId, type: 'GENERAL_EXECUTION' } });
+    const { id: clientId } = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'F05' } });
+    await db.caseClient.create({ data: { caseId, clientId } });
     async function actor(tckn: string | null, lawyerRank: LawyerRank = 'LAWYER', role: 'USER' | 'VIEWER' = 'USER') {
       const { id: userId } = await db.user.create({
         data: { tenantId, role, name: 'Test', surname: 'F05', email: randomUUID() + '@example.test' },
@@ -108,12 +112,14 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
     const requester = await actor(C);
     const lawyers = await db.lawyer.findMany({ where: { tenantId }, select: { id: true } });
     await db.caseLawyer.createMany({ data: lawyers.map(l => ({ lawyerId: l.id, caseId })) });
-    const pending = (actionCode = change, targetType = 'LegalCase', requesterUserId = requester, targetRef = caseId) =>
+    const pending = (actionCode = change, targetType = 'LegalCase', requesterUserId = requester, targetRef = caseId, intent: object = {}) =>
       approvals.createPendingRequest({
-        tenantId, actionCode, targetType, targetRef, requesterUserId, savedIntent: { status: 'ISLEMDE' },
+        tenantId, actionCode, targetType, targetRef, requesterUserId, savedIntent: { status: 'ISLEMDE', ...intent },
         idempotencyKey: randomUUID(),
       });
-    return { tenantId, officeId, caseId, actor, owner, delegate, requester, pending };
+    // Soru 17-B: üç kişi de bu müvekkilde mali izinlidir; ret yetkiden ve devirden gelir.
+    for (const userId of [owner, delegate, requester]) await grantClientFinance(db, tenantId, userId, clientId);
+    return { tenantId, officeId, caseId, clientId, actor, owner, delegate, requester, pending };
   }
 
   it('JWT zorunludur; yetkili kullanıcının devir listesi başlangıçta boştur', async () => {
@@ -224,15 +230,16 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
   });
 
   it('liste, detay, sayı ve karar aynı kapsamı kullanır; dosya işlemi yürütülmez, karar dayanağı kaydedilir', async () => {
-    const { owner, delegate, requester, pending, tenantId, caseId } = await fixture();
+    const { owner, delegate, requester, pending, tenantId, caseId, clientId } = await fixture();
     const req = await pending();
     expect(req).toMatchObject({ independentApproverCount: 1 });
     expect((await get(delegate, inbox)).status).toBe(403);
     expect((await get(delegate, detail(req.id))).status).toBe(404);
     const id = await delegateTo(owner, delegate);
+    const { id: expenseId } = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: requester, totalAmount: 1 } });
     const hidden = [
-      await pending(change, 'ExpenseRequest'), await pending(send, 'ExpenseRequest'),
-      await pending('CLIENT_PAYOUT_POST', 'CLIENT_PAYOUT_REQUEST'),
+      await pending(change, 'ExpenseRequest', requester, expenseId), await pending(send, 'ExpenseRequest'),
+      await pending('CLIENT_PAYOUT_POST', 'CLIENT_PAYOUT_REQUEST', requester, caseId, { caseId }),
       await pending('CLIENT_FINANCIAL_DISCLOSURE_APPROVE', 'ClientFinancialDisclosureVersion'),
       await pending('FINANCIAL_CASE_CLOSE'), await pending('CLAIM_ITEM_HIGH_IMPACT_CHANGE'),
     ];
@@ -283,9 +290,8 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
   });
 
   it('masrafı oluşturanın diğer hesabı devreden veya devralansa karar verilemez', async () => {
-    const { owner, delegate, actor, requester, tenantId, caseId } = await fixture();
-    const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'F05' } });
-    await db.caseClient.create({ data: { caseId, clientId: client.id } });
+    const { owner, delegate, actor, requester, tenantId, caseId, clientId } = await fixture();
+    const client = { id: clientId };
     await delegateTo(owner, delegate, [send]);
     for (const createdById of [await actor(A), await actor(B)]) {
       const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId: client.id, createdById, totalAmount: 1 } });
@@ -300,9 +306,8 @@ describeDb('F05 süreli onay devri — gerçek JWT, Nest ve PostgreSQL', () => {
   });
 
   it('masrafın güncel bağı ve kayıtlı niyeti uyuşmadığında devralan göremez veya karar veremez', async () => {
-    const { owner, delegate, requester, tenantId, caseId } = await fixture();
-    const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'F05' } });
-    await db.caseClient.create({ data: { caseId, clientId: client.id } });
+    const { owner, delegate, requester, tenantId, caseId, clientId } = await fixture();
+    const client = { id: clientId };
     await delegateTo(owner, delegate, [send]);
     const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId: client.id, createdById: requester, totalAmount: 1 } });
     const intent = { version: 'EXPENSE_SEND_V1', expenseRequestId: expense.id, caseId, clientId: client.id, contentHash: 'a'.repeat(64) };

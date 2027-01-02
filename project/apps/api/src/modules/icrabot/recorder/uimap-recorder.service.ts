@@ -20,6 +20,7 @@
 
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { clickTestUnavailable } from './selector-health.service';
 import { SelectorScoringService } from './selector-scoring.service';
 import * as crypto from 'crypto';
 
@@ -272,31 +273,9 @@ export class UiMapRecorderService {
       finalSelector = alternatives[altIndex];
     }
 
-    // v35: Auto click-test before approve (skip for table_column)
-    let testResult: { ok: boolean; error: string | null } | undefined;
-    if (autoTest && recording.selectorKind !== 'table_column') {
-      // MVP: Simulated click test (production'da Playwright ile gerçek test)
-      testResult = { ok: true, error: null };
-      
-      // Log the test
-      await this.prisma.selectorHealthLog.create({
-        data: {
-          tenantId,
-          selectorKey: finalSelector,
-          success: testResult.ok,
-          errorMessage: testResult.error,
-        },
-      });
-
-      // If test fails and force is not set, reject approval
-      if (!testResult.ok && !force) {
-        throw new BadRequestException({
-          code: 'CLICK_TEST_FAILED',
-          message: 'Click test başarısız. force=true ile zorla onaylayabilirsiniz.',
-          testResult,
-        });
-      }
-    }
+    // v35: onaydan önce tıklama testi istenir (tablo sütununda istenmez). Test yapılamıyorken kayıt test edilmiş gibi onaylanmaz;
+    // yalnız açık istekle (force ya da autoTest=false) ve test sonucu yazılmadan onaylanır.
+    if (autoTest && !force && recording.selectorKind !== 'table_column') throw clickTestUnavailable();
 
     // Mark as approved with selected selector
     await this.prisma.icrabotUiMapRecording.update({
@@ -351,7 +330,6 @@ export class UiMapRecorderService {
       section: finalSection,
       selector: finalSelector,
       bundleId: bundle.id,
-      testResult,
     };
   }
 

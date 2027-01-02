@@ -11,6 +11,15 @@ const ACTION_LABELS: Record<string, string> = {
   CLIENT_PAYOUT_POST: "Müvekkile ödeme",
   CLIENT_FINANCIAL_DISCLOSURE_APPROVE: "Müvekkile mali bildirim onayı",
   EXPENSE_REQUEST_SEND: "Masraf talebinin müvekkile gönderilmesi",
+  EXPENSE_PAYMENT_CORRECTION: "Hatalı masraf ödemesinin düzeltilmesi",
+  BALANCE_LEDGER_OWNER_ASSIGNMENT: "Avans hareketinin müvekkilini belirleme",
+  ADVANCE_BALANCE_DIFFERENCE: "Avans bakiyesi farkının düzeltilmesi",
+  ADVANCE_OFFSET_SPLIT: "Avans mahsubunun ayrılması",
+  UNOWNED_EXPENSE_RECORD: "Sahibi bekleyen gider kaydı",
+  OFFICE_LOSS_RECORD: "Büro zararı kaydı",
+  UNOWNED_EXPENSE_TRANSFER: "Sahibi bekleyen giderin aktarımı",
+  MANUAL_JOURNAL_ENTRY: "Elle muhasebe fişi",
+  JOURNAL_ENTRY_REVERSAL: "Elle muhasebe fişinin ters kaydı",
 };
 
 /** Aynı eylem kodu altında kayıtlı niyetin işlem türüne göre daha dar ad (yalnız tanınan sürüm). */
@@ -29,6 +38,13 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   CLIENT_PAYOUT_REQUEST: "Müvekkile ödeme talebi",
   ClientFinancialDisclosureVersion: "Mali bildirim sürümü",
   ExpenseRequest: "Masraf talebi",
+  EXPENSE_PAYMENT: "Masraf ödemesi",
+  BALANCE_LEDGER: "Masraf avansı hareketi",
+  CASE_BALANCE: "Dosyanın masraf avansı hesabı",
+  UNOWNED_EXPENSE_CASE: "Müvekkili kalmamış dosya",
+  UNOWNED_EXPENSE: "Sahibi bekleyen gider",
+  MANUAL_JOURNAL_ENTRY_DRAFT: "Yeni muhasebe fişi",
+  ACCOUNTING_JOURNAL_ENTRY: "Muhasebe fişi",
 };
 
 const EXECUTION_STATUS_LABELS: Record<string, string> = {
@@ -66,6 +82,7 @@ export function executionStatusLabel(executionStatus: string, actionCode = ""): 
  */
 const FIXED_REASON_LABELS: Record<string, string> = {
   "ClaimItem high-impact update requires K4 four-eyes approval.": "Yüksek etkili alacak kalemi değişikliği; iki kişi onayı gerekir.",
+  "Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.": "Onaylı tahsilatın iptali; iki kişi onayı gerekir.",
   "ClaimItem delete/cancel requires K4 four-eyes approval.": "Alacak kalemi iptali; iki kişi onayı gerekir.",
 };
 

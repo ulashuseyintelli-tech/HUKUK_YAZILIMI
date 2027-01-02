@@ -42,6 +42,12 @@ describe("Onay Kutusu özeti — dosya kalemi talebi", () => {
     expect(result.impactNotes?.join(" ")).toContain("Onaylanana kadar kalem dosyada yoktur");
   });
 
+  it("aylık nafaka: hangi ay olduğu okunur; bozuk anahtar özetlenmez", () => {
+    const due = { type: "PRINCIPAL", amount: 777.43, dueDate: "2026-01-05", currency: "TRY" };
+    expect(pairs(getApprovalSummary(ACTION, create({ ...due, nafakaPeriodKey: "ISTIRAK:1. çocuk:2026-01" })))).toContainEqual(["Nafaka ayı", "Ocak 2026"]);
+    expect(getApprovalSummary(ACTION, create({ ...due, nafakaPeriodKey: "ISTIRAK" })).kind).not.toBe("summary");
+  });
+
   it("değişiklik: değişen alan önce → sonra yazılır; onaya tabi alan uyarı tonundadır; açıklayıcı alan yalnız yeni değerle", () => {
     const result = getApprovalSummary(ACTION, update({ type: "KIRA", description: "Sentetik kira alacağı" }, ["type"]));
     expect(result.kind).toBe("summary");

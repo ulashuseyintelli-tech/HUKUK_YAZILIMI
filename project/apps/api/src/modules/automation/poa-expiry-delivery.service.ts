@@ -569,7 +569,7 @@ export class PoaExpiryDeliveryService {
     const daysLeft = Math.max(0, Math.ceil((validUntil.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
     const clientName = this.escapeHtml(poa?.client?.displayName || "Müvekkil");
     const recipientName = this.escapeHtml(recipient.displayName);
-    const date = validUntil.toLocaleDateString("tr-TR");
+    const date = validUntil.toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul' });
     return `
       <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; line-height: 1.5; color: #111827;">
         <h2 style="color: #b45309;">Vekalet süresi uyarısı</h2>

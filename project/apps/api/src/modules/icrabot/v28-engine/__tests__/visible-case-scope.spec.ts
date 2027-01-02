@@ -83,14 +83,14 @@ describe('K-EK-09 — kullanıcı kapsamının çözülmesi', () => {
     if (before === undefined) delete process.env[FLAG];
     else process.env[FLAG] = before;
   });
-  const user = { id: 'u1', tenantId: 't1' };
+  const user = { id: 'u1', tenantId: 't1' }; // kapsam kişiyi de taşır: tahsilat bilgisi mali izne bağlı (soru 61-A)
 
   it('bayrak kapalı: kapsam yalnız kiracı; aday kimlik ve görünürlük sorgusu yapılmaz', async () => {
     delete process.env[FLAG];
     const visibleCaseIds = jest.fn();
     const candidates = jest.fn();
-    expect(await caseVisibility({ visibleCaseIds } as any, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1' });
-    expect(await caseVisibility(undefined, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1' });
+    expect(await caseVisibility({ visibleCaseIds } as any, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1', actorUserId: 'u1' });
+    expect(await caseVisibility(undefined, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1', actorUserId: 'u1' });
     expect([visibleCaseIds.mock.calls.length, candidates.mock.calls.length]).toEqual([0, 0]);
   });
 
@@ -98,11 +98,11 @@ describe('K-EK-09 — kullanıcı kapsamının çözülmesi', () => {
     process.env[FLAG] = 'true';
     const visibleCaseIds = jest.fn(async () => new Set(['c1']) as Set<string> | null);
     const candidates = jest.fn(async () => ['c1', 'c9', null]);
-    expect(await caseVisibility({ visibleCaseIds } as any, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1', visibleCaseIds: new Set(['c1']) });
-    expect(candidates).toHaveBeenCalledWith({ kind: 'tenant', tenantId: 't1' });
+    expect(await caseVisibility({ visibleCaseIds } as any, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1', actorUserId: 'u1', visibleCaseIds: new Set(['c1']) });
+    expect(candidates).toHaveBeenCalledWith({ kind: 'tenant', tenantId: 't1', actorUserId: 'u1' });
     expect(visibleCaseIds).toHaveBeenCalledWith('t1', 'u1', ['c1', 'c9', null]);
     visibleCaseIds.mockResolvedValueOnce(null);
-    expect(await caseVisibility({ visibleCaseIds } as any, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1' });
+    expect(await caseVisibility({ visibleCaseIds } as any, user, candidates)).toEqual({ kind: 'tenant', tenantId: 't1', actorUserId: 'u1' });
   });
 
   it('bayrak açık + kapsam servisi yok → 403; kiracısız kullanıcı kapsam üretemez', async () => {

@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, Injectable, NotFoundException } 
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 import { lockExpenseRequest } from '../expense-request/expense-request-lock';
 import { capacityFromUser, isOfficeAdminCapacity } from '../policy-engine/effective-permission-mapping';
 import {
@@ -116,14 +117,16 @@ export class ExpenseSendClosureService {
     }
   }
 
-  /** Dosyaya bağlı olmayan kullanıcı ve başka büro, var olmayan taleple aynı yanıtı alır. */
+  /** Dosyaya bağlı olmayan kullanıcı, müvekkil kartını göremeyen kişi (görüntüleyici) ve başka büro, var olmayan taleple aynı yanıtı alır. */
   private async assertInScope(db: Prisma.TransactionClient, tenantId: string, actorUserId: string, id: string): Promise<void> {
     const request = await db.expenseRequest.findFirst({ where: { id, tenantId }, select: { clientId: true, caseId: true } });
     const missing = () => new NotFoundException('Masraf talebi bulunamadı');
     if (!request) throw missing();
     await assertClientObjectScope(db, tenantId, actorUserId, request.clientId, request.caseId).catch((error: unknown) => {
-      throw error instanceof NotFoundException ? missing() : error;
+      throw error instanceof NotFoundException || error instanceof ForbiddenException ? missing() : error;
     });
+    // Soru 17 (B): gönderimin varlığı da müvekkilin mali bilgisidir.
+    if (await isClientFinanceHidden(db, tenantId, actorUserId, { clientIds: [request.clientId] })) throw missing();
   }
 
   private async mayClose(db: Prisma.TransactionClient, tenantId: string, actorUserId: string): Promise<boolean> {

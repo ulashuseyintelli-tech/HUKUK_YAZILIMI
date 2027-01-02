@@ -1,8 +1,12 @@
 "use client";
 
+import { NafakaMonthsDialog } from "@/components/claim-item/NafakaMonthsForm";
+import { isNafakaCase } from "@/lib/nafaka-months";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { isAllocationHeldCollection } from "@/lib/collection-allocation-hold";
+import { isAllocationHeldCollection, isPaymentRatePendingCollection } from "@/lib/collection-allocation-hold";
 import { deriveFinanceSourceStatus, financeSourceContextKey } from "@/lib/operation-deck-finance-sources";
+import { isClientFinanceDenied, RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
+import { FxClaimCard } from "@/components/case/FxClaimCard";
 import { recordCurrencySuffix, sharedRecordCurrency } from "@/lib/record-currency-display";
 import { statusApprovalPendingMessage } from "@/lib/guarded-edge";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
@@ -48,6 +52,8 @@ import {
 } from "lucide-react";
 import { api, DebtorListItemDTO, DebtorsSummaryDTO, CollectionDispositionDTO, PostCollectionDispositionLineDTO, GenerateDistributionRecommendationDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { useCaseTaskCreateDenied } from "@/lib/case-task-create-permission";
+import { recordedPrincipal } from "@/lib/fx-claim";
 import { caseStaffEditFields, buildCaseStaffPatch, type CaseStaffEditFields } from "@/lib/case-staff-edit";
 import { buildCaseLawyerPatch, caseAssignmentSaveErrorMessage, caseTeamMembershipErrorMessage, type CaseLawyerEditState } from "@/lib/case-lawyer-edit";
 import {
@@ -64,20 +70,21 @@ import { LegalResponsibleDrawerAction } from "@/components/case/legal-responsibl
 import { useAuth } from "@/lib/auth-context";
 import { PaymentInstructionModal } from "@/components/payment/PaymentInstructionModal";
 import { ExpenseRequestModal, BalanceWidget } from "@/components/expense";
+import { ManualJournalSection } from "@/components/client-accounting/ManualJournalSection";
+import { UnownedExpenseSection } from "@/components/client-accounting/UnownedExpenseSection";
 import { SendMessageModal } from "@/components/message/SendMessageModal";
 import { DebtorsSummaryBar, DebtorRow, ServiceStatusBadge, AlertBadge, DebtorDetailDrawer } from "@/components/debtor";
 import { UyapExportButton } from "@/components/uyap-export/UyapExportButton";
-import { DueModal, CollectionModal, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
+import { DueModal, CollectionModal, SecurityDepositPanel, HesapOzetiPanel, BalanceShadowDiffPanel } from "@/components/finance";
 import { dueApprovalNotice, dueBlockNotice } from "@/components/finance/DueModal";
-import { FaizDokumuPanel } from "@/components/interest";
 import { OperationDeck } from "@/components/case-detail";
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from "@/lib/iik78-inactivity";
+import { reviewSubmittedNotice } from "@/lib/task-review";
 import { CaseTaskCancelModal, CaseTaskCreateModal } from "@/components/case-detail/CaseTaskCreateModal";
 import {
   CASE_TASK_MAX_PAGES,
   CASE_TASK_OPEN_STATUSES,
   CASE_TASK_PAGE_SIZE,
-  CASE_TASK_REVIEW_SUBMITTED_TEXT,
   taskRowToDeckTask,
   taskRowsFromListResponse,
   type CaseDeckTask,
@@ -88,8 +95,16 @@ import { IntelStatementSection } from "@/components/case/IntelStatementSection";
 import { ClientApprovalLedgerCard } from "@/components/case/ClientApprovalLedgerCard";
 import { ClaimItemPanel } from "@/components/claim-item";
 import { HacizHistoryCard } from "@/components/case/HacizHistoryCard";
+import { SeizureLetterCard } from "@/components/case/SeizureLetterCard";
+import { ThirdPartyCard } from "@/components/case/ThirdPartyCard";
 import { TebligatCard } from "@/components/case/TebligatCard";
 import { PreHacizRiskCard } from "@/components/case/PreHacizRiskCard";
+import { CaseLimitationWarnings } from "@/components/case/CaseLimitationWarnings";
+import { CaseBasisDocumentCard } from "@/components/case/CaseBasisDocumentCard";
+import { CasePledgeCard } from "@/components/case/CasePledgeCard";
+import { CASE_SECTIONS } from "@/lib/engine-reason-guide";
+import { CaseOutputDisputeCard } from "@/components/case/CaseOutputDisputeCard";
+import { PendingTextPreview } from "@/components/case/PendingTextPreview";
 import { ResponsiblePersonPicker } from "@/components/case/responsible-person-picker";
 import {
   getBalanceShadowDisplayDate,
@@ -132,6 +147,13 @@ interface CaseDetail {
   caseDate: string;
   principalAmount?: number;
   currency?: string;
+  // Döviz talebi (K-20); boş alan "belirlenmedi" gösterilir
+  fxClaimForm?: string | null;
+  exchangeDate?: string | null;
+  fxRateType?: string | null;
+  fxRate?: string | number | null;
+  fxRateSource?: string | null;
+  fxTlEquivalent?: string | number | null;
   uyapBirimKodu?: string;
   createdAt: string;
   workflowStage?: string;
@@ -189,6 +211,8 @@ interface CaseDetail {
   debtors: {
     id: string;
     role: string;
+    lifecycleStatus?: string;
+    debtorLawyerName?: string | null;
     debtor: {
       id: string;
       name: string;
@@ -842,6 +866,8 @@ export default function CaseDetailPage() {
     byCurrency: Record<string, { totalClaim: number; totalCollected: number; totalExpense: number; expenseCollected: number; includesSharedCase: boolean }>;
     /** Y-4: en az bir dosyanın masrafı kullanıcının masraf kapsamı dışında → masraf toplamı yazılmaz. */
     expenseHidden: boolean;
+    /** Soru 61: en az bir dosyanın tahsilatı görüntüleyene kapalı → tahsilat toplamı ve oranı yazılmaz. */
+    recoveryHidden: boolean;
     totalReceivable: number;
     totalCollected: number;
     totalExpense: number;
@@ -900,6 +926,10 @@ export default function CaseDetailPage() {
   
   // Borçlu Drawer State
   const [debtorDrawerOpen, setDebtorDrawerOpen] = useState(false);
+  // Kayıttan sonra fetchCase sayfayı yükleme ekranına alır ve çekmece yeniden kurulur; kayıt iletisi bu yüzden burada durur.
+  const [savedDateConflict, setSavedDateConflict] = useState<string | null>(null);
+  /** Borçlu kartında kayıt yapılınca açık Tebligat bölümü yeniden okunur. */
+  const [tebligatRefreshKey, setTebligatRefreshKey] = useState(0);
   const [selectedDebtor, setSelectedDebtor] = useState<{
     caseDebtorId: string;
     debtorId: string;
@@ -977,12 +1007,22 @@ export default function CaseDetailPage() {
   const financeFetchTokenRef = useRef(0);
   const [financeAttemptKey, setFinanceAttemptKey] = useState<string | null>(null);
   const [financeLoadedKey, setFinanceLoadedKey] = useState<string | null>(null);
+  // Soru 61: tahsilat izin nedeniyle reddedildi; "ödeme yok" ya da okuma hatası DEĞİLDİR, alacak kalemleri okunmaya devam eder.
+  const [collectionsDenied, setCollectionsDenied] = useState(false);
   const [financialSummaryRefreshKey, setFinancialSummaryRefreshKey] = useState(0);
   
   // Due Modal State
   const [dueModalOpen, setDueModalOpen] = useState(false);
+  const [nafakaMonthsOpen, setNafakaMonthsOpen] = useState(false);
   // PR-5a: kanonik ClaimItem paneli collapsible + lazy (yalnız açılınca mount → GET /claim-items).
   const [showCanonicalClaims, setShowCanonicalClaims] = useState(false);
+  // Hesap Özeti'ndeki yönlendirme bu bölüme gelince kapalı bölüm açılır
+  useEffect(() => {
+    const ac = () => { if (window.location.hash === `#${CASE_SECTIONS.KALEMLER}`) setShowCanonicalClaims(true); };
+    ac();
+    window.addEventListener("hashchange", ac);
+    return () => window.removeEventListener("hashchange", ac);
+  }, []);
   const [editingDue, setEditingDue] = useState<any>(null);
   
   // Doküman İndirme State
@@ -1024,6 +1064,7 @@ export default function CaseDetailPage() {
   const [caseTasksLoadError, setCaseTasksLoadError] = useState<string | null>(null);
   const [caseTasksIncomplete, setCaseTasksIncomplete] = useState<"truncated" | "invalid" | null>(null);
   const [taskCreateScope, setTaskCreateScope] = useState<string | null>(null);
+  const caseTaskCreateDenied = useCaseTaskCreateDenied(taskActorId);
   const [cancelTaskId, setCancelTaskId] = useState<string | null>(null);
   const cancelTask = caseTasks.find(task => task.id === cancelTaskId && task.canCancel);
 
@@ -1152,7 +1193,7 @@ export default function CaseDetailPage() {
       setEditingCaseDate(false);
     } catch (error) {
       console.error("Takip tarihi güncellenemedi:", error);
-      alert("Takip tarihi güncellenirken bir hata oluştu");
+      alert(toActionErrorMessage(error, "Takip tarihi güncellenemedi."));
     } finally {
       setSavingCaseDate(false);
     }
@@ -1275,11 +1316,15 @@ export default function CaseDetailPage() {
       setFinanceAttemptKey(contextKey);
       const [duesRes, collectionsRes] = await Promise.all([
         api.getCaseDues(params.id as string),
-        api.getCaseCollections(params.id as string),
+        api.getCaseCollections(params.id as string).catch((error: unknown) => {
+          if (isClientFinanceDenied(error)) return null;
+          throw error;
+        }),
         fetchDispositions(),
       ]);
       if (!isMountedRef.current || token !== financeFetchTokenRef.current) return; // bayat/unmount
       setDues(duesRes || []);
+      setCollectionsDenied(collectionsRes === null);
       setCollections(collectionsRes || []);
       setFinanceLoadedKey(contextKey);
     } catch (error) {
@@ -1492,13 +1537,15 @@ export default function CaseDetailPage() {
 
   // Operasyon Masası "Finans" sekmesinin iki bağlı kaynağı AYRI durum taşır: biri okunmuşken diğeri okunmamış olabilir.
   // İlk okuma bitmeden READY denmez (bayraklar `false` başlar; "henüz okunmadı" ile "okundu, boş" bu türetmeyle ayrılır).
-  const collectionsSourceStatus = deriveFinanceSourceStatus({
+  const collectionsReadStatus = deriveFinanceSourceStatus({
     contextKey: financeContextKey,
     loadedKey: financeLoadedKey,
     attemptKey: financeAttemptKey,
     loading: loadingFinance,
     failed: financeLoadError !== null,
   });
+  const recoveryDenied = collectionsDenied && financeLoadedKey === financeContextKey;
+  const collectionsSourceStatus = recoveryDenied && collectionsReadStatus !== "LOADING" ? "DENIED" : collectionsReadStatus;
   const expenseRequestsSourceStatus = deriveFinanceSourceStatus({
     contextKey: financeContextKey,
     loadedKey: expenseThreeViewLoadedKey,
@@ -1521,6 +1568,8 @@ export default function CaseDetailPage() {
 
     const confirmMessage = isPostedCollection(collection)
       ? "Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
+      : collection?.accountingDispositionHidden
+      ? "Müvekkil mali bilgisini görme izniniz olmadığı için bu tahsilatın dağıtım durumu gösterilmiyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
       : "Bu tahsilatı iptal etmek istediğinize emin misiniz?";
 
     if (!confirm(confirmMessage)) return;
@@ -1935,11 +1984,16 @@ export default function CaseDetailPage() {
       // hiçbir para biriminde sayı yazılmaz, yerine "—" ve neden gösterilir.
       const expenseHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.expenseTotals === null);
 
+      const recoveryHidden = cases.some((c: any) => isPrimaryClientCase(c) && c.recoveryHidden === true);
+
       cases.forEach((c: any) => {
         if (!isPrimaryClientCase(c)) return;
         const currency = c.currency || 'TRY';
         const caseStats = statsOf(currency);
-        caseStats.totalClaim += Number(c.totalClaim) || Number(c.principalAmount) || 0;
+        // Alacak da kendi para biriminde toplanır; `claimTotals` taşımayan eski yanıt biçiminde tek toplam okunur.
+        const claimLines: Array<{ currency: string; total: unknown }> = c.claimTotals
+          ?? [{ currency, total: Number(c.totalClaim) || Number(c.principalAmount) || 0 }];
+        claimLines.forEach((line) => { statsOf(line.currency).totalClaim += Number(line.total) || 0; });
         caseStats.totalCollected += Number(c.totalCollected) || 0;
         caseStats.includesSharedCase ||= hasMultipleCreditors(c);
         // B02-EK-5: masraf, talebin kendi para biriminde toplanır (dosyanın para birimine katılmaz). `expenseTotals`
@@ -1964,6 +2018,7 @@ export default function CaseDetailPage() {
         // Finansal veriler para birimine göre gruplu
         byCurrency,
         expenseHidden,
+        recoveryHidden,
         // TRY toplamları (geriye uyumluluk)
         totalReceivable: byCurrency['TRY']?.totalClaim || 0,
         totalCollected: byCurrency['TRY']?.totalCollected || 0,
@@ -2246,7 +2301,9 @@ export default function CaseDetailPage() {
       setLawyerDrawerOpen(false);
     } catch (error) {
       console.error('Profil kaydetme hatası:', error);
-      alert('Profil güncelleme başarısız');
+      const refusal = (error as { body?: { code?: string; message?: string } } | null)?.body;
+      // Mali yetki korumasının nedeni kullanıcıya yazılır; öteki hataların metni değişmedi.
+      alert(refusal?.message && ['APPROVAL_IDENTITY_PROTECTED', 'FINANCE_AUTHORITY_ACCOUNT_PROTECTED'].includes(refusal.code ?? '') ? refusal.message : 'Profil güncelleme başarısız');
     }
   };
 
@@ -2356,7 +2413,7 @@ export default function CaseDetailPage() {
   const caseDebtorLinks = caseData.debtors || [];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F1F3F6]">
+    <div className="min-h-screen flex flex-col bg-[#F1F3F6] pb-20">
 
       {caseLoadError && (
         /* WSMR-A4n: dosya ZATEN yüklüyken bir YENİLEME (mutasyon-sonrası
@@ -2406,8 +2463,8 @@ export default function CaseDetailPage() {
       
       {/* HEADER */}
       <div className="bg-white border-b px-4 py-2 flex-shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div data-testid="case-header-row" className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
             <Link href="/cases" className="text-gray-500 hover:text-gray-700"><ArrowLeft className="h-5 w-5" /></Link>
             <span className="text-sm text-gray-500">TAKİP:</span>
             <span className="font-bold text-gray-700">{caseData.fileNumber}</span>
@@ -2418,7 +2475,7 @@ export default function CaseDetailPage() {
             }`}>{caseData.caseStatus}</span>
             <span className="text-sm text-gray-500">{caseTypeShort[caseData.type] || caseData.type} • {caseData.executionPath || 'HACİZ'}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div data-testid="case-header-actions" className="flex flex-wrap items-center gap-2">
             {editMode ? (
               <>
                 <button onClick={handleCancel} className="px-3 py-1.5 text-sm border rounded hover:bg-gray-50 flex items-center gap-1"><X className="h-4 w-4" /> İptal</button>
@@ -2457,7 +2514,7 @@ export default function CaseDetailPage() {
                   onClick={() => handleDownloadDocument('xml')} 
                   disabled={downloadingDoc === 'xml'}
                   className="p-2 hover:bg-green-50 rounded text-green-700" 
-                  title="XML İndir"
+                  title="XML İndir (UYAP dosyası değildir)"
                 >
                   {downloadingDoc === 'xml' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                 </button>
@@ -2484,10 +2541,11 @@ export default function CaseDetailPage() {
 
       {/* ANA PANEL - 3 BLOK KOMPAKT */}
       <div className="bg-white border-b px-3 py-2 flex-shrink-0">
-        <div className="grid grid-cols-12 gap-2">
+        {/* Dar ekranda kartlar alt alta: yan yana sığmayan değerler komşu kartın altında kalıyordu. */}
+        <div data-testid="case-top-cards" className="grid grid-cols-1 lg:grid-cols-12 gap-2">
           
           {/* KART A: İCRA MERCİİ & ENTEGRASYON (5/12) - Bulut Mavisi */}
-          <div className="col-span-5 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="lg:col-span-5 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
             <div className="flex items-center justify-between mb-1.5 border-b pb-1">
               <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider">İcra Mercii & Entegrasyon</h4>
               <button onClick={() => setFinanceDrawerOpen(true)} className="text-blue-600 hover:text-blue-800 text-[9px] flex items-center gap-0.5">
@@ -2603,11 +2661,11 @@ export default function CaseDetailPage() {
           </div>
 
           {/* KART B: TAKİBİN YAŞAMI (3/12) - Açık Yeşil (risk durumuna göre değişir) */}
-          <div className={`col-span-3 rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${remainingDays <= 60 ? 'bg-red-50 border border-red-200' : remainingDays <= 180 ? 'bg-yellow-50 border border-yellow-200' : 'bg-[#EDF8F1] border border-[#D7EFE2]'}`}>
+          <div className={`lg:col-span-3 rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${remainingDays <= 60 ? 'bg-red-50 border border-red-200' : remainingDays <= 180 ? 'bg-yellow-50 border border-yellow-200' : 'bg-[#EDF8F1] border border-[#D7EFE2]'}`}>
             <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5 border-b pb-1">Takibin Yaşamı</h4>
             <div className="space-y-1">
               {/* Açılış tarihi - düzenlenebilir */}
-              <div className="flex items-center justify-between text-[11px]">
+              <div id={CASE_SECTIONS.TAKIP_GUNU} className="flex items-center justify-between text-[11px]">
                 <span className="text-gray-500">Açılış</span>
                 <div className="flex items-center gap-1">
                   {editingCaseDate ? (
@@ -2737,7 +2795,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* KART C: TAKİP TÜRÜ (4/12) - Bulut Mavisi */}
-          <div className="col-span-4 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="lg:col-span-4 bg-[#EEF4FB] border border-[#DCE6F2] rounded-lg p-2 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
             <h4 className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5 border-b pb-1">Takip Türü</h4>
             <div className="space-y-1 text-[11px]">
               <div className="flex items-center justify-between">
@@ -2794,7 +2852,7 @@ export default function CaseDetailPage() {
             <h4 className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Dosya Tarafları</h4>
             <Link href={`/cases/${caseData.id}/edit?tab=parties`} className="text-[10px] text-blue-600 hover:underline">Düzenle</Link>
           </div>
-          <div className="grid grid-cols-3 gap-2 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
             {/* Yetkili Avukatlar + Stj. Avukatlar + Personel */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden">
               <div className="px-2 py-1 bg-blue-50 border-b border-blue-100 flex items-center justify-between">
@@ -3081,6 +3139,11 @@ export default function CaseDetailPage() {
           </div>
         </div>
 
+        {/* Döviz talep biçimi ve kur bilgisi (yalnız dövizli dosyada) */}
+        <div id={CASE_SECTIONS.DOVIZ} className="px-3 pt-3 empty:hidden">
+          <FxClaimCard key={caseData.id} caseId={caseData.id} currency={caseData.currency} record={caseData} principal={recordedPrincipal(caseData)} onSaved={fetchCase} />
+        </div>
+
         {/* Müvekkil Bilgi Formu Linki (Faz 4.7 PR-B) — link üret/listele/iptal */}
         <div className="px-3 pt-3">
           <IntakeLinksCard
@@ -3111,22 +3174,29 @@ export default function CaseDetailPage() {
         </div>
 
         {/* ALT İÇERİK - 2 Panel */}
-        <div className="flex gap-3 p-3 min-h-[900px]">
+        <div className="flex flex-col xl:flex-row gap-3 p-3 min-h-[900px]">
           {/* SOL - Finans + Notlar */}
-          <div className="flex-1 flex flex-col overflow-hidden gap-3">
+          <div className="w-full min-w-0 xl:w-auto xl:flex-1 flex flex-col overflow-hidden gap-3">
+            <UnownedExpenseSection caseId={caseData.id} />
+            <ManualJournalSection caseId={caseData.id} />
             {/* Finans Paneli - 2 Sütun */}
             <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {/* Sol Sütun - Alacak Kalemleri */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
-                    <h4 className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri</h4>
+                    <h4 id={CASE_SECTIONS.TUTARLAR} className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri</h4>
                     <button 
                       className="text-[9px] text-blue-600 hover:text-blue-800 hover:underline"
                       onClick={() => { setEditingDue(null); setDueModalOpen(true); }}
                     >
                       + Düzenle
                     </button>
+                    {isNafakaCase(caseData) && (
+                      <button type="button" className="text-[9px] text-blue-600 hover:text-blue-800 hover:underline" onClick={() => setNafakaMonthsOpen(true)}>
+                        + Nafaka ayları
+                      </button>
+                    )}
                   </div>
                   <div className="bg-[#FAFAFB] border border-[#E5E7EB] rounded-lg p-2 min-h-[80px] max-h-[150px] overflow-y-auto">
                     {loadingFinance ? (
@@ -3244,19 +3314,23 @@ export default function CaseDetailPage() {
                 </div>
 
                 {/* Sağ Sütun - Ödemeler/Tahsilatlar */}
-                <div className="flex-1 min-w-0">
+                <div id={CASE_SECTIONS.ODEMELER} className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-[11px] font-semibold text-gray-700">Ödemeler</h4>
+                    {!recoveryDenied && (
                     <button 
                       className="text-[9px] text-green-600 hover:text-green-800 hover:underline"
                       onClick={() => { setEditingCollection(null); setCollectionModalOpen(true); }}
                     >
                       + Yeni Ödeme
                     </button>
+                    )}
                   </div>
                   <div className="bg-[#FAFAFB] border border-[#E5E7EB] rounded-lg p-2 min-h-[80px] max-h-[150px] overflow-y-auto">
                     {loadingFinance ? (
                       <p className="text-[9px] text-gray-400 text-center py-2">Yükleniyor...</p>
+                    ) : recoveryDenied ? (
+                      <p data-testid="case-payments-denied" className="text-[9px] text-gray-600 text-center py-2">{RECOVERY_HIDDEN_REASON}</p>
                     ) : financeLoadError && collections.length === 0 ? (
                       // WSMR-A4w: okuma HATASI "Henüz ödeme yok" ile AYNI UI DEGILDIR.
                       <div className="text-center py-2" role="alert">
@@ -3292,7 +3366,9 @@ export default function CaseDetailPage() {
                             : posted
                               ? 'Dağıtım kesinleşti'
                               : allocationHeld
-                                ? 'Mahsubu bekliyor (borçtan düşülmedi)'
+                                ? isPaymentRatePendingCollection(col)
+                                  ? 'Ödeme günü kuru bekliyor (borçtan düşülmedi)'
+                                  : 'Mahsubu bekliyor (borçtan düşülmedi)'
                                 : status === 'CONFIRMED'
                                 ? 'Onaylandı'
                                 : status === 'PENDING'
@@ -3360,12 +3436,14 @@ export default function CaseDetailPage() {
                       <p className="text-[9px] text-gray-400 text-center py-2">Henüz ödeme yok</p>
                     )}
                   </div>
+                  {/* Soru 25-A: teminat ödeme değildir; ayrı listelenir */}
+                  {!recoveryDenied && <SecurityDepositPanel caseId={caseData.id} currency={caseData.currency} payments={collections} />}
                 </div>
               </div>
             </div>
 
             {/* PR-5a: Alacak Kalemleri (Kanonik) — salt görüntüleme · collapsible + lazy (kapalı gelir) */}
-            <div className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
+            <div id={CASE_SECTIONS.KALEMLER} className="bg-white border border-[#E5E7EB] rounded-lg shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-3">
               <button
                 type="button"
                 onClick={() => setShowCanonicalClaims((v) => !v)}
@@ -3373,7 +3451,7 @@ export default function CaseDetailPage() {
               >
                 <div className="text-left">
                   <h4 className="text-[11px] font-semibold text-gray-700">Alacak Kalemleri (Kanonik)</h4>
-                  <p className="text-[9px] text-gray-400">Tahsilat ve TBK100 dağıtımında kullanılan kanonik alacak kalemleri. Metadata düzenlenebilir; tutar ve kalem tipi bakiye cutover tamamlanana kadar kilitlidir.</p>
+                  <p className="text-[9px] text-gray-400">Tahsilat ve TBK m.100 dağıtımında kullanılan kesin alacak kalemleri. Faiz, gün ve kaynak bilgileri buradan düzenlenir; tutar ve kalem türü buradan değiştirilemez.</p>
                 </div>
                 <span className="text-[10px] text-blue-600 whitespace-nowrap">{showCanonicalClaims ? "▲ Gizle" : "▼ Göster"}</span>
               </button>
@@ -3381,6 +3459,7 @@ export default function CaseDetailPage() {
                 <div className="mt-2">
                   <ClaimItemPanel
                     caseId={caseData.id}
+                    fxClaimForm={caseData.fxClaimForm}
                     readOnly
                     metadataEdit
                     onMetadataEditSuccess={refreshClaimItemMetadataDependentViews}
@@ -3391,11 +3470,18 @@ export default function CaseDetailPage() {
 
             {/* CASEDETAILTABS-MIGRATION-C1: #123 Haciz Gönderim Geçmişi — collapsible + lazy (kapalı gelir; salt görüntü) */}
             <HacizHistoryCard caseId={caseData.id} />
+            <ThirdPartyCard caseId={caseData.id} debtors={caseDebtorLinks} />
+            <SeizureLetterCard key={`haciz-${caseData.id}`} caseId={caseData.id} debtors={caseDebtorLinks} />
 
             {/* CASEDETAILTABS-MIGRATION-C2b-manuel: Tebligat — manuel write açık (oluştur/gönder/PTT/MERNİS); UETS/KEP elektronik UI'ya bağlı DEĞİL (guardrail) */}
-            <TebligatCard caseId={caseData.id} readOnly={false} />
+            <TebligatCard caseId={caseData.id} readOnly={false} refreshKey={tebligatRefreshKey} />
 
             {/* CASEDETAILTABS-MIGRATION-C3a: #116 Haciz Öncesi Risk — salt-okuma collapsible + lazy (UYAP gönderimi YOK) */}
+            <CaseLimitationWarnings caseId={caseData.id} />
+            <div id={CASE_SECTIONS.BELGE}><CaseBasisDocumentCard caseId={caseData.id} /></div>
+            <CasePledgeCard caseId={caseData.id} />
+            <CaseOutputDisputeCard caseId={caseData.id} />
+            <PendingTextPreview key={caseData.id} caseId={caseData.id} />
             <PreHacizRiskCard caseId={caseData.id} />
 
             {/* Operasyon Masası - Accordion Paneller */}
@@ -3652,7 +3738,9 @@ export default function CaseDetailPage() {
                 // F03-B2 (owner kararı K2-a): gerçek görev oluşturma penceresi. VIEWER görev yazamaz (sunucu da reddeder) →
                 // düğme hiç sunulmaz; API'nin reddedeceği bir eylem ekranda gösterilmez.
                 caseTasksUnavailable={taskList?.scope !== taskScope || !!caseTasksLoadError}
-                onAddTask={user && user.role !== 'VIEWER' ? () => setTaskCreateScope(taskScope) : undefined}
+                // Owner kararı 27.12.2026, soru 5: görev açma izni olmayana düğme yerine nedeni yazılır.
+                caseTaskCreateDenied={caseTaskCreateDenied && user?.role !== 'VIEWER'}
+                onAddTask={user && user.role !== 'VIEWER' && !caseTaskCreateDenied ? () => setTaskCreateScope(taskScope) : undefined}
                 onTaskAction={async (taskId, action) => {
                   // F03-B2: dosyaya bağlı Task satırı kendi uçlarına gider (`/tasks`); adres görevi uçlarıyla karışmaz.
                   const task = caseTasks.find(row => row.id === taskId);
@@ -3666,7 +3754,7 @@ export default function CaseDetailPage() {
                       if (caseTasksRequest.current.scope !== taskScope) return;
                       setTaskActionError(null);
                       // F03-C: sunucu görevi kontrole aldıysa (devam ediyor + kontrol bekliyor) "tamamlandı" denmez.
-                      setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? CASE_TASK_REVIEW_SUBMITTED_TEXT : null);
+                      setTaskActionNotice(saved?.status === 'IN_PROGRESS' && saved?.reviewStatus === 'AWAITING' ? reviewSubmittedNotice(saved) : null);
                       fetchCaseTasks();
                     } catch (error) {
                       if (caseTasksRequest.current.scope !== taskScope) return;
@@ -3710,7 +3798,7 @@ export default function CaseDetailPage() {
                     alert('Görev tamamlanırken bir hata oluştu');
                   }
                 }}
-                onTriggerAddressWorkflow={async () => {
+                onTriggerAddressWorkflow={caseTaskCreateDenied ? undefined : async () => {
                   // Adres iş akışını başlat
                   if (addressWorkflowLoading) return; // Çift tıklama koruması
                   
@@ -3737,7 +3825,7 @@ export default function CaseDetailPage() {
                     fetchAddressTasksAndNotes();
                   } catch (error) {
                     console.error('Adres iş akışı başlatılamadı:', error);
-                    alert('Adres iş akışı başlatılırken bir hata oluştu');
+                    alert(toActionErrorMessage(error, 'Adres iş akışı başlatılırken bir hata oluştu'));
                   } finally {
                     setAddressWorkflowLoading(false);
                   }
@@ -3748,7 +3836,7 @@ export default function CaseDetailPage() {
           </div>
 
           {/* SAĞ - Hesap Özeti */}
-          <div className="w-80 flex-shrink-0 sticky top-4 space-y-3">
+          <div className="w-full order-first xl:order-none xl:w-80 xl:flex-shrink-0 xl:sticky xl:top-4 space-y-3">
             <HesapOzetiPanel
               caseId={caseData.id}
               debtorCount={caseData.debtors?.length || 1}
@@ -4579,7 +4667,7 @@ export default function CaseDetailPage() {
                       <div key={currency} className="bg-white rounded-lg p-2 border border-emerald-100">
                         <div className="flex items-center justify-between mb-1">
                           <span className="text-[10px] font-medium text-gray-500">{currency}</span>
-                          {data.totalClaim > 0 && (
+                          {data.totalClaim > 0 && !clientStats.recoveryHidden && (
                             <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
                               ratio >= 0.6 ? 'bg-emerald-100 text-emerald-700' :
                               ratio >= 0.3 ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'
@@ -4595,7 +4683,7 @@ export default function CaseDetailPage() {
                             {caseTotalLabel}
                           </div>
                           <div>
-                            <p className="text-xs font-bold text-emerald-600">{formatCurrency(data.totalCollected)}</p>
+                            <p className="text-xs font-bold text-emerald-600">{clientStats.recoveryHidden ? '—' : formatCurrency(data.totalCollected)}</p>
                             <p className="text-[8px] text-gray-500">Tahsil</p>
                             {caseTotalLabel}
                           </div>
@@ -4619,6 +4707,9 @@ export default function CaseDetailPage() {
                   )}
                   {clientStats.expenseHidden && (
                     <p className="text-[10px] text-gray-600">Masraf toplamı gösterilmiyor: bazı masraf talepleri görüntüleme kapsamınız dışında.</p>
+                  )}
+                  {clientStats.recoveryHidden && (
+                    <p className="text-[10px] text-gray-600">{RECOVERY_HIDDEN_REASON}</p>
                   )}
                   {Object.keys(clientStats.byCurrency).length === 0 && (
                     <p className="text-xs text-gray-400 text-center py-2">Finansal veri yok</p>
@@ -4791,6 +4882,10 @@ export default function CaseDetailPage() {
         />
       )}
 
+      {caseData && nafakaMonthsOpen && (
+        <NafakaMonthsDialog caseId={caseData.id} onClose={() => setNafakaMonthsOpen(false)} onChanged={refreshCollectionDependentViews} />
+      )}
+
       {/* ALACAK KALEMİ MODAL */}
       {caseData && (
         <DueModal
@@ -4813,6 +4908,8 @@ export default function CaseDetailPage() {
           onSuccess={refreshCollectionDependentViews}
           debtors={caseData.debtors || []}
           defaultCurrency={caseData.currency}
+          caseRateType={caseData.fxRateType}
+          claimItems={caseData.claimItems}
         />
       )}
 
@@ -5030,6 +5127,7 @@ export default function CaseDetailPage() {
           onClose={() => {
             setDebtorDrawerOpen(false);
             setSelectedDebtor(null);
+            setSavedDateConflict(null);
           }}
           caseId={caseData.id}
           caseDebtorId={selectedDebtor.caseDebtorId}
@@ -5038,7 +5136,10 @@ export default function CaseDetailPage() {
           onUpdate={() => {
             fetchCaseDebtors();
             fetchCase();
+            setTebligatRefreshKey((key) => key + 1);
           }}
+          savedDateConflict={savedDateConflict}
+          onSavedDateConflict={setSavedDateConflict}
         />
       )}
 

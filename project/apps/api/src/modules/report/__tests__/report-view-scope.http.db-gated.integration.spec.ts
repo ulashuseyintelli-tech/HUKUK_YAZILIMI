@@ -17,6 +17,7 @@ import { RiskModule } from "../../risk/risk.module";
 import { ReportController } from "../report.controller";
 import { ReportModule } from "../report.module";
 import { ReportService } from "../report.service";
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 — K-EK-09 (seçenek 3 + owner talimatı R03 §3): raporlar ve sayaçlar aktörün görebildiği dosyalardan üretilir.
@@ -67,7 +68,8 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
         const between = (lo: number, hi: number) => scores.filter((s) => s >= lo && s < hi).length;
         return {
           totalCases: scores.length,
-          averageRiskScore: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0,
+          averageRiskScore: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null, // S30: puan yoksa 0 ortalama yazılmaz
+          notCalculated: 0,
           distribution: { low: between(0, 25), medium: between(25, 50), high: between(50, 75), critical: between(75, 101) },
         };
       },
@@ -126,6 +128,7 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
   const PROBE_NAMES = Object.keys(PROBES);
   const SINGLE_CASE: Array<[string, (id: string) => string]> = [
     ["GET /reports/case-debt/:caseId", (id) => `/reports/case-debt/${id}`],
+    ["GET /reports/debt-change/:caseId", (id) => `/reports/debt-change/${id}?from=2026-01-01`],
     ["GET /reports/interest/:caseId", (id) => `/reports/interest/${id}`],
   ];
 
@@ -171,6 +174,11 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
       return groupId;
     };
     group = { a: await seedOffice(w.tA, [...A_CASE_KEYS]), b: await seedOffice(w.tB, ["b1"]) };
+    // Soru 17-B: aktörler KENDİ bürolarının müvekkillerinde mali izinlidir; sonucu daraltan yalnız dosya görünüm kapsamıdır.
+    for (const key of ["admin", "resp", "creator", "link", "staff", "noView", "allow", "deny", "nobody", "viewer"] as const) {
+      await grantClientFinance(db, w.tA, w.u[key], ...A_CASE_KEYS.map((k) => client[k].id));
+    }
+    for (const key of ["allow", "nobody"] as const) await grantClientFinance(db, w.tB, w.v[key], client.b1.id);
   });
 
   afterEach(() => flag.restore());
@@ -262,6 +270,42 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
           expect(await search(w.u.link, text)).toEqual(k === "c4" ? [w.c.c4] : []);
           expect(await search(w.u.allow, text)).toEqual([w.c[k]]);
         }
+      }
+    });
+
+    it("cases-with-summary?fileNo: rapor ekranı dosyayı büro ya da icra numarasından bulur; tam eşleşme ister, kapsam dışını var olmayandan ayırmaz (D09-4)", async () => {
+      flag.on();
+      const icraNo = `2026/${w.suffix}`;
+      await db.case.updateMany({ where: { id: { in: [w.c.c1, w.c.c4, w.c.b1] } }, data: { executionFileNumber: icraNo } });
+      const find = async (actor: string, text: string) => (await okBody(actor, `/reports/cases-with-summary?fileNo=${encodeURIComponent(text)}`)).body.data;
+      try {
+        for (const k of A_CASE_KEYS) {
+          for (const text of [w.fileNo(k), w.c[k]]) {
+            expect((await find(w.u.allow, ` ${text} `)).map((c: any) => c.id)).toEqual([w.c[k]]);
+            expect((await find(w.u.link, text)).map((c: any) => c.id)).toEqual(k === "c4" ? [w.c.c4] : []);
+          }
+        }
+        expect(sorted((await find(w.u.allow, icraNo.toUpperCase())).map((c: any) => c.id))).toEqual(sorted([w.c.c1, w.c.c4]));
+        expect((await find(w.u.link, icraNo)).map((c: any) => [c.id, c.executionFileNumber])).toEqual([[w.c.c4, icraNo]]);
+        expect(await find(w.u.allow, w.fileNo("c4").slice(0, -1))).toEqual([]);
+      } finally {
+        await db.case.updateMany({ where: { executionFileNumber: icraNo }, data: { executionFileNumber: null } });
+      }
+    });
+
+    it("cases-with-summary?fileNo: % ve _ joker değildir; Türkçe büyük / küçük harf ayrımı aranmaz (D09-Y5, D09-Y6)", async () => {
+      flag.on();
+      const find = async (text: string) => (await okBody(w.u.allow, `/reports/cases-with-summary?fileNo=${encodeURIComponent(text)}`)).body.data.map((c: any) => c.id);
+      const eski = await db.case.findUniqueOrThrow({ where: { id: w.c.c1 }, select: { fileNumber: true } });
+      const no = `İŞ-ÇIĞ/${w.suffix}`;
+      try {
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: no } });
+        for (const text of [no, `iş-çığ/${w.suffix}`, `İş-Çığ/${w.suffix.toUpperCase()}`]) expect({ text, ids: await find(text) }).toEqual({ text, ids: [w.c.c1] });
+        for (const text of ["%", "%%", "_", `İŞ_ÇIĞ/${w.suffix}`, `İŞ-Ç_Ğ/${w.suffix}`, `İŞ-%${w.suffix}`, "\\", `iz-çığ/${w.suffix}`]) expect({ text, ids: await find(text) }).toEqual({ text, ids: [] });
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: `A%B_C\\D-${w.suffix}` } });
+        expect(await find(`a%b_c\\d-${w.suffix}`)).toEqual([w.c.c1]);
+      } finally {
+        await db.case.update({ where: { id: w.c.c1 }, data: { fileNumber: eski.fileNumber } });
       }
     });
 
@@ -372,10 +416,13 @@ describeDb("K-EK-09 — raporlar ve sayaçlar dosya görünüm kapsamında (ger�
     });
   });
 
-  it("bayrak açıkken toplamın kapsamı yanıtta yazar; kapalıyken gövdeye alan eklenmez", async () => {
+  it("bayrak açıkken toplamın kapsamı yanıtta yazar; kapalıyken yalnız mali izinle daralan tahsilat toplamı yazar", async () => {
     for (const path of ["/reports/dashboard", "/reports/collection-summary"]) {
       flag.off();
-      expect((await okBody(w.u.link, path)).body.data.semantics).not.toHaveProperty("viewScope");
+      const { semantics } = (await okBody(w.u.link, path)).body.data;
+      // Soru 17-B: tahsilat toplamı dosya kapsamı kapalıyken de mali izinle sınırlıdır; yanıt bunu söyler.
+      if (path === "/reports/collection-summary") expect(semantics.viewScope).toBe("VISIBLE_CASES");
+      else expect(semantics).not.toHaveProperty("viewScope");
       flag.on();
       expect((await okBody(w.u.link, path)).body.data.semantics.viewScope).toBe("VISIBLE_CASES");
     }

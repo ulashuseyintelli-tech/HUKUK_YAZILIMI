@@ -105,7 +105,7 @@ ILAMLI_OPENING:
       label: "Vekalet Pulu"
       auto_add: true
       
-  rate_fee_items: []  # İlamlıda peşin harç yok
+  rate_fee_items: []  # İlama dayanan takipte peşin harç alınmaz (492 s. Kanun m.29)
   
   postage_policy:
     default: "UETS"  # İlamlıda genelde UETS tercih edilir
@@ -136,12 +136,20 @@ REHIN_OPENING:
       label: "Vekalet Pulu"
       auto_add: true
       
-  rate_fee_items: []
+  rate_fee_items:
+    - code: "ilamsiz_pesin_harc"
+      item_type: FEE
+      label: "Peşin Harç"
+      auto_add: true
+      formula:
+        base: "case.claimTotals.principalPlusInterest"
+        rate_from_tariff: "ilamsiz_pesin_harc"
   
   postage_policy:
     default: "NORMAL"
     allow: ["UETS", "NORMAL", "FAST"]
     auto_add: true
+    per_debtor: true
 
 # --------------------------------------------
 # İFLAS TAKİBİ AÇILIŞ MASRAFLARI
@@ -166,9 +174,17 @@ IFLAS_OPENING:
       label: "Vekalet Pulu"
       auto_add: true
       
-  rate_fee_items: []
+  rate_fee_items:
+    - code: "ilamsiz_pesin_harc"
+      item_type: FEE
+      label: "Peşin Harç"
+      auto_add: true
+      formula:
+        base: "case.claimTotals.principalPlusInterest"
+        rate_from_tariff: "ilamsiz_pesin_harc"
   
   postage_policy:
     default: "NORMAL"
     allow: ["UETS", "NORMAL", "FAST", "PUBLIC_ANNOUNCEMENT"]
     auto_add: true
+    per_debtor: true

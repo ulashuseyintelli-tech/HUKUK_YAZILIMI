@@ -1,32 +1,11 @@
 ﻿import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import {
-  AccountingJournalWriterService,
-  buildAccountingJournal,
-  reverseAccountingJournalEntryInTransaction,
-  validateJournalDraft,
-  type CollectionDispositionExpenseApplicationJournalSource,
-} from '../accounting-journal';
+import { AccountingJournalWriterService } from '../accounting-journal';
 import type { ActionHandlerContext } from '../icrabot/v28-engine/action-handler.service';
-import { clientOffsetLockKey } from './expense-remaining-lock';
-import { ClientSettlementReadService } from './client-settlement-read.service';
-import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
+import { COLLECTION_CANCELLED_DISPOSITION_REASON } from '../collection/collection-cancel-executor';
+import { reversePostedDispositionLineJournals, writeReimbursementReversals } from './disposition-reversal-entries';
 
-interface ExpenseApplicationJournalRow {
-  id: string;
-  caseId: string;
-  expenseRequestId: string;
-  collectionDispositionId: string;
-  collectionDispositionLineId: string;
-  kind: 'APPLY' | 'REVERSAL';
-  amount: Prisma.Decimal;
-  currency: string;
-  reimbursementScope: 'CLIENT_FRONTED' | 'FIRM_FRONTED';
-  reversesApplicationId: string | null;
-  createdAt: Date;
-  createdById: string | null;
-}
 interface ExactPayoutAllocation {
   id: string;
   tenantId: string;
@@ -49,6 +28,7 @@ interface PostedDispositionForReversal {
   status: string;
   currency: string;
   manualReversalRequiredAt: Date | null;
+  manualReversalReason: string | null;
 }
 
 /**
@@ -63,12 +43,6 @@ const PRE_POST_REVERSIBLE_STATUSES = [
 
 /** Status-dispatch girdisi - POSTED daliyla AYNI select shape'i. */
 type DispositionReversalCandidate = PostedDispositionForReversal;
-
-interface PostedDispositionLineJournalEvidence {
-  id: string;
-  sourceId: string;
-  reversedByEntry: { id: string } | null;
-}
 
 interface ManualReversalTransaction {
   collectionDisposition: {
@@ -187,6 +161,7 @@ export class CollectionReversalService {
         status: true,
         currency: true,
         manualReversalRequiredAt: true,
+        manualReversalReason: true,
       },
     });
 
@@ -284,18 +259,22 @@ export class CollectionReversalService {
         // P0-2A: posted disposition line journal etkisi generic storno ile terslenir;
         // ClientStatement/BalanceLedger/payout taraflari otomatik yazilmaz. FU1: manuel
         // reversal sinyali artÄ±k KALICI kolona persist edilir (operasyonel gÃ¶rÃ¼nÃ¼rlÃ¼k â€” takip kaÃ§aÄŸÄ± Ã¶nlenir).
-        const alreadyMarked = Boolean(disp.manualReversalRequiredAt);
+        // Iptal, isareti kendi isleminde koyar (COLLECTION_CANCELLED_DISPOSITION_REASON); o isaret "islendi" demek DEGILDIR:
+        // ters fisler ve odeme takibi burada, ilk kez yazilir. Isaretin zamani korunur, neden ve olay kimligi tamamlanir.
+        const alreadyMarked = Boolean(disp.manualReversalRequiredAt) && disp.manualReversalReason !== COLLECTION_CANCELLED_DISPOSITION_REASON;
         const workflowCount = await this.prisma.$transaction(async (tx) => {
-          await this.reversePostedDispositionLineJournals(tx, { ...disp, collectionId }, collectionId, context);
+          // Yeni iptallerde ikisi de iptalle aynı işlemde yazılmıştır (collection-cancel-executor); burada yalnız eksik kalan yazılır.
+          const target = { id: disp.id, tenantId: disp.tenantId, caseId: disp.caseId, collectionId };
+          await reversePostedDispositionLineJournals(tx, this.journalWriter, target, { userId: null, ref: context?.actionId ?? null });
 
-          if (!disp.manualReversalRequiredAt) {
+          if (!alreadyMarked) {
             const reason =
               'PAYMENT_REVERSED POSTED disposition\'a geldi - posted journal storno yazildi; ClientStatement/' +
               'BalanceLedger/payout manual boundary; status POSTED kalir.';
             await (tx as ManualReversalTransaction).collectionDisposition.update({
               where: { id: disp.id },
               data: {
-                manualReversalRequiredAt: new Date(),
+                manualReversalRequiredAt: disp.manualReversalRequiredAt ?? new Date(),
                 manualReversalReason: reason,
                 manualReversalSourceActionId: context?.actionId ?? null,
               },
@@ -305,7 +284,7 @@ export class CollectionReversalService {
           // FAZ-1b: reimbursement application REVERSAL simetrisi â€” POSTED disposition reverse edilirken her APPLY
           // iÃ§in bir REVERSAL row (idempotent) â†’ computeExpenseRemaining geri artar. YalnÄ±z expense projection
           // unwind; ExpenseRequest.paidTotal / payout / TM47 manual-reversal akÄ±ÅŸÄ±na DOKUNMAZ.
-          await this.createReimbursementReversals(tx, { ...disp, collectionId });
+          await writeReimbursementReversals(tx, this.journalWriter, target, null);
 
           return this.createExactPriorPayoutManualReversals(
             tx as ManualReversalTransaction,
@@ -315,7 +294,7 @@ export class CollectionReversalService {
           );
         });
 
-        if (disp.manualReversalRequiredAt) {
+        if (alreadyMarked) {
           // Ä°dempotent: marker ZATEN konmuÅŸ (Ã¶r. ikinci PAYMENT_REVERSED). Overwrite YOK â€” ilk
           // tetikleyen kayÄ±t (zaman/sebep/sourceActionId) korunur; TM47D-3 yine de eksik exact
           // prior-payout workflow kaydÄ±nÄ± dedupeKey ile idempotent ÅŸekilde aÃ§abilir.
@@ -397,6 +376,7 @@ export class CollectionReversalService {
         status: true,
         currency: true,
         manualReversalRequiredAt: true,
+        manualReversalReason: true,
       },
     });
 
@@ -424,85 +404,6 @@ export class CollectionReversalService {
     return { ...result, revalidatedAfterConflict: true };
   }
 
-  private async reversePostedDispositionLineJournals(
-    tx: Prisma.TransactionClient,
-    disp: PostedDispositionForReversal,
-    collectionId: string,
-    context?: ActionHandlerContext,
-  ): Promise<number> {
-    const lines = await tx.collectionDispositionLine.findMany({
-      where: {
-        dispositionId: disp.id,
-        disposition: {
-          tenantId: disp.tenantId,
-          caseId: disp.caseId,
-          collectionId,
-          status: 'POSTED',
-        },
-      },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-    });
-
-    const lineIds = lines.map((line) => line.id);
-    if (lineIds.length === 0) {
-      throw new ConflictException({
-        errorCode: 'COLLECTION_DISPOSITION_LINE_POSTED_JOURNAL_MISSING',
-        message: 'POSTED collection disposition reversal requires posted disposition line journal evidence.',
-        collectionId,
-        collectionDispositionId: disp.id,
-      });
-    }
-
-    const journals = await tx.accountingJournalEntry.findMany({
-      where: {
-        tenantId: disp.tenantId,
-        caseId: disp.caseId,
-        sourceType: 'COLLECTION_DISPOSITION_LINE',
-        sourceAction: 'posted',
-        sourceId: { in: lineIds },
-      },
-      select: {
-        id: true,
-        sourceId: true,
-        reversedByEntry: { select: { id: true } },
-      },
-      orderBy: { sourceId: 'asc' },
-    }) as PostedDispositionLineJournalEvidence[];
-
-    const journalByLineId = new Map(journals.map((journal) => [journal.sourceId, journal]));
-    const missingLineIds = lineIds.filter((lineId) => !journalByLineId.has(lineId));
-    if (missingLineIds.length > 0) {
-      throw new ConflictException({
-        errorCode: 'COLLECTION_DISPOSITION_LINE_POSTED_JOURNAL_MISSING',
-        message: 'POSTED collection disposition reversal requires original posted journal entries for every disposition line.',
-        collectionId,
-        collectionDispositionId: disp.id,
-        missingDispositionLineIds: missingLineIds,
-      });
-    }
-
-    let reversalCount = 0;
-    for (const lineId of lineIds) {
-      const journal = journalByLineId.get(lineId)!;
-      if (journal.reversedByEntry) continue;
-
-      await reverseAccountingJournalEntryInTransaction(
-        tx,
-        this.journalWriter,
-        disp.tenantId,
-        context?.actionId ?? 'PAYMENT_REVERSED',
-        journal.id,
-        {
-          reason: 'PAYMENT_REVERSED POSTED collection disposition journal storno.',
-          evidenceRef: `PAYMENT_REVERSED:${context?.actionId ?? 'unknown'}:collection:${collectionId}:disposition:${disp.id}:line:${lineId}`,
-        },
-      );
-      reversalCount++;
-    }
-
-    return reversalCount;
-  }
   private async createExactPriorPayoutManualReversals(
     tx: ManualReversalTransaction,
     disp: PostedDispositionForReversal,
@@ -571,166 +472,11 @@ export class CollectionReversalService {
     return allocations.length;
   }
 
-  private async writeExpenseApplicationJournal(
-    tx: Prisma.TransactionClient,
-    params: {
-      tenantId: string;
-      collectionId: string | null;
-      clientId: string;
-      application: ExpenseApplicationJournalRow;
-    },
-  ): Promise<void> {
-    const source = this.expenseApplicationJournalSource(params);
-    const built = buildAccountingJournal(source);
-    if (!built.ok) {
-      throw new ConflictException(`Expense application journal mapping failed: ${built.errors.map((error) => error.code).join(', ')}`);
-    }
-
-    const validated = validateJournalDraft(built.draft);
-    if (!validated.ok) {
-      throw new ConflictException(`Expense application journal validation failed: ${validated.errors.map((error) => error.code).join(', ')}`);
-    }
-
-    const write = await this.journalWriter.write({ draft: validated.draft }, tx);
-    if (!write.ok) {
-      throw new ConflictException(`Expense application journal write failed: ${write.errors.map((error) => error.code).join(', ')}`);
-    }
-  }
-
-  private expenseApplicationJournalSource(params: {
-    tenantId: string;
-    collectionId: string | null;
-    clientId: string;
-    application: ExpenseApplicationJournalRow;
-  }): CollectionDispositionExpenseApplicationJournalSource {
-    const createdAtIso = params.application.createdAt.toISOString();
-    const sourceAction = params.application.kind === 'REVERSAL' ? 'reversal' : 'apply';
-    return {
-      tenantId: params.tenantId,
-      sourceType: 'COLLECTION_DISPOSITION_EXPENSE_APPLICATION',
-      sourceId: params.application.id,
-      sourceVersion: `${createdAtIso}:${params.application.id}:${params.application.kind}`,
-      sourceAction,
-      occurredAt: createdAtIso,
-      effectiveDate: createdAtIso,
-      actorId: params.application.createdById,
-      currency: params.application.currency,
-      sourceHash: null,
-      metadata: {
-        sourceName: 'CollectionDispositionExpenseApplication',
-      },
-      payload: {
-        kind: params.application.kind,
-        amount: params.application.amount.toString(),
-        caseId: params.application.caseId,
-        clientId: params.clientId,
-        expenseRequestId: params.application.expenseRequestId,
-        expenseApplicationId: params.application.id,
-        collectionId: params.collectionId,
-        collectionDispositionId: params.application.collectionDispositionId,
-        collectionDispositionLineId: params.application.collectionDispositionLineId,
-        reimbursementScope: params.application.reimbursementScope,
-        reversesApplicationId: params.application.reversesApplicationId,
-      },
-    };
-  }
   /// <remarks>
   /// Ã‡aÄŸrÄ±ldÄ±ÄŸÄ± yerler:
   /// - CollectionReversalService.createExactPriorPayoutManualReversals() â†’ ClientPayoutManualReversal unique dedupe key Ã¼retimi
   /// </remarks>
   private exactManualReversalDedupeKey(tenantId: string, collectionId: string, allocationId: string): string {
     return `payment-reversed:exact:${tenantId}:${collectionId}:${allocationId}`;
-  }
-
-  /**
-   * FAZ-1b â€” POSTED disposition reverse: her APPLY reimbursement application iÃ§in bir REVERSAL row.
-   * Ä°dempotent (mevcut REVERSAL'lar pre-check + CDEApp_line_kind_key/CDEApp_reverses_key DB guard). YalnÄ±z expense
-   * projection unwind â†’ computeExpenseRemaining geri artar; ExpenseRequest.paidTotal / payout / BalanceLedger /
-   * ClientStatement / TM47 manual-reversal akÄ±ÅŸÄ±na DOKUNMAZ (Codex-adjacent sÄ±nÄ±r: payout reversal ayrÄ± + manuel kalÄ±r).
-   */
-  private async createReimbursementReversals(
-    tx: Prisma.TransactionClient,
-    disp: { id: string; tenantId: string; caseId: string; collectionId: string | null },
-  ): Promise<number> {
-    const applies = await tx.collectionDispositionExpenseApplication.findMany({
-      where: { tenantId: disp.tenantId, collectionDispositionId: disp.id, kind: 'APPLY' },
-      select: { id: true, expenseRequestId: true, collectionDispositionLineId: true, amount: true, currency: true, reimbursementScope: true },
-    });
-    if (applies.length === 0) return 0;
-    const existing = await tx.collectionDispositionExpenseApplication.findMany({
-      where: { tenantId: disp.tenantId, collectionDispositionId: disp.id, kind: 'REVERSAL' },
-      select: { reversesApplicationId: true },
-    });
-    const reversed = new Set(existing.map((r) => r.reversesApplicationId));
-    // FINAL R03 K-EK-05: bu çağrının talep başına yeniden açtığı iade tutarı.
-    const reopened = new Map<string, Prisma.Decimal>();
-    let count = 0;
-    for (const a of applies) {
-      if (reversed.has(a.id)) continue; // idempotent: bu APPLY zaten reverse edilmiÅŸ
-      const expenseRequest = await tx.expenseRequest.findFirst({
-        where: { id: a.expenseRequestId, tenantId: disp.tenantId, caseId: disp.caseId },
-        select: { clientId: true },
-      });
-      if (!expenseRequest) {
-        throw new ConflictException(`Expense application reversal target request missing: ${a.expenseRequestId}`);
-      }
-      // ROLL-001b: ClientOffsetService (APPLY/REVERSAL) ve DispositionPostingService (reimbursement APPLY,
-      // ROLL-001) ile BİREBİR aynı key — computeExpenseRemaining'in TÜM yazarları (bu REVERSAL dahil) aynı
-      // kilit altında serialize olur. Lock, reversal create()'den ÖNCE alınır.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(disp.tenantId, expenseRequest.clientId, a.currency)}))`;
-      const reversalApplication = await tx.collectionDispositionExpenseApplication.create({
-        data: {
-          tenantId: disp.tenantId,
-          caseId: disp.caseId,
-          expenseRequestId: a.expenseRequestId,
-          collectionDispositionId: disp.id,
-          collectionDispositionLineId: a.collectionDispositionLineId,
-          kind: 'REVERSAL',
-          amount: a.amount,
-          currency: a.currency,
-          reimbursementScope: a.reimbursementScope,
-          reversesApplicationId: a.id,
-          reason: 'PAYMENT_REVERSED - POSTED disposition reverse: reimbursement projection unwind (paidTotal/payout/TM47 dokunulmaz).',
-          createdById: null, // event-driven (PAYMENT_REVERSED); user actor yok
-        },
-        select: {
-          id: true,
-          caseId: true,
-          expenseRequestId: true,
-          collectionDispositionId: true,
-          collectionDispositionLineId: true,
-          kind: true,
-          amount: true,
-          currency: true,
-          reimbursementScope: true,
-          reversesApplicationId: true,
-          createdAt: true,
-          createdById: true,
-        },
-      }) as ExpenseApplicationJournalRow;
-      await this.writeExpenseApplicationJournal(tx, {
-        tenantId: disp.tenantId,
-        collectionId: disp.collectionId,
-        clientId: expenseRequest.clientId,
-        application: reversalApplication,
-      });
-      reopened.set(a.expenseRequestId, new Prisma.Decimal(a.amount).plus(reopened.get(a.expenseRequestId) ?? 0));
-      count++;
-    }
-    // FINAL R03 K-EK-05: ters kayıt bitmiş kalanı yeniden açtıysa sistemin kapattığı görevler yeniden açılır (ortak kilit altında,
-    // talep kimliği sırasıyla).
-    const read = new ClientSettlementReadService(this.prisma);
-    for (const [expenseRequestId, amount] of [...reopened].sort(([x], [y]) => (x < y ? -1 : 1))) {
-      const request = await tx.expenseRequest.findFirst({
-        where: { id: expenseRequestId, tenantId: disp.tenantId, caseId: disp.caseId },
-        select: { totalAmount: true, paidTotal: true },
-      });
-      if (!request) throw new ConflictException(`Expense application reversal target request missing: ${expenseRequestId}`);
-      const remainingAfter = await read.computeExpenseRemaining(tx, disp.tenantId, expenseRequestId, request.totalAmount, request.paidTotal);
-      await syncExpenseTasksWithRemaining(tx, disp.tenantId, {
-        expenseRequestId, remainingBefore: remainingAfter.minus(amount), remainingAfter, producer: 'EXPENSE_REIMBURSEMENT_REVERSAL',
-      });
-    }
-    return count;
   }
 }

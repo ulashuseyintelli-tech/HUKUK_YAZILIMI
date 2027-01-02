@@ -40,6 +40,9 @@ type Db = Pick<Prisma.TransactionClient, "expenseRequest">;
  * Y-4: `scope` verilirse (masraf görünüm bayrağı açık, aktörün büro geneli izni yok) yalnız kapsamdaki talepler toplanır.
  * Kapsamda toplanacak talep yok ama dosyada kapsam dışı talep varsa bütün alanlar `null`'dır.
  *
+ * Soru 17: `financeVisible` dosyanın BÜTÜN müvekkillerinin mali bilgisini görebildiği dosyalardır; ötekilerde kısmi toplam da yazılmaz,
+ * bütün alanlar `null`'dır.
+ *
  * Verilen dosyaların tamamı TEK sorguyla okunur (dosya başına sorgu yok); kapsam varken liste başına iki sayım eklenir. SALT OKUMA.
  *
  * @remarks Çağrıldığı yerler:
@@ -51,6 +54,7 @@ export async function loadCaseExpenseSummaries(
   tenantId: string,
   rows: readonly CaseExpenseSummaryRow[],
   scope: Prisma.ExpenseRequestWhereInput | null,
+  financeVisible: ReadonlySet<string>,
 ): Promise<(row: CaseExpenseSummaryRow) => CaseExpenseSummary> {
   const byCase = new Map<string, CurrencyLines>();
   if (rows.length > 0) {
@@ -72,7 +76,7 @@ export async function loadCaseExpenseSummaries(
   }
   const unreadable = scope ? await casesWithHiddenRequests(db, tenantId, rows.map((row) => row.id).filter((id) => !byCase.has(id)), scope) : null;
   return (row) => {
-    if (unreadable?.has(row.id)) return { totalExpense: null, expenseCollected: null, expenseTotals: null };
+    if (unreadable?.has(row.id) || !financeVisible.has(row.id)) return { totalExpense: null, expenseCollected: null, expenseTotals: null };
     const lines: CurrencyLines = byCase.get(row.id) ?? new Map();
     const expenseTotals = [...lines]
       .map(([currency, line]) => ({ currency, total: line.total.toNumber(), collected: line.collected.toNumber() }))

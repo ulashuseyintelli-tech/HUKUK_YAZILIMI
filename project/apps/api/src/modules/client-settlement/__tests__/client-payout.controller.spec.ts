@@ -3,6 +3,7 @@
  * Kilit iddia: eski POST /client-payouts artık service.create() DEĞİL, service.requestPayout()
  * çağırır (bypass kapandı — doğrudan RECORDED payout yaratma route seviyesinde artık mümkün değil).
  */
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { ClientPayoutController } from '../client-payout.controller';
 
 const ACTOR = { id: 'u1', tenantId: 't1' };
@@ -16,7 +17,18 @@ function buildController() {
     finalize: jest.fn().mockResolvedValue({ created: true, payoutId: 'p1' }),
   };
   const readService = { listPayouts: jest.fn().mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 }) };
-  const controller = new ClientPayoutController(service as any, readService as any);
+  // Mali izin (soru 17-B): çağıran yalnız cl-A'ya izinlidir; case1 onun, case-gizli başka müvekkilin dosyasıdır.
+  const prisma = {
+    permissionGrant: fakeFinanceGrants({ tenantId: 't1', views: { u1: ['cl-A'] } }),
+    $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+    // Taklit büro: dosyaların tek müvekkili cl-A. Mali izin süzgeci, izinli müvekkiller arasında onu arar.
+    case: {
+      count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"cl-A"') ? 0 : 1)),
+      findMany: jest.fn(async ({ where }: any) => [['case1', 'cl-A'], ['case-gizli', 'cl-B']]
+        .filter(([id, clientId]) => where.id.in.includes(id) && JSON.stringify(where.AND).includes(`"${clientId}"`)).map(([id]) => ({ id }))),
+    },
+  };
+  const controller = new ClientPayoutController(service as any, readService as any, undefined, prisma as any);
   return { controller, service, readService };
 }
 
@@ -53,6 +65,9 @@ describe('PAYOUT-APPROVAL-2 PR-2b — legacy route bypass kapatıldı', () => {
       to: undefined,
       page: 1,
       limit: 20,
-    });
+    }, expect.any(Function));
+    // Owner kararı 27.12.2026, soru 17-B: satır ve toplam yalnız mali bilgisi görülebilen dosyalardan gelir.
+    const visible = readService.listPayouts.mock.calls[0][2] as (caseIds: string[]) => Promise<Set<string>>;
+    expect(await visible(['case1', 'case-gizli'])).toEqual(new Set(['case1']));
   });
 });

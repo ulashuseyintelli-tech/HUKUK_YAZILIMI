@@ -80,7 +80,7 @@ function receipts(applied: number, unapplied: number, held: number, asOfDate = "
     unappliedPaymentAmount: unapplied,
     notAppliedAmount: unapplied + held,
     afterAsOfExcludedAmount: 0,
-    appliedScope: "PRINCIPAL_AND_INTEREST_ONLY" as const,
+    appliedScope: "COSTS_INTEREST_AND_PRINCIPAL" as const,
   };
 }
 

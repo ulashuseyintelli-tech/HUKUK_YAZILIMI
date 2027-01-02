@@ -20,6 +20,7 @@ import { WorkScopePermissionService } from '../../work-scope-permission/work-sco
 import { ClientCasesReadService } from '../client-cases-read.service';
 import { ClientController } from '../client.controller';
 import { ClientService } from '../client.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F06 R03 PR-6 (owner kararı CL-R06) — ortak alacaklı gösterimi: gerçek HTTP + tek kullanımlık PostgreSQL.
@@ -190,6 +191,10 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
     await db.caseStaff.create({ data: { caseId: k.k3, staffMemberId: S.narrow, roleOnCase: 'KONTROL', canView: true } });
     await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: u.allow, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
 
+    // Soru 61 (A): tahsilat toplamını yalnız dosyanın bütün müvekkillerine mali izinli kişi görür. k2: A + B; k3: A.
+    await grantClientFinance(db, T, u.full, client.A, client.B);
+    await grantClientFinance(db, T, u.narrow, client.A);
+
     // Finansal özet (k3; Case.clientId boş): alacak kalemleri, tahsilatlar (bekletmesiz / HELD / HELD olmayan bekletme / iptal), masraf, son işlem.
     for (const demandedAmount of [700, 50]) {
       await db.claimItem.create({ data: { tenantId: T, caseId: k.k3, itemType: 'PRINCIPAL', originalAmount: demandedAmount, demandedAmount, amount: demandedAmount } as never });
@@ -264,7 +269,7 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
       const res = await get(u.full, `/clients/${client.A}/cases?limit=100`).expect(200);
       const row = (key: string) => res.body.cases.find((item: { id: string }) => item.id === k[key]);
       expect(Object.keys(row('k3')).sort()).toEqual(
-        ['caseDate', 'caseStatus', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'expenseTotals', 'fileNumber', 'hasMultipleCreditors', 'id', 'lastActionDate',
+        ['caseDate', 'caseStatus', 'claimTotals', 'clientRole', 'currency', 'daysUntilPassive', 'expenseCollected', 'expenseTotals', 'fileNumber', 'hasMultipleCreditors', 'id', 'lastActionDate',
           'lastAutoActionAt', 'principalAmount', 'status', 'totalClaim', 'totalCollected', 'totalExpense', 'updatedAt'],
       );
       expect(row('k3')).toMatchObject({
@@ -479,10 +484,13 @@ describeDb('CL-R06 ortak alacaklı gösterimi — müvekkil dosya sayısı ve m�
      */
     it('ölçüm — assertAllClientCasesVisible (NOT: scope) boş alanlı dosyada', async () => {
       await withFlag('true', async () => {
+        // Kapı önce müvekkil mali iznini sorar: izinsiz kişi dosyaların durumunu öğrenemez; gizli dosya denetimi yalnız izinli kişide ölçülür.
+        await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.E)).rejects.toMatchObject({ response: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+        await grantClientFinance(db, T, u.dActor, client.D, client.E);
         // E: tek dosyası boş alanlı ama aktörün kapsamında → gizli dosya yok → geçer.
         await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.E)).resolves.toBeUndefined();
         // D: d2 kapsam dışı ve Case.clientId / sorumlu / oluşturan alanlarının HEPSİ boş → gizli dosya VAR → 403 beklenir.
-        await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.D)).rejects.toMatchObject({ status: 403 });
+        await expect(scopeService.assertAllClientCasesVisible(T, u.dActor, client.D)).rejects.toMatchObject({ status: 403, response: { code: 'CASE_VIEW_SCOPE_CLIENT_TOTAL' } });
       });
     });
   });

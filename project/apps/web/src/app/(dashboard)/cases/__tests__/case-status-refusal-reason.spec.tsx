@@ -110,6 +110,18 @@ describe('Dosya listesi — toplu statü reddi', () => {
     expect((await checkbox('2026/3')).checked).toBe(true);
   });
 
+  it('toplu arşivde reddedilen dosyanın nedeni yazılır, ötekiler yine arşivlenir (soru 19-A)', async () => {
+    mocked.patch.mockImplementation((url: string) =>
+      url === '/cases/case-2' ? Promise.reject(new Error('Dosyada işlemiş faiz yazılmamış.')) : Promise.resolve({ data: {} }));
+    render(<CasesPage />);
+    for (const no of ['2026/1', '2026/2', '2026/3']) fireEvent.click(await checkbox(no));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Arşivle' })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: '3 Dosyayı Arşivle' }));
+    await waitFor(() => expect(alertSpy).toHaveBeenCalled(), WAIT);
+    expect(alertSpy.mock.calls).toEqual([['Arşivlenemeyen dosyalar:\n2026/2: Dosyada işlemiş faiz yazılmamış.']]);
+    expect(mocked.patch.mock.calls.map((call) => call[0])).toEqual(['/cases/case-1', '/cases/case-2', '/cases/case-3']);
+  });
+
   it('yanıt gelmediyse "değişmedi" demez, doğrulanamadığını söyler', async () => {
     mocked.changeCaseStatus.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await applyToAll();
@@ -154,5 +166,20 @@ describe('Düzenleme formu — statü reddi', () => {
     expect(await screen.findByText(`Değişiklikler kaydedilmedi. ${REASON}`, undefined, WAIT)).toBeTruthy();
     expect(mocked.changeCaseStatus).not.toHaveBeenCalled();
     expect(selectWith('INFAZ').value).toBe('INFAZ');
+  });
+});
+
+describe('Dosya listesi — arşivden çıkarma', () => {
+  it('yalnız arşivdeki satırda düğme vardır; dosyayı arşivden çıkarır ve listeyi yeniler', async () => {
+    mocked.getCases.mockResolvedValue({ data: [{ ...CASE, isArchived: true }, { ...CASE, id: 'case-2', fileNumber: '2026/2' }], meta: { total: 2, totalPages: 1 } });
+    render(<CasesPage />);
+    await screen.findByText('2026/2', undefined, WAIT);
+    const buttons = screen.getAllByRole('button', { name: 'Arşivden çıkar' });
+    expect(buttons).toHaveLength(1);
+    mocked.getCases.mockClear();
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(mocked.patch).toHaveBeenCalledWith('/cases/case-1', { isArchived: false }));
+    await waitFor(() => expect(mocked.getCases).toHaveBeenCalled(), WAIT);
+    expect(push).not.toHaveBeenCalled();
   });
 });

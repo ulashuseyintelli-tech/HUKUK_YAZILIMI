@@ -1,10 +1,14 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { maskIban } from "../../common/pii-mask.util";
 import { PrismaService } from "../../prisma/prisma.service";
 import { CASE_ASSIGNMENT_COUNTED_ROLES } from "../lawyer/acting-lawyer-resolver.service";
 import { NOTIFICATION_HISTORY_AUDIT_PERMISSION } from "./notification-history-permission.service";
+import { CaseViewScopeService } from "../case/case-view-scope.service";
+import { CASE_EXPENSE_TOTALS_HIDDEN_NOTICE, caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
 import { assertClientObjectScope } from "../client/client-object-scope";
+import { financeClientIds } from "../work-scope-permission/client-finance-scope";
+import { notificationFinanceSql } from "../work-scope-permission/notification-finance-scope";
 
 type HistoryTarget = { kind: "client" | "case"; id: string };
 type HistoryQuery = { limit?: unknown; cursor?: unknown };
@@ -17,7 +21,7 @@ const STATUS_FIELDS = {
 
 @Injectable()
 export class ClientNotificationHistoryAccessService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, @Optional() private readonly caseViewScope?: CaseViewScopeService) {}
 
   /** Called only by ClientNotificationController's client/case history GET handlers. */
   async read(tenantId: string, userId: string, target: HistoryTarget, query: HistoryQuery = {}) {
@@ -26,7 +30,7 @@ export class ClientNotificationHistoryAccessService {
     if (!tenantId || !userId || !target.id) return empty;
 
     // Actor, grants, assignments, page keys and field projection share one read snapshot.
-    return this.prisma.$transaction(async tx => {
+    const page = await this.prisma.$transaction(async tx => {
       const after = cursor ? Prisma.sql`AND (n."createdAt" < ${cursor.createdAt}
         OR (n."createdAt" = ${cursor.createdAt} AND n."id" < ${cursor.id}))` : Prisma.empty;
 
@@ -52,6 +56,7 @@ export class ClientNotificationHistoryAccessService {
         })).toString("base64url") : null,
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    return { ...page, items: await this.withoutHiddenExpense(tenantId, userId, page.items) };
   }
 
   /** Internal caller: ClientService.getTimeline; the HTTP history cursor/limit is unchanged. */
@@ -76,7 +81,7 @@ export class ClientNotificationHistoryAccessService {
       after = Prisma.sql`AND (${occurredAt} < ${stamp} OR (${occurredAt} = ${stamp} AND (${tie})))`;
     }
     if (!tenantId || !userId || !clientId) return [];
-    return this.prisma.$transaction(async tx => {
+    const items = await this.prisma.$transaction(async tx => {
       await assertClientObjectScope(tx, tenantId, userId, clientId);
       const keys = await this.visibleKeys(tx, tenantId, userId, { kind: "client", id: clientId }, after,
         Prisma.sql`${occurredAt} DESC, n."id" DESC`, query.limit);
@@ -91,6 +96,7 @@ export class ClientNotificationHistoryAccessService {
       const rows = new Map([...fullRows, ...restrictedRows].map(row => [row.id, row]));
       return keys.map(key => rows.get(key.id)!);
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    return this.withoutHiddenExpense(tenantId, userId, items);
   }
 
   /** Single K17 actor/row policy, applied before either consumer's cursor and limit. */
@@ -131,20 +137,46 @@ export class ClientNotificationHistoryAccessService {
       : Prisma.sql`FALSE`;
     const objectFilter = target.kind === "client"
       ? Prisma.sql`n."clientId" = ${target.id}` : Prisma.sql`n."caseId" = ${target.id}`;
+    // Soru 17 (B): müvekkil mali izni, sayfalama ve imleçten önce. Yönetici ve büro geneli bildirim izni dahil herkeste aranır.
+    const finance = notificationFinanceSql(await financeClientIds(tx, tenantId, userId));
     // ClientNotification.caseId has no FK. Validate its tenant AND client association
     // before pagination. Select only keys here; restricted readers never fetch content.
     return tx.$queryRaw<HistoryKey[]>(Prisma.sql`
-      SELECT n."id", n."createdAt", (${full}) AS "full"
+      SELECT n."id", n."createdAt", ((${full}) AND ${finance.text}) AS "full"
       FROM "ClientNotification" n
       JOIN "Client" client ON client."id" = n."clientId" AND client."tenantId" = ${tenantId}
       WHERE n."tenantId" = ${tenantId} AND ${objectFilter}
         AND ((${full}) OR (${statusOnly}))
+        AND ${finance.row}
         AND ((n."caseId" IS NULL AND ${global}) OR EXISTS (
           SELECT 1 FROM "Case" c WHERE c."id" = n."caseId" AND c."tenantId" = ${tenantId}
             AND (c."clientId" = n."clientId" OR EXISTS (SELECT 1 FROM "CaseClient" cc
               WHERE cc."caseId" = c."id" AND cc."clientId" = n."clientId"))))
         ${after}
       ORDER BY ${order} LIMIT ${take}`);
+  }
+
+  /**
+   * R06b (talimat tercihi 26.12.2026): gerçekleşen masrafın tutarını avans ekranında göremeyen kişi bildirim geçmişinden de öğrenemez;
+   * aynı kural (`caseExpenseTotalsHidden`). Durum, tarih ve alıcı kalır; konu, gövde, tutar ve serbest açıklama yerine neden yazılır.
+   * Saklanan kayıt değişmez. Callers: read, readForTimeline (okumadan sonra; arada gizlenen masraf yanıta girmez).
+   */
+  private async withoutHiddenExpense<T extends { type: string; caseId: string | null }>(tenantId: string, userId: string, rows: T[]): Promise<T[]> {
+    const hidden = new Map<string | null, boolean>();
+    for (const { type, caseId } of rows) {
+      if (type !== "MASRAF_GERCEKLESEN" || hidden.has(caseId)) continue;
+      hidden.set(caseId, !caseId || await caseExpenseTotalsHidden(this.prisma, this.caseViewScope, tenantId, userId, caseId));
+    }
+    return rows.map(row => {
+      if (row.type !== "MASRAF_GERCEKLESEN" || !hidden.get(row.caseId)) return row;
+      const { metadata } = row as { metadata?: { tokens?: object } | null };
+      return {
+        ...row,
+        ...("subject" in row ? { subject: "Gerçekleşen masraf bildirimi" } : {}),
+        ...("body" in row ? { body: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE } : {}),
+        ...(metadata?.tokens ? { metadata: { ...metadata, tokens: { ...metadata.tokens, amount: null, description: CASE_EXPENSE_TOTALS_HIDDEN_NOTICE } } } : {}),
+      };
+    });
   }
 
   /** Caller: read; response-only O-4 projection, never stored or sent content. */

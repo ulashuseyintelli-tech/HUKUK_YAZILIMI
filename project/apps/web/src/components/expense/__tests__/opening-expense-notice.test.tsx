@@ -82,6 +82,15 @@ describe("OpeningExpenseNotice", () => {
     expect(screen.queryByTestId("acilis-masraf-talebi-uyari")).toBeNull();
   });
 
+  it("E6 — sunucu izin yokluğundan reddederse nedeni yazılır; arıza gibi 'okunamadı' denmez", async () => {
+    const message = "Müvekkil mali bilgisini görme izniniz yok.";
+    apiGet.mockRejectedValue(Object.assign(new Error(message), { status: 403, body: { statusCode: 403, code: "CLIENT_FINANCE_SCOPE_DENIED", message } }));
+    render(<OpeningExpenseNotice caseId="case-1" />);
+    const notice = await screen.findByTestId("acilis-masraf-talebi-durum-okunamadi");
+    expect(notice).toHaveTextContent(`Açılış masraf talebi durumu gösterilmiyor. ${message}`);
+    expect(notice).not.toHaveTextContent("okunamadı");
+  });
+
   it("yenileme anahtarı değişince durum yeniden okunur; talep oluşmuşsa uyarı kalkar", async () => {
     apiGet.mockResolvedValueOnce({ data: durum() });
     const view = render(<OpeningExpenseNotice caseId="case-1" refreshKey={1} />);

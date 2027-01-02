@@ -3,6 +3,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { lockCaseOrderForChange } from '@/common/case-task-order';
 import { LegalCaseStatus, type Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { assertCloseInterestSettled, assertCloseRequestClear, LEGACY_CLOSED } from './case-close-interest-gate';
+import { caseRecoveryHidden, RECOVERY_HIDDEN } from '../work-scope-permission/case-recovery-scope';
 import {
   assertApprovalNotOlderThanFinancialClose,
   assertNoPendingFinancialClose,
@@ -97,8 +100,8 @@ export async function applyCaseStatusChange(
   actorUserId: string,
   reason?: string,
   approvalBinding?: CaseStatusApprovalBinding,
-  /** K-EK-04: işlem içinde dosyayı kilitleyip denetler, güncel satırı döner. Mali kapanışın kendi onayı bunu VERMEZ. */
-  lockAndCheck?: (tx: Prisma.TransactionClient) => Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }>,
+  /** K-EK-04: işlem içinde dosyayı kilitleyip denetler, güncel satırı döner. Mali kapanışın onayı yalnız mali engeli denetler (soru 49-A). */
+  lockAndCheck?: (tx: Prisma.TransactionClient) => Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean; status?: string }>,
 ): Promise<any> {
   if (!newStatus || !KNOWN_STATUSES.has(newStatus)) {
     throw new BadRequestException(`Geçersiz statü değeri: ${String(newStatus)}`);
@@ -115,16 +118,20 @@ export async function applyCaseStatusChange(
 
   const applyInTransaction = async (tx: any) => {
     if (!lockAndCheck) await lockCaseOrderForChange(tx, [caseId]);
-    const current = lockAndCheck ? await lockAndCheck(tx) : caseData;
+    const current: { caseStatus: LegalCaseStatus; isAutomationEnabled: boolean; status?: string } = lockAndCheck ? await lockAndCheck(tx) : caseData;
     const oldStatus = current.caseStatus;
     const automationMode = STATUS_AUTOMATION_CONFIG[newStatus];
     const nextAutomationEnabled = automationMode === 'OFF' ? false : current.isAutomationEnabled;
     const automationChanged = current.isAutomationEnabled !== nextAutomationEnabled;
 
+    // U-MALI-5: yeniden açılan dosyada eski durum alanı kapalı kalmaz; kalırsa dosya açık görünür ama kapalı sayılmaya devam eder.
+    const reopensLegacy = STATUS_GROUPS.ACTIVE.includes(newStatus) && LEGACY_CLOSED.has(String(current.status));
+
     const updatedCase = await tx.case.update({
       where: { id: caseId },
       data: {
         caseStatus: newStatus,
+        ...(reopensLegacy ? { status: 'ACTIVE' } : {}),
         isAutomationEnabled: nextAutomationEnabled,
         nextActionAt: nextAutomationEnabled ? undefined : null,
       },
@@ -154,7 +161,7 @@ export async function applyCaseStatusChange(
       data: {
         caseId,
         decisionType: 'STATUS_CHANGE',
-        decision: `Statü değiştirildi: ${oldStatus} -> ${newStatus}`,
+        decision: `Statü değiştirildi: ${oldStatus} -> ${newStatus}${reopensLegacy ? ` (eski durum alanı: ${current.status} -> ACTIVE)` : ''}`,
         reasoning: reason,
         isAutomatic: false,
         executedAt: new Date(),
@@ -179,6 +186,7 @@ export class CaseStatusService {
     private prisma: PrismaService,
     // K-EK-04 ret kaydı (AuditModule küreseldir; uygulamada her zaman vardır).
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   // Başlangıç statüsü doğrula (B.5)
@@ -199,6 +207,7 @@ export class CaseStatusService {
   /// P2b-2c-1 hardening: tenant-scoped lookup (cross-tenant/missing → NotFound 404) + truthful actorUserId = changedById.
   /// K-EK-04: bekleyen mali kapanış onayı varken 409; onaylı talep, ondan sonra onaylanan kapanışı geri açamaz. Denetim dosya
   /// kilidi altında yapılır.
+  /// Soru 19-A: işlemiş faizi yazılmamış dosya onaysız kapatılmaz; mali izni eksik kişi dosyanın durumundan bağımsız aynı reddi alır (409).
   /// </remarks>
   // Statü değiştir (B.17)
   async changeStatus(
@@ -214,13 +223,15 @@ export class CaseStatusService {
       applyCaseStatusChange(this.prisma, tenantId, caseId, newStatus, actorUserId, reason, approvalBinding, async (tx) => {
         const current = await lockCaseStatus(tx, tenantId, caseId);
         await assertNoPendingFinancialClose(tx, tenantId, caseId);
+        await assertCloseInterestSettled(tx, this.caseBalance, { tenantId, caseId, actorUserId, status: newStatus, approved: Boolean(approvalBinding) });
         if (approvalBinding) await assertApprovalNotOlderThanFinancialClose(tx, tenantId, caseId, approvalBinding.approvalRequestId);
         return current;
       }),
     );
 
     this.logger.log(`Case ${caseId} status changed to ${newStatus}`);
-    return result;
+    // Soru 61 (A): risk puanı tahsilat oranından hesaplanır; izinsiz kişiye yanıtta dönmez.
+    return (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId)) ? { ...result, riskScore: null, ...RECOVERY_HIDDEN } : result;
   }
 
   /**
@@ -232,6 +243,7 @@ export class CaseStatusService {
     await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, actorUserId, refusedStatus: newStatus }, () =>
       assertNoPendingFinancialClose(this.prisma, tenantId, caseId),
     );
+    await assertCloseRequestClear(this.prisma, this.caseBalance, { tenantId, caseId, actorUserId, status: newStatus }); // soru 49-A
   }
 
   // Statü listesi al
@@ -270,7 +282,7 @@ export class CaseStatusService {
       include: {
         changedBy: { select: { name: true, surname: true } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
   }
 

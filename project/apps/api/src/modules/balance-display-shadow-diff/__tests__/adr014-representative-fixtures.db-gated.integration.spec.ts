@@ -32,7 +32,10 @@ jest.mock('pdf-poppler', () => ({
 
 import { randomUUID } from 'crypto';
 import { Test, TestingModule } from '@nestjs/testing';
+import { seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { Adr014ShadowEvidenceRunnerModule } from '../../../scripts/adr014-shadow-evidence-runner.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { BalanceDisplayShadowDiffService } from '../balance-display-shadow-diff.service';
@@ -105,17 +108,20 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
     });
     // RateSchedule.tenantId → Office.id köprüsü (scenario-diagnostic-runner.seedLegalRate ile aynı).
     await prisma.office.create({ data: { id: tenantId, tenantId, name: 'ADR014 fikstur ofis' } });
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2020-01-01T00:00:00.000Z'),
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: LEGAL_RATE,
         source: 'MANUAL',
         versionHash: `adr014fx-${suffix}`,
       },
     });
     const client = await prisma.client.create({ data: { tenantId, displayName: 'ADR014 Muvekkil', type: 'INDIVIDUAL' } });
+    await grantClientFinance(prisma, tenantId, user.id, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, name: 'ADR014 Borclu', type: 'INDIVIDUAL' } });
     return { tenantId, userId: user.id, clientId: client.id, debtorId: debtor.id, suffix };
   }
@@ -164,6 +170,11 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       t.userId,
     );
 
+    // YR-4: işlemiş faiz kalemlerce karşılanmıyorsa mahsup bekletilir; ödeme gününe kadar işleyen faiz talep edilmiştir.
+    if (scenario === 'SINGLE_PAYMENT') {
+      await seedClaimItem(prisma, { tenantId: t.tenantId, caseId }, 'POST_INTEREST', simple(PRINCIPAL, START, PAYMENT_DATE), { sortOrder: 1 });
+    }
+
     if (scenario !== 'NO_PAYMENT') {
       const caseDebtor = await prisma.caseDebtor.findFirstOrThrow({ where: { caseId } });
       const collection = await moduleRef.get(CollectionService, { strict: false }).create(
@@ -209,7 +220,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       // (1) AYNI iş olayı: tek Due ve onun G1 köprüsüyle üretilmiş tek PRINCIPAL ClaimItem'ı.
       const dues = await prisma.due.findMany({ where: { caseId: s.caseId } });
       expect(dues).toHaveLength(1);
-      const claimItems = await prisma.claimItem.findMany({ where: { tenantId: s.tenantId, caseId: s.caseId } });
+      const claimItems = await prisma.claimItem.findMany({ where: { tenantId: s.tenantId, caseId: s.caseId, itemType: 'PRINCIPAL' } });
       expect(claimItems).toHaveLength(1);
       expect(claimItems[0].itemType).toBe('PRINCIPAL');
       expect(Number(claimItems[0].amount)).toBe(PRINCIPAL);
@@ -222,7 +233,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       );
 
       const caseService = moduleRef.get(CaseService, { strict: false });
-      const legacy: any = await caseService.getCalculationSummary(s.tenantId, s.caseId, AS_OF);
+      const legacy: any = await caseService.getLegacyCalculationSummary(s.tenantId, s.caseId, AS_OF);
       // Legacy aynı anaparayı ve aynı AKTİF ödemeyi görür (önceki fikstür artefaktları giderildi).
       expect(legacy.asilAlacak).toBe(PRINCIPAL);
       expect(legacy.toplamTahsilat).toBe(expected(scenario).paid);

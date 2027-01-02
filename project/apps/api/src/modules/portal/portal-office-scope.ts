@@ -26,6 +26,9 @@ import { clientCaseObjectScope } from "../client/client-object-scope";
  *     dosyalardan birinde görev aranır; dosyasız müvekkilde portal yetkisi yeterlidir (hesap çoğu kez dosyadan önce açılır).
  *     Yoksa kapsam dışı yetkili hesabı kendi parolasıyla yeniden açıp yazışmayı müvekkil gibi okuyabilirdi.
  *
+ *  5. Hesap açma, parola belirleme ve yeniden açma ayrıca müvekkilin mali bilgilerini görme iznini ister (owner kararı 27.12.2026,
+ *     soru 17-B): portal dosya tahsilatını, ekstreyi ve mali bildirimi gösterir. Hesabı KAPATMA bu izni istemez.
+ *
  * Belge İÇERİĞİ (`getDocumentForOfficeReview`) 2. maddedeki istisnaya girmez: yalnız 1. madde geçerlidir.
  */
 export interface PortalOfficeAccess {

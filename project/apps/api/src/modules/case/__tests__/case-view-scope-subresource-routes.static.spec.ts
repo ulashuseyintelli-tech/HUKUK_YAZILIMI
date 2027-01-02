@@ -64,11 +64,11 @@ describe("F02 P3-D3 — dosya alt kaynağı okuma rota envanteri (fail-closed)",
   });
 
   // cases 14: seçimlik borçlu sorumluluğu okuması (GET cases/:id/claim-liability, karar günlüğü 2026-11-15) eklendi.
-  // balance 4: avans hareketlerinin müvekkil durumu (GET ownership, FINAL R04 K2-A) eklendi.
-  it("kapılı OKUMA ucu sayıları: cases 14, balance 4 (Y3 dahil), groups 1, case-debtor 2 = 21", () => {
+  // balance 5: avans hareketlerinin müvekkil durumu (GET ownership, FINAL R04 K2-A) ve sahip değişikliğinin etkisi (GET owner/preview, R06b A2) eklendi.
+  it("kapılı OKUMA ucu sayıları: cases 14, balance 7 (Y3 dahil), groups 1, case-debtor 2 = 24", () => {
     const g = ALL.filter((r) => r.guarded && r.method === "GET");
     const count = (ctrl: string) => g.filter((r) => r.ctrl === ctrl).length;
-    expect([count("cases"), count("cases/:caseId/balance"), count("cases/:caseId/groups"), count("(kök)")]).toEqual([14, 4, 1, 2]);
+    expect([count("cases"), count("cases/:caseId/balance"), count("cases/:caseId/groups"), count("(kök)")]).toEqual([14, 7, 1, 2]);
     expect(ALL.find((r) => r.full === "cases/:caseId/balance/expense-actual-summary"))
       .toMatchObject({ method: "GET", guarded: true, param: "caseId" });
   });
@@ -76,7 +76,7 @@ describe("F02 P3-D3 — dosya alt kaynağı okuma rota envanteri (fail-closed)",
   it("K-EK-09: case.controller'ın dosya kimlikli HER yazım ucu kapılı; dosya kimliksiz uç kapı taşımaz (D3b kendi kimlikli kayıtlar ayrı)", () => {
     const writes = ALL.filter((r) => r.ctrl === "cases" && r.method !== "GET" && caseKeyed(r));
     expect(writes.filter((r) => !r.guarded).map(key)).toEqual([]);
-    expect(writes).toHaveLength(22);
+    expect(writes).toHaveLength(24);
     expect(ALL.filter((r) => r.guarded && !caseKeyed(r)).map(key)).toEqual([]);
   });
 });

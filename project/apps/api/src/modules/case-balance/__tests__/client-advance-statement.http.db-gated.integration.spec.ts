@@ -35,7 +35,7 @@ const HISTORY: Record<string, string> = {
 
 describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir eski satırı değiştirmez; ekstreler dosya bakiyesiyle uyuşur', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
   const DAY = 86_400_000;
   let sequence = 0;
 
@@ -83,7 +83,7 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
     return result;
   };
 
-  /** Ret: `code` null ise yanıt kodsuzdur (dosya sınırı, geçersiz tutar). Mali kayıtların ve bütün müvekkil görünümlerinin aynı kaldığını sınar. */
+  /** Ret: `code` null ise yanıt kodsuzdur (geçersiz tutar). Mali kayıtların ve bütün müvekkil görünümlerinin aynı kaldığını sınar. */
   const refused = async (path: SpendPath, clientId: string, amount: number, status = 400, code: string | null = CLIENT_REFUSED, body?: Row): Promise<Row> => {
     const seen = await views();
     const [rows, state] = [await history(), await t.snapshot()];
@@ -94,7 +94,6 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
     expect(await views()).toEqual(seen);
     return res.body;
   };
-  const fileLimited = (path: SpendPath, clientId: string, amount: number) => refused(path, clientId, amount, 400, null);
 
   /**
    * Dosya bakiyesi = bütün satırlar − dağıtım mahsubu. Sahibi belirsiz satır yoksa bağlı her müvekkilin dosya ekstresindeki avans
@@ -130,13 +129,12 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
     return sums;
   };
 
-  /** Kabul: tek defter satırı, tek sahip kaydı, tek dengeli fiş; bildirim yalnız gerçekleşen giderde ve dosyaya tek müvekkil bağlıyken; eski satırlar aynı; ekstreler uyuşur. */
+  /** Kabul: tek defter satırı, tek sahip kaydı, tek dengeli fiş; bildirim yok (sentetik müvekkillerin adresi yoktur, S12); eski satırlar aynı; ekstreler uyuşur. */
   const accepted = async (path: SpendPath, clientId: string, amount: number): Promise<Record<string, string>> => {
     const rows = await history();
-    const notified = path === 'expense-actual' && (await t.db.caseClient.count({ where: { caseId: t.w.caseId } })) === 1 ? 1 : 0;
     const { ledgerId } = await t.expectSpent(path, clientId, amount);
     expect(await expectHistoryKept(rows)).toEqual({
-      BalanceLedger: 1, BalanceLedgerOwner: 1, AccountingJournalEntry: 1, AccountingJournalLine: 2, ClientNotification: notified, ClientOffset: 0,
+      BalanceLedger: 1, BalanceLedgerOwner: 1, AccountingJournalEntry: 1, AccountingJournalLine: 2, ClientNotification: 0, ClientOffset: 0,
       ExpensePayment: 0, ClientStatement: 0, ClientStatementLine: 0,
     });
     const row = await t.db.balanceLedger.findUniqueOrThrow({ where: { id: ledgerId }, include: { owners: true } });
@@ -196,19 +194,19 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       await refused(path, t.a, 0.01);
     });
 
-    it('eksideki müvekkil: eski eksi satır değişmez, eksi kapanana kadar ret; B dosya sınırına kadar kullanır', async () => {
+    it('eksideki müvekkil: eski eksi satır değişmez, eksi kapanana kadar ret; B kendi avansının tamamını kullanır (soru 11-B)', async () => {
       await t.addB();
       await t.legacy(-600, t.a);
       await t.legacy(5000, t.b);
       const old = await history();
       await refused(path, t.a, 1);
-      const body = await fileLimited(path, t.b, 5000);
-      expect(body.message).toMatch(/Mevcut: 4\.400,00 TL.*Müvekkilin kendi avansı yeterli/);
+      const body = await refused(path, t.b, 5000.01);
+      expect(body.message).not.toMatch(/4\.400|600/);
       expect(await accepted(path, t.b, 4400)).toEqual({ [t.a]: '-600.00', [t.b]: '600.00' });
-      await fileLimited(path, t.b, 0.01);
+      expect(await accepted(path, t.b, 500)).toEqual({ [t.a]: '-600.00', [t.b]: '100.00' }); // dosya bakiyesi eksiye iner
       await t.credit(t.a, 600);
       await refused(path, t.a, 0.01);
-      expect(await accepted(path, t.b, 600)).toEqual({ [t.a]: '0.00', [t.b]: '0.00' });
+      expect(await accepted(path, t.b, 100)).toEqual({ [t.a]: '0.00', [t.b]: '0.00' });
       await t.credit(t.a, 100);
       await accepted(path, t.a, 100);
       await expectHistoryKept(old); // bütün diziden sonra da başlangıçtaki satırlar aynı
@@ -290,7 +288,8 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       await t.db.collectionDispositionLine.updateMany({ where: { disposition: { tenantId: t.w.tenantId }, type: 'OFFSET_CLIENT_ADVANCE' }, data: { caseClientId: null } });
       const offset = await t.db.balanceLedger.findFirstOrThrow({ where: { tenantId: t.w.tenantId, source: { startsWith: 'disposition_line' } } });
       await refused(path, t.b, 1);
-      expect((await t.assign(offset.id, t.b)).status).toBe(201);
+      expect((await t.assign(offset.id, t.b)).body.code).toBe('BALANCE_LEDGER_OWNER_OFFSET_REVIEW_REQUIRED'); // R06b S13: ayrı inceleme
+      expect((await t.assign(offset.id, t.b, undefined, { offsetReviewed: true })).status).toBe(201);
       expect(await reconcile()).toEqual({ [t.a]: '5000.00', [t.b]: '1000.00' });
       await refused(path, t.b, 1);
       await accepted(path, t.a, 5000);
@@ -311,7 +310,7 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       await accepted(path, t.b, 500);
       await refused(path, t.b, 100); // A'nın ödemesi duruyor
       const rows = await history();
-      expect((await t.reversePayment(paymentId)).status).toBe(201); // B onu harcayamadığı için geri alınabilir
+      await t.correctPayment(paymentId); // B onu harcayamadığı için geri alınabilir
       await expectHistoryKept(rows);
       expect(await reconcile()).toEqual({ [t.a]: '0.00', [t.b]: '0.00' });
       await t.legacy(300);
@@ -351,17 +350,22 @@ describeAdvanceDb('Karar 20 — ret hiçbir mali görünümü, kabul hiçbir esk
       expect(await accepted(path, t.a, 1000)).toEqual({ [t.a]: '0.00', [t.b]: '5000.00' });
     });
 
-    it('ödeme geri alma (bilinen sınır, owner sorusu A1): A eksiye düşer, ekstreler yine dosya bakiyesini verir, B dosya sınırında kalır', async () => {
+    it('onaylı ödeme düzeltmesi (R06b A1): A eksiye düşer, ekstreler yine dosya bakiyesini verir, B kendi avansının tamamını kullanır (soru 11-B)', async () => {
       await t.opening(0, 5000);
       const paymentId = await t.payA(1000);
       await accepted(path, t.a, 600);
       const rows = await history();
-      expect((await t.reversePayment(paymentId)).status).toBe(201);
+      const message = await t.db.clientNotification.findFirstOrThrow({ where: { tenantId: t.w.tenantId, type: 'PAYMENT_INFO', dedupeKey: { contains: paymentId } } });
+      await t.correctPayment(paymentId);
+      // Geri alınan ödemenin gönderilmemiş "ödemeniz alınmıştır" iletisi geri çekilir (Z-1): yalnız o satır, yalnız durumu (ve güncelleme anı) değişir.
+      const withdrawn = await t.db.clientNotification.findUniqueOrThrow({ where: { id: message.id } });
+      expect([message.status, withdrawn]).toEqual(['QUEUED', { ...message, status: 'CANCELLED', updatedAt: withdrawn.updatedAt }]);
+      rows.ClientNotification[message.id] = (await history()).ClientNotification[message.id];
       await expectHistoryKept(rows);
       expect(await reconcile()).toEqual({ [t.a]: '-600.00', [t.b]: '5000.00' });
       await refused(path, t.a, 1);
-      await fileLimited(path, t.b, 5000);
-      expect(await accepted(path, t.b, 4400)).toEqual({ [t.a]: '-600.00', [t.b]: '600.00' });
+      await refused(path, t.b, 5000.01);
+      expect(await accepted(path, t.b, 5000)).toEqual({ [t.a]: '-600.00', [t.b]: '0.00' });
     });
 
     it("dönem devri: A'nın gideri yalnız kendi son dönemine girer; B'nin iki dönemi ve eski dönem belgesi değişmez", async () => {

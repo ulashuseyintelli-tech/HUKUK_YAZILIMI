@@ -35,6 +35,7 @@ export const CLAIM_ITEM_LIFECYCLE_CONFLICT_CODES = [
   'CLAIM_ITEM_HARD_DELETE_FORBIDDEN',
   'CLAIM_ITEM_ROLLBACK_PROVENANCE_MISMATCH',
   'CLAIM_ITEM_LIFECYCLE_CONTINUITY_UNAVAILABLE',
+  'CLAIM_ITEM_COLLECTED_WITHOUT_COLLECTION',
 ] as const;
 
 export type ClaimItemLifecycleConflictCode =
@@ -123,6 +124,50 @@ export function assertClaimItemLifecycleMutation(
   }
 
   return { currentStatus, nextStatus, noOp: false };
+}
+
+/**
+ * Owner kararı 27.12.2026, soru 41-A: tahsilat kaydı olmadan kalem "tahsil edildi" yapılamaz (dayanak olarak 6098 s. K. m. 508
+ * gösterildi). ACTIVE → COLLECTED yalnız kalemin talep edilen tutarı, onaylı tahsilatlara bağlı geçerli mahsuplarla tamamen
+ * karşılanmışsa geçer. Kalemdeki "tahsil edilen" tutar alanı tek başına kanıt sayılmaz: tahsilata bağlı olmayan eski yazımlarla da dolabilir.
+ *
+ * <remarks>
+ * Çağrıldığı yerler:
+ * - ClaimItemService.update() → sistem yolu; ClaimItemService.updateFromUser() → PUT /claim-items/:id (onay talebi açılırken)
+ * - ClaimItemWriterRouterService.updateSystemClaimItem() → sistem rotaları
+ * - OfficeApprovalDomainSyncService.applyClaimItemUpdateOrDelete() → onay uygulanırken, dosya kilidi altında
+ * </remarks>
+ */
+export async function assertCollectedStatusIsBacked(
+  db: Pick<Prisma.TransactionClient, 'ledgerAllocation'>,
+  item: ClaimItemLifecycleRecord,
+  patch: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  if (patch.status !== ClaimItemStatus.COLLECTED || item.status === ClaimItemStatus.COLLECTED) return;
+  // Aynı istekte tutarı düşürerek denetim aşılmaz: eski ve yeni tutarın büyüğü aranır.
+  const required = [item.demandedAmount ?? item.amount, patch.demandedAmount, patch.amount]
+    .filter((value) => value !== undefined && value !== null)
+    .map((value) => new Prisma.Decimal(value as Prisma.Decimal.Value));
+  const rows = await db.ledgerAllocation.findMany({
+    where: {
+      claimItemId: item.id,
+      // S52-A: TL'ye çevrilmiş alacakta defter TL'dir; satırın `amount` alanı yine kalemin para birimindedir
+      OR: [{ ledgerEntry: { currency: String(item.currency) } }, { debtAmount: { not: null } }],
+      ledgerEntry: {
+        tenantId: item.tenantId, caseId: item.caseId, status: 'CONFIRMED', entryType: 'PAYMENT',
+        reversedByLedgerEntry: { is: null },
+        collection: { is: { tenantId: item.tenantId, caseId: item.caseId, status: 'CONFIRMED' } },
+      },
+    },
+    select: { amount: true },
+  });
+  const covered = rows.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+  if (covered.lessThanOrEqualTo(0) || required.length === 0 || required.some((value) => covered.lessThan(value))) {
+    fail(
+      'CLAIM_ITEM_COLLECTED_WITHOUT_COLLECTION',
+      'Bu kalem "tahsil edildi" yapılamaz: tutarının tamamını karşılayan, onaylı ve mahsubu yapılmış tahsilat kaydı yok. Önce tahsilatı dosyaya kaydedin.',
+    );
+  }
 }
 
 export function assertClaimItemCreateStatus(statusInput: unknown): typeof ClaimItemStatus.ACTIVE {

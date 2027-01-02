@@ -9,8 +9,10 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CASE_VIEW_SCOPE_FLAG } from '../../case/case-view-scope';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
 import { ClaimLiabilityModule } from '../../claim-liability/claim-liability.module';
+import { ErrorLogModule } from '../../error-log/error-log.module';
 import { OfficeApprovalService } from '../office-approval.service';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Onay Kutusu görünüm bağlamı — kişi adları + GÜNCEL dosya (GERÇEK HTTP + disposable PostgreSQL). Tutarlar ve adlar SENTETİKTİR.
@@ -53,7 +55,7 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
     const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ClaimItemModule, ClaimLiabilityModule],
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ErrorLogModule, ClaimItemModule, ClaimLiabilityModule],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))
@@ -106,6 +108,16 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
     });
     // Talep eden dosyanın avukatıdır (mali düzenleme izniyle); onaylayan dosyaya BAĞLI DEĞİL (kapsam dışı başlar).
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } } });
+    // Soru 17-B: talep eden ve onaylayan bu müvekkilde mali izinlidir. Soru 51-B: ayrı bir kişi mali yetki sahibi, onaylayan ikinci mali yetkilidir.
+    const client = await prisma.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik müvekkil' } });
+    await prisma.caseClient.create({ data: { caseId: legalCase.id, clientId: client.id } });
+    for (const userId of [requesterUser.id, approverUser.id]) await grantClientFinance(prisma, tenantId, userId, client.id);
+    const managerUser = await prisma.user.create({ data: { tenantId, email: `ctx-mali-${suffix}@example.test`, name: 'Sentetik', surname: 'Mali', role: 'USER' } });
+    await prisma.lawyer.create({
+      data: { tenantId, officeId: office.id, userId: managerUser.id, name: 'Sentetik', surname: 'Mali', lawyerRank: 'LAWYER', tckn: syntheticTckn(3) },
+    });
+    await appointFinanceManager(prisma, tenantId, managerUser.id);
+    await appointSecondFinanceApprover(prisma, tenantId, approverUser.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu' } as never });
     const caseDebtor = await prisma.caseDebtor.create({ data: { caseId: legalCase.id, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
     const itemIds: string[] = [];
@@ -246,7 +258,7 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
     const a = await fixture('tenant-a');
     const b = await fixture('tenant-b');
     // Bozuk / elle girilmiş kayıt benzetimi: A kiracısındaki talep, B kiracısının kalemine ve kullanıcısına işaret eder.
-    const crafted = await prisma.officeApprovalRequest.create({
+    const craft = (over: Record<string, unknown> = {}) => prisma.officeApprovalRequest.create({
       data: {
         tenantId: a.tenantId,
         actionCode: 'CLAIM_ITEM_HIGH_IMPACT_CHANGE',
@@ -257,12 +269,19 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
         payloadHash: `sha256:${randomUUID()}`,
         idempotencyKey: `ctx-crafted-${randomUUID()}`,
         status: OfficeApprovalStatus.PENDING_APPROVAL,
+        ...over,
       } as never,
     });
+    const finance = await craft();
+    const crafted = await craft({ actionCode: 'CHANGE_STATUS', targetType: 'LegalCase', targetRef: b.caseId });
+    expect((await detail(finance.id, a.approverUserId)).status).toBe(404);
     expect((await detail(crafted.id, a.approverUserId)).status).toBe(404); // Y-8: dosyası çözülemeyen talep kapalı
     process.env[CASE_VIEW_SCOPE_FLAG] = 'false';
     const res = await detail(crafted.id, a.approverUserId);
+    const hidden = await detail(finance.id, a.approverUserId); // soru 17-B: müvekkili bulunamayan mali talep dosya kapsamı kapalıyken de kapalı
     process.env[CASE_VIEW_SCOPE_FLAG] = 'true';
+    expect(hidden.status).toBe(404);
+    expect(JSON.stringify(hidden.body)).not.toContain(b.fileNumber);
     expect(res.status).toBe(200);
     expect(res.body.data.displayContext).toEqual({
       requesterName: null,
@@ -296,5 +315,38 @@ describeWithDisposableDb('Onay Kutusu görünüm bağlamı — adlar ve güncel 
       approverName: null,
       case: { status: 'NOT_APPLICABLE', caseId: null, fileNumber: null, claimItemLabel: null, intentCaseMatches: null },
     });
+  });
+
+  it('tahsilat iptali: onaylayan tutarı, tarihi, dosyayı ve müvekkili görür; mali izni ya da dosyası olmayana hiçbiri verilmez', async () => {
+    const f = await fixture('void');
+    const collection = await prisma.collection.create({
+      data: { tenantId: f.tenantId, caseId: f.caseId, amount: '777.43', currency: 'TRY', type: 'TAHSILAT', status: 'CONFIRMED', date: new Date('2026-03-04T00:00:00.000Z'), idempotencyKey: `ctx-void-${randomUUID()}` } as never,
+    });
+    const created = await approvals.createPendingRequest({
+      tenantId: f.tenantId,
+      actionCode: 'COLLECTION_VOID',
+      targetType: 'COLLECTION',
+      targetRef: collection.id,
+      requesterUserId: f.requesterUserId,
+      savedIntent: { caseId: f.caseId, collectionId: collection.id, cancelReason: 'Sentetik mükerrer kayıt' },
+      idempotencyKey: `collection-void:${collection.id}`,
+      reason: 'Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.',
+    } as never);
+    expect((await detail(created.id, f.approverUserId)).status).toBe(404); // dosyayı görmüyor
+    await prisma.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: f.approverLawyerId, casePermissions: {} } });
+    const open = await detail(created.id, f.approverUserId);
+    expect(open.status).toBe(200);
+    expect(open.body.data.displayContext).toMatchObject({
+      case: { status: 'VISIBLE', caseId: f.caseId, fileNumber: f.fileNumber, claimItemLabel: null, intentCaseMatches: true },
+      collection: { amount: '777.43', currency: 'TRY', date: '2026-03-04', clientNames: ['Sentetik müvekkil'] },
+    });
+
+    // Mali izni kalkan talep eden: dosyayı görür, tahsilatın tutarını ve tarihini görmez.
+    await prisma.permissionGrant.deleteMany({ where: { tenantId: f.tenantId, subjectUserId: f.requesterUserId } });
+    const masked = await detail(created.id, f.requesterUserId);
+    expect(masked.status).toBe(200);
+    expect(masked.body.data.financeVisibility.level).toBe('MASKED');
+    expect(masked.body.data.displayContext).not.toHaveProperty('collection');
+    expect(JSON.stringify(masked.body)).not.toMatch(/777|2026-03-04/);
   });
 });

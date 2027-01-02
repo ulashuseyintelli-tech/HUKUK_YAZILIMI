@@ -45,7 +45,7 @@ describe("ResponsibilityHistoryPanel (read-only timeline)", () => {
     ).toBeTruthy();
   });
 
-  it("EVENT_CONFIRMED owner/legal → kanonik tür etiketleri + 'Audit kaydıyla doğrulandı'", async () => {
+  it("EVENT_CONFIRMED owner/legal → kanonik tür etiketleri + 'Değişiklik kaydıyla doğrulandı'", async () => {
     getHist.mockResolvedValue(
       result([
         ev({ id: "e1", type: "operationOwner" }),
@@ -58,7 +58,7 @@ describe("ResponsibilityHistoryPanel (read-only timeline)", () => {
     const list = await screen.findByRole("list");
     expect(within(list).getByText("Dosya Operasyon Sorumlusu")).toBeTruthy();
     expect(within(list).getByText("Hukuki Sorumlu Avukat")).toBeTruthy();
-    const confirmed = within(list).getAllByText("Audit kaydıyla doğrulandı");
+    const confirmed = within(list).getAllByText("Değişiklik kaydıyla doğrulandı");
     expect(confirmed.length).toBe(2);
   });
 

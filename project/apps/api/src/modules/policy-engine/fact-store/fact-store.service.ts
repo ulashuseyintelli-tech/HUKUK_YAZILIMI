@@ -8,7 +8,7 @@ import {
   CacheEntry,
   buildFactKey,
 } from './fact-store.types';
-import { sumConfirmedCollections } from '../../../common/collection-confirmed.util';
+import { DEBT_SIDE_LEDGER, sumConfirmedInCaseCurrency } from '../../../common/collection-confirmed.util';
 // UYAP-LEGACY-POA-FLAG-DEPRECATION-I01: computed fact'ler ELLE yazılamaz (fail-closed).
 import {
   assertManuallyWritableFactKey,
@@ -166,10 +166,11 @@ export class FactStoreService {
       where: { id: caseId },
       select: {
         principalAmount: true,
+        currency: true,
         createdAt: true,
         riskScore: true,
         collections: {
-          select: { amount: true, status: true },
+          select: { amount: true, currency: true, status: true, ledgerEntries: DEBT_SIDE_LEDGER },
         },
       },
     });
@@ -180,15 +181,15 @@ export class FactStoreService {
 
     const totalDebt = Number(caseData.principalAmount || 0);
     // Yalnız CONFIRMED tahsilat sayılır (COLLECTION-STATUS-FILTER-HOTFIX)
-    const collectedAmount = sumConfirmedCollections(caseData.collections);
+    // Başka para biriminden tahsilat varsa oran bilinmez; tutar eklenmez
+    const collectedAmount = sumConfirmedInCaseCurrency(caseData.collections, caseData.currency);
     const caseAgeDays = Math.floor(
       (Date.now() - caseData.createdAt.getTime()) / (1000 * 60 * 60 * 24),
     );
 
     return {
       totalDebtAmount: totalDebt,
-      collectedAmount,
-      collectionRate: totalDebt > 0 ? collectedAmount / totalDebt : 0,
+      ...(collectedAmount === null ? {} : { collectedAmount, collectionRate: totalDebt > 0 ? collectedAmount / totalDebt : 0 }),
       caseAgeDays,
       riskScore: caseData.riskScore ?? undefined,
     };

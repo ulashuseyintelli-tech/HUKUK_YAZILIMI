@@ -1,6 +1,7 @@
 import { Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { PoaModule } from '../poa/poa.module';
+import { InterestEngineModule } from '../interest-engine/interest-engine.module';
 import { PolicyEngineModule } from '../policy-engine/policy-engine.module';
 import { ValidationGateModule } from '../validation-gate/validation-gate.module'; // PR-D4e-6: haciz karar-anı risk audit
 import { PermissionDiagnosticsModule } from '../permission-diagnostics/permission-diagnostics.module';
@@ -42,10 +43,8 @@ import { TriggerHacizAuthorizationService } from './authority/trigger-haciz-auth
 // I15-D1-R1: CaseDebtor target-binding — kanonik lifecycle guard (8 modülde zaten reuse
 // edilen tek mekanizma). Yalnız PrismaModule'e bağlıdır, cycle yok.
 import { CaseDebtorLifecycleGuardModule } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.module';
+import { TemplateEngineModule } from '../template-engine/template-engine.module'; // S19: takip talebi ile faiz karşılaştırması (cycle yok)
 import { CaseViewScopeModule } from '../case/case-view-scope.module'; // K-EK-09: dosya görünüm kapsamı (CaseModule DEĞİL)
-
-// Re-export UYAP codes for external use
-export * from './uyap-codes';
 
 @Module({
   imports: [
@@ -61,6 +60,8 @@ export * from './uyap-codes';
     ExpenseBlockReasonModule,
     CaseDebtorLifecycleGuardModule,
     CaseViewScopeModule,
+    TemplateEngineModule,
+    InterestEngineModule, // faiz oranı kapısı (RateProviderService)
   ],
   controllers: [UyapController],
   providers: [

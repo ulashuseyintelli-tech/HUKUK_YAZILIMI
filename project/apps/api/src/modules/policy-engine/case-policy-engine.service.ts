@@ -21,6 +21,7 @@ import { FactStoreService, FactMap, ComputedFactRegistry, CLOSING_CASE_STATUSES 
 import { DecisionLoggerService, ExecutionRecorderService } from './decision-logger';
 import { StateMachineService, StateInfo, IcraType } from './state-machine';
 import { GateCheckerService, COMPILED_GATES } from './gate-checker';
+import type { CaseDebtMetrics } from './case-debt-metrics';
 import { RuleEngineService, ComputedMetrics, RecommendedAction } from './rule-engine';
 
 /**
@@ -330,6 +331,7 @@ export class CasePolicyEngine {
    * @param caseId Dosya ID
    * @param scope Opsiyonel scope filtresi
    * @param context Opsiyonel context
+   * @param debt Hesap motorundan okunan borç ölçüleri (readCaseDebtMetrics). Verilmezse borca dayanan kural karar üretmez.
    * @returns RecommendedAction[]
    */
   async getNextActions(
@@ -337,6 +339,7 @@ export class CasePolicyEngine {
     caseId: string,
     scope?: Scope,
     context?: ActionContext,
+    debt?: CaseDebtMetrics,
   ): Promise<RecommendedAction[]> {
     await this.assertCaseBelongsToTenant(tenantId, caseId);
 
@@ -353,7 +356,7 @@ export class CasePolicyEngine {
       const state = await this.stateMachine.getCurrentState(caseId, context);
       
       // 4. Computed metrics hesapla
-      const metrics = await this.computeMetrics(caseId, facts);
+      const metrics = this.computeMetrics(facts, debt);
       
       // 5. Rule engine ile değerlendir
       return this.ruleEngine.evaluate(
@@ -373,29 +376,14 @@ export class CasePolicyEngine {
   }
 
   /**
-   * Computed metrics hesaplar.
+   * Computed metrics hesaplar. Borç, tahsilat ve oran burada hesaplanmaz; tek kaynağı `debt`tir.
    */
-  private async computeMetrics(caseId: string, facts: FactMap): Promise<ComputedMetrics> {
-    // Basit metrik hesaplaması - gerçek implementasyonda DB'den çekilir
-    const totalDebt = facts.get('case.total_debt_amount');
-    const collected = facts.get('case.collected_amount');
+  private computeMetrics(facts: FactMap, debt: CaseDebtMetrics | undefined): ComputedMetrics {
     const caseCreatedAt = facts.get('case.created_at');
     const lastActionAt = facts.get('case.last_action_at');
     const debtorCount = facts.get('case.debtor_count');
 
-    const metrics: ComputedMetrics = {};
-
-    if (typeof totalDebt === 'number') {
-      metrics.totalDebtAmount = totalDebt;
-    }
-
-    if (typeof collected === 'number') {
-      metrics.collectedAmount = collected;
-      if (typeof totalDebt === 'number' && totalDebt > 0) {
-        metrics.remainingDebt = totalDebt - collected;
-        metrics.collectionRate = (collected / totalDebt) * 100;
-      }
-    }
+    const metrics: ComputedMetrics = { ...debt };
 
     if (caseCreatedAt instanceof Date) {
       metrics.caseAgeDays = Math.floor(

@@ -3,6 +3,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import * as http from 'supertest';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { turkeyTodayAsUtcMidnight } from '../../../common/turkey-calendar';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -19,7 +20,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldUser, D, offsetDto, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-2 overdue task requires disposable TEST_DATABASE_URL');
@@ -134,7 +135,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       undefined, new WorkScopePermissionService(db, new AuditService(db)));
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController], providers: [
       { provide: ExpenseRequestService, useValue: requests },
-      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(db, {} as never, {} as never, {} as never) },
+      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(db, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(db, new AuditService(db))) },
       { provide: ExpenseGateService, useValue: new ExpenseGateService(db, settlementRead) },
       ...[ExpenseViewService, ExpenseCalculatorService].map((provide) => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity())
@@ -146,6 +147,8 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
+    await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     dispatch.mockClear();
   });
   afterEach(async () => {
@@ -509,6 +512,36 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     });
   });
 
+  describe('dosyaya bağlı görev açma izni (owner kararı 27.12.2026, soru 5)', () => {
+    const revoke = () => db.permissionGrant.deleteMany({ where: { tenantId: w.tenantId, subjectUserId: w.adminId, permissionKey: 'office.case_tasks.create' } });
+
+    it('izni olmayan yönetici işaretleyemez: 403; görev, talep durumu ve denetim yazılmaz', async () => {
+      await makeEligible();
+      await revoke();
+      const before = await footprint();
+      const res = await mark();
+      expect([res.status, res.body.code]).toEqual([403, 'CASE_TASK_CREATE_NOT_ALLOWED']);
+      expect(await footprint()).toEqual(before);
+      expect(await db.task.count({ where: { tenantId: w.tenantId } })).toBe(0);
+    });
+
+    it('açık gecikme görevi varken izin aranmaz: yeni görev açılmaz, aynı görev döner', async () => {
+      await makeEligible();
+      const first = await mark();
+      expect(first.status).toBe(201);
+      await revoke();
+      const again = await mark();
+      expect([again.status, again.body.id]).toEqual([201, first.body.id]);
+      expect(await db.task.count({ where: { tenantId: w.tenantId } })).toBe(1);
+    });
+
+    it('gönderimden sonra sistemin açtığı takip görevi gönderenin iznine bağlı değildir', async () => {
+      await revoke();
+      expect((await realSend()).success).toBe(true);
+      expect(await db.task.count({ where: { tenantId: w.tenantId, caseId: w.caseId, dedupeKey: `EXPENSE_SENT_FOLLOWUP:${w.expenseRequestId}` } })).toBe(1);
+    });
+  });
+
   describe('§3.12 — gecikme işaretlemede okuma kapsamı (mevcut bayrak; roller değişmez)', () => {
     let linkedId: string;
     let outsiderId: string;
@@ -516,6 +549,8 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
       await makeEligible();
       linkedId = await createWorldUser(db, w, 'linked');
       outsiderId = await createWorldUser(db, w, 'outsider');
+      await grantWorldFinance(db, w, linkedId, outsiderId); // ret ya da kabul yalnız dosya kapsamından doğar
+      await allowCaseTaskCreate(db, w.tenantId, linkedId, outsiderId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
       const lawyer = await db.lawyer.create({ data: { tenantId: w.tenantId, userId: linkedId, name: 'Synthetic', surname: 'Linked', isActive: true } });
       await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: lawyer.id } });
     });
@@ -555,6 +590,7 @@ dbDescribe('F07 R03 PR-2 — gecikme görevi uygunluğu, tek açık görev ve ok
     it('bayrak AÇIK: VIEWER rolü yazamaz (mevcut rol kuralı değişmez)', async () => {
       process.env[FLAG] = 'true';
       const viewerId = await createWorldUser(db, w, 'viewer', 'VIEWER');
+      await grantWorldFinance(db, w, viewerId);
       const before = await footprint();
       expect((await mark(viewerId)).status).toBe(403);
       expect(await footprint()).toEqual(before);

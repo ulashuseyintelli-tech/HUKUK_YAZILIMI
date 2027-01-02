@@ -201,7 +201,23 @@ function managerContinuityMessage(code?: string): string | undefined {
   if (code === "LAST_ACTIVE_ADMIN") {
     return "Büronun son etkin yönetici hesabı korunmalıdır. Önce başka bir yönetici hesabını etkinleştirin.";
   }
+  // S39 (owner 31.12.2026): mali yetki taşıyan kişinin yetki alanları ve hesabı yalnız mali yetki sahibinindir.
+  if (code === "FINANCE_AUTHORITY_ACCOUNT_PROTECTED") {
+    return "Bu kişi mali yetki taşıyor. Rütbe, görev, izin, TCKN ve hesap durumunu yalnız büronun mali yetki sahibi değiştirebilir. Hiçbir değişiklik kaydedilmedi.";
+  }
+  if (code === "APPROVAL_IDENTITY_PROTECTED") {
+    return "Giriş hesabı olan kişinin TCKN bilgisi mali onayda iki ayrı kişi şartını belirler; yalnız büronun mali yetki sahibi değiştirebilir. Hiçbir değişiklik kaydedilmedi.";
+  }
+  if (code === "FINANCE_MANAGER_ACCOUNT_PROTECTED") {
+    return "Bu kişi büronun mali yetki sahibi; hesabı ekrandan kapatılamaz. Kayıt değişmedi.";
+  }
 }
+
+/** S39: gönderim ayarı yalnız mali yetki sahibinindir; form dolu görünür ama kilitlidir ve nedeni yazılıdır. */
+const MESSAGING_LOCKED_REASON = "Gönderim ayarlarını yalnız büronun mali yetki sahibi değiştirebilir; yönetici olmak yetmez. Ayarlar yalnız görüntülenir.";
+const messagingDenied = (e: unknown, fallback: string): string =>
+  (e as { body?: { code?: string } } | null)?.body?.code === "FINANCE_MANAGER_REQUIRED_FOR_MESSAGING" ? "Yalnız büronun mali yetki sahibi değiştirebilir." : fallback;
+const MessagingLockedNotice = () => <p role="status" data-testid="messaging-locked" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900">{MESSAGING_LOCKED_REASON}</p>;
 
 const isDeniedError = (e: unknown): boolean => {
   const err = e as { status?: number; response?: { status?: number } } | null | undefined;
@@ -408,6 +424,9 @@ function OfficeSettingsInner() {
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [testingSms, setTestingSms] = useState(false);
   const [smtpTestResult, setSmtpTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  // S39: bakan kişi mali yetki sahibi değilse (ya da yönetici değilse) iki gönderim formu da kilitlidir. Bilgi başka nedenle
+  // okunamazsa form açık kalır; karar her durumda sunucudadır.
+  const [messagingLocked, setMessagingLocked] = useState(false);
   const [smtpSaveStatus, setSmtpSaveStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   useEffect(() => { setSmtpSaveStatus(null); }, [smtpForm]);
   // F03-D1 (OFP-19a): SMS ve tebrik Kaydet sonucu ekranda görünür; önceden hata yalnız konsola yazılıyordu.
@@ -495,6 +514,7 @@ function OfficeSettingsInner() {
         loadStaff({ initial: true }),
         loadSmtp(),
         loadSms(),
+        loadMessagingAccess(),
         loadGreeting(),
         loadEscalation(),
       ]);
@@ -506,8 +526,8 @@ function OfficeSettingsInner() {
     switch (key) {
       case "office": return loadOffice({ initial: true });
       case "staff": return loadStaff({ initial: true });
-      case "smtp": return loadSmtp();
-      case "sms": return loadSms();
+      case "smtp": void loadMessagingAccess(); return loadSmtp();
+      case "sms": void loadMessagingAccess(); return loadSms();
       case "greeting": return loadGreeting();
       case "escalation": return loadEscalation();
     }
@@ -602,6 +622,15 @@ function OfficeSettingsInner() {
       setRead("smtp", "ready");
     } catch (e) {
       failRead("smtp", token, e, "Büro bilgileri yüklenemedi.");
+    }
+  };
+
+  const loadMessagingAccess = async () => {
+    try {
+      const res = await api.get("/office/view-all-permissions/finance-manager");
+      setMessagingLocked(res?.data?.canManage === false);
+    } catch (e) {
+      setMessagingLocked(isDeniedError(e));
     }
   };
 
@@ -718,7 +747,7 @@ function OfficeSettingsInner() {
   };
 
   const handleSaveSmtp = async () => {
-    if (writeBlocked("smtp")) return; // boş görünen alan "mevcut ayarı sil" niyeti DEĞİLDİR
+    if (writeBlocked("smtp") || messagingLocked) return; // boş görünen alan "mevcut ayarı sil" niyeti DEĞİLDİR
     setSaving(true);
     setSaved(false);
     setSmtpSaveStatus(null);
@@ -730,13 +759,13 @@ function OfficeSettingsInner() {
       showSaved();
       setSmtpSaveStatus({ ok: true, msg: "Kaydedildi" });
     } catch (e) {
-      setSmtpSaveStatus({ ok: false, msg: isDeniedError(e) ? "SMTP ayarlarını kaydetme yetkiniz yok." : "SMTP ayarları kaydedilemedi." });
+      setSmtpSaveStatus({ ok: false, msg: isDeniedError(e) ? messagingDenied(e, "SMTP ayarlarını kaydetme yetkiniz yok.") : "SMTP ayarları kaydedilemedi." });
     }
     finally { setSaving(false); }
   };
 
   const handleSaveSms = async () => {
-    if (writeBlocked("sms")) return;
+    if (writeBlocked("sms") || messagingLocked) return;
     setSaving(true);
     setSmsSaveStatus(null);
     try {
@@ -748,7 +777,7 @@ function OfficeSettingsInner() {
       setSmsSaveStatus({ ok: true, msg: "Kaydedildi" });
     } catch (e) {
       // Ham sunucu iletisi ekrana / konsola taşınmaz (SMTP ile aynı sözleşme): yalnız yetki reddi ile genel hata ayrılır.
-      setSmsSaveStatus({ ok: false, msg: isDeniedError(e) ? "SMS ayarlarını kaydetme yetkiniz yok." : "SMS ayarları kaydedilemedi." });
+      setSmsSaveStatus({ ok: false, msg: isDeniedError(e) ? messagingDenied(e, "SMS ayarlarını kaydetme yetkiniz yok.") : "SMS ayarları kaydedilemedi." });
     }
     finally { setSaving(false); }
   };
@@ -1163,6 +1192,12 @@ function OfficeSettingsInner() {
       }
       await loadStaff(); setShowStaffModal(false); setEditingStaff(null); setStaffSimilar(null); setStaffUpdateReview(null); showSaved();
     } catch (e: any) {
+      const refused = editingStaff?.id && managerContinuityMessage(e?.body?.code);
+      if (refused) {
+        setStaffUpdateReview(null);
+        setStaffEditError({ id: editingStaff.id, message: refused });
+        return;
+      }
       // FINAL-R01 B14: kart başka oturumda değişti. Açık formda uyar, listeyi yenile; form kapanmaz, istek yeniden gönderilmez.
       if (editingStaff?.id && e?.body?.code === "STAFF_REVIEW_STALE") {
         setStaffUpdateReview(null);
@@ -1352,11 +1387,11 @@ function OfficeSettingsInner() {
             <span>İzin durumları yüklenemedi.</span>
             <button type="button" onClick={() => void leave.refresh()} className="underline underline-offset-2">İzin durumlarını yenile</button>
           </div>}
-          <div className="flex gap-4">
+          <div className="flex flex-col lg:flex-row gap-4">
             {/* Büro & Banka — mavi/kurumsal */}
             <div className="flex-1 min-w-0 bg-blue-50/30 border border-slate-200 border-t-[3px] border-t-blue-500 rounded-2xl p-4 shadow-sm">
               <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-blue-800 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-blue-500" />BÜRO &amp; BANKA</p>
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {readState.office !== "ready" ? (
                   <BlockedCard icon={<Building2 className="h-4 w-4 text-blue-600" />} title="Büro Bilgileri" borderClass="border-blue-200" iconBgClass="bg-blue-100/70" state={readState.office} onRetry={() => retryRead("office")} />
                 ) : (
@@ -1405,7 +1440,7 @@ function OfficeSettingsInner() {
             {/* Bildirim Kanalları — emerald/bağlantı */}
             <div className="flex-1 min-w-0 bg-teal-50/30 border border-slate-200 border-t-[3px] border-t-teal-500 rounded-2xl p-4 shadow-sm">
               <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-teal-800 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-teal-500" />BİLDİRİM KANALLARI</p>
-              <div className="flex gap-4">
+              <div className="flex flex-col sm:flex-row gap-4">
                 {readState.smtp !== "ready" ? (
                   <BlockedCard icon={<Mail className="h-4 w-4 text-teal-600" />} title="SMTP" borderClass="border-teal-200" iconBgClass="bg-teal-100/70" state={readState.smtp} onRetry={() => retryRead("smtp")} />
                 ) : (
@@ -1444,7 +1479,7 @@ function OfficeSettingsInner() {
           {/* Kadro & Operasyon — indigo/operasyon */}
           <div className="bg-indigo-50/30 border border-slate-200 border-t-[3px] border-t-indigo-500 rounded-2xl p-4 shadow-sm">
             <p className="flex items-center gap-2 text-[12px] font-semibold tracking-wide text-indigo-800 mb-3"><span className="inline-block w-1.5 h-1.5 rounded-full bg-indigo-500" />KADRO &amp; OPERASYON</p>
-            <div className="flex gap-4 items-start">
+            <div className="flex flex-col lg:flex-row gap-4 lg:items-start">
               <div className="flex-1 min-w-0 bg-white border border-indigo-200 rounded-xl overflow-hidden flex flex-col">
                 <div className="flex items-center gap-2.5 px-4 py-2.5 border-b border-stone-200 bg-stone-50/60">
                   <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-100/70"><Users className="h-4 w-4 text-indigo-600" /></span>
@@ -1956,8 +1991,10 @@ function OfficeSettingsInner() {
         )}
         {drawerSection === "smtp" && (
         <div className="h-full flex flex-col bg-white">
-          <WorkbenchHeader title="SMTP" description="E-posta gönderim sunucusu" saving={saving} onSave={handleSaveSmtp} status={smtpSaveStatus ?? (smtpTestResult ? { ok: smtpTestResult.success, msg: smtpTestResult.message } : null)} />
+          <WorkbenchHeader title="SMTP" description="E-posta gönderim sunucusu" saving={saving} locked={messagingLocked} onSave={handleSaveSmtp} status={smtpSaveStatus ?? (smtpTestResult ? { ok: smtpTestResult.success, msg: smtpTestResult.message } : null)} />
           <div className="px-5 py-4">
+            {messagingLocked && <MessagingLockedNotice />}
+            <fieldset disabled={messagingLocked} className="contents">
             <SettingsSection title="E-POSTA (SMTP)" accent="teal">
               <div style={{ width: 280 }}>
                 <label className="block text-[11.5px] font-semibold text-gray-700 mb-1">SMTP Sunucu</label>
@@ -1984,6 +2021,7 @@ function OfficeSettingsInner() {
                 <input value={smtpForm.smtpFromEmail || ""} onChange={e => setSmtpForm({ ...smtpForm, smtpFromEmail: e.target.value })} className="w-full border-2 border-teal-200 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-gray-900 focus:border-teal-500 focus:outline-none" />
               </div>
             </SettingsSection>
+            </fieldset>
             <div className="flex items-center gap-3 px-1">
               <button onClick={handleTestSmtp} disabled={testingSmtp || !smtpForm.smtpHost} className="px-3.5 py-1.5 rounded-md border border-gray-300 text-[13px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">{testingSmtp ? "..." : "Test et"}</button>
               {smtpTestResult && <span className={`text-[12px] font-medium ${smtpTestResult.success ? "text-green-700" : "text-red-700"}`}>{smtpTestResult.message}</span>}
@@ -1994,8 +2032,10 @@ function OfficeSettingsInner() {
         )}
         {drawerSection === "sms" && (
         <div className="h-full flex flex-col bg-white">
-          <WorkbenchHeader title="SMS" description="SMS sağlayıcı ayarları" saving={saving} onSave={handleSaveSms} status={smsSaveStatus} />
+          <WorkbenchHeader title="SMS" description="SMS sağlayıcı ayarları" saving={saving} locked={messagingLocked} onSave={handleSaveSms} status={smsSaveStatus} />
           <div className="px-5 py-4">
+            {messagingLocked && <MessagingLockedNotice />}
+            <fieldset disabled={messagingLocked} className="contents">
             <SettingsSection title="SMS SAĞLAYICI" accent="teal">
               <div style={{ width: 240 }}>
                 <label className="block text-[11.5px] font-semibold text-gray-700 mb-1">Sağlayıcı</label>
@@ -2018,6 +2058,7 @@ function OfficeSettingsInner() {
                 <input value={smsForm.smsSender} onChange={e => setSmsForm({ ...smsForm, smsSender: e.target.value })} className="w-full border-2 border-teal-200 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-gray-900 focus:border-teal-500 focus:outline-none" />
               </div>
             </SettingsSection>
+            </fieldset>
             <div className="flex items-center gap-3 px-1">
               <button onClick={handleTestSms} disabled={testingSms || !smsForm.smsProvider} className="px-3.5 py-1.5 rounded-md border border-gray-300 text-[13px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">{testingSms ? "..." : "Test et"}</button>
               {smsTestResult && <span className={`text-[12px] font-medium ${smsTestResult.status === "verified" ? "text-green-700" : smsTestResult.status === "unverified" ? "text-amber-700" : "text-red-700"}`}>{smsTestResult.message}</span>}
@@ -2620,7 +2661,7 @@ function LawyerModal({ lawyer, permissionStatus = null, onSave, onClose, saving,
           
           {/* Genel Ayarlar */}
           <div className="flex flex-col gap-3 pt-2 border-t">
-            <div className="flex gap-4">
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
               <label className="flex items-center gap-1"><input type="checkbox" checked={form.canSign} onChange={e => setForm({...form, canSign: e.target.checked})} />İmza yetkisi</label>
               <label className="flex items-center gap-1"><input type="checkbox" checked={form.canAppearInUyap} onChange={e => setForm({...form, canAppearInUyap: e.target.checked})} />UYAP</label>
               {(form.lawyerRank === 'PARTNER' || form.lawyerRank === 'MANAGER') && (

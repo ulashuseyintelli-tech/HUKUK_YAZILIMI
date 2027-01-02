@@ -5,6 +5,7 @@ import {
 } from '../client-financial-disclosure-preparation-reference';
 import { isPrepareEligibleUser } from '../client-financial-disclosure-prepare-eligibility';
 import { OfficeDisclosureProjectionNotFoundError } from '../client-financial-disclosure-office-contract';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 // PR-1.2 — X1 ofis komut yolunun guvenlik sozlesmesi.
 //
@@ -28,6 +29,8 @@ function prismaStub(overrides: Record<string, unknown> = {}) {
         staffMember: null,
       }),
     },
+    // Bu dosya onay vermez; mali yetki sahibi ve ikinci mali yetkili yazılmamıştır.
+    permissionGrant: fakeFinanceGrants({ tenantId: TENANT }),
     client: { findFirst: jest.fn().mockResolvedValue({ id: CLIENT }) },
     caseClient: { findMany: jest.fn().mockResolvedValue([{ id: 'case-client-1' }]) },
     collectionDisposition: { findMany: jest.fn().mockResolvedValue([{ id: DISPOSITION }]) },

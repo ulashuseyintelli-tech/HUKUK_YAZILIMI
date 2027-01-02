@@ -27,6 +27,7 @@ const CASE_LIST_SELECT_SHAPE = {
   workflowStage: true,
   createdAt: true,
   debtors: {
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: {
       debtor: { select: { name: true } },
     },

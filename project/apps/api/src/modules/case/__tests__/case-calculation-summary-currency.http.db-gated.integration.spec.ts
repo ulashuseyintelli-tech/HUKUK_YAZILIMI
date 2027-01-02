@@ -12,6 +12,9 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { INTEREST_FREE } from '../../../../test/interest-claim-seeds';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -19,6 +22,9 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { CaseModule } from '../case.module';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Hesap özeti (GET /cases/:id/calculation-summary) — para birimi bağlamı. GERÇEK HTTP + disposable PostgreSQL.
@@ -28,7 +34,8 @@ import { CaseModule } from '../case.module';
  * (peşin harç 120, vekalet ücreti 9.000, toplam borç 20.431,10); yanıtta tutarların para birimini bildiren alan yoktu
  * ve panel hepsini "₺" ile gösteriyordu. USD + EUR + TRY anapara tek sayıda (17.000) toplanıyordu.
  *
- * Kural (politika gerektirmeyen kısım): mevcut sayısal alanların DEĞERİ değişmez, tutar ÇEVRİLMEZ; eklemeli
+ * Kural (politika gerektirmeyen kısım): tutar ÇEVRİLMEZ; toplam ve kalan alanları motor hesabından gelir, tek para
+ * biriminde gösterilemezse boştur. Eklemeli
  * `paraBirimiDurumu` bloğu her alanın para birimini ve geçerliliğini bildirir — dövizli alacağa TL tarifesi oranı
  * uygulanarak bulunan alanlar HESAPLANAMADI, farklı para birimlerini toplayan alanlar GOSTERILEMEZ.
  *
@@ -67,6 +74,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   let app: INestApplication;
   let tenantId: string;
   let adminId: string;
+  let clientId: string;
   /** Dosya üyesi avukat: tahsilat kaydı yetkisi dosya üyeliğine bağlıdır (ADMIN rolü tek başına yetmez). */
   let memberLawyer: { userId: string; lawyerId: string };
   const suffix = randomUUID().slice(0, 8);
@@ -105,6 +113,10 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
       data: { tenantId, officeId: office.id, userId: lawyerUser.id, name: 'avukat', surname: 'HOCUR', lawyerRank: 'PARTNER' },
     });
     memberLawyer = { userId: lawyerUser.id, lawyerId: lawyer.id };
+    // Açılan her dosya bu müvekkilindir. Dosyayı açan görme iznini taşır; ortak rütbeli avukat mali yetki sahibi olarak onaylar (soru 17-B, 51-B).
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } })).id;
+    await grantClientFinance(prisma, tenantId, adminId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, memberLawyer.userId, clientId);
   });
 
   beforeEach(() => {
@@ -136,6 +148,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
         type: 'GENERAL_EXECUTION',
         interestType: 'YASAL',
         startDate: '2026-02-01',
+        creditors: [{ id: clientId, type: 'COMPANY', name: 'Sentetik müvekkil' }],
         ...body,
       },
       userId,
@@ -167,7 +180,13 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   it('TL dosya (kontrol): tek toplam gösterilebilir; bütün alanlar TRY ve geçerli', async () => {
     const summary = await summaryOf(await openCase('try', { currency: 'TRY', dues: [principal(10_000), EXPENSE] }));
 
-    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, pesinHarc: 120, vekaletUcreti: 9000, toplamBorc: 20_431.1, sonBorc: 20_945.76 });
+    expect(numbersOf(summary)).toMatchObject({ asilAlacak: 10_000, basvurmaHarci: 732, tebligatGideri: 210 });
+    // İşlemiş faiz bilinmediği için takip tutarı da bilinmez: orana bağlı harç ve vekâlet ücreti yazılmaz
+    expect(numbersOf(summary)).toMatchObject({ pesinHarc: null, vekaletUcreti: null });
+    expect(summary.tarifeDurumu.nedenler.length).toBeGreaterThan(0);
+    // Faiz başlangıç günü girilmemiş: hesap durur, toplam boştur ve nedeni yazılır (tarife tahmininden toplam kurulmaz)
+    expect(numbersOf(summary)).toMatchObject({ takipSonrasiFaiz: null, toplamBorc: null, sonBorc: null, kalanBorc: null });
+    expect(summary.hesaplanamamaNedeni).toContain('faiz başlangıç günü yok');
     expect(summary.paraBirimiDurumu).toMatchObject({
       dosyaParaBirimi: 'TRY',
       tarifeParaBirimi: 'TRY',
@@ -185,7 +204,7 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
   });
 
   it.each(['USD', 'EUR'])(
-    '%s dosya: sayılar TL dosyayla AYNI (legacy değişmedi, çevirme yok) ama oranlı kalemler HESAPLANAMADI, toplamlar GOSTERILEMEZ',
+    '%s dosya: sayılar TL dosyayla aynı (çevirme yok); oranlı kalemler HESAPLANAMADI, toplamlar GOSTERILEMEZ',
     async (currency) => {
       const tl = await summaryOf(await openCase(`cmp-try-${currency}`, { currency: 'TRY', dues: [principal(10_000), EXPENSE] }));
       const fx = await summaryOf(
@@ -292,6 +311,9 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
       },
       memberLawyer.userId,
     );
+    // YR-4: faiz durumu belirlenmemiş dosyada mahsup bekletilir. Bu test para birimi gösterimini ölçer; kalem denetimli faizsizdir.
+    await prisma.claimItem.updateMany({ where: { caseId }, data: { ...INTEREST_FREE, interestStartDate: null } });
+    await prisma.case.update({ where: { id: caseId }, data: { fxClaimForm: 'FIILI_ODEME_KURU' } }); // kur günü kendiliğinden seçilmez
     const caseDebtor = await prisma.caseDebtor.findFirstOrThrow({ where: { caseId } });
     const collection = await post(
       '/collections',
@@ -311,9 +333,10 @@ describeWithDisposableDb('Hesap özeti para birimi bağlamı (HTTP + disposable 
 
     const summary = await summaryOf(caseId, memberLawyer.userId);
 
-    // Legacy: 1.000 USD tahsilat, USD + TL karışık "son borç"tan düşülüyor (değişmedi) — blok bunun geçerli olmadığını bildirir
+    // 1.000 USD tahsilat, USD ile TL'nin karıştığı bir "son borç"tan düşülmez: tek sayı yazılmaz, nedeni yazılır
     expect(summary.toplamTahsilat).toBe(1_000);
-    expect(summary.kalanBorc).toBeCloseTo(summary.sonBorc - 1_000, 2);
+    expect(summary).toMatchObject({ toplamBorc: null, sonBorc: null, kalanBorc: null });
+    expect(summary.hesaplanamamaNedeni).toEqual(expect.any(String));
     expect(summary.paraBirimiDurumu).toMatchObject({
       durum: 'TEK_PARA_BIRIMI_DOVIZ',
       tahsilatParaBirimiBazinda: [{ paraBirimi: 'USD', tutar: 1_000 }],

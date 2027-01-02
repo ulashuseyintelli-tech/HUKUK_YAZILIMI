@@ -10,6 +10,9 @@ import { SchedulerRegistry } from "@nestjs/schedule";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, CASE_NOT_FOUND, CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { CLIENT_FINANCE_SCOPE_DENIED } from "../../work-scope-permission/client-finance-scope";
+import { grantClientFinance, revokeClientFinance } from "../../../../test/finance-access";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AiModule } from "../../ai/ai.module";
 import { AutomationModule } from "../../automation/automation.module";
@@ -100,7 +103,10 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
     // veriyi kendisi kurar; bu yüzden TEST uygulamasının zamanlanmış işleri durdurulur. Üretim otomasyonu değişmez.
     for (const job of app.get(SchedulerRegistry, { strict: false }).getCronJobs().values()) job.stop();
     w = await createScopeWorld(db, "misc");
-    for (const tenantId of [w.tA, w.tB]) client[tenantId] = (await db.client.create({ data: { tenantId, type: "COMPANY", name: mark("MUVEKKIL", tenantId === w.tA ? "A" : "B") } as never })).id;
+    // Bu testin konusu dosya kapsamıdır: ölçülen kişilerin hepsi müvekkilin mali iznini taşır (soru 17-B / 61-A), 404 yalnız kapsamdan gelir.
+    const { admin, resp, creator, link: caseLawyer, staff, noView, allow, deny, nobody } = w.u;
+    const clients = await bindScopeWorldClients(db, w, [admin, resp, creator, caseLawyer, staff, noView, allow, deny, nobody, w.v.allow]);
+    Object.assign(client, { [w.tA]: clients.A, [w.tB]: clients.B });
     // Büro satırı: bildirim özeti büro ayarlarını dört paralel okumayla çözer; satır yokken varsayılan büroyu paralel oluşturmaya
     // çalışır ve tekillik hatasıyla 500 verir (bu PR'dan önce de; bu teslimin konusu değil). Canlıda büro satırı vardır.
     await db.office.create({ data: { tenantId: w.tA, name: mark("BURO", "A") } as never });
@@ -112,6 +118,8 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
       const tenantId = tenantOf(k);
       const caseId = w.c[k];
       const clientId = client[tenantId];
+      // R06b S25: dosyasız borçluyu yalnız kaydı açan ve yetkili yönetici görür; beyan borçlusu bu yüzden dosyaya bağlıdır.
+      await db.caseDebtor.create({ data: { caseId, debtorId: k === "b1" ? debtorB : debtor.shared } as never });
       await db.case.update({ where: { id: caseId }, data: { riskScore: 80, status: "ACTIVE", isAutoMode: true } as never });
       intel[k] = (
         await db.clientIntelStatement.create({ data: { tenantId, caseId, debtorId: k === "b1" ? debtorB : debtor.shared, category: "INCOME_SOURCE", value: mark("BEYAN", k), createdById: k === "b1" ? w.v.allow : w.u.admin } as never })
@@ -163,6 +171,7 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
         await db.clientIntakeSubmission.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientIntakeLink.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientIntelStatement.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.caseDebtor.deleteMany({ where: { case: { tenantId } } }).catch(() => undefined);
         await db.debtor.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.client.deleteMany({ where: { tenantId } }).catch(() => undefined);
       }
@@ -291,7 +300,8 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
       flag.on();
       for (const [label, actor, visible] of w.visibility) {
         const res = await http.get(actor, listPath(r));
-        expect([label, res.status]).toEqual([label, 200]);
+        // Borçlu adresinde hiçbir dosyasını görmeyen kişi borçluyu da görmez: yanıt var olmayan borçluyla aynıdır (FINAL R04 8-A, R06b S25).
+        expect([label, res.status]).toEqual([label, !r.path && (visible as ACaseKey[]).length === 0 ? 404 : 200]);
         for (const k of A_CASE_KEYS) expect([label, k, text(res).includes(r.marks(k))]).toEqual([label, k, (visible as ACaseKey[]).includes(k)]);
         if (r.caseless) expect([label, "dosyasız", text(res).includes(mark(r.caseless, "dosyasiz"))]).toEqual([label, "dosyasız", true]);
         expect(text(res)).not.toContain(r.marks("b1"));
@@ -356,6 +366,12 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
       flag.off();
       const before = await http.post(w.u.nobody, `/ai/batch-suggest`, body);
       const row = (res: request.Response, caseId: string) => (res.body.data as Array<{ caseId: string; error: string | null }>).find((x) => x.caseId === caseId);
+      // Soru 61 (A): kapsam bayrağı kapalıyken olmayan dosya, mali izni bulunmayan dosyayla aynı satırı alır.
+      await revokeClientFinance(db, w.tA, w.u.staff);
+      const ungranted = await http.post(w.u.staff, `/ai/batch-suggest`, body);
+      await grantClientFinance(db, w.tA, w.u.staff, client[w.tA]);
+      expect(ungranted.body.data).toEqual(body.caseIds.map((caseId) => ({ caseId, suggestions: [], error: CLIENT_FINANCE_SCOPE_DENIED.message })));
+      // Büronun bütün müvekkillerine izinli kişiye olmayan dosya için "izniniz yok" denmez.
       expect(row(before, w.missing)?.error).toBe("Case not found");
       flag.on();
       const resp = await http.post(w.u.resp, `/ai/batch-suggest`, body);
@@ -380,12 +396,13 @@ describeDb("F02 P3 tarama S5 / S6 / S7 — kalan dosyaya bağlı okumalar (gerç
     // bank/__tests__/bank-movement-reads-admin.http.db-gated.integration.spec.ts.
     const ADMIN_REQUIRED = { statusCode: 403, message: "Bu işlem için ADMIN yetkisi gerekir", error: "Forbidden" };
 
-    it("bayrak kapalı: ADMIN bugünkü yanıtı alır (ham yük ve eşleşen dosya kimliği dahil)", async () => {
+    it("bayrak kapalı: ADMIN eşleşen dosya kimliğini görür; ham yük bayraktan bağımsız dönmez (soru 61-A)", async () => {
       flag.off();
       const res = await http.get(w.u.admin, `/bank/accounts/${account}/transactions`);
       expect([res.status, rows(res).length]).toEqual([200, A_CASE_KEYS.length + 1]);
       const c6 = rows(res).find((x) => x.id === tx.c6)!;
-      expect([c6.matchedCaseId, c6.matchedCollectionId, JSON.stringify(c6.rawData)]).toEqual([w.c.c6, mark("TAHSILAT", "c6"), JSON.stringify({ ham: mark("HAM", "c6") })]);
+      expect([c6.matchedCaseId, c6.matchedCollectionId]).toEqual([w.c.c6, mark("TAHSILAT", "c6")]);
+      expect([text(res).includes("HAM-"), rows(res).some((x) => "rawData" in x)]).toEqual([false, false]);
     });
 
     it("bayrak açık: ADMIN için satırlar süzülmez (muhasebe bütünlüğü); ham yük hiç dönmez; eşleşen dosya / tahsilat kimliği yalnız dosya görünüyorsa döner; ADMIN olmayan roller 403", async () => {

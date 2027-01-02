@@ -9,6 +9,7 @@ import {
   ParseEnumPipe,
   UseGuards,
   Optional,
+  GoneException,
 } from "@nestjs/common";
 import { NotificationService } from "./notification.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
@@ -17,6 +18,7 @@ import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { GuidedOpenObserveService } from "../permission-diagnostics/guided-open-observe.service";
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { NotificationStatus } from "@prisma/client";
+import { instantInput, requireIsoCalendarDay } from "../../common/calendar-day.validator";
 import { CaseViewScoped } from "../case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 
@@ -47,15 +49,15 @@ export class NotificationController {
     return this.notificationService.findByCaseId(tenantId, caseId);
   }
 
-  // Ödeme emri tebligatı oluştur
+  // S32 / 45-b: kapalı uç. Dosyanın aşamasına bakmadan "ödeme emri" yazıyordu; ekranda çağıranı yoktur. Rota korunur, erişim
+  // denetimleri çalışır, sonra 410 döner. Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
   @Post("case/:caseId/payment-order")
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok aynı 404)
-  async createPaymentOrder(
-    @CurrentUser("tenantId") tenantId: string,
-    @Param("caseId") caseId: string,
-    @Body() body: { tcNo: string; name: string; address?: string }
-  ) {
-    return this.notificationService.createPaymentOrderNotification(tenantId, caseId, body);
+  createPaymentOrder(@Param("caseId") _caseId: string): never {
+    throw new GoneException({
+      code: "NOTIFICATION_PAYMENT_ORDER_CLOSED",
+      message: "Bu yoldan ödeme emri tebligatı oluşturulamaz. Tebligatı dosyanın tebligat bölümünden kaydedin.",
+    });
   }
 
   // Tebligat durumunu güncelle
@@ -68,7 +70,7 @@ export class NotificationController {
     @CurrentUser("id") actorUserId?: string
   ) {
     return this.notificationService.updateStatus(tenantId, id, status, {
-      deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : undefined,
+      deliveredAt: instantInput(body.deliveredAt, "Teslim tarihi"),
       errorMessage: body.errorMessage,
     }, this.caseVisibility(tenantId, actorUserId));
   }
@@ -175,7 +177,10 @@ export class NotificationController {
       iban?: string;
     }
   ) {
-    const templates = this.notificationService.getCollectionTemplates(body);
+    const templates = this.notificationService.getCollectionTemplates({
+      ...body,
+      dueDate: body.dueDate ? requireIsoCalendarDay(body.dueDate, "Vade tarihi") : undefined,
+    });
     return {
       success: true,
       data: templates,

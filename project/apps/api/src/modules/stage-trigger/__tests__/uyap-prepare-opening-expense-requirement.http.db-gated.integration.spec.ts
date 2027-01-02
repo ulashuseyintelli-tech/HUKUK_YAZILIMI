@@ -13,7 +13,9 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -24,6 +26,9 @@ import { CasePolicyEngine } from '../../policy-engine/case-policy-engine.service
 import { UyapModule } from '../../uyap/uyap.module';
 import { StageTriggerModule } from '../stage-trigger.module';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Açılış masrafı şartı — tutarı BELİRLENEMEMİŞ açılış masrafı "sağlandı" sayılmaz. GERÇEK HTTP + disposable PostgreSQL.
@@ -127,11 +132,16 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
     tenantId = `test-ci-uoer-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI UOER', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId);
     adminId = (await prisma.user.create({ data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'UOER', role: 'ADMIN' } })).id;
     // CL-R13: only balance setup uses this separate eligible actor; UYAP actors remain unchanged.
     advanceUserId = (await prisma.user.create({data:{tenantId,email:`advance-${suffix}@example.test`,name:'Synthetic',surname:'Advance',role:'USER'}})).id;
     await prisma.lawyer.create({data:{tenantId,userId:advanceUserId,name:'Synthetic',surname:'Advance',lawyerRank:'PARTNER'}});
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UOER müvekkil', displayName: 'UOER müvekkil' } })).id;
+    for (const userId of [adminId, advanceUserId]) await grantClientFinance(prisma, tenantId, userId, clientId); // soru 17-B
+    // Soru 51-B: kalem ekleme onayını ikinci mali yetkili (ortak avukat) verir.
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, advanceUserId);
 
     otherTenantId = `test-ci-uoer-b-${suffix}`;
     await prisma.tenant.create({ data: { id: otherTenantId, name: 'CI UOER B', slug: otherTenantId } });
@@ -181,6 +191,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       // UYAP istek kaydı ve denetim kaydı büroya ilişkiyle bağlı değildir: büro silinince kendiliğinden gitmez
       await prisma.uyapRequestLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
       await prisma.auditLog.deleteMany({ where: { tenantId: id } }).catch(() => undefined);
+      await sentetikOranSil(prisma, [id]);
       await prisma.tenant.deleteMany({ where: { id } }).catch(() => undefined);
     }
     await prisma.$disconnect();
@@ -322,18 +333,18 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     it('açılış talebi ödenmemişken: masraf kapısı bugünkü yanıtı verir — açılış masrafı alanı yok', async () => {
       expect(await gateStatus(caseId)).toEqual({
         isBlocked: true,
-        blockingExpenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1431.1, paidTotal: 0, remaining: 1431.1, status: 'PENDING' }],
-        totalPending: 1431.1,
-        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1431.10 TL',
+        blockingExpenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1400.56, paidTotal: 0, remaining: 1400.56, status: 'PENDING' }],
+        totalPending: 1400.56,
+        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1400.56 TL',
       });
       expect(await gateSummary(caseId)).toEqual({
         isBlocked: true,
-        totalPending: 1431.1,
+        totalPending: 1400.56,
         blockingCount: 1,
-        expenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1431.1, paidTotal: 0, remaining: 1431.1, status: 'PENDING' }],
+        expenses: [{ id: openingRequestId, stageCode: 'OPENING', totalAmount: 1400.56, paidTotal: 0, remaining: 1400.56, status: 'PENDING' }],
         canSubmitToUyap: false,
         canSendNotification: false,
-        message: 'Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1431.10 TL',
+        message: 'Masraf ödenmeden UYAP işlemi yapılamaz. Bekleyen: 1400.56 TL',
       });
       expect(await canPerform(caseId, 'SUBMIT')).toEqual({ canPerform: false, actionType: 'SUBMIT' });
       expect(await canPerform(caseId, 'VIEW')).toEqual({ canPerform: true, actionType: 'VIEW' });
@@ -348,7 +359,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     });
 
     it('açılış talebi karşılanınca: masraf kapısı açılır (mevcut yanıt aynen)', async () => {
-      await payExpenseFixture(openingRequestId, 1431.1);
+      await payExpenseFixture(openingRequestId, 1400.56);
 
       expect(await gateStatus(caseId)).toEqual(GATE_READY);
       expect(await gateSummary(caseId)).toEqual(SUMMARY_READY);
@@ -484,7 +495,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
     it('paket modu talebi dövizli dosyada oluşturulmaz (peşin harç hesaplanamayan eksik paket, 409) — açılış masrafı belirlenmemiş kalır', async () => {
       const caseId = await openUsdCase('usd-paket');
-      const res = await post('/expense-requests/from-package', {
+      // 'Avukat karşıladı' yetkisi olan aktör: ret yalnız paketten doğar
+      const res = await http().post('/expense-requests/from-package').set('x-test-user-id', advanceUserId).send({
         idempotencyKey: randomUUID(),
         caseId,
         clientId,
@@ -549,7 +561,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
       it('talep KARŞILANINCA: engel kalkar — masraf kapısı açılır; hazırlık yanıtı karşılanmış TL dosyayla aynı', async () => {
         await payExpenseFixture(requestId, 2888.5);
-        await payExpenseFixture(tryCase.openingRequestId, 1431.1);
+        await payExpenseFixture(tryCase.openingRequestId, 1400.56);
 
         expect(await gateStatus(caseId)).toEqual(GATE_READY);
         expect(await gateSummary(caseId)).toEqual(SUMMARY_READY);
@@ -582,7 +594,7 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
           packageCode: 'OPENING',
           stageCode: 'OPENING',
           gateType: 'BLOCKING',
-          totalAmount: 1431.1,
+          totalAmount: 1400.56,
           status: 'PENDING',
           createdById: 'system',
           requestItems: { create: [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 120, finalAmount: 120, sortOrder: 0 }] },
@@ -591,9 +603,9 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
 
       expect(await gateStatus(caseId)).toEqual({
         isBlocked: true,
-        blockingExpenses: [{ id: legacy.id, stageCode: 'OPENING', totalAmount: 1431.1, paidTotal: 0, remaining: 1431.1, status: 'PENDING' }],
-        totalPending: 1431.1,
-        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1431.10 TL',
+        blockingExpenses: [{ id: legacy.id, stageCode: 'OPENING', totalAmount: 1400.56, paidTotal: 0, remaining: 1400.56, status: 'PENDING' }],
+        totalPending: 1400.56,
+        message: '1 adet ödenmemiş masraf talebi var. Toplam: 1400.56 TL',
       });
       expect(await prisma.expenseRequest.findUniqueOrThrow({ where: { id: legacy.id }, select: { status: true, totalAmount: true } })).toMatchObject({
         status: 'PENDING',
@@ -612,13 +624,15 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
   });
 
   describe('müvekkilsiz dosya', () => {
-    it('masraf kapısı talep bazlıdır: müvekkilsiz dövizli dosya, müvekkilsiz TL dosyayla AYNI yanıtı verir', async () => {
+    it('masraf kapısı talep bazlıdır: müvekkilsiz dövizli dosya, müvekkilsiz TL dosyayla AYNI yanıtı verir (mali izin reddi)', async () => {
       const usdCaseId = await openUsdCase('usd-muvekkilsiz', {});
       const tryCaseId = await openCase('try-muvekkilsiz', { currency: 'TRY', dues: [principal(10_000)] });
 
       for (const caseId of [usdCaseId, tryCaseId]) {
-        expect(await gateStatus(caseId)).toEqual(GATE_READY);
-        expect(await gateSummary(caseId)).toEqual(SUMMARY_READY);
+        // Owner kararı 27.12.2026, soru 17-B: müvekkili kayıtlı olmayan dosyanın masraf bilgisi herkese kapalıdır; önce müvekkil eklenir.
+        for (const body of [await gateStatus(caseId), await gateSummary(caseId)]) {
+          expect(body).toEqual({ code: 'CLIENT_FINANCE_SCOPE_DENIED', message: expect.stringContaining('önce müvekkil eklenmelidir') });
+        }
       }
     });
 
@@ -692,25 +706,35 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       // Müvekkilsiz dosya: otomatik açılış talebi YOKTUR (masraf kapısı talepsiz dosyada geçer); bu test bakiye ↔ paket toplamı
       // karşılaştırmasını sabitler. (Ödenmemiş BLOCKING talebin hazırlığı engellediği uyap-prepare-context testindedir.)
 
+      // Owner kararı 27.12.2026, soru 17-B: müvekkili kayıtlı olmayan dosyada avans bilgisi yazılmaz ve avans girilemez.
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: expect.stringMatching(/^Yetersiz bakiye\. Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için [^0-9]*$/) });
+      const refused = await post(`/cases/${caseId}/balance/credit`, { amount: 1352, currency: 'TRY', source: 'manual', description: 'masraf avansı' }, advanceUserId);
+      expect([refused.status, refused.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+      await prisma.case.update({ where: { id: caseId }, data: { clientId } });
+
       expect((await prepare(caseId)).body).toEqual({
         action: 'OPEN_EXPENSE_MODAL',
         // Avans kaydı yok: yokluk "0 TL" (gerçek sıfır bakiye) diye yazılmaz — owner kararı 5
-        blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: avans kaydı yok',
-        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,90 TL', packageCode: 'UYAP_PRE' },
+        blockReason: 'Yetersiz bakiye. Gerekli: 1.352,00 TL, Mevcut: avans kaydı yok',
+        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 1.352,00 TL', packageCode: 'UYAP_PRE' },
       });
 
-      await credit(caseId, 957.9);
+      await credit(caseId, 1352);
+      await prisma.case.update({ where: { id: caseId }, data: { clientId: null } });
+      // R06b A3: bakiye yetse de bağlı müvekkili olmayan dosya hazır sayılmaz.
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'BLOCKED', suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz' } });
+      await prisma.case.update({ where: { id: caseId }, data: { clientId } });
 
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (957,90 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (1.352,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
       });
     });
 
     it('dövizli dosya, açılış masrafı belirlenmemiş: bakiye HAM sayıdan hesaplanan paket toplamını aşsa da HAZIR SAYILMAZ', async () => {
       const caseId = await openUsdCase('izin-usd');
-      // 10.000 USD'nin sayısına TL oranı uygulanınca paket toplamı 957,90 TL çıkıyordu; bakiye bunun çok üstünde
+      // 10.000 USD'nin sayısına TL oranı uygulanınca paket toplamı 1.352,00 TL çıkıyordu; bakiye bunun çok üstünde
       await credit(caseId, 5_000);
 
       const prepared = await prepare(caseId);
@@ -728,8 +752,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     it('dövizli dosya, peşin harç elle kayıtlı: talep karşılanmadan HAZIR SAYILMAZ; karşılanınca hazır', async () => {
       const caseId = await openUsdCase('izin-usd-elle');
       const requestId = await createManualRequest(caseId, withAdvanceFee);
-      // Avans bakiyesi ham sayıdan hesaplanan paket toplamını (957,90 TL) aşıyor ama elle girilen talebi (2.888,50 TL) karşılamıyor
-      await credit(caseId, 1_000);
+      // Avans bakiyesi ham sayıdan hesaplanan paket toplamını (1.352,00 TL) aşıyor ama elle girilen talebi (2.888,50 TL) karşılamıyor
+      await credit(caseId, 1_400);
 
       expect((await prepare(caseId)).body).toEqual({
         action: 'BLOCKED',
@@ -743,8 +767,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
         suggestion: {
-          title: "UYAP'a gönderime hazır",
-          description: 'Kayıtlı açılış masrafı karşılandı. Gönderim yapabilirsiniz.',
+          title: 'Masraf kontrolü tamamlandı',
+          description: 'Kayıtlı açılış masrafı karşılandı. Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.',
           packageCode: 'UYAP_PRE',
         },
       });

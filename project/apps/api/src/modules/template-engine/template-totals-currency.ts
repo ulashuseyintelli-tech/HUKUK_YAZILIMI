@@ -20,6 +20,7 @@
  * bağlamı 0 değildir), REC-FX-001 / REC-FX-002 (yetkili kur sözleşmesi olmadan çevirme yok), §15.2 (şablon ayrı bakiye
  * üretemez).
  */
+import { BadRequestException } from '@nestjs/common';
 import { computeTemplateTotals, type TemplateTotals } from './template-case-classification';
 
 /** Belgeye giren kalemden okunan alanlar (belgenin kalem satırında basılan değerler). */
@@ -171,7 +172,7 @@ export const TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE = 'BELGE_TOPLAMI_PARA_BIRIM
  *
  * /// <remarks>
  * /// Çağrıldığı yerler:
- * ///  - TemplateEngineService.assertTotalsCurrencyValid() → BadRequestException gövdesi
+ * ///  - templateTotalsCurrencyRejection()
  * /// </remarks>
  */
 export function formatTemplateTotalsCurrencyRejection(status: TemplateTotalsCurrencyStatus): string {
@@ -180,4 +181,13 @@ export function formatTemplateTotalsCurrencyRejection(status: TemplateTotalsCurr
     'UDF, metin) üretilmez. Bu geçici bir korumadır; para birimi bazında resmî belge tasarımının tamamlandığı anlamına ' +
     'gelmez. Alacak kalemlerinin para birimlerini kontrol edin.'
   );
+}
+
+/** <remarks>Çağrıldığı yerler: TemplateEngineService.assertTotalsCurrencyValid(), readCaseDocumentAmounts().</remarks> */
+export function templateTotalsCurrencyRejection(status: TemplateTotalsCurrencyStatus): BadRequestException {
+  return new BadRequestException({
+    code: TEMPLATE_TOTALS_CURRENCY_REJECTION_CODE,
+    message: formatTemplateTotalsCurrencyRejection(status),
+    paraBirimiDurumu: status,
+  });
 }

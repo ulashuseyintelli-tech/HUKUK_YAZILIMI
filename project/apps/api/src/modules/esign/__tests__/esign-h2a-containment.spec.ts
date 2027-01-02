@@ -85,10 +85,10 @@ describe('CLIENT-SEC-H2A — EsignLog fail-closed containment', () => {
   describe('Kardeş route\'lar DEĞİŞMEDİ (backward-compat)', () => {
     it('GET /esign/status kendi getStats() çağrısını KORUR (yalnız /esign/stats route\'u containment\'ta)', async () => {
       const { controller, esignService } = buildController();
-      const res = await controller.getStatus();
+      const res = await controller.getStatus('tenant-A');
 
       expect(esignService.checkProviderStatus).toHaveBeenCalled();
-      expect(esignService.getStats).toHaveBeenCalled();
+      expect(esignService.getStats).toHaveBeenCalledWith('tenant-A');
       expect(res.stats).toEqual({ total: 1, pending: 0, success: 1, failed: 0 });
     });
 
@@ -105,10 +105,10 @@ describe('CLIENT-SEC-H2A — EsignLog fail-closed containment', () => {
       expect(esignService.requestBulkSignature).toHaveBeenCalledWith([], 'tenant-A');
     });
 
-    it('GET /esign/status/:transactionId davranışı değişmedi', async () => {
+    it('GET /esign/status/:transactionId: kayıt yalnız kimliği doğrulanmış büroda sonuçlansın diye tenantId geçer', async () => {
       const { controller, esignService } = buildController();
-      await controller.checkSignatureStatus('tx-1');
-      expect(esignService.checkStatus).toHaveBeenCalledWith('tx-1');
+      await controller.checkSignatureStatus('tx-1', 'tenant-A');
+      expect(esignService.checkStatus).toHaveBeenCalledWith('tx-1', 'tenant-A');
     });
 
     it('POST /esign/verify davranışı değişmedi', async () => {

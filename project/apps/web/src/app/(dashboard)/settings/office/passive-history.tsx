@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { api } from "@/lib/api";
 import type { DepartureCard } from "@/lib/office-lifecycle-api";
 import { useSubmitLock } from "@/lib/use-submit-lock";

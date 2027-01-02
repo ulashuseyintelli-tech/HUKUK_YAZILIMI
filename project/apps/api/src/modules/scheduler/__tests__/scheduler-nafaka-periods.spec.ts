@@ -14,17 +14,6 @@ jest.mock(
   { virtual: true },
 );
 
-jest.mock(
-  '@prisma/client',
-  () => ({
-    DueType: {
-      PRINCIPAL: 'PRINCIPAL',
-      NAFAKA: 'NAFAKA',
-    },
-  }),
-  { virtual: true },
-);
-
 jest.mock('../../../prisma/prisma.service', () => ({
   PrismaService: class PrismaService {},
 }));
@@ -109,6 +98,16 @@ describe('SchedulerService nafaka dönem üretimi', () => {
 
     expect(prisma.due.create).not.toHaveBeenCalled();
     expect(prisma.decisionLog.create).not.toHaveBeenCalled();
+  });
+
+  it('S27: ay alacak kalemi olarak kayıtlıysa takvim satırı yazılmaz; başka ay engellemez', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-05-31T22:30:00.000Z')); // Türkiye'de 1 Haziran
+    const { service, prisma } = build();
+    const dosya = (nafakaPeriodKey: string) => ({ id: 'case-nafaka-5', fileNumber: '2026/5', metadata: { monthlyNafaka: 1500 }, dues: [], claimItems: [{ nafakaPeriodKey }] });
+    await (service as any).addNafakaPeriod(dosya('ISTIRAK::2026-06'), period);
+    expect(prisma.due.create).not.toHaveBeenCalled();
+    await (service as any).addNafakaPeriod(dosya('ISTIRAK::2026-05'), period);
+    expect(prisma.due.create).toHaveBeenCalledTimes(1);
   });
 
   it('scheduler aynı case ve aynı period için ikinci kez çalışınca duplicate Due üretmez', async () => {

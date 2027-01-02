@@ -14,6 +14,7 @@ import { turkeyDayStartIso, turkeyDayEndIso } from '@/lib/financial-statement-pe
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, Badge, Spinner, Button } from '@hukuk/ui';
 import { FileText, Plus, AlertCircle, X, Info, ChevronDown, ChevronUp } from 'lucide-react';
+import { InternalInterest } from './InternalInterest';
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { readRefusalText } from './read-refusal';
 import {
@@ -196,7 +197,6 @@ function StatementDetail({ statement, currency }: { statement: ClientStatement; 
       <div className="flex flex-wrap gap-4 mb-2 text-gray-600">
         <span>Açılış: <strong>{formatMoneyString(statement.openingBalance, statement.currency || currency)}</strong></span>
         <span>Kapanış: <strong>{formatMoneyString(statement.closingBalance, statement.currency || currency)}</strong></span>
-        <span>Üreten: {statement.generatedById}</span>
         <span>{new Date(statement.createdAt).toLocaleString('tr-TR')}</span>
       </div>
       {lines.length === 0 ? (
@@ -221,7 +221,10 @@ function StatementDetail({ statement, currency }: { statement: ClientStatement; 
                 <td className="py-1 pr-2 text-right">{Number(l.debit) ? formatMoneyString(l.debit, lineCurrency) : '—'}</td>
                 <td className="py-1 pr-2 text-right">{Number(l.credit) ? formatMoneyString(l.credit, lineCurrency) : '—'}</td>
                 <td className="py-1 pr-2 text-right">{formatMoneyString(l.runningBalance, lineCurrency)}</td>
-                <td className="py-1 text-gray-600">{l.note ?? '—'}</td>
+                <td className="py-1 text-gray-600">
+                  {l.note ?? '—'}
+                  {l.lineType === 'INFORMATIONAL_ACCRUED_INTEREST' && <InternalInterest amount={l.interestAmount} currency={lineCurrency} />}
+                </td>
               </tr>
             ))}
           </tbody>

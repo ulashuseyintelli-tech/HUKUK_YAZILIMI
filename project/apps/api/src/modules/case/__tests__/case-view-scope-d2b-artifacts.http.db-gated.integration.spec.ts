@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { INTEREST_FREE, seedClaimItem } from "../../../../test/interest-claim-seeds";
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
@@ -21,6 +22,7 @@ import { ErrorLogModule } from "../../error-log/error-log.module";
 import { MetricsRegistryModule } from "../../metrics-registry/metrics-registry.module";
 import { TemplateEngineModule } from "../../template-engine/template-engine.module";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
  * F02 P3 — kalan iki belge erişim açığı (owner kararları 08.11.2026), gerçek HTTP (TemplateEngineModule + ValidationPipe) +
@@ -90,6 +92,7 @@ describeDb("F02 P3 — D2b belge üretim ucu kapsamı + artefakt/dosya/aktör ki
     await app.init();
 
     for (const id of [tA, tB]) await db.tenant.create({ data: { id, name: id, slug: id } });
+    await sentetikOranSatirlari(db, tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     const mkUser = async (tenantId: string, label: string, role: "USER" | "VIEWER" = "USER") =>
       (await db.user.create({ data: { tenantId, email: `${label}-${suffix}@example.test`, name: label, surname: "DB", role } })).id;
     u.link = await mkUser(tA, "link");
@@ -109,6 +112,7 @@ describeDb("F02 P3 — D2b belge üretim ucu kapsamı + artefakt/dosya/aktör ki
     for (const k of ["c4", "c6", "c8"]) {
       const debtor = await db.debtor.create({ data: { tenantId: tA, type: "COMPANY", name: `Borclu-${k}-${suffix}` } as never });
       await db.caseDebtor.create({ data: { caseId: c[k], debtorId: debtor.id } as never });
+      await seedClaimItem(db, { tenantId: tA, caseId: c[k] }, "PRINCIPAL", 1000, INTEREST_FREE); // alacaksız dosyadan belge çıkmaz (soru 69-A)
     }
     await db.caseLawyer.create({ data: { caseId: c.c4, lawyerId: await lawyer(u.link) } });
     await db.caseLawyer.create({ data: { caseId: c.c4, lawyerId: await lawyer(u.viewer) } });
@@ -136,6 +140,7 @@ describeDb("F02 P3 — D2b belge üretim ucu kapsamı + artefakt/dosya/aktör ki
       await db.debtor.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await db.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await db.user.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await sentetikOranSil(db, [tenantId]);
       await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await db.$disconnect();

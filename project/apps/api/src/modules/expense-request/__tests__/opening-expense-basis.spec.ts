@@ -1,9 +1,10 @@
 import {
   buildOpeningExpenseNotCreatedOutcome,
   evaluateOpeningExpenseBasis,
-  openingExpenseBasisInputOfCase,
+  openingPrincipalGap,
   OpeningExpenseBasisNotCalculable,
 } from '../opening-expense-basis';
+import { readCasePrincipal } from '../case-principal';
 
 /**
  * Açılış masraf seti — peşin harç matrahı TL olarak hesaplanabilir mi? (saf karar; hesap ve çevirme YOK)
@@ -73,23 +74,44 @@ describe('evaluateOpeningExpenseBasis', () => {
   });
 });
 
-describe('openingExpenseBasisInputOfCase', () => {
-  it('anapara kalemi (Due) varsa matrah kayıtları onlardır; alacak kalemleri (ClaimItem) dikkate alınmaz', () => {
-    expect(
-      openingExpenseBasisInputOfCase({
-        currency: 'TRY',
-        dues: [{ currency: 'TRY' }],
-        claimItems: [{ currency: 'USD' }],
-      }),
-    ).toEqual({ caseCurrency: 'TRY', basisRecordCurrencies: ['TRY'] });
+describe('readCasePrincipal + openingPrincipalGap — matrahın tek ölçüsü', () => {
+  const due = (id: string, amount: number, type = 'PRINCIPAL', currency = 'TRY') => ({ id, type, amount, currency });
+  const item = (amount: number, over: Record<string, unknown> = {}) => ({ id: `k-${amount}`, itemType: 'PRINCIPAL', amount, currency: 'TRY', status: 'ACTIVE', metadata: null, ...over }) as never;
+  const bound = (sourceDueId: string) => ({ metadata: { dueSync: { sourceDueId } } });
+  const read = (dues: ReturnType<typeof due>[], items: never[], principalAmount = 0) => readCasePrincipal({ id: 'case-1', principalAmount }, dues, items);
+
+  it('bağlı kalem bir kez sayılır, bağlı olmayan kalem eklenir', () => {
+    expect(read([due('d1', 500)], [item(777.43, bound('d1')), item(222.11)])).toMatchObject({ state: 'RECORDED', principal: 999.54 });
   });
 
-  it('anapara kalemi yoksa alacak kalemleri; o da yoksa kayıt yok (dosya anaparası)', () => {
-    expect(openingExpenseBasisInputOfCase({ currency: 'USD', dues: [], claimItems: [{ currency: 'USD' }, { currency: 'EUR' }] })).toEqual({
-      caseCurrency: 'USD',
-      basisRecordCurrencies: ['USD', 'EUR'],
-    });
-    expect(openingExpenseBasisInputOfCase({ currency: 'USD' })).toEqual({ caseCurrency: 'USD', basisRecordCurrencies: [] });
+  it('bağı olmayan borç satırı ile kalem: eşit tutar bir kez sayılır, farklı tutar çelişkidir ve biri seçilmez', () => {
+    expect(read([due('d1', 777.43)], [item(777.43)])).toMatchObject({ state: 'RECORDED', principal: 777.43 });
+    expect(read([due('d1', 777.43)], [item(222.11)])).toMatchObject({ state: 'CONFLICT', principal: 0 });
+  });
+
+  it('kart özeti yalnız hiç asıl alacak kaydı yokken okunur; iptal edilmiş kalem kart özetiyle dirilmez', () => {
+    expect(read([], [], 1000)).toMatchObject({ state: 'RECORDED', principal: 1000 });
+    expect(read([], [item(777.43)], 1000)).toMatchObject({ state: 'RECORDED', principal: 777.43 });
+    expect(read([], [item(777.43, { status: 'CANCELLED' })], 1000)).toMatchObject({ state: 'EXCLUDED', principal: 0 });
+  });
+
+  it('matraha giren kayıtların para birimleri bildirilir; iptal edilmiş kaleminki girmez', () => {
+    expect(read([], [item(5, { currency: 'USD' }), item(6, { currency: 'EUR' }), item(7, { currency: 'GBP', status: 'WAIVED' })]).currencies).toEqual(['USD', 'EUR']);
+    expect(read([due('d1', 5)], [item(5, { currency: 'USD' })]).currencies).toEqual(['TRY', 'USD']);
+  });
+
+  it('asıl alacak türünde olmayan borçta matrah belirlenmemiştir; hiç borç yoksa asıl alacak kayıtlı değildir', () => {
+    const undecided = read([due('d1', 777.43, 'NAFAKA')], []);
+    expect(undecided).toMatchObject({ state: 'UNDECIDED', debtLabels: ['nafaka'] });
+    expect(openingPrincipalGap(undecided, 'ILAMSIZ')).toMatchObject({ calculable: false, reasonCode: 'OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED' });
+    expect(openingPrincipalGap(read([], []), 'ILAMSIZ')).toMatchObject({ reasonCode: 'OPENING_EXPENSE_PRINCIPAL_MISSING' });
+  });
+
+  it('peşin harç alınmayan ilamlı takipte hiçbir durum engel değildir; tahliyede yalnız çelişki engeldir', () => {
+    const conflict = read([due('d1', 777.43)], [item(222.11)]);
+    expect(openingPrincipalGap(conflict, 'ILAMLI')).toBeNull();
+    expect(openingPrincipalGap(conflict, 'TAHLIYE')).toMatchObject({ reasonCode: 'OPENING_EXPENSE_PRINCIPAL_CONFLICT' });
+    expect(openingPrincipalGap(read([], []), 'TAHLIYE')).toBeNull();
   });
 });
 

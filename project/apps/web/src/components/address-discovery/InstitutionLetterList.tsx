@@ -56,7 +56,7 @@ const STATUS_CONFIG: Record<InstitutionLetterStatus, {
   },
 };
 
-const INSTITUTION_NAMES: Record<InstitutionType, string> = {
+export const INSTITUTION_NAMES: Record<InstitutionType, string> = {
   SGK: 'SGK',
   VERGI_DAIRESI: 'Vergi Dairesi',
   TICARET_SICILI: 'Ticaret Sicili',

@@ -35,8 +35,30 @@ const NO_INTEREST_DEFAULT_ITEM_TYPES: ReadonlySet<string> = new Set([
 /**
  * itemType'a göre mekanik varsayım (yalnız `provided` undefined ise çağrılır — açık değeri ASLA ezmez).
  */
-export function defaultInterestAccrualStatusForItemType(itemType: string): 'UNKNOWN' | 'NO_INTEREST' {
+export function defaultInterestAccrualStatusForItemType(itemType: string, attorneyFeeBasis?: string | null): 'UNKNOWN' | 'NO_INTEREST' {
+  // İlamda hükmedilen vekâlet ücretine faiz istenebilir: yargılama gideri gibi seçilmeden faizsiz sayılmaz
+  if (itemType === 'ATTORNEY_FEE' && attorneyFeeBasis === 'JUDGMENT_AWARDED') return 'UNKNOWN';
   return NO_INTEREST_DEFAULT_ITEM_TYPES.has(itemType) ? 'NO_INTEREST' : 'UNKNOWN';
+}
+
+/** Kayıtta ve ekranda görünen gerekçe. Kanun hükmü değildir; bu üç kalemde faize dair açık kural bulunamadı. */
+export const OFFICE_NO_INTEREST_REASON = 'Büro tercihi: takip masrafı, icra vekâlet ücreti ve tahsil harcı varsayılan olarak faizsiz gelir.';
+
+const OFFICE_NO_INTEREST_DUE_TYPES: ReadonlySet<string> = new Set(['EXPENSE', 'HARC', 'VEKALET_UCRETI']);
+const INTEREST_CHOICE_FIELDS = ['interestAccrualStatus', 'noInterestReason', 'interestTypeCode', 'interestType', 'interestRate', 'interestStartDate'] as const;
+
+/**
+ * Faiz için hiçbir şey seçilmeden eklenen masraf, harç ve icra vekâlet ücretini büro tercihiyle faizsiz yapar (S24-A).
+ * İlamda hükmedilen vekâlet ücreti ayrı değerlendirilir: kaynağı ilamsa ya da ilam ihtimali varken seçilmemişse dokunulmaz.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.create() (dues), CaseService.createDue()</remarks>
+ */
+export function withOfficeNoInterestDefault<T extends object>(due: T, judgmentCase = false): T {
+  const input = due as Record<string, unknown>;
+  if (!OFFICE_NO_INTEREST_DUE_TYPES.has(String(input.type)) || INTEREST_CHOICE_FIELDS.some((field) => input[field] != null)) return due;
+  const mayBeJudgment = judgmentCase || input.sourceDocumentType === 'ILAM' || input.sourceDocumentType === 'KARAR';
+  if (input.type === 'VEKALET_UCRETI' && input.attorneyFeeBasis !== 'ENFORCEMENT_TARIFF' && (input.attorneyFeeBasis || mayBeJudgment)) return due;
+  return { ...due, interestAccrualStatus: 'NO_INTEREST', noInterestReason: OFFICE_NO_INTEREST_REASON };
 }
 
 export interface InterestAccrualEffectiveState {
@@ -65,8 +87,9 @@ export function validateInterestAccrualState(
   const { interestAccrualStatus, interestType, interestStartDate, interestStartDateProvenance } = state;
 
   if (interestAccrualStatus === 'ACCRUES') {
-    if (!interestType) {
-      throw new BadRequestException('interestAccrualStatus=ACCRUES için interestType zorunludur.');
+    // Akdi, TTK 1530 ve mevduat türlerinin eski (üç değerli) karşılığı yoktur; tür kodu yeterlidir.
+    if (!interestType && !state.interestTypeCode) {
+      throw new BadRequestException('interestAccrualStatus=ACCRUES için faiz türü zorunludur.');
     }
     if (!interestStartDateProvenance) {
       throw new BadRequestException('interestAccrualStatus=ACCRUES için interestStartDateProvenance zorunludur.');

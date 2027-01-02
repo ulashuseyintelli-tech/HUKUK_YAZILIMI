@@ -79,7 +79,7 @@ describe("TebligatService.recordPttResult passive guard scope", () => {
     await svc.recordPttResult(
       "t1",
       "tb-ptt-1",
-      { pttResult: TebligatPttResult.TESLIM_EDILDI } as any,
+      { pttResult: TebligatPttResult.TESLIM_EDILDI, pttResultDate: "2026-07-20" } as any,
       "user-1"
     );
 
@@ -100,6 +100,7 @@ describe("TebligatService.recordElectronicResult", () => {
       },
       $transaction: jest.fn().mockImplementation(async (cb: any) => cb(prisma)),
       $queryRaw: jest.fn().mockResolvedValue([{ tk21Type: null }]), // tebligat satır kilidi
+      task: { findFirst: jest.fn().mockResolvedValue({ id: "gorev", status: "PENDING" }), update: jest.fn() }, // süre hesaplanamadı görevi
     };
     const debtorService: any = {
       syncServiceStatusInTx: jest.fn().mockResolvedValue({ debtorId: "d1", addressId: "a1", newStatus: "DELIVERED", channel: "UETS", returnReason: null }),
@@ -177,6 +178,19 @@ describe("TebligatService.recordElectronicResult", () => {
     expect(prisma.tebligat.update.mock.calls[0][0].data.status).toBe("TESLIM_EDILDI");
     expect(debtorService.syncServiceStatusInTx).not.toHaveBeenCalled();
     expect(res.synced).toBe(false);
+  });
+
+  it("BILINMIYOR (bağlantı yok) → hiçbir kayıt değişmez, neden aynen iletilir", async () => {
+    const { svc, prisma, debtorService } = build(
+      { id: "tb6", channel: "UETS", barcodeNo: "UETS9", caseDebtorId: "cd1", addressId: "a1" },
+      { uetsNo: "UETS9", status: "BILINMIYOR", errorMessage: "Durum sorgulanamadı" }
+    );
+
+    const res = await svc.recordElectronicResult("t1", "tb6");
+
+    expect(prisma.tebligat.update).not.toHaveBeenCalled();
+    expect(debtorService.syncServiceStatusInTx).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ synced: false, message: "Durum sorgulanamadı" });
   });
 
   it("ara durum (GONDERILDI) → durum değiştirilmez, no-op", async () => {

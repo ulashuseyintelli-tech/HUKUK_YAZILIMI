@@ -9,6 +9,9 @@ import { CaseBalanceService } from '@/modules/interest-engine/orchestration/case
 import { ClientStatementService } from './client-statement.service';
 import { CreateClientStatementDto } from './dto/client-statement.dto';
 
+// YR-4b: tahsilat ayrımının ölçümü kendi veritabanı testindedir; bu taklit dünya kayıtlarının ayrımı doğrulanmış sayılır.
+jest.mock('./client-statement-collection-split', () => ({ ...jest.requireActual('./client-statement-collection-split'), statementSplitVerified: async () => true }));
+
 const D = (n: number) => new Prisma.Decimal(n);
 const TENANT = 'tenant-1';
 const CASE = 'case-1';
@@ -31,6 +34,8 @@ const mockPrisma: any = {
   collectionDisposition: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) }, // M2 case-level: POSTED proceeds (disposition+lines)
   collectionDispositionLine: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) }, // Faz B client-level
   ledgerAllocation: { findMany: jest.fn().mockResolvedValue([]) },
+  collection: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) }, // ayrım denetimi: dosyada tahsilat yok
+  accountingJournalLine: { aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), findMany: jest.fn().mockResolvedValue([]) }, // müvekkil iadesi yok
   clientPayout: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }), groupBy: jest.fn().mockResolvedValue([]) }, // M3 RECORDED payouts
   clientOffset: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) }, // TM3 Faz C C-1 — offset satırları (default: yok)
   clientStatement: { create: jest.fn(), update: jest.fn().mockResolvedValue({}), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0) },
@@ -355,7 +360,8 @@ describe('ClientStatementService', () => {
     it('çoklu-alacaklı: create() OTOMATİK-SUPERSEDE YAPMAZ; snapshot clientId-scoped (A/B çakışmaz)', async () => {
       // ClientStatement header clientId taşır (caseId+clientId = caseClientId-eşdeğeri, CaseClient @@unique).
       // create() case+period ile otomatik-supersede YAPMAZ → B'nin collect'i A snapshot'ını bozmaz.
-      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
+      // S11: iki alacaklı da dosyaya bağlıdır; bağı ve hareketi olmayan müvekkile ekstre üretilmez.
+      mockPrisma.case.findFirst.mockResolvedValue({ ...CASE_ROW, caseClients: ['A', 'B'].map((clientId) => ({ id: `cc-${clientId}`, clientId })) });
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null);
       mockPrisma.expenseRequest.findMany.mockResolvedValue([]);
       mockPrisma.caseClient.findFirst.mockResolvedValue(null);
@@ -777,9 +783,10 @@ describe('ClientStatementService', () => {
         collectionId: { in: ['col-interest'] },
         entryType: 'PAYMENT',
         status: 'CONFIRMED',
-        currency: 'TRY',
+        // S7-A: başka para birimindeki defter yalnız TL tahsilatınsa okunur; kalemin para birimi defterinkiyle ayrıca karşılaştırılır
+        OR: [{ currency: 'TRY' }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }],
       }));
-      expect(allocationWhere.claimItem).toEqual(expect.objectContaining({ tenantId: TENANT, currency: 'TRY' }));
+      expect(allocationWhere.claimItem).toEqual(expect.objectContaining({ tenantId: TENANT }));
     });
 
     it('canonical allocation yoksa POSTED payable faiz satırı üretmez', async () => {

@@ -353,6 +353,7 @@ export class AccountingJournalLegalShadowCompareService {
       journalLines,
       dispositionLines,
       clientPayouts,
+      payoutRefunds,
       clientOffsets,
       balanceLedgerRows,
       ledgerEntries,
@@ -360,6 +361,7 @@ export class AccountingJournalLegalShadowCompareService {
       this.readJournalLines(filters),
       this.readDispositionLines(filters),
       this.readClientPayouts(filters),
+      this.readPayoutRefunds(filters),
       this.readClientOffsets(filters),
       this.readBalanceLedgerRows(filters),
       this.readLedgerEntries(filters),
@@ -369,11 +371,18 @@ export class AccountingJournalLegalShadowCompareService {
     const diagnostics: AccountingJournalLegalShadowIssue[] = [];
 
     for (const line of journalLines) contributions.push(journalLineContribution(line));
+    // S16-A öncesi dağıtım fişi kasayı borçlandırırdı; eski fiş değişmediği için beklenen bacak yazılmış fişten okunur, fiş yoksa ara hesaptır.
+    const cashDebited = new Set(journalLines
+      .filter((line) => line.journalEntry.sourceType === 'COLLECTION_DISPOSITION_LINE' && line.accountCode === 'CASH_CLEARING' && line.direction === 'DEBIT')
+      .map((line) => line.journalEntry.sourceId));
     for (const line of dispositionLines) {
-      contributions.push(...dispositionLineContributions(filters.tenantId, line));
+      contributions.push(...dispositionLineContributions(filters.tenantId, line, cashDebited.has(line.id) ? 'CASH_CLEARING' : 'CASE_COLLECTION_CLEARING'));
     }
     for (const payout of clientPayouts) {
       contributions.push(...clientPayoutContributions(payout));
+    }
+    for (const refund of payoutRefunds) {
+      contributions.push(...clientPayoutContributions(refund, true));
     }
     for (const offset of clientOffsets) {
       contributions.push(...clientOffsetContributions(offset));
@@ -413,7 +422,7 @@ export class AccountingJournalLegalShadowCompareService {
     const coverage = coverageFromRows({
       rows,
       journalLineCount: journalLines.length,
-      projectionSourceCount: dispositionLines.length + clientPayouts.length + clientOffsets.length + balanceLedgerRows.length,
+      projectionSourceCount: dispositionLines.length + clientPayouts.length + payoutRefunds.length + clientOffsets.length + balanceLedgerRows.length,
       legalLedgerEntryCount: ledgerEntries.length,
       suppressedSourceCount,
     });
@@ -515,6 +524,22 @@ export class AccountingJournalLegalShadowCompareService {
     }) as Promise<ClientPayoutRow[]>;
   }
 
+  /** Müvekkilin iade ettiği ödemeler: iade takibinin kendisi okunur, böylece fişi yazılmamış iade fark olarak görünür. */
+  private readPayoutRefunds(filters: AccountingJournalLegalShadowCompareFilters): Promise<ClientPayoutRow[]> {
+    const closedAt = dateRange(filters.postedFrom, filters.postedTo);
+    return this.prisma.clientPayoutManualReversal.findMany({
+      where: {
+        tenantId: filters.tenantId,
+        status: 'CLOSED',
+        closureMethod: 'REFUND',
+        ...(filters.caseId ? { caseId: filters.caseId } : {}),
+        ...(filters.currency ? { currency: filters.currency } : {}),
+        ...(closedAt ? { closedAt } : {}),
+      },
+      select: { id: true, tenantId: true, caseId: true, caseClientId: true, amount: true, currency: true },
+    }) as Promise<ClientPayoutRow[]>;
+  }
+
   private readClientOffsets(filters: AccountingJournalLegalShadowCompareFilters): Promise<ClientOffsetRow[]> {
     const createdAt = dateRange(filters.postedFrom, filters.postedTo);
     return this.prisma.clientOffset.findMany({
@@ -608,6 +633,7 @@ function journalLineContribution(line: JournalLineRow): Contribution {
 function dispositionLineContributions(
   tenantId: string,
   line: CollectionDispositionLineRow,
+  debitAccount: 'CASH_CLEARING' | 'CASE_COLLECTION_CLEARING',
 ): Contribution[] {
   if (line.disposition.manualReversalRequiredAt) {
     return [summaryOnlyBlocked({
@@ -648,7 +674,7 @@ function dispositionLineContributions(
       sourceType: 'COLLECTION_DISPOSITION_LINE',
       sourceAction: 'posted',
       sourceId: line.id,
-      accountCode: 'CASH_CLEARING',
+      accountCode: debitAccount,
       direction: 'DEBIT',
       amount: line.amount,
       currency: line.disposition.currency,
@@ -672,15 +698,15 @@ function dispositionLineContributions(
   ];
 }
 
-function clientPayoutContributions(payout: ClientPayoutRow): Contribution[] {
+function clientPayoutContributions(payout: ClientPayoutRow, refunded = false): Contribution[] {
   return [
     summaryContribution({
       domain: 'CLIENT_PAYOUT',
       sourceType: 'CLIENT_PAYOUT',
-      sourceAction: 'recorded',
+      sourceAction: refunded ? 'refunded' : 'recorded',
       sourceId: payout.id,
       accountCode: 'CLIENT_PAYABLE',
-      direction: 'DEBIT',
+      direction: refunded ? 'CREDIT' : 'DEBIT',
       amount: payout.amount,
       currency: payout.currency,
       caseId: payout.caseId,
@@ -690,10 +716,10 @@ function clientPayoutContributions(payout: ClientPayoutRow): Contribution[] {
     summaryContribution({
       domain: 'CLIENT_PAYOUT',
       sourceType: 'CLIENT_PAYOUT',
-      sourceAction: 'recorded',
+      sourceAction: refunded ? 'refunded' : 'recorded',
       sourceId: payout.id,
       accountCode: 'CASH_CLEARING',
-      direction: 'CREDIT',
+      direction: refunded ? 'DEBIT' : 'CREDIT',
       amount: payout.amount,
       currency: payout.currency,
       caseId: payout.caseId,

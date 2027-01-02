@@ -3,12 +3,14 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { TaskController } from '../../task/task.controller';
 import { TaskService } from '../../task/task.service';
+import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 import { CaseGroupController, GroupController } from '../group.controller';
 import { GroupService } from '../group.service';
 
@@ -62,7 +64,7 @@ describeDb('CaseGroup / Task tenant boundary — real HTTP and disposable Postgr
     await db.$connect();
     const module = await Test.createTestingModule({
       controllers: [GroupController, CaseGroupController, TaskController],
-      providers: [GroupService, TaskService, AuditService, { provide: PrismaService, useValue: db }], // F03-A2: görev yazım yolları denetim servisi ister
+      providers: [GroupService, TaskService, AuditService, WorkScopePermissionService, { provide: PrismaService, useValue: db }], // F03-A2: görev yazım yolları denetim servisi ister
     }).overrideGuard(JwtAuthGuard).useValue(new TestIdentityGuard(db)).compile();
     service = module.get(GroupService);
     app = module.createNestApplication();
@@ -70,10 +72,15 @@ describeDb('CaseGroup / Task tenant boundary — real HTTP and disposable Postgr
     await app.init();
     await db.tenant.createMany({ data: tenants.map(id => ({ id, name: id, slug: id })) });
     userA = (await db.user.create({ data: { tenantId: tenantA, email: suffix + '-a@example.test', name: 'A', surname: 'Test', role: 'USER' } })).id;
+    await allowCaseTaskCreate(db, tenantA, userA); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     userB = (await db.user.create({ data: { tenantId: tenantB, email: suffix + '-b@example.test', name: 'B', surname: 'Test', role: 'USER' } })).id;
     clientA = (await db.client.create({ data: { tenantId: tenantA, type: 'COMPANY', companyName: 'A', displayName: 'A' } })).id;
     clientB = (await db.client.create({ data: { tenantId: tenantB, type: 'COMPANY', companyName: 'B', displayName: 'B' } })).id;
     caseA = (await db.case.create({ data: { tenantId: tenantA, fileNumber: 'A-' + suffix, type: 'GENERAL_EXECUTION' } })).id;
+    // Gruba müvekkil bağlayan kişi müvekkili görür (dosyadaki avukat); bu testler büro sınırını ölçer.
+    const lawyer = await db.lawyer.create({ data: { tenantId: tenantA, userId: userA, name: 'A', surname: 'Test' } });
+    await db.caseLawyer.create({ data: { caseId: caseA, lawyerId: lawyer.id } });
+    await db.caseClient.create({ data: { caseId: caseA, clientId: clientA } });
     caseB = (await db.case.create({ data: { tenantId: tenantB, fileNumber: 'B-' + suffix, type: 'GENERAL_EXECUTION' } })).id;
     groupA = (await db.groupDefinition.create({ data: { tenantId: tenantA, name: 'A', clientId: clientA } })).id;
     groupB = (await db.groupDefinition.create({ data: { tenantId: tenantB, name: 'B', clientId: clientB } })).id;
@@ -94,6 +101,7 @@ describeDb('CaseGroup / Task tenant boundary — real HTTP and disposable Postgr
       await db.groupDefinition.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.case.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.client.deleteMany({ where: { tenantId: { in: tenants } } });
+      await db.permissionGrant.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.user.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.tenant.deleteMany({ where: { id: { in: tenants } } });
     }

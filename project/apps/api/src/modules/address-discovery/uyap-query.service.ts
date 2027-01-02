@@ -3,6 +3,8 @@ import { AddressSource, Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressNotice, inResponseTransaction, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
 import { responseSubjectNotice, uyapResponseSubject } from './address-response-subject';
+import { confirmedRegistryRows } from '../owner-confirmation/legal-review';
+import { applyRegistryEvidence, readRegistryEvidence, registryEvidenceNotice, uyapRegistryRow } from './registry-evidence';
 import {
   CreateUyapQueryDto,
   UpdateUyapQueryResponseDto,
@@ -138,11 +140,12 @@ export class UyapQueryService {
   async recordQueryResponse(
     tenantId: string,
     queryId: string,
-    dto: UpdateUyapQueryResponseDto
+    dto: UpdateUyapQueryResponseDto,
+    userId?: string,
   ) {
     const query = await this.prisma.uyapQuery.findFirst({
       where: { id: queryId, tenantId },
-      include: { caseDebtor: { select: { debtorId: true } } },
+      include: { caseDebtor: { select: { debtorId: true, debtor: { select: { type: true } } } } },
     });
 
     if (!query) {
@@ -158,6 +161,10 @@ export class UyapQueryService {
       throw new BadRequestException('Adres yalnız tamamlanmış (COMPLETED) sorgu yanıtıyla kaydedilebilir');
     }
 
+    // Kaynak sistem ve sorgu tarihi yalnız nüfus adres yanıtında anlam taşır (soru 24-B); yanıtla birlikte saklanır.
+    const row = dto.status === 'COMPLETED' ? uyapRegistryRow(query.queryType, query.caseDebtor.debtor?.type) : undefined;
+    const evidence = row && readRegistryEvidence(dto);
+
     // Durum ve adresler tek işlemdir; yalnız hâlâ bekleyen sorgu sonuçlanır.
     const recorded = await inResponseTransaction(this.prisma, query.caseDebtor.debtorId, async (tx) => {
       const { count } = await tx.uyapQuery.updateMany({
@@ -165,7 +172,7 @@ export class UyapQueryService {
         data: {
           status: dto.status,
           respondedAt: new Date(),
-          response: dto.response || null,
+          response: evidence ? { ...(dto.response ? { yanit: dto.response } : {}), ...evidence } : dto.response || null,
           errorMessage: dto.errorMessage,
           addressesFound: dto.addresses?.length || 0,
         },
@@ -173,14 +180,17 @@ export class UyapQueryService {
       if (!count) throw new BadRequestException('Bu sorgu zaten sonuçlandırılmış');
 
       // Doğrulanmayan adresin nedeni yanıtla döner.
-      const { addressNotices } = dto.addresses?.length
+      const { addressNotices, reported } = dto.addresses?.length
         ? await this.writeQueryAddresses(tx, tenantId, queryId, dto.addresses)
-        : { addressNotices: [] };
+        : { addressNotices: [], reported: [] };
+      const registryDecision = row && reported.length
+        ? await applyRegistryEvidence(tx, { row, evidence, requestedAt: query.requestedAt, addresses: reported, tenantId, actorUserId: userId })
+        : undefined;
       const updated = await tx.uyapQuery.findUniqueOrThrow({
         where: { id: queryId },
         include: { caseDebtor: { include: { debtor: { select: { id: true, name: true } } } } },
       });
-      return { ...updated, addressNotices };
+      return { ...updated, addressNotices, ...(registryDecision && { registryDecision }) };
     });
 
     this.logger.log(
@@ -204,7 +214,10 @@ export class UyapQueryService {
       select: { caseDebtor: { select: { debtorId: true } } },
     });
     if (!query) throw new NotFoundException('Sorgu bulunamadı');
-    return inResponseTransaction(this.prisma, query.caseDebtor.debtorId, (tx) => this.writeQueryAddresses(tx, tenantId, queryId, addresses));
+    return inResponseTransaction(this.prisma, query.caseDebtor.debtorId, async (tx) => {
+      const { addresses: recorded, addressNotices } = await this.writeQueryAddresses(tx, tenantId, queryId, addresses);
+      return { addresses: recorded, addressNotices };
+    });
   }
 
   private async writeQueryAddresses(tx: Prisma.TransactionClient, tenantId: string, queryId: string, addresses: AddressFromQueryDto[]) {
@@ -233,22 +246,23 @@ export class UyapQueryService {
 
     const recordedAddresses = [];
     const addressNotices: AddressNotice[] = [];
+    const reported: { addressId: string; street: string; city: string; district?: string }[] = [];
 
     for (const addr of addresses) {
+      const text = { street: addr.street || addr.fullAddress.substring(0, 200), city: addr.city || UNKNOWN_CITY, district: addr.district };
       // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
       const { address, recorded, notice } = await recordInstitutionAddress(tx, {
         tenantId,
         debtorId,
         fullText: addr.fullAddress,
-        city: addr.city || UNKNOWN_CITY,
-        district: addr.district,
-        street: addr.street || addr.fullAddress.substring(0, 200),
+        ...text,
         postalCode: addr.postalCode,
         source: addressSource,
         verifiedSource: `UYAP ${query.queryCode} - ${queryId}`,
         notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
       }, query.respondedAt);
       if (notice) addressNotices.push(notice);
+      reported.push({ addressId: address.id, ...text });
 
       if (!recorded) {
         this.logger.log(`Adres zaten mevcut, atlanıyor: ${addr.fullAddress.substring(0, 50)}...`);
@@ -265,7 +279,7 @@ export class UyapQueryService {
 
     this.logger.log(`${recordedAddresses.length} adres kurum yanıtıyla kaydedildi (UYAP ${query.queryCode})`);
 
-    return { addresses: recordedAddresses, addressNotices };
+    return { addresses: recordedAddresses, addressNotices, reported };
   }
 
   /**
@@ -285,6 +299,7 @@ export class UyapQueryService {
       orderBy: LATEST_FIRST,
     });
 
+    const confirmed = await confirmedRegistryRows(this.prisma, tenantId);
     return queries.map((query: any) => ({
       ...query,
       // Türün son sorgusu sonuçlandıysa yenilenebilir (createQuery ile aynı kural)
@@ -292,6 +307,7 @@ export class UyapQueryService {
       caseDebtorLifecycleStatus: query.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: query.caseDebtor?.lifecycleStatus,
       addressNotice: responseSubjectNotice(uyapResponseSubject(query.queryType, query.caseDebtor?.debtor?.type)),
+      registryEvidence: registryEvidenceNotice(confirmed, uyapRegistryRow(query.queryType, query.caseDebtor?.debtor?.type)),
     }));
   }
 

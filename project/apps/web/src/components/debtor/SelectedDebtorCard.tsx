@@ -8,6 +8,7 @@ import {
   TebligatLegalMethod, TebligatDeliveryType,
 } from "@/types/debtor";
 import { isUsableByDefault, unusableReasons } from "./address-source";
+import { ForeignAddressReasonFields } from "./ForeignAddressReason";
 
 const addressOptionLabel = (addr: DebtorAddress): string =>
   [`${addr.city}${addr.district ? ` / ${addr.district}` : ""}`, addr.street, ...unusableReasons(addr)].filter(Boolean).join(" — ") + (addr.isPrimary ? " (Ana)" : "");
@@ -103,7 +104,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
       </div>
 
       {/* Borçlu Başlık */}
-      <div className="flex items-center gap-2 mb-2 pr-16 cursor-pointer" onClick={() => setShowDetails(!showDetails)}>
+      <div className="flex flex-wrap items-center gap-2 mb-2 pr-16 cursor-pointer" onClick={() => setShowDetails(!showDetails)}>
         {debtor.type === DebtorType.INDIVIDUAL && <Users className="h-4 w-4 text-emerald-500" />}
         {debtor.type === DebtorType.COMPANY && <Building2 className="h-4 w-4 text-blue-500" />}
         {debtor.type === DebtorType.PUBLIC_INSTITUTION && <Landmark className="h-4 w-4 text-purple-500" />}
@@ -157,7 +158,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
       )}
 
       {/* Kontroller */}
-      <div className="grid grid-cols-2 gap-2 text-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
         <div>
           <label className="block text-xs font-medium mb-1">Rol</label>
           <select
@@ -209,7 +210,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
                 value={selectedAddress?.id ?? ""}
                 onChange={(e) => {
                   const addr = addresses.find((a) => !!a.id && a.id === e.target.value);
-                  onUpdate({ selectedAddressId: addr?.id, selectedAddressSource: addr ? "USER" : undefined, selectedAddress: addr });
+                  onUpdate({ selectedAddressId: addr?.id, selectedAddressSource: addr ? "USER" : undefined, selectedAddress: addr, addressReason: undefined, addressBasis: undefined });
                 }}
                 className="w-full border rounded px-2 py-1.5 text-xs"
               >
@@ -227,6 +228,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
               {selectionProblems.length > 0 && (
                 <p role="status" className="mt-1 text-[11px] text-amber-700">Seçilen adres: {selectionProblems.join("; ")}.</p>
               )}
+              {selectedAddress?.ownAddress === "OTHER_OR_UNCLEAR" && <ForeignAddressReasonFields value={caseDebtor} onChange={onUpdate} />}
             </>
           ) : caseDebtor.identityNo ? (
             // Görünüm kapsamı dışındaki borçlu (kimlik numarasıyla bağlanır): adresleri kullanıcıya kapalıdır
@@ -263,7 +265,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
                 <Zap className="h-3 w-3" /> E-Tebligat (zorunlu) <CheckCircle className="h-3 w-3" />
               </div>
             ) : (
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onClick={() => onUpdate({ tebligatLegalMethod: TebligatLegalMethod.ELECTRONIC, tebligatDeliveryType: undefined })}
@@ -312,7 +314,7 @@ export function SelectedDebtorCard({ caseDebtor, onUpdate, onRemove, onEdit, ava
                 value={caseDebtor.notificationBarcode || ""}
                 onChange={(e) => onUpdate({ notificationBarcode: e.target.value })}
                 placeholder="PTT Barkod No (opsiyonel)"
-                className="flex-1 text-xs border rounded px-2 py-1"
+                className="flex-1 min-w-0 text-xs border rounded px-2 py-1"
               />
             </div>
           )}

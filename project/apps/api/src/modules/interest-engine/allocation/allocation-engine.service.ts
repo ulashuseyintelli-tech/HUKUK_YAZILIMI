@@ -3,15 +3,10 @@
  * 
  * Multi-payment allocation with interest recalculation between payments.
  * 
- * TBK 100 vs Policy Çakışma Protokolü:
- * - TBK 100 HARD RULE: faiz → masraf → fer'i → anapara (sınıf sırası)
- * - Policy SOFT RULE: aynı sınıf içinde tie-breaker (claim sırası)
- * 
- * Örnek (3 claim, OLDEST_DUE_FIRST):
- * 1. A'nın faizi → B'nin faizi → C'nin faizi
- * 2. A'nın masrafları → B'nin masrafları → C'nin masrafları
- * 3. A'nın fer'ileri → B'nin fer'ileri → C'nin fer'ileri
- * 4. A'nın anaparası → B'nın anaparası → C'nin anaparası
+ * Sıra (S22-A, TBK 100-101-102; ayrıntı tbk102-debt-order.ts), 3 borç, OLDEST_DUE_FIRST:
+ * 1. Bütün masraflar
+ * 2. Bütün fer'iler
+ * 3. A'nın faizi → A'nın anaparası → B'nin faizi → B'nin anaparası → C'nin faizi → C'nin anaparası
  */
 
 import { Injectable } from '@nestjs/common';
@@ -32,9 +27,11 @@ import {
   ClaimPriorityService,
   ClaimPriorityRule,
   ClaimWithInterest,
+  legalDueOf,
 } from './claim-priority.service';
 import { InterestEngineError, InterestEngineErrorCode } from '../errors/interest-engine-errors';
 import { toCents, fromCents } from './minor-unit';
+import { orderDebtShares } from './tbk102-debt-order';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ALLOCATION OPTIONS
@@ -184,16 +181,20 @@ export class AllocationEngineService {
   /**
    * Allocate a single payment to multiple claims
    * 
-   * P-0 (doc-27) across all claims:
    * 1. All claims' costs (masraf, by priority order)
    * 2. All claims' ancillaries (fer'i, by priority order)
-   * 3. All claims' interest (faiz)
-   * 4. All claims' principal (anapara, last)
+   * 3. Debt by debt (TBK 101-102): its interest, then its principal
+   *
+   * `laterStates`: günü ödemeden sonra olan masraf ve fer'iler. Defter artan parayı onlara yazdıysa (`payment.laterFees`) ödeyenin sorumlu
+   * olduğu borçlardan sonra, başka borçlunun borçlarından önce sayılır.
+   *
+   * <remarks>Çağrıldığı yerler: InterestEngineService.accrueAndAllocate(), allocateMultiplePayments().</remarks>
    */
   allocateSinglePayment(
     payment: Payment,
     claimDebtStates: ClaimDebtState[],
     options: AllocationOptions,
+    laterStates: ClaimDebtState[] = [],
   ): AllocationStep[] {
     // R3 (961bbaf3 dilimi, PR-3h): negatif ödeme normalize edilmeden ÖNCE, orijinal
     // number girdi üzerinde reddedilir. Sebep: cents dönüşümü HALF_UP away-from-zero
@@ -231,108 +232,84 @@ export class AllocationEngineService {
     const claimOrder = sortedClaims.map(c => c.claim.id);
     const ancillaryPriority = options.ancillaryPriority || DEFAULT_ANCILLARY_PRIORITY;
 
-    // P-0 (doc-27): MASRAF → FER'İ → FAİZ → ANAPARA (tüm claim'ler arası, kategori bazında).
+    // Önce bütün masraf, sonra bütün fer'i; ardından borç borç faiz → anapara.
     // İç içe cost+anc DEĞİL: önce TÜM masraf, sonra TÜM fer'i.
 
-    // 1. COSTS (Masraflar) - tüm claim'lerin masrafı, ancillaryPriority sırasıyla
-    for (const ancType of ancillaryPriority) {
-      for (const claimId of claimOrder) {
-        if (remainingCents <= 0n) break;
-        const cds = claimDebtStates.find(c => c.claimId === claimId)!;
-        const costAmount = cds.debtState.costs.get(ancType) || 0;
-        if (costAmount > 0) {
-          const costBeforeCents = toCents(costAmount);
-          const allocatedCents = costBeforeCents < remainingCents ? costBeforeCents : remainingCents;
-          cds.debtState.costs.set(ancType, fromCents(costBeforeCents - allocatedCents));
-          remainingCents -= allocatedCents;
+    // Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) masraf ve fer'i bu ödemeyle o sınırdan fazla kapanmaz
+    const payable = (claimId: string, owed: bigint): bigint => {
+      const limit = payment.appliesTo?.feeLimits?.[claimId];
+      const capped = limit !== undefined && toCents(limit) < owed ? toCents(limit) : owed;
+      return capped < remainingCents ? capped : remainingCents;
+    };
 
-          steps.push(this.createAllocationStep(
-            payment,
-            claimId,
-            ancType,
-            this.getAncillaryLabel(ancType),
-            fromCents(costBeforeCents),
-            fromCents(allocatedCents),
-            cds.debtState.principal,
-          ));
+    const payFees = (kind: 'costs' | 'ancillaries', feeStates: readonly ClaimDebtState[], payableOf: (claimId: string, owed: bigint) => bigint) => {
+      for (const code of ancillaryPriority) {
+        for (const cds of feeStates) {
+          if (remainingCents <= 0n) return;
+          const before = toCents(cds.debtState[kind].get(code) || 0);
+          const allocatedCents = before > 0n ? payableOf(cds.claimId, before) : 0n;
+          if (allocatedCents <= 0n) continue;
+          cds.debtState[kind].set(code, fromCents(before - allocatedCents));
+          remainingCents -= allocatedCents;
+          steps.push(this.createAllocationStep(payment, cds.claimId, code, this.getAncillaryLabel(code), fromCents(before), fromCents(allocatedCents), cds.debtState.principal));
         }
       }
-    }
+    };
+    const states = claimOrder.map((claimId) => claimDebtStates.find((c) => c.claimId === claimId)!);
 
-    // 2. ANCILLARIES (Fer'iler) - tüm claim'lerin fer'isi, ancillaryPriority sırasıyla
-    for (const ancType of ancillaryPriority) {
-      for (const claimId of claimOrder) {
-        if (remainingCents <= 0n) break;
-        const cds = claimDebtStates.find(c => c.claimId === claimId)!;
-        const ancAmount = cds.debtState.ancillaries.get(ancType) || 0;
-        if (ancAmount > 0) {
-          const ancBeforeCents = toCents(ancAmount);
-          const allocatedCents = ancBeforeCents < remainingCents ? ancBeforeCents : remainingCents;
-          cds.debtState.ancillaries.set(ancType, fromCents(ancBeforeCents - allocatedCents));
-          remainingCents -= allocatedCents;
+    // 1-2. Bütün alacakların masrafı, sonra bütün fer'ileri; ancillaryPriority sırasıyla
+    payFees('costs', states, payable);
+    payFees('ancillaries', states, payable);
 
-          steps.push(this.createAllocationStep(
-            payment,
-            claimId,
-            ancType,
-            this.getAncillaryLabel(ancType),
-            fromCents(ancBeforeCents),
-            fromCents(allocatedCents),
-            cds.debtState.principal,
-          ));
+    // 3-4. BORÇ BORÇ (TBK 100-101-102): her borcun önce faizi, sonra anaparası. Vade sırası yalnız varsayılan kuralda aranır;
+    // elle verilen öncelik kuralında borçlar o kuralın sırasıyla ödenir.
+    const legalOrder = options.claimPriorityRule === ClaimPriorityRule.OLDEST_DUE_FIRST;
+    const scope = payment.appliesTo;
+    const interestRoom = new Map(Object.entries(scope?.interestLimits ?? {}).map(([id, limit]) => [id, toCents(limit)]));
+    const share = (eligible: (claimId: string) => boolean, limits?: Record<string, number>) => {
+      const debts = states.filter((cds) => !this.isAssignedDebt(cds.claim) || eligible(cds.claimId)).map((cds, index) => {
+        const principalCents = toCents(cds.debtState.principal);
+        const limit = limits?.[cds.claimId];
+        const interestCents = toCents(cds.debtState.accruedInterest);
+        const room = interestRoom.get(cds.claimId) ?? interestCents;
+        return {
+          id: cds.claimId,
+          due: legalOrder ? legalDueOf(cds.claim) : String(index).padStart(6, '0'),
+          interestCents: room < interestCents ? room : interestCents,
+          principalCents: limit !== undefined && toCents(limit) < principalCents ? toCents(limit) : principalCents,
+          unassigned: !this.isAssignedDebt(cds.claim),
+          sequence: cds.claim.sequence,
+        };
+      });
+      for (const part of orderDebtShares({ availableCents: remainingCents, paymentDay: payment.date, debts, first: payment.firstDebt })) {
+        const cds = states.find((c) => c.claimId === part.id)!;
+        const before = { interest: cds.debtState.accruedInterest, principal: cds.debtState.principal };
+        remainingCents -= part.interestCents + part.principalCents;
+        if (interestRoom.has(part.id)) interestRoom.set(part.id, interestRoom.get(part.id)! - part.interestCents);
+        cds.debtState.accruedInterest = fromCents(toCents(before.interest) - part.interestCents);
+        if (part.interestCents > 0n) {
+          steps.push(this.createAllocationStep(payment, part.id, 'INTEREST', 'İşlemiş Faiz', before.interest, fromCents(part.interestCents), before.principal));
+        }
+        if (part.principalCents > 0n) {
+          cds.debtState.principal = fromCents(toCents(before.principal) - part.principalCents);
+          steps.push(this.createAllocationStep(payment, part.id, 'PRINCIPAL', 'Anapara', before.principal, fromCents(part.principalCents), cds.debtState.principal));
         }
       }
+    };
+    // Yalnız bazı borçlulara bağlı alacakta ödeme önce o borçlunun sorumlu olduğu borçlara gider; artanı kalan borçlara
+    const payLaterFees = () => {
+      const limit = (claimId: string, owed: bigint): bigint => [owed, toCents(payment.laterFees?.[claimId] ?? 0), remainingCents].reduce((least, value) => (value < least ? value : least));
+      for (const kind of ['costs', 'ancillaries'] as const) payFees(kind, laterStates, limit);
+    };
+    if (scope) {
+      share((claimId) => scope.claimIds.includes(claimId), scope.principalLimits);
+      payLaterFees();
+      // Payı ya da tavanı aşan tutar fazla ödemedir; başka borçlunun borcundan düşülmez
+      const overpaid = toCents(payment.overpaid ?? 0);
+      remainingCents = remainingCents > overpaid ? remainingCents - overpaid : 0n;
     }
-
-    // 3. INTEREST (İşlemiş Faiz) - masraf ve fer'iden SONRA
-    for (const claimId of claimOrder) {
-      if (remainingCents <= 0n) break;
-
-      const cds = claimDebtStates.find(c => c.claimId === claimId)!;
-      const interestAmount = cds.debtState.accruedInterest;
-
-      if (interestAmount > 0) {
-        const interestBeforeCents = toCents(interestAmount);
-        const allocatedCents = interestBeforeCents < remainingCents ? interestBeforeCents : remainingCents;
-        cds.debtState.accruedInterest = fromCents(interestBeforeCents - allocatedCents);
-        remainingCents -= allocatedCents;
-
-        steps.push(this.createAllocationStep(
-          payment,
-          claimId,
-          'INTEREST',
-          'İşlemiş Faiz',
-          fromCents(interestBeforeCents),
-          fromCents(allocatedCents),
-          cds.debtState.principal,
-        ));
-      }
-    }
-
-    // 4. PRINCIPAL - All claims' principal last
-    for (const claimId of claimOrder) {
-      if (remainingCents <= 0n) break;
-
-      const cds = claimDebtStates.find(c => c.claimId === claimId)!;
-      const principalAmount = cds.debtState.principal;
-
-      if (principalAmount > 0) {
-        const principalBeforeCents = toCents(principalAmount);
-        const allocatedCents = principalBeforeCents < remainingCents ? principalBeforeCents : remainingCents;
-        cds.debtState.principal = fromCents(principalBeforeCents - allocatedCents);
-        remainingCents -= allocatedCents;
-
-        steps.push(this.createAllocationStep(
-          payment,
-          claimId,
-          'PRINCIPAL',
-          'Anapara',
-          fromCents(principalBeforeCents),
-          fromCents(allocatedCents),
-          cds.debtState.principal,
-        ));
-      }
-    }
+    share(() => true);
+    if (!scope) payLaterFees();
 
     return steps;
   }
@@ -340,6 +317,11 @@ export class AllocationEngineService {
   // ═══════════════════════════════════════════════════════════════════════════
   // PRIVATE HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
+
+  /** Asıl alacak kovası bir borçtur; masraf, fer'i ve sahibi yazılı olmayan kayıtlı faiz hiçbir borca bağlı değildir. */
+  private isAssignedDebt(claim: ClaimBucket): boolean {
+    return (claim.component ?? 'PRINCIPAL') === 'PRINCIPAL';
+  }
 
   private validateInputs(payments: Payment[], claims: ClaimBucket[]): void {
     if (claims.length === 0) {

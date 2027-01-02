@@ -17,6 +17,7 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_SEND_CLOSED_AUDIT_ACTION,
 } from "../../client-financial-disclosure/client-financial-disclosure-publication.contract";
 import { ClientModule } from "../client.module";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL-R03 F09 K18 (A) — mali bildirim olayları müvekkil kartının Etkinlik sekmesinde yalnız DURUM olarak görünür.
@@ -73,6 +74,8 @@ describeDb("FINAL-R03 F09 K18 — Etkinlik sekmesinde mali bildirim olayları (g
     const client = async () => (await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: `GIZLI-${w.suffix}`, displayName: `GIZLI-${w.suffix}` } })).id;
     clientId = await client();
     otherClientId = await client();
+    // Soru 17-B: okuyan kişinin dosyaların bütün müvekkillerinde mali izni vardır; ilişkisiz ve salt okuma kişisi ayrı nedenle reddedilir.
+    for (const userId of [w.u.link, w.u.nobody, w.u.viewer]) await grantClientFinance(db, w.tA, userId, clientId, otherClientId);
     for (const k of ["c4", "c6"] as const) link[k] = (await db.caseClient.create({ data: { caseId: w.c[k], clientId } })).id;
     const otherLink = (await db.caseClient.create({ data: { caseId: w.c.c4, clientId: otherClientId } })).id;
 
@@ -128,7 +131,10 @@ describeDb("FINAL-R03 F09 K18 — Etkinlik sekmesinde mali bildirim olayları (g
       expect(Object.keys(item).sort()).toEqual(["caseId", "eventType", "id", "occurredAt", "source", "status", "summary", "title"]);
       expect(item).toMatchObject({ source: SOURCE, title: "Mali bildirim" });
     }
-    expect(JSON.stringify(body)).not.toMatch(/gizli|7431|5218|TRY|@example|reason|amount/i);
+    // Rastgele kimlikte "try" ya da "7431" geçebilir; kimlikler bilinen kayıtlarındır, geri kalan her alan aranır.
+    for (const item of body.data) expect([typeof item.id, item.caseId]).toEqual(["string", w.c.c4]);
+    expect(JSON.stringify(body, (key, value) => (key === "id" || key === "caseId" ? undefined : value))).not.toMatch(/gizli|7431|5218|TRY|@example|reason|amount/i);
+    expect(JSON.stringify(body)).not.toMatch(/gizli|@example|reason|amount/i);
     expect(new Set(body.data.map((item: any) => item.id)).size).toBe(body.data.length);
     expect(body.data.find((item: any) => item.status === "SEND_CLOSED").summary).toBe("Mali bildirimin gönderimi kapatıldı.");
   });

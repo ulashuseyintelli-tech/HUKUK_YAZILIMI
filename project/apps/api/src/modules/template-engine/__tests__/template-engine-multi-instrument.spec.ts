@@ -3,6 +3,7 @@ import {
   TemplateEngineService,
   TemplateInstrumentInfo,
 } from '../template-engine.service';
+import { sentetikOran } from './sentetik-oran';
 
 const activeCaseDebtor = {
   role: 'ASIL_BORCLU',
@@ -17,6 +18,7 @@ const activeCaseDebtor = {
 };
 
 const caseRecord = {
+  id: 'case-1',
   fileNumber: '2026/1',
   startDate: new Date('2026-01-01T00:00:00.000Z'),
   type: 'CHECK',
@@ -38,8 +40,8 @@ function buildService(instruments: any[] = []) {
     case: { findFirst: jest.fn().mockResolvedValue(caseRecord) },
     caseInstrument: { findMany: jest.fn().mockResolvedValue(instruments) },
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  return { service: new TemplateEngineService(prisma, feeEngine), prisma };
+  const rateProvider = sentetikOran();
+  return { service: new TemplateEngineService(prisma, rateProvider), prisma };
 }
 
 function makeTemplateData(
@@ -55,7 +57,7 @@ function makeTemplateData(
     debtors: [],
     claimItems: [],
     totals: { principal: 2500, interest: 0, fees: 0, total: 2500, currency: 'TRY' },
-    interestInfo: { type: 'YASAL', description: '', variableRate: true },
+    interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true },
     caseType: 'CHECK',
     subCategory: 'CEK',
     executionPath: 'HACIZ',
@@ -91,6 +93,7 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
         currency: 'TRY',
         issueDate: new Date('2025-12-01T00:00:00.000Z'),
         presentmentDate: new Date('2026-01-02T00:00:00.000Z'),
+        presentmentDateSource: 'Sentetik banka şerhi',
         bankName: 'Birinci Banka',
         bankBranch: 'Merkez',
       },
@@ -151,8 +154,8 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
     ];
     const data = makeTemplateData(instrumentInfos[0], instrumentInfos);
 
-    const pdfText = (service as any).formatTakipTalebiInstrumentText(data, 'pdf');
-    const wordText = (service as any).formatTakipTalebiInstrumentText(data, 'word');
+    const pdfText = (service as any).formatTakipTalebiInstrumentText(data);
+    const wordText = (service as any).formatTakipTalebiInstrumentText(data);
 
     expect(pdfText).toBe(
       '1.250,00 TL ÇEK ALACAĞI\n' +
@@ -160,6 +163,7 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
       'Banka: Birinci Banka Merkez\n' +
       'İbraz Tarihi: 02.01.2026\n\n' +
       '500,00 EUR SENET/BONO ALACAĞI\n' +
+      'Senet No: SENET-2\n' +
       'Vade Tarihi: 01.02.2026\n' +
       'Düzenleme Tarihi: 02.12.2025',
     );
@@ -179,16 +183,16 @@ describe('TemplateEngineService multi-instrument legal document integrity', () =
     };
     const data = makeTemplateData(instrumentInfo);
 
-    expect((service as any).formatTakipTalebiInstrumentText(data, 'pdf')).toBe(
+    expect((service as any).formatTakipTalebiInstrumentText(data)).toBe(
       '2.500,00 TL ÇEK ALACAĞI\n' +
       'Çek No: CEK-1\n' +
       'Banka: Banka Şube\n' +
       'İbraz Tarihi: 05.01.2026',
     );
-    expect((service as any).formatTakipTalebiInstrumentText(data, 'word')).toBe(
+    expect((service as any).formatTakipTalebiInstrumentText(data)).toBe(
       '2.500,00 TL ÇEK ALACAĞI\n' +
       'Çek No: CEK-1\n' +
-      'Banka: Banka\n' +
+      'Banka: Banka Şube\n' +
       'İbraz Tarihi: 05.01.2026',
     );
 

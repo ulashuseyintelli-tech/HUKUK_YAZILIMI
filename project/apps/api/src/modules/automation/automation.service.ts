@@ -1,12 +1,16 @@
-import { ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from "@nestjs/common";
+import { ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
 import { writeCaseInOrder } from "@/common/case-task-order";
+import { OBJECTION_REVIEW_REQUIRED, recordObjectionReview } from "./objection-review";
 import { WorkflowEngine } from "./workflow-engine.service";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorCrossCaseNotificationService } from "../debtor/debtor-cross-case-notification.service";
 import { CaseStatus, WorkflowStage, NotificationStatus, LegalCaseStatus, PoaStatus, Prisma } from "@prisma/client";
-import { filterConfirmedCollections, sumConfirmedCollections } from "../../common/collection-confirmed.util";
+import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
+import { readComputedCaseDebt } from "../policy-engine/case-debt-metrics";
+import { filterConfirmedCollections } from "../../common/collection-confirmed.util";
+import { turkeyDaysUntil } from "../../common/turkey-calendar";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
@@ -20,6 +24,9 @@ const AUTOMATION_ENABLED_STATUSES: LegalCaseStatus[] = [
   'ISLEMDE',
   'DERKENAR',
 ];
+
+/** Bir otomasyon turunda işlenen en çok dosya. */
+const CASES_PER_CYCLE = 50;
 
 /** POA expiry bildirim cron'u default-OFF; owner explicit ON kararı bekler (migration deploy'dan bağımsız). */
 export function isPoaExpiryNotificationEnabled(): boolean {
@@ -35,10 +42,14 @@ export class AutomationService {
     private workflowEngine: WorkflowEngine,
     private poaExpiryDeliveryService: PoaExpiryDeliveryService,
     private debtorCrossCaseNotificationService: DebtorCrossCaseNotificationService,
-    private errorReporter: IntegrationErrorReporter
+    private errorReporter: IntegrationErrorReporter,
+    // Gece puanlamasının dayandığı borç; yoksa puan yazılmaz.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   // Her 5 dakikada bir çalışan ana kontrol döngüsü (C.20)
+  // İtiraz denetimi bekleyen dosya aşama değiştirmediği için (YR-3) süresi hep geçmişte kalır. Uyarısı yazılmış bu dosyalar
+  // turun başını tutmaz: önce öteki dosyalar, kalan yer olursa en uzun süredir bakılmayan bekleyenler işlenir.
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'AutomationService.processPendingCases', timeZone: SCHEDULER_TIMEZONE })
   async processPendingCases(): Promise<void> {
     const result = await runWithOverlapGuard('AutomationService.processPendingCases', async () => {
@@ -46,21 +57,35 @@ export class AutomationService {
 
       try {
         // Otomatik modda olan ve işlem zamanı gelen dosyaları bul (C.19-20)
+        const now = new Date();
+        const dueCases = {
+          isAutoMode: true,
+          isAutomationEnabled: true, // Yeni flag kontrolü
+          status: CaseStatus.ACTIVE,
+          caseStatus: { in: AUTOMATION_ENABLED_STATUSES }, // Statü kontrolü
+          OR: [{ nextActionAt: { lte: now } }, { nextActionAt: null }],
+        } satisfies Prisma.CaseWhereInput;
         const casesToProcess = await this.prisma.case.findMany({
           where: {
             tenant: ACTIVE_TENANT_WHERE,
-            isAutoMode: true,
-            isAutomationEnabled: true, // Yeni flag kontrolü
-            status: CaseStatus.ACTIVE,
-            caseStatus: { in: AUTOMATION_ENABLED_STATUSES }, // Statü kontrolü
-            OR: [
-              { nextActionAt: { lte: new Date() } },
-              { nextActionAt: null },
-            ],
+            ...dueCases,
+            AND: { OR: [{ workflowStage: { not: WorkflowStage.WAITING_RESPONSE } }, { lifecycleEvents: { none: { action: OBJECTION_REVIEW_REQUIRED } } }] },
           },
-          take: 50,
+          take: CASES_PER_CYCLE,
           orderBy: { nextActionAt: "asc" },
         });
+        if (casesToProcess.length < CASES_PER_CYCLE) {
+          casesToProcess.push(...(await this.prisma.case.findMany({
+            where: {
+              tenant: ACTIVE_TENANT_WHERE,
+              ...dueCases,
+              workflowStage: WorkflowStage.WAITING_RESPONSE,
+              lifecycleEvents: { some: { action: OBJECTION_REVIEW_REQUIRED } },
+            },
+            take: CASES_PER_CYCLE - casesToProcess.length,
+            orderBy: { updatedAt: "asc" }, // aşağıdaki tarih yazımı dosyayı sıranın sonuna alır
+          })));
+        }
 
         this.logger.log(`Found ${casesToProcess.length} cases to process`);
 
@@ -89,11 +114,18 @@ export class AutomationService {
             await this.workflowEngine.processCase(caseData.id, caseData.tenantId);
 
             const nextActionAt = await this.workflowEngine.calculateNextActionTime(caseData.id, caseData.tenantId);
-            if (nextActionAt) {
+            const waiting = caseData.workflowStage === WorkflowStage.WAITING_RESPONSE;
+            if (nextActionAt || waiting) {
               await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
                 where: { id: caseData.id },
-                data: { nextActionAt },
+                // Süre hesaplanamasa da bekleyen dosya kendi sırasının sonuna geçer
+                data: nextActionAt ? { nextActionAt } : { updatedAt: new Date() },
               }));
+            }
+            // Kuralın uyarmadığı bekleyen dosya da (ör. itiraz kaydı olan) süresi dolunca bir kez uyarılır
+            const deadline = nextActionAt ?? caseData.nextActionAt;
+            if (waiting && deadline && deadline <= now) {
+              await recordObjectionReview(this.prisma, { caseId: caseData.id, since: deadline, trigger: 'Ödeme emri süresi doldu.' });
             }
           } catch (error) {
             this.logger.error(`Error processing case ${caseData.id}:`, error);
@@ -130,9 +162,7 @@ export class AutomationService {
 
         for (const caseData of activeCases) {
           if (caseData.nextActionAt) {
-            const daysLeft = Math.ceil(
-              (caseData.nextActionAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-            );
+            const daysLeft = turkeyDaysUntil(caseData.nextActionAt);
             await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
               where: { id: caseData.id },
               data: { daysLeft: Math.max(0, daysLeft) },
@@ -318,19 +348,24 @@ export class AutomationService {
         });
 
         for (const caseData of activeCases) {
-          const riskScore = this.calculateRiskScore(caseData);
+          // S30-A: borç hesaplanamıyorsa puan boş yazılır (eski puan da kalmaz) ve rapor üretilmez.
+          const debt = await readComputedCaseDebt(this.prisma, this.caseBalance, { tenantId: caseData.tenantId, caseId: caseData.id });
+          const rate = debt.metrics.collectionRate;
+          const riskScore = rate === undefined ? null : this.calculateRiskScore(caseData, rate / 100);
 
           await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
             where: { id: caseData.id },
             data: { riskScore },
           }));
 
+          if (riskScore === null) continue;
+
           // Risk raporu oluştur
           await this.prisma.riskReport.create({
             data: {
               caseId: caseData.id,
               overallScore: riskScore,
-              collectionProb: this.calculateCollectionProbability(caseData),
+              collectionProb: Math.max(0, 100 - riskScore),
               recommendedAction: this.getRecommendedAction(riskScore),
               factors: this.getRiskFactors(caseData),
             },
@@ -349,7 +384,7 @@ export class AutomationService {
   }
 
   // Risk skoru hesaplama (0-100)
-  private calculateRiskScore(caseData: any): number {
+  private calculateRiskScore(caseData: any, collectionRate: number): number {
     let score = 50; // Başlangıç skoru
 
     // Borçlu varlıkları
@@ -360,13 +395,8 @@ export class AutomationService {
     if (totalAssets > 0) score -= 10;
     if (totalAssets > 3) score -= 10;
 
-    // Tahsilat durumu (yalnız CONFIRMED tahsilat sayılır)
-    const totalCollected = sumConfirmedCollections(caseData.collections);
-    const totalDebt = Number(caseData.principalAmount || 0);
-    if (totalDebt > 0) {
-      const collectionRate = totalCollected / totalDebt;
-      score -= Math.floor(collectionRate * 30);
-    }
+    // Tahsilat durumu: hesap motorunun toplam borcuna göre ödenen pay
+    score -= Math.floor(collectionRate * 30);
 
     // Dosya yaşı
     const daysSinceStart = Math.floor(
@@ -380,12 +410,6 @@ export class AutomationService {
     if (caseData.workflowStage === WorkflowStage.SEIZURE) score -= 5;
 
     return Math.max(0, Math.min(100, score));
-  }
-
-  // Tahsilat olasılığı hesaplama
-  private calculateCollectionProbability(caseData: any): number {
-    const riskScore = this.calculateRiskScore(caseData);
-    return Math.max(0, 100 - riskScore);
   }
 
   // Önerilen işlem

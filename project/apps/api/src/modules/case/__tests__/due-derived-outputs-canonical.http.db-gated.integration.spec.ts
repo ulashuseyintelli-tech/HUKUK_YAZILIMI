@@ -8,7 +8,10 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { createApprovedDue } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { ClaimItemModule } from '../../claim-item/claim-item.module';
@@ -16,12 +19,17 @@ import { DocumentTemplateService } from '../../document/document-template.servic
 import { DocumentService } from '../../document/document.service';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { ExpenseRequestService } from '../../expense-request/expense-request.service';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
+import { RateProviderService } from '../../interest-engine/rates/rate-provider.service';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { PortalService } from '../../portal/portal.service';
 import { UyapCaseMapperService } from '../../uyap-export/uyap-case-mapper.service';
 import { CaseModule } from '../case.module';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Due satırından OKUYAN çıktılar onaylı değeri bağlı kanonik kalemden okur — owner talimatı 19.11.2026.
@@ -123,19 +131,21 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   const MASRAF = { type: 'EXPENSE', amount: 500, dueDate: '2025-07-01', description: 'Sentetik masraf' };
   const NAFAKA = { type: 'NAFAKA', amount: 700, dueDate: '2025-07-05', description: 'Sentetik nafaka taksiti' };
 
-  async function fixture(label: string) {
+  /** `faizTuru: false`: günü yazılmamış faizli satır UYAP dosyasını durdurur (27.12.2026); çıktı ölçen tabanlarda tür yazılmaz. */
+  async function fixture(label: string, faizTuru = true) {
     const suffix = randomUUID().slice(0, 8);
     const tenantId = `test-due-out-${label}-${suffix}`;
     tenantIds.add(tenantId);
     await prisma.tenant.create({ data: { id: tenantId, name: `Due çıktıları ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `Sentetik büro ${label}` } });
     officeIds.add(office.id);
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId: office.id,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2024-01-01T00:00:00.000Z'),
-        validTo: null,
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: '0.120000',
         source: 'MANUAL',
         sourceRef: 'sentetik test oranı',
@@ -153,6 +163,9 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     const onayci = await mkLawyer('Onayci', 'ADMIN', 'PARTNER');
 
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik müvekkil', displayName: 'Sentetik müvekkil' } as never });
+    // Talep eden görür; onaylayan büronun mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, yetkili.userId, client.id);
+    await appointFinanceApprovers(prisma, tenantId, onayci.userId, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never });
     // Dosyadaki eski "asıl alacak tutarı" yedeği bilerek FARKLI: çıktıların ona düşmediği görülebilsin.
     const legalCase = await prisma.case.create({
@@ -172,7 +185,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
         db: prisma, approvals, post: (path, body) => post(path, yetkili.userId, body),
         caseId: legalCase.id, due, requesterUserId: yetkili.userId, approverUserId: onayci.userId,
       });
-    const asil = await add(ASIL_ALACAK);
+    const asil = await add(faizTuru ? ASIL_ALACAK : { ...ASIL_ALACAK, interestType: undefined });
     const masraf = await add(MASRAF);
     const nafaka = await add(NAFAKA);
     const claims = await prisma.claimItem.findMany({ where: { caseId: legalCase.id } });
@@ -195,6 +208,9 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     await approvals.approve(res.body.data.approvalRequestId as string, f.onayci.userId);
   }
 
+  /** Takip belgeleri tutarı yalnız takip gününün oranı varken basar. */
+  const rates = () => app.get(RateProviderService, { strict: false });
+
   /** Due satırından okuyan çıktıların tamamı (yalnız okuma; açılış masraf seti ayrıca sınanır). */
   async function outputs(f: Fixture) {
     const summary = await get(`/cases/${f.caseId}/calculation-summary`, f.onayci.userId, { date: AS_OF });
@@ -204,8 +220,8 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     }
     const db = prisma as never;
     const uyap = await new UyapCaseMapperService(db).mapCaseToTakipTalebi(f.caseId, f.tenantId);
-    const belge = await new DocumentService(db, undefined as never).prepareDocumentData(f.caseId, f.tenantId);
-    const sablon = await new DocumentTemplateService(db).prepareVariablesFromCase(f.caseId, f.tenantId);
+    const belge = await new DocumentService(db, undefined as never, undefined, undefined, rates()).prepareDocumentData(f.caseId, f.tenantId);
+    const sablon = await new DocumentTemplateService(db, undefined, app.get(CaseBalanceService, { strict: false }), rates()).prepareVariablesFromCase(f.caseId, f.tenantId);
     const portal = await new PortalService(db, undefined as never, undefined as never, undefined as never, undefined as never, undefined as never)
       .getCaseDetail(f.caseId, f.clientId, f.tenantId);
     const byType = Object.fromEntries((finance.body.duesByType as Array<{ type: string; amount: number }>).map((row) => [row.type, row.amount]));
@@ -228,7 +244,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     };
   }
 
-  /** Açılış masraf setinin peşin harcı (asıl alacak matrahından; en az 120). Yazım yapar: test başına bir kez. */
+  /** Açılış masraf setinin peşin harcı (asıl alacak matrahından; asgari tutar yok). Yazım yapar: test başına bir kez. */
   async function pesinHarc(f: Fixture): Promise<number> {
     const created = await expenseRequests.createOpeningExpenseSet(f.caseId, f.tenantId, f.onayci.userId);
     const item = await prisma.expenseRequestItem.findFirstOrThrow({ where: { expenseRequestId: created.id, itemCode: 'PESIN_HARC' } });
@@ -238,7 +254,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   const dueRow = (id: string) => prisma.due.findUniqueOrThrow({ where: { id } });
 
   it('A. onaylı değişiklik yokken çıktılar bugünkü değerleri verir (taban)', async () => {
-    const f = await fixture('taban');
+    const f = await fixture('taban', false);
     const out = await outputs(f);
 
     expect(out.asilAlacak).toBe(30000);
@@ -279,7 +295,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     );
     expect(out.uyap48_4).not.toContain(tl(30000));
     expect(out.belge).toMatchObject({ principal: 100000, expenses: 500 });
-    expect(out.sablon).toEqual({ principal: tl(100000), expenses: tl(500), total: tl(100500) });
+    expect(out.sablon).toEqual({ principal: tl(100000), expenses: tl(500), total: tl(103228.77) }); // takip gününe kadar 100.000 × %12 × 83 / 365 = 2.728,77 işlemiş faiz (soru 13-A)
     expect(out.portal[f.asilDueId]).toEqual({ amount: 100000, dueDate: '2025-07-01', interestStartDate: '2025-03-10' });
     expect(out.portal[f.nafakaDueId]).toEqual({ amount: 700, dueDate: '2025-07-05', interestStartDate: null });
     expect(await pesinHarc(f)).toBe(500); // 100.000 × %0,5 — onay öncesi tutarla 150 çıkardı
@@ -290,7 +306,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   });
 
   it('C. kalemi onayla iptal edilen Due çıktılara girmez; kanonik kalemi olmayan Due aynen kalır', async () => {
-    const f = await fixture('iptal');
+    const f = await fixture('iptal', false);
     await approveClaimChange(f, await del(`/claim-items/${f.masrafClaimId}`, f.yetkili.userId));
 
     expect((await prisma.claimItem.findUniqueOrThrow({ where: { id: f.masrafClaimId } })).status).toBe('CANCELLED');
@@ -322,7 +338,9 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     expect(out.belge).toMatchObject({ principal: 0, expenses: 500 });
     expect(out.sablon.principal).toBe(tl(0));
     expect(out.portal[f.asilDueId]).toBeUndefined();
-    expect(await pesinHarc(f)).toBe(120); // matrah 0 → en az tutar
+    // Asıl alacak kalmadı: peşin harç 0 yazılmaz, set nedeniyle reddedilir ve kayıt oluşmaz
+    await expect(pesinHarc(f)).rejects.toMatchObject({ status: 409, response: { code: 'OPENING_EXPENSE_PRINCIPAL_MISSING' } });
+    expect(await prisma.expenseRequest.count({ where: { caseId: f.caseId } })).toBe(0);
   });
 
   /**
@@ -341,8 +359,8 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     const db = prisma as never;
     const officeError = { status: 409, response: expect.objectContaining(officeBody) };
     await expect(new UyapCaseMapperService(db).mapCaseToTakipTalebi(f.caseId, f.tenantId)).rejects.toMatchObject(officeError);
-    await expect(new DocumentService(db, undefined as never).prepareDocumentData(f.caseId, f.tenantId)).rejects.toMatchObject(officeError);
-    await expect(new DocumentTemplateService(db).prepareVariablesFromCase(f.caseId, f.tenantId)).rejects.toMatchObject(officeError);
+    await expect(new DocumentService(db, undefined as never, undefined, undefined, rates()).prepareDocumentData(f.caseId, f.tenantId)).rejects.toMatchObject(officeError);
+    await expect(new DocumentTemplateService(db, undefined, undefined, rates()).prepareVariablesFromCase(f.caseId, f.tenantId)).rejects.toMatchObject(officeError);
     const portalError = await new PortalService(db, undefined as never, undefined as never, undefined as never, undefined as never, undefined as never)
       .getCaseDetail(f.caseId, f.clientId, f.tenantId)
       .then(() => null, (error: any) => error);

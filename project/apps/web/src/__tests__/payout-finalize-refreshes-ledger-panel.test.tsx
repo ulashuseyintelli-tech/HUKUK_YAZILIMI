@@ -155,7 +155,7 @@ describe('ödeme kesinleştirme → Muhasebe Defteri paneli', () => {
     await waitFor(() => expect(getStatementMock).toHaveBeenCalledTimes(2));
     await screen.findByText('2 hareket');
     expect(screen.getByText('Kapanış:').textContent).toContain('1.200,00');
-    expect(screen.getByText('CLIENT_PAYOUT:recorded')).toBeInTheDocument();
+    expect(screen.getByText('Müvekkile ödeme')).toBeInTheDocument();
   });
 
   it('kesinleştirme başarısız olursa panel yeniden okunmaz', async () => {

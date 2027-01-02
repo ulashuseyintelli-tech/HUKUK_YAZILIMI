@@ -21,6 +21,7 @@ import { ClientNotificationController } from '../client-notification.controller'
 import { ClientNotificationService } from '../client-notification.service';
 import { NotificationDispatchController } from '../notification-dispatch.controller';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 K20 — pasif müvekkile elle ve toplu gönderim yapılmaz: ret nedeniyle görünür ve sayılır, aktif alıcı etkilenmez.
@@ -82,6 +83,8 @@ dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + ye
     passiveId = await makeClient({ displayName: 'Pasif Müvekkil', email: PASSIVE_EMAIL, isActive: false });
     passiveWithoutEmailId = await makeClient({ displayName: 'E-postasız Pasif', isActive: false });
     outsidePassiveId = await makeClient({ displayName: 'Kapsam Dışı Pasif', email: `disi-${suffix}@test.invalid`, isActive: false }, false);
+    // Soru 17-B: şablonla gönderimde kişi, müvekkilin mali izniyle davranır; ölçülen ret pasiflikten gelir.
+    await grantClientFinance(db, tenantId, actorId, activeId, passiveId);
     await db.messageTemplate.create({ data: { tenantId, code: 'K20_GENEL', name: 'Genel', category: 'CLIENT_INFO', subject: 'Konu', body: 'Metin' } });
 
     const prisma = db as unknown as PrismaService;
@@ -249,8 +252,9 @@ dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + ye
   });
 
   it('kuyrukta bekleyen otomatik bildirim pasif müvekkile gitmez; kayıt nedenle başarısız olur ve yeniden denenmez', async () => {
+    // S34 (A): ödeme bildirimi avukat onayı bekler, kuyruktan gitmez; kuyruğun kendisi mali olmayan türle ölçülür.
     const queue = (clientId: string) => db.clientNotification.create({ data: {
-      tenantId, clientId, caseId, channel: 'EMAIL', type: 'PAYMENT_INFO', subject: 'Kuyrukta', body: 'Kuyrukta', status: 'QUEUED', sentById: actorId,
+      tenantId, clientId, caseId, channel: 'EMAIL', type: 'CLIENT_INFO', subject: 'Kuyrukta', body: 'Kuyrukta', status: 'QUEUED', sentById: actorId,
       dedupeKey: `K20_GENEL:Client:${clientId}:kuyruk`, metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'K20_GENEL', tokens: {} },
     } });
     await queue(passiveId);

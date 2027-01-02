@@ -7,10 +7,13 @@ import {
   FileText, MapPin, Building2, Smartphone
 } from "lucide-react";
 import { 
-  api, Tebligat, TebligatType, TebligatAddressType, TebligatChannel, 
+  AddressJustification, api, Tebligat, TebligatType, TebligatAddressType, TebligatChannel, 
   TebligatStatus, TebligatPttResult, TebligatSummary, PttTrackingResult 
 } from "@/lib/api";
 import { TK21_2_REVIEW_TEXT } from "@/components/debtor/address-source";
+import { asksAddressReason, ForeignAddressReasonFields } from "@/components/debtor/ForeignAddressReason";
+import { CaseDebtorSelect, debtorToSend } from "@/components/tebligat/CaseDebtorSelect";
+import { CorrectServiceDate, EMPTY_POSTAL_DAYS, keptNoticeDay, needsResultDay, NoticeDays, PostalDayFields, postalDaysBody, takesPostalResult } from "@/components/tebligat/service-days";
 import { toActionErrorMessage } from "@/lib/action-error";
 
 interface TebligatPanelProps {
@@ -109,13 +112,19 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     notes: "",
   });
 
+  /** Sunucu isteyince açılır: adres borçluya ait sayılmıyor (R06b S21 K6) */
+  const [addressReason, setAddressReason] = useState<AddressJustification | null>(null);
+  /** Ekran borçluyu bilmiyorsa yeni tebligat ve posta sonucu formunda seçilir. */
+  const [chosenDebtor, setChosenDebtor] = useState("");
+
   // PTT sonucu form
   const [pttForm, setPttForm] = useState({
     pttResult: "" as TebligatPttResult | "",
-    pttResultDate: new Date().toISOString().split("T")[0],
+    pttResultDate: "",
     pttResultNote: "",
     barcodeNo: "",
   });
+  const [postalDays, setPostalDays] = useState(EMPTY_POSTAL_DAYS);
 
   useEffect(() => {
     loadData();
@@ -149,14 +158,16 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     try {
       await api.createTebligat({
         caseId,
-        caseDebtorId,
+        caseDebtorId: debtorToSend(form.tebligatType, caseDebtorId, chosenDebtor),
         ...form,
+        ...addressReason,
       } as any);
       await loadData();
       setShowForm(false);
       resetForm();
       onTebligatChange?.();
     } catch (err: any) {
+      if (asksAddressReason(err)) setAddressReason((current) => current ?? {});
       alert(err.message || "Tebligat olusturulamadi");
     }
   };
@@ -172,16 +183,20 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
     }
   };
 
+  const dateRequired = !!selectedTebligat && needsResultDay(pttForm.pttResult, postalDays);
+
   const handleRecordPttResult = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTebligat || !pttForm.pttResult) return;
 
     try {
       const result = await api.recordPttResult(selectedTebligat.id, {
+        caseDebtorId: (!selectedTebligat.caseDebtorId && chosenDebtor) || undefined,
         pttResult: pttForm.pttResult,
-        pttResultDate: pttForm.pttResultDate,
+        pttResultDate: pttForm.pttResultDate || undefined,
         pttResultNote: pttForm.pttResultNote,
         barcodeNo: pttForm.barcodeNo || undefined,
+        ...postalDaysBody(pttForm.pttResult, postalDays),
       });
       
       alert(result.message);
@@ -210,6 +225,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
   };
 
   const resetForm = () => {
+    setChosenDebtor("");
+    setAddressReason(null);
     setForm({
       tebligatType: "ODEME_EMRI",
       addressType: "BILINEN",
@@ -224,9 +241,11 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
   };
 
   const resetPttForm = () => {
+    setChosenDebtor("");
+    setPostalDays(EMPTY_POSTAL_DAYS);
     setPttForm({
       pttResult: "",
-      pttResultDate: new Date().toISOString().split("T")[0],
+      pttResultDate: "",
       pttResultNote: "",
       barcodeNo: "",
     });
@@ -312,11 +331,13 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                     <span className={`px-2 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[teb.status]}`}>
                       {STATUS_LABELS[teb.status]}
                     </span>
-                    {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{TK21_2_REVIEW_TEXT}</div>}
+                    {teb.tk21_2ReviewRequired && <div role="status" className="text-xs text-amber-700 mt-1">{teb.tk21_2Review?.text ?? TK21_2_REVIEW_TEXT}</div>}
+                    {teb.serviceDateConflict && <div role="status" className="text-xs text-red-700 mt-1">{teb.serviceDateConflict.text}</div>}
+                    <NoticeDays notice={teb} results={Object.fromEntries(PTT_RESULTS.map((r) => [r.value, r.label]))} />
                     {teb.nextAction && teb.nextAction !== "TEBLIG_TAMAMLANDI" && (
                       <div className="text-xs text-amber-600 mt-1">
                         {teb.nextAction === "MERNIS_TEBLIGAT" && "→ MERNİS'e git"}
-                        {teb.nextAction === "ILANEN_TEBLIGAT" && "→ Ilanen tebligat"}
+                        {teb.nextAction === "ILANEN_TEBLIGAT" && "→ Tebligat yolunu avukat belirlesin"}
                         {teb.nextAction === "BEKLE" && "⏳ Bekliyor"}
                       </div>
                     )}
@@ -332,9 +353,10 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                           <Send className="h-4 w-4" />
                         </button>
                       )}
-                      {!readOnly && (teb.status === "GONDERILDI" || teb.tk21_2ReviewRequired) && (
+                      {!readOnly && <CorrectServiceDate notice={teb} onSaved={() => { void loadData(); onTebligatChange?.(); }} />}
+                      {!readOnly && takesPostalResult(teb) && (
                         <button
-                          onClick={() => { setSelectedTebligat(teb); setShowPttResult(true); setPttForm(prev => ({ ...prev, barcodeNo: teb.barcodeNo || "" })); }}
+                          onClick={() => { setSelectedTebligat(teb); setShowPttResult(true); setChosenDebtor(""); setPostalDays(EMPTY_POSTAL_DAYS); setPttForm(prev => ({ ...prev, barcodeNo: teb.barcodeNo || "" })); }}
                           className="p-1 hover:bg-green-50 rounded text-green-600"
                           title="PTT Sonucu Gir"
                         >
@@ -411,6 +433,8 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
             </div>
           </div>
 
+          {!caseDebtorId && <CaseDebtorSelect caseId={caseId} tebligatType={form.tebligatType} value={chosenDebtor} onChange={setChosenDebtor} />}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">Alici Adi *</label>
@@ -442,6 +466,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
               rows={2}
               required
             />
+            {addressReason && <ForeignAddressReasonFields value={addressReason} onChange={setAddressReason} />}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -480,7 +505,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
         </div>
       ) : (
         <button
-          onClick={() => setShowForm(true)}
+          onClick={() => { setChosenDebtor(""); setShowForm(true); }}
           className="w-full py-2 border-2 border-dashed rounded-lg text-sm text-gray-500 hover:border-primary hover:text-primary flex items-center justify-center gap-2"
         >
           <Plus className="h-4 w-4" />
@@ -491,7 +516,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
       {/* PTT Sonucu Modal */}
       {showPttResult && selectedTebligat && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg p-6 w-full max-w-md">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
             <h4 className="font-medium mb-4">PTT Sonucu Kaydet</h4>
             <form onSubmit={handleRecordPttResult} className="space-y-4">
               <div>
@@ -508,15 +533,17 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Tarih</label>
+              <label className="block text-xs font-medium text-gray-600">
+                Tarih{dateRequired ? " *" : ""}
                 <input
                   type="date"
                   value={pttForm.pttResultDate}
                   onChange={(e) => setPttForm({ ...pttForm, pttResultDate: e.target.value })}
-                  className="w-full px-2 py-1.5 text-sm border rounded"
+                  className="w-full px-2 py-1.5 text-sm border rounded mt-1"
+                  required={dateRequired}
                 />
-              </div>
+              </label>
+              <PostalDayFields pttResult={pttForm.pttResult} storedNoticeDay={keptNoticeDay(selectedTebligat, pttForm.pttResult, selectedTebligat.addressType)} value={postalDays} onChange={setPostalDays} />
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Barkod No</label>
                 <input
@@ -528,6 +555,7 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-600 mb-1">Not</label>
+                {selectedTebligat.serviceTerm?.serviceDay && <p className="mb-1 text-xs text-gray-600">Bu sonuç evrakta kayıtlı tebliğ gününü değiştirecekse gerekçeyi buraya yazın.</p>}
                 <textarea
                   value={pttForm.pttResultNote}
                   onChange={(e) => setPttForm({ ...pttForm, pttResultNote: e.target.value })}
@@ -535,6 +563,9 @@ export function TebligatPanel({ caseId, caseDebtorId, readOnly = false, onTeblig
                   rows={2}
                 />
               </div>
+              {!selectedTebligat.caseDebtorId && (
+                <CaseDebtorSelect recorded caseId={caseId} tebligatType={selectedTebligat.tebligatType} value={chosenDebtor} onChange={setChosenDebtor} />
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => { setShowPttResult(false); setSelectedTebligat(null); }} className="px-3 py-1.5 text-sm border rounded hover:bg-gray-100">
                   Iptal

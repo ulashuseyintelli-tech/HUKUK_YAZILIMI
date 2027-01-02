@@ -37,6 +37,8 @@ export interface OutstandingResult {
   currency: string;
   /** Decimal string. Σ POSTED CLIENT_PAYABLE (Collection CONFIRMED) − Σ RECORDED ClientPayout. */
   outstanding: string;
+  /** Ödeme talebi açamayan kişide sunucunun yazdığı neden (soru 51-B); alan yoksa talep açılabilir. */
+  payoutRequestDenied?: string;
 }
 
 export interface ClientPayoutListItem {
@@ -116,7 +118,11 @@ export interface ExpenseCaseSummary {
  * Dosya için avans kaydı YOKSA `exists:false`: tutar ve para birimi taşımaz (sıfır bakiye ya da varsayılan / dosya para birimi
  * UYDURULMAZ — owner GO 2026-10-05, karar 5).
  */
-export type CaseBalanceInfo = { exists: true; balance: string; currency: string } | { exists: false };
+export type CaseBalanceInfo =
+  | { exists: true; balance: string; currency: string; advanceShared?: undefined }
+  /** S41 — ortak dosya: dosya toplamı gelmez, seçilen müvekkilin kendi avansı gelir. */
+  | { exists: true; balance: null; currency: string; advanceShared: SharedCaseAdvance }
+  | { exists: false };
 
 /**
  * G1 — dosya satırının istenen para birimi görünümündeki kapsamı (SUNUCU beyanı; UI hesaplamaz).
@@ -165,10 +171,15 @@ export interface ClientCaseBreakdownItem {
   advanceBalance: string;
   /** B02-EK-4 — bu para biriminde avans hesabı var mı; eski sunucuda yoktur, yokluğu "hesap yok" anlamına GELMEZ. */
   advanceAccountExists?: boolean;
+  /** Yalnız ortak dosyada gelir; o dosyada `advanceBalance` yerine bu gösterilir. */
+  advanceShared?: SharedCaseAdvance;
   needsReview: boolean;
   /** G1 — eski sunucuda yoktur (eklemeli alan); yokluğu "kapsam dışı yok" anlamına GELMEZ, yalnız bilgi verilemez. */
   paraBirimiKapsami?: ClientCaseCurrencyScope;
 }
+
+/** S41 — ortak dosyada müvekkilin avansı; `null` tutarın nedeni `reason` içindedir. Öteki müvekkilin ya da dosyanın tutarı gelmez. */
+export interface SharedCaseAdvance { registered: string | null; available: string | null; reason: string | null }
 
 /** Faz A — Müvekkil Genel Cari (client-level read-only projection). Tutarlar Decimal-string. */
 export interface ClientAccountingSummary {
@@ -191,6 +202,8 @@ export interface ClientAccountingSummary {
     advanceBalance: string;
     /** B02-EK-4 — dosyalardan en az birinde avans hesabı var mı; eski sunucuda yoktur. */
     advanceAccountExists?: boolean;
+    /** S41 — toplamda ortak dosya varsa ne toplandığı. */
+    advanceNote?: string;
   };
   needsReview: boolean;
   caseBreakdown: ClientCaseBreakdownItem[];
@@ -265,9 +278,9 @@ export interface ClientAccountingNativeGroup {
   currency: string;
   clientScoped: ClientAccountingSummary['clientScoped'] & { offsetApplied: string };
   // `advanceAccountExists` opsiyonel kalır: eski sunucunun yanıtı da geçerlidir (B02-EK-4).
-  caseScopedContext: Required<Omit<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists'>> & Pick<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists'>;
+  caseScopedContext: Required<Omit<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists' | 'advanceNote'>> & Pick<ClientAccountingSummary['caseScopedContext'], 'advanceAccountExists' | 'advanceNote'>;
   needsReview: boolean;
-  caseBreakdown: Array<Required<Omit<ClientCaseBreakdownItem, 'paraBirimiKapsami' | 'advanceAccountExists'>> & Pick<ClientCaseBreakdownItem, 'advanceAccountExists'> & {
+  caseBreakdown: Array<Required<Omit<ClientCaseBreakdownItem, 'paraBirimiKapsami' | 'advanceAccountExists' | 'advanceShared'>> & Pick<ClientCaseBreakdownItem, 'advanceAccountExists' | 'advanceShared'> & {
     currency: string; offsetPayableApplied: string; offsetExpenseApplied: string;
   }>;
 }
@@ -416,12 +429,13 @@ export const clientAccountingApi = {
    * Sunucu satır yokken `exists:false` döner (okuma satır oluşturmaz). Satır varsa tutar ve para birimi sunucudan gelmelidir;
    * eksikse sıfır / TRY uydurulmaz, hata verilir (kart "Yüklenemedi." yazar).
    */
-  async getCaseBalance(caseId: string): Promise<CaseBalanceInfo> {
-    const resp = await apiClient.get<{ exists?: boolean; balance?: string | number | null; currency?: string | null }>(
-      `/cases/${caseId}/balance`,
+  async getCaseBalance(caseId: string, clientId?: string): Promise<CaseBalanceInfo> {
+    const resp = await apiClient.get<{ exists?: boolean; balance?: string | number | null; currency?: string | null; advanceShared?: SharedCaseAdvance }>(
+      `/cases/${caseId}/balance${clientId ? `?clientId=${encodeURIComponent(clientId)}` : ''}`,
     );
     const data = resp.data;
     if (data?.exists === false) return { exists: false };
+    if (data?.advanceShared && data.currency) return { exists: true, balance: null, currency: data.currency, advanceShared: data.advanceShared };
     if (data?.balance === undefined || data.balance === null || !data.currency) {
       throw new Error('Avans bakiyesi yanıtı eksik: tutar veya para birimi yok');
     }
@@ -433,7 +447,9 @@ export const clientAccountingApi = {
     const resp = await apiClient.get<{ toplamTahsilat?: number }>(
       `/cases/${caseId}/calculation-summary`,
     );
-    return Number(resp.data?.toplamTahsilat ?? 0);
+    // Alan yoksa sıfır tahsilat değil, okunamamış tutardır
+    if (typeof resp.data?.toplamTahsilat !== 'number') throw new Error('Borçlu tahsilatı okunamadı.');
+    return resp.data.toplamTahsilat;
   },
 };
 

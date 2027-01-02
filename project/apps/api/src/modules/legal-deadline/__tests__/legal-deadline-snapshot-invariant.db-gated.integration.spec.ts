@@ -113,7 +113,7 @@ describeWithDisposableDb("LegalDeadlineSnapshot — DB-level snapshot invariant 
     return {
       tenantId: fx.tenantId,
       serviceOccurrenceId: occurrenceId,
-      calculationVersion: "occurrence-deadline-v1",
+      calculationVersion: "occurrence-deadline-v3",
       objectionPeriodDays: 7,
       ...overrides,
     };

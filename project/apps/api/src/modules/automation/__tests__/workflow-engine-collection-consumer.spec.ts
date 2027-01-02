@@ -16,6 +16,7 @@ function caseRow(collections: Array<{ amount: number; status: string }>) {
     collections,
     debtors: [],
     lifecycleEvents: [],
+    _count: { lifecycleEvents: 0 },
     enforcementActions: [],
   };
 }
@@ -38,6 +39,7 @@ function ruleContext(
     tenantId,
     currentStage: WorkflowStage.COLLECTION,
     daysSinceLastAction: 0,
+    lastActionAt: new Date(0),
     hasPayment: true,
     hasObjection: false,
     totalDebt: 100,

@@ -1,3 +1,4 @@
+import { turkeyTodayAsUtcMidnight } from '@/common/turkey-calendar';
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -283,8 +284,7 @@ export class RelatedLawsuitsService implements OnModuleInit {
       return { expiryDate: null, daysLeft: null, isExpired: false, isApproaching: false };
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = turkeyTodayAsUtcMidnight();
     const daysLeft = Math.ceil((expiryDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
     return {
@@ -431,7 +431,7 @@ export class RelatedLawsuitsService implements OnModuleInit {
         ad_soyad: caseData.lawyer.name,
         baro_sicil: caseData.lawyer.barNumber,
       } : null,
-      tarih: new Date().toLocaleDateString('tr-TR'),
+      tarih: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }),
     };
   }
 
@@ -467,12 +467,13 @@ export class RelatedLawsuitsService implements OnModuleInit {
   /// - RelatedLawsuitsController.generateKarsiliksizCekSikayet() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId
   /// - RelatedLawsuitsController.previewKarsiliksizCekSikayet() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/preview
   /// </remarks>
-  async generateKarsiliksizCekSikayet(caseId: string, tenantId: string, actorUserId: string): Promise<{
+  async generateKarsiliksizCekSikayet(caseId: string, tenantId: string, actorUserId: string, instrumentId?: string): Promise<{
     content: string;
     title: string;
     templateCode: string;
+    warnings?: string[];
   }> {
-    return this.templateEngine.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId);
+    return this.templateEngine.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, actorUserId, 'TEXT', instrumentId);
   }
 
   /**
@@ -482,7 +483,7 @@ export class RelatedLawsuitsService implements OnModuleInit {
   /// Çağrıldığı yerler:
   /// - RelatedLawsuitsController.downloadKarsiliksizCekSikayetWord() → GET /related-lawsuits/generate/karsiliksiz-cek/:caseId/word
   /// </remarks>
-  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId: string, actorUserId: string): Promise<Buffer> {
-    return this.templateEngine.generateKarsiliksizCekSikayetWord(caseId, tenantId, actorUserId);
+  async generateKarsiliksizCekSikayetWord(caseId: string, tenantId: string, actorUserId: string, instrumentId?: string): Promise<Buffer> {
+    return this.templateEngine.generateKarsiliksizCekSikayetWord(caseId, tenantId, actorUserId, instrumentId);
   }
 }

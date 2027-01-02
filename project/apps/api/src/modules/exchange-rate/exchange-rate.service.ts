@@ -2,6 +2,7 @@ import { INTERACTIVE_ONLY } from '../../common/interactive-only';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
+import { turkeyToday } from '../../common/turkey-calendar';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
 import { runWithOverlapGuard } from '../../common/scheduler-overlap-guard';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter';
@@ -79,7 +80,7 @@ export class ExchangeRateService {
       const rates = this.parseXML(xmlText);
 
       if (rates.length > 0) {
-        const today = new Date().toISOString().split('T')[0];
+        const today = turkeyToday();
         for (const rate of rates) {
           this.rateCache.set(rate.currency, { ...rate, date: today, source: 'TCMB' });
         }
@@ -105,6 +106,7 @@ export class ExchangeRateService {
     for (const currency of currencies) {
       const regex = new RegExp(
         `<Currency[^>]*CurrencyCode="${currency}"[^>]*>` +
+        `(?:(?!</Currency>)[\\s\\S])*?<Unit>(\\d+)</Unit>` +
         `[\\s\\S]*?<ForexBuying>([\\d.]+)</ForexBuying>` +
         `[\\s\\S]*?<ForexSelling>([\\d.]+)</ForexSelling>` +
         `[\\s\\S]*?<BanknoteBuying>([\\d.]+)</BanknoteBuying>` +
@@ -113,13 +115,16 @@ export class ExchangeRateService {
       );
 
       const match = xml.match(regex);
-      if (match) {
+      // TCMB bazı dövizleri 100 birim üzerinden ilan eder; saklanan kur her zaman 1 birimindir
+      const unit = match ? Number(match[1]) : 0;
+      if (match && unit > 0) {
+        const perUnit = (value: string) => Math.round(((parseFloat(value) || 0) / unit) * 1e8) / 1e8;
         rates.push({
           currency,
-          buying: parseFloat(match[1]) || 0,
-          selling: parseFloat(match[2]) || 0,
-          effectiveBuying: parseFloat(match[3]) || 0,
-          effectiveSelling: parseFloat(match[4]) || 0,
+          buying: perUnit(match[2]),
+          selling: perUnit(match[3]),
+          effectiveBuying: perUnit(match[4]),
+          effectiveSelling: perUnit(match[5]),
         });
       }
     }
@@ -129,7 +134,7 @@ export class ExchangeRateService {
 
   // Fallback kurlari yukle
   private loadFallbackRates(): void {
-    const today = new Date().toISOString().split('T')[0];
+    const today = turkeyToday();
     for (const [currency, rates] of Object.entries(this.fallbackRates)) {
       this.rateCache.set(currency, {
         currency,
@@ -161,7 +166,7 @@ export class ExchangeRateService {
         selling: fallback.selling,
         effectiveBuying: fallback.buying,
         effectiveSelling: fallback.selling,
-        date: new Date().toISOString().split('T')[0],
+        date: turkeyToday(),
         source: 'FALLBACK',
       };
       this.rateCache.set(currency, rate);
@@ -211,7 +216,7 @@ export class ExchangeRateService {
 
       if (!response.ok) {
         this.logger.warn(`Gecmis kur bulunamadi: ${dateStr}`);
-        return this.getRate(currency); // Guncel kuru dondur
+        return null; // Bugünkü kur geçmiş günün yerine geçmez
       }
 
       const xmlText = await response.text();
@@ -225,7 +230,7 @@ export class ExchangeRateService {
       return null;
     } catch (error) {
       this.logger.error(`Gecmis kur cekme hatasi (${dateStr}):`, error);
-      return this.getRate(currency);
+      return null;
     }
   }
 

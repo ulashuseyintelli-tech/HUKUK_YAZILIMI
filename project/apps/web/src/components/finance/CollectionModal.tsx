@@ -3,10 +3,14 @@
 import { useState, useEffect } from "react";
 import { createIdempotencyKey } from '@/lib/idempotency-key';
 import { X, Loader2, XCircle, Eye } from "lucide-react";
-import { api, type PaymentPreviewResponseDTO } from "@/lib/api";
+import { DebtorRoleLabels, api, type PaymentPreviewResponseDTO } from "@/lib/api";
+import { confirmNotSecurityDeposit } from "@/lib/security-deposit";
 import { useGuardedAction } from "@/components/guarded-edge/use-guarded-action";
 import { turkeyToday } from "@/lib/turkey-calendar";
+import { DebtDesignationFields, EMPTY_DESIGNATION, designatableDebts, designationPayload, designationProblem, type DesignatableDebt } from "./DebtDesignationFields";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
+import { isPaymentRatePendingCollection } from "@/lib/collection-allocation-hold";
+import { PaymentRateBox } from "./PaymentRateBox";
 
 const COLLECTION_TYPES = [
   { value: "TAHSILAT", label: "Tahsilat" },
@@ -30,11 +34,10 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
   PAYMENT_EXCEEDS_CURRENT_OUTSTANDING: "Ödeme mevcut kalan borcu aşıyor.",
   CLIENT_SELECTION_REQUIRED_FOR_DISTRIBUTION: "Çoklu alacaklı dosyada dağıtım için alacaklı seçimi gerekir.",
   NO_ELIGIBLE_CASE_CLIENT_FOR_DISTRIBUTION: "Dağıtım için uygun alacaklı bulunamadı; manuel takip gerekir.",
-  CURRENT_BALANCE_UNAVAILABLE: "Güncel bakiye okunamadı; önizleme yedek verilerle hesaplandı.",
+  CURRENT_BALANCE_UNAVAILABLE: "Güncel kalan borç hesaplanamadı; tutar gösterilmedi.",
   CURRENT_BALANCE_CURRENCY_NOT_COMPUTED:
     "Güncel bakiye bu para biriminde hesaplanamadı; başka para biriminin tutarı kullanılmadı.",
-  CURRENT_BALANCE_SERVICE_UNAVAILABLE: "Bakiye servisi erişilebilir değil; önizleme yedek verilerle hesaplandı.",
-  CLAIM_ITEM_READ_FALLBACK_USED: "Önizleme alacak kalemi okuma yedeğiyle hesaplandı.",
+  CURRENT_BALANCE_SERVICE_UNAVAILABLE: "Bakiye servisi erişilebilir değil; tutar gösterilmedi.",
   PAYER_SCOPED_OUTSTANDING_EXCLUDES_INTEREST:
     "Kalan borç yalnız hesabına ödeme yapılan borçlunun sorumlu olduğu kalemlerden hesaplandı (işleyen faiz hariç).",
   ALLOCATION_HELD_ON_BEHALF_DEBTOR_REQUIRED:
@@ -47,12 +50,27 @@ const PREVIEW_WARNING_LABELS: Record<string, string> = {
     "Ödeme seçilen borçlunun sorumluluğunu aşıyor; aşan tutar başka borçluya aktarılmaz, bu borçlu adına fazla ödeme olarak izlenir.",
   ALLOCATION_HELD_PAYMENT_EXCEEDS_ALLOCATABLE:
     "Tahsilat kaydedilecek; ödeme mevcut kurallarla mahsup edilebilen tutarı aşıyor ve aşan tutar kalıcı kayda alınamadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED:
+    "Tahsilat kaydedilecek; ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN:
+    "Tahsilat kaydedilecek; ödemenin vadesi gelmiş alacaklardan artan kısmı vadesi gelmemiş birden çok alacağa kalıyor ve alacakların güvencesi kayıtlı olmadığı için hangisinin önce ödeneceği belirlenemiyor (TBK 102). Tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN:
+    "Tahsilat kaydedilecek; açık alacaklardan birinin vadesi yazılı olmadığı için hangisinin önce ödeneceği belirlenemiyor (TBK 90 ve 102). Tahsilatın tamamı mahsup bekletilecek; alacak kalemine vadesini yazınca tamamlanabilir.",
+  ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE:
+    "Tahsilat kaydedilecek; alacakların ödeme sırası kurulamadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE:
+    "Tahsilat kaydedilecek; seçilen alacaktan bu borçlu sorumlu olmadığı için tahsilatın tamamı mahsup bekletilecek.",
+  ALLOCATION_HELD_PAYMENT_RATE_PENDING:
+    "Tahsilat kaydedilecek; ödeme günü kuru yazılana kadar borçtan düşülmez, dosya hesabı ve borç belgeleri durur. Kuru, kayıttan sonra ödemeyi açıp yazabilirsiniz.",
+  ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING:
+    "Tahsilat kaydedilecek; dosyada daha önceki bir ödemenin kuru yazılmadığı için tahsilatın tamamı mahsup bekletilecek. Önce o ödemenin kurunu yazın.",
   ALLOCATION_PLAN_UNAVAILABLE:
     "Mahsup planı önizlemede kurulamadı; kayıt anında sunucu aynı denetimi yeniden yapar.",
 };
 
 const PREVIEW_BLOCKING_LABELS: Record<string, string> = {
   CASE_CLOSED_FOR_COLLECTION: "Dosya tahsilata kapalı görünüyor.",
+  COLLECTION_CURRENCY_MISMATCH: "Ödemenin, dosyanın ve alacak kalemlerinin para birimi aynı değil; ödeme kaydedilemez.",
   DEBTOR_PAYMENT_EXCEEDS_ALLOCATABLE_NO_SELECTION:
     "Borçlu hesabına belirtilmiş bu ödeme, alacak kalemlerinde mevcut kurallarla mahsup edilebilen tutarı aşıyor. Bu kalemlerde paylı / tutarla sınırlı sorumluluk seçimi olmadığı için aşan tutar borçlu adına fazla ödeme olarak ayrılamaz; ödeme kaydedilmez ve hiçbir mali kayıt oluşmaz.",
   LIABILITY_LIMIT_EXCEEDED_RESTRICTED_SOURCE:
@@ -88,6 +106,10 @@ interface CollectionModalProps {
   debtors?: CollectionModalDebtorOption[];
   /** Dosyanın para birimi: YENİ tahsilatta seçimin varsayılanı (kilit değil; düzenlemede kaydın kendi değeri geçerlidir) */
   defaultCurrency?: string | null;
+  /** Dosyanın Döviz Talebi bölümünde seçili kur türü (S7-A: ödeme günü kuru aynı türden yazılır) */
+  caseRateType?: string | null;
+  /** Dosyanın alacak kalemleri: birden çok asıl alacak varsa ödemenin sayılacağı alacak seçilebilir (TBK 101) */
+  claimItems?: DesignatableDebt[];
 }
 
 /** İleten icra dairesi yalnız icra dairesi / haciz kanalından gelen tahsilatta anlamlıdır. */
@@ -96,7 +118,7 @@ const isForwardingOfficeChannel = (channel: string) => channel === "ICRA_DAIRESI
 /** Para birimi seçim alanında sabit duran seçenekler */
 const LISTED_CURRENCIES = ["TRY", "USD", "EUR", "GBP"];
 
-export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess, debtors = [], defaultCurrency }: CollectionModalProps) {
+export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess, debtors = [], defaultCurrency, caseRateType, claimItems }: CollectionModalProps) {
   // Tahsilat para birimi dosya para birimine eşit olmalıdır (RCV-COL-CURRENCY-BOUNDARY-01; sunucu aksi halde 400 döner):
   // yeni tahsilat dosyanın para birimiyle açılır. Alan boşsa şema varsayılanı (TRY) — eski çağrı önceki gibi davranır.
   const newCollectionCurrency = recordCurrencyCode(defaultCurrency);
@@ -108,6 +130,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   // K3-L kaynak kimlikleri (borçlu kimliği DEĞİL): gönderen / ödeyen adı ve ileten icra dairesi.
   const [payerName, setPayerName] = useState<string>("");
   const [forwardingOfficeName, setForwardingOfficeName] = useState<string>("");
+  const [designation, setDesignation] = useState(EMPTY_DESIGNATION);
+  const [reentryReason, setReentryReason] = useState("");
+  const [reentering, setReentering] = useState(false);
   const [loading, setLoading] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -154,13 +179,15 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   useEffect(() => {
     setPreviewResult(null);
     setPreviewError(null);
-  }, [caseId, collection?.id, form.amount, form.date, form.currency, form.channel, payerCaseDebtorId, isOpen]);
+  }, [caseId, collection?.id, form.amount, form.date, form.currency, form.channel, payerCaseDebtorId, designation.claimItemId, isOpen]);
 
   useEffect(() => {
     if (isOpen) {
       setPayerCaseDebtorId("");
       setPayerName("");
       setForwardingOfficeName("");
+      setDesignation(EMPTY_DESIGNATION);
+      setReentryReason("");
     }
   }, [isOpen, collection?.id]);
 
@@ -187,11 +214,16 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
   const isPostedCollection = dispositionStatus === "POSTED";
   const previewAmount = Number.parseFloat(form.amount);
   const hasPreviewAmount = Number.isFinite(previewAmount) && previewAmount > 0;
-  const formatPreviewAmount = (amount: number) =>
-    `${Number(amount || 0).toLocaleString("tr-TR", {
+  // Boş tutar sıfır değildir: sunucu kalan borcu hesaplayamadı
+  const formatPreviewAmount = (amount: number | null) =>
+    amount == null ? "hesaplanamadı" : `${Number(amount).toLocaleString("tr-TR", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })} ${previewResult?.input.currency || form.currency || "TRY"}`;
+
+  /** Kalan borç gösterilemiyorsa aşan tutar da yazılmaz; nedeni üstte yazar. */
+  const excess = previewResult?.liability?.excessAmount ?? null;
+  const liabilityExcess = excess === null ? "tutar" : formatPreviewAmount(excess);
 
   const handlePreview = async () => {
     if (isCancelledCollection) return;
@@ -213,6 +245,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
         // Seçimlik sorumluluk: kanal sunucuya ayrıca gider (haciz / icra dairesi kaynağında sınır aşımı engeli).
         channel: form.channel || undefined,
         ...(payerCaseDebtorId ? { caseDebtorId: payerCaseDebtorId } : {}),
+        ...(designation.claimItemId ? { designatedClaimItemId: designation.claimItemId } : {}),
       });
       setPreviewResult(result);
     } catch (error: any) {
@@ -227,6 +260,14 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
     e.preventDefault();
     if (!form.amount || !form.type) return;
     if (isCancelledCollection) return;
+    const designationError = collection?.id ? null : designationProblem(designation, form.date);
+    if (designationError) {
+      alert(designationError);
+      return;
+    }
+    // Soru 25-A: teminat ödeme olarak yazılmaz; kayıtlı ödemenin açıklaması da sonradan sessizce teminata çevrilmez
+    const notDeposit = collection?.id && form.description === (collection.description || "") ? {} : confirmNotSecurityDeposit(form.description);
+    if (!notDeposit) return;
 
     setLoading(true);
     try {
@@ -247,9 +288,11 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
         collection?.id
           ? // UPDATE (PATCH) receipt-authorization kapısından GEÇMEZ → zarf dönmez, token GÖNDERİLMEZ.
             // runGuarded bu yolda inert kalır (zarf yoksa doğrudan {ok}).
-            api.updateCollection(caseId, collection.id, data)
+            api.updateCollection(caseId, collection.id, { ...data, ...notDeposit })
           : api.createCollection(caseId, {
               ...data,
+              ...notDeposit,
+              ...designationPayload(designation),
               // P0-1: create'te stabil idempotencyKey gönder (yoksa taze üret — güvenlik ağı).
               // Retry'da AYNI anahtar kullanılır → çift tahsilat oluşmaz.
               idempotencyKey: stableIdempotencyKey,
@@ -301,6 +344,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
 
     const confirmMessage = isPostedCollection
       ? "Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
+      : collection?.accountingDispositionHidden
+      ? "Müvekkil mali bilgisini görme izniniz olmadığı için bu tahsilatın dağıtım durumu gösterilmiyor; iptal sonrası manuel muhasebe takibi gerekebilir. Devam edilsin mi?"
       : "Bu tahsilatı iptal etmek istediğinize emin misiniz?";
 
     if (!confirm(confirmMessage)) return;
@@ -315,6 +360,33 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
       alert(`İptal başarısız: ${error?.message || "Bilinmeyen hata"}`);
     } finally {
       setCanceling(false);
+    }
+  };
+
+  /** S32-A: iptal edilmiş tahsilatın aynı bilgilerle, gerekçeli yeniden kaydı. */
+  const handleReentry = async () => {
+    const reason = reentryReason.trim();
+    if (!reason) return;
+    const notDeposit = confirmNotSecurityDeposit(collection.description, collection.notes);
+    if (!notDeposit) return;
+
+    setReentering(true);
+    try {
+      const result = await runGuarded((confirmation) =>
+        api.reenterCollection(caseId, collection.id, { reason, ...notDeposit, confirmationToken: confirmation?.token }),
+      );
+      if (result.status === "cancelled") return;
+      if (result.status === "approval_pending") {
+        alert(result.envelope.message || "İşlem onay talebine yönlendirildi; tahsilat henüz yeniden kaydedilmedi.");
+        return;
+      }
+      onSuccess();
+      onClose();
+    } catch (error: any) {
+      console.error("Yeniden kayıt hatası:", error);
+      alert(error?.message || "Tahsilat yeniden kaydedilemedi.");
+    } finally {
+      setReentering(false);
     }
   };
   if (!isOpen) return null;
@@ -362,12 +434,49 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 {collection?.cancelledAt ? ` (${new Date(collection.cancelledAt).toLocaleString("tr-TR")})` : ""}
               </p>
               {collection?.cancelReason && <p className="mt-1">Sebep: {collection.cancelReason}</p>}
+              {collection?.replacedBy && <p className="mt-1">Bu tahsilat yeniden kaydedildi; yeni kayıt ödeme listesindedir.</p>}
             </div>
+          )}
+          {isCancelledCollection && !collection?.replacedBy && (
+            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700 space-y-2">
+              <label htmlFor="collection-reentry-reason" className="block font-medium">Yeniden kayıt gerekçesi</label>
+              <input
+                id="collection-reentry-reason"
+                type="text"
+                maxLength={500}
+                value={reentryReason}
+                onChange={(e) => setReentryReason(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+              />
+              <p>Para gerçekten alındıysa tahsilat aynı tutar, gün ve kaynakla yeniden kaydedilir ve borçtan düşülür. İptal kaydı durur.</p>
+              <button
+                type="button"
+                onClick={handleReentry}
+                disabled={reentering || !reentryReason.trim()}
+                className="px-3 py-1.5 text-sm bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50"
+              >
+                Yeniden kaydet
+              </button>
+            </div>
+          )}
+          {collection?.id && (collection.fxConversion || isPaymentRatePendingCollection(collection)) && (
+            <PaymentRateBox
+              key={collection.id}
+              caseId={caseId}
+              collection={collection}
+              caseCurrency={defaultCurrency}
+              caseRateType={caseRateType}
+              debtors={payerOptions}
+              onSaved={() => { onSuccess(); onClose(); }}
+            />
           )}
           {isPostedCollection && !isCancelledCollection && (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               Bu tahsilat muhasebe/posting etkisi içeriyor; iptal sonrası manuel muhasebe takibi gerekebilir.
             </div>
+          )}
+          {collection?.accountingDispositionHidden && !isCancelledCollection && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">Müvekkil mali bilgisini görme izniniz olmadığı için bu tahsilatın dağıtım durumu gösterilmiyor; iptal sonrası manuel muhasebe takibi gerekebilir.</div>
           )}
           <div>
             <label className="block text-xs font-medium text-gray-700 mb-1">Tür *</label>
@@ -443,7 +552,7 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 {payerOptions.map((cd) => (
                   <option key={cd.id} value={cd.id}>
                     {cd.debtor?.name || cd.id}
-                    {cd.role ? ` (${cd.role})` : ""}
+                    {cd.role ? ` (${(DebtorRoleLabels as Record<string, string>)[cd.role] ?? cd.role})` : ""}
                   </option>
                 ))}
               </select>
@@ -454,6 +563,8 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
               </p>
             </div>
           )}
+
+          {!collection?.id && <DebtDesignationFields debts={designatableDebts(claimItems)} value={designation} onChange={setDesignation} />}
 
           {!collection?.id && (
             <div className="grid grid-cols-2 gap-3">
@@ -550,7 +661,9 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 <div className="rounded border border-red-200 bg-white px-2 py-1 text-red-700">
                   {previewResult.acceptance.blockingReasons.length > 0
                     ? previewResult.acceptance.blockingReasons
-                        .map((code) => labelPreviewMessage(code, PREVIEW_BLOCKING_LABELS))
+                        .map((code) =>
+                          previewResult.acceptance.blockingDetails?.find((detail) => detail.code === code)?.message ??
+                          labelPreviewMessage(code, PREVIEW_BLOCKING_LABELS))
                         .join(" ")
                     : "Bu ödeme şu anda kabul edilebilir görünmüyor."}
                 </div>
@@ -583,7 +696,11 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 </div>
               </div>
 
-              {previewResult.balanceImpact.overpaymentAmount > 0 && (
+              {previewResult.balanceImpact.unavailableReason && (
+                <p className="rounded bg-white px-2 py-1 text-amber-800">{previewResult.balanceImpact.unavailableReason}</p>
+              )}
+
+              {(previewResult.balanceImpact.overpaymentAmount ?? 0) > 0 && (
                 <p className="rounded bg-white px-2 py-1 text-amber-800">
                   Fazla ödeme: {formatPreviewAmount(previewResult.balanceImpact.overpaymentAmount)}
                 </p>
@@ -600,14 +717,14 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                   </p>
                   {previewResult.liability.excessHandling === "DEBTOR_OVERPAYMENT_HELD" && (
                     <p data-testid="collection-preview-liability-excess" className="text-amber-800">
-                      Sorumluluğu aşan {formatPreviewAmount(previewResult.liability.excessAmount)} başka borçluya
+                      Sorumluluğu aşan {liabilityExcess} başka borçluya
                       aktarılmaz; bu borçlu adına fazla ödeme olarak izlenir ve tahsilat iptaliyle kapanır. İade ve başka
                       borca mahsup komutları bu sürümde yoktur.
                     </p>
                   )}
                   {previewResult.liability.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" && (
                     <p data-testid="collection-preview-liability-held" className="text-red-700">
-                      Sorumluluğu aşan {formatPreviewAmount(previewResult.liability.excessAmount)} bu kaynakta fazla ödeme
+                      Sorumluluğu aşan {liabilityExcess} bu kaynakta fazla ödeme
                       olarak ayrılamaz. Kaydedilirse tahsilatın tamamı mahsup bekletilir; hiçbir borçlunun sorumluluk
                       sınırı aşılmaz.
                     </p>
@@ -626,8 +743,10 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                   </p>
                   {previewResult.remainder.handling === "REJECTED" ? (
                     <p data-testid="collection-preview-remainder-rejected" className="text-red-700">
-                      Ödeme bu haliyle kaydedilmez; kısmi tahsilat, mahsup ya da başka mali kayıt oluşmaz. Ödeme tutarını mahsup
-                      edilebilir tutara indirin, ödemeyi borçlu belirtmeden (dosya düzeyi) kaydedin ya da önce ilgili kalemlerde
+                      Ödeme bu haliyle kaydedilmez; kısmi tahsilat, mahsup ya da başka mali kayıt oluşmaz.{" "}
+                      {previewResult.remainder.allocatableAmount === null
+                        ? "Önce dosyadaki eski ödemelerin mahsubunu düzeltin, ödemeyi"
+                        : "Ödeme tutarını mahsup edilebilir tutara indirin, ödemeyi"} borçlu belirtmeden (dosya düzeyi) kaydedin ya da önce ilgili kalemlerde
                       borçlu sorumluluğunu seçin.
                     </p>
                   ) : (
@@ -643,7 +762,15 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                 <p className="font-medium">Dağıtım önizlemesi</p>
                 {previewResult.distributionPreview.status === "BLOCKED" ? (
                   <p className="mt-1 text-amber-800" data-testid="collection-preview-distribution-blocked">
-                    {previewResult.remainder?.handling === "ALLOCATION_HELD"
+                    {previewResult.acceptance.blockingDetails?.length || previewResult.acceptance.blockingReasons.includes("COLLECTION_CURRENCY_MISMATCH")
+                      ? "Ödeme kaydedilemeyeceği için dağıtım yapılmaz."
+                      : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_PAYMENT_RATE_PENDING")
+                      ? "Ödeme günü kuru yazılıp ödeme borca sayıldıktan sonra dağıtım yapılabilir."
+                      : previewResult.acceptance.warnings.includes("ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED")
+                      ? "Mahsup bekletileceği için dağıtım önerilmez; işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca bekletilen tahsilat mahsup edilebilir."
+                      : previewResult.acceptance.warnings.some((code) => code === "ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN" || code === "ALLOCATION_HELD_DEBT_ORDER_NOT_COMPUTABLE" || code === "ALLOCATION_HELD_EARLIER_PAYMENT_RATE_PENDING" || code === "ALLOCATION_HELD_DESIGNATED_DEBT_NOT_LIABLE")
+                      ? "Mahsup bekletileceği için dağıtım önerilmez; nedeni yukarıda yazılıdır."
+                      : previewResult.remainder?.handling === "ALLOCATION_HELD"
                       ? "Mahsup bekletileceği için dağıtım önerilmez; ödeme mevcut kurallarla mahsup edilebilen tutarı aştığı için mahsup yapılmaz. Alacak kalemleri ya da sorumluluk seçimi güncellenip tutar mahsup edilebilir olduğunda bekletilen tahsilat tamamlanabilir."
                       : previewResult.liability?.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED"
                       ? // Borçlu ZATEN seçili: bekletmenin nedeni borçlunun girilmemesi değil, sorumluluğun aşılmasıdır.

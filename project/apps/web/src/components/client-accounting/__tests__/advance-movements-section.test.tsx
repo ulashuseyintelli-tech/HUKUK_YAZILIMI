@@ -14,7 +14,8 @@ const row = (id: string, state: string, clientId: string | null, history: unknow
 const documented = { id: 'kayit-1', clientId: 'b', basis: 'DOCUMENTED', version: 1, reason: 'Sentetik gerekçe', documentRef: 'SENT-1', createdAt: '2026-11-01T10:00:00.000Z' };
 const OWNERSHIP = {
   caseId: 'case-1', selectionRequired: true, canWrite: true, canPostActualExpense: true,
-  clients: [{ id: 'a', name: 'Müvekkil A', linked: true }, { id: 'b', name: 'Müvekkil B', linked: true }, { id: 'eski', name: 'Ayrılmış', linked: false }],
+  clients: [{ id: 'a', name: 'Müvekkil A', linked: true }, { id: 'b', name: 'Müvekkil B', linked: true }, { id: 'eski', name: 'Müvekkil C', linked: false, detached: true }, { id: 'izsiz', name: 'Eski kayıt', linked: false, detached: false }],
+  documents: ['b', 'SENT-9', 'SENT-10'].map((id) => ({ id, title: `Evrak ${id}`, createdAt: '2026-10-10T10:00:00.000Z' })),
   rows: [row('belirsiz', 'UNDETERMINED', null), row('kayitli', 'RECORDED', 'b', [documented]), row('turetilen', 'DERIVED', 'a'), row('kayip', 'SOURCE_UNVERIFIED', null)],
 };
 let request: MockInstance;
@@ -22,6 +23,11 @@ let data: unknown;
 let fail: unknown;
 let hold: Promise<unknown> | null; // verilirse yazım yanıtı bekletilir
 let listFails: unknown;
+let previewFails: unknown;
+const PREVIEW = { currency: 'TRY', note: 'n', clients: [{ clientId: 'b', name: 'Müvekkil B', advanceBefore: '100.00', advanceAfter: '-50.00', openAmount: '50.00' }, { clientId: 'a', name: 'Müvekkil A', advanceBefore: '0.00', advanceAfter: '150.00', openAmount: '0.00' }] };
+const OTHERS = 'Bu belirleme öteki müvekkillerin kullanılabilir avansını da değiştirir.';
+let othersNote: string | undefined;
+const effect = () => screen.findByText(/^Müvekkil A: /);
 const posts = () => request.mock.calls.filter(([, options]) => options?.method === 'POST')
   .map(([path, options]) => ({ path, key: options.headers?.['Idempotency-Key'], body: JSON.parse(options.body) }));
 
@@ -31,12 +37,15 @@ beforeEach(() => {
   fail = null;
   hold = null;
   listFails = null;
+  previewFails = null;
+  othersNote = undefined;
   sessionStorage.clear();
-  request = vi.spyOn(apiClient, 'request').mockImplementation(async (_path: string, options?: RequestInit) => {
+  request = vi.spyOn(apiClient, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.includes('/preview')) { if (previewFails) throw previewFails; return { ...PREVIEW, ...(othersNote ? { othersNote } : {}) } as never; }
     if (options?.method !== 'POST') { if (listFails) throw listFails; return data as never; }
     if (hold) return (await hold) as never;
     if (fail) throw fail;
-    return { ledgerId: 'yeni' } as never;
+    return { ledgerId: 'yeni', status: 'PENDING_APPROVAL', officeApprovalRequestId: 'onay-1', message: 'Onay talebi oluşturuldu, yetkili onayı bekleniyor.' } as never;
   });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -110,6 +119,15 @@ describe('Masraf avansı hareketleri', () => {
     set('Hareketin müvekkili', 'a');
     expect(shown()).toMatch(/: \D*0,00\D*$/);
     expect(shown()).not.toContain('eksi');
+  });
+
+  it('K-8: sunucu tutar yerine yalnız neden gönderirse neden yazılır, tutar uydurulmaz', async () => {
+    data = { ...OWNERSHIP, clients: [{ ...OWNERSHIP.clients[0], availableAdvanceNote: 'Kullanılabilir tutar yazılmadı.' }, OWNERSHIP.clients[1]] };
+    await openForm();
+    set('Hareket türü', 'debit');
+    set('Hareketin müvekkili', 'a');
+    expect(screen.getByText('Kullanılabilir tutar yazılmadı.')).toBeInTheDocument();
+    expect(screen.queryByText(/kullanılabilir avansı/)).toBeNull();
   });
 
   it('karar 20: sunucu kullanılabilir avans göndermiyorsa (tek müvekkil, eski sunucu) hiçbir tutar uydurulmaz', async () => {
@@ -431,9 +449,10 @@ describe('Masraf avansı hareketleri', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Müvekkili belirle' }));
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'g');
-    set('Belge başvurusu', 'b');
-    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili kaydet' }));
-    expect(await screen.findByText(/Müvekkil kaydedildi/)).toBeInTheDocument();
+    set('Dayanak evrak', 'b');
+    await effect();
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    expect(await screen.findByText(/Onaylanana kadar müvekkil kaydı değişmez/)).toBeInTheDocument();
     expect(screen.getByRole('form', { name: 'Avans hareketi ekle' })).toBeInTheDocument();
     cleanup();
     show();
@@ -517,9 +536,10 @@ describe('Masraf avansı hareketleri', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Müvekkili belirle' }));
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'Dekont');
-    set('Belge başvurusu', 'SENT-9');
-    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili kaydet' }));
-    await screen.findByText(/Müvekkil kaydedildi/);
+    set('Dayanak evrak', 'SENT-9');
+    await effect();
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    await screen.findByText(/Onaylanana kadar müvekkil kaydı değişmez/);
     expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
   });
 
@@ -538,11 +558,11 @@ describe('Masraf avansı hareketleri', () => {
     await openForm();
     set('Hareket türü', 'expense-actual');
     expect(screen.queryByLabelText('Hareketin müvekkili')).not.toBeInTheDocument();
-    expect(screen.getByText(/bildirim e-postası gönderebilir/)).toBeInTheDocument();
-    for (const bad of ['', '0', '1.250,50', '-5', '1,234']) {
+    expect(screen.getByText(/kendiliğinden gönderilmez, dosyanın sorumlu avukatı onaylayarak gönderir/)).toBeInTheDocument();
+    for (const [bad, message] of [['', 'Tutar girin'], ['0', 'sıfırdan büyük'], ['1.250,50', 'Binlik ayraç kullanmadan'], ['-5', 'Geçerli bir tutar'], ['1,234', 'Binlik ayraç kullanmadan']]) {
       set(/Tutar/, bad);
       save();
-      expect(await screen.findByRole('alert')).toHaveTextContent('Geçerli bir tutar');
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
     }
     expect(posts()).toEqual([]);
     set(/Tutar/, '25');
@@ -550,25 +570,312 @@ describe('Masraf avansı hareketleri', () => {
     await waitFor(() => expect(posts()).toEqual([{ path: '/cases/case-1/balance/expense-actual', key: undefined, body: { amount: 25, currency: 'TRY', postingKey: expect.stringMatching(/.{16,}/) } }]));
   });
 
+  it('S12: ortak dosyada bildirimin gönderilmeyeceği önceden yazılır; sonuç neden hazırlanmadığını / gönderilmediğini söyler', async () => {
+    const write = async (notification: unknown) => {
+      hold = Promise.resolve({ ledgerId: 'yeni', notification });
+      await openForm();
+      set('Hareket türü', 'expense-actual');
+      expect(screen.getByText(/kendiliğinden gönderilmez/)).toBeInTheDocument();
+      expect(screen.queryByText(/gönderebilir/)).not.toBeInTheDocument();
+      set('Hareketin müvekkili', 'a');
+      set(/Tutar/, '25');
+      save();
+      const text = (await screen.findByText(/^Hareket kaydedildi\./)).textContent;
+      cleanup();
+      return text;
+    };
+    expect(await write({ outcome: 'PREPARED_NOT_SENT' })).toBe('Hareket kaydedildi. Müvekkile bildirim hazırlandı, gönderilmedi: mali ileti avukat onayı olmadan çıkmaz. Sorumlu avukat, o müvekkilin muhasebe sayfasındaki Bekleyen Müvekkil İletileri bölümünden önizleyip gönderebilir.');
+    expect(await write({ outcome: 'NOT_PREPARED', reason: 'CLIENT_INACTIVE' })).toBe('Hareket kaydedildi. Müvekkil pasif olduğu için bildirim hazırlanmadı.');
+    expect(await write({ outcome: 'NOT_PREPARED', reason: 'RECIPIENT_MISSING' })).toBe('Hareket kaydedildi. Müvekkilin e-posta adresi olmadığı için bildirim hazırlanmadı.');
+  });
+
+  it('Eski 20: sahibi belirsiz net eksik "incelemede" diye ayrı yazılır; yoksa hiçbir şey yazılmaz', async () => {
+    data = { ...OWNERSHIP, unownedShortfall: '100.00' };
+    show();
+    expect(await screen.findByText(/^Sahibi belirsiz, incelemede:/)).toHaveTextContent(/100,00.*her müvekkilin kullanılabilir avansından ayrılır/);
+    cleanup();
+    data = OWNERSHIP;
+    show();
+    await screen.findByRole('button', { name: 'Müvekkili belirle' });
+    expect(screen.queryByText(/incelemede/)).not.toBeInTheDocument();
+  });
+
+  it('soru 64 (A): eksik fark yazılır; etki görülüp müvekkil, neden ve evrak seçilmeden talep gitmez; talep tutarı metin olarak gönderilir', async () => {
+    data = { ...OWNERSHIP, balanceDifference: '-300.00' };
+    show();
+    expect(await screen.findByText(/toplamından .*300,00.* düşük; farkın nedeni kayıtlı değil/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Farkı belgeyle düzelt' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Müvekkil, gerekçe ve dayanak evrak zorunludur');
+    set('Farkın müvekkili', 'a');
+    await effect();
+    set(/Düzeltilecek tutar/, '120,50');
+    set('Farkın nedeni', 'Sentetik neden');
+    set('Dayanak evrak', 'SENT-9');
+    expect(posts()).toEqual([]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Onaya gönder' })).not.toBeDisabled());
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent(/Onay talebi oluşturuldu.*Onaylanana kadar hiçbir kayıt değişmez/);
+    expect(posts()).toEqual([expect.objectContaining({ path: '/cases/case-1/balance/difference', body: { clientId: 'a', amount: '120.50', reason: 'Sentetik neden', documentRef: 'SENT-9' } })]);
+    expect(request.mock.calls.map(([path]) => path)).toContain('/cases/case-1/balance/difference/preview?clientId=a&amount=120.50');
+  });
+
+  it('S33 (A): eksik, belge ve gerekçeyle büro zararı talebine gider; müvekkil seçilmez', async () => {
+    data = { ...OWNERSHIP, balanceDifference: '-300.00' };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Büro zararı olarak yaz' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Gerekçe ve dayanak evrak zorunludur');
+    expect(screen.getByText(/hiçbir müvekkile hareket ya da ekstre satırı yazılmaz/)).toBeInTheDocument();
+    set(/Büronun üstlendiği tutar/, '277,43');
+    set('Eksiği neden büro üstleniyor', 'Sentetik neden');
+    set('Dayanak evrak', 'SENT-9');
+    expect(posts()).toEqual([]);
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent(/Onaylanana kadar hiçbir kayıt değişmez/);
+    expect(posts()).toEqual([expect.objectContaining({ path: '/cases/case-1/balance/office-loss', body: { amount: '277.43', reason: 'Sentetik neden', documentRef: 'SENT-9' } })]);
+  });
+
+  it('S33 (A): yazılmış büro zararı ve bekleyen talep, fark kapansa da görünür; fazla bakiyede düğme yoktur', async () => {
+    data = { ...OWNERSHIP, officeLossPending: 1, officeLosses: [{ id: 'z', amount: '277.43', currency: 'TRY', reason: 'Sentetik neden', documentRef: 'Sentetik tutanak', createdAt: '2026-12-31T10:00:00.000Z' }] };
+    show();
+    expect(await screen.findByRole('group', { name: 'Büro zararı kayıtları' })).toHaveTextContent(/bekleyen büro zararı talebi: 1.*277,43.*Sentetik neden.*Sentetik tutanak/);
+    cleanup();
+    data = { ...OWNERSHIP, balanceDifference: '250.00' };
+    show();
+    await screen.findByText(/250,00.* yüksek/);
+    expect(screen.queryByRole('button', { name: 'Büro zararı olarak yaz' })).toBeNull();
+  });
+
+  it('soru 64 (A): fazla fark hiçbir müvekkile yazdırılmaz; fark yoksa hiçbir şey yazmaz', async () => {
+    data = { ...OWNERSHIP, balanceDifference: '250.00' };
+    show();
+    expect(await screen.findByText(/250,00.* yüksek; kaynağı bilinmeyen tutar hiçbir müvekkilin avansına yazılmaz/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Farkı belgeyle düzelt' })).toBeNull();
+    cleanup();
+    data = OWNERSHIP;
+    show();
+    await screen.findByRole('button', { name: 'Hareket Ekle' });
+    expect(screen.queryByText(/kayıtlı hareketlerin toplamından/)).toBeNull();
+  });
+
+  it('S7: avans mahsubu satırda ve müvekkil bazında "incelemede" yazılır', async () => {
+    const [first, ...rest] = OWNERSHIP.clients;
+    data = { ...OWNERSHIP, clients: [{ ...first, offsetInReview: '300.00' }, ...rest], rows: OWNERSHIP.rows.map((row, index) => (index === 0 ? { ...row, offsetInReview: true } : row)) };
+    show();
+    expect(await screen.findByText(/avans mahsubu incelemede:/)).toHaveTextContent(new RegExp(`${first.name}.*300,00.*kullanılabilir avansa eklenmez`));
+    expect(screen.getAllByText('Avans mahsubu (incelemede)')).toHaveLength(1);
+  });
+
+  it('soru 12 (A): mahsup "borç kapattı" / "serbest avans" diye ayrılır; toplam, ad beyanı ve gerekirse ikinci evrak istenir', async () => {
+    const target = OWNERSHIP.rows.find((r) => r.clientId === 'a')!;
+    data = { ...OWNERSHIP, rows: [{ ...target, amount: '500.00', assignable: false, offsetInReview: true, splittable: true }] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mahsubu ayır' }));
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    set(/^Borç kapattı/, '300');
+    set(/^Serbest avans/, '199,99');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/toplamı mahsup tutarına .*500,00.* eşit olmalıdır/);
+    set(/^Serbest avans/, '200');
+    await effect();
+    set('Gerekçe', 'Sentetik ayrım');
+    set('Dayanak evrak', 'SENT-9');
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('adının yazıp yazmadığını seçin');
+    fireEvent.click(screen.getByLabelText('Yazmıyor'));
+    submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('farklı bir ikinci evrak seçin');
+    set('İkinci (destekleyici) evrak', 'SENT-10');
+    expect(posts()).toEqual([]);
+    submit();
+    expect(await screen.findByRole('status')).toHaveTextContent('Onaylanana kadar kullanılabilir avans değişmez');
+    expect(posts()).toEqual([expect.objectContaining({ path: `/cases/case-1/balance/ledger/${target.id}/offset-split`, body: {
+      closedAmount: '300.00', freeAmount: '200.00', reason: 'Sentetik ayrım', documentRef: 'SENT-9', clientNamedInDocument: false, supportingDocumentRef: 'SENT-10',
+    } })]);
+  });
+
+  it('soru 12 (A): ayrılmış mahsup iki tutarıyla yazar; ayıramayan kişiye düğme sunulmaz', async () => {
+    const target = OWNERSHIP.rows.find((r) => r.clientId === 'a')!;
+    const offsetSplit = { closedAmount: '300.00', freeAmount: '200.00', reason: 'Sentetik ayrım', documentRef: 'Dekont', supportingDocumentRef: null, createdAt: target.createdAt, voided: true };
+    data = { ...OWNERSHIP, rows: [{ ...target, offsetSplit }] };
+    show();
+    expect(await screen.findByText('Avans mahsubu (ayrıldı)')).toBeInTheDocument();
+    expect(screen.getByText(/Borç kapattı .*300,00.* Serbest avans .*200,00/)).toHaveTextContent('serbest kısım kullanılamaz');
+    expect(screen.queryByRole('button', { name: 'Mahsubu ayır' })).toBeNull();
+  });
+
+  it('S9 (22): kaynağı doğrulanamayan satırda atama düğmesi yoktur, nedeni yazılır', async () => {
+    data = { ...OWNERSHIP, rows: [{ ...row('bozuk', 'UNDETERMINED', null), assignable: false, assignRefusal: 'Bu hareketin kaynağı doğrulanamadı; elle atanamaz.' }] };
+    show();
+    expect(await screen.findByText('Bu hareketin kaynağı doğrulanamadı; elle atanamaz.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Müvekkili belirle' })).toBeNull();
+  });
+
+  describe('S41 / K-8: müvekkilin sayfasında liste o müvekkile daralır', () => {
+    const own = { ...row('kendi', 'RECORDED', 'b', [documented]), assignable: false };
+    const NARROW = { ...OWNERSHIP, narrowed: true, clients: [{ id: 'b', name: 'Müvekkil B', linked: true, availableAdvance: '200.00' }], rows: [own] };
+    const gets = () => request.mock.calls.filter(([, options]) => options?.method !== 'POST').map(([path]) => path);
+    const showFor = (narrow: unknown) => {
+      request.mockImplementation(async (path: string, options?: RequestInit) => (options?.method === 'POST' ? { ledgerId: 'yeni' } : path.includes('clientId=') ? narrow : OWNERSHIP) as never);
+      render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AdvanceMovementsSection caseId="case-1" clientId="b" caseCurrency="TRY" account={TRY_ACCOUNT} /></QueryClientProvider>);
+    };
+    const toggle = (name: string) => screen.findByRole('button', { name });
+
+    it('yalnız seçilen müvekkil istenir; yetkili kişi bütün hareketleri kendisi açar ve geri döner', async () => {
+      showFor(NARROW);
+      expect(await screen.findByText('satır kendi')).toBeInTheDocument();
+      expect(gets()).toEqual(['/cases/case-1/balance/ownership?clientId=b']);
+      expect(screen.queryByText(/Müvekkil A/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Müvekkili düzelt' })).toBeNull();
+      fireEvent.click(await toggle('Dosyanın bütün hareketlerini göster'));
+      expect(await screen.findByRole('button', { name: 'Müvekkili belirle' })).toBeInTheDocument();
+      expect(gets()).toContain('/cases/case-1/balance/ownership');
+      fireEvent.click(await toggle('Yalnız bu müvekkilin hareketlerini göster'));
+      await waitFor(() => expect(screen.queryByText('satır belirsiz')).toBeNull());
+    });
+
+    it('hareket ekleme formu sayfanın müvekkiliyle açılır, öteki müvekkil seçeneklerde yoktur', async () => {
+      showFor(NARROW);
+      fireEvent.click(await toggle('Hareket Ekle'));
+      expect(within(screen.getByLabelText('Hareketin müvekkili')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Müvekkil seçin', 'Müvekkil B']);
+      set(/Tutar/, '10');
+      save();
+      await waitFor(() => expect(posts().map(({ body }) => body.clientId)).toEqual(['b']));
+    });
+
+    it('yetkisi olmayan kişiye ve tek müvekkilli dosyada bütün hareketler düğmesi sunulmaz', async () => {
+      showFor({ ...NARROW, canWrite: false });
+      expect(await screen.findByText('satır kendi')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /hareketlerini göster/ })).toBeNull();
+      cleanup();
+      showFor({ ...OWNERSHIP, selectionRequired: false, clients: [OWNERSHIP.clients[1]], rows: [row('tek', 'RECORDED', 'b')] });
+      expect(await screen.findByText('satır tek')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /hareketlerini göster/ })).toBeNull();
+    });
+  });
+
   it('belgeli atama: gerekçe ve belge zorunlu; ilk atama önceki kaydı göstermez, düzeltme gösterir; tutar gönderilmez', async () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
     set('Hareketin müvekkili', 'a');
-    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili kaydet' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('gerekçe ve belge başvurusu zorunludur');
+    await effect();
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('gerekçe ve dayanak evrak zorunludur');
     expect(posts()).toEqual([]);
     set('Gerekçe', 'Dekont açıklaması');
-    set('Belge başvurusu', 'SENT-9');
-    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili kaydet' }));
+    set('Dayanak evrak', 'SENT-9');
+    await effect();
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     await waitFor(() => expect(posts()).toEqual([{ path: '/cases/case-1/balance/ledger/belirsiz/owner', key: undefined, body: { clientId: 'a', reason: 'Dekont açıklaması', documentRef: 'SENT-9' } }]));
     await waitFor(() => expect(screen.queryByLabelText('Gerekçe')).not.toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Müvekkili düzelt' }));
     set('Hareketin müvekkili', 'a');
     set('Gerekçe', 'Düzeltme');
-    set('Belge başvurusu', 'SENT-10');
-    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili kaydet' }));
+    set('Dayanak evrak', 'SENT-10');
+    await effect();
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
     await waitFor(() => expect(posts()[1]?.body).toEqual({ clientId: 'a', reason: 'Düzeltme', documentRef: 'SENT-10', supersedesId: 'kayit-1' }));
+  });
+
+  it('R06b S9: ayrılmış müvekkil yalnız belgeli düzeltmede, "ayrılmış" yazısıyla seçilir; tarih istenir', async () => {
+    await openForm();
+    const options = () => within(screen.getByLabelText('Hareketin müvekkili')).getAllByRole('option').map((o) => o.textContent);
+    expect(options()).toEqual(['Müvekkil seçin', 'Müvekkil A', 'Müvekkil B']);
+    fireEvent.click(screen.getByRole('button', { name: 'Vazgeç' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Müvekkili düzelt' }));
+    expect(options()).toEqual(['Müvekkil seçin', 'Müvekkil A', 'Müvekkil B', 'Müvekkil C (ayrılmış)']);
+    set('Hareketin müvekkili', 'eski');
+    expect(screen.getByRole('note')).toHaveTextContent('tarihi yazın');
+  });
+
+  it('R06b A2: talepten önce iki müvekkilin önce / sonra avansı ve açık görünür; etki okunamazsa talep gönderilmez', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili düzelt' }));
+    set('Hareketin müvekkili', 'a');
+    await effect();
+    const text = screen.getByRole('group', { name: 'Avans etkisi' }).textContent;
+    expect(text).toMatch(/Müvekkil B: .*100,00.*→.*50,00.*Açık tutar .*50,00.*yeni gider yazılamaz/);
+    expect(text).toMatch(/Müvekkil A: .*0,00.*→.*150,00/);
+    cleanup();
+    previewFails = Object.assign(new Error('x'), { status: 409, body: { message: 'Hesaplanamadı.' } });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    set('Hareketin müvekkili', 'a');
+    set('Gerekçe', 'g');
+    set('Dayanak evrak', 'b');
+    await screen.findByText(/Hesaplanamadı\./);
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    expect(await screen.findByText(/etkisi görülmeden talep gönderilemez/)).toBeInTheDocument();
+    expect(posts()).toEqual([]);
+  });
+
+  it('belirleme öteki müvekkilleri de etkiliyorsa sunucunun tutarsız notu gösterilir; etkilemiyorsa uydurulmaz', async () => {
+    for (const note of [OTHERS, undefined]) {
+      othersNote = note;
+      show();
+      fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+      set('Hareketin müvekkili', 'a');
+      await effect();
+      if (note) expect(within(screen.getByRole('group', { name: 'Avans etkisi' })).getByRole('note')).toHaveTextContent(note);
+      else expect(screen.queryByText(OTHERS)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('müvekkil belirleme formu tablonun değil görünen alanın enindedir: dar ekranda yatay kaydırma istemez', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    const pinned = screen.getByRole('form', { name: 'Hareketin müvekkilini belirle' }).parentElement!;
+    expect(pinned).toHaveClass('sticky', 'left-2.5', 'w-[calc(100cqw-1.25rem)]');
+    expect(pinned.closest('.overflow-auto')).toHaveClass('[container-type:inline-size]');
+  });
+
+  it('R06b S13: evrak yalnız dosyanın kayıtlı evrakından seçilir; onay bekleyen talep yazar; dosyada evrak yoksa nedeni görünür', async () => {
+    data = { ...OWNERSHIP, rows: [{ ...OWNERSHIP.rows[0], pendingApproval: true }] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    expect(screen.getByText(/talebi onay bekliyor/)).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Dayanak evrak')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Evrak seçin', 'Evrak b', 'Evrak SENT-9', 'Evrak SENT-10']);
+    cleanup();
+    data = { ...OWNERSHIP, documents: [] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    expect(screen.getByText(/kayıtlı evrak yok/)).toHaveTextContent(/Dekontlar bölümünden/);
+  });
+
+  it('8-A: yüklenmiş dekont yalnız ilgili müvekkil seçiliyken dayanak olarak sunulur; müvekkil değişince seçim düşer', async () => {
+    const dekont = (id: string, clientId: string) => ({ id, title: `Dekont ${id}`, createdAt: '2026-12-27T10:00:00.000Z', clientId });
+    data = { ...OWNERSHIP, documents: [...OWNERSHIP.documents.slice(0, 1), dekont('da', 'a'), dekont('db', 'b')], rows: [OWNERSHIP.rows[0]] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    const options = () => within(screen.getByLabelText('Dayanak evrak')).getAllByRole('option').map((o) => o.textContent);
+    expect(options()).toEqual(['Evrak seçin', 'Evrak b']);
+    set('Hareketin müvekkili', 'a');
+    expect(options()).toEqual(['Evrak seçin', 'Evrak b', 'Dekont da']);
+    set('Dayanak evrak', 'da');
+    set('Hareketin müvekkili', 'b');
+    expect(options()).toEqual(['Evrak seçin', 'Evrak b', 'Dekont db']);
+    expect(screen.getByLabelText('Dayanak evrak')).toHaveValue('');
+  });
+
+  it('R06b S13: alacaklısı yazılmamış eski mahsup ayrıca incelendiği işaretlenmeden gönderilmez', async () => {
+    data = { ...OWNERSHIP, rows: [{ ...OWNERSHIP.rows[0], unattributedOffset: true }] };
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Müvekkili belirle' }));
+    set('Hareketin müvekkili', 'a');
+    set('Gerekçe', 'g');
+    set('Dayanak evrak', 'b');
+    await effect();
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('ayrıca inceleyip işaretleyin');
+    expect(posts()).toEqual([]);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Onaya gönder' }));
+    await waitFor(() => expect(posts()[0]?.body).toEqual({ clientId: 'a', reason: 'g', documentRef: 'b', offsetReviewed: true }));
   });
 
   it('kayıttan türeyen ve kaynağı doğrulanamayan satırda atama düğmesi yoktur; belirsizlik ve belge izi görünür', async () => {

@@ -153,7 +153,7 @@ Alacaklı Vekili`,
     category: 'ODEME_EMRI',
     subCategory: 'GENEL',
     currency: 'TRY',
-    iikMaddesi: 'İİK m.32',
+    iikMaddesi: 'İİK m.60',
     templateContent: `T.C.
 {{executionOffice.name}}
 
@@ -163,7 +163,10 @@ TARİH: {{date}}
 ÖDEME EMRİ
 
 ALACAKLI: {{creditor.name}}
+{{creditor.identityNo ? 'TC/VKN: ' + creditor.identityNo : ''}}
+Adres: {{creditor.address}}
 BORÇLU: {{debtor.name}}
+{{debtor.identityNo ? 'TC/VKN: ' + debtor.identityNo : ''}}
 Adres: {{debtor.address}}
 
 ALACAK BİLGİLERİ:
@@ -171,8 +174,8 @@ Asıl Alacak: {{principal}} TL
 İşlemiş Faiz: {{interest}} TL
 Masraflar: {{expenses}} TL
 TOPLAM: {{total}} TL
-
-İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde yukarıda yazılı borcu ödemeniz, borcun tamamına veya bir kısmına ya da alacaklının takip hakkına itirazınız varsa 7 GÜN içinde icra dairesine bildirmeniz, aksi halde cebri icraya devam olunacağı ihtar olunur.
+{{pledgeInfo}}
+{{paymentOrderNotice}}
 
 İCRA DAİRESİ HESAP BİLGİLERİ:
 Banka: {{executionOffice.bankName}}
@@ -182,7 +185,8 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'creditor.identityNo', 'creditor.address',
+      'debtor.name', 'debtor.identityNo', 'debtor.address',
       'principal', 'interest', 'expenses', 'total'
     ]),
   },
@@ -194,7 +198,7 @@ IBAN: {{executionOffice.iban}}
     category: 'ODEME_EMRI',
     subCategory: 'NAFAKA',
     currency: 'TRY',
-    iikMaddesi: 'İİK m.32',
+    iikMaddesi: 'İİK m.60',
     templateContent: `T.C.
 {{executionOffice.name}}
 
@@ -204,7 +208,10 @@ TARİH: {{date}}
 ÖDEME EMRİ (NAFAKA ALACAĞI)
 
 ALACAKLI: {{creditor.name}}
+{{creditor.identityNo ? 'TC/VKN: ' + creditor.identityNo : ''}}
+Adres: {{creditor.address}}
 BORÇLU: {{debtor.name}}
+{{debtor.identityNo ? 'TC/VKN: ' + debtor.identityNo : ''}}
 Adres: {{debtor.address}}
 
 ALACAK BİLGİLERİ:
@@ -213,7 +220,7 @@ Aylık Nafaka: {{monthlyAmount}} TL
 Nafaka Dönemi: {{nafakaPeriod}}
 TOPLAM: {{total}} TL
 
-İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde yukarıda yazılı borcu ödemeniz gerekmektedir.
+{{paymentOrderNotice}}
 
 UYARI: Nafaka alacağı süreklilik arz etmekte olup, devam eden ayların nafaka alacakları da bu dosyadan tahsil edilecektir.
 
@@ -225,7 +232,8 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'creditor.name', 'creditor.identityNo', 'creditor.address',
+      'debtor.name', 'debtor.identityNo', 'debtor.address',
       'principal', 'monthlyAmount', 'nafakaPeriod', 'total'
     ]),
   },
@@ -237,7 +245,7 @@ IBAN: {{executionOffice.iban}}
     category: 'ODEME_EMRI',
     subCategory: 'DOVIZ',
     currency: null,
-    iikMaddesi: 'İİK m.32',
+    iikMaddesi: 'İİK m.60',
     templateContent: `T.C.
 {{executionOffice.name}}
 
@@ -247,14 +255,17 @@ TARİH: {{date}}
 ÖDEME EMRİ (DÖVİZ ALACAĞI)
 
 ALACAKLI: {{creditor.name}}
+{{creditor.identityNo ? 'TC/VKN: ' + creditor.identityNo : ''}}
+Adres: {{creditor.address}}
 BORÇLU: {{debtor.name}}
+{{debtor.identityNo ? 'TC/VKN: ' + debtor.identityNo : ''}}
 Adres: {{debtor.address}}
 
 ALACAK BİLGİLERİ:
 Asıl Alacak: {{principal}} {{currency}}
 Kur Hesaplama: Fiili ödeme tarihindeki TCMB efektif satış kuru
-
-İşbu ödeme emrinin tebliğinden itibaren 10 GÜN içinde yukarıda yazılı borcu ödemeniz gerekmektedir.
+{{pledgeInfo}}
+{{paymentOrderNotice}}
 
 UYARI: Döviz alacağı olması nedeniyle, ödeme tarihindeki T.C. Merkez Bankası efektif satış kuru üzerinden Türk Lirası karşılığı tahsil edilecektir.
 
@@ -266,7 +277,8 @@ IBAN: {{executionOffice.iban}}
 İmza - Mühür`,
     variables: JSON.stringify([
       'executionOffice.name', 'executionOffice.bankName', 'executionOffice.iban',
-      'fileNumber', 'date', 'creditor.name', 'debtor.name', 'debtor.address',
+      'fileNumber', 'date', 'paymentOrderNotice', 'pledgeInfo', 'creditor.name', 'creditor.identityNo', 'creditor.address',
+      'debtor.name', 'debtor.identityNo', 'debtor.address',
       'principal', 'currency'
     ]),
   },

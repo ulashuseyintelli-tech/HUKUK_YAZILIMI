@@ -1,3 +1,5 @@
+import { assertCommissionBasisMatchesItemType } from '../claim-item/commission-basis';
+import { assertNafakaClaimChange } from '../case/nafaka-period';
 import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import {
   CollectionDispositionStatus,
@@ -8,7 +10,8 @@ import {
 } from '@prisma/client';
 import { buildCanonicalWriteEnvelopeV1 } from '../../common/canonical-write-envelope';
 import { assertStoredCaseClaimCurrency } from '../claim-item/case-claim-currency-policy';
-import { AccountingJournalWriterService } from '../accounting-journal';
+import { issueDateSourceOf } from '../claim-item/claim-item-fee-day';
+import { AccountingJournalWriterService } from '../accounting-journal/accounting-journal.writer';
 import { DomainEventIngestService } from '../icrabot/domain-event-ingest';
 import {
   COLLECTION_VOID_ACTION_CODE,
@@ -18,6 +21,7 @@ import {
 } from '../collection/collection-cancel-executor';
 import {
   CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE,
+  CHECK_PRESENTMENT_CHANGE_INTENT_VERSION,
   CLAIM_ITEM_INTENT_VERSION,
   CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION,
   CLAIM_ITEM_TARGET_TYPE,
@@ -40,11 +44,17 @@ import {
   FINANCIAL_CASE_CLOSE_ACTION_CODE,
   FINANCIAL_CASE_CLOSE_INTENT_VERSION,
   FINANCIAL_CASE_CLOSE_STATUSES,
+  INTEREST_GATED_CLOSE_STATUSES,
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
   type FinancialCaseCloseSavedIntent,
 } from '../case-status/financial-case-close.constants';
+import { assertPaidItemCaseOpen } from '../collection/collection-case-status';
 import { applyCaseStatusChange } from '../case-status/case-status.service';
+import { assertApprovedCloseClear } from '../case-status/case-close-interest-gate';
+import { lockCaseStatus } from '../case-status/pending-financial-close';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
+import { assertMinimumRecoveryReferenceKept } from '../case/minimum-recovery-claim';
 import { interestWriteData, normalizeInterestWriteIntent } from '../claim-item/interest-write-admission';
 import { validateInterestAccrualState } from '../claim-item/interest-accrual-policy';
 import { assertAttorneyFeeBasisMatchesItemType, effectiveField } from '../claim-item/attorney-fee-basis';
@@ -56,11 +66,13 @@ import {
 
 import { AuditService } from '../audit/audit.service';
 import { approvalRefusal } from './office-approval-refusal';
+import { hasLedgerCorrectionTarget, isLedgerCorrection, ledgerCorrectionUnavailable, type LedgerCorrectionHandler } from './ledger-correction-approval';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { createCollectionMutationTrace } from '../collection/collection-audit';
 import {
   appendClaimItemContinuity,
   assertClaimItemCreateStatus,
+  assertCollectedStatusIsBacked,
   assertClaimItemLifecycleMutation,
   claimItemLifecycleRecordHash,
   lockClaimItemCaseBeforeWrite,
@@ -125,11 +137,15 @@ export class OfficeApprovalDomainSyncService {
   private claimItemFormationBatchHandler?: ClaimItemFormationBatchApprovalHandler;
   private claimItemLiabilitySelectionHandler?: ClaimItemLiabilitySelectionApprovalHandler;
   private caseDueChangeHandler?: CaseDueChangeApprovalHandler;
+  private checkPresentmentChangeHandler?: CaseDueChangeApprovalHandler;
+  private readonly ledgerCorrectionHandlers = new Map<string, LedgerCorrectionHandler>();
 
   constructor(
     @Optional() private readonly domainEventIngestService?: DomainEventIngestService,
     @Optional() private readonly journalWriter?: AccountingJournalWriterService,
     @Optional() private readonly auditService?: AuditService,
+    // Bağlı değilse bakiye ölçülemez; tahsilatlı dosyanın kapanışı uygulanmaz (kapalı kural).
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   /**
@@ -143,6 +159,9 @@ export class OfficeApprovalDomainSyncService {
    * /// </remarks>
    */
   async syncAfterDecision(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    if (isLedgerCorrection(req)) {
+      return this.syncLedgerCorrection(tx, req);
+    }
     if (this.isClaimItemFormationBatchApproval(req)) {
       return this.syncClaimItemFormationBatch(tx, req);
     }
@@ -161,6 +180,9 @@ export class OfficeApprovalDomainSyncService {
     // değişikliği dalından ÖNCE yakalanır.
     if (this.isCaseDueChangeApproval(req)) {
       return this.syncCaseDueChange(tx, req);
+    }
+    if (this.isCheckPresentmentChangeApproval(req)) {
+      return this.syncCaseDueChange(tx, req, this.checkPresentmentChangeHandler, 'Çek ibraz günü');
     }
     if (this.isClaimItemHighImpactApproval(req)) {
       return this.syncClaimItemHighImpact(tx, req);
@@ -216,6 +238,46 @@ export class OfficeApprovalDomainSyncService {
     this.caseDueChangeHandler = handler;
   }
 
+  /** S32: çek ibraz günü değişikliği onayının tek yürütme işleyicisi. Çağrıldığı yerler: CheckPresentmentApprovalHandlerService.onModuleInit() */
+  registerCheckPresentmentChangeHandler(handler: CaseDueChangeApprovalHandler): void {
+    if (this.checkPresentmentChangeHandler && this.checkPresentmentChangeHandler !== handler) {
+      throw new Error('Check presentment change approval handler is already registered');
+    }
+    this.checkPresentmentChangeHandler = handler;
+  }
+
+  /**
+   * R06b — avans düzeltmesi (ödeme ters kaydı, hareketin sahibi) onayının yürütme işleyicisi; işlem kodu başına tek kayıt.
+   * Çağrıldığı yerler: BalanceLedgerOwnerService.onModuleInit(), ExpensePaymentCorrectionApprovalHandler.onModuleInit()
+   */
+  registerLedgerCorrectionHandler(actionCode: string, handler: LedgerCorrectionHandler): void {
+    if (this.ledgerCorrectionHandlers.has(actionCode)) {
+      throw new Error('Ledger correction approval handler is already registered');
+    }
+    this.ledgerCorrectionHandlers.set(actionCode, handler);
+  }
+
+  /** Onay → düzeltme karar işleminde yazılır. Ret, revizyon ve geri çekme kayıt yazmaz. Değiştirerek onay yoktur; işleyici yoksa kapalı hata. */
+  private async syncLedgerCorrection(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    if (req.status === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
+      throw approvalRefusal(400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Bu düzeltme değiştirilerek onaylanamaz; revizyon isteyin ya da reddedin.');
+    }
+    if (req.status !== OfficeApprovalStatus.APPROVED) return;
+    const handler = this.ledgerCorrectionHandlers.get(req.actionCode);
+    if (!handler || !req.approverUserId || !hasLedgerCorrectionTarget(req)) throw ledgerCorrectionUnavailable();
+    const claim = await tx.officeApprovalRequest.updateMany({
+      where: { id: req.id, status: OfficeApprovalStatus.APPROVED, executionStatus: OfficeApprovalExecutionStatus.NOT_RUN },
+      data: { executionStatus: OfficeApprovalExecutionStatus.RUNNING, runningStartedAt: new Date() },
+    });
+    if (claim.count === 0) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Bu talep zaten işlenmiş.');
+    await handler(tx, req);
+    const done = await tx.officeApprovalRequest.updateMany({
+      where: { id: req.id, executionStatus: OfficeApprovalExecutionStatus.RUNNING },
+      data: { executionStatus: OfficeApprovalExecutionStatus.SUCCEEDED, executedAt: new Date() },
+    });
+    if (done.count === 0) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Düzeltmenin sonucu kaydedilemedi; hiçbir kayıt yazılmadı.');
+  }
+
   private isCaseDueChangeApproval(req: OfficeApprovalRequest): boolean {
     if (req.actionCode !== CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE) return false;
     if (req.targetType !== CLAIM_ITEM_CASE_TARGET_TYPE) return false;
@@ -223,31 +285,37 @@ export class OfficeApprovalDomainSyncService {
     return Boolean(intent && typeof intent === 'object' && intent.version === CASE_DUE_CHANGE_APPROVAL_INTENT_VERSION);
   }
 
+  /** Niyet sürümüyle ayrışır; genel kalem değişikliği dalından önce yakalanır. Çağrıldığı yerler: syncAfterDecision() */
+  private isCheckPresentmentChangeApproval(req: OfficeApprovalRequest): boolean {
+    return req.actionCode === CLAIM_ITEM_HIGH_IMPACT_ACTION_CODE && req.targetType === CLAIM_ITEM_CASE_TARGET_TYPE
+      && (req.savedIntent as { version?: unknown } | null)?.version === CHECK_PRESENTMENT_CHANGE_INTENT_VERSION;
+  }
+
   /**
    * Onay → Due satırı ve köprü kalemi karar transaction'ında birlikte yazılır (ya hep ya hiç). Ret, revizyon ve iptal
    * hiçbir kayıt YAZMAZ. Değiştirerek onay desteklenmez: onay içeriği talep edilen kaleme bağlıdır.
    */
-  private async syncCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+  private async syncCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest, handler = this.caseDueChangeHandler, konu = 'Dosya kalemi'): Promise<void> {
     switch (req.status) {
       case OfficeApprovalStatus.APPROVED:
-        return this.approveCaseDueChange(tx, req);
+        return this.approveCaseDueChange(tx, req, handler, konu);
       case OfficeApprovalStatus.APPROVED_WITH_CHANGES:
         throw approvalRefusal(
-          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Dosya kalemi talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.',
+          400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', `${konu} talebi değiştirilerek onaylanamaz; revizyon isteyin veya normal onaylayın.`,
         );
       default:
         return;
     }
   }
 
-  private async approveCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+  private async approveCaseDueChange(tx: Prisma.TransactionClient, req: OfficeApprovalRequest, handler: CaseDueChangeApprovalHandler | undefined, konu: string): Promise<void> {
     if (!req.approverUserId) {
       throw new ConflictException('Onayli CLAIM_ITEM approval kaydinda approverUserId yok.');
     }
-    if (!this.caseDueChangeHandler) {
+    if (!handler) {
       throw new ConflictException({
         code: 'CASE_DUE_CHANGE_HANDLER_UNAVAILABLE',
-        message: 'Dosya kalemi talebinin onayı bu ortamda uygulanamaz; talep onay bekler durumda kalır.',
+        message: `${konu} talebinin onayı bu ortamda uygulanamaz; talep onay bekler durumda kalır.`,
       });
     }
     const claim = await tx.officeApprovalRequest.updateMany({
@@ -265,7 +333,7 @@ export class OfficeApprovalDomainSyncService {
       throw new ConflictException('ClaimItem approval zaten yurutulmus veya yurutme icin kilitlenmis.');
     }
 
-    await this.caseDueChangeHandler(tx, req);
+    await handler(tx, req);
 
     const done = await tx.officeApprovalRequest.updateMany({
       where: {
@@ -531,6 +599,11 @@ export class OfficeApprovalDomainSyncService {
     await applyCaseStatusChange(tx, req.tenantId, intent.caseId, intent.status, req.approverUserId, intent.reason ?? undefined, {
       approvalRequestId: req.id,
       approvalAttempt: Number(req.retryCount) || 0,
+    }, async (locked) => {
+      // Soru 49-A: talepten sonra doğan iptal / mahsup / bakiye engeli onayı geri çevirir; talep beklemede kalır
+      const current = await lockCaseStatus(locked, req.tenantId, intent.caseId);
+      await assertApprovedCloseClear(locked, this.caseBalance, { tenantId: req.tenantId, caseId: intent.caseId, actorUserId: req.approverUserId, status: intent.status });
+      return current;
     });
 
     const done = await tx.officeApprovalRequest.updateMany({
@@ -556,7 +629,7 @@ export class OfficeApprovalDomainSyncService {
     if (!value.caseId || value.caseId !== req.targetRef) {
       throw new ConflictException('FINANCIAL_CASE_CLOSE savedIntent hedef bilgisi gecersiz.');
     }
-    if (!value.status || typeof value.status !== 'string' || !FINANCIAL_CASE_CLOSE_STATUSES.has(value.status)) {
+    if (!value.status || typeof value.status !== 'string' || !(FINANCIAL_CASE_CLOSE_STATUSES.has(value.status) || INTEREST_GATED_CLOSE_STATUSES.has(value.status))) {
       throw new ConflictException('FINANCIAL_CASE_CLOSE savedIntent status bilgisi gecersiz.');
     }
     return value as FinancialCaseCloseSavedIntent;
@@ -771,6 +844,7 @@ export class OfficeApprovalDomainSyncService {
     }
     assertInvoiceClaimItemCreateAllowed(patch);
     assertAttorneyFeeBasisMatchesItemType(patch.itemType, patch.attorneyFeeBasis);
+    assertCommissionBasisMatchesItemType(patch.itemType, patch.commissionBasis);
     const caseExists = await tx.case.findFirst({
       where: { id: intent.caseId, tenantId: req.tenantId },
       select: { id: true },
@@ -912,6 +986,7 @@ export class OfficeApprovalDomainSyncService {
     // reddedilir (talep seçimden ÖNCE açılmış olabilir). Sorumluluk yalnız seçim işlemiyle değişir.
     if (intent.operation !== 'DELETE') {
       const legacyPatch = intent.proposedPatch as Record<string, unknown>;
+      assertMinimumRecoveryReferenceKept(current.referenceNo, legacyPatch);
       const touchesLiability =
         Object.prototype.hasOwnProperty.call(legacyPatch, 'isAllDebtorsLiable') ||
         Object.prototype.hasOwnProperty.call(legacyPatch, 'liableDebtorIds');
@@ -939,11 +1014,19 @@ export class OfficeApprovalDomainSyncService {
         effectiveField(approvedPatch, current as Record<string, unknown>, 'itemType'),
         effectiveField(approvedPatch, current as Record<string, unknown>, 'attorneyFeeBasis'),
       );
+      // Komisyon dayanağı ve aylık nafaka da kısıtla aynı kuralı burada uygular: uymayan eski talep 500 değil, nedenini söyleyerek durur.
+      const next = (field: string) => effectiveField(approvedPatch, current as Record<string, unknown>, field);
+      assertCommissionBasisMatchesItemType(next('itemType'), next('commissionBasis'));
+      assertNafakaClaimChange(current.nafakaPeriodKey, { itemType: next('itemType'), currency: next('currency'), dueDate: next('dueDate'), interestStartDate: next('interestStartDate') });
     }
     const data = intent.operation === 'DELETE'
       ? { status: 'CANCELLED' }
-      : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>);
+      : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>, current.metadata);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, data);
+    // Kapanış onayı bu işlemle yarışıyorsa burada beklenir; dosya kapandıysa ödenmiş kalem değişmez
+    if (!lifecycle.noOp) await assertPaidItemCaseOpen(tx, { tenantId: req.tenantId, userId: req.approverUserId }, current, data as Record<string, unknown>, true);
+    // Soru 41-A: tahsilat talep ile onay arasında iptal edilmiş olabilir; kilit altında yeniden bakılır.
+    await assertCollectedStatusIsBacked(tx, current as ClaimItemLifecycleRecord, data as Record<string, unknown>);
     if (intent.operation !== 'DELETE' && !lifecycle.noOp) {
       await assertStoredCaseClaimCurrency(tx, req.tenantId, current.caseId,
         data.currency === undefined ? current.currency : data.currency, true);
@@ -1158,6 +1241,7 @@ export class OfficeApprovalDomainSyncService {
       interestAccrualStatus: patch.interestAccrualStatus ?? 'UNKNOWN',
       interestStartDateProvenance: patch.interestStartDateProvenance ?? null,
       attorneyFeeBasis: patch.attorneyFeeBasis ?? null,
+      commissionBasis: patch.commissionBasis ?? null,
       noInterestReason: patch.noInterestReason ?? null,
       noInterestConfirmedById: patch.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: patch.noInterestConfirmedById ? new Date() : null,
@@ -1170,7 +1254,7 @@ export class OfficeApprovalDomainSyncService {
   }
 
   /** applyClaimItemUpdateOrDelete: runs the approved ClaimItem update in the decision transaction. */
-  private buildClaimItemUpdateData(patch: Record<string, unknown>): Record<string, unknown> {
+  private buildClaimItemUpdateData(patch: Record<string, unknown>, currentMetadata: unknown): Record<string, unknown> {
     const data: Record<string, unknown> = {};
     if (patch.itemType) data.itemType = patch.itemType;
     if (patch.amount !== undefined) Object.assign(data, claimItemNormalUpdateAmounts(patch.amount));
@@ -1178,20 +1262,29 @@ export class OfficeApprovalDomainSyncService {
     if (Object.prototype.hasOwnProperty.call(patch, 'interestType')) data.interestType = patch.interestType;
     if (Object.prototype.hasOwnProperty.call(patch, 'interestTypeCode')) data.interestTypeCode = patch.interestTypeCode;
     if (patch.interestRate !== undefined) data.interestRate = patch.interestRate;
-    // An explicit null clears the approved interest field. Omission preserves the stored value.
+    // An explicit null clears the approved date field. Omission preserves the stored value.
     if (patch.interestStartDate !== undefined) {
       data.interestStartDate = patch.interestStartDate === null ? null : new Date(String(patch.interestStartDate));
     }
     if (patch.interestEndDate !== undefined) {
       data.interestEndDate = patch.interestEndDate === null ? null : new Date(String(patch.interestEndDate));
     }
-    if (patch.dueDate) data.dueDate = new Date(String(patch.dueDate));
+    if (patch.dueDate !== undefined) data.dueDate = patch.dueDate === null ? null : new Date(String(patch.dueDate));
     if (patch.interestAccrualStatus) data.interestAccrualStatus = patch.interestAccrualStatus;
     if (patch.interestStartDateProvenance !== undefined) {
       data.interestStartDateProvenance = patch.interestStartDateProvenance;
     }
     // Açık null = "bilinmiyor"a dönüş (onaylı); alan yamada yoksa dokunulmaz.
     if (Object.prototype.hasOwnProperty.call(patch, 'attorneyFeeBasis')) data.attorneyFeeBasis = patch.attorneyFeeBasis ?? null;
+    if (Object.prototype.hasOwnProperty.call(patch, 'commissionBasis')) data.commissionBasis = patch.commissionBasis ?? null;
+    for (const field of ['interestRateSchedule', 'paymentConversions', 'ttk1530Terms', 'interestChoice'] as const) {
+      if (Object.prototype.hasOwnProperty.call(patch, field)) data[field] = patch[field] ?? Prisma.DbNull;
+    }
+    if (patch.judgmentInterestSource !== undefined) data.judgmentInterestSource = patch.judgmentInterestSource;
+    if (patch.issueDate && patch.issueDateSource) {
+      data.issueDate = new Date(String(patch.issueDate));
+      data.metadata = { ...((currentMetadata as object | null) ?? {}), issueDateSource: patch.issueDateSource };
+    }
     if (patch.interestAccrualStatus === 'NO_INTEREST') {
       data.noInterestReason = patch.noInterestReason;
       data.noInterestConfirmedById = patch.noInterestConfirmedById;
@@ -1233,6 +1326,14 @@ export class OfficeApprovalDomainSyncService {
       interestAccrualStatus: item.interestAccrualStatus ?? null,
       interestStartDateProvenance: item.interestStartDateProvenance ?? null,
       attorneyFeeBasis: item.attorneyFeeBasis ?? null,
+      commissionBasis: item.commissionBasis ?? null,
+      interestRateSchedule: item.interestRateSchedule ?? null,
+      paymentConversions: item.paymentConversions ?? null,
+      ...(item.ttk1530Terms == null ? {} : { ttk1530Terms: item.ttk1530Terms }),
+      ...(item.interestChoice == null ? {} : { interestChoice: item.interestChoice }),
+      ...(item.judgmentInterestSource == null ? {} : { judgmentInterestSource: item.judgmentInterestSource }),
+      issueDate: this.dateScalar(item.issueDate),
+      issueDateSource: issueDateSourceOf(item.metadata),
       noInterestReason: item.noInterestReason ?? null,
       noInterestConfirmedById: item.noInterestConfirmedById ?? null,
       noInterestConfirmedAt: this.dateScalar(item.noInterestConfirmedAt),

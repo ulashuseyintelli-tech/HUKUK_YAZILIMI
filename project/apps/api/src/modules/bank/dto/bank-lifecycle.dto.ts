@@ -7,6 +7,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { BankSettlementEvidenceOutcome } from '@prisma/client';
+import { IsIsoCalendarDayAsWritten } from '../../../common/calendar-day.validator';
 
 const trimString = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -33,7 +34,7 @@ export class AppendBankSettlementEvidenceDto {
   @MaxLength(128)
   evidenceHash!: string;
 
-  @IsDateString({}, { message: 'observedAt must be a valid ISO 8601 date string' })
+  @IsIsoCalendarDayAsWritten() @IsDateString({}, { message: 'observedAt must be a valid ISO 8601 date string' })
   observedAt!: string;
 }
 

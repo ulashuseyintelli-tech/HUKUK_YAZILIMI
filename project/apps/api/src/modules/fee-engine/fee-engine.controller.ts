@@ -1,10 +1,19 @@
-import { Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { FeeEngineService } from './fee-engine.service';
+import { FeeEngineService, type FeePreviewAttorneyFee } from './fee-engine.service';
+import type { CollectionFeeEstimate } from './collection-fee';
+import { toTurkeyCalendarDay } from '../../common/turkey-calendar';
 import { buildFeePreviewCurrencyStatus, type FeePreviewCurrencyStatus } from './fee-preview-currency';
 import type { GeneratedFeeItem } from '@shared/types';
 
+/** Verilmeyen ya da geçersiz tutar 0 sayılmaz. <remarks>Çağrıldığı yerler: FeeEngineController.calculateOpeningFees() / calculate()</remarks> */
+const requirePrincipal = (value: unknown): number => {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  throw new BadRequestException({ code: 'INVALID_INPUT', message: 'Asıl alacak tutarı belirtilmemiş ya da geçersiz; masraflar hesaplanamadı.' });
+};
+
 interface CalculateFeesDto {
+  /** Masraf profili kodu (ILAMSIZ …) ya da takip türü kodu (ILAMSIZ_GENEL …); yoksa ya da profili yoksa 422. */
   caseType: string;
   principalAmount: number;
   accruedInterest?: number;
@@ -34,13 +43,19 @@ interface FeePreviewDto {
   currency?: string;
   /** Dosya para birimi (kalemden farklı olabilir). Verilmezse kalemin para birimi dosya para birimi sayılır. */
   caseCurrency?: string;
+  /** Takip günü (YYYY-MM-DD): harç ve masraf tarifesi. Verilmezse bugün. */
+  takipTarihi?: string;
+  /** Hesap günü (YYYY-MM-DD): vekâlet ücreti tarifesi. Verilmezse bugün. */
+  hesapTarihi?: string;
+  /** Takip miktarının içindeki asıl alacak; verilmezse `principalAmount`. */
+  asilAlacak?: number;
 }
 
 interface FeePreviewResponse {
   success: boolean;
-  data?: {
+  data?: FeePreviewAttorneyFee & {
     estimatedFees: number;
-    estimatedAttorneyFee: number;
+    tahsilHarci: CollectionFeeEstimate;
     tariffYear: number;
     breakdown: {
       basvurmaHarci: number;
@@ -71,11 +86,10 @@ interface FeePreviewResponse {
     message: string;
   };
   /**
-   * Yalnız `success:false` yanıtında: masraf hesaplanamasa da hesaplanabilen kısım. Vekalet ücreti masraf profiline ve
-   * tarifeye bağlı DEĞİLDİR (servisteki mevcut tablo; formül seçimi ayrı hukuki karar): satır kaybolmaz, tabandaki gibi
-   * hesaplanır; masraf ve ona bağlı satırlar "hesaplanamadı", toplamlar "gösterilemez" kalır.
+   * Yalnız `success:false` yanıtında: masraf hesaplanamasa da hesaplanabilen kısım. Vekâlet ücreti ayrı tarifededir (AAÜT):
+   * satır kaybolmaz; masraf ve ona bağlı satırlar "hesaplanamadı", toplamlar "gösterilemez" kalır.
    */
-  partial?: { estimatedAttorneyFee: number };
+  partial?: FeePreviewAttorneyFee;
   cached: boolean;
   cacheExpiry?: string;
 }
@@ -114,6 +128,17 @@ export class FeeEngineController {
         };
       }
 
+      const invalidDay = [dto.takipTarihi, dto.hesapTarihi].some((day) => day !== undefined && !toTurkeyCalendarDay(String(day)));
+      const asilAlacak = dto.asilAlacak === undefined ? undefined : Number(dto.asilAlacak);
+      if (invalidDay || (asilAlacak !== undefined && !(asilAlacak >= 0 && asilAlacak <= principalAmount))) {
+        return {
+          success: false,
+          error: { code: 'INVALID_INPUT', message: 'Takip günü, hesap günü ya da asıl alacak geçersiz; masraflar hesaplanamadı.' },
+          cached: false,
+        };
+      }
+      const dayOf = (day?: string) => (day === undefined ? undefined : toTurkeyCalendarDay(String(day)) ?? undefined);
+
       // Hesap TEK kaynakta: FeeEngineService.previewCalculation() (takip türü çözümü, tarife, profil, döküm kodları,
       // dosya gideri). Denetleyicide ikinci bir döküm kodu listesi ya da vekalet tablosu KALMADI (§15.2, REC-FEE-002).
       const result = this.feeEngineService.previewCalculation({
@@ -122,6 +147,9 @@ export class FeeEngineController {
         caseType: dto.caseType,
         debtorCount: dto.debtorCount || 1,
         postageType: 'NORMAL',
+        takipTarihi: dayOf(dto.takipTarihi),
+        hesapTarihi: dayOf(dto.hesapTarihi),
+        asilAlacak,
         // Takip türü hiç verilmezse eski varsayılana (`ILAMSIZ_GENEL`) DÜŞÜLMEZ: eksik bilgi sıfır sayılmaz.
         requireCaseType: true,
       });
@@ -153,6 +181,8 @@ export class FeeEngineController {
         data: {
           estimatedFees: result.data.estimatedFees,
           estimatedAttorneyFee: result.data.estimatedAttorneyFee,
+          attorneyFee: result.data.attorneyFee,
+          tahsilHarci: result.data.tahsilHarci,
           tariffYear: result.data.tariffYear,
           breakdown: result.data.breakdown,
           ...(paraBirimiDurumu ? { paraBirimiDurumu } : {}),
@@ -183,8 +213,8 @@ export class FeeEngineController {
     tariffYear: number;
   } {
     const items = this.feeEngineService.calculateOpeningFees(
-      dto.caseType,
-      dto.principalAmount,
+      this.feeEngineService.feeCaseTypeFrom(dto.caseType),
+      requirePrincipal(dto.principalAmount),
       dto.accruedInterest || 0,
       dto.debtorCount || 1,
       dto.postageType || 'NORMAL',
@@ -196,24 +226,6 @@ export class FeeEngineController {
       total: this.feeEngineService.calculateTotalFees(items),
       tariffYear: dto.tariffYear || this.feeEngineService.getCurrentTariffYear(),
     };
-  }
-
-  /**
-   * Faiz oranını getir
-   */
-  @Get('interest-rate')
-  getInterestRate(
-    @Query('currency') currency: string = 'TRY',
-    @Query('interestType') interestType: string = 'YASAL',
-    @Query('date') date?: string,
-  ): { rate: number; currency: string; interestType: string } {
-    const rate = this.feeEngineService.getInterestRate(
-      currency,
-      interestType,
-      date ? new Date(date) : undefined,
-    );
-
-    return { rate, currency, interestType };
   }
 
   /**
@@ -235,13 +247,13 @@ export class FeeEngineController {
   }
 
   /**
-   * Ceza/tazminat hesapla
+   * Ceza/tazminat hesapla. Yılın tarifesi, ceza kalemi ya da oranı yoksa 422; 0 tutar dönmez.
    */
   @Post('calculate-penalty')
   calculatePenalty(
     @Body() dto: { penaltyType: string; principalAmount: number; customRate?: number },
   ): { amount: number; penaltyType: string; rate: number } {
-    const amount = this.feeEngineService.calculatePenalty(
+    const { amount, rate } = this.feeEngineService.calculatePenaltyDetailed(
       dto.penaltyType,
       dto.principalAmount,
       dto.customRate,
@@ -250,7 +262,7 @@ export class FeeEngineController {
     return {
       amount,
       penaltyType: dto.penaltyType,
-      rate: dto.customRate || 0.10,
+      rate,
     };
   }
 
@@ -260,54 +272,6 @@ export class FeeEngineController {
   @Get('current-tariff-year')
   getCurrentTariffYear(): { year: number } {
     return { year: this.feeEngineService.getCurrentTariffYear() };
-  }
-
-  /**
-   * Faiz hesapla
-   */
-  @Post('calculate-interest')
-  calculateInterest(
-    @Body() dto: { 
-      principal: number; 
-      startDate: string; 
-      endDate: string; 
-      interestType?: string;
-      currency?: string;
-    },
-  ): { 
-    principal: number; 
-    interest: number; 
-    total: number; 
-    rate: number;
-    days: number;
-    startDate: string;
-    endDate: string;
-    interestType: string;
-  } {
-    const startDate = new Date(dto.startDate);
-    const endDate = new Date(dto.endDate);
-    const days = Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
-    
-    const rate = this.feeEngineService.getInterestRate(
-      dto.currency || 'TRY',
-      dto.interestType || 'YASAL',
-      startDate,
-    );
-    
-    // Yıllık faiz oranını günlük faize çevir ve hesapla
-    const dailyRate = rate / 100 / 365;
-    const interest = dto.principal * dailyRate * days;
-    
-    return {
-      principal: dto.principal,
-      interest: Math.round(interest * 100) / 100,
-      total: Math.round((dto.principal + interest) * 100) / 100,
-      rate,
-      days,
-      startDate: dto.startDate,
-      endDate: dto.endDate,
-      interestType: dto.interestType || 'YASAL',
-    };
   }
 
   /**
@@ -327,8 +291,8 @@ export class FeeEngineController {
     profile: string;
   } {
     const items = this.feeEngineService.calculateOpeningFees(
-      dto.caseType || 'ILAMSIZ_GENEL',
-      dto.principal,
+      this.feeEngineService.feeCaseTypeFrom(dto.caseType),
+      requirePrincipal(dto.principal),
       0,
       1,
       'NORMAL',

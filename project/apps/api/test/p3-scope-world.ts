@@ -11,6 +11,7 @@ import { JwtAuthGuard } from "../src/modules/auth/guards/jwt-auth.guard";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../src/modules/case/case-view-scope";
 import { ErrorLogModule } from "../src/modules/error-log/error-log.module";
 import { MetricsRegistryModule } from "../src/modules/metrics-registry/metrics-registry.module";
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from "./finance-access";
 
 /**
  * F02 P3 tarama dilimleri (owner kararları 09.11.2026) — gerçek HTTP + tek kullanımlık PostgreSQL testlerinin ORTAK dünyası.
@@ -138,6 +139,17 @@ export async function createScopeWorld(db: PrismaClient, label: string): Promise
   };
 
   return { suffix, tA, tB, missing: `yok-${suffix}`, u, v, lawyer, staff, c, fileNo, visibility, cleanup };
+}
+
+/** Soru 61 (A): kişiye bir müvekkilin mali bilgisini görme izni verir. */
+export async function grantClientFinanceView(db: PrismaClient, tenantId: string, clientId: string, userIds: readonly string[]): Promise<void> {
+  for (const userId of userIds) await grantClientFinance(db, tenantId, userId, clientId);
+}
+
+/** Soru 51 (B): büronun mali yetki sahibi ile ikinci mali yetkilisi (iki ayrı kişi). Mali onay bunlarsız verilemez. */
+export async function grantFinanceAuthority(db: PrismaClient, tenantId: string, managerUserId: string, secondApproverUserId: string): Promise<void> {
+  await appointFinanceManager(db, tenantId, managerUserId);
+  await appointSecondFinanceApprover(db, tenantId, secondApproverUserId);
 }
 
 /** Gerçek HTTP uygulaması: verilen modüller + kök küresel modüller; JWT kapıları DB kimliğiyle değiştirilir. */

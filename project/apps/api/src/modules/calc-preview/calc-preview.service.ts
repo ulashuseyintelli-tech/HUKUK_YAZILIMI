@@ -30,6 +30,7 @@
  * @see .kiro/specs/explainable-policy-preview - Phase 6A
  */
 
+import { toTurkeyCalendarDay, turkeyToday } from '../../common/turkey-calendar';
 import { Injectable, Logger, Optional, Inject } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Request } from 'express';
@@ -170,7 +171,7 @@ export class CalcPreviewService {
           totals: cached.interest || cached.fee ? {
             interest: cached.interest?.estimatedInterest,
             fees: cached.fee?.estimatedFees,
-            total: (cached.interest?.estimatedInterest || 0) + (cached.fee?.estimatedFees || 0),
+            total: this.completeTotal(cached.status, cached.interest?.estimatedInterest, cached.fee?.estimatedFees),
           } : undefined,
         });
       }
@@ -537,7 +538,7 @@ export class CalcPreviewService {
         totals: {
           interest: interestData?.estimatedInterest,
           fees: feeData?.estimatedFees,
-          total: (interestData?.estimatedInterest || 0) + (feeData?.estimatedFees || 0),
+          total: this.completeTotal(status, interestData?.estimatedInterest, feeData?.estimatedFees),
         },
         breakdownTruncated: interestData?.segmentsMeta?.truncated,
       });
@@ -558,7 +559,8 @@ export class CalcPreviewService {
       interest: interestData,
       fee: feeData,
       policy: policyData,
-      versions: finalVersions,
+      // Masraf hesaplanamadıysa kullanılmış bir tarife yoktur: içinde bulunulan yıl tarife yılı diye bildirilmez.
+      versions: feeVersions ? finalVersions : { ...finalVersions, tariffVersion: undefined, tariffYear: undefined },
       errors,
       warnings,
       uxGuidance,
@@ -653,6 +655,11 @@ export class CalcPreviewService {
     }
   }
 
+  /** Eksik bileşen 0 sayılıp toplam verilmez. <remarks>Çağrıldığı yerler: calculate() izleme sonucu (yeni ve önbellekten yanıt)</remarks> */
+  private completeTotal(status: string, interest?: number, fees?: number): number | undefined {
+    return status === 'FULL' ? (interest ?? 0) + (fees ?? 0) : undefined;
+  }
+
   /**
    * Build unified versions from engine responses
    * TEK SET - mismatch OLMAZ
@@ -661,12 +668,13 @@ export class CalcPreviewService {
     interestVersions?: { engineVersion: string; ruleVersion: string },
     feeVersions?: { tariffVersion: string; tariffYear: number },
   ): CalcPreviewVersions {
+    const year = Number(turkeyToday().slice(0, 4)); // Türkiye takvimi: süreç saati UTC iken yıl geriden gelmez
     return {
       engineVersion: interestVersions?.engineVersion || ENGINE_VERSION,
       ruleVersion: interestVersions?.ruleVersion || RULE_VERSION,
       rateTableVersion: interestVersions?.ruleVersion || RULE_VERSION,
-      tariffVersion: feeVersions?.tariffVersion || `${new Date().getFullYear()}.1`,
-      tariffYear: feeVersions?.tariffYear || new Date().getFullYear(),
+      tariffVersion: feeVersions?.tariffVersion || `${year}.1`,
+      tariffYear: feeVersions?.tariffYear || year,
       policyVersion: POLICY_VERSION,
     };
   }
@@ -693,10 +701,12 @@ export class CalcPreviewService {
           message: 'startDate and endDate are required for interest calculation',
         });
       } else {
-        const startDate = new Date(request.startDate);
-        const endDate = new Date(request.endDate);
+        const startDate = toTurkeyCalendarDay(String(request.startDate));
+        const endDate = toTurkeyCalendarDay(String(request.endDate));
         
-        if (startDate >= endDate) {
+        if (!startDate || !endDate) {
+          errors.push({ domain: 'validation', code: 'INVALID_DATES', message: 'startDate and endDate must be existing calendar days' });
+        } else if (startDate >= endDate) {
           errors.push({
             domain: 'validation',
             code: 'INVALID_DATE_RANGE',

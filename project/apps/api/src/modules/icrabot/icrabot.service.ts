@@ -1,3 +1,4 @@
+import { turkeyDayStart } from '@/common/turkey-calendar';
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { writeCaseInOrder } from '@/common/case-task-order';
@@ -304,7 +305,7 @@ export class IcrabotService {
         where: {
           tenantId,
           status: 'COMPLETED',
-          completedAt: { gte: new Date(new Date().setHours(0, 0, 0, 0)) },
+          completedAt: { gte: turkeyDayStart() },
         },
       }),
     ]);

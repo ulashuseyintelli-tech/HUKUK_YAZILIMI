@@ -20,9 +20,11 @@ import { CaseDebtorLifecycleStatus, Prisma, PrismaClient } from '@prisma/client'
 import { BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { CollectionService } from '../collection.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { CreateCollectionDto, CollectionSource, CollectionType } from '../dto/collection.dto';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
@@ -146,6 +148,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } });
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.debtor.deleteMany({ where: { tenantId } });
+    await prisma.permissionGrant.deleteMany({ where: { tenantId } });
     await prisma.client.deleteMany({ where: { tenantId } });
     await prisma.tenant.deleteMany({ where: { id: tenantId } });
 
@@ -169,6 +172,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       },
     });
     testClientId = client.id;
+    for (const userId of ['test-user-1', 'test-user-2']) await grantClientFinance(prisma, testTenantId, userId, client.id);
 
     const debtor = await prisma.debtor.create({
       data: {
@@ -215,6 +219,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
     const summaryEngine = new SummaryEngineService(
       prisma as any,
       new TBK100AllocatorService(),
+      undefined,
+      noAccruedInterest,
     );
     await summaryEngine.onModuleInit();
     return new CollectionService(
@@ -516,7 +522,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       // Second payment, different key but same external sourceId → external dedup fires
       await expect(
         service.create(testTenantId, buildDto(base), 'test-user-1'),
-      ).rejects.toThrow(/Duplicate payment/);
+      ).rejects.toThrow(/Aynı kaynaktan gelen bu ödeme dosyada zaten kayıtlı/);
 
       // Only one event exists
       const events = await (prisma as any).icrabotTimelineEntry.findMany({
@@ -760,6 +766,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         prisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const driftSummaryEngine = {
@@ -788,7 +796,7 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
         response: expect.objectContaining({
           code: 'COLLECTION_CURRENCY_MISMATCH',
           collectionCurrency: 'TRY',
-          caseCurrency: 'TRY',
+          debtCurrency: 'TRY',
           ledgerCurrency: 'USD',
         }),
       });
@@ -889,6 +897,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         prisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const exactMoneyService = new CollectionService(
@@ -1037,6 +1047,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         prisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const rollbackService = new CollectionService(
@@ -1201,6 +1213,8 @@ describeIf('CollectionService — PAYMENT_RECEIVED Integration', () => {
       const summaryEngine = new SummaryEngineService(
         concurrencyPrisma as any,
         new TBK100AllocatorService(),
+        undefined,
+        noAccruedInterest,
       );
       await summaryEngine.onModuleInit();
       const concurrencyService = new CollectionService(

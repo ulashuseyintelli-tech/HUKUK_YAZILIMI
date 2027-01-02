@@ -13,13 +13,15 @@ import {
   Users,
   AlertTriangle
 } from 'lucide-react';
-import { api, ClientInfoRequestDTO, UyapQueryDTO } from '@/lib/api';
+import { api, ClientInfoRequestDTO, InstitutionLetterDTO, UyapQueryDTO } from '@/lib/api';
 import { toActionErrorMessage } from '@/lib/action-error';
 import { describeClientInfoRequestSendFailure } from '@/lib/api/address-discovery';
 import { ClientInfoRequestModal } from './modals/ClientInfoRequestModal';
 import { UyapQueryModal } from './modals/UyapQueryModal';
 import { UyapQueryResponseModal } from './modals/UyapQueryResponseModal';
 import { InstitutionLetterModal } from './modals/InstitutionLetterModal';
+import { InstitutionLetterResponseModal } from './modals/InstitutionLetterResponseModal';
+import { PendingResponses } from './PendingResponses';
 
 /**
  * UYAP Sorgu Kaynakları - Doğrudan adres verenler
@@ -88,6 +90,10 @@ export function AddressResearchWidget({
   const [uyapResponseModalOpen, setUyapResponseModalOpen] = useState(false);
   const [institutionModalOpen, setInstitutionModalOpen] = useState(false);
   const [selectedUyapQuery, setSelectedUyapQuery] = useState<UyapQueryDTO | null>(null);
+  const [selectedLetter, setSelectedLetter] = useState<InstitutionLetterDTO | null>(null);
+  // Sonucu girilmemiş sorgular ve yazılar: yanıt penceresi buradan açılır.
+  const [openQueries, setOpenQueries] = useState<UyapQueryDTO[]>([]);
+  const [openLetters, setOpenLetters] = useState<InstitutionLetterDTO[]>([]);
   
   const [sendingEmail, setSendingEmail] = useState(false);
   // F08 R03 PR-2: hızlı gönderim hatası satır içinde gösterilir.
@@ -152,6 +158,8 @@ export function AddressResearchWidget({
     const uyapQueries = secondary(uyapOutcome, 'UYAP sorguları');
     const letters = secondary(letterOutcome, 'Müzekkereler');
     const clientRequests = secondary(reqOutcome, 'Müvekkil talepleri');
+    setOpenQueries((uyapQueries ?? []).filter((q: UyapQueryDTO) => q.status === 'PENDING'));
+    setOpenLetters((letters ?? []).filter((l: InstitutionLetterDTO) => l.status === 'DRAFT' || l.status === 'SENT'));
 
     try {
       const bySource = {
@@ -376,6 +384,18 @@ export function AddressResearchWidget({
         </div>
       )}
 
+      {!readOnly && (
+        <PendingResponses
+          queries={openQueries}
+          letters={openLetters}
+          onOpenQuery={(query) => {
+            setSelectedUyapQuery(query);
+            setUyapResponseModalOpen(true);
+          }}
+          onOpenLetter={setSelectedLetter}
+        />
+      )}
+
       {/* BÖLÜM 1: UYAP Sorguları - Doğrudan Adres Verenler */}
       <div className="space-y-2">
         <div className="flex items-center gap-1.5">
@@ -569,6 +589,10 @@ export function AddressResearchWidget({
           query={selectedUyapQuery}
           onSuccess={handleRefresh}
         />
+      )}
+
+      {selectedLetter && (
+        <InstitutionLetterResponseModal letter={selectedLetter} onClose={() => setSelectedLetter(null)} onSuccess={handleRefresh} />
       )}
 
       {!readOnly && (

@@ -16,6 +16,7 @@ jest.mock('pdf-poppler', () => ({
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { CollectionController } from '../collection.controller';
 import { CaseController } from '../../case/case.controller';
 import { BankController } from '../../bank/bank.controller';
@@ -31,6 +32,13 @@ const envelope = {
 function request() {
   return { headers: { 'x-request-id': 'request-1' } } as any;
 }
+
+/** Soru 61-A: eşleştiren kişi, dosyanın tek müvekkilinin (client-1) mali iznini taşır. */
+const financeDb = () => ({
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+});
 
 describe('RCV-P2-WS03-P03 four public receipt entrypoints', () => {
   it('POST /collections authorizes before canonical create and strips confirmationToken', async () => {
@@ -124,7 +132,7 @@ describe('RCV-P2-WS03-P03 four public receipt entrypoints', () => {
       resolveBankCaseId: jest.fn(async () => { calls.push('resolver'); return 'case-1'; }),
       authorize: jest.fn(async () => { calls.push('authorization'); return { kind: 'ALLOW' }; }),
     };
-    const controller = new BankController(bankService as any, {} as any, authorization as any);
+    const controller = new BankController(bankService as any, {} as any, authorization as any, undefined, financeDb() as any);
 
     await controller.matchTransaction(
       'tenant-1', 'bank-1', { caseId: 'case-1', confirmationToken: 'confirm-1' },
@@ -140,7 +148,7 @@ describe('RCV-P2-WS03-P03 four public receipt entrypoints', () => {
       resolveBankCaseId: jest.fn().mockResolvedValue('case-1'),
       authorize: jest.fn().mockResolvedValue({ kind: 'ENVELOPE', envelope }),
     };
-    const controller = new BankController(bankService as any, {} as any, authorization as any);
+    const controller = new BankController(bankService as any, {} as any, authorization as any, undefined, financeDb() as any);
 
     await expect(controller.matchTransaction(
       'tenant-1', 'bank-1', { caseId: 'case-1' }, 'user-1', request(),

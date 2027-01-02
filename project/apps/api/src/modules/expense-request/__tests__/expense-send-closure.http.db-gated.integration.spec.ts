@@ -11,6 +11,7 @@ import { ViewerWriteDenyGuard } from '../../auth/guards/viewer-write-deny.guard'
 import type { ExpenseSendContext } from '../../client-notification/expense-send-approval.service';
 import { ExpenseSendClosureController } from '../../client-notification/expense-send-closure.controller';
 import { startExpenseEmailWorld, type ExpenseEmailOffice, type ExpenseEmailWorld } from './expense-email-office.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('EXPENSE_SEND_CLOSURE_TEST_DATABASE_REQUIRED');
@@ -80,6 +81,7 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
       const card = await db.lawyer.create({ data: { ...base, name: 'K2', surname: 'Sentetik', lawyerRank: over.lawyerRank ?? 'LAWYER' } });
       if (over.onCase !== false) await db.caseLawyer.create({ data: { caseId: office.caseId, lawyerId: card.id } });
     }
+    await grantClientFinance(db, office.tenantId, user.id, office.clientId); // Soru 17 (B): ret yalnız kapatma yetkisi ya da dosya bağındandır
     return user.id;
   };
 
@@ -89,8 +91,8 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     world = await startExpenseEmailWorld(db);
-    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
-    otherOffice = await world.createOffice({ bankAccounts: [ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
+    otherOffice = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
   });
   beforeEach(() => {
     world.smtp.script({});
@@ -209,6 +211,12 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
       }
     });
 
+    it('görüntüleyici var olan talebin gönderimini okurken olmayan taleple aynı yanıtı alır (404)', async () => {
+      const viewerId = await person({ role: 'VIEWER', onCase: false });
+      const [missing, read] = [await world.sendClosure('yok', viewerId), await world.sendClosure(target.id, viewerId)];
+      expect([read.status, read.body]).toEqual([404, missing.body]);
+    });
+
     it('başka talebin gönderim kaydı bu talep üzerinden kapatılamaz (404)', async () => {
       const other = await closable();
       const untouched = await traces(other.id);
@@ -232,7 +240,7 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     const useAccount = (digit: number, of: ExpenseEmailOffice) =>
       db.officeBankAccount.updateMany({ where: { officeId: of.officeId, isDefault: true }, data: { iban: `TR${'0'.repeat(23)}${digit}` } });
     let own: ExpenseEmailOffice;
-    beforeEach(async () => { own = await world.createOffice({ bankAccounts: [ACCOUNT] }); });
+    beforeEach(async () => { own = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] })); });
 
     it.each([
       ['banka hesabı', () => useAccount(5, own)],
@@ -534,7 +542,8 @@ dbDescribe('F07 K2 — sonucu belirsiz masraf gönderiminin gerekçeli kapatılm
     await world.requestAndApprove(office, id);
     await world.send(office, id);
     await uncertain(id, 'remind');
-    await db.expenseRequest.update({ where: { id }, data: { paidTotal: 400, status: 'PARTIAL' } });
+    // Metin değişir (soru 15-A: kalan tutar iletide yazmaz, son ödeme günü yazar).
+    await db.expenseRequest.update({ where: { id }, data: { dueDate: new Date('2031-03-04T09:00:00.000Z') } });
     const refused = await world.remind(office, id);
     expect(refused.body.code).toBe('EXPENSE_REMINDER_PREVIOUS_UNCERTAIN');
     expect(refused.body.message).toMatch(/büro ortağı ya da yöneticisi.*kapat/i);

@@ -59,6 +59,14 @@ describe('Bildirim Kontrol Merkezi — gönderim durumu', () => {
     expect(screen.getByRole('link', { name: 'Bildirim Geçmişi İzni' })).toHaveAttribute('href', '/settings/notifications/history-permissions');
   });
 
+  it('sayılar mali izne göre daraltıldıysa açıklaması yazılır, tam izinli kişide yazılmaz (soru 61-A)', async () => {
+    await open({ financeNotice: 'Sentetik daraltma açıklaması' });
+    expect(screen.getByText('Sentetik daraltma açıklaması')).toBeTruthy();
+    cleanup();
+    await open({ financeNotice: null });
+    expect(screen.queryByText('Sentetik daraltma açıklaması')).toBeNull();
+  });
+
   it('gönderim kapalı: açık uyarı; hiçbir kanal "hazır" görünmez ve test gönderimi yapılamaz', async () => {
     await open({ outbound: { disabled: true, systemEmailConfigured: true } });
 
@@ -74,12 +82,13 @@ describe('Bildirim Kontrol Merkezi — gönderim durumu', () => {
     expect(mocked.post).not.toHaveBeenCalled();
   });
 
-  it.each([[true, /Gönderim kapalı, bekliyor/], [false, /sonraki aylık koşuda bir kez denenir/]])('bekletilen aylık teslim, gönderimin şu anki durumunu yazar (kapalı=%s) (Y-61)', async (disabled, text) => {
+  it.each([[true, /Avukat onayı bekliyor — hiç gönderilmedi; gönderim şu an kapalı, açılınca onaylanabilir/], [false, /Avukat onayı bekliyor — hiç gönderilmedi(?!;)/]])('bekletilen aylık teslim avukat onayı beklediğini ve gönderimin şu anki durumunu yazar (kapalı=%s) (S34 (A) / Y-61)', async (disabled, text) => {
     await open({
       outbound: { disabled, systemEmailConfigured: true },
       monthlyDeliveries: [{ statementId: 's1', periodKey: '2026-11', state: 'NOT_STARTED', attempts: 0, canRecover: false, canReopen: false }],
     });
     expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/sonraki aylık koşu/)).toBeNull();
   });
 
   it('sistem e-postası ayarlı değil: hangi e-postaların gidemeyeceği yazılır; büro kanalı etkilenmez', async () => {

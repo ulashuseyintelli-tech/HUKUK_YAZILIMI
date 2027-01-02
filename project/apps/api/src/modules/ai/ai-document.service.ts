@@ -1,4 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { turkeyToday } from '@/common/turkey-calendar';
+import { interestRateUnverifiedError } from '../template-engine/interest-rate-gate';
+import type { DocumentTextKey } from '../template-engine/document-text-registry';
+import { executionOfficeAccount } from '../template-engine/document-party';
+import { AMOUNT_SCOPES, letterText, SEIZURE_LETTERS } from '../template-engine/enforcement-letter-texts';
+import { textPendingError } from '../template-engine/interest-text-plan';
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
+import { assertRemainingDebt } from '../document/document-amounts';
+import { PLEDGE_MISSING_CODE } from '../case-collateral/pledge-record';
+import { PAYMENT_ORDER_PATH_UNCLEAR_CODE, paymentOrderNoticeText, resolvePaymentOrderPath } from '../template-engine/payment-order-notice';
+import { isKambiyoKind, resolveProceedingSelection } from '../template-engine/template-case-classification';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -31,6 +42,15 @@ export interface GeneratedDocument {
   mimeType: string;
   filename: string;
 }
+
+const NOTICE_MARK = '{{odemeEmriIhtari}}';
+
+/** Elle yazılan Türkçe tutar ("1.234,56", "777,43", "777.43"); çözülemeyen yazı null. */
+const typedAmount = (value: unknown): number | null => {
+  const text = String(value ?? '').trim();
+  if (/^-?(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(text)) return Number(text.replace(/\./g, '').replace(',', '.'));
+  return /^-?\d+\.\d{1,2}$/.test(text) ? Number(text) : null;
+};
 
 @Injectable()
 export class AiDocumentService {
@@ -161,10 +181,10 @@ export class AiDocumentService {
   }
 
   private getFallbackContent(documentType: string, prompt: string): string {
-    const date = new Date().toLocaleDateString('tr-TR');
+    const date = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
     return `
-${this.generateTitle(documentType).toUpperCase()}
+${this.generateTitle(documentType).toLocaleUpperCase('tr-TR')}
 
 Tarih: ${date}
 
@@ -191,7 +211,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   }
 
   private generateFilename(title: string, format: string): string {
-    const date = new Date().toISOString().split('T')[0];
+    const date = turkeyToday();
     const safeName = title.toLowerCase()
       .replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u')
       .replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/ı/g, 'i')
@@ -202,8 +222,8 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   private async generatePDF(content: string, title: string, metadata?: any): Promise<Buffer> {
     const docDefinition: any = {
       content: [
-        { text: title.toUpperCase(), style: 'header', alignment: 'center' },
-        { text: `Tarih: ${metadata?.date || new Date().toLocaleDateString('tr-TR')}`, style: 'date', alignment: 'right' },
+        { text: title.toLocaleUpperCase('tr-TR'), style: 'header', alignment: 'center' },
+        { text: `Tarih: ${metadata?.date || new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })}`, style: 'date', alignment: 'right' },
         { text: '', margin: [0, 20, 0, 0] },
         ...this.parseContentToPdfElements(content),
       ],
@@ -219,7 +239,7 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     return new Promise((resolve, reject) => {
       const pdfDoc = pdfMake.createPdf(docDefinition);
       pdfDoc.getBuffer((buffer: Buffer) => {
-        resolve(buffer);
+        resolve(Buffer.from(buffer)); // pdfmake kendi Buffer türünü verir; Express onu ham bayt değil JSON olarak yazar
       });
     });
   }
@@ -238,19 +258,48 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
   }
 
   // Şablon bazlı doküman oluşturma
+  /** `approved`: büronun geçerli metin onayları; verilmezse yasal ihtar ya da haciz talebi basan belge durur. */
+  /// <remarks>Çağrıldığı yerler: AiController.generateFromTemplate() → POST /ai/document/template/:templateCode.</remarks>
   async generateFromTemplate(
     templateCode: string,
-    variables: Record<string, string>
+    variables: Record<string, string>,
+    approved: ReadonlySet<DocumentTextKey> = new Set(),
   ): Promise<GeneratedDocument> {
     const template = this.getTemplate(templateCode);
     let content = template.content;
+    variables = variables ?? {};
+    if (template.textKey && !approved.has(template.textKey)) throw textPendingError([template.textKey]);
+    // Soru 56-A: kaynağı doğrulanamayan faiz tutarı belgeye yazılmaz; tutar sıfır değilse belge durur
+    if (!interestAmountsVerified() && content.includes('{{faiz}}') && /[1-9]/.test(variables.faiz ?? '')) throw interestRateUnverifiedError();
+    if (content.includes(NOTICE_MARK)) content = content.replace(NOTICE_MARK, () => this.paymentOrderNotice(variables.takipYolu, approved));
+
+    // Doldurulmayan alan belgeye "{{borclu}}" ya da boş satır olarak basılmaz
+    const missing = [...new Set([...content.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]))].filter((key) => !String(variables[key] ?? '').trim());
+    if (missing.length > 0) {
+      throw new BadRequestException({ code: 'SABLON_ALANI_BOS_KALDI', message: 'Belgenin zorunlu alanları doldurulmadığı için belge hazırlanmadı.', eksikler: missing });
+    }
+
+    // Tutarın kapsamı serbest yazılmaz: yalnız onaya sunulan sözlerden biri
+    if (content.includes('{{borcKapsami}}') && !AMOUNT_SCOPES.includes(variables.borcKapsami)) {
+      throw new BadRequestException({ code: 'BORC_KAPSAMI_TANINMIYOR', message: `Tutarın neyi kapsadığı seçilmediği için belge hazırlanmadı. Geçerli yazılışlar: ${AMOUNT_SCOPES.join('; ')}.` });
+    }
+
+    // Haciz yazısı yalnız ödenmemiş borç için hazırlanır: sıfır, eksi ya da okunamayan tutarla belge çıkmaz
+    if (content.includes('{{borcMiktari}}')) {
+      const total = typedAmount(variables.borcMiktari);
+      if (total === null) throw new BadRequestException({ code: 'BORC_TUTARI_OKUNAMADI', message: 'Borç tutarı okunamadığı için belge hazırlanmadı. Tutarı 1.234,56 biçiminde yazın.' });
+      assertRemainingDebt({ total });
+    }
 
     // Değişkenleri yerleştir
     Object.entries(variables).forEach(([key, value]) => {
       content = content.replace(new RegExp(`{{${key}}}`, 'g'), value);
     });
 
-    const buffer = await this.generatePDF(content, template.title, { date: variables.date });
+    // Başlık ve tarih PDF'in üstünde ayrıca basılır: metindeki satırları ikinci kez yazılmaz
+    const printed = [template.title.toLocaleUpperCase('tr-TR'), `Tarih: ${variables.date}`];
+    const body = content.split('\n').filter((line) => !printed.includes(line)).join('\n').trim();
+    const buffer = await this.generatePDF(body, template.title, { date: variables.date });
 
     return {
       content,
@@ -262,8 +311,26 @@ Lütfen içeriği kontrol ediniz ve gerekli düzenlemeleri yapınız.
     };
   }
 
-  private getTemplate(code: string): { title: string; content: string } {
-    const templates: Record<string, { title: string; content: string }> = {
+  /** Ödeme emrinin süreleri takip yoluna göre değişir: `takipYolu` yazılmamışsa ya da bu taslağa uymuyorsa belge durur. */
+  private paymentOrderNotice(takipYolu: string | undefined, approved: ReadonlySet<DocumentTextKey>): string {
+    const source = { takipTuruCode: takipYolu };
+    const { kind, explicit } = resolveProceedingSelection(source);
+    if (!explicit || (kind !== 'ILAMSIZ' && !isKambiyoKind(kind))) {
+      throw new BadRequestException({ code: PAYMENT_ORDER_PATH_UNCLEAR_CODE, message: 'Ödeme emrinin yasal süreleri takip yoluna göre değişir. Takip yolu yazılmadığı ya da bu taslağa uymadığı için belge üretilmedi; ödeme emrini dosya sayfasından alın.' });
+    }
+    const path = resolvePaymentOrderPath(source, { kind });
+    if (path === 'IPOTEK' || path === 'TASINIR_REHNI') {
+      throw new BadRequestException({ code: PLEDGE_MISSING_CODE, message: 'Rehin ve ipotek takibinde ödeme emri; rehnedileni, malikini ve ipotekte akit tablosunun niteliğini gerektirir. Bu taslakta bu bilgiler yer almadığı için belge üretilmedi; ödeme emrini dosya sayfasından alın.' });
+    }
+    if (!approved.has(`ODEME_EMRI_${path}`)) throw textPendingError([`ODEME_EMRI_${path}`]);
+    return paymentOrderNoticeText(path);
+  }
+
+  /** `textKey`: belgenin sabit metni; büro onaylamadan belge çıkmaz (S44-A). */
+  private getTemplate(code: string): { title: string; content: string; textKey?: DocumentTextKey } {
+    const seizureValues = { alacaklı: '{{alacakli}}', borçlu: '{{borclu}}', tutar: '{{borcMiktari}} TL', kapsam: '{{borcKapsami}}' };
+    const account = executionOfficeAccount(); // dosya bağı yok: hesap yeri görünür biçimde boş kalır
+    const templates: Record<string, { title: string; content: string; textKey?: DocumentTextKey }> = {
       ODEME_EMRI: {
         title: 'Ödeme Emri',
         content: `
@@ -279,26 +346,34 @@ Ana Para: {{anaPara}} TL
 Faiz: {{faiz}} TL
 Toplam: {{toplam}} TL
 
-İşbu ödeme emrinin tebliğinden itibaren 10 gün içinde borcunuzu ödemeniz veya itiraz etmeniz gerekmektedir.
+${NOTICE_MARK}
 
 Tarih: {{date}}
         `.trim(),
       },
       HACIZ_MUZEKKERE: {
         title: 'Haciz Müzekkeresi',
+        textKey: 'HACIZ_BANKA',
         content: `
-HACİZ MÜZEKKERESİ
+${SEIZURE_LETTERS.BANK.title}
 
 Dosya No: {{dosyaNo}}
 Tarih: {{date}}
 
-{{muhatap}} MÜDÜRLÜĞÜNE
+Sayın: {{muhatap}}
 
-Yukarıda numarası yazılı dosyamızda borçlu {{borclu}} aleyhine yapılan icra takibinde, borçlunun nezdinizdeki hak ve alacaklarına haciz konulmasını rica ederim.
+${letterText(SEIZURE_LETTERS.BANK.intro, seizureValues)}
 
-Borç Miktarı: {{borcMiktari}} TL
+${letterText(SEIZURE_LETTERS.BANK.request, seizureValues)}
+
+İCRA DAİRESİ HESAP BİLGİLERİ:
+Banka: ${account.bank}
+IBAN: ${account.iban}
 
 İcra Müdürü
+
+
+İmza - Mühür
         `.trim(),
       },
     };

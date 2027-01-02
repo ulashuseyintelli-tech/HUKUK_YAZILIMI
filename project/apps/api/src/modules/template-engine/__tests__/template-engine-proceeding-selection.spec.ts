@@ -16,6 +16,7 @@ import {
   resolveProceedingSelectionFromLabels,
   stripLawyerTitle,
 } from '../template-case-classification';
+import { sentetikOran } from './sentetik-oran';
 
 const debtor = (name: string, role: string, extra: Record<string, unknown> = {}) => ({
   id: `cd-${name}`,
@@ -49,17 +50,17 @@ function buildService(
     ...caseOverrides,
   };
   const prisma: any = {
-    case: { findFirst: jest.fn(async () => caseRecord) },
+    collection: { findFirst: async () => null }, case: { findFirst: jest.fn(async () => caseRecord) },
     caseInstrument: { findMany: jest.fn(async () => extra.instruments ?? []) },
-    caseJudgment: { findFirst: jest.fn(async () => null) },
-    caseLease: { findFirst: jest.fn(async () => null) },
+    caseJudgment: { findMany: jest.fn(async () => []) },
+    caseLease: { findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
     formType: { findUnique: jest.fn(async ({ where }: any) => extra.formTypes?.[where.code] ?? null) },
     ...(extra.artifact ? { documentArtifact: extra.artifact } : {}),
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  const service = new TemplateEngineService(prisma, feeEngine, extra.audit);
+  const rateProvider = sentetikOran();
+  const service = new TemplateEngineService(prisma, rateProvider, extra.audit);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
-  const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
+  const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1', undefined, 'CASE');
   return { service, prisma, getCaseData };
 }
 
@@ -162,7 +163,7 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
     const takip = service.generateTakipTalebi(data);
     expect(takip.templateCode).toBe('ORNEK_1_ILAMSIZ');
     expect(takip.selection).toMatchObject({ explicit: false });
-    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ODEME EMRI (ORNEK 7)' });
+    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ÖDEME EMRİ (ÖRNEK 7)' });
   });
 
   it('DB çek dosyası, takip türü AÇIKÇA "Kambiyo - Çek": kambiyo takip talebi + kambiyo ödeme emri', async () => {
@@ -175,7 +176,7 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
     expect(service.generateTakipTalebi(data).templateCode).toBe('ORNEK_1_KAMBIYO_CEK');
     const odeme = service.generateOdemeEmri(data);
     expect(odeme.templateCode).toBe('ORNEK_7_KAMBIYO');
-    expect(odeme.title).toContain('ORNEK 10');
+    expect(odeme.title).toContain('ÖRNEK 10');
   });
 
   it('DB çek dosyası, takip türü AÇIKÇA "İlamsız Genel Haciz": çek olsa da ilamsız (alacaklının seçimi)', async () => {
@@ -215,14 +216,14 @@ describe('takip yolu seçimi — yalnız AÇIK seçimden (owner kararı 2026-09-
     const { service, getCaseData } = buildService();
     const data = await getCaseData();
     expect(service.generateTakipTalebi(data).templateCode).toBe('ORNEK_1_ILAMSIZ');
-    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ODEME EMRI (ORNEK 7)' });
+    expect(service.generateOdemeEmri(data)).toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ', title: 'ÖDEME EMRİ (ÖRNEK 7)' });
   });
 });
 
 describe('alacak kalemleri ve toplamlar', () => {
   it('yalnız ACTIVE + sanal olmayan kalem; kanonik tutar demandedAmount; tazminat toplama girer; satırlar = toplam', async () => {
     const { getCaseData } = buildService({
-      type: 'CHECK',
+      type: 'CHECK', interestType: 'TICARI',
       claimItems: [
         { itemType: 'PRINCIPAL', amount: 9000, demandedAmount: 10000, status: 'ACTIVE', isVirtual: false, description: 'Çek Bedeli' },
         { itemType: 'CHECK_PENALTY', amount: 1000, demandedAmount: 1000, status: 'ACTIVE', isVirtual: false, isAllDebtorsLiable: false, liableDebtorIds: ['d-kesideci'] },
@@ -299,7 +300,7 @@ describe('alacak kalemleri ve toplamlar', () => {
     // Tek belge, iki borçlu, tek toplam; borçlu başına ayrı belge/tutar yok
     expect(odeme.content).toContain('1. Keşideci Ali');
     expect(odeme.content).toContain('2. Ciranta Ayşe');
-    expect((odeme.content.match(/ODEME EMRI/g) ?? []).length).toBe(1);
+    expect((odeme.content.match(/ÖDEME EMRİ/g) ?? []).length).toBe(1);
   });
 
   it('dosyada ClaimItem var ama hiçbiri uygun değilse eski Due kayıtlarına DÜŞÜLMEZ (iptal edilen alacak geri gelmez)', async () => {
@@ -386,7 +387,7 @@ describe('çok borçlu, rol etiketi, unvan', () => {
     expect(takip).toContain('Av.Avni Kaya');
     expect(takip).not.toMatch(/Av\.\s?Av\./);
     const odeme = service.generateOdemeEmri(data).content;
-    expect(odeme).toContain('VEKILI          : Av. Avni Kaya');
+    expect(odeme).toContain('VEKİLİ          : Av. Avni Kaya');
     expect(odeme).not.toMatch(/Av\.\s?Av\./);
   });
 
@@ -404,7 +405,7 @@ describe('çok borçlu, rol etiketi, unvan', () => {
     expect(odeme.content).toContain('T.C./Vergi No: 9876543210');
     const ilamsiz = buildService({ debtors: [debtor('Kimliksiz Borçlu', 'ASIL_BORCLU', { tckn: null })] });
     const content = ilamsiz.service.generateOdemeEmri(await ilamsiz.getCaseData()).content;
-    const block = content.slice(content.indexOf('1. Kimliksiz Borçlu'), content.indexOf('ALACAGIN TUTARI'));
+    const block = content.slice(content.indexOf('1. Kimliksiz Borçlu'), content.indexOf('ALACAĞIN TUTARI'));
     expect(block.split('\n').slice(1).filter((l) => l.trim().length === 0 && l.length > 0)).toEqual([]);
   });
 
@@ -428,7 +429,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
     };
     const audit = { log: jest.fn(async () => undefined) };
     const { service } = buildService(
-      { type: 'CHECK', claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
+      { type: 'CHECK', interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
       { artifact, audit, instruments: [CEK_INSTRUMENT] },
     );
     const result = await service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
@@ -472,14 +473,14 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
       create: jest.fn(async () => { throw p2002; }),
     };
     const audit = { log: jest.fn(async () => undefined) };
-    const a = buildService({}, { artifact: raced, audit });
+    const a = buildService({ principalAmount: 777.43 }, { artifact: raced, audit });
     const first = await a.service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
     expect(first.buffer.length).toBeGreaterThan(0);
     expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ entityType: 'DocumentArtifact', entityId: 'art-raced' }));
 
     const failing = { findFirst: jest.fn(async () => null), create: jest.fn(async () => { throw new Error('db down'); }) };
     const audit2 = { log: jest.fn(async () => undefined) };
-    const b = buildService({}, { artifact: failing, audit: audit2 });
+    const b = buildService({ principalAmount: 777.43 }, { artifact: failing, audit: audit2 });
     const second = await b.service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
     expect(second.buffer.length).toBeGreaterThan(0);
     expect(audit2.log).toHaveBeenCalledWith(expect.objectContaining({ entityType: 'Case', entityId: 'case-1' }));
@@ -510,7 +511,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
   });
 
   it('istemci yolu normalize edilmiş TASLAK veriyle üretir; dosya-bazlı yol TASLAK değildir', async () => {
-    const { service } = buildService();
+    const { service } = buildService({ principalAmount: 777.43 });
     const spy = jest.spyOn(service as any, 'generateTakipTalebiWordFormatted').mockResolvedValue(Buffer.from('docx'));
     const base = {
       fileNumber: '2026/1', filingDate: '2026-01-01', executionOffice: { name: 'Ankara', city: 'Ankara' },
@@ -518,7 +519,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
       debtors: [{ type: 'INDIVIDUAL', name: 'Borçlu', address: 'A' }],
       claimItems: [{ type: 'PRINCIPAL', description: 'Asıl', amount: 100, currency: 'TRY' }, { type: 'COMPENSATION', description: '', amount: 10, currency: 'TRY' }],
       totals: { principal: 1, interest: 0, fees: 0, total: 1, currency: 'TRY' },
-      interestInfo: { type: 'YASAL', description: '', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
+      interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
     } as unknown as TemplateData;
     await service.generateTakipTalebiWord(base);
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({
@@ -545,7 +546,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
         { type: 'COMPENSATION', description: '', amount: 9999, currency: 'TRY' },
       ],
       totals: { principal: 1, interest: 0, fees: 1, total: 2, currency: 'TRY' },
-      interestInfo: { type: 'YASAL', description: '', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
+      interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda', variableRate: true }, caseType: 'KAMBIYO', subCategory: 'CEK', executionPath: 'HACIZ',
     };
     const previewInput = {
       instruments: [{ amount: 10000.1, currency: 'TRY', isBounced: true, bounceDate: '2026-09-01' }],

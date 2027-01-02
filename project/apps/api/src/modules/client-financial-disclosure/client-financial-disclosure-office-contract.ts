@@ -147,6 +147,12 @@ export interface OfficeDisclosureDetail extends OfficeDisclosureSummary {
   readonly clientInactive?: true;
   /** OFF/OD-11: onaylar ayrı kişilerden gelmediği için bu sürüm gönderilemez. Yalnız doğruyken bulunur; kişi bilgisi taşımaz. */
   readonly samePersonApproval?: true;
+  /** R06 / S34: taraflardan birinin kişi kartı ya da tek geçerli TCKN'si yok; kart tamamlanana dek gönderilemez. Kişi bilgisi taşımaz. */
+  readonly approvalIdentityUnproven?: true;
+  /** Soru 51 (B): ikinci mali yetkili yok ya da onayı verenin mali yetkisi artık yok; sürüm onaylanamaz / gönderilemez. Kişi bilgisi taşımaz. */
+  readonly financeAuthorityBlock?: 'SECOND_APPROVER_MISSING' | 'APPROVAL_SUPERSEDED';
+  /** S34 (A): iki onaydan hiçbiri stajyer olmayan etkin avukattan gelmiyor; sürüm gönderilemez. Yalnız doğruyken bulunur; kişi bilgisi taşımaz. */
+  readonly approvalLawyerMissing?: true;
   /** F09 K1 — kapatılacak bir gönderim yoksa (hiç gönderilmemiş, yayımlanmış, iptal edilmiş) `null`. */
   readonly sendClosure: OfficeDisclosureSendClosure | null;
   /**

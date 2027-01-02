@@ -92,7 +92,7 @@ export class ResponsibilityHistoryService {
       horizon: {
         note:
           filtered.length === 0
-            ? "Bu dosya için (verilen aralıkta) kayıtlı sorumluluk değişimi yok veya enstrümantasyon ufku öncesi."
+            ? "Bu dosya için (verilen aralıkta) kayıtlı sorumluluk değişimi yok; daha eski değişiklikler kayda geçmemiş olabilir."
             : undefined,
       },
     };
@@ -177,7 +177,7 @@ export class ResponsibilityHistoryService {
       const ov = e.oldValues as any;
       const makesResponsible = nv?.isResponsible === true;
       const removesResponsible = (e.action === "DELETE" && ov?.isResponsible === true) || nv?.isResponsible === false;
-      const inferredNote = m.reliable ? undefined : "caseId canlı junction'dan çıkarıldı (geçmişe kesin değil).";
+      const inferredNote = m.reliable ? undefined : "dosyanın bugünkü avukat kaydından çıkarıldı; o tarih için kesin değildir.";
 
       if (makesResponsible) {
         const lid = nv?.lawyerId ?? lawyerByCl.get(e.entityId as string) ?? m.lawyerId ?? null;

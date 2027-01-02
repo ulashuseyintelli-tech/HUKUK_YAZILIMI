@@ -55,6 +55,8 @@ export const DUE_HIGH_IMPACT_FIELDS = [
   'noInterestReason',
   'interestStartDate',
   'interestEndDate',
+  'attorneyFeeBasis',
+  'commissionBasis',
 ] as const;
 
 export type DueHighImpactField = (typeof DUE_HIGH_IMPACT_FIELDS)[number];
@@ -71,6 +73,8 @@ const FIELD_LABELS: Record<DueHighImpactField, string> = {
   noInterestReason: 'faizsizlik gerekçesi',
   interestStartDate: 'faiz başlangıç tarihi',
   interestEndDate: 'faiz bitiş tarihi',
+  attorneyFeeBasis: 'vekâlet ücretinin dayanağı',
+  commissionBasis: 'komisyonun dayanağı',
 };
 
 /** Kullanıcıya gösterilen, yinelenmeyen alan adları ("tutar, vade tarihi"). */
@@ -89,6 +93,8 @@ export interface DueRowForCanonicalGuard {
   readonly interestRate: unknown;
   readonly interestStartDate: Date | null;
   readonly interestEndDate: Date | null;
+  /** false: satır "faiz işlemez" kayıtlı. */
+  readonly accruesInterest?: boolean;
   readonly sortOrder: number;
 }
 
@@ -108,6 +114,8 @@ export interface BoundClaimItemForCanonicalGuard {
   readonly interestEndDate: Date | null;
   readonly interestAccrualStatus: string;
   readonly noInterestReason: string | null;
+  readonly attorneyFeeBasis?: string | null;
+  readonly commissionBasis?: string | null;
 }
 
 /** `normalizeDueInterestForWrite` çıktısının Due'ya yazılacak faiz üçlüsü (yalnız istek faiz alanı taşıyorsa dolu). */
@@ -115,6 +123,7 @@ export interface DueNormalizedInterestWrite {
   readonly interestTypeCode?: string | null;
   readonly interestType?: string | null;
   readonly interestRate?: number | null;
+  readonly accruesInterest?: boolean;
 }
 
 export interface DueCanonicalUpdatePlan {
@@ -222,6 +231,10 @@ export function planDueCanonicalUpdate(input: {
   if (has(request, 'noInterestReason')) {
     check('noInterestReason', false, sameText(request.noInterestReason?.trim() || null, claimItem.noInterestReason));
   }
+  // Dayanak alanları da Due'da saklanmaz; farklı değer sessizce yok sayılmaz.
+  for (const field of ['attorneyFeeBasis', 'commissionBasis'] as const) {
+    if (has(request, field)) check(field, false, sameText(request[field], claimItem[field]));
+  }
   // Boş faiz tarihi "gönderilmedi" sayılır (mevcut yazım kuralı: Due ucu faiz tarihini boşaltamaz).
   if (has(request, 'interestStartDate') && request.interestStartDate) {
     check(
@@ -290,6 +303,9 @@ export function planDueOnlyEffectiveChange(input: {
     }
     if (has(normalizedInterest, 'interestRate') && !sameDecimal(normalizedInterest.interestRate, due.interestRate)) {
       fields.add('interestRate');
+    }
+    if (has(normalizedInterest, 'accruesInterest') && normalizedInterest.accruesInterest !== (due.accruesInterest ?? true)) {
+      fields.add('interestAccrualStatus');
     }
     if (has(request, 'interestStartDate') && request.interestStartDate && !sameInstant(request.interestStartDate, due.interestStartDate)) {
       fields.add('interestStartDate');
@@ -438,7 +454,7 @@ export class DueBoundClaimItemClosedException extends ConflictException {
       message:
         `Bu dosya kalemine bağlı alacak kalemi ${label} durumda; kapalı kalemin bilgisi bu pencereden de alacak kalemi ` +
         `ekranından da değiştirilemez.` +
-        (claimItemStatus === 'CANCELLED' ? ' Kalem iptal edildiği için bu dosya kalemi silinebilir.' : '') +
+        (claimItemStatus === 'CANCELLED' ? ' Kalem iptal edildi; dosyada mali hareket yoksa bu dosya kalemi silinebilir.' : '') +
         ` ${NOTHING_CHANGED}`,
       claimItemId,
       claimItemStatus,

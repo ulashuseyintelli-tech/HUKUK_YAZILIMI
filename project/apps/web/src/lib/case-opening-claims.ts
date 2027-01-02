@@ -7,11 +7,14 @@
 //  - Ön seçili değer YOKTUR. Yazılım ilamdan, borçlu rolünden ya da borçlu sayısından sonuç çıkarmaz; girilmeyen bilgi
 //    gönderilmez ve "belirlenmedi" kalır.
 //  - Vekâlet ücreti kaynağı ve ilam bilgisi açılışta kaleme yazılır. "Faiz işler" beyanı ve sorumluluk seçimi kaleme
-//    YAZILMAZ; dosya oluşturulduktan sonra ikinci kişinin onayına gider ve onaylanana kadar hesaba girmez.
+//    YAZILMAZ; sözleşme oranının dönemleriyle birlikte dosya oluşturulduktan sonra ikinci kişinin onayına gider ve onaylanana kadar hesaba girmez.
 //  - İstemci pay / tavan HESAPLAMAZ ve doğrulama kuralı tanımlamaz: önizleme ve girdi hataları sunucudan gelir.
 //  - Alan anlamları sonradan düzenlemeyle aynıdır (etiketler `claim-item-labels.ts`; kodlar API şemasıyla aynı).
 
 import type { AttorneyFeeBasis, InterestStartDateProvenanceCode } from "@/components/claim-item/claim-item-labels";
+import { ttk1530FormOf, ttk1530Terms, type StoredTtk1530Terms, type Ttk1530Form } from "@/components/claim-item/Ttk1530Fields";
+import { parseRateRows, sourceMissing, type ClaimRateRow, type RateRowForm } from "@/lib/claim-rate-records";
+import { isUserRateInterestType } from "@/lib/interest-type-resolver";
 import { ATTORNEY_FEE_BASIS_LABELS, OPENING_LIABILITY_KIND_LABELS, PROVENANCE_WITHOUT_START_DATE } from "@/components/claim-item/claim-item-labels";
 
 export type OpeningLiabilityMode = "JOINT_AND_SEVERAL" | "PROPORTIONAL" | "CAPPED";
@@ -42,6 +45,8 @@ export interface OpeningClaimDeclaration {
   faizIsler: boolean;
   faizBaslangic: string;
   faizDayanak: "" | InterestStartDateProvenanceCode;
+  /** İlam bu kaleme yasal faizden başka tür yazıyorsa hükümdeki yeri. */
+  ilamFaizKaynagi?: string;
   sorumluluk: OpeningLiabilityForm;
 }
 
@@ -82,6 +87,7 @@ export function normalizeOpeningClaimDeclaration(value: unknown): OpeningClaimDe
     faizIsler: raw.faizIsler === true,
     faizBaslangic: text(raw.faizBaslangic),
     faizDayanak: text(raw.faizDayanak) as OpeningClaimDeclaration["faizDayanak"],
+    ...(text(raw.ilamFaizKaynagi) ? { ilamFaizKaynagi: text(raw.ilamFaizKaynagi) } : {}),
     sorumluluk: {
       mode: mode === "JOINT_AND_SEVERAL" || mode === "PROPORTIONAL" || mode === "CAPPED" ? mode : "",
       shareKind: shareKind === "EQUAL" || shareKind === "PERCENT" ? shareKind : "",
@@ -100,6 +106,32 @@ const ATTORNEY_FEE_KINDS = new Set(["VEKALET_UCRETI", "ILAM_VEKALET_UCRETI"]);
 const ILAM_SOURCED_ANCILLARY_KINDS = new Set(["VEKALET_UCRETI", "YARGILAMA_GIDERI", "ISLEMIS_FAIZ", "MASRAF", "HARC", "CEZAI_SART", "DIGER_FERI"]);
 /** Faiz girişi olmayan kalem türü (işlemiş faiz kaleminin kendisi). */
 const NO_INTEREST_INPUT_KINDS = new Set(["ISLEMIS_FAIZ", "ILAM_ISLEMIS_FAIZ"]);
+
+export const JUDGMENT_FEE_INTEREST_CHOICE_MESSAGE =
+  'İlamda hükmedilen vekâlet ücretinde faiz seçimi yapılmamış. Kalemi açın: açılış beyanında "Faiz işler" ve dayanağını seçin ya da "Uygulanacak Faiz" alanında "Faiz Yok" seçip gerekçesini yazın.';
+
+/** H-04: ilamda hükmedilen vekâlet ücretinde faizin işleyip işlemeyeceğini kullanıcı seçer; seçilmeden kalem açılışa girmez. */
+export function judgmentFeeInterestUnchosen(item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; faizsizGerekce?: unknown; __legacyDue?: unknown } | null | undefined): boolean {
+  if (!item || item.__legacyDue || !isAttorneyFeeKind(item.kalemTuru)) return false;
+  // Büro tercihi ilam vekâlet ücretinde kullanıcının seçimi sayılmaz
+  if (item.takipOncesiFaiz === "YOK" && item.faizsizGerekce !== OFFICE_NO_INTEREST_REASON) return false;
+  const judgment = item.kalemTuru === "ILAM_VEKALET_UCRETI" || declaredFromJudgment(item.acilisBeyani);
+  return judgment && !normalizeOpeningClaimDeclaration(item.acilisBeyani).faizIsler;
+}
+
+/** Sunucudaki `OFFICE_NO_INTEREST_REASON` ile aynı metin. */
+export const OFFICE_NO_INTEREST_REASON = "Büro tercihi: takip masrafı, icra vekâlet ücreti ve tahsil harcı varsayılan olarak faizsiz gelir.";
+export const OFFICE_NO_INTEREST_NOTE = "Büro tercihi: bu kalem faizsiz gelir. Kanun hükmü değildir; faiz istenecekse türü ve gerekçesini siz seçin.";
+const OFFICE_NO_INTEREST_KINDS = new Set(["MASRAF", "HARC", "VEKALET_UCRETI"]);
+
+const declaredFromJudgment = (acilisBeyani: unknown): boolean => {
+  const declaration = normalizeOpeningClaimDeclaration(acilisBeyani);
+  return declaration.vekaletUcretiKaynagi === "JUDGMENT_AWARDED" || (declaration.ilamKaynakli && !declaration.vekaletUcretiKaynagi);
+};
+
+/** S24: kalem büro tercihiyle faizsiz mi gelir. İlamda hükmedilen vekâlet ücreti ayrı değerlendirilir. */
+export const officeNoInterestApplies = (kalemTuru: unknown, acilisBeyani: unknown): boolean =>
+  typeof kalemTuru === "string" && OFFICE_NO_INTEREST_KINDS.has(kalemTuru) && !(isAttorneyFeeKind(kalemTuru) && declaredFromJudgment(acilisBeyani));
 
 export const isAttorneyFeeKind = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && ATTORNEY_FEE_KINDS.has(kalemTuru);
 export const canMarkIlamSourced = (kalemTuru: unknown): boolean => typeof kalemTuru === "string" && ILAM_SOURCED_ANCILLARY_KINDS.has(kalemTuru);
@@ -131,6 +163,21 @@ export interface OpeningInterestAccrualDraft {
 export interface OpeningDueDeclaration {
   interestAccrual?: OpeningInterestAccrualDraft;
   liabilitySelection?: OpeningLiabilitySelectionDraft;
+  rateSchedule?: ClaimRateRow[];
+  /** Yazılan oran dönemleri hatalı: gönderim bu nedenle durur, dönem sessizce düşmez. */
+  rateScheduleError?: string;
+  /** TTK 1530 koşulları ya da ilamın faiz türünü yazdığı yer; eksik yazılmışsa gönderim durur. */
+  interestCondition?: OpeningInterestConditionDraft;
+  interestConditionError?: string;
+}
+
+export type OpeningInterestConditionDraft = { ttk1530Terms: StoredTtk1530Terms } | { judgmentInterestSource: string };
+
+/** İlam vekâlet ücreti ya da yargılama giderinde yasal faizden başka tür istendi mi; istendiyse hükümdeki yer sorulur. */
+export function asksJudgmentInterestSource(item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; currency?: unknown }): boolean {
+  const declaration = normalizeOpeningClaimDeclaration(item.acilisBeyani);
+  const judgmentFee = item.kalemTuru === "YARGILAMA_GIDERI" || (isAttorneyFeeKind(item.kalemTuru) && declaration.vekaletUcretiKaynagi === "JUDGMENT_AWARDED");
+  return judgmentFee && declaration.faizIsler && (item.currency || "TRY") === "TRY" && Boolean(item.takipOncesiFaiz) && item.takipOncesiFaiz !== "YOK" && item.takipOncesiFaiz !== "YASAL";
 }
 
 export interface OpeningDueFields {
@@ -159,7 +206,7 @@ const decimalText = (value: string): string => value.trim().replace(",", ".");
  * `interestIsNone`: kalemde "faiz yok" seçili mi (faizsiz kalemde "faiz işler" beyanı gönderilmez).
  */
 export function buildOpeningDueFields(
-  item: { kalemTuru?: unknown; acilisBeyani?: unknown; ilamBilgileri?: { mahkemeAdi?: string; esasNo?: string; kararNo?: string; ilamTarihi?: string; kesinlesmeTarihi?: string } | null },
+  item: { kalemTuru?: unknown; acilisBeyani?: unknown; takipOncesiFaiz?: unknown; takipSonrasiFaiz?: unknown; currency?: unknown; oranCizelgesi?: RateRowForm[] | null; ttk1530?: Ttk1530Form | null; ilamBilgileri?: { mahkemeAdi?: string; esasNo?: string; kararNo?: string; ilamTarihi?: string; kesinlesmeTarihi?: string } | null },
   context: { debtorIds: readonly string[]; interestIsNone: boolean },
 ): OpeningDueFields {
   const declaration = normalizeOpeningClaimDeclaration(item?.acilisBeyani);
@@ -215,7 +262,21 @@ export function buildOpeningDueFields(
       ...(liability.basisNote.trim() ? { basisNote: liability.basisNote.trim() } : {}),
     };
   }
-  if (opening.interestAccrual || opening.liabilitySelection) out.opening = opening;
+  if (item?.oranCizelgesi?.length && !context.interestIsNone && [item.takipOncesiFaiz, item.takipSonrasiFaiz].some((tur) => isUserRateInterestType(tur as string))) {
+    const parsed = parseRateRows(item.oranCizelgesi, typeof item.currency === "string" && item.currency ? item.currency : "TRY");
+    if ("error" in parsed) opening.rateScheduleError = parsed.error;
+    else opening.rateSchedule = parsed.rows;
+  }
+  // Hiç doldurulmamış koşul gönderilmez (hesap koşul yazılana kadar durur); yarım doldurulan sessizce düşmez.
+  if (item?.takipOncesiFaiz === "TTK_1530" && item.ttk1530 && JSON.stringify(item.ttk1530) !== JSON.stringify(ttk1530FormOf())) {
+    const terms = ttk1530Terms(item.ttk1530);
+    if (typeof terms === "string") opening.interestConditionError = terms;
+    else opening.interestCondition = { ttk1530Terms: terms };
+  } else if (asksJudgmentInterestSource(item) && declaration.ilamFaizKaynagi?.trim()) {
+    if (sourceMissing(declaration.ilamFaizKaynagi)) opening.interestConditionError = "Hükümdeki yeri en az üç karakterle yazın.";
+    else opening.interestCondition = { judgmentInterestSource: declaration.ilamFaizKaynagi.trim() };
+  }
+  if (Object.keys(opening).length > 0) out.opening = opening;
   return out;
 }
 
@@ -280,6 +341,8 @@ export function listedItemOpeningChips(
 export interface OpeningClaimDeclarationsPayload {
   interestAccruals?: Array<{ dueIndex: number } & OpeningInterestAccrualDraft>;
   liabilitySelections?: Array<{ dueIndex: number } & OpeningLiabilitySelectionDraft>;
+  rateSchedules?: Array<{ dueIndex: number; rows: ClaimRateRow[] }>;
+  interestConditions?: Array<{ dueIndex: number } & OpeningInterestConditionDraft>;
 }
 
 /**
@@ -292,17 +355,32 @@ export function buildOpeningClaimRequests(
 ): OpeningClaimDeclarationsPayload | null {
   const interestAccruals: NonNullable<OpeningClaimDeclarationsPayload["interestAccruals"]> = [];
   const liabilitySelections: NonNullable<OpeningClaimDeclarationsPayload["liabilitySelections"]> = [];
+  const rateSchedules: NonNullable<OpeningClaimDeclarationsPayload["rateSchedules"]> = [];
+  const interestConditions: NonNullable<OpeningClaimDeclarationsPayload["interestConditions"]> = [];
   dues
     .filter((due) => due.amount && Number.parseFloat(String(due.amount)) > 0)
     .forEach((due, dueIndex) => {
       if (due.opening?.interestAccrual) interestAccruals.push({ dueIndex, ...due.opening.interestAccrual });
+      if (due.opening?.rateSchedule) rateSchedules.push({ dueIndex, rows: due.opening.rateSchedule });
+      if (due.opening?.interestCondition) interestConditions.push({ dueIndex, ...due.opening.interestCondition });
       if (due.opening?.liabilitySelection) liabilitySelections.push({ dueIndex, ...due.opening.liabilitySelection });
     });
-  if (interestAccruals.length === 0 && liabilitySelections.length === 0) return null;
+  if (interestAccruals.length === 0 && liabilitySelections.length === 0 && rateSchedules.length === 0 && interestConditions.length === 0) return null;
   return {
     ...(interestAccruals.length > 0 ? { interestAccruals } : {}),
     ...(liabilitySelections.length > 0 ? { liabilitySelections } : {}),
+    ...(rateSchedules.length > 0 ? { rateSchedules } : {}),
+    ...(interestConditions.length > 0 ? { interestConditions } : {}),
   };
+}
+
+/** Hatalı yazılmış oran dönemi ya da eksik faiz koşulu varsa kalem sırasıyla nedeni; yoksa null. */
+export function openingRateScheduleError(dues: ReadonlyArray<{ amount?: string | number; opening?: OpeningDueDeclaration }>): string | null {
+  const sent = dues.filter((due) => due.amount && Number.parseFloat(String(due.amount)) > 0);
+  const index = sent.findIndex((due) => due.opening?.rateScheduleError || due.opening?.interestConditionError);
+  if (index < 0) return null;
+  const { rateScheduleError, interestConditionError } = sent[index].opening!;
+  return rateScheduleError ? `${index + 1}. kalemin oran dönemleri: ${rateScheduleError}` : `${index + 1}. kalemin faiz koşulları: ${interestConditionError}`;
 }
 
 // ── Sunucu yanıtları ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -328,6 +406,8 @@ export interface OpeningClaimPreviewDTO {
       /** Kalem asıl alacak sınıfında mı (sunucu sınıflar). Asıl alacakta faiz hesabı faiz durumu alanına bağlı değildir. */
       anaparaKalemi?: boolean;
       onayBekleyecekBeyan: { durum: "ACCRUES"; faizTuruKodu: string | null; baslangic: string | null; dayanak: string } | null;
+      onayBekleyecekOranlar?: ClaimRateRow[];
+      onayBekleyecekKosul?: "TTK_1530" | "ILAM_FAIZI";
     };
     sorumluluk: {
       acilisTuru: "BELIRLENMEDI";
@@ -348,6 +428,8 @@ export interface OpeningClaimPreviewDTO {
   }>;
   onayaGidecekFaizBeyaniSayisi: number;
   onayaGidecekSorumlulukSecimiSayisi: number;
+  onayaGidecekOranCizelgesiSayisi?: number;
+  onayaGidecekFaizKosuluSayisi?: number;
   hatalar: OpeningClaimPreviewErrorDTO[];
   uygulanabilir: boolean;
   onizlemeOzeti: string;
@@ -360,6 +442,8 @@ export interface OpeningClaimRequestsOutcomeDTO {
   previewHash: string;
   faizBeyanlari: Array<{ dueIndex: number; claimItemId: string | null; status: "REQUESTED" | "REJECTED" | "SKIPPED"; approvalRequestId?: string; errorCode?: string; message?: string }>;
   sorumlulukSecimi: { status: "REQUESTED" | "REJECTED" | "SKIPPED"; kalemSayisi: number; approvalRequestId?: string; errorCode?: string; message?: string } | null;
+  oranCizelgeleri?: Array<{ dueIndex: number; claimItemId: string | null; status: "REQUESTED"; approvalRequestId?: string }>;
+  faizKosullari?: Array<{ dueIndex: number; claimItemId: string | null; status: "REQUESTED"; approvalRequestId?: string }>;
   tamami: boolean;
   onaySirasiNotu: string | null;
   aciklama: string;
@@ -376,6 +460,8 @@ export function describeOpeningClaimRequestsOutcome(outcome: OpeningClaimRequest
   const requestedInterest = outcome.faizBeyanlari.filter((row) => row.status === "REQUESTED").length;
   const failedInterest = outcome.faizBeyanlari.filter((row) => row.status !== "REQUESTED");
   if (requestedInterest > 0) lines.push(`${requestedInterest} kalem için "faiz işler" beyanı onaya gönderildi.`);
+  if (outcome.oranCizelgeleri?.length) lines.push(`${outcome.oranCizelgeleri.length} kalemin oran dönemleri onaya gönderildi; onaylanana kadar hesap kalemin tek oranıyla yapılır.`);
+  if (outcome.faizKosullari?.length) lines.push(`${outcome.faizKosullari.length} kalemin faiz koşulları onaya gönderildi; onaylanana kadar o kalemin faizi hesaplanmaz.`);
   if (outcome.sorumlulukSecimi?.status === "REQUESTED") {
     lines.push(`${outcome.sorumlulukSecimi.kalemSayisi} kalem için borçlu sorumluluğu seçimi onaya gönderildi.`);
   }

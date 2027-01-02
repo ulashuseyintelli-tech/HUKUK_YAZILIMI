@@ -21,6 +21,7 @@ vi.mock('@/lib/api/client-statement', async (importOriginal) => {
       get: vi.fn(),
       createClientLevel: vi.fn(),
       supersede: vi.fn(),
+      reopenMonthlyDelivery: vi.fn(),
     },
   };
 });
@@ -30,6 +31,7 @@ const api = clientStatementApi as unknown as {
   get: ReturnType<typeof vi.fn>;
   createClientLevel: ReturnType<typeof vi.fn>;
   supersede: ReturnType<typeof vi.fn>;
+  reopenMonthlyDelivery: ReturnType<typeof vi.fn>;
 };
 
 const CASES = [{ caseId: 'caseX', caseNumber: '2026/1' }];
@@ -59,6 +61,7 @@ function renderSection() {
 describe('Y-55 — ekstre satır adı', () => {
   it('masraf tahsilatının geri alınması kendi adıyla yazılır; diğer düzeltme kaydı teknik kodla görünmez', () => {
     expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'ExpensePaymentReversal' })).toBe('Masraf Tahsilatı Geri Alındı');
+    expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'ClientPayoutRefund' })).toBe('Müvekkil Ödemeyi İade Etti');
     expect(clientStatementLineLabel({ lineType: 'ADJUST', refType: 'BalanceLedger' })).toBe('Düzeltme Kaydı');
     expect(clientStatementLineLabel({ lineType: 'CLIENT_PAYMENT', refType: 'ExpensePayment' })).toBe('Masraf Tahsil Edildi');
   });
@@ -133,5 +136,34 @@ describe('ClientLevelStatementSection (Faz B-2)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Genel Ekstre Oluştur/ }));
     fireEvent.click(await screen.findByRole('button', { name: /^Oluştur$/ }));
     expect(await screen.findByText(/zaten aktif bir genel ekstre var/i)).toBeInTheDocument();
+  });
+});
+
+describe('S34 (A) — aylık ekstrenin avukat onayı müvekkil sayfasında', () => {
+  beforeEach(() => { vi.clearAllMocks(); api.get.mockResolvedValue(STMT_WITH_LINES); });
+
+  it('bekleyen ekstre işaretlidir; içeriği görülüp onaylanmadan gönderilmez, ret nedeni yazılır', async () => {
+    api.listByClient.mockResolvedValue([{ ...STMT, awaitingApproval: true }]);
+    api.reopenMonthlyDelivery.mockRejectedValueOnce(Object.assign(new Error('x'), { status: 403, body: { message: 'Bu müvekkil için yetkiniz yok.' } }))
+      .mockResolvedValueOnce({ enabled: true, target: { outcome: 'DELIVERED' } });
+    renderSection();
+    expect(await screen.findByText('Avukat onayı bekliyor, gönderilmedi')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Onayla ve gönder' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Görüntüle/ }));
+    const send = await screen.findByRole('button', { name: 'Onayla ve gönder' });
+    fireEvent.click(send); expect(api.reopenMonthlyDelivery).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(send);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Bu müvekkil için yetkiniz yok.');
+    fireEvent.click(send);
+    expect(await screen.findByText('Sağlayıcı kabulü kaydedildi.')).toBeInTheDocument();
+    expect(api.reopenMonthlyDelivery.mock.calls).toEqual([['cl-1', true], ['cl-1', true]]);
+  });
+
+  it('onay beklemeyen ekstrede gönderme düğmesi çıkmaz', async () => {
+    api.listByClient.mockResolvedValue([STMT]);
+    renderSection();
+    fireEvent.click(await screen.findByRole('button', { name: /Görüntüle/ }));
+    await screen.findByText('Masraf Tahsil Edildi');
+    expect(screen.queryByRole('button', { name: 'Onayla ve gönder' })).not.toBeInTheDocument();
   });
 });

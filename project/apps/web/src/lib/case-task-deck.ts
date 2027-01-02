@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /**
  * F03-B2 (OFP-02; owner kararı K2-a, 25.11.2026) — dosyaya bağlı Task satırı → Operasyon Masası "Yapılacaklar" görevi.
@@ -64,8 +64,6 @@ const DECK_STATUS: Record<string, CaseDeckTask["status"]> = {
 
 /** Kontrolde bekleyen görev doğrudan tamamlanamaz. Gerekçeli iptal ayrı bir yetkidir. */
 export const CASE_TASK_AWAITING_REVIEW_TEXT = "Kontrolde; karar Görevler ekranından verilir";
-/** "Kontrol gerekli" görev dosyadan tamamlanınca gösterilen bilgi (Görevler ekranıyla aynı cümle). */
-export const CASE_TASK_REVIEW_SUBMITTED_TEXT = "Görev kontrole gönderildi; onaylanınca tamamlanmış sayılır.";
 
 const DECK_PRIORITY: Record<string, CaseDeckTask["priority"]> = {
   URGENT: "HIGH",

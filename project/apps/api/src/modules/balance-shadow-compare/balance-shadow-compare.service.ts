@@ -14,12 +14,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SummaryEngineService } from '../summary-engine/summary-engine.service';
 import { CaseBalanceService, CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
+import { caseAllocationVerified, withholdUnverifiedSplit } from '../interest-engine/orchestration/collection-split-check';
+import { PrismaService } from '../../prisma/prisma.service';
 
 export type MatchStatus = 'MATCH' | 'DIVERGENT' | 'SUMMARY_ONLY' | 'ENGINE_ONLY';
 
 export interface CurrencyComparison {
   currency: string;
-  /** summary-engine sonBorc (yalnız case.currency; diğer currency'lerde null). */
+  /** summary-engine sonBorc (yalnız case.currency; diğer currency'lerde ve tahsilat ayrımı doğrulanamayınca null). */
   summarySonBorc: number | null;
   /** computeBalance totalDue (per-currency). */
   engineTotalDue: number | null;
@@ -64,6 +66,7 @@ export class BalanceShadowCompareService {
   constructor(
     private readonly summary: SummaryEngineService,
     private readonly engine: CaseBalanceService,
+    private readonly prisma: PrismaService,
   ) {}
 
   /**
@@ -78,7 +81,7 @@ export class BalanceShadowCompareService {
     let summaryCurrency: string | null = null;
     let summaryFailed = false;
     try {
-      const summaryResult = await this.summary.calculateSummary(tenantId, caseId, new Date(asOfDate));
+      const summaryResult = await this.summary.calculateStoredSummary(tenantId, caseId, new Date(asOfDate));
       summaryCurrency = summaryResult.currency ?? null;
       summarySonBorc = summaryResult.totals.sonBorc ?? null;
       summaryInterest = summaryResult.totals.takipSonrasiFaiz ?? null;
@@ -89,7 +92,11 @@ export class BalanceShadowCompareService {
     }
 
     // computeBalance (per-currency; case yok ise diagnostic, throw etmez)
-    const engineResult = await this.engine.computeCaseBalance(tenantId, caseId, asOfDate);
+    const measured = await this.engine.computeCaseBalance(tenantId, caseId, asOfDate);
+    // Soru 19-A: ayrımı doğrulanamayan dosyanın borcu öteki uçlardaki gibi burada da gösterilmez; neden `engineDiagnostics` içindedir
+    const verified = await caseAllocationVerified(this.prisma, this.engine, { tenantId, caseId });
+    const engineResult = verified ? measured : withholdUnverifiedSplit(caseId, measured);
+    if (!verified) summarySonBorc = null;
 
     // currency birleşimi: summary (case.currency) ∪ engine currency'leri
     const currencies = new Set<string>();

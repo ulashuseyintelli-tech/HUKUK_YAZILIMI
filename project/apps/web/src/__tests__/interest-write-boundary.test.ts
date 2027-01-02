@@ -3,10 +3,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   buildUiInterestWriteIntent,
+  InterestSelectionError,
   getInterestReadDisplayLabel,
   mapApiToUiInterestType,
   mapUiToApiInterestType,
 } from '../lib/interest-type-resolver';
+import { faizTuruKatalogu } from '@/test-utils/faiz-turu-katalogu';
 import { buildCreateCaseDuesPayload, formatCaseDueValidationError } from '../lib/case-due-payload';
 
 describe('PR-A2 frontend rich interest write boundary', () => {
@@ -15,6 +17,8 @@ describe('PR-A2 frontend rich interest write boundary', () => {
     ['TICARI_DEGISEN', 'COMMERCIAL_AVANS_3095_2_2', 'TICARI'],
     ['BANKA_TL', 'MEVDUAT_TL_BANKALARCA', null],
     ['KAMU_BANKA_TL', 'MEVDUAT_TL_KAMU', null],
+    ['TTK_1530', 'TTK_1530', null],
+    ['MEVDUAT_USD_KAMU', 'MEVDUAT_USD_KAMU', null],
   ] as const)('%s intentini exact variable rich code olarak kurar', (uiType, code, legacy) => {
     expect(buildUiInterestWriteIntent(uiType, 99)).toEqual({
       interestTypeCode: code,
@@ -36,6 +40,13 @@ describe('PR-A2 frontend rich interest write boundary', () => {
     });
   });
 
+  it('K-27: sunucudaki tür forma ve geri dönünce kendisi kalır (TTK 1530 avansa, USD mevduatı TL mevduata dönmez)', () => {
+    for (const { kod, formKodu } of faizTuruKatalogu.turler) {
+      expect(mapApiToUiInterestType(kod)).toBe(formKodu);
+      expect(mapUiToApiInterestType(formKodu)).toBe(kod);
+    }
+  });
+
   it('YOK niyetini omission veya YOKSUN yapmadan korur', () => {
     expect(buildUiInterestWriteIntent('YOK', null, '  sözleşmede faiz yok  ')).toEqual({
       interestTypeCode: null,
@@ -51,6 +62,16 @@ describe('PR-A2 frontend rich interest write boundary', () => {
     expect(() => buildUiInterestWriteIntent('AKDI')).toThrow(/oran/);
     expect(() => buildUiInterestWriteIntent('TICARI_SABIT', 0)).toThrow(/oran/);
     expect(() => buildUiInterestWriteIntent('YOK')).toThrow(/gerekçe/);
+  });
+
+  it('takip öncesi ve sonrası farklıysa sessizce yalnız öncesini kaydetmez; aynıysa ya da eski taslakta sonrası yoksa kaydeder', () => {
+    for (const [before, after] of [['YOK', 'YASAL'], ['YASAL', 'YOK'], ['YASAL', 'TICARI_DEGISEN'], ['AKDI', 'TICARI_SABIT']] as const) {
+      const error = (() => { try { buildUiInterestWriteIntent(before, 18.5, 'gerekçe', after); } catch (caught) { return caught; } })();
+      expect(error).toBeInstanceOf(InterestSelectionError);
+      expect((error as Error).message).toContain('farklı faiz türü');
+    }
+    expect(buildUiInterestWriteIntent('YASAL', null, '', 'YASAL').interestTypeCode).toBe('LEGAL_3095');
+    expect(buildUiInterestWriteIntent('YASAL', null, '', undefined).interestTypeCode).toBe('LEGAL_3095');
   });
 
   it('payload rich intenti ve null variable oranı düşürmez', () => {

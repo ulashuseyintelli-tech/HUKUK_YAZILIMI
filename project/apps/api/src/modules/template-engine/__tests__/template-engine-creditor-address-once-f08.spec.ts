@@ -13,6 +13,7 @@ import * as AdmZip from 'adm-zip';
 import { resolveClientAddress } from '../../client/client-address-resolver';
 import { formatCreditorAddressLine, TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { extractPdfText } from './pdf-text-extract';
+import { sentetikOran } from './sentetik-oran';
 
 const DISTRICT = 'Mavikent';
 const CITY = 'Yeşilova';
@@ -30,7 +31,7 @@ function data(creditor: { address: string; district?: string; city?: string }, o
     debtors: [{ type: 'INDIVIDUAL', name: 'Sentetik Borçlu', identityNo: '10000000146', role: 'ASIL_BORCLU', address: 'Borçlu Sok. No:3', district: 'Borçluilçe', city: 'Borçluil' }],
     claimItems: [{ type: 'PRINCIPAL', description: 'Asıl Alacak', amount: 1000, currency: 'TRY', dueDate: '2026-06-01', interestType: 'YASAL' }],
     totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' },
-    interestInfo: { type: 'YASAL', rate: 24, description: 'Yasal faiz' },
+    interestInfo: { type: 'YASAL', rate: 24, description: 'YILLIK %24,00 (YASAL) değişen oranlarda' },
     caseType: 'GENEL_ICRA',
     subCategory: 'ILAMSIZ',
     executionPath: 'HACIZ',
@@ -40,7 +41,7 @@ function data(creditor: { address: string; district?: string; city?: string }, o
 
 function buildService(caseData: TemplateData) {
   const audit: any = { logAction: jest.fn(), log: jest.fn() };
-  const service = new TemplateEngineService({} as any, { getInterestRate: jest.fn().mockReturnValue(24) } as any, audit);
+  const service = new TemplateEngineService({} as any, sentetikOran(), audit);
   jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined);
   jest.spyOn(service as any, 'getCaseData').mockResolvedValue(caseData);
   return service;

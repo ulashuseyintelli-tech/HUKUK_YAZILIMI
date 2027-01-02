@@ -197,7 +197,7 @@ describeWithDisposableDb("ServiceOccurrenceRecordedConsumerService — disposabl
     expect(snapshot!.calculationRule).toBe("IMMEDIATE_SERVICE_NO_DELAY");
     expect(snapshot!.deadlineReasonCode).toBe("DIRECT_DELIVERY");
     expect(snapshot!.legalServiceDate.toISOString().slice(0, 10)).toBe("2026-01-10");
-    expect(snapshot!.dueDate.toISOString().slice(0, 10)).toBe("2026-01-17"); // GENERAL_EXECUTION objectionDays=7
+    expect(snapshot!.dueDate.toISOString().slice(0, 10)).toBe("2026-01-19"); // GENERAL_EXECUTION objectionDays=7; 17.01 cumartesi, izleyen iş günü
     expect(snapshot!.sourceTebligatId).toBe(fx.tebligatId);
     expect(snapshot!.caseId).toBe(fx.caseId);
   });

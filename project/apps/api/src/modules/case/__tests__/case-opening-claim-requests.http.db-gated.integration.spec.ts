@@ -12,7 +12,10 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -120,12 +123,13 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     await prisma.tenant.create({ data: { id: tenantId, name: `CI ACILIS ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `CI ACILIS ${label} Büro` } });
     officeIds.add(office.id);
-    await prisma.rateSchedule.create({
+    await sentetikOranYaz(prisma, {
       data: {
+        ...SENTETIK_DOGRULAMA,
         tenantId: office.id,
         interestType: 'LEGAL_3095',
         validFrom: new Date('2025-01-01T00:00:00.000Z'),
-        validTo: null,
+        validTo: SENTETIK_ORAN_SONU,
         annualRate: ORAN,
         source: 'MANUAL',
         sourceRef: 'sentetik test orani',
@@ -162,6 +166,9 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     const approverUser = await prisma.user.create({ data: { tenantId, email: `onay-${suffix}@example.test`, name: 'Onay', surname: 'Veren', role: 'ADMIN' } });
     await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER', tckn: '20000000046' } });
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik Alacaklı ${suffix}` } });
+    // Dosyayı açan görür; onaylayan büronun mali yetki sahibidir (soru 17-B, 51-B, 61-A).
+    await grantClientFinance(prisma, tenantId, openerUser.id, client.id);
+    await appointFinanceApprovers(prisma, tenantId, approverUser.id, client.id);
     const b1 = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu Bir' } as never });
     const b2 = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu İki' } as never });
     return {
@@ -893,6 +900,61 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('OPENING_CLAIM_REQUESTS_INVALID');
     expect(await rows(f.tenantId)).toEqual(EMPTY);
+  });
+
+  it('sihirbazda yazılan oran dönemleri açılışla onaya gider; onaydan önce kaleme yazılmaz, aynı kalemin faiz beyanıyla tek taleptir', async () => {
+    const f = await fixture('oran');
+    const akdi = { ...yargilama, interestType: undefined, interestTypeCode: 'CONTRACTUAL', interestRate: 40 };
+    const donemler = [
+      { kind: 'AKDI', validFrom: '2025-01-01', validTo: '2025-12-31', annualRatePercent: 40, sourceReference: 'Sentetik sözleşme m. 5' },
+      { kind: 'AKDI', validFrom: '2026-01-01', annualRatePercent: 50.5, sourceReference: 'Sentetik ek protokol' },
+    ];
+    const requests = { interestAccruals: [faizIsler(1)], rateSchedules: [{ dueIndex: 1, rows: donemler }] };
+    const dues = [vekalet, akdi];
+    const previewed = await previewOpening(f, dues, requests);
+    expect(previewed.body).toMatchObject({ uygulanabilir: true, onayaGidecekOranCizelgesiSayisi: 1 });
+
+    // Gösterilenden farklı dönemle açılış yapılamaz
+    const degisen = { ...requests, rateSchedules: [{ dueIndex: 1, rows: [{ ...donemler[0], annualRatePercent: 41 }, donemler[1]] }] };
+    expect((await openCase(f, caseBody(f, 'O0', dues, { ...degisen, previewHash: previewed.body.onizlemeOzeti }))).body.code).toBe('OPENING_CLAIM_PREVIEW_STALE');
+    expect(await rows(f.tenantId)).toEqual(EMPTY);
+
+    const opened = await openCase(f, caseBody(f, 'O', dues, { ...requests, previewHash: previewed.body.onizlemeOzeti }));
+    expect(opened.status).toBe(201);
+    const outcome = opened.body.openingClaimRequests;
+    expect(outcome.oranCizelgeleri).toEqual([expect.objectContaining({ dueIndex: 1, status: 'REQUESTED' })]);
+    expect(outcome.faizBeyanlari[0].approvalRequestId).toBe(outcome.oranCizelgeleri[0].approvalRequestId);
+    const [pending, ...others] = await pendingRequests(f.tenantId);
+    expect(others).toEqual([]);
+    expect((pending.savedIntent as any).proposedPatch).toMatchObject({ interestAccrualStatus: 'ACCRUES', interestRateSchedule: [{ validFrom: '2025-01-01', annualRatePercent: 40 }, { validFrom: '2026-01-01', annualRatePercent: 50.5 }] });
+    const item = () => prisma.claimItem.findUniqueOrThrow({ where: { id: outcome.oranCizelgeleri[0].claimItemId } });
+    expect((await item()).interestRateSchedule).toBeNull();
+
+    await approvals.approve(pending.id, f.approver);
+    expect((await item()).interestRateSchedule).toMatchObject([{ validFrom: '2025-01-01', annualRatePercent: 40 }, { validFrom: '2026-01-01', annualRatePercent: 50.5 }]);
+  });
+
+  it('sihirbazda yazılan TTK 1530 koşulları ve ilam faiz kaynağı açılışla onaya gider; onaydan önce kaleme yazılmaz', async () => {
+    const f = await fixture('kosul');
+    const ttk = { type: 'PRINCIPAL', description: 'Sentetik mal bedeli', amount: 777.43, dueDate: '2025-02-05', interestTypeCode: 'TTK_1530', interestStartDate: '2025-02-05' };
+    const avansli = { ...yargilama, interestType: undefined, interestTypeCode: 'COMMERCIAL_AVANS_3095_2_2' };
+    const terms = { commercialEnterprises: true, creditorPerformed: true, subject: 'MAL', basis: 'FATURA', basisDate: '2025-01-05', sourceReference: 'Sentetik fatura 7' };
+    const requests = { interestAccruals: [faizIsler(1)], interestConditions: [{ dueIndex: 0, ttk1530Terms: terms }, { dueIndex: 1, judgmentInterestSource: 'Sentetik ilam hüküm 3' }] };
+    const dues = [ttk, avansli];
+    const previewed = await previewOpening(f, dues, requests);
+    expect(previewed.body).toMatchObject({ uygulanabilir: true, onayaGidecekFaizKosuluSayisi: 2 });
+    const opened = await openCase(f, caseBody(f, 'K', dues, { ...requests, previewHash: previewed.body.onizlemeOzeti }));
+    expect(opened.status).toBe(201);
+    const outcome = opened.body.openingClaimRequests;
+    expect(outcome.faizKosullari.map((row: any) => row.dueIndex)).toEqual([0, 1]);
+    expect(outcome.faizBeyanlari[0].approvalRequestId).toBe(outcome.faizKosullari[1].approvalRequestId);
+    const items = () => Promise.all(outcome.faizKosullari.map((row: any) => prisma.claimItem.findUniqueOrThrow({ where: { id: row.claimItemId } }))) as Promise<any[]>;
+    expect((await items()).map((item) => [item.ttk1530Terms, item.judgmentInterestSource])).toEqual([[null, null], [null, null]]);
+
+    for (const request of await pendingRequests(f.tenantId)) await approvals.approve(request.id, f.approver);
+    const [first, second] = await items();
+    expect(first.ttk1530Terms).toEqual(terms);
+    expect(second).toMatchObject({ judgmentInterestSource: 'Sentetik ilam hüküm 3', interestAccrualStatus: 'ACCRUES' });
   });
 
   it('seçim bayrağı kapalı: seçim içeren açılış 409 ve hiçbir kayıt yok; yalnız faiz beyanı içeren açılış çalışır', async () => {

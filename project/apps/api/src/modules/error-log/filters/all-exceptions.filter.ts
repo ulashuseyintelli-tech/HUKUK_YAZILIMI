@@ -4,7 +4,7 @@
 //  - NOISE EXCLUSION: yalnız status>=500 (sunucu hatası) ErrorLog'a yazılır; 400/404/401/403/validation HARİÇ.
 //  - FLOOD GUARD: aynı fingerprint penceresinde tekrar → DB write bastırılır (ŞEMA YOK; metadata.fingerprint).
 //  - LOGGING ISOLATION: loglama hattındaki HİÇBİR hata asıl HTTP yanıtını bozmaz (fire-and-forget + try/catch).
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from "@nestjs/common";
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger, PayloadTooLargeException } from "@nestjs/common";
 import { ErrorLogService } from "../error-log.service";
 import { ErrorFloodGuard } from "../internal/error-flood-guard";
 import { computeFingerprint } from "../internal/error-fingerprint";
@@ -28,7 +28,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     // F03 kısıtlı profil: veritabanı rolünün reddi sunucu hatası değildir; açık 403 döner.
     const refusal = roleRefusal(thrown);
-    const exception = refusal === null ? thrown : roleRefusedException();
+    const exception = refusal !== null ? roleRefusedException()
+      // Gövde okuyucusunun boyut reddi HttpException değildir; sunucu hatası sayılmaz.
+      : (thrown as { type?: unknown } | null)?.type === "entity.too.large" ? new PayloadTooLargeException("Gönderilen bilgi izin verilen boyutu aşıyor.")
+      : thrown;
     if (refusal !== null && this.floodGuard.shouldPersist(`F03_ROLE_DENIED|${refusal}`)) {
       this.fallback.warn(`F03_ROLE_DENIED ${req?.method ?? ""} ${redactPii(req?.url) ?? ""}: ${refusal}`);
     }

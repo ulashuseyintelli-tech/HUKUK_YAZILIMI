@@ -47,13 +47,18 @@ describe("Masraf dağıtım kararı bekleyenler", () => {
   });
 
   it("kullanıcının karar verebileceği satır ile veremeyeceği satır ayrılır; bağımsız onaycısı olmayan talep yazılır", async () => {
-    get.mockResolvedValue(yanit([satir(1), satir(2, { canDecide: false }), satir(3, { canDecide: false, independentApproverCount: 0 }), satir(4, { canDecide: undefined })]));
+    get.mockResolvedValue(yanit([satir(1), satir(2, { canDecide: false }), satir(3, { canDecide: false, independentApproverCount: 0 }), satir(4, { canDecide: undefined }),
+      satir(5, { canDecide: false, independentApproverCount: null, requesterIdentityUnproven: true }),
+      satir(6, { canDecide: false, independentApproverCount: 0, secondFinanceApproverMissing: true })]));
     render(<PendingDistributionDecisions />);
     const links = await screen.findAllByRole("link");
     expect(links[0]).toHaveTextContent("Kararınızı bekliyor");
     for (const link of links.slice(1)) expect(link).not.toHaveTextContent("Kararınızı bekliyor");
     expect(links[1]).toHaveTextContent("Başka bir onaycının kararını bekliyor");
     expect(links[2]).toHaveTextContent("Uygun bağımsız onaycı yok");
+    expect(links[4]).toHaveTextContent("talebi oluşturanın kişi kartı ya da kartında geçerli TCKN yok"); // R06 / S34
+    expect(links[4]).not.toHaveTextContent("Başka bir onaycının");
+    expect(links[5]).toHaveTextContent("İkinci mali yetkili henüz belirlenmedi"); // Soru 51 (B)
   });
 
   it("bekleyen yoksa bunu yazar", async () => {

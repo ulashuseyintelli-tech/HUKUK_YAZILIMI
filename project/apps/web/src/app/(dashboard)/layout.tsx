@@ -56,7 +56,8 @@ export default function DashboardLayout({
       {/* Mobilde sidebar yok, sm ve üstünde sidebar padding'i */}
       <div className="pl-0 sm:pl-56 md:pl-60 lg:pl-64 h-screen flex flex-col transition-all duration-300">
         <Header />
-        <main className="flex-1 p-3 sm:p-4 md:p-6 overflow-auto scrollbar-hide"><OverdueReviewAlerts />{children}</main>
+        {/* Telefonda alt boşluk: sağ alttaki "Hızlı İşlemler" düğmesi sayfanın son satırındaki düğmeleri örtmez. */}
+        <main className="flex-1 p-3 pb-24 sm:p-4 md:p-6 overflow-auto scroll-pb-24 scrollbar-hide"><OverdueReviewAlerts />{children}</main>
       </div>
     </div>
   );

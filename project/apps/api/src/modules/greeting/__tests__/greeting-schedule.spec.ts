@@ -39,8 +39,8 @@ describe("parseGreetingTime", () => {
 });
 
 describe("shouldRunGreetingNow", () => {
-  const at = (h: number, m: number) => new Date(2026, 5, 15, h, m, 0, 0); // 15 Haz 2026
-  const yesterday = (h: number, m: number) => new Date(2026, 5, 14, h, m, 0, 0);
+  const at = (h: number, m: number) => new Date(Date.UTC(2026, 5, 15, h - 3, m)); // 15 Haz 2026, Türkiye saati
+  const yesterday = (h: number, m: number) => new Date(Date.UTC(2026, 5, 14, h - 3, m));
 
   it("kapalı (enabled=false) → her zaman false", () => {
     expect(shouldRunGreetingNow(at(10, 0), "09:00", null, false)).toBe(false);

@@ -10,10 +10,12 @@ import {
   Request,
   Optional,
 } from "@nestjs/common";
+import { F03ClosedSectionGuard } from "../../common/f03-read.guard";
 import { JwtAuthGuard } from "@/modules/auth/guards/jwt-auth.guard";
 import { CaseViewScopedBy, CaseViewScopedByObject } from "@/modules/case/case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
 import { ViewerWriteDenyGuard } from "@/modules/auth/guards/viewer-write-deny.guard";
+import type { AddressJustificationInput } from "./foreign-address-selection";
 import { AddressService, AddressEligibilityDto, UpdateAddressDto, TK21_2RecordDto, AddressRiskFlagType } from "./address.service";
 import { DebtorCaseViewScoped } from "./debtor-case-view-scope.guard";
 
@@ -33,6 +35,7 @@ export class AddressController {
    * Get all addresses for a debtor
    */
   @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get("debtors/:debtorId/addresses")
   async getAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
     // K-EK-09: son tebligat sonucu yalnız aktöre görünen dosyalardan (bayrak kapalı → süzgeç yok).
@@ -91,6 +94,7 @@ export class AddressController {
 
   /** Silinen adreslerin geçmişi: son hâli, kararı, kökeni ve sileni. Satır artık olmadığı için kapsam borçlu üzerinden denetlenir. */
   @DebtorCaseViewScoped("debtorId") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get("debtors/:debtorId/deleted-addresses")
   async getDeletedAddresses(@Request() req: any, @Param("debtorId") debtorId: string) {
     return this.addressService.getDeletedAddresses(req.user.tenantId, debtorId);
@@ -125,6 +129,13 @@ export class AddressController {
     @Param("flag") flag: AddressRiskFlagType
   ) {
     return this.addressService.removeRiskFlag(req.user.tenantId, addressId, flag);
+  }
+
+  /** Karar penceresi: kullanıcı bu adres için karar yazabilir mi (R06b S21 K2). */
+  @DebtorCaseViewScoped("addressId", "address") // K-EK-09: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @Get("addresses/:addressId/eligibility")
+  async getEligibilityContext(@Request() req: any, @Param("addressId") addressId: string) {
+    return this.addressService.getEligibilityContext(req.user.tenantId, addressId, req.user.id);
   }
 
   /** Tebligata elverişlilik ve TK 21/2 uygulanabilirliği kararı (FINAL R04 ADR-3); gerekçe zorunlu, önceki karar geçmişte kalır. */
@@ -237,6 +248,7 @@ export class AddressController {
    * Get addresses sorted by success rate
    */
   @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: kısıtlı profilde adres listeleri kapalıdır
   @Get("debtors/:debtorId/addresses/sorted")
   async getAddressesSorted(
     @Request() req: any,
@@ -253,6 +265,7 @@ export class AddressController {
    * Get notification chain for a debtor
    */
   @DebtorCaseViewScoped("debtorId") // FINAL R04 8-A: borçlunun görünen bir dosyası gerekir (kapsam dışı / yok aynı 404)
+  @UseGuards(F03ClosedSectionGuard) // R06b S26: yanıt borçlunun bütün adreslerini taşır
   @Get("debtors/:debtorId/notification-chain")
   async getNotificationChain(
     @Request() req: any,
@@ -274,12 +287,14 @@ export class AddressController {
   async setActiveAddress(
     @Request() req: any,
     @Param("caseDebtorId") caseDebtorId: string,
-    @Body() body: { addressId: string }
+    @Body() body: { addressId: string } & AddressJustificationInput
   ) {
     await this.addressService.setActiveAddress(
       req.user.tenantId,
       caseDebtorId,
-      body.addressId
+      body.addressId,
+      body,
+      req.user.id
     );
     return { success: true };
   }

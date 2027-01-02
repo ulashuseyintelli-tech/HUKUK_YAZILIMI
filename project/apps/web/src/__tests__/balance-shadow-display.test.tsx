@@ -101,7 +101,7 @@ function receiptsFor(applied: number, unapplied = 0, held = 0, asOfDate = "2026-
     unappliedPaymentAmount: unapplied,
     notAppliedAmount: unapplied + held,
     afterAsOfExcludedAmount: 0,
-    appliedScope: "PRINCIPAL_AND_INTEREST_ONLY" as const,
+    appliedScope: "COSTS_INTEREST_AND_PRINCIPAL" as const,
   };
 }
 

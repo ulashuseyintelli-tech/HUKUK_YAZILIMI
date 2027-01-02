@@ -235,7 +235,7 @@ describe("K3-L D1 — mahsubu bekleyen tahsilat gösterimi", () => {
 
     const load = async () => {
       render(<CaseDebtReport />);
-      fireEvent.change(screen.getByPlaceholderText("Dosya ID girin..."), { target: { value: "case-1" } });
+      fireEvent.change(screen.getByPlaceholderText("Dosya numarası girin..."), { target: { value: "case-1" } });
       fireEvent.click(screen.getByRole("button", { name: /Hesapla/ }));
       await waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(1));
     };
@@ -248,6 +248,26 @@ describe("K3-L D1 — mahsubu bekleyen tahsilat gösterimi", () => {
       expect(row.textContent).toContain("Mahsubu bekleyen tahsilat (1)");
       expect(row.textContent).toContain("borçtan düşülmedi");
       expect(row.textContent).toContain("1.500,00");
+    });
+
+    it("S7-A: döviz dosyasında kuru bekleyen TL ödeme kendi para biriminde yazılır, dövizle toplanmaz", async () => {
+      apiMock.get.mockResolvedValue({ data: { data: report({ allocationHeldAmount: 0, allocationHeldCount: 2, allocationHeldByCurrency: [{ currency: "TRY", amount: 777.43 }, { currency: "USD", amount: 12 }] }) } });
+      await load();
+      const row = await screen.findByTestId("case-debt-allocation-held");
+      expect(row.textContent).toMatch(/₺777,43 \+ \$12,00/);
+    });
+
+    it("YR-4: ayrımı doğrulanamayan mahsupta kalan tutarlar rakam yerine 'Doğrulanamadı' yazar, nedeni sade Türkçe görünür", async () => {
+      const data = report({ allocationVerified: false, byType: null });
+      const balance = { remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null };
+      apiMock.get.mockResolvedValue({ data: { data: { ...data, balance } } });
+      await load();
+
+      const box = await screen.findByTestId("case-debt-remaining");
+      expect(box.textContent?.match(/Doğrulanamadı/g)).toHaveLength(6);
+      expect(box.textContent).toContain("Tahsilatların anapara ve faiz ayrımı doğrulanamadı");
+      expect(box.textContent).not.toMatch(/\d/);
+      expect(screen.getByText(/500,00/)).toBeInTheDocument(); // tahsilat toplamı görünür kalır
     });
 
     it("bekletme yokken satır gösterilmez (eski yanıt biçimi dahil)", async () => {

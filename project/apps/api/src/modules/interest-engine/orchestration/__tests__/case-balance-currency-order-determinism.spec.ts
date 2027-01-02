@@ -37,6 +37,10 @@ const sabit = (id: string, currency: string, amount: number, start: string, rate
   id, itemType: 'PRINCIPAL', currency, status: 'ACTIVE', metadata: null, interestType: 'SABIT',
   interestTypeCode: null, interestRate: rate, interestStartDate: d(start), interestAccrualStatus: 'ACCRUES',
   interestStartDateProvenance: null, amount, demandedAmount: amount,
+  // Döviz alacağında oran, alacağa bağlı ve kaynağı yazılı çizelgeden gelir
+  ...(currency === 'TRY' ? {} : {
+    interestRateSchedule: [{ kind: 'AKDI', currency, validFrom: start, validTo: null, annualRatePercent: rate, sourceReference: 'Sentetik sözleşme m.4' }],
+  }),
 });
 const col = (id: string, currency: string, amount: number, date: string) => ({
   id, status: 'CONFIRMED', cancelledAt: null, amount, currency, date: d(date), sourceType: 'BANKA', channel: null,
@@ -47,11 +51,17 @@ function permutations<T>(xs: readonly T[]): T[][] {
   return xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest]));
 }
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 async function run(items: unknown[], collections: unknown[], asOf: string) {
   const prisma = {
     case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: null }) },
     claimItem: { findMany: async () => items },
-    ledgerEntry: { findMany: async () => [] },
+    ledgerEntry: { findMany: async () => mahsubu(collections) },
     collection: { findMany: async () => collections },
     collectionOverpayment: { findMany: async () => [] },
     icrabotTimelineEntry: { findMany: async () => [] },

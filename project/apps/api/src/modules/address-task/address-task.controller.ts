@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { CaseTaskCreateGuard } from '../work-scope-permission/case-task-create';
 import { DebtorCaseViewScoped } from '../debtor/debtor-case-view-scope.guard';
 import { AddressTaskService, CompleteTaskParams } from './address-task.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -154,6 +155,7 @@ export class AddressTaskController {
    *          geçirilir → borçlu o dosyanın borçlusu (CaseDebtor) değilse 400. Scheduler ve
    *          triggerAddressWorkflowForCase servisi doğrudan çağırır ve bu bayrağı geçmez.
    */
+  @UseGuards(CaseTaskCreateGuard) // owner kararı 27.12.2026, soru 5: kapsamdan sonra görev açma izni (yoksa 403)
   @CaseViewScopedBy('body') // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('create')
   @HttpCode(HttpStatus.CREATED)
@@ -185,6 +187,7 @@ export class AddressTaskController {
    * @remarks Çağıran: api.ts#triggerAddressWorkflow. Tenant=auth context;
    *          body.tenantId gelirse auth ile eşleşmeli (yoksa 403).
    */
+  @UseGuards(CaseTaskCreateGuard) // owner kararı 27.12.2026, soru 5: iş akışı insan komutuyla dosyaya görev açar
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @Post('case/:caseId/trigger-address-workflow')
   @HttpCode(HttpStatus.OK)

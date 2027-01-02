@@ -111,6 +111,8 @@ export async function readItemAttributions(
     readonly claimItemIds: readonly string[];
     readonly personByCaseDebtor: ReadonlyMap<string, string>;
     readonly override?: AttributionOverride | null;
+    /** S52-A: kalemler TL borç görünümündeyse atıflar da TL mahsuptan okunur. */
+    readonly inDebtCurrency?: boolean;
   },
 ): Promise<Map<string, ItemAttribution>> {
   if (input.claimItemIds.length === 0) return new Map();
@@ -122,6 +124,7 @@ export async function readItemAttributions(
     select: {
       claimItemId: true,
       amount: true,
+      debtAmount: true,
       ledgerEntry: {
         select: {
           collectionId: true,
@@ -146,7 +149,7 @@ export async function readItemAttributions(
           });
     return {
       claimItemId: row.claimItemId,
-      amountKurus: toKurus(row.amount),
+      amountKurus: toKurus(input.inDebtCurrency ? row.debtAmount ?? row.amount : row.amount),
       // Bu dosyanın borçlusu olmayan bir bağ (olmamalı) sessizce "atıfsız" sayılmaz; taraf dışı atıf olarak görünür.
       debtorId: caseDebtorId ? input.personByCaseDebtor.get(caseDebtorId) ?? `${UNKNOWN_CASE_DEBTOR_PREFIX}${caseDebtorId}` : null,
     };
@@ -170,6 +173,8 @@ export async function loadCaseLiabilityContext(
     readonly always?: boolean;
     /** Çağıran etkin seçimleri zaten okuduysa (aynı işlem içinde) yeniden okunmaz. */
     readonly preloadedSets?: readonly ActiveLiabilitySetRow[];
+    /** `items` TL borç görünümünde (S52-A). */
+    readonly inDebtCurrency?: boolean;
   },
 ): Promise<CaseLiabilityContext> {
   const itemIds = new Set(input.items.map((item) => item.id));
@@ -184,6 +189,7 @@ export async function loadCaseLiabilityContext(
   const caseDebtorRows = await db.caseDebtor.findMany({
     where: { caseId: input.caseId, case: { tenantId: input.tenantId } },
     select: { id: true, debtorId: true, lifecycleStatus: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   });
   const caseDebtors: SelectionCaseDebtor[] = caseDebtorRows.map((row) => ({
     caseDebtorId: row.id,
@@ -216,6 +222,7 @@ export async function loadCaseLiabilityContext(
     claimItemIds: [...itemIds],
     personByCaseDebtor,
     override: input.override,
+    inDebtCurrency: input.inDebtCurrency,
   });
 
   const evaluations = new Map<string, EvaluatedItemLiability>();
@@ -261,6 +268,8 @@ export async function resolveCaseLiabilityAllocationScope(
     /** Dosyanın ETKİN kalemleri. Verilmezse (tahsilat yolu) yalnız etkin seçim varken okuyucu tarafından okunur. */
     readonly activeItems?: readonly LiabilityItemRow[];
     readonly onBehalfCaseDebtorId: string | null | undefined;
+    /** `activeItems` TL borç görünümünde (S52-A). */
+    readonly inDebtCurrency?: boolean;
   },
 ): Promise<CaseLiabilityAllocationScope | null> {
   const sets = await findActiveLiabilitySets(db, input.tenantId, input.caseId);
@@ -272,6 +281,7 @@ export async function resolveCaseLiabilityAllocationScope(
     caseId: input.caseId,
     items: activeItems,
     preloadedSets: sets,
+    inDebtCurrency: input.inDebtCurrency,
   });
   // Etkin seçimler yalnız etkin olmayan (ör. tahsil edilmiş) kalemlerdeyse mahsup kapsamı mevcut kuralla çözülür.
   if (!context.hasEffectiveSelection) return null;

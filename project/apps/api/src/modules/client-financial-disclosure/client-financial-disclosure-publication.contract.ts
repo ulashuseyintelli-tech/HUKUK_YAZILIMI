@@ -146,6 +146,10 @@ export const CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_AUTHORIZATION_ERROR_CODES =
   'DISCLOSURE_PUBLICATION_PROVIDER_NOT_PRODUCTION',
   // OFF/OD-11: talep eden, ofis onaylayıcısı ve içerik onaylayıcısı üç ayrı kişi değil; e-posta gönderilmez.
   'DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL',
+  // R06 / S34: üç taraftan birinin kişi kimliği kanıtsız; e-posta gönderilmez, kart tamamlanınca gönderilebilir.
+  'DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN',
+  // S34 (A): iki onaydan hiçbiri stajyer olmayan etkin avukattan gelmiyor.
+  'DISCLOSURE_PUBLICATION_LAWYER_REQUIRED',
 ] as const;
 
 /**
@@ -337,6 +341,10 @@ function publicationMessage(code: ClientFinancialDisclosurePublicationErrorCode)
       'Configured notification provider is not an approved production provider.',
     DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL:
       'Bildirimi isteyen ile onaylayanlar üç ayrı kişi değil; e-posta gönderilmedi. Gönderim daha önce denendiyse “Gönderimi kapat”, hiç denenmediyse “Vazgeç / iptal et” ile kapatın; sonra yeni bildirim hazırlayıp ayrı kişilere onaylatın.',
+    DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN:
+      'E-posta gönderilmedi: bildirimi isteyenin ya da onaylayanlardan birinin kişi kartı veya kartında tek ve geçerli TCKN yok. Kart tamamlanınca yeniden deneyin.',
+    DISCLOSURE_PUBLICATION_LAWYER_REQUIRED:
+      'E-posta gönderilmedi: bildirimi onaylayanlardan en az biri stajyer olmayan, etkin bir avukat olmalıdır. Gönderim daha önce denendiyse “Gönderimi kapat”, hiç denenmediyse “Vazgeç / iptal et” ile kapatıp yeni bildirim hazırlayın.',
     DISCLOSURE_PUBLICATION_VERSION_NOT_FOUND:
       'Disclosure version was not found in the requested tenant scope.',
     DISCLOSURE_PUBLICATION_STATUS_INVALID:

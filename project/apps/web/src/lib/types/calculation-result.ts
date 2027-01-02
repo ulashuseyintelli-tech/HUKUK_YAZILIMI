@@ -48,7 +48,7 @@ export interface InterestCalculationData {
  */
 export interface FeeCalculationData {
   estimatedFees: number;
-  estimatedAttorneyFee: number;
+  estimatedAttorneyFee: number | null;
   tariffYear: number;
   breakdown: {
     basvurmaHarci: number;

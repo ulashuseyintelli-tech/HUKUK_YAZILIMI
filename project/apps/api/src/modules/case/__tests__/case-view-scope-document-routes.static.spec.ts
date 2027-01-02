@@ -53,10 +53,10 @@ describe("F02 P3-D2 — belge okuma rota envanteri (fail-closed)", () => {
     expect(caseKeyed.find((r) => key(r) === PERSISTING_ROUTE)?.guarded).toBe(true);
   });
 
-  it("kapılı uç sayıları: documents 11 (5 GET + 6 yazımsız POST üretimi), template-engine 22 GET + 1 kalıcı POST (D2b), pdf 1 GET = 35", () => {
+  it("kapılı uç sayıları: documents 13 (5 GET + 8 yazımsız POST üretimi), template-engine 22 GET + 1 kalıcı POST (D2b), pdf 1 GET = 37", () => {
     const g = ALL.filter((r) => r.guarded);
     const count = (ctrl: string) => g.filter((r) => r.ctrl === ctrl).length;
-    expect([count("documents"), count("template-engine"), count("pdf")]).toEqual([11, 23, 1]);
+    expect([count("documents"), count("template-engine"), count("pdf")]).toEqual([13, 23, 1]);
     expect(g.filter((r) => r.ctrl === "template-engine" && r.method !== "GET").map(key)).toEqual([PERSISTING_ROUTE]);
   });
 

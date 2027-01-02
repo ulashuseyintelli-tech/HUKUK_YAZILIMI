@@ -1,11 +1,22 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalReversalService } from '../accounting-journal-reversal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
+import { fakeJournalApproval, withJournalEvidence } from './journal-approval.fake';
 
 const D = (value: string | number) => new Prisma.Decimal(value);
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
 const MANAGER = { id: 'user-1', lawyer: null, staffMember: { staffType: 'MANAGER' } };
 const PLAIN_LAWYER = { id: 'user-1', lawyer: { lawyerRank: 'LAWYER' }, staffMember: null };
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
 
 function originalJournalEntry(overrides: any = {}) {
   return {
@@ -13,10 +24,10 @@ function originalJournalEntry(overrides: any = {}) {
     tenantId: 'tenant-1',
     caseId: 'case-1',
     currency: 'TRY',
-    entryType: 'CLIENT_PAYOUT_RECORDED',
-    sourceType: 'CLIENT_PAYOUT',
-    sourceId: 'payout-1',
-    sourceAction: 'recorded',
+    entryType: 'ACCOUNTING_JOURNAL_MANUAL_ADJUSTMENT',
+    sourceType: 'ACCOUNTING_JOURNAL_ENTRY',
+    sourceId: 'manual-1',
+    sourceAction: 'manual-adjustment',
     sourceOccurredAt: new Date('2026-06-29T08:00:00.000Z'),
     postedAt: new Date('2026-06-30T08:00:00.000Z'),
     postedById: 'poster-1',
@@ -35,7 +46,7 @@ function originalJournalEntry(overrides: any = {}) {
         caseClientId: 'cc-1',
         collectionId: null,
         dispositionLineId: null,
-        payoutId: 'payout-1',
+        payoutId: null,
         offsetId: null,
         expenseRequestId: null,
         expensePaymentId: null,
@@ -53,7 +64,7 @@ function originalJournalEntry(overrides: any = {}) {
         caseClientId: 'cc-1',
         collectionId: null,
         dispositionLineId: null,
-        payoutId: 'payout-1',
+        payoutId: null,
         offsetId: null,
         expenseRequestId: null,
         expensePaymentId: null,
@@ -66,15 +77,29 @@ function originalJournalEntry(overrides: any = {}) {
 }
 
 function buildDb(opts: any = {}) {
+  const user = { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) };
   const tx: any = {
+    user, $queryRaw: financeDb.$queryRaw, // rütbe, işlem içinde satırlar kilitlenip yeniden okunur
     accountingJournalEntry: {
-      findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()),
+      findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
+        const original = 'original' in opts ? opts.original : originalJournalEntry();
+        return !where.sourceType || original?.sourceType === where.sourceType ? original : null;
+      }),
     },
   };
   const prisma: any = {
-    user: { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) },
+    user,
+    ...financeDb,
+    // Kaydın dosya ve müvekkilleri işlemden önce, mali izin denetimi için okunur.
+    accountingJournalEntry: { findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
+  // Giriş kapısı ve işlem içindeki yeniden okuma aynı izni arar: yalnız `user-1`, yalnız `client-1`.
+  for (const target of [tx, prisma]) {
+    target.$executeRaw = jest.fn().mockResolvedValue(1);
+    withFakeFinance(target, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
+    target.accountingJournalEntry = tx.accountingJournalEntry;
+  }
   const audit: any = {
     logInTransaction: opts.auditReject
       ? jest.fn().mockRejectedValue(opts.auditReject)
@@ -97,23 +122,70 @@ function buildDb(opts: any = {}) {
     }),
   };
 
-  return { prisma, tx, audit, writer };
+  withJournalEvidence(tx);
+  return { prisma, tx, audit, writer, approval: fakeJournalApproval(tx) };
 }
 
 function svc(db: any) {
-  return new AccountingJournalReversalService(db.prisma, db.audit, db.writer);
+  const service = new AccountingJournalReversalService(db.prisma, db.audit, db.writer, undefined, db.approval.officeApproval, db.approval.domainSync);
+  service.onModuleInit();
+  return service;
+}
+
+/** Talep + ikinci kişinin onayı. */
+async function requestAndApprove(db: any, input: any = INPUT) {
+  const result = await svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', input);
+  expect(db.writer.write).not.toHaveBeenCalled(); // onaya kadar yevmiye yazılmaz
+  await db.approval.approve();
+  return result;
 }
 
 const INPUT = {
   reason: 'Yanlis muhasebe kaydini ters cevirme',
+  caseId: 'case-1',
   evidenceRef: 'EV-1',
 };
 
 describe('AccountingJournalReversalService', () => {
+  // Owner kararı 27.12.2026 (soru 80): masraf ödemesi yalnız belge ve ikinci kişi onayıyla düzeltilir; genel uç yan yol olamaz.
+  it('refuses an expense payment entry and writes neither journal nor audit', async () => {
+    const db = buildDb({ original: originalJournalEntry({ sourceType: 'EXPENSE_PAYMENT', sourceId: 'expense-payment-1' }) });
+
+    await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT))
+      .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT' } });
+
+    expect(db.writer.write).not.toHaveBeenCalled();
+    expect(db.audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
+  // Owner kararı S16-A: işlemden doğan fiş genel uçtan terslenmez; belge zorunludur; mükerrer ters kayıt reddedilir.
+  it.each(['COLLECTION', 'COLLECTION_DISPOSITION_LINE', 'COLLECTION_DISPOSITION_EXPENSE_APPLICATION', 'CLIENT_PAYOUT', 'CLIENT_OFFSET', 'EXPENSE_REQUEST'])('refuses a source-owned %s entry', async (sourceType) => {
+    const db = buildDb({ original: originalJournalEntry({ sourceType, sourceId: 'kaynak-1' }) });
+
+    await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT))
+      .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_SOURCE_OWNED' } });
+    expect(db.approval.create).not.toHaveBeenCalled();
+    expect(db.writer.write).not.toHaveBeenCalled();
+  });
+
+  it.each([[undefined, 'case-1'], ['EV-1', undefined], ['EV-9', 'case-1'], ['EV-1', 'case-9']])('refuses missing or foreign evidence (%s, %s)', async (evidenceRef, caseId) => {
+    const db = buildDb();
+
+    await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', { ...INPUT, evidenceRef, caseId } as never)).rejects.toMatchObject({ status: 400 });
+    expect(db.approval.create).not.toHaveBeenCalled();
+  });
+
+  it('stays closed when the approval engine is not wired', async () => {
+    const db = buildDb();
+    await expect(new AccountingJournalReversalService(db.prisma, db.audit, db.writer).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT))
+      .rejects.toMatchObject({ status: 409, response: { code: 'LEDGER_CORRECTION_APPROVAL_UNAVAILABLE' } });
+    expect(db.writer.write).not.toHaveBeenCalled();
+  });
+
   it('creates a tenant-scoped generic reversal draft and audits in the same transaction', async () => {
     const db = buildDb();
 
-    const result = await svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT);
+    const result = await requestAndApprove(db);
 
     expect(db.prisma.user.findFirst).toHaveBeenCalledWith({
       where: { id: 'user-1', tenantId: 'tenant-1', isActive: true },
@@ -147,7 +219,10 @@ describe('AccountingJournalReversalService', () => {
       postedById: 'user-1',
       reversalOf: { journalEntryId: 'journal-original-1' },
       metadata: expect.objectContaining({
-        authorizationMode: 'DIRECT_OFFICE_ADMIN_CAPABILITY',
+        authorizationMode: 'OFFICE_APPROVAL_SECOND_PERSON',
+        officeApprovalRequestId: 'approval-1',
+        approvedById: 'user-2',
+        evidenceCaseId: 'case-1',
         sourceName: 'accounting-journal-generic-reversal',
         reason: INPUT.reason,
         evidenceRef: 'EV-1',
@@ -169,26 +244,24 @@ describe('AccountingJournalReversalService', () => {
         metadata: expect.objectContaining({
           originalJournalEntryId: 'journal-original-1',
           reversalJournalEntryId: 'journal-reversal-1',
-          authorizationMode: 'DIRECT_OFFICE_ADMIN_CAPABILITY',
+          authorizationMode: 'OFFICE_APPROVAL_SECOND_PERSON',
+          officeApprovalRequestId: 'approval-1',
         }),
       }),
     );
     expect(db.writer.write.mock.invocationCallOrder[0]).toBeLessThan(db.audit.logInTransaction.mock.invocationCallOrder[0]);
-    expect(result).toEqual({
-      status: 'CREATED',
-      originalJournalEntryId: 'journal-original-1',
-      reversalJournalEntryId: 'journal-reversal-1',
-      idempotencyKey: draft.idempotencyKey,
-      sourceVersion: draft.sourceVersion,
-      lineCount: 2,
+    expect(db.approval.create.mock.calls[0][0]).toMatchObject({
+      tenantId: 'tenant-1', actionCode: 'JOURNAL_ENTRY_REVERSAL', targetType: 'ACCOUNTING_JOURNAL_ENTRY', targetRef: 'journal-original-1', requesterUserId: 'user-1',
+      savedIntent: { caseId: 'case-1', amount: '125.50', documentId: 'EV-1', lines: [{ accountCode: 'CASH_CLEARING', direction: 'CREDIT' }, { accountCode: 'CLIENT_PAYABLE', direction: 'DEBIT' }] },
     });
+    expect(result).toEqual({ status: 'PENDING_APPROVAL', officeApprovalRequestId: 'approval-1', message: expect.any(String) });
   });
 
   it('allows MANAGER office-admin capacity', async () => {
     const db = buildDb({ user: MANAGER });
 
     await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT)).resolves.toMatchObject({
-      status: 'CREATED',
+      status: 'PENDING_APPROVAL',
     });
   });
 
@@ -196,6 +269,7 @@ describe('AccountingJournalReversalService', () => {
     const db = buildDb({ user: PLAIN_LAWYER });
 
     await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(db.prisma.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(db.tx.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(db.writer.write).not.toHaveBeenCalled();
     expect(db.audit.logInTransaction).not.toHaveBeenCalled();
@@ -230,17 +304,16 @@ describe('AccountingJournalReversalService', () => {
     const db = buildDb();
 
     await expect(
-      svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', { reason: 'short' }),
+      svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', { ...INPUT, reason: 'short' }),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(db.prisma.user.findFirst).not.toHaveBeenCalled();
   });
 
   it('uses deterministic sourceVersion, idempotency key and sourceHash for the same original snapshot', async () => {
     const db = buildDb();
-    const service = svc(db);
 
-    await service.reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT);
-    await service.reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT);
+    await requestAndApprove(db);
+    await db.approval.approve();
 
     const firstDraft = db.writer.write.mock.calls[0][0].draft;
     const secondDraft = db.writer.write.mock.calls[1][0].draft;
@@ -249,17 +322,24 @@ describe('AccountingJournalReversalService', () => {
     expect(secondDraft.sourceHash).toBe(firstDraft.sourceHash);
   });
 
-  it('delegates already-reversed replay semantics to the writer and skips duplicate audit on replay', async () => {
-    const db = buildDb({
-      original: originalJournalEntry({ reversedByEntry: { id: 'journal-reversal-1' } }),
-      writerStatus: 'REPLAYED',
-    });
+  it('refuses an already reversed entry at request time and a concurrent duplicate at approval time', async () => {
+    const reversed = buildDb({ original: originalJournalEntry({ reversedByEntry: { id: 'journal-reversal-1' } }) });
+    await expect(svc(reversed).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT))
+      .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_ALREADY_REVERSED' } });
+    expect(reversed.approval.create).not.toHaveBeenCalled();
 
-    const result = await svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT);
+    const raced = buildDb({ writerStatus: 'REPLAYED' });
+    await expect(requestAndApprove(raced)).rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_ALREADY_REVERSED' } });
+    expect(raced.audit.logInTransaction).not.toHaveBeenCalled();
+  });
 
-    expect(db.writer.write).toHaveBeenCalledTimes(1);
-    expect(db.audit.logInTransaction).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ status: 'REPLAYED', reversalJournalEntryId: 'journal-reversal-1' });
+  it('refuses the approval when the requester lost the rank or the saved intent changed', async () => {
+    const db = buildDb();
+    await svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT);
+    await expect(db.approval.approve({ payloadHash: 'baska' })).rejects.toMatchObject({ response: { code: 'OFFICE_APPROVAL_REQUEST_STALE' } });
+    db.tx.user.findFirst.mockResolvedValue(PLAIN_LAWYER);
+    await expect(db.approval.approve()).rejects.toMatchObject({ response: { code: 'OFFICE_APPROVAL_REQUESTER_NOT_AUTHORIZED' } });
+    expect(db.writer.write).not.toHaveBeenCalled();
   });
 
   it('fails closed when writer rejects the reversal draft', async () => {
@@ -276,7 +356,7 @@ describe('AccountingJournalReversalService', () => {
       },
     });
 
-    await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT)).rejects.toBeInstanceOf(ConflictException);
+    await expect(requestAndApprove(db)).rejects.toBeInstanceOf(ConflictException);
     expect(db.audit.logInTransaction).not.toHaveBeenCalled();
   });
 });

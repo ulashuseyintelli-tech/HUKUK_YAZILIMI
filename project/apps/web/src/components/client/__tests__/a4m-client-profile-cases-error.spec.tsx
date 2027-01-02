@@ -281,6 +281,19 @@ describe('ClientProfile — dosya satırı tutarı dosyanın para birimiyle (FIN
     expect(fmt('USD', 1234.5)).not.toBe(fmt('TRY', 1234.5));
   });
 
+  it('para birimi karışık dosyada alacak sıfır gösterilmez; her para birimi ayrı yazılır', async () => {
+    mocked.getClient.mockResolvedValue(CLIENT);
+    mocked.getClientCases.mockResolvedValue({
+      cases: [{ id: 'case-karma', fileNumber: '2026/12', caseStatus: 'DERDEST', currency: 'TRY', totalClaim: null, claimTotals: [{ currency: 'TRY', total: 36500 }, { currency: 'USD', total: 777.43 }], totalCollected: 0 }],
+      total: 1,
+    });
+    render(<ClientProfile clientId="c1" />);
+    await clickCasesTab();
+    await screen.findByText('2026/12');
+
+    expect(card('2026/12')).toContain(`Toplam Alacak${fmt('TRY', 36500)} + ${fmt('USD', 777.43)}Tahsil`);
+  });
+
   it('karşı örnek: TL dosya ve para birimi alanı gelmeyen satır bugünkü gibi TL biçimiyle', async () => {
     mocked.getClient.mockResolvedValue(CLIENT);
     mocked.getClientCases.mockResolvedValue({

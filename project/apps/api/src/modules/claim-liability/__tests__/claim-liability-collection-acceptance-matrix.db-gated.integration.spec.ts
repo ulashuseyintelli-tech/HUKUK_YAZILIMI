@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
@@ -13,6 +14,7 @@ import { CollectionType, type CreateCollectionDto } from '../../collection/dto/c
 import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt-object-scope-authorization.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
+import { ledgerSteps, noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { fromKurus, legacyProjection, toKurus, type ClaimLiabilityModeValue } from '../claim-liability.domain';
 import { loadCaseLiabilityContext } from '../claim-liability.reader';
@@ -55,7 +57,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat / mahsup k
   beforeAll(async () => {
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
-    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await engine.onModuleInit();
   });
 
@@ -79,13 +81,30 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat / mahsup k
       new AuditService(prisma as any),
       new ReceiptObjectScopeAuthorizationService(prisma as any, { isSecretConfigured: () => false } as any),
     );
-  const previewService = () => new CasePaymentPreviewService(prisma as any, undefined, engine);
+  /** Önizleme kalan borcu hesap motorundan okur. Buradaki kalemler faiz işlemez: motorun satırı kalemlerin ödenmemiş kısmıdır. */
+  const balance = {
+    computeCaseBalance: async (tenantId: string, caseId: string) => {
+      const items = await prisma.claimItem.findMany({ where: { tenantId, caseId, status: 'ACTIVE' } });
+      const remaining = items.map((item) => ({ claimId: item.id, currency: 'TRY', principal: Number(item.amount) - Number(item.collectedAmount), accruedInterest: 0 }));
+      return {
+        feeProjection: { groups: [] },
+        diagnostics: { fatal: [], perCurrency: [], assembler: [] },
+        currencyResults: [{
+          currency: 'TRY',
+          grossPrincipal: items.reduce((sum, item) => sum + Number(item.amount), 0),
+          result: { totalInterest: 0, segments: [], allocations: await ledgerSteps(prisma, caseId), finalDebtStates: remaining },
+        }],
+      };
+    },
+  };
+  const previewService = () => new CasePaymentPreviewService(prisma as any, balance as any, engine);
 
   async function fixture(label: string, amount: number, debtorCount: number) {
     const suffix = randomUUID().slice(0, 8);
     const tenantId = `test-liab-mtx-${label}-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: `LIAB MTX ${label}`, slug: tenantId } });
     const client = await prisma.client.create({ data: { tenantId, displayName: 'Alacaklı', type: 'COMPANY' } as never });
+    await grantClientFinance(prisma, tenantId, `actor-${tenantId}`, client.id);
     const legalCase = await prisma.case.create({
       data: { tenantId, clientId: client.id, fileNumber: `MTX-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
     });

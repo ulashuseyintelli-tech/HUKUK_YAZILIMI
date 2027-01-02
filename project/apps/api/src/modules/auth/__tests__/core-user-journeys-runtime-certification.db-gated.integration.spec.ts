@@ -12,6 +12,8 @@ import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import * as request from 'supertest';
 
+import { PrismaService } from '../../../prisma/prisma.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AuditService } from '../../audit/audit.service';
@@ -39,6 +41,7 @@ import { OfficeController } from '../../office/office.controller';
 import { OfficeService } from '../../office/office.service';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { OfficeF01AuthorizationGuard } from '../../office-approval/office-f01-authorization.guard';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { AuthService } from '../auth.service';
@@ -796,7 +799,7 @@ describeWithDisposableDb('R01 W2 core user journeys - controlled Nest runtime an
       domainEvents,
     );
 
-    summaryEngine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    summaryEngine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await summaryEngine.onModuleInit();
     journalWriter = new AccountingJournalWriterService(prisma as never);
     collectionService = new CollectionService(
@@ -831,6 +834,7 @@ describeWithDisposableDb('R01 W2 core user journeys - controlled Nest runtime an
       providers: [
         JwtStrategy,
         JwtAuthGuard,
+        { provide: PrismaService, useValue: prisma }, // mali izin kapısı izni buradan okur; yoksa kapalı kalır
         { provide: AuthService, useValue: auth },
         { provide: ClientService, useValue: clientService },
         { provide: ClientIntakeLinkService, useValue: {} },
@@ -929,6 +933,8 @@ describeWithDisposableDb('R01 W2 core user journeys - controlled Nest runtime an
     const seededClient = await prisma.client.create({
       data: { tenantId: tenantA, displayName: 'W2 Seed Client', type: 'INDIVIDUAL' },
     });
+    // Tahsilat bilgisi müvekkilin mali iznini ister (soru 61-A): yalnız A bürosunun kişisi, yalnız bu müvekkil.
+    await grantClientFinance(prisma, tenantA, userA.id, seededClient.id);
     const seededDebtor = await prisma.debtor.create({
       data: { tenantId: tenantA, name: 'W2 Seed Debtor', type: 'INDIVIDUAL' },
     });
@@ -1051,6 +1057,8 @@ describeWithDisposableDb('R01 W2 core user journeys - controlled Nest runtime an
     // Creation authority does not implicitly grant object-read authority.
     await request(app.getHttpServer()).get(`/api/clients/${clientId}`).set('Authorization', tokenA).expect(404);
     await prisma.caseClient.create({ data: { caseId: fixture.caseId, clientId } });
+    // Dosya artık iki müvekkillidir; sonraki tahsilat adımı ikisinin de mali iznini ister (soru 17-B, 61-A).
+    await grantClientFinance(prisma, fixture.tenantA, fixture.userA, clientId);
 
     const read = await request(app.getHttpServer())
       .get(`/api/clients/${clientId}`)

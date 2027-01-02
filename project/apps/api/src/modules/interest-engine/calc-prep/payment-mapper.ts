@@ -5,7 +5,7 @@
  *  - Q5: ledger-varsa-ledger / yoksa-Collection. Confirmed PAYMENT/REVERSAL ledger VARSA Collection
  *        TAMAMEN yok sayılır. REVERSAL yalnız reversesLedgerEntryId ile bağlı, tam ve aynı bağlamdaki
  *        PAYMENT'ı netler. Collection filtre: status=CONFIRMED & cancelledAt=null.
- *  - LedgerAllocation KESİN taşınmaz; Payment yalnız {id,date,amount,currency,source}. Motor TBK100'ü
+ *  - LedgerAllocation KESİN taşınmaz; Payment yalnız {id,date,amount,currency,source} ve varsa mahsup yönergesidir. Motor TBK100'ü
  *    YENİDEN dağıtır (kanonik = computeBalance).
  *  - date: LEDGER = effectiveDate ?? entryDate; COLLECTION = date (valueDate DEĞİL).
  *  - amount<=0 → drop + ZERO_OR_NEGATIVE_PAYMENT diagnostic.
@@ -15,6 +15,7 @@
  * <remarks>Çağrıldığı yerler: (G4b-1'de canlı çağıran YOK; ileride G4c orkestrasyon).</remarks>
  */
 
+import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { Payment } from '../types/domain.types';
 
 /** Decimal (prisma) | string | number kabul; SAF kalmak için @prisma/client import edilmez. */
@@ -33,6 +34,10 @@ export interface LedgerPaymentRow {
   effectiveDate?: DateLike | null;
   sourceType?: string | null;
   reversesLedgerEntryId?: string | null;
+  /** Mahsup kaydının yazıldığı an. */
+  recordedAt?: Date | null;
+  /** Mahsup kaydındaki yönerge (TBK 101 seçimi, borçlunun sorumluluk sınırı). */
+  directive?: Pick<Payment, 'firstDebt' | 'appliesTo'> | null;
 }
 
 export interface CollectionRow {
@@ -74,10 +79,9 @@ function toNumber(v: DecimalLike): number {
   return typeof v === 'object' && v !== null ? Number(v.toString()) : Number(v);
 }
 
-/** Date|string → ISO gün (YYYY-MM-DD; PaymentSchema beklentisi). */
+/** Date|string → Türkiye takvimindeki gün (YYYY-MM-DD); UTC gününe düşmez. */
 function toISODate(d: DateLike): string {
-  const date = d instanceof Date ? d : new Date(d);
-  return date.toISOString().slice(0, 10);
+  return turkeyCalendarDate(d instanceof Date ? d : new Date(d));
 }
 
 interface RawPayment {
@@ -86,6 +90,8 @@ interface RawPayment {
   amount: number;
   currency: string;
   source?: string | null;
+  recordedAt?: string;
+  directive?: Pick<Payment, 'firstDebt' | 'appliesTo'> | null;
 }
 
 function ledgerToRaw(e: LedgerPaymentRow): RawPayment {
@@ -95,6 +101,8 @@ function ledgerToRaw(e: LedgerPaymentRow): RawPayment {
     amount: toNumber(e.amount),
     currency: e.currency,
     source: e.sourceType ?? null,
+    recordedAt: e.recordedAt?.toISOString(),
+    directive: e.directive,
   };
 }
 
@@ -134,6 +142,8 @@ function reversalDiagnostic(
 function finalize(raws: RawPayment[], source: PaymentSource): PaymentMapResult {
   const payments: Payment[] = [];
   const diagnostics: PaymentMapDiagnostic[] = [];
+  // Kayıt anı yalnız aynı günkü ödemelerin sırasını belirler; tek ödemede girdiye (ve özetine) girmez
+  const sameDay = (day: string) => raws.filter((raw) => raw.date === day).length > 1;
   for (const r of raws) {
     if (!(r.amount > 0)) {
       diagnostics.push({ code: 'ZERO_OR_NEGATIVE_PAYMENT', paymentId: r.id, detail: `amount=${r.amount}` });
@@ -145,6 +155,9 @@ function finalize(raws: RawPayment[], source: PaymentSource): PaymentMapResult {
       amount: r.amount,
       currency: r.currency as Payment['currency'],
       ...(r.source != null ? { source: r.source } : {}),
+      ...(r.recordedAt && sameDay(r.date) ? { recordedAt: r.recordedAt } : {}),
+      ...(r.directive?.firstDebt ? { firstDebt: r.directive.firstDebt } : {}),
+      ...(r.directive?.appliesTo ? { appliesTo: r.directive.appliesTo } : {}),
     });
   }
   return { payments, source, diagnostics };

@@ -8,10 +8,11 @@ import { useAuth } from "@/lib/auth-context";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { PendingDistributionDecisions } from "@/components/expense/PendingDistributionDecisions";
 import { ApproverAvailability } from "@/components/office-approval/ApproverAvailability";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { ClipboardCheck } from "lucide-react";
 import { officeApprovalApi, type OfficeApprovalSummary, type OfficeApprovalStatusValue } from "@/lib/api/office-approval";
 import { OfficeApprovalDetailDrawer } from "@/components/office-approval/OfficeApprovalDetailDrawer";
-import { STATUS_LABELS, STATUS_OPTIONS } from "@/components/office-approval/status-labels";
+import { OFFICE_APPROVAL_DENIED, STATUS_LABELS, STATUS_OPTIONS } from "@/components/office-approval/status-labels";
 import { actionLabel, targetTypeLabel } from "@/components/office-approval/labels";
 import { relativeTime } from "@/lib/relative-time";
 
@@ -48,7 +49,7 @@ function ApprovalInbox() {
       .catch((e) => {
         if (!current) return;
         setItems([]);
-        setError(e?.status === 403 ? "Yetkiniz yok" : toActionErrorMessage(e, e?.message || "Onay talepleri yüklenemedi"));
+        setError(e?.status === 403 ? OFFICE_APPROVAL_DENIED : toActionErrorMessage(e, e?.message || "Onay talepleri yüklenemedi"));
       })
       .finally(() => {
         if (current) setLoading(false);
@@ -107,6 +108,7 @@ function ApprovalInbox() {
         </select>
       </div>
 
+      {view === "inbox" && <ClientFinanceScopeNote className="mb-2" />}
       <div className="bg-white rounded-lg border">
         {loading ? (
           <div className="p-8 text-center text-gray-500">Yükleniyor...</div>

@@ -26,7 +26,7 @@ const submit = async () => {
   render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="SENT" />);
   fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' }));
   fireEvent.change(await screen.findByLabelText('Masraf ödeme tutarı'), { target: { value: '150.00' } });
-  fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2031-03-09' } });
+  fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2025-03-09' } });
   fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydını onayla' }));
 };
 
@@ -106,7 +106,7 @@ describe('Ödeme ekranı — e-posta sonucu ödeme kaydından ayrıdır', () => 
     const view = render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="SENT" />);
     fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' }));
     fireEvent.change(await screen.findByLabelText('Masraf ödeme tutarı'), { target: { value: '1000.00' } });
-    fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2031-03-09' } });
+    fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2025-03-09' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydını onayla' }));
     await screen.findByText(/Ödeme kaydı tamamlandı/);
     view.rerender(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="PAID" />);

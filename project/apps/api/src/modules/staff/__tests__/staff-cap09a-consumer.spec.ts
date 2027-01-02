@@ -55,13 +55,14 @@ const buildTransactionalHarness = (options: { failAudit?: boolean } = {}) => {
     $transaction: jest.fn().mockImplementation(async (callback: (tx: any) => Promise<unknown>) => {
       const draft = cloneState(committed);
       const tx = {
+        $executeRaw: jest.fn(async () => 1), // mali yetki kilidi (runDeparture)
         $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
           sql.join('?').includes('"StaffMember"') ? [{ ...draft.staff }] : [{ id: LINKED_USER_ID }]),
         case: { findFirst: jest.fn().mockResolvedValue(null) },
         task: { findFirst: jest.fn().mockResolvedValue(null) },
         userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-        permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        permissionGrant: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
         user: {
           findUnique: jest.fn(async ({ select }) => select.tokenVersion

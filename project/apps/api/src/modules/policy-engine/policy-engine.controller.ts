@@ -28,10 +28,12 @@ import {
   UseGuards,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Optional,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { Allow, IsBoolean, IsDefined, IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { readCaseDebtMetrics } from './case-debt-metrics';
 import { CasePolicyEngine } from './case-policy-engine.service';
 import { DecisionLoggerService } from './decision-logger';
 import { ActionCode } from './types/action-code.enum';
@@ -43,6 +45,7 @@ import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/vi
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // ============================================
@@ -55,16 +58,16 @@ import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-sc
 // Y-46: alanlar doğrulama işareti taşır; işaretsiz alan üretimdeki doğrulama kipinde (whitelist) 400 ile reddedilirdi.
 const ACTION_CODE_MESSAGE = 'İşlem kodu (actionCode) geçersiz.';
 
+/**
+ * Owner kararı 27.12.2026, soru 4 (E2 onaylanmadı): alan doğrulama işareti TAŞIMAZ; üretimdeki doğrulama kipi işlem kodu ya da bağlam
+ * taşıyan gövdeyi 400 ile reddeder. Kodsuz gövdeyi işleyici reddeder (E1). Uç bugün hiçbir gövdeyle karar üretmez; çağıran ekran yoktur.
+ */
 class CanPerformActionDto {
-  @IsEnum(ActionCode, { message: ACTION_CODE_MESSAGE })
   actionCode: ActionCode;
-
-  /** Kabul edilmez; işleyici CPE_CLIENT_CONTEXT_REJECTED ile reddeder. */
-  @Allow()
-  context?: unknown;
 }
 
 export const CPE_CLIENT_CONTEXT_REJECTED = 'CPE_CLIENT_CONTEXT_REJECTED';
+export const CPE_ACTION_EXECUTION_UNVERIFIED = 'CPE_ACTION_EXECUTION_UNVERIFIED';
 
 /** `newFacts` istemciden ALINMAZ: dosya olgusunu sunucu üretir (listede olmadığı için 400). */
 class ActionExecutedResultDto implements Omit<ActionResult, 'newFacts'> {
@@ -145,6 +148,8 @@ export class PolicyEngineController {
     private readonly decisionLogger: DecisionLoggerService,
     private readonly prisma: PrismaService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Eksikse borca dayanan öneri üretilmez ve nedeni yazılır.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   /**
@@ -188,6 +193,8 @@ export class PolicyEngineController {
     @CurrentUser('id') authenticatedUserId?: string,
   ) {
     rejectClientContext(dto);
+    // Y-46 (E1): kodsuz ya da bilinmeyen kodlu istek karar satırı yazmadan 400 alır.
+    if (!Object.values(ActionCode).includes(dto?.actionCode)) throw new BadRequestException(ACTION_CODE_MESSAGE);
     await this.assertCaseInTenant(tenantId, caseId);
     this.logger.log(`canPerformAction: ${dto?.actionCode} for case ${caseId}`);
 
@@ -219,7 +226,8 @@ export class PolicyEngineController {
   /**
    * GET /api/policy-engine/cases/:caseId/next-actions
    *
-   * Dosya için önerilen aksiyonları döndürür.
+   * Dosya için önerilen aksiyonları döndürür. Borç hesaplanamadıysa ya da kişinin mali izni yoksa borca dayanan öneri
+   * verilmez; nedeni `meta.debtUnavailableReason`dadır.
    */
   @Get('cases/:caseId/next-actions')
   @CaseViewScoped() // F02 P3 tarama S5–S7: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
@@ -227,6 +235,7 @@ export class PolicyEngineController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
     @Query() query: NextActionsQueryDto,
+    @CurrentUser('id') actorUserId?: string,
   ) {
     await this.assertCaseInTenant(tenantId, caseId);
     this.logger.log(`getNextActions for case ${caseId}`);
@@ -241,11 +250,13 @@ export class PolicyEngineController {
           }
         : undefined;
 
+    const debt = await readCaseDebtMetrics(this.prisma, this.caseBalance, { tenantId, caseId, actorUserId });
     const recommendations = await this.cpe.getNextActions(
       tenantId,
       caseId,
       query.scope,
       context,
+      debt.metrics,
     );
 
     return {
@@ -254,6 +265,7 @@ export class PolicyEngineController {
       meta: {
         count: recommendations.length,
         scope: query.scope || 'ALL',
+        ...(debt.unavailableReason ? { debtUnavailableReason: debt.unavailableReason } : {}),
       },
     };
   }
@@ -272,6 +284,8 @@ export class PolicyEngineController {
   @Post('cases/:caseId/action-executed')
   // Y-46: gövde sözleşmesi onarılınca uç ilk kez çalışır hâle geldi. İstemci beyanıyla yürütme kaydı yazdığı için yalnız ADMIN kullanır
   // (kısıtlayıcı yön; ekrandan çağıranı yok). Kapsamdan SONRA sorulur: kapsam dışı dosya yöneticiye de 404 verir.
+  // Owner kararı S16-A (31.12.2026): işlemin gerçekten yapıldığı istemci beyanından doğrulanamaz. Uç hiçbir gövdeyle yürütme kaydı
+  // yazmaz; kaydı yalnız işlemi yapan sunucu akışı motoru doğrudan çağırarak yazar. Kapılar ve gövde denetimi aynen durur.
   @UseGuards(AdminGuard)
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
   @HttpCode(HttpStatus.OK)
@@ -279,24 +293,13 @@ export class PolicyEngineController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
     @Body() dto: ActionExecutedDto,
-  ) {
+  ): Promise<never> {
     rejectClientContext(dto);
     await this.assertCaseInTenant(tenantId, caseId);
-    this.logger.log(`onActionExecuted: ${dto.actionCode} for case ${caseId}`);
-
-    const response = await this.cpe.onActionExecuted(
-      tenantId,
-      caseId,
-      dto.actionCode,
-      undefined, // bağlam istemciden alınmaz
-      dto.result,
-      dto.executionId,
-    );
-
-    return {
-      success: response.success,
-      data: response,
-    };
+    throw new ConflictException({
+      code: CPE_ACTION_EXECUTION_UNVERIFIED,
+      message: 'İşlemin gerçekten yapıldığı bu bildirimle doğrulanamaz; kayıt yazılmadı. Sonuç, işlem kendi ekranından yapıldığında sistem tarafından kaydedilir.',
+    });
   }
 
   /// <remarks>

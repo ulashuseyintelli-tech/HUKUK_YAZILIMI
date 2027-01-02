@@ -51,9 +51,25 @@ describe("AutomaticExpenseSetNotice", () => {
     expect(await screen.findByTestId("otomatik-masraf-seti-okunamadi")).toBeInTheDocument();
   });
 
+  it("E6 — sunucu izin yokluğundan reddederse nedeni yazılır; arıza gibi 'okunamadı' denmez", async () => {
+    const message = "Müvekkil mali bilgisini görme izniniz yok.";
+    apiGet.mockRejectedValue(Object.assign(new Error(message), { status: 403, body: { statusCode: 403, code: "CLIENT_FINANCE_SCOPE_DENIED", message } }));
+    render(<AutomaticExpenseSetNotice caseId="case-1" />);
+    const notice = await screen.findByTestId("otomatik-masraf-seti-okunamadi");
+    expect(notice).toHaveTextContent(`Otomatik masraf setlerinin durumu gösterilmiyor. ${message}`);
+    expect(notice).not.toHaveTextContent("okunamadı");
+  });
+
   it.each([
     ["EXPENSE_TARGET_MISSING", "Alacaklı ilişkisi eksik"],
     ["STAGE_EXPENSE_FX_BASIS_POLICY_MISSING", "Dövizli matrah"],
+    ["TARIFF_ITEM_MISSING", "Tarife kayıtlı değil"],
+    ["OPENING_EXPENSE_PRINCIPAL_MISSING", "Asıl alacak kayıtlı değil"],
+    ["OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED", "Peşin harç matrahı belirlenmedi"],
+    ["OPENING_EXPENSE_PRINCIPAL_CONFLICT", "Alacak kayıtları uyuşmuyor"],
+    ["INTEREST_RATE_UNAVAILABLE", "Faiz oranı eksik"],
+    ["DUE_CANONICAL_BINDING_AMBIGUOUS", "Alacak kaydının bağı okunamadı"],
+    ["DUE_CANONICAL_CURRENCY_MISMATCH", "Alacak kaydının bağı okunamadı"],
   ])("oluşturulamayan neden (%s): sunucu metni ve neden etiketi görünür, oluşturma düğmesi YOK", async (reasonCode, label) => {
     apiGet.mockResolvedValue(durum([stageGap({ reasonCode, message: "Sunucu nedeni.", creatable: false })], { available: reasonCode !== "EXPENSE_TARGET_MISSING", selectionRequired: false, candidates: [] }));
     render(<AutomaticExpenseSetNotice caseId="case-1" />);

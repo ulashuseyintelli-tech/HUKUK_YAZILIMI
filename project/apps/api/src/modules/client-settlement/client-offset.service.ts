@@ -3,24 +3,22 @@ import { Injectable, Optional, BadRequestException, NotFoundException, ConflictE
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import {
-  AccountingJournalWriterService,
-  adaptClientOffsetSourceSnapshot,
-  buildAccountingJournal,
-  validateJournalDraft,
-  type ClientOffsetSourceSnapshot,
-} from '../accounting-journal';
+import { AccountingJournalWriterService } from '../accounting-journal';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { Capacity } from '../policy-engine/types/effective-permission.types';
 import { ClientSettlementReadService } from './client-settlement-read.service';
 import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto } from './dto/client-offset.dto';
 import { clientOffsetLockKey } from './expense-remaining-lock';
 import { payoutLockKey } from './payout-lock';
+import { writeClientOffsetJournal, writeClientOffsetReversal } from './client-offset-reversal-entry';
+import { parseSettlementAmount } from './settlement-amount';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { lockAndAssertExecutionRole } from '../office-approval/office-approval-execution-authority';
 import { actorExpenseScopeWhere } from './expense-visibility';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { sumOpenReimbursementReservations } from './reimbursement-reservation';
 
@@ -261,6 +259,16 @@ export class ClientOffsetService {
     return !!(await this.prisma.expenseRequest.findFirst({ where: { id: expenseRequestId, tenantId, AND: [scope] }, select: { id: true } }));
   }
 
+  /**
+   * Masraf görünmüyorsa `refusal`. Uç kapısı müvekkilin mali iznini az önce aradı; izin arada geri alındıysa yanıt kapınınkiyle aynı 403'tür.
+   * Callers: previewOffset, createOffset, reverseOffset, getOffsetDetail.
+   */
+  private async assertExpenseVisible(tenantId: string, actorUserId: string | undefined, clientId: string, expenseRequestId: string, refusal: () => Error): Promise<void> {
+    if (await this.isExpenseVisible(tenantId, actorUserId, expenseRequestId)) return;
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { clientIds: [clientId] });
+    throw refusal();
+  }
+
   // ==================== eligibility ====================
 
   /**
@@ -379,7 +387,7 @@ export class ClientOffsetService {
    */
   async previewOffset(tenantId: string, actorUserId: string, dto: PreviewClientOffsetDto): Promise<OffsetPreview> {
     const amount = this.parsePositiveAmount(dto.amount);
-    if (!(await this.isExpenseVisible(tenantId, actorUserId, dto.expenseRequestId))) throw new BadRequestException(EXPENSE_LEG_INVALID);
+    await this.assertExpenseVisible(tenantId, actorUserId, dto.clientId, dto.expenseRequestId, () => new BadRequestException(EXPENSE_LEG_INVALID));
     const er = await this.validateLegs(this.prisma, tenantId, dto);
     const { payableAvailable, expenseUnpaid, max } = await this.computeAvailability(this.prisma, tenantId, dto, er);
     if (amount.gt(max)) {
@@ -418,7 +426,7 @@ export class ClientOffsetService {
     await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_APPLY');
     const amount = this.parsePositiveAmount(dto.amount);
     // Ödemedeki sıra: masraf kapsamı tekrar yanıtından da ÖNCE aranır.
-    if (!(await this.isExpenseVisible(tenantId, actorUserId, dto.expenseRequestId))) throw new BadRequestException(EXPENSE_LEG_INVALID);
+    await this.assertExpenseVisible(tenantId, actorUserId, dto.clientId, dto.expenseRequestId, () => new BadRequestException(EXPENSE_LEG_INVALID));
 
     // Idempotency fast-path (lock öncesi). Gerçek replay → dünya değişse bile validasyondan ÖNCE aynı yanıt.
     const pre = await this.prisma.clientOffset.findUnique({
@@ -437,6 +445,8 @@ export class ClientOffsetService {
     // altındaki okuma bayat kalır. Bağlantının / veritabanının varsayılanına bırakılmaz; ödeme ve iptal de aynı düzeyi
     // sabitler (ExpenseRequestService.recordPayment / cancel).
     const created = await this.prisma.$transaction(async (tx) => {
+      // Soru 17 (B): mali izin kilit altında yeniden okunur; hesap satırı kilidinden ÖNCE (izin uçlarıyla aynı sıra).
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { clientIds: [dto.clientId] });
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
       await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_APPLY', tx);
@@ -486,7 +496,7 @@ export class ClientOffsetService {
         select: { id: true, createdAt: true },
       });
 
-      await this.writeClientOffsetJournal(tx, {
+      await writeClientOffsetJournal(tx, this.journalWriter, {
         tenantId,
         actorUserId,
         offset: {
@@ -556,7 +566,9 @@ export class ClientOffsetService {
       select: { id: true, kind: true, clientId: true, amount: true, currency: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, expenseRequestId: true },
     });
     // Masraf kapsamı dışındaki mahsup, olmayan mahsupla aynı yanıtı alır (tekrar yanıtından önce).
-    if (!original || !(await this.isExpenseVisible(tenantId, actorUserId, original.expenseRequestId))) throw new NotFoundException('Mahsup kaydı bulunamadı');
+    const notFound = () => new NotFoundException('Mahsup kaydı bulunamadı');
+    if (!original) throw notFound();
+    await this.assertExpenseVisible(tenantId, actorUserId, original.clientId, original.expenseRequestId, notFound);
     if (original.kind !== 'APPLY') throw new BadRequestException('Yalnız APPLY mahsubu reverse edilebilir (REVERSAL reverse edilemez)');
 
     // Idempotency fast-path.
@@ -578,6 +590,8 @@ export class ClientOffsetService {
     // kilidi bırakan işlemin commit'ini görmek zorundadır; bayat anlık görüntüyle istek iş kuralı reddi (409) yerine
     // veritabanı tekillik hatasıyla düşerdi.
     const created = await this.prisma.$transaction(async (tx) => {
+      // Soru 17 (B): mali izin kilit altında yeniden okunur; hesap satırı kilidinden ÖNCE (izin uçlarıyla aynı sıra).
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { clientIds: [original.clientId] });
       // B4+B10: yetkili kontrol (kilit + VIEWER reddi + office-admin) tx başında, ilk yazmadan ÖNCE.
       await lockAndAssertExecutionRole(tx, actorUserId);
       await this.assertOfficeAdmin(actorUserId, 'CLIENT_OFFSET_REVERSE', tx);
@@ -604,80 +618,11 @@ export class ClientOffsetService {
         });
       }
 
-      const reversal = await tx.clientOffset.create({
-        data: {
-          tenantId,
-          clientId: original.clientId,
-          amount: original.amount, // AYNI tutar
-          currency: original.currency,
-          kind: 'REVERSAL',
-          payableCaseId: original.payableCaseId,
-          payableCaseClientId: original.payableCaseClientId,
-          expenseCaseId: original.expenseCaseId,
-          expenseRequestId: original.expenseRequestId,
-          idempotencyKey: dto.idempotencyKey,
-          approvalRef: null,
-          createdById: actorUserId,
-          reason,
-          reversesOffsetId: original.id,
-        },
-        select: { id: true, createdAt: true },
+      const reversalId = await writeClientOffsetReversal(tx, { journalWriter: this.journalWriter, audit: this.audit, read: this.readService }, {
+        tenantId, actorUserId, original, idempotencyKey: dto.idempotencyKey, reason, authorizationMode: 'DIRECT_CAPABILITY',
       });
 
-      await this.writeClientOffsetJournal(tx, {
-        tenantId,
-        actorUserId,
-        offset: {
-          id: reversal.id,
-          kind: 'REVERSAL',
-          amount: original.amount,
-          currency: original.currency,
-          clientId: original.clientId,
-          payableCaseId: original.payableCaseId,
-          payableCaseClientId: original.payableCaseClientId,
-          expenseCaseId: original.expenseCaseId,
-          expenseRequestId: original.expenseRequestId,
-          reversesOffsetId: original.id,
-          createdAt: reversal.createdAt,
-
-        },
-      });
-
-      await this.audit.logInTransaction(tx, {
-        tenantId,
-        action: 'CLIENT_OFFSET_REVERSED',
-        entityType: 'ClientOffset',
-        entityId: reversal.id,
-        userId: actorUserId,
-        description: `Müvekkil mahsubu iptal edildi (orijinal ${original.id})`,
-        metadata: {
-          authorizationMode: 'DIRECT_CAPABILITY',
-          reversesOffsetId: original.id,
-          clientId: original.clientId,
-          amount: original.amount.toString(),
-          currency: original.currency,
-          payableCaseId: original.payableCaseId,
-          payableCaseClientId: original.payableCaseClientId,
-          expenseCaseId: original.expenseCaseId,
-          expenseRequestId: original.expenseRequestId,
-          reason,
-        },
-      });
-
-      // FINAL R03 K-EK-05: ters kayıt bitmiş kalanı yeniden açtıysa sistemin kapattığı görevler yeniden açılır.
-      const expense = await tx.expenseRequest.findFirst({
-        where: { id: original.expenseRequestId, tenantId }, select: { totalAmount: true, paidTotal: true },
-      });
-      if (!expense) throw new NotFoundException('Mahsup kaydı bulunamadı');
-      const remainingAfter = await this.readService.computeExpenseRemaining(tx, tenantId, original.expenseRequestId, expense.totalAmount, expense.paidTotal);
-      await syncExpenseTasksWithRemaining(tx, tenantId, {
-        expenseRequestId: original.expenseRequestId,
-        remainingBefore: remainingAfter.minus(original.amount),
-        remainingAfter,
-        producer: 'EXPENSE_OFFSET_REVERSAL',
-      });
-
-      return { created: true as const, offsetId: reversal.id, reversesOffsetId: original.id };
+      return { created: true as const, offsetId: reversalId, reversesOffsetId: original.id };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return created;
@@ -729,7 +674,9 @@ export class ClientOffsetService {
         createdAt: true,
       },
     });
-    if (!offset || !(await this.isExpenseVisible(tenantId, actorUserId, offset.expenseRequestId))) throw new NotFoundException('Mahsup kaydı bulunamadı');
+    const notFound = () => new NotFoundException('Mahsup kaydı bulunamadı');
+    if (!offset) throw notFound();
+    await this.assertExpenseVisible(tenantId, actorUserId, offset.clientId, offset.expenseRequestId, notFound);
 
     const [
       createdBy,
@@ -894,85 +841,6 @@ export class ClientOffsetService {
     return action;
   }
 
-  /// <remarks>
-  /// �a�r�ld��� yerler:
-  /// - ClientOffsetService.createOffset() -> POST /client-offsets (APPLY source row journal write)
-  /// - ClientOffsetService.reverseOffset() -> POST /client-offsets/:offsetId/reverse (REVERSAL source row journal write)
-  /// </remarks>
-  private async writeClientOffsetJournal(
-    tx: Prisma.TransactionClient,
-    params: {
-      tenantId: string;
-      actorUserId: string;
-      offset: {
-        id: string;
-        kind: 'APPLY' | 'REVERSAL';
-        amount: Prisma.Decimal;
-        currency: string;
-        clientId: string;
-        payableCaseId: string;
-        payableCaseClientId: string;
-        expenseCaseId: string;
-        expenseRequestId: string;
-        reversesOffsetId: string | null;
-        createdAt: Date;
-      };
-    },
-  ): Promise<void> {
-    const sourceVersion = this.clientOffsetJournalSourceVersion(params.offset.id, params.offset.createdAt);
-    const snapshot: ClientOffsetSourceSnapshot = {
-      identity: {
-        tenantId: params.tenantId,
-        sourceType: 'CLIENT_OFFSET',
-        sourceId: params.offset.id,
-        sourceAction: params.offset.kind === 'APPLY' ? 'apply' : 'reversal',
-        sourceVersion,
-      },
-      tenantId: params.tenantId,
-      occurredAt: params.offset.createdAt,
-      effectiveDate: params.offset.createdAt,
-      actorId: params.actorUserId,
-      currency: params.offset.currency,
-      metadata: {
-        authorizationMode: 'DIRECT_CAPABILITY',
-      },
-      payload: {
-        id: params.offset.id,
-        kind: params.offset.kind,
-        amount: params.offset.amount,
-        clientId: params.offset.clientId,
-        payableCaseId: params.offset.payableCaseId,
-        payableCaseClientId: params.offset.payableCaseClientId,
-        expenseCaseId: params.offset.expenseCaseId,
-        expenseRequestId: params.offset.expenseRequestId,
-        reversesOffsetId: params.offset.reversesOffsetId,
-      },
-    };
-
-    const adapted = adaptClientOffsetSourceSnapshot(snapshot);
-    if (!adapted.ok) {
-      throw new ConflictException(`ClientOffset journal source adapter failed: ${adapted.errors.map((error) => error.code).join(', ')}`);
-    }
-
-    const built = buildAccountingJournal(adapted.source);
-    if (!built.ok) {
-      throw new ConflictException(`ClientOffset journal mapping failed: ${built.errors.map((error) => error.code).join(', ')}`);
-    }
-
-    const validated = validateJournalDraft(built.draft);
-    if (!validated.ok) {
-      throw new ConflictException(`ClientOffset journal validation failed: ${validated.errors.map((error) => error.code).join(', ')}`);
-    }
-
-    const write = await this.journalWriter.write({ draft: validated.draft }, tx);
-    if (!write.ok) {
-      throw new ConflictException(`ClientOffset journal write failed: ${write.errors.map((error) => error.code).join(', ')}`);
-    }
-  }
-
-  private clientOffsetJournalSourceVersion(offsetId: string, createdAt: Date): string {
-    return `${createdAt.toISOString()}:${offsetId}`;
-  }
   // ROLL-001: DispositionPostingService (reimbursement APPLY) AYNI key'i üretir (expense-remaining-lock.ts) —
   // cross-service advisory-lock serialize için iki servis de BİREBİR aynı string'i üretmeli.
   private lockKey(tenantId: string, clientId: string, currency: string): string {
@@ -980,14 +848,7 @@ export class ClientOffsetService {
   }
 
   private parsePositiveAmount(raw: string): Prisma.Decimal {
-    let d: Prisma.Decimal;
-    try {
-      d = new Prisma.Decimal(raw);
-    } catch {
-      throw new BadRequestException('amount geçersiz');
-    }
-    if (!d.gt(ZERO)) throw new BadRequestException('amount > 0 olmalı');
-    return d;
+    return parseSettlementAmount(raw, 'OFFSET_AMOUNT_INVALID');
   }
 
   private idemSelect() {

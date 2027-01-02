@@ -192,7 +192,7 @@ describe("ServiceOccurrenceDeadlineCalculationService (mocked Prisma)", () => {
       ...overrides.legalDeadlineSnapshot,
     };
     const prisma: any = {
-      serviceOccurrence: { findFirst: jest.fn().mockResolvedValue(occurrence) },
+      serviceOccurrence: { findFirst: jest.fn(async ({ where }: any) => (where.id ? occurrence : null)) },
       legalDeadlineSnapshot,
       $executeRaw: jest.fn().mockResolvedValue(undefined),
       $transaction: jest.fn().mockImplementation(async (fn: any) => fn(prisma)),
@@ -208,7 +208,7 @@ describe("ServiceOccurrenceDeadlineCalculationService (mocked Prisma)", () => {
     return {
       tenantId: "tenant-1",
       serviceOccurrenceId: "occ-1",
-      calculationVersion: "occurrence-deadline-v1",
+      calculationVersion: "occurrence-deadline-v3",
       objectionPeriodDays: 7,
       ...overrides,
     };

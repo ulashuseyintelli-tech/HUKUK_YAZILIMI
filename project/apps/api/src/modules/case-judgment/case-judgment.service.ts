@@ -1,10 +1,18 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { requireIsoCalendarDay } from '../../common/calendar-day.validator';
 import { PrismaService } from '../../prisma/prisma.service';
-import { NafakaType } from '@prisma/client';
+import { NafakaType, type Prisma } from '@prisma/client';
+import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, isBasisKind, readStoredBasis, type StoredBasis } from '../template-engine/ilam-basis-document';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 
 export interface CreateJudgmentDto {
   caseId: string;
-  // Mahkeme bilgileri
+  /** Dayanak belgenin türü (owner kararı 27.12.2026, soru 21); yazılmazsa mahkeme ilamı. */
+  belgeTuru?: string;
+  yevmiyeNo?: string;
+  taraflar?: string;
+  serh?: string;
+  // Mahkeme bilgileri; noter senedinde noterlik, icra kefaletinde icra dairesi. Avukat uzlaşması ve arabuluculukta boş olabilir
   courtName: string;
   courtCity?: string;
   courtType?: string;
@@ -33,6 +41,35 @@ export interface CreateJudgmentDto {
 
 export interface UpdateJudgmentDto extends Partial<CreateJudgmentDto> {}
 
+/** Türe özgü alanları `metadata.belge` içine yazar; yazılmayan alan ve metadata'nın öteki bilgileri korunur. */
+function basisMetadata(dto: UpdateJudgmentDto, stored?: Prisma.JsonValue | null): Prisma.InputJsonObject | undefined {
+  const { belgeTuru, yevmiyeNo, taraflar, serh } = dto;
+  const incoming = { tur: belgeTuru, yevmiyeNo, taraflar, serh };
+  if (Object.values(incoming).every((value) => value === undefined)) return undefined;
+  if (belgeTuru !== undefined && !isBasisKind(belgeTuru)) throw new BadRequestException('Belge türü geçersiz');
+  const belge: StoredBasis = { ...readStoredBasis(stored) };
+  for (const key of ['tur', 'yevmiyeNo', 'taraflar', 'serh'] as const) {
+    const value = incoming[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length > 500) throw new BadRequestException('Belge bilgisi metin olmalı ve 500 karakteri aşmamalıdır');
+    if (value.trim()) belge[key] = value.trim();
+    else delete belge[key];
+  }
+  const base = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Prisma.InputJsonObject) : {};
+  return { ...base, belge: { ...belge } };
+}
+
+/** Makam adı isteyen türde makam boş kaydedilmez; sütun zorunlu olduğundan makamı olmayan türde boş metin yazılır. */
+function authorityName(dto: Pick<CreateJudgmentDto, 'courtName'>, kind: string): string {
+  const name = typeof dto.courtName === 'string' ? dto.courtName.trim() : '';
+  const field = BASIS_DOCUMENTS[kind].required.find(([required]) => required === 'name');
+  if (!name && field) throw new BadRequestException(`Zorunlu alan eksik: ${field[1]}`);
+  return name;
+}
+
+/** İlam günü; yazılmamışsa null, bozuksa 400. */
+const dayOf = (value: string | null | undefined, label: string): Date | null => (value ? new Date(requireIsoCalendarDay(value, label)) : null);
+
 @Injectable()
 export class CaseJudgmentService {
   constructor(private prisma: PrismaService) {}
@@ -46,28 +83,31 @@ export class CaseJudgmentService {
       throw new NotFoundException('Dosya bulunamadi');
     }
 
+    const metadata = basisMetadata(dto);
+    const courtName = authorityName(dto, dto.belgeTuru ?? COURT_JUDGMENT_KIND);
     return this.prisma.caseJudgment.create({
       data: {
+        ...(metadata ? { metadata } : {}),
         tenantId,
         caseId: dto.caseId,
-        courtName: dto.courtName,
+        courtName,
         courtCity: dto.courtCity,
         courtType: dto.courtType,
         caseNo: dto.caseNo,
         decisionNo: dto.decisionNo,
-        decisionDate: new Date(dto.decisionDate),
-        finalizationDate: dto.finalizationDate ? new Date(dto.finalizationDate) : null,
+        decisionDate: new Date(requireIsoCalendarDay(dto.decisionDate, 'Karar tarihi')),
+        finalizationDate: dayOf(dto.finalizationDate, 'Kesinleşme tarihi'),
         finalizationNote: dto.finalizationNote,
         judgmentAmount: dto.judgmentAmount,
         currency: dto.currency || 'TRY',
         judgmentSummary: dto.judgmentSummary,
         interestRate: dto.interestRate,
-        interestStartDate: dto.interestStartDate ? new Date(dto.interestStartDate) : null,
+        interestStartDate: dayOf(dto.interestStartDate, 'Faiz başlangıcı'),
         requiresFinalization: dto.requiresFinalization || false,
         isFinalized: dto.isFinalized || false,
         nafakaType: dto.nafakaType,
         monthlyNafaka: dto.monthlyNafaka,
-        nafakaStartDate: dto.nafakaStartDate ? new Date(dto.nafakaStartDate) : null,
+        nafakaStartDate: dayOf(dto.nafakaStartDate, 'Nafaka başlangıcı'),
         notes: dto.notes,
       },
     });
@@ -90,37 +130,39 @@ export class CaseJudgmentService {
   }
 
   async update(tenantId: string, id: string, dto: UpdateJudgmentDto) {
-    await this.findOne(tenantId, id);
+    const existing = await this.findOne(tenantId, id);
+    const metadata = basisMetadata(dto, existing.metadata);
 
     return this.prisma.caseJudgment.update({
       where: { id },
       data: {
+        ...(metadata && { metadata }),
         ...(dto.courtName && { courtName: dto.courtName }),
         ...(dto.courtCity !== undefined && { courtCity: dto.courtCity }),
         ...(dto.courtType !== undefined && { courtType: dto.courtType }),
         ...(dto.caseNo !== undefined && { caseNo: dto.caseNo }),
         ...(dto.decisionNo !== undefined && { decisionNo: dto.decisionNo }),
-        ...(dto.decisionDate && { decisionDate: new Date(dto.decisionDate) }),
-        ...(dto.finalizationDate !== undefined && { finalizationDate: dto.finalizationDate ? new Date(dto.finalizationDate) : null }),
+        ...(dto.decisionDate && { decisionDate: new Date(requireIsoCalendarDay(dto.decisionDate, 'Karar tarihi')) }),
+        ...(dto.finalizationDate !== undefined && { finalizationDate: dayOf(dto.finalizationDate, 'Kesinleşme tarihi') }),
         ...(dto.finalizationNote !== undefined && { finalizationNote: dto.finalizationNote }),
         ...(dto.judgmentAmount !== undefined && { judgmentAmount: dto.judgmentAmount }),
         ...(dto.currency && { currency: dto.currency }),
         ...(dto.judgmentSummary !== undefined && { judgmentSummary: dto.judgmentSummary }),
         ...(dto.interestRate !== undefined && { interestRate: dto.interestRate }),
-        ...(dto.interestStartDate !== undefined && { interestStartDate: dto.interestStartDate ? new Date(dto.interestStartDate) : null }),
+        ...(dto.interestStartDate !== undefined && { interestStartDate: dayOf(dto.interestStartDate, 'Faiz başlangıcı') }),
         ...(dto.requiresFinalization !== undefined && { requiresFinalization: dto.requiresFinalization }),
         ...(dto.isFinalized !== undefined && { isFinalized: dto.isFinalized }),
         ...(dto.nafakaType !== undefined && { nafakaType: dto.nafakaType }),
         ...(dto.monthlyNafaka !== undefined && { monthlyNafaka: dto.monthlyNafaka }),
-        ...(dto.nafakaStartDate !== undefined && { nafakaStartDate: dto.nafakaStartDate ? new Date(dto.nafakaStartDate) : null }),
+        ...(dto.nafakaStartDate !== undefined && { nafakaStartDate: dayOf(dto.nafakaStartDate, 'Nafaka başlangıcı') }),
         ...(dto.notes !== undefined && { notes: dto.notes }),
       },
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseJudgment.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseJudgment', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam ilam tutari hesapla

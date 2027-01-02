@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, CASE_NOT_FOUND, CaseKey, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CLIENT_TOTAL_SCOPE_DENIED, CaseViewScopeService } from "../../case/case-view-scope.service";
 import { ClientFinancialDisclosureModule } from "../../client-financial-disclosure/client-financial-disclosure.module";
@@ -69,6 +70,9 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
     for (const k of K_KEYS) await link(k, K.id, k);
     await link("k2", K.k2, "c1");
     await link("b1", K.b, "b1");
+    // Soru 17-B: iki büronun kişileri kendi müvekkillerinin mali iznini taşır; ölçülen retler dosya görünüm kapsamınındır.
+    for (const userId of Object.values(w.u)) await grantClientFinance(db, w.tA, userId, K.id, K.k2);
+    for (const userId of Object.values(w.v)) await grantClientFinance(db, w.tB, userId, K.b);
 
     for (const k of [...K_KEYS, "b1"] as CaseKey[]) {
       const tenantId = k === "b1" ? w.tB : w.tA;
@@ -110,10 +114,13 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
         })
       ).id;
     }
+    // Mahsup ayrıntısı masrafın mali izne giren gerçek bir kayıt olmasını ister (soru 17-B): masraf ayağı gerçek taleptir.
+    const expenseOf = async (k: ACaseKey) =>
+      (await db.expenseRequest.create({ data: { tenantId: w.tA, caseId: w.c[k], clientId: K.id, createdById: w.u.admin, totalAmount: 55, paidTotal: 0, currency: "TRY", status: "SENT", expenseApprovalStatus: "APPROVED" } as never })).id;
     const offset = async (key: string, payable: ACaseKey, expense: ACaseKey) =>
       (
         await db.clientOffset.create({
-          data: { tenantId: w.tA, clientId: K.id, amount: 55, currency: "TRY", kind: "APPLY", payableCaseId: w.c[payable], payableCaseClientId: cc[payable], expenseCaseId: w.c[expense], expenseRequestId: `yok-${key}-${w.suffix}`, idempotencyKey: `cfin-of-${key}-${w.suffix}`, createdById: w.u.admin } as never,
+          data: { tenantId: w.tA, clientId: K.id, amount: 55, currency: "TRY", kind: "APPLY", payableCaseId: w.c[payable], payableCaseClientId: cc[payable], expenseCaseId: w.c[expense], expenseRequestId: await expenseOf(expense), idempotencyKey: `cfin-of-${key}-${w.suffix}`, createdById: w.u.admin } as never,
         })
       ).id;
     obj.offsetVisiblePair = await offset("vv", "c1", "c1"); // iki bacak da c1
@@ -138,6 +145,7 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
         await db.clientFinancialDisclosure.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientStatement.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientOffset.deleteMany({ where: { tenantId } }).catch(() => undefined);
+        await db.expenseRequest.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientPayoutManualReversal.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.clientPayout.deleteMany({ where: { tenantId } }).catch(() => undefined);
         await db.collectionDisposition.deleteMany({ where: { tenantId } }).catch(() => undefined);
@@ -365,7 +373,7 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
     it("GET client-payout-manual-reversals — kuyruk ve toplam sayı aynı süzgeçle", async () => {
       flag.off();
       const all = await http.get(w.u.nobody, `/client-payout-manual-reversals`);
-      expect([all.status, all.body.data.total]).toEqual([200, K_KEYS.length + 1]); // + uyuşmazlık satırı (büro A kiracılı, dosyası büro B'de)
+      expect([all.status, all.body.data.total]).toEqual([200, K_KEYS.length]); // soru 17-B: uyuşmazlık satırının (dosyası büro B'de) müvekkili için izin yoktur, satır sayılmaz
       flag.on();
       for (const [label, actor, visible] of w.visibility) {
         const res = await http.get(actor, `/client-payout-manual-reversals`);
@@ -450,8 +458,8 @@ describeDb("F02 P3 tarama S3 — müvekkil mali okumaları (gerçek HTTP + tek k
       await expect(scope.assertAllClientCasesVisible(w.tA, undefined, K.id)).rejects.toMatchObject({ status: 403 });
       await expect(scope.assertAllClientCasesVisible(w.tA, w.u.resp, undefined)).rejects.toMatchObject({ response: CLIENT_TOTAL_SCOPE_DENIED });
       await expect(scope.assertAllClientCasesVisible(w.tA, w.u.allow, K.id)).resolves.toBeUndefined();
-      // başka büronun kullanıcısı için K'nın (büro A) dosyaları kendi kiracısında yoktur → kapı dosya bulmaz; veri de dönmez
-      await expect(scope.assertAllClientCasesVisible(w.tB, w.v.nobody, K.id)).resolves.toBeUndefined();
+      // başka büronun kullanıcısı, olmayan müvekkilde olduğu gibi mali izin reddini kapıda alır (önceden geçer, aynı reddi uçtan alırdı)
+      for (const clientId of [K.id, w.missing]) await expect(scope.assertAllClientCasesVisible(w.tB, w.v.nobody, clientId)).rejects.toMatchObject({ response: { code: "CLIENT_FINANCE_SCOPE_DENIED" } });
     });
 
     it("dosya görünüm izni mali işlem yetkisinin yerine geçmez: dağıtım önerisi büro geneli görüntüleme izniyle de hazırlama yetkisi ister", async () => {

@@ -15,6 +15,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 
 import { describeDb } from '../../../../test/describe-db';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { ClientOffsetService } from '../../client-settlement/client-offset.service';
@@ -24,7 +25,7 @@ import { DispositionPostingService } from '../../client-settlement/disposition-p
 import { PayoutApprovalPolicy } from '../../office-approval/client-payout-approval.policy';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
 import { AccountingJournalFinancialStatementProjectionService } from '../accounting-journal-financial-statement.projection.service';
-import { AccountingJournalReversalService } from '../accounting-journal-reversal.service';
+import { reverseAccountingJournalEntryInTransaction } from '../accounting-journal-reversal-entry';
 import { AccountingJournalWriterService } from '../accounting-journal.writer';
 
 const D = (n: string | number) => new Prisma.Decimal(n);
@@ -44,6 +45,7 @@ interface Creditor {
 interface Scenario {
   tenantId: string;
   userId: string;
+  requesterUserId: string;
   caseId: string;
   collectionId: string;
   dispositionId: string;
@@ -59,7 +61,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
   let payout: ClientPayoutService;
   let offset: ClientOffsetService;
   let approval: OfficeApprovalService;
-  let reversal: AccountingJournalReversalService;
+  let writer: AccountingJournalWriterService;
   let readService: ClientSettlementReadService;
   let projection: AccountingJournalFinancialStatementProjectionService;
   const createdTenants: string[] = [];
@@ -75,7 +77,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     posting = new DispositionPostingService(prisma, approval, readService);
     payout = new ClientPayoutService(prisma, readService, audit, approval, policy);
     offset = new ClientOffsetService(prisma, audit, readService);
-    reversal = new AccountingJournalReversalService(prisma, audit, new AccountingJournalWriterService(prisma));
+    writer = new AccountingJournalWriterService(prisma);
     projection = new AccountingJournalFinancialStatementProjectionService(prisma);
   });
 
@@ -113,6 +115,17 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     await prisma.lawyer.create({
       data: { tenantId: tenant.id, name: 'Defter', surname: 'Ortak', lawyerRank: 'PARTNER', userId: user.id, tckn: '10000000146' },
     });
+    // R06 / S34: ödeme talebini açan, onaylayandan ayrı kanıtlı kişidir; talebi ortak ya da yönetici avukat açar (soru 51-B).
+    const requester = await prisma.user.create({
+      data: { tenantId: tenant.id, email: `defter-talep-${sfx}@example.test`, name: 'Defter', surname: 'Talep', passwordHash: 'x'.repeat(20) },
+      select: { id: true },
+    });
+    await prisma.lawyer.create({
+      data: { tenantId: tenant.id, name: 'Defter', surname: 'Talep', lawyerRank: 'PARTNER', userId: requester.id, tckn: '98765432150' },
+    });
+    // Soru 51-B: mali onay ve yürütme, mali yetki sahibi (onaylayan) ile ayrı kanıtlı ikinci mali yetkilinin (talep eden) belli olmasını ister.
+    await appointFinanceManager(prisma, tenant.id, user.id);
+    await appointSecondFinanceApprover(prisma, tenant.id, requester.id);
 
     const kase = await prisma.case.create({
       data: { tenantId: tenant.id, fileNumber: `DEFTER-${sfx}`, type: 'GENERAL_EXECUTION' },
@@ -131,6 +144,11 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
       });
       creditors.push({ clientId: client.id, caseClientId: caseClient.id, payable });
     }
+
+    // Mahsup masrafa yazar: aktör müvekkillerin mali iznini taşır (soru 17-B).
+    await grantClientFinance(prisma, tenant.id, user.id, ...creditors.map((creditor) => creditor.clientId));
+    // Ödeme talebini açan da izni taşır: talep, izni kendi işleminde yeniden okur (soru 17-B).
+    await grantClientFinance(prisma, tenant.id, requester.id, ...creditors.map((creditor) => creditor.clientId));
 
     const total = payables.reduce((sum, amount) => sum.plus(D(amount)), D(0));
     const collection = await prisma.collection.create({
@@ -205,6 +223,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     return {
       tenantId: tenant.id,
       userId: user.id,
+      requesterUserId: requester.id,
       caseId: kase.id,
       collectionId: collection.id,
       dispositionId: disposition.id,
@@ -227,7 +246,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
       currency: 'TRY',
       idempotencyKey: `defter-payout-${randomUUID()}`,
     };
-    const requested = await payout.requestPayout(s.tenantId, dto, { userId: s.userId });
+    const requested = await payout.requestPayout(s.tenantId, dto, { userId: s.requesterUserId });
     await approval.approve(requested.approvalRequestId, s.userId);
     const result = await payout.finalize(s.tenantId, requested.approvalRequestId, dto, { userId: s.userId });
     return result.payoutId;
@@ -390,7 +409,7 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
     expect(foreign.closing.amount).toBe('0.00');
   });
 
-  it('ödeme günlük kaydının genel ters kaydı alındıysa ekstre ödemeyi ve ters kaydını birlikte gösterir (günlüğe sadık)', async () => {
+  it('ödeme günlük kaydının genel ters kaydı S16-A kararından önce alındıysa ekstre ödemeyi ve ters kaydını birlikte gösterir (günlüğe sadık)', async () => {
     const s = await seedScenario(['1200.00']);
     const [a] = s.creditors;
     await post(s);
@@ -400,7 +419,8 @@ describeDb('Muhasebe Defteri: yazıcı → okuyucu sınırı (gerçek PostgreSQL
       select: { id: true },
     });
 
-    await reversal.reverseEntry(s.tenantId, s.userId, entry.id, { reason: 'Defter testi: ödeme günlük ters kaydı' });
+    // Genel uç bugün ödeme fişini terslemez (409); kayıtta kalmış eski ters fiş ürünün yazımıyla kurulur.
+    await prisma.$transaction((tx) => reverseAccountingJournalEntryInTransaction(tx, writer, s.tenantId, s.userId, entry.id, { reason: 'Defter testi: ödeme günlük ters kaydı' }));
 
     const report = await statement(s, a);
     expect(movementsOf(report)).toEqual([

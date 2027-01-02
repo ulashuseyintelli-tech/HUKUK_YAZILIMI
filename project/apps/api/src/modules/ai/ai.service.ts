@@ -1,9 +1,14 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import OpenAI from 'openai';
 import { DecisionType, type Prisma } from '@prisma/client';
-import { sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '../../common/collection-confirmed.util';
+import { debtSideAmount, DEBT_SIDE_LEDGER, sumAllocatedConfirmedCollections, sumAllocationHeldCollections } from '../../common/collection-confirmed.util';
+import { turkeyTodayAsUtcMidnight } from '../../common/turkey-calendar';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { readComputedCaseDebt } from '../policy-engine/case-debt-metrics';
+import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from '../report/report-interest';
 
 export interface AiSuggestion {
   action: string;
@@ -13,12 +18,25 @@ export interface AiSuggestion {
   estimatedImpact: string;
 }
 
+/** Borç hesaplanamadıysa (S30-A) olasılık ve süre null döner, `unavailableReason` nedenini taşır. */
 export interface AiPrediction {
-  collectionProbability: number;
-  estimatedDays: number;
+  collectionProbability: number | null;
+  estimatedDays: number | null;
+  unavailableReason?: string;
   riskFactors: string[];
   recommendations: string[];
 }
+
+/** `splitReason`: tahsilatın ayrımı doğrulanamadı; kalan borç yazılmaz (kapak hesabıyla aynı kural). */
+type CaseDebt = Awaited<ReturnType<typeof readCaseDebt>> & { splitReason?: string };
+
+/** Hesap günü: Türkiye takvimine göre bugün. */
+const today = (): string => turkeyTodayAsUtcMidnight().toISOString().slice(0, 10);
+const currencyOf = (caseData: any): string => caseData.currency || 'TRY';
+const money = (amount: number, currency: string): string => `${Math.round(amount * 100) / 100} ${currency === 'TRY' ? 'TL' : currency}`;
+/** Hesaplanamayan tutar yerine nedeni yazılır; sıfır ya da asıl alacak yazılmaz. */
+const moneyOr = (amount: number | null | undefined, currency: string, reason?: string): string =>
+  amount == null ? `hesaplanamadı. ${reason ?? ''}`.trim() : money(amount, currency);
 
 @Injectable()
 export class AiService {
@@ -28,6 +46,8 @@ export class AiService {
   constructor(
     private prisma: PrismaService,
     private configService: ConfigService,
+    // İstemdeki toplam ve kalan borç: borç raporu ve kapak hesabıyla aynı kaynak. Yoksa tutar yazılmaz.
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {
     const apiKey = this.configService.get<string>('OPENAI_API_KEY');
     if (apiKey && apiKey !== 'sk-your-openai-api-key-here') {
@@ -47,7 +67,7 @@ export class AiService {
 
     // OpenAI varsa gerçek öneri al
     if (this.openai) {
-      return this.getOpenAiSuggestions(caseData);
+      return this.getOpenAiSuggestions(tenantId, caseData);
     }
 
     // Fallback: Kural bazlı öneri
@@ -62,8 +82,14 @@ export class AiService {
       throw new Error('Case not found');
     }
 
+    // S30-A: hesaplanamayan borç için olasılık üretilmez; model de çağrılmaz.
+    const debt = await readComputedCaseDebt(this.prisma, this.caseBalance, { tenantId, caseId });
+    if (debt.unavailableReason) {
+      return { collectionProbability: null, estimatedDays: null, riskFactors: [], recommendations: [], unavailableReason: `Tahsilat olasılığı hesaplanamadı. ${debt.unavailableReason}` };
+    }
+
     if (this.openai) {
-      return this.getOpenAiPrediction(caseData);
+      return this.getOpenAiPrediction(tenantId, caseData);
     }
 
     return this.getRuleBasedPrediction(caseData);
@@ -75,6 +101,7 @@ export class AiService {
       where: { id: caseId, tenantId },
       include: {
         debtors: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: {
             debtor: {
               include: { assets: true },
@@ -82,7 +109,7 @@ export class AiService {
           },
         },
         // K3-L: mahsubu bekletilen tahsilat borçtan düşülmez → mahsup durumu birlikte okunur
-        collections: { include: { allocationHold: { select: { status: true } } } },
+        collections: { include: { allocationHold: { select: { status: true } }, ledgerEntries: DEBT_SIDE_LEDGER } },
         enforcementActions: true,
         decisionLogs: {
           orderBy: { createdAt: 'desc' },
@@ -102,12 +129,11 @@ export class AiService {
   }
 
   // OpenAI ile öneri al
-  private async getOpenAiSuggestions(caseData: any): Promise<AiSuggestion[]> {
+  private async getOpenAiSuggestions(tenantId: string, caseData: any): Promise<AiSuggestion[]> {
     const model = this.configService.get<string>('OPENAI_MODEL') || 'gpt-4';
     
-    const prompt = this.buildSuggestionPrompt(caseData);
-    
     try {
+      const prompt = this.buildSuggestionPrompt(caseData, await this.readDebt(tenantId, caseData));
       const response = await this.openai!.chat.completions.create({
         model,
         messages: [
@@ -140,12 +166,11 @@ export class AiService {
   }
 
   // OpenAI ile tahmin al
-  private async getOpenAiPrediction(caseData: any): Promise<AiPrediction> {
+  private async getOpenAiPrediction(tenantId: string, caseData: any): Promise<AiPrediction> {
     const model = this.configService.get<string>('OPENAI_MODEL') || 'gpt-4';
     
-    const prompt = this.buildPredictionPrompt(caseData);
-    
     try {
+      const prompt = this.buildPredictionPrompt(caseData, await this.readDebt(tenantId, caseData));
       const response = await this.openai!.chat.completions.create({
         model,
         messages: [
@@ -168,8 +193,9 @@ export class AiService {
       });
 
       return {
-        collectionProbability: parsed.collectionProbability || 50,
-        estimatedDays: parsed.estimatedDays || 90,
+        collectionProbability: typeof parsed.collectionProbability === 'number' ? parsed.collectionProbability : null,
+        estimatedDays: typeof parsed.estimatedDays === 'number' ? parsed.estimatedDays : null,
+        ...(typeof parsed.collectionProbability === 'number' ? {} : { unavailableReason: 'Tahsilat olasılığı hesaplanamadı. Yapay zekâ hizmeti olasılık bildirmedi.' }),
         riskFactors: parsed.riskFactors || [],
         recommendations: parsed.recommendations || [],
       };
@@ -180,23 +206,40 @@ export class AiService {
   }
 
 
+  private async readDebt(tenantId: string, caseData: any): Promise<CaseDebt> {
+    const debt = await readCaseDebt(this.caseBalance, tenantId, caseData.id, currencyOf(caseData), today());
+    const verified = await caseAllocationVerified(this.prisma, this.caseBalance, { tenantId, caseId: caseData.id });
+    return verified ? debt : { ...debt, splitReason: UNVERIFIED_SPLIT_REASON };
+  }
+
+  /** Dosyanın para birimindeki, bugüne kadarki tahsilatlar (borç raporu ve kapak hesabıyla aynı kural). */
+  private countedCollections(caseData: any): any[] {
+    const currency = currencyOf(caseData);
+    const asOfDate = today();
+    return (caseData.collections ?? []).map((c: any) => ({ ...c, ...debtSideAmount(c, currency) })).filter(
+      (c: any) => c.currency === currency && !(c.date && new Date(c.date).toISOString().slice(0, 10) > asOfDate),
+    );
+  }
+
   // Prompt oluştur - Öneri
-  private buildSuggestionPrompt(caseData: any): string {
-    const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
-    const allocationHeld = sumAllocationHeldCollections(caseData.collections);
-    const remainingDebt = totalDebt - totalCollected;
+  private buildSuggestionPrompt(caseData: any, { interest, others, splitReason }: CaseDebt): string {
+    const currency = currencyOf(caseData);
+    const totals = interest.available ? interest.totals : undefined;
+    const collections = this.countedCollections(caseData);
     
     return `
 İCRA DOSYASI ANALİZİ:
 - Dosya No: ${caseData.fileNumber}
 - Takip Türü: ${caseData.type}
 - Mevcut Aşama: ${caseData.workflowStage}
-- Ana Para: ${totalDebt} TL
-- Tahsil Edilen: ${totalCollected} TL
-- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): ${allocationHeld} TL
-- Kalan Borç: ${remainingDebt} TL
-- Risk Skoru: ${caseData.riskScore || 'Hesaplanmadı'}
+- Ana Para: ${money(totals?.principal ?? Number(caseData.principalAmount || 0), currency)}
+- Tahsil Edilen: ${money(sumAllocatedConfirmedCollections(collections), currency)}
+- Mahsubu Bekleyen Tahsilat (borçtan düşülmedi): ${money(sumAllocationHeldCollections(collections), currency)}
+${[
+  `- Kalan Borç: ${moneyOr(splitReason ? null : totals?.remainingDebt, currency, debtUnavailableReason(interest) ?? splitReason)}`,
+  ...others.map((row) => `- Kalan Borç (${row.currency}): ${moneyOr(splitReason ? null : row.remainingDebt, row.currency, row.reason ?? splitReason)}`),
+].join('\n')}
+- Risk Skoru: ${caseData.riskScore ?? 'Hesaplanamadı'}
 - Otomatik Mod: ${caseData.isAutoMode ? 'Açık' : 'Kapalı'}
 
 BORÇLU BİLGİLERİ:
@@ -216,9 +259,11 @@ Bu dosya için en uygun 3 sonraki adımı öner.
   }
 
   // Prompt oluştur - Tahmin
-  private buildPredictionPrompt(caseData: any): string {
-    const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
+  private buildPredictionPrompt(caseData: any, { interest, others }: CaseDebt): string {
+    const currency = currencyOf(caseData);
+    const totals = interest.available ? interest.totals : undefined;
+    const principal = totals?.principal ?? Number(caseData.principalAmount || 0);
+    const totalCollected = sumAllocatedConfirmedCollections(this.countedCollections(caseData));
     const caseAge = Math.floor((Date.now() - new Date(caseData.createdAt).getTime()) / (1000 * 60 * 60 * 24));
     
     return `
@@ -226,10 +271,14 @@ TAHSİLAT TAHMİNİ İÇİN DOSYA VERİLERİ:
 - Takip Türü: ${caseData.type}
 - Dosya Yaşı: ${caseAge} gün
 - Mevcut Aşama: ${caseData.workflowStage}
-- Toplam Borç: ${totalDebt} TL
-- Tahsil Edilen: ${totalCollected} TL
-- Tahsilat Oranı: ${totalDebt > 0 ? ((totalCollected / totalDebt) * 100).toFixed(1) : 0}%
-- Risk Skoru: ${caseData.riskScore || 50}
+- Ana Para: ${money(principal, currency)}
+${[
+  `- Toplam Borç: ${moneyOr(totals?.totalClaim, currency, debtUnavailableReason(interest))}`,
+  ...others.map((row) => `- Toplam Borç (${row.currency}): ${moneyOr(row.totalClaim, row.currency, row.reason)}`),
+].join('\n')}
+- Tahsil Edilen: ${money(totalCollected, currency)}
+- Tahsilat Oranı: ${principal > 0 ? ((totalCollected / principal) * 100).toFixed(1) : 0}% (ana paraya göre)
+- Risk Skoru: ${caseData.riskScore ?? 'Hesaplanamadı'}
 
 BORÇLU PROFİLİ:
 - Tip: ${caseData.debtors?.[0]?.debtor?.type || 'Bilinmiyor'}
@@ -262,7 +311,7 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
       case 'WAITING_RESPONSE':
         suggestions.push({
           action: 'Tebligat durumunu kontrol et',
-          reasoning: '10 günlük ödeme süresi takibi gerekli',
+          reasoning: 'Tebliğ tarihine göre ödeme ve itiraz süresi takip edilmeli (süre takip yoluna göre değişir)',
           confidence: 90,
           priority: 'MEDIUM',
           estimatedImpact: 'Süre dolunca haciz aşamasına geçilebilir',
@@ -312,9 +361,9 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
   // Kural bazlı tahmin (fallback)
   private getRuleBasedPrediction(caseData: any): AiPrediction {
     const totalDebt = Number(caseData.principalAmount || 0);
-    const totalCollected = sumAllocatedConfirmedCollections(caseData.collections);
+    const totalCollected = sumAllocatedConfirmedCollections(this.countedCollections(caseData));
     const hasAssets = caseData.debtors?.some((d: any) => d.debtor.assets?.length > 0);
-    const riskScore = caseData.riskScore || 50;
+    const riskScore: number | null = caseData.riskScore ?? null;
 
     let collectionProbability = 50;
     let estimatedDays = 90;
@@ -331,10 +380,10 @@ Bu dosya için tahsilat olasılığını ve tahmini süreyi hesapla.
     }
 
     // Risk skoru etkisi
-    if (riskScore < 30) {
+    if (riskScore !== null && riskScore < 30) {
       collectionProbability += 15;
       estimatedDays -= 15;
-    } else if (riskScore > 70) {
+    } else if (riskScore !== null && riskScore > 70) {
       collectionProbability -= 20;
       estimatedDays += 30;
       riskFactors.push('Yüksek risk skoru');

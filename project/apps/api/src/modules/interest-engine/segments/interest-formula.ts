@@ -7,7 +7,11 @@
  * Başka hiçbir yerde bu formül tekrarlanmamalı.
  */
 
+import { Prisma } from '@prisma/client';
 import { DayCountBasis, RoundingMode, RoundingScope } from '../types/common.types';
+
+/** Tutar, oran ve gün çarpımı tam tutulur; bölümün kesri 40 anlamlı basamakla alınır. */
+const Exact = Prisma.Decimal.clone({ precision: 40 });
 
 /**
  * Calculate interest for a single segment
@@ -30,7 +34,8 @@ export function calculateSegmentInterest(
     return 0;
   }
 
-  return (principal * annualRate * days) / dayCountBasis;
+  // Ondalık hesap: kayan noktalı çarpım tam yarım kuruşu (0,045) altına düşürüp kuruşu eksiltiyordu
+  return new Exact(principal).mul(annualRate).mul(days).div(dayCountBasis).toNumber();
 }
 
 /**

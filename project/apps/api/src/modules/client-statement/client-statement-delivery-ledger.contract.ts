@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { OUTBOUND_MESSAGING_DISABLED } from '../notification/outbound-messaging-switch';
 
@@ -129,22 +130,35 @@ export interface ClientStatementDeliveryEvidence {
   otherPeriodDelivery?: boolean;
 }
 
+/** S34 (A): aylık koşunun ürettiği ekstre avukat onayı olmadan gönderilmez; teslim bu nedenle bekler. */
+export const AWAITING_LAWYER_APPROVAL = 'AWAITING_LAWYER_APPROVAL';
+/** Bekletme nedenleri: avukat onayı (S34-A) ya da kapalı gönderim anahtarı (`OUTBOUND_MESSAGING_DISABLED`). */
+export const HELD_DELIVERY_REASONS: string[] = [AWAITING_LAWYER_APPROVAL, OUTBOUND_MESSAGING_DISABLED.code];
+
 /**
- * Gönderim anahtarı (`OUTBOUND_MESSAGING_DISABLED`) kapalıyken BEKLETİLEN teslim: hiç denenmemiştir (`attempts` 0), hak
- * tüketmez ve bildirim satırı yoktur. Anahtar açılınca ilk koşu ya da yetkili onu bir kez dener; deneme sayacı o anda 1 olur
- * ve kayıt bir daha "bekleyen" sayılmaz. Belirsiz (PENDING) teslim ve nedeni bilinmeyen kayıt bekleyen değildir.
+ * BEKLETİLEN teslim: hiç denenmemiştir (`attempts` 0), hak tüketmez ve bildirim satırı yoktur. Hiçbir otomatik koşu göndermez (S34-A);
+ * yetkili avukat onaylayınca bir kez denenir, deneme sayacı o anda 1 olur ve kayıt bir daha "bekleyen" sayılmaz. Belirsiz (PENDING)
+ * teslim ve nedeni bilinmeyen kayıt bekleyen değildir.
  */
-export const HELD_DELIVERY = { status: 'FAILED', attempts: 0, lastError: OUTBOUND_MESSAGING_DISABLED.code } as const;
+export const HELD_DELIVERY = { status: 'FAILED', attempts: 0 } as const;
 
 export function isHeldDelivery(row: Pick<ClientStatementDeliveryLedgerRecord, 'status' | 'attempts' | 'lastError'> | null | undefined): boolean {
-  return row?.status === HELD_DELIVERY.status && row.attempts === HELD_DELIVERY.attempts && row.lastError === HELD_DELIVERY.lastError;
+  return row?.status === HELD_DELIVERY.status && row.attempts === HELD_DELIVERY.attempts && !!row.lastError && HELD_DELIVERY_REASONS.includes(row.lastError);
 }
 
 /** Bekletilen teslim satırının yazılacak alanları (eski ve dövizli defter ortak). */
-export const heldDeliveryData = (now: Date) => ({ ...HELD_DELIVERY, nextRetryAt: now });
+export const heldDeliveryData = (now: Date, reason: string) => ({ ...HELD_DELIVERY, lastError: reason, nextRetryAt: now });
 
-/** Bir otomatik koşuda ele alınacak en çok bekleyen teslim; kalanı sonraki koşuya kalır. */
-export const HELD_DELIVERY_BATCH = 500;
+/** Ret cümlesinin başı; ardına `assertFinanceMessageLawyer` "İletiyi büronun avukatı göndermelidir." ekler. Callers: iki aylık teslim servisi. */
+export const STATEMENT_LAWYER_REASON = 'Ekstre avukat onayı olmadan gönderilmez; stajyer onaylayamaz.';
+
+/** S34 (A): bekletilen ekstre açık onay beyanı olmadan gönderilmez. Callers: iki aylık teslim servisinin `retry` / `reopen` yolu. */
+export function assertStatementApprovalConfirmed(row: Parameters<typeof isHeldDelivery>[0], confirmed: boolean): void {
+  if (!isHeldDelivery(row) || confirmed) return;
+  throw new BadRequestException({
+    code: 'STATEMENT_APPROVAL_CONFIRMATION_REQUIRED', message: 'Ekstre gönderilmedi. Ekstre avukat onayı bekliyor; belgeyi ve müvekkili kontrol ettiğinizi onaylayın.',
+  });
+}
 
 /** Only an automatic first delivery can start without either record; a held (never attempted) one can start from its row alone. */
 export function canClaimStatementDelivery(
@@ -206,10 +220,8 @@ export interface ClientStatementDeliveryLedgerPort {
   inspectDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<ClientStatementDeliveryEvidence>;
   claimDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<ClientStatementDeliveryLedgerRecord | null>;
   reconcileSent?(input: ClientStatementDeliveryLedgerReservation): Promise<boolean>;
-  /** Gönderim anahtarı kapalı: hiç kaydı olmayan otomatik teslimi hak tüketmeden bekletir; mevcut kayda dokunmaz. */
-  holdDelivery?(input: ClientStatementDeliveryLedgerReservation): Promise<void>;
-  /** Bekletilen teslimler (`exceptPeriodKey`: koşunun kendi dönemi zaten ayrıca işlenir). */
-  findHeldDeliveries?(scope: { tenantId?: string; clientId?: string }, exceptPeriodKey: string): Promise<{ tenantId: string; clientId: string; statementId: string }[]>;
+  /** Avukat onayı bekleyen ya da gönderimi kapalı, hiç kaydı olmayan teslimi hak tüketmeden bekletir; mevcut kayda dokunmaz. */
+  holdDelivery?(input: ClientStatementDeliveryLedgerReservation, reason: string): Promise<void>;
   finishDelivery?(input: ClientStatementDeliveryLedgerReservation, claim: ClientStatementDeliveryLedgerRecord, sent: boolean, error?: string): Promise<'SENT' | 'FAILED' | 'UNCERTAIN'>;
 }
 

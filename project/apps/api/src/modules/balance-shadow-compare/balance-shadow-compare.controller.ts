@@ -8,7 +8,9 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { BalanceShadowCompareService, BalanceShadowCompareResult } from './balance-shadow-compare.service';
 import { turkeyToday } from '../../common/turkey-calendar';
+import { calendarDayInput } from '../../common/calendar-day-input';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 
 @Controller('balance-compare')
 export class BalanceShadowCompareController {
@@ -23,6 +25,7 @@ export class BalanceShadowCompareController {
    * <remarks>Çağrıldığı yerler: HTTP GET /balance-compare/case/:caseId (Av./ürün cutover analizi).</remarks>
    */
   @Get('case/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @UseGuards(JwtAuthGuard)
   async getShadowCompare(
@@ -31,7 +34,7 @@ export class BalanceShadowCompareController {
     @Query('asOfDate') asOfDate?: string,
   ): Promise<BalanceShadowCompareResult> {
     // K3-L KP-11: varsayılan hesap tarihi Türkiye takvimine göre bugün
-    const date = asOfDate ?? turkeyToday();
+    const date = calendarDayInput(asOfDate) ?? turkeyToday();
     return this.compareService.compare(tenantId, caseId, date);
   }
 }

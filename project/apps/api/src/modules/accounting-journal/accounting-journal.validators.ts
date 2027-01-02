@@ -1,4 +1,5 @@
 import type {
+  DistributionDebitAccountCode,
   JournalEntryDraft,
   JournalLineDraft,
   JournalMetadata,
@@ -280,6 +281,9 @@ function validateCollectionLine(
     }));
   }
 }
+
+const DISTRIBUTION_DEBIT_ACCOUNTS: ReadonlySet<string> = new Set<DistributionDebitAccountCode>(['CASE_COLLECTION_CLEARING', 'CASH_CLEARING']);
+
 function validateCollectionDispositionLineBusiness(draft: JournalEntryDraft): JournalValidationResult {
   const errors: JournalValidationError[] = [];
 
@@ -307,8 +311,14 @@ function validateCollectionDispositionLineBusiness(draft: JournalEntryDraft): Jo
     }));
   }
 
-  const cashLine = findSingleLine(errors, draft.lines, 'CASH_CLEARING', 'CollectionDispositionLine cash leg');
-  const creditLine = draft.lines.find((line) => line.direction === 'CREDIT' && line.accountCode !== 'CASH_CLEARING') ?? null;
+  // S16-A (31.12.2026): para kasaya tahsilat fişiyle girer; dağıtım fişi ara hesabı kapatır. Kasa yalnız tahsilat fişi olmayan eski kayıtta borçlanır.
+  const cashLine = findSingleLine(
+    errors,
+    draft.lines,
+    draft.lines.some((line) => line.accountCode === 'CASH_CLEARING') ? 'CASH_CLEARING' : 'CASE_COLLECTION_CLEARING',
+    'CollectionDispositionLine cash or clearing leg',
+  );
+  const creditLine = draft.lines.find((line) => line.direction === 'CREDIT' && !DISTRIBUTION_DEBIT_ACCOUNTS.has(line.accountCode)) ?? null;
 
   if (draft.lines.length !== 2) {
     errors.push(validationError('INVALID_LINE_SHAPE', 'CollectionDispositionLine journal must contain exactly cash and credit legs.', 'lines', {
@@ -990,8 +1000,9 @@ function validateAccountingJournalManualAdjustmentBusiness(draft: JournalEntryDr
 function validateClientPayoutBusiness(draft: JournalEntryDraft): JournalValidationResult {
   const errors: JournalValidationError[] = [];
 
-  if (draft.sourceAction !== 'recorded') {
-    errors.push(validationError('INVALID_SOURCE_ACTION', 'ClientPayout sourceAction must be recorded.', 'sourceAction', {
+  const refunded = draft.sourceAction === 'refunded';
+  if (draft.sourceAction !== 'recorded' && !refunded) {
+    errors.push(validationError('INVALID_SOURCE_ACTION', 'ClientPayout sourceAction must be recorded or refunded.', 'sourceAction', {
       sourceAction: draft.sourceAction,
     }));
   }
@@ -1011,8 +1022,8 @@ function validateClientPayoutBusiness(draft: JournalEntryDraft): JournalValidati
   const payableLine = findSingleLine(errors, draft.lines, 'CLIENT_PAYABLE', 'ClientPayout payable leg');
   const cashLine = findSingleLine(errors, draft.lines, 'CASH_CLEARING', 'ClientPayout cash leg');
 
-  if (payableLine) validateClientPayoutLine(errors, draft, payableLine, 'DEBIT');
-  if (cashLine) validateClientPayoutLine(errors, draft, cashLine, 'CREDIT');
+  if (payableLine) validateClientPayoutLine(errors, draft, payableLine, refunded ? 'CREDIT' : 'DEBIT');
+  if (cashLine) validateClientPayoutLine(errors, draft, cashLine, refunded ? 'DEBIT' : 'CREDIT');
 
   return errors.length === 0 ? { ok: true, draft } : { ok: false, errors };
 }
@@ -1045,7 +1056,7 @@ function validateClientPayoutLine(
     errors.push(validationError('MISSING_REQUIRED_DIMENSION', 'ClientPayout journal line requires caseClientId.', `lines[${line.lineNo}].caseClientId`));
   }
 
-  if (line.payoutId !== draft.sourceId) {
+  if (draft.sourceAction === 'refunded' ? !line.payoutId : line.payoutId !== draft.sourceId) {
     errors.push(validationError('MISSING_REQUIRED_DIMENSION', 'ClientPayout journal line must carry payoutId from sourceId.', `lines[${line.lineNo}].payoutId`, {
       expectedPayoutId: draft.sourceId,
       payoutId: line.payoutId,

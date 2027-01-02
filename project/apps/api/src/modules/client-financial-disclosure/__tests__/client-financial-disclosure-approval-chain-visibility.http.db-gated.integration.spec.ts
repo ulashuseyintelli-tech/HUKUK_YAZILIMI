@@ -18,8 +18,11 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG,
   CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG,
 } from '../client-financial-disclosure-activation';
+import { AuditService } from '../../audit/audit.service';
+import { reopenSupersededFinanceApprovalsInTx } from '../../work-scope-permission/finance-authority-change';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-4 — ONAY ZİNCİRİ GÖRÜNÜRLÜĞÜ (tercih 7 ve 8). GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -192,6 +195,12 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
   const requestIdOf = async (id: string) => (await versionRow(id)).officeApprovalRequestId as string;
 
+  /** Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ile ikinci mali yetkili verir; vaka, onaylayacak iki kişiyi adıyla belirler. */
+  const appointApprovers = async (manager: string, second: string) => {
+    await appointFinanceManager(prisma, tA, manager);
+    await appointSecondFinanceApprover(prisma, tA, second);
+  };
+
   beforeAll(async () => {
     process.env[CLIENT_FINANCIAL_DISCLOSURE_PUBLICATION_FLAG] = 'true';
     await sql(`INSERT INTO "Tenant"("id","name","slug","createdAt","updatedAt") VALUES ('${tA}','AC-${S}','${tA}',now(),now()), ('${tB}','ACB-${S}','${tB}',now(),now())`);
@@ -209,6 +218,8 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","tckn","updatedAt") VALUES
       ${l(uPrep, tA, 'LAWYER', iPrep)}, ${l(uReq, tA, 'LAWYER', iReq)}, ${l(uM, tA, 'MANAGER', iM)}, ${l(uP1, tA, 'PARTNER', iP1)},
       ${l(uP2, tA, 'PARTNER', iP2)}, ${l(uL, tA, 'LAWYER', iL)}, ${l(uViewer, tA, 'PARTNER', null)}, ${l(uForeign, tB, 'PARTNER', null)}`);
+    // Owner kararı 27.12.2026, soru 17-B: mali bildirimi gören ve işleyen herkes müvekkil iznini açıkça taşır.
+    for (const id of [uPrep, uReq, uSel, uM, uP1, uP2, uL, uViewer]) await grantClientFinance(prisma, tA, id, clA);
   });
 
   afterAll(async () => {
@@ -225,6 +236,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     await sql(`DELETE FROM "Collection" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "ClientContact" WHERE "clientId" = '${clA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);
@@ -233,8 +245,42 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     await prisma.$disconnect();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     providerCalls.length = 0;
+    await appointApprovers(uM, uP2);
+  });
+
+  it('S2 yetkisi biten kişinin onayı: ofis onayı geçersizse bildirim ofis onayına, yalnız içerik onayı geçersizse içerik onayına döner; gönderilmiş bildirime dokunulmaz', async () => {
+    await withHttp(async (ctx) => {
+      const [content, office, sent] = [await advance(ctx, 's2a', 'CONTENT_APPROVED'), await advance(ctx, 's2b', 'OFFICE_APPROVED'), await advance(ctx, 's2c', 'PUBLISHED')];
+      const audit = ctx.module.get(AuditService, { strict: false });
+      const reopen = () => prisma.$transaction((tx) => reopenSupersededFinanceApprovalsInTx(tx, audit, tA, uM));
+      const published = await persisted(sent);
+      expect(await reopen()).toBe(0);
+      // İçeriği onaylayan kişi (uP2) değişir: metin ve alıcı aynı kalır.
+      await appointApprovers(uM, uP1);
+      expect(await reopen()).toBe(1);
+      const sealed = await versionRow(content);
+      expect(sealed).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', officeApprovedById: uM, contentApprovedById: null, contentApprovedAt: null, approvedRecipientEmail: recipient('s2a') });
+      expect((await versionRow(office)).status).toBe('OFFICE_APPROVED');
+      await post(ctx.http, content, 'complete-content-approval', uP1).expect(201);
+      // Ofis onayını veren kişi (uM) değişir: iki sürüm de ofis onayına, talepleriyle birlikte döner.
+      await appointApprovers(uP2, uP1);
+      expect(await reopen()).toBe(2);
+      for (const id of [content, office]) {
+        const { version, requests, audits: rows } = await persisted(id);
+        expect(version).toMatchObject({ status: 'OFFICE_APPROVAL_PENDING', officeApprovedById: null, officeApprovedAt: null, contentApprovedById: null, notificationContent: null, notificationContentHash: null, approvedRecipientEmail: null });
+        expect(requests).toEqual([expect.objectContaining({ status: 'PENDING_APPROVAL', approverUserId: null, decidedAt: null, decisionNote: expect.stringMatching(/Yeniden onay gerekir/) })]);
+        expect(rows.some((row) => row.action === 'CLIENT_FINANCIAL_DISCLOSURE_APPROVAL_REOPENED' && row.reasonCode === 'FINANCE_AUTHORITY_ENDED')).toBe(true);
+      }
+      expect(await persisted(sent)).toEqual(published);
+      expect(await reopen()).toBe(0);
+      // Zincir yeni yetkililerle baştan tamamlanır.
+      await post(ctx.http, content, 'complete-office-approval', uP2, {}).expect(201);
+      await post(ctx.http, content, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('s2a') }).expect(201);
+      await post(ctx.http, content, 'complete-content-approval', uP1).expect(201);
+      expect((await versionRow(content)).status).toBe('CONTENT_APPROVED');
+    });
   });
 
   // ── MANAGER onaycı ofis onayını FD ucundan tamamlar (ölçüm c) ─────────────────────────────────────────────
@@ -313,6 +359,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
 
   it('M4 ofis onayı talebi olmayan taslakta kimliksiz tamamlama 409; eşzamanlı iki onaycıdan yalnız biri geçer ve tek denetim kaydı oluşur', async () => {
+    await appointApprovers(uM, uP1); // bu vakada kararı uM ile uP1 verir
     await withHttp(async (ctx) => {
       const draft = await advance(ctx, 'm4a', 'DRAFT');
       const beforeDraft = await persisted(draft);
@@ -336,6 +383,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
   });
 
   it('M5 kararı genel kutuda verilmiş talebin sürüme taşınması (kurtarma) da karar veren kişiyle denetim kaydı yazar; başkası taşıyamaz', async () => {
+    await appointApprovers(uM, uP1); // bu vakada kararı uM ile uP1 verir
     await withHttp(async (ctx) => {
       const id = await advance(ctx, 'm5', 'OFFICE_APPROVAL_PENDING');
       const requestId = await requestIdOf(id);
@@ -610,22 +658,22 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
       sql(`UPDATE "Lawyer" SET "isActive" = ${active ? 'true' : 'false'} WHERE "userId" = '${userId}'`);
     await withHttp(async (ctx) => {
       try {
-        // Kiracıda talep edenden bağımsız üç onaycı (MANAGER + iki PARTNER); VIEWER ve onaycı olmayan avukat sayılmaz.
+        // Soru 51-B: yalnız mali yetki sahibi (uM) ve ikinci mali yetkili (uP2) sayılır; rütbece yeterli öteki ortak (uP1), VIEWER ve onaycı olmayan avukat sayılmaz.
         const full = await advance(ctx, 'e1a', 'DRAFT');
-        await post(ctx.http, full, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(3));
+        await post(ctx.http, full, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(2));
         await post(ctx.http, full, 'complete-office-approval', uM, {}).expect(201);
         const content = await post(ctx.http, full, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('e1a') }).expect(201);
-        expect(content.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', replayed: false, independentApproverCount: 3 });
+        expect(content.body).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', replayed: false, independentApproverCount: 2 });
         await post(ctx.http, full, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('e1a') }).expect(201)
-          .expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 3 }));
+          .expect((r) => expect(r.body).toMatchObject({ replayed: true, independentApproverCount: 2 }));
 
-        // Eşiğin tam karşılandığı durum: iki bağımsız onaycı.
-        await setLawyerActive(uP2, false);
+        // Mali yetkili olmayan ortağın kartı pasifken de sayı aynıdır.
+        await setLawyerActive(uP1, false);
         const two = await advance(ctx, 'e1b', 'DRAFT');
         await post(ctx.http, two, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(2));
 
         // Eşiğin altı: tek bağımsız onaycı. Talep yine oluşur (bilgi), ama içerik onayı ikinci bir kişi olmadan TAMAMLANAMAZ.
-        await setLawyerActive(uP1, false);
+        await setLawyerActive(uP2, false);
         const one = await advance(ctx, 'e1c', 'DRAFT');
         await post(ctx.http, one, 'request-office-approval', uReq).expect(201).expect((r) => expect(r.body.independentApproverCount).toBe(1));
         await post(ctx.http, one, 'complete-office-approval', uM, {}).expect(201);
@@ -645,17 +693,18 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
     });
   });
 
-  it('E2 ofis onayını isteyenin kişi kimliği kanıtsızsa içerik onayı talebi sayım VERMEZ (yanlış "onaycı yok" alarmı yok; yinelemede de); kural aynen uygulanır', async () => {
+  it('E2 ofis onayını isteyenin kişi kimliği kanıtsızsa içerik onayı talebi sayım VERMEZ (yanlış "onaycı yok" alarmı yok; yinelemede de); içerik onayı da verilmez, kart tamamlanınca sürer', async () => {
+    await appointApprovers(uM, uP1); // bu vakada kararı uM ile uP1 verir
     const lawyerId = `lw-${uReq}`;
     const original = (await prisma.lawyer.findUniqueOrThrow({ where: { id: lawyerId }, select: { tckn: true } })).tckn;
     expect(original).toBeTruthy();
     await withHttp(async (ctx) => {
       try {
-        // Kimlik kanıtı bayrağı KAPALI (varsayılan): kartında geçerli kimlik numarası olmayan kişi talep edebilir.
-        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: null } });
+        // Ofis onayı verildikten sonra talep edenin kartındaki kimlik numarası silindi (onay kanıtsızken verilemez: R06 / S34).
         const id = await advance(ctx, 'e2', 'DRAFT');
         await post(ctx.http, id, 'request-office-approval', uReq).expect(201);
         await post(ctx.http, id, 'complete-office-approval', uM, {}).expect(201);
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: null } });
 
         // Talep edenin kişi anahtarı yokken "bağımsız" sayılamaz: 0 uydurulmaz, alan hiç dönmez.
         const first = await post(ctx.http, id, 'request-content-approval', uSel, { approvedRecipientEmail: recipient('e2') }).expect(201);
@@ -670,6 +719,9 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
           .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION'));
         await post(ctx.http, id, 'complete-content-approval', uReq).expect(403)
           .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN'));
+        await post(ctx.http, id, 'complete-content-approval', uP1).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN'));
+        await prisma.lawyer.update({ where: { id: lawyerId }, data: { tckn: original } });
         await post(ctx.http, id, 'complete-content-approval', uP1).expect(201)
           .expect((r) => expect(r.body.status).toBe('CONTENT_APPROVED'));
       } finally {
@@ -702,7 +754,7 @@ describeDb('F09 R03 PR-4 — onay zinciri görünürlüğü (HTTP + gerçek PG)'
         await post(ctx.http, unknown, 'complete-office-approval', uReq, {}).expect(403)
           .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN'));
         await post(ctx.http, unknown, 'complete-office-approval', uL, {}).expect(403)
-          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_NOT_ELIGIBLE'));
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN'));
         expect(await persisted(unknown)).toEqual(before);
 
         // Karşı örnek: talep eden kanıtlı ve yeterli onaycıların hiçbiri etkin değil → gerçek 0 (alan döner).

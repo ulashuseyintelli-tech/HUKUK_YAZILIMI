@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { defaultInterestAccrualStatusForItemType, validateInterestAccrualState } from '../interest-accrual-policy';
+import { defaultInterestAccrualStatusForItemType, OFFICE_NO_INTEREST_REASON, validateInterestAccrualState, withOfficeNoInterestDefault } from '../interest-accrual-policy';
 
 describe('TBK100 Interest Accrual Contract v1 — defaultInterestAccrualStatusForItemType', () => {
   it.each(['EXPENSE', 'FEE', 'ATTORNEY_FEE', 'CHECK_PENALTY', 'PENALTY', 'CONTRACTUAL_PENALTY', 'OTHER', 'TAX_KDV', 'TAX_BSMV', 'TAX_KKDF'])(
@@ -104,5 +104,38 @@ describe('TBK100 Interest Accrual Contract v1 — validateInterestAccrualState',
     it('hiçbir kısıt yok — serbest', () => {
       expect(() => validateInterestAccrualState({ interestAccrualStatus: 'UNKNOWN' }, false)).not.toThrow();
     });
+  });
+});
+
+describe('ilama dayanan vekâlet ücreti', () => {
+  it('faiz durumu gönderilmemişse faizsiz değil "bilinmiyor" olur; takip vekâlet ücreti eskisi gibi kalır', () => {
+    expect(defaultInterestAccrualStatusForItemType('ATTORNEY_FEE', 'JUDGMENT_AWARDED')).toBe('UNKNOWN');
+    expect(defaultInterestAccrualStatusForItemType('ATTORNEY_FEE', 'ENFORCEMENT_TARIFF')).toBe('NO_INTEREST');
+    expect(defaultInterestAccrualStatusForItemType('ATTORNEY_FEE')).toBe('NO_INTEREST');
+  });
+});
+
+describe('büro tercihi: masraf, harç ve icra vekâlet ücreti faizsiz gelir (S24)', () => {
+  it.each(['EXPENSE', 'HARC', 'VEKALET_UCRETI'])('%s: faiz için hiçbir şey seçilmediyse gerekçesiyle faizsiz', (type) => {
+    const due = { type, amount: 777.43 };
+    expect(withOfficeNoInterestDefault(due)).toEqual({ ...due, interestAccrualStatus: 'NO_INTEREST', noInterestReason: OFFICE_NO_INTEREST_REASON });
+    expect(OFFICE_NO_INTEREST_REASON).toContain('Büro tercihi');
+  });
+
+  it.each([
+    ['ilamda hükmedilen vekâlet ücreti', { type: 'VEKALET_UCRETI', attorneyFeeBasis: 'JUDGMENT_AWARDED' }],
+    ['kaynağı seçilmemiş, ilamdan gelen vekâlet ücreti', { type: 'VEKALET_UCRETI', sourceDocumentType: 'ILAM' }],
+    ['yargılama gideri', { type: 'YARGILAMA_GIDERI' }],
+    ['asıl alacak', { type: 'PRINCIPAL' }],
+    ['cezai şart', { type: 'CEZAI_SART' }],
+    ['seçilmiş faiz türü', { type: 'EXPENSE', interestTypeCode: 'LEGAL_3095' }],
+    ['belirlenmedi seçimi', { type: 'HARC', interestAccrualStatus: 'UNKNOWN' }],
+    ['girilmiş faiz başlangıcı', { type: 'EXPENSE', interestStartDate: '2026-12-01' }],
+  ])('%s: tercih uygulanmaz', (_ad, due) => {
+    expect(withOfficeNoInterestDefault(due)).toBe(due);
+  });
+
+  it('kaynağı icra tarifesi seçilmiş vekâlet ücreti faizsiz gelir', () => {
+    expect(withOfficeNoInterestDefault({ type: 'VEKALET_UCRETI', attorneyFeeBasis: 'ENFORCEMENT_TARIFF', sourceDocumentType: 'ILAM' })).toMatchObject({ interestAccrualStatus: 'NO_INTEREST' });
   });
 });

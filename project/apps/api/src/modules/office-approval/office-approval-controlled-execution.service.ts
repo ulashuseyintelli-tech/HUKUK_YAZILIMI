@@ -9,6 +9,7 @@ import {
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, type OfficeApprovalRequest } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
+import { isClientFinanceApproval } from './office-approval-case-scope';
 import { lockExecutionActorRows } from './office-approval-execution-authority';
 import { OfficeApprovalService, type ExecutionWriteGuard } from './office-approval.service';
 import { OfficeApprovalExecutorService } from './office-approval-executor.service';
@@ -128,7 +129,7 @@ export class OfficeApprovalControlledExecutionService {
   async execute(requestId: string, tenantId: string, actorUserId: string, actorRole: string) {
     await this.assertAuthorized(actorUserId, actorRole, tenantId);
     const req = await this.requireRequest(requestId, tenantId);
-    if (isCaseViewScopeEnabled()) await this.officeApproval.assertCaseVisible(req, actorUserId); // tür reddinden önce
+    if (isCaseViewScopeEnabled() || isClientFinanceApproval(req)) await this.officeApproval.assertCaseVisible(req, actorUserId); // tür reddinden önce
     this.assertSupportedAction(req);
     this.logger.log(`controlled execute(${requestId}) — actor=${actorUserId}`);
     const guard = this.caseScopeGuard(req, actorUserId);
@@ -152,7 +153,7 @@ export class OfficeApprovalControlledExecutionService {
   async reconcile(requestId: string, tenantId: string, actorUserId: string, actorRole: string) {
     await this.assertAuthorized(actorUserId, actorRole, tenantId);
     const req = await this.requireRequest(requestId, tenantId);
-    if (isCaseViewScopeEnabled()) await this.officeApproval.assertCaseVisible(req, actorUserId); // tür reddinden önce
+    if (isCaseViewScopeEnabled() || isClientFinanceApproval(req)) await this.officeApproval.assertCaseVisible(req, actorUserId); // tür reddinden önce
     this.assertSupportedAction(req);
 
     if (req.executionStatus !== OfficeApprovalExecutionStatus.RUNNING) {

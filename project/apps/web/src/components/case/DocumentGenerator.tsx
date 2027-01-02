@@ -10,12 +10,14 @@ import {
   Loader2,
   X,
   FileDown,
-  Send,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
 import { reportClientError } from "@/lib/error-reporter";
 import { AddressWarningList } from "./AddressWarningList";
+import { DocumentSubjectChoice } from "./DocumentSubjectChoice";
+import { PendingTextPreview } from "./PendingTextPreview";
+import { SavedCaseDocuments } from "./SavedCaseDocuments";
 
 interface DocumentTemplate {
   id: string;
@@ -51,21 +53,29 @@ export function DocumentGenerator({
   const [downloading, setDownloading] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [previewContent, setPreviewContent] = useState<string | null>(null);
+  /** S44: hazır ihtar metninin sürümü ve onay durumu; sunucu bildirmediyse boştur. */
+  const [previewTextNotice, setPreviewTextNotice] = useState<string | null>(null);
   const [previewTitle, setPreviewTitle] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  /** Belge yalnız onay bekleyen metin yüzünden durdu: filigranlı taslağı görülebilir. */
+  const [textPending, setTextPending] = useState(false);
+  /** Tek borçluya ilişkin şablon (haciz müzekkeresi) çok borçlu dosyada borçlu sorar. */
+  const [debtorChoice, setDebtorChoice] = useState<{ templateCode: string; debtors: Array<{ id: string; name: string }> } | null>(null);
   const [documentStatus, setDocumentStatus] = useState<{
     canGenerate: boolean;
     missingFields: string[];
-    addressWarnings?: string[];
+    outputWarnings?: string[];
   }>({ canGenerate: true, missingFields: [] });
 
   // Şablonları ve belge durumunu yükle
   useEffect(() => {
+    setDebtorChoice(null);
     loadTemplates();
     checkDocumentStatus();
   }, [caseId]);
 
   const checkDocumentStatus = async () => {
+    setTextPending(false);
     try {
       const token = localStorage.getItem('token');
       // Basit bir test - takip talebi oluşturulabilir mi?
@@ -74,14 +84,15 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         setDocumentStatus({
           canGenerate: false,
           missingFields: [errorData.message || 'Belge oluşturulamıyor'],
         });
         setError(errorData.message || 'Belge oluşturulamıyor');
       } else {
-        const { addressWarnings } = await response.json().catch(() => ({}));
-        setDocumentStatus({ canGenerate: true, missingFields: [], addressWarnings });
+        const { addressWarnings = [], pathWarnings = [] } = await response.json().catch(() => ({}));
+        setDocumentStatus({ canGenerate: true, missingFields: [], outputWarnings: [...pathWarnings, ...addressWarnings] });
         setError(null);
       }
     } catch (err: any) {
@@ -153,7 +164,7 @@ export function DocumentGenerator({
           title: "ÖDEME EMRİ",
           category: "ODEME_EMRI",
           subCategory: "GENEL",
-          iikMaddesi: "İİK m.32",
+          iikMaddesi: "İİK m.60",
           isRecommended: true,
         },
       ]);
@@ -162,44 +173,39 @@ export function DocumentGenerator({
     }
   };
 
-  const handlePreview = async (templateCode: string) => {
+  /** Şablondan belge üretir ve önizlemede gösterir; sunucu borçlu seçimi isterse seçenekleri açar. */
+  const showTemplate = async (templateCode: string, caseDebtorId?: string): Promise<boolean> => {
+    setGenerating(true);
+    setError(null);
+    setDebtorChoice(null);
     try {
-      setGenerating(true);
       const response = await api.get(
-        `/documents/case/${caseId}/generate/${templateCode}`
+        `/documents/case/${caseId}/generate/${templateCode}${caseDebtorId ? `?caseDebtorId=${encodeURIComponent(caseDebtorId)}` : ""}`
       );
       setPreviewContent(response.data.content);
+      setPreviewTextNotice(response.data.officialText?.message ?? null);
       setPreviewTitle(response.data.title);
+      return true;
     } catch (err: any) {
-      setError(err.message || "Önizleme yüklenemedi");
+      if (err.body?.code === "BORCLU_SECILMEDI" && err.body.borclular?.length) {
+        setDebtorChoice({ templateCode, debtors: err.body.borclular });
+      } else {
+        setError(err.message || "Belge oluşturulurken hata oluştu");
+      }
+      return false;
     } finally {
       setGenerating(false);
     }
   };
 
+  const handlePreview = (templateCode: string) => showTemplate(templateCode);
+
   const handleGenerate = async () => {
     if (!selectedTemplate) return;
-
-    setGenerating(true);
-    setError(null);
-
-    try {
-      const response = await api.get(
-        `/documents/case/${caseId}/generate/${selectedTemplate}`
-      );
-
-      // 4. madde talebi oluşturulduysa flag'i güncelle
-      if (selectedTemplate.startsWith("TAKIP_TALEBI")) {
-        onArticle4Change(true);
-      }
-
-      // İçeriği önizleme olarak göster
-      setPreviewContent(response.data.content);
-      setPreviewTitle(response.data.title);
-    } catch (err: any) {
-      setError(err.message || "Belge oluşturulurken hata oluştu");
-    } finally {
-      setGenerating(false);
+    const shown = await showTemplate(selectedTemplate);
+    // 4. madde talebi oluşturulduysa flag'i güncelle
+    if (shown && selectedTemplate.startsWith("TAKIP_TALEBI")) {
+      onArticle4Change(true);
     }
   };
 
@@ -245,6 +251,7 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         throw new Error(errorData.message || `PDF indirilemedi (${response.status})`);
       }
       const blob = await response.blob();
@@ -279,6 +286,7 @@ export function DocumentGenerator({
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (errorData.onayBekleyenMetinler?.length) setTextPending(true);
         throw new Error(errorData.message || `Word indirilemedi (${response.status})`);
       }
       const blob = await response.blob();
@@ -297,40 +305,6 @@ export function DocumentGenerator({
         metadata: { safeErrorCode: "READ_FAILED" },
       });
       setError(err.message || 'Word indirme hatası');
-    } finally {
-      setDownloading(null);
-    }
-  };
-
-  // UDF Oluştur (UYAP için)
-  const handleGenerateUdf = async (docType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi') => {
-    setDownloading('udf');
-    setError(null);
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${resolveApiBaseUrl()}/api/template-engine/case/${caseId}/udf/download?type=${docType}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `UDF oluşturulamadı (${response.status})`);
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${docType}-${caseId}.udf`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      console.error('UDF oluşturma hatası:', err);
-      // WSMR-A3g: sessiz yutma YOK — merkezi reporter'a bildirilir.
-      reportClientError({
-        level: "WARN",
-        message: "okuma hatasi: DocumentGenerator",
-        metadata: { safeErrorCode: "READ_FAILED" },
-      });
-      setError(err.message || 'UDF oluşturma hatası');
     } finally {
       setDownloading(null);
     }
@@ -403,7 +377,9 @@ export function DocumentGenerator({
         </div>
       )}
 
-      <AddressWarningList warnings={documentStatus.addressWarnings} />
+      <AddressWarningList warnings={documentStatus.outputWarnings} />
+
+      {textPending && <PendingTextPreview key={caseId} caseId={caseId} initiallyOpen />}
 
       {error && !documentStatus.missingFields.includes(error) && (
         <div className="bg-red-50 text-red-700 p-3 rounded-lg mb-4 text-sm flex items-center gap-2">
@@ -497,6 +473,15 @@ export function DocumentGenerator({
             ))}
           </div>
 
+          {debtorChoice && (
+            <DocumentSubjectChoice
+              question="Dosyada birden çok borçlu var. Belge hangi borçlu için hazırlansın?"
+              options={debtorChoice.debtors.map(({ id, name }) => ({ id, label: name }))}
+              disabled={generating}
+              onChoose={(id) => showTemplate(debtorChoice.templateCode, id)}
+            />
+          )}
+
           {/* Üret Butonu */}
           <button
             onClick={handleGenerate}
@@ -523,7 +508,7 @@ export function DocumentGenerator({
           {/* Hızlı İndirme Butonları */}
           <div className="mt-4 pt-4 border-t">
             <h4 className="text-sm font-medium text-muted-foreground mb-3">Hızlı İndirme</h4>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => handleDownloadPdf('takip-talebi')}
                 disabled={downloading !== null}
@@ -540,22 +525,15 @@ export function DocumentGenerator({
                 <Download className="h-5 w-5 text-blue-600" />
                 <span className="text-xs font-medium">{downloading === 'word' ? 'İndiriliyor...' : 'Word'}</span>
               </button>
-              <button
-                onClick={() => handleGenerateUdf('takip-talebi')}
-                disabled={downloading !== null}
-                className="flex flex-col items-center gap-1 p-3 border rounded-lg hover:bg-gray-50 disabled:opacity-50 transition-colors"
-                title="UYAP'a gönderim için UDF formatı"
-              >
-                <Send className="h-5 w-5 text-purple-600" />
-                <span className="text-xs font-medium">{downloading === 'udf' ? 'Oluşturuluyor...' : 'UDF'}</span>
-              </button>
             </div>
             <p className="text-[10px] text-muted-foreground mt-2 text-center">
-              UDF: UYAP'a gönderim formatı
+              UYAP&apos;a yüklenecek dosya (UDF, XML) şu an verilmiyor. Belgeyi Word ya da PDF olarak alıp UYAP&apos;a elle girebilirsiniz.
             </p>
           </div>
         </>
       )}
+
+      <SavedCaseDocuments caseId={caseId} />
 
       {/* Önizleme Modal */}
       {previewContent && (
@@ -579,6 +557,11 @@ export function DocumentGenerator({
                 </button>
               </div>
             </div>
+            {previewTextNotice && (
+              <p role="note" className="px-4 py-2 border-b bg-amber-50 text-sm text-amber-800 flex-shrink-0">
+                {previewTextNotice}
+              </p>
+            )}
             <div className="p-6 overflow-y-auto flex-1 bg-gray-50">
               <div className="bg-white border shadow-sm rounded p-6 min-h-full">
                 <pre className="whitespace-pre-wrap font-serif text-sm leading-relaxed">

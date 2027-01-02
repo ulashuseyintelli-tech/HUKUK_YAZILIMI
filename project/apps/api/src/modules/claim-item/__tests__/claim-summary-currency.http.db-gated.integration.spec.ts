@@ -12,6 +12,9 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -67,6 +70,7 @@ describeWithDisposableDb('Alacak özeti para birimi bağlamı (HTTP + disposable
   let app: INestApplication;
   let tenantId: string;
   let adminId: string;
+  let clientId: string;
   let otherTenantId: string;
   let otherAdminId: string;
   const suffix = randomUUID().slice(0, 8);
@@ -96,6 +100,10 @@ describeWithDisposableDb('Alacak özeti para birimi bağlamı (HTTP + disposable
       data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'CLSUM', role: 'ADMIN' },
     });
     adminId = admin.id;
+    // Karma kayıt kalemini gerçek onaydan geçirir: dosyayı açan görür, onaylayan ayrı kişi mali yetki sahibidir (soru 17-B, 51-B).
+    clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } })).id;
+    await grantClientFinance(prisma, tenantId, adminId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, await ensureDueApprover(prisma, tenantId, adminId), clientId);
 
     otherTenantId = `test-ci-clsum-diger-${suffix}`;
     await prisma.tenant.create({ data: { id: otherTenantId, name: 'CI CLSUM DIGER', slug: otherTenantId } });
@@ -128,6 +136,7 @@ describeWithDisposableDb('Alacak özeti para birimi bağlamı (HTTP + disposable
       type: 'GENERAL_EXECUTION',
       interestType: 'YASAL',
       startDate: '2026-02-01',
+      creditors: [{ id: clientId, type: 'COMPANY', name: 'Sentetik müvekkil' }],
       ...body,
     });
     expect(res.status).toBe(201);

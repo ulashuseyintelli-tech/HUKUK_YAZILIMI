@@ -13,9 +13,9 @@ import { SchedulerService } from '../scheduler.service';
 const DELEGATES = ['case', 'uyapRequestLog', 'task', 'thirdParty', 'externalCase', 'tebligat'] as const;
 
 const buildPrisma = () =>
-  Object.fromEntries(DELEGATES.map((d) => [d, { count: jest.fn().mockResolvedValue(0) }])) as Record<
+  Object.fromEntries(DELEGATES.map((d) => [d, d === 'thirdParty' ? { findMany: jest.fn().mockResolvedValue([]) } : { count: jest.fn().mockResolvedValue(0) }])) as Record<
     (typeof DELEGATES)[number],
-    { count: jest.Mock }
+    { count: jest.Mock; findMany?: jest.Mock }
   >;
 
 describe('KI-049 — SchedulerService.getStatus kiracı kapsamı', () => {
@@ -24,7 +24,7 @@ describe('KI-049 — SchedulerService.getStatus kiracı kapsamı', () => {
     const svc = new SchedulerService(prisma as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     const status = await svc.getStatus({ tenantId: 'tenant-A' });
 
-    const calls = DELEGATES.flatMap((d) => prisma[d].count.mock.calls.map((c) => ({ delegate: d, where: c[0]?.where })));
+    const calls = DELEGATES.flatMap((d) => (prisma[d].findMany ?? prisma[d].count).mock.calls.map((c) => ({ delegate: d, where: c[0]?.where })));
     expect(calls).toHaveLength(7); // case×2, uyapRequestLog, task, thirdParty, externalCase, tebligat
     for (const c of calls) {
       expect(c.where).toBeDefined();

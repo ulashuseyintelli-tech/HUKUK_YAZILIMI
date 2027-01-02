@@ -18,7 +18,7 @@ import { ConflictException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { ExportImportService } from '../export-import.service';
 
-async function buildExcelBuffer(rows: (string | undefined)[][]): Promise<Buffer> {
+async function buildExcelBuffer(rows: (string | Date | undefined)[][]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Müvekkiller');
   // Satır 1 = başlık (import i=2'den başlar)
@@ -84,6 +84,18 @@ describe('RFA-017 importClientsFromExcel — guard delegasyonu', () => {
     expect(result.success).toBe(0);
     expect(result.errors.length).toBe(1);
     expect(clientService.create).not.toHaveBeenCalled();
+  });
+
+  it('tarih hücresi ve YYYY-AA-GG metni günü taşır; başka biçim satır hatasıdır (gün sessizce kaymaz ya da düşmez)', async () => {
+    const clientService = { create: jest.fn(async (_t: string, _d: any) => ({ id: 'c3' })) } as any;
+    const svc = new ExportImportService({} as any, clientService);
+    const birth = (value: string | Date) => ['PERSON', 'Sentetik', 'Kişi', undefined, undefined, value];
+    const buf = await buildExcelBuffer([birth('1985-05-15'), birth(new Date('1985-05-15T00:00:00.000Z')), birth('01.02.1985'), birth('1985'), birth('1985-02-30')]);
+
+    const result = await svc.importClientsFromExcel('tenant-1', buf, { userId: 'fixture-actor', tenantId: 'tenant-1', role: 'ADMIN' });
+
+    expect(clientService.create.mock.calls.map(([, data]: any[]) => data.birthDate?.toISOString())).toEqual(['1985-05-15T00:00:00.000Z', '1985-05-15T00:00:00.000Z']);
+    expect(result.errors).toEqual([4, 5, 6].map((row) => ({ row, message: 'Doğum tarihi takvimde olan bir gün olmalı (YYYY-AA-GG).' })));
   });
 
   // P0.6 — import actor attribution: AuditLog.userId null kalmasın diye actor create'e threadlenir.

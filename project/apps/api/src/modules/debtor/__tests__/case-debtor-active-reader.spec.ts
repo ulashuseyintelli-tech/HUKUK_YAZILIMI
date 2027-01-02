@@ -75,6 +75,7 @@ describe("PR-L7a DebtorService.getDebtorsForCase active-only readers", () => {
       case: {
         findFirst: jest.fn().mockResolvedValue({ id: caseId }),
       },
+      tebligat: { findMany: jest.fn().mockResolvedValue([]) },
       caseDebtor: {
         findMany: jest.fn().mockResolvedValue(caseDebtors),
       },
@@ -109,6 +110,7 @@ describe("PR-L7a DebtorService.getDebtorsForCase active-only readers", () => {
     expect(prisma.caseDebtor.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { caseId, lifecycleStatus: "ACTIVE" },
+        orderBy: [{ role: "asc" }, { createdAt: "asc" }, { id: "asc" }], // aynı anda eklenen borçluların sırası değişmez
       })
     );
     expect(result.items).toHaveLength(1);

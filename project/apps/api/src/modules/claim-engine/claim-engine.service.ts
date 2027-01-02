@@ -1,10 +1,15 @@
-import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
+import { Injectable, OnModuleInit, Logger, UnprocessableEntityException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { penaltyAmount } from '../fee-engine/penalty-amount';
 
 // Shared contracts
 import type { InterestTypeCode } from '@shared/types';
+
+/** <remarks>Çağrıldığı yerler: ClaimEngineService.calculatePenalty(), ClaimItemService.calculateCheckPenalty()</remarks> */
+export const penaltyRuleMissing = () =>
+  new UnprocessableEntityException({ code: 'PENALTY_RULE_MISSING', message: 'Bu ceza ya da tazminatın hesap kuralı veya oranı kayıtlı değil; tutar hesaplanamadı.' });
 
 /**
  * Claim Engine Service
@@ -89,7 +94,6 @@ export interface ClaimEngineRules {
   templates: Record<string, any>;
   communication_suggestions: Record<string, any>;
   penalty_calculators: Record<string, any>;
-  interest_rate_table: Record<string, Record<string, Array<{ start_date: string; rate: number }>>>;
 }
 
 export interface ClassificationResult {
@@ -204,7 +208,7 @@ export class ClaimEngineService implements OnModuleInit {
       interest_rules: {
         default_post_interest: {
           interestType: 'LEGAL',
-          annualRate: 24,
+          annualRate: null,
           variableRate: true,
           startDateSource: 'case.filingDate',
           baseItemType: 'PRINCIPAL',
@@ -214,12 +218,6 @@ export class ClaimEngineService implements OnModuleInit {
       templates: {},
       communication_suggestions: {},
       penalty_calculators: {},
-      interest_rate_table: {
-        TRY: {
-          LEGAL: [{ start_date: '2024-01-01', rate: 24 }],
-          COMMERCIAL: [{ start_date: '2024-01-01', rate: 48 }],
-        },
-      },
     };
   }
 
@@ -385,33 +383,6 @@ export class ClaimEngineService implements OnModuleInit {
     return this.rules.interest_rules[ruleName] || null;
   }
 
-  /**
-   * @deprecated Use interest-engine/RateProviderService instead
-   * 
-   * Bu metod artık kullanılmamalı. Faiz oranları için:
-   * ```typescript
-   * import { RateProviderService } from '@/modules/interest-engine';
-   * const rate = await rateProvider.getRate(interestTypeCode, date, currency);
-   * ```
-   * 
-   * NOT: Bu metod artık YAML'dan oran okumaz. Sadece null döner.
-   * Tüm oran okumaları interest-engine üzerinden yapılmalıdır.
-   * 
-   * @see ARCHITECTURE.md - Source of Truth Matrix
-   * @returns null - Her zaman null döner, interest-engine kullanın
-   */
-  getInterestRate(currency: string, interestType: string, date: Date): number | null {
-    // Deprecation warning (always log)
-    this.logger.warn(
-      `⛔ claim-engine.getInterestRate() is REMOVED. Use interest-engine/RateProviderService instead. ` +
-      `Called with: currency=${currency}, type=${interestType}, date=${date.toISOString()}`
-    );
-
-    // Artık YAML'dan okumuyoruz - tek kaynak interest-engine
-    return null;
-  }
-
-
   // ==================== 5) VALIDATIONS ====================
 
   // Dosya verilerini doğrula
@@ -528,20 +499,17 @@ export class ClaimEngineService implements OnModuleInit {
 
   // ==================== 8) PENALTY CALCULATORS ====================
 
-  // Ceza/tazminat hesapla
+  /**
+   * Ceza/tazminat hesapla. Kural dosyası, hesap kuralı ya da oran yoksa 422; 0 dönmez.
+   *
+   * <remarks>Çağrıldığı yerler: ClaimEngineController.calculatePenalty() → POST /claim-engine/calculate-penalty;
+   * ClaimItemService.calculateCheckPenalty() → POST /claim-items/calculate-check-penalty</remarks>
+   */
   calculatePenalty(calculatorName: string, principalAmount: number, customRate?: number): number {
-    if (!this.rules) return 0;
+    const calculator = this.rules?.penalty_calculators?.[calculatorName];
+    if (!calculator) throw penaltyRuleMissing();
 
-    const calculator = this.rules.penalty_calculators[calculatorName];
-    if (!calculator) return 0;
-
-    const rate = customRate ?? calculator.default_rate;
-    const maxRate = calculator.max_rate;
-
-    // Oran sınırını kontrol et
-    const effectiveRate = Math.min(rate, maxRate);
-
-    return principalAmount * effectiveRate;
+    return penaltyAmount(principalAmount, customRate, { defaultRate: calculator.default_rate, maxRate: calculator.max_rate }, penaltyRuleMissing).amount;
   }
 
   // ==================== YARDIMCI METODLAR ====================

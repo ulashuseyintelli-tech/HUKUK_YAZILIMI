@@ -1,21 +1,31 @@
 import {
+  BadRequestException,
   Controller,
   Get,
+  NotFoundException,
   Post,
   Param,
   Body,
   Res,
   UseGuards,
-  Header,
+  UseInterceptors,
   Query,
 } from "@nestjs/common";
 import { Response } from "express";
-import { DocumentService } from "./document.service";
-import { DocumentTemplateService } from "./document-template.service";
+import { DocumentService, LETTER_FILES, type DocumentTarget, type LetterFormat, type LetterName } from "./document.service";
+import { DocumentTemplateService, isCaseProceedingTemplate, storedTemplateDraftNotice } from "./document-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { PathWarningInterceptor } from "../template-engine/path-warning.interceptor";
 import { CaseViewScopeGuard } from "../case/case-view-scope.guard";
+
+const LETTER_MIME: Record<LetterFormat, string> = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+
+function letterNameOf(value: string): LetterName {
+  if (!Object.prototype.hasOwnProperty.call(LETTER_FILES, value)) throw new NotFoundException("Bu adla üretilen bir belge yok.");
+  return value as LetterName;
+}
 
 @Controller("documents")
 // F02-D / J-27: VIEWER belge ÜRETEMEZ (haciz ihbarnamesi, satış talebi, 89/1-2-3, alacak haczi); şablon önizleme saf POST olarak açık.
@@ -38,8 +48,8 @@ export class DocumentController {
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get("case/:caseId/payment-order")
-  @Header("Content-Type", "application/pdf")
   async getPaymentOrder(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
@@ -47,6 +57,7 @@ export class DocumentController {
     @Res() res: Response,
   ) {
     const pdf = await this.documentService.generatePaymentOrder(caseId, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="odeme-emri-${caseId}.pdf"`
@@ -61,19 +72,15 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/seizure-notice")
-  @Header("Content-Type", "application/pdf")
   async getSeizureNotice(
     @Param("caseId") caseId: string,
-    @Body() body: { targetType: string; targetDetails: any },
+    @Body() body: { targetType: string; targetDetails: any } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateSeizureNotice(
-      caseId,
-      body.targetType,
-      body.targetDetails,
-      tenantId,
-    );
+    const pdf = await this.documentService.generateLetter("seizure-notice", caseId, body, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="haciz-muzekkeresi-${caseId}.pdf"`
@@ -88,18 +95,15 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/sale-request")
-  @Header("Content-Type", "application/pdf")
   async getSaleRequest(
     @Param("caseId") caseId: string,
-    @Body() body: { assetDetails: any },
+    @Body() body: { assetDetails: any } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateSaleRequest(
-      caseId,
-      body.assetDetails,
-      tenantId,
-    );
+    const pdf = await this.documentService.generateLetter("sale-request", caseId, body, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="satis-talebi-${caseId}.pdf"`
@@ -113,8 +117,8 @@ export class DocumentController {
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get("case/:caseId/uyap-xml")
-  @Header("Content-Type", "application/xml")
   async getUyapXml(
     @Param("caseId") caseId: string,
     @CurrentUser("tenantId") tenantId: string,
@@ -122,6 +126,7 @@ export class DocumentController {
     @Res() res: Response,
   ) {
     const xml = await this.documentService.generateUyapXml(caseId, tenantId, userId);
+    res.setHeader("Content-Type", "application/xml"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="uyap-${caseId}.xml"`
@@ -201,17 +206,23 @@ export class DocumentController {
     @Param("templateCode") templateCode: string,
     @CurrentUser("tenantId") tenantId: string,
     @CurrentUser("id") userId: string,
+    @Query("caseDebtorId") caseDebtorId?: string, // haciz şablonunda belgenin ilgili olduğu borçlu
   ) {
     const content = await this.documentTemplateService.generateDocument(
       caseId,
       templateCode,
       tenantId,
       userId,
+      caseDebtorId,
     );
     const template =
       await this.documentTemplateService.findByCode(templateCode);
+    const pathWarning = await this.documentTemplateService.findPathWarning(caseId, tenantId, template);
+    const officialText = await this.documentTemplateService.findOfficialTextNotice(caseId, tenantId, template);
 
     return {
+      ...(pathWarning ? { pathWarnings: [pathWarning] } : {}),
+      ...(officialText ? { officialText } : {}),
       templateCode,
       templateName: template.name,
       title: template.title,
@@ -221,6 +232,7 @@ export class DocumentController {
   }
 
   // Şablon önizleme (değişkenlerle) — yalnız render (findByCode + renderTemplate), yazma yok → VIEWER'a açık.
+  // Takip talebi / ödeme emri / icra emri bu yoldan üretilmez: serbest değişkenlerde ilam, kira ve elle yazılan numara denetlenmez (S24).
   @Post("templates/:code/preview")
   @AllowViewerReadOnlyPost()
   async previewTemplate(
@@ -228,6 +240,12 @@ export class DocumentController {
     @Body() variables: Record<string, any>,
   ) {
     const template = await this.documentTemplateService.findByCode(code);
+    if (isCaseProceedingTemplate(template)) {
+      throw new BadRequestException({
+        code: "TEMPLATE_PREVIEW_CASE_DOCUMENT",
+        message: "Takip talebi, ödeme emri ve icra emri şablon önizlemesiyle üretilmez. Belgeyi dosya sayfasından alın.",
+      });
+    }
     const content = this.documentTemplateService.renderTemplate(
       template.templateContent,
       variables,
@@ -236,7 +254,7 @@ export class DocumentController {
     return {
       templateCode: code,
       templateName: template.name,
-      content,
+      content: [storedTemplateDraftNotice(template.category), content].filter(Boolean).join("\n\n"),
     };
   }
 
@@ -249,7 +267,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/ihbarname-89-1")
-  @Header("Content-Type", "application/pdf")
   async getIhbarname89_1(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -257,11 +274,14 @@ export class DocumentController {
       type: "BANKA" | "ISVEREN" | "KIRACI" | "DIGER";
       identityNo?: string;
       address?: string;
-    },
+      city?: string;
+    } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateIhbarname89_1(caseId, body, tenantId);
+    const pdf = await this.documentService.generateLetter("ihbarname-89-1", caseId, body, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="89-1-ihbarname-${caseId}.pdf"`
@@ -276,7 +296,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/ihbarname-89-2")
-  @Header("Content-Type", "application/pdf")
   async getIhbarname89_2(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -285,11 +304,14 @@ export class DocumentController {
       identityNo?: string;
       address?: string;
       firstIhbarnameDate: string;
+      thirdPartyId?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateIhbarname89_2(caseId, body, tenantId);
+    const pdf = await this.documentService.generateLetter("ihbarname-89-2", caseId, body, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="89-2-ihbarname-${caseId}.pdf"`
@@ -304,7 +326,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/ihbarname-89-3")
-  @Header("Content-Type", "application/pdf")
   async getIhbarname89_3(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -314,11 +335,14 @@ export class DocumentController {
       address?: string;
       firstIhbarnameDate: string;
       secondIhbarnameDate: string;
+      thirdPartyId?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateIhbarname89_3(caseId, body, tenantId);
+    const pdf = await this.documentService.generateLetter("ihbarname-89-3", caseId, body, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="89-3-ihbarname-${caseId}.pdf"`
@@ -333,7 +357,6 @@ export class DocumentController {
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Post("case/:caseId/alacak-haczi-talebi")
-  @Header("Content-Type", "application/pdf")
   async getAlacakHacziTalebi(
     @Param("caseId") caseId: string,
     @Body() body: {
@@ -341,15 +364,61 @@ export class DocumentController {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
-    },
+      claimCurrency?: string;
+    } & DocumentTarget,
     @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
     @Res() res: Response
   ) {
-    const pdf = await this.documentService.generateAlacakHacziTalebi(caseId, body, tenantId);
+    const pdf = await this.documentService.generateLetter("alacak-haczi-talebi", caseId, body, tenantId, userId);
+    res.setHeader("Content-Type", "application/pdf"); // hata yanıtı JSON kalsın diye belge üretildikten sonra
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="alacak-haczi-talebi-${caseId}.pdf"`
     );
     res.send(pdf);
+  }
+
+  // ==================== WORD VE TASLAK ====================
+
+  /** Haciz müzekkeresi, satış talebi, 89/1-2-3 ve alacak haczi talebinin Word'ü: aynı gövde, aynı kapılar, PDF ile aynı metin. */
+  /// <remarks>Çağrıldığı yerler: web LetterDownloadButtons (dosya sayfası: haciz ve satış belgeleri, üçüncü şahıslar).</remarks>
+  @UseGuards(CaseViewScopeGuard)
+  @Post("case/:caseId/:belge/word")
+  async getLetterWord(
+    @Param("caseId") caseId: string,
+    @Param("belge") belge: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
+    @Res() res: Response,
+  ) {
+    const name = letterNameOf(belge);
+    const file = await this.documentService.generateLetter(name, caseId, body, tenantId, userId, { format: "docx" });
+    res.setHeader("Content-Type", LETTER_MIME.docx);
+    res.setHeader("Content-Disposition", `attachment; filename="${LETTER_FILES[name]}-${caseId}.docx"`);
+    res.send(file);
+  }
+
+  /** Metni onay bekleyen belgenin taslak ibareli önizlemesi; metin onayı dışındaki bütün kapılar geçerlidir, kayıt oluşmaz. */
+  /// <remarks>Çağrıldığı yerler: web LetterDownloadButtons.</remarks>
+  @UseGuards(CaseViewScopeGuard)
+  @Post("case/:caseId/:belge/taslak")
+  async getLetterDraft(
+    @Param("caseId") caseId: string,
+    @Param("belge") belge: string,
+    @Body() body: Record<string, unknown>,
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
+    @Res() res: Response,
+    @Query("format") format: string = "pdf",
+  ) {
+    const name = letterNameOf(belge);
+    if (format !== "pdf" && format !== "docx") throw new BadRequestException("Taslak yalnız PDF ya da Word olarak alınır.");
+    const file = await this.documentService.generateLetter(name, caseId, body, tenantId, userId, { format, preview: true });
+    res.setHeader("Content-Type", LETTER_MIME[format]);
+    res.setHeader("Content-Disposition", `attachment; filename="ONAY-BEKLEYEN-TASLAK-${LETTER_FILES[name]}-${caseId.replace(/[^\w-]/g, "")}.${format}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.send(file);
   }
 }

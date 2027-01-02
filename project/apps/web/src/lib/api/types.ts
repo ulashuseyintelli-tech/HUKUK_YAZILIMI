@@ -39,10 +39,9 @@ export interface CaseInstrument {
   amount: number;
   currency: string;
   bankName?: string;
-  branchName?: string;
-  checkNo?: string;
+  bankBranch?: string;
   drawerName?: string;
-  drawerIdentityNo?: string;
+  drawerIdentity?: string;
   notes?: string;
   createdAt: string;
 }
@@ -93,7 +92,7 @@ export interface CaseJudgment {
 // Case Collateral (Rehin/Ipotek) Types
 // ============================================
 
-export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_ISLETME_REHNI' | 'MENKUL_REHNI' | 'DIGER';
+export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_REHIN' | 'ALACAK_REHNI' | 'MENKUL_REHIN' | 'DIGER';
 
 export interface CaseCollateral {
   id: string;
@@ -344,14 +343,15 @@ export interface SummaryResult {
   asOfDate: string;
   currency: string;
   totals: {
-    takipTutari: number;
+    takipTutari: number | null;
     icraMasraflari: number;
     vekaletUcreti: number;
-    takipSonrasiFaiz: number;
-    toplamBorc: number;
+    takipSonrasiFaiz: number | null;
+    toplamBorc: number | null;
     toplamTahsilat: number;
-    sonBorc: number;
+    sonBorc: number | null;
   };
+  unavailableReason?: string;
 }
 
 export interface BankAccount {

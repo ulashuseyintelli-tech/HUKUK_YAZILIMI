@@ -8,6 +8,7 @@ jest.mock('../client-object-scope', () => ({
 }));
 import { NotFoundException } from '@nestjs/common';
 import { ClientService, computeIntakeStatus } from '../client.service';
+import { notificationFinanceWhere } from '../../work-scope-permission/notification-finance-scope';
 
 const d = (value: string) => new Date(value);
 const daysFromNow = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000);
@@ -107,7 +108,8 @@ describe('ClientService.getOperatingSnapshot', () => {
     expect(prisma.clientPowerOfAttorney.findMany.mock.calls[0][0].select).toEqual({ id: true, status: true, isLimited: true, validUntil: true });
     expect(prisma.clientIntakeSubmission.findFirst.mock.calls[0][0].where).toEqual({ tenantId: 'tenant-1', clientId: 'client-1' });
     expect(prisma.clientIntakeLink.findFirst.mock.calls[0][0].where).toEqual({ tenantId: 'tenant-1', clientId: 'client-1' });
-    expect(prisma.clientNotification.findFirst.mock.calls[0][0].where).toEqual({ tenantId: 'tenant-1', clientId: 'client-1' });
+    // Owner kararı 27.12.2026, soru 17-B: aktör verilmediğinde mali bildirim son bildirim olarak dönmez.
+    expect(prisma.clientNotification.findFirst.mock.calls[0][0].where).toEqual({ tenantId: 'tenant-1', clientId: 'client-1', AND: [notificationFinanceWhere([])] });
     expect(prisma.clientNotification.findFirst.mock.calls[1][0].where).toMatchObject({
       tenantId: 'tenant-1',
       clientId: 'client-1',

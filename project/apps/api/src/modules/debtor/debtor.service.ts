@@ -11,22 +11,25 @@ import {
   Optional,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
+import { refuseClosedSection } from "@/common/f03-read.guard";
 import { lockTaskProducerActor } from "../task/task-producer-actor";
 import { lockProducerTask, reopenOperationalTask } from "../task/operational-task-reopen";
 import { CaseViewScopeService, requireCaseViewScope } from "@/modules/case/case-view-scope.service";
+import { searchSpellings } from "@/modules/case/case-list-search";
 import { normalizePersonName } from "@/common/name-match.util";
-import { Prisma, type AddressSource, type AddressType as CanonicalAddressType, type Task } from "@prisma/client";
+import { Prisma, ServiceReturnReason, type AddressSource, type AddressType as CanonicalAddressType, type DebtorAddress, type Task, type TebligatType } from "@prisma/client";
 import { partyDb, type PartyWriteTxContext } from "@/common/party-write-tx";
 // RFA-006: adres dedup (normalize + hash); tüm write yolları ortak helper kullanır.
-import { computeAddressHash, findOrCreateDebtorAddress } from "@/common/address-hash.util";
+import { computeAddressHash, findOrCreateDebtorAddress, foldField } from "@/common/address-hash.util";
 // Gate-4: TCKN/VKN format+checksum (tek-kaynak; OCR/import/Party Registry ile ortak helper).
 import { isValidTckn, isValidVkn } from "@/common/identity-validation.util";
 import { CaseDebtorLifecycleGuardService } from "../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service";
 import { AddressService, type CreateAddressDto } from "./address.service";
-import { writableDebtorWhere } from "./debtor-case-view-scope.guard";
+import { DEBTOR_REVIEW_REQUIRED, debtorReviewRequired } from "./debtor-case-binding";
+import { debtorScopeWhere } from "./debtor-case-view-scope.guard";
 import {
-  DEBTOR_IDENTITY_FIELDS, DEBTOR_IDENTITY_TX_OPTIONS, debtorDateInput, debtorIdentityOf, debtorIdentityWhere, lockDebtorIdentitiesInTx,
+  DEBTOR_IDENTITY_FIELDS, DEBTOR_IDENTITY_TX_OPTIONS, debtorDateInput, debtorIdentityOf, debtorIdentityWhere, lockDebtorIdentitiesInTx, lockDebtorNameInTx,
   type DebtorIdentity,
 } from "./debtor-identity";
 import {
@@ -58,9 +61,15 @@ import {
   withAddressVerificationBasis,
   typeColumnsFor,
 } from "./address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, foreignSelectionOf, justifyForeignAddress } from "./foreign-address-selection";
+import { turkeyCalendarDate } from "@/common/turkey-calendar";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
 import { AddressLegalStatus, typeDerivedFields } from "./address-legal-rules";
-import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, TK212_WITHDRAWAL_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState } from "./service-status-history";
+import { DELIVERY_STATUSES, TEBLIGAT_SYNC_NOTE, isSourceKnown, loadServiceStatusHistory, lockHistoryAddress, lockServiceStatus, serviceStateFrom, type ServiceState, withdrawalNote, writesDebtorCard } from "./service-status-history";
+import { AWAITING_TK21_2_REVIEW, describeTk212Review, type Tk212Review } from "./tk212-review";
+import { serviceDateConflicts, type ServiceDateConflict } from "./service-date-conflict";
+import { isServed, serviceTermsOf, type ServiceTerm } from "./service-term";
+import { debtorLinkOf, TO_DEBTOR_TYPES } from "./tebligat-debtor-link";
 import { buildDebtorFieldDiff, buildDebtorRemoveSnapshot } from "./debtor-audit.util";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort — bkz. Safe çağrı deseni).
 import {
@@ -69,6 +78,10 @@ import {
 } from "./debtor-cross-case-notification.service";
 // MPB-028(a) PR-4: LEGAL_TIME_CUTOVER flag altında kanonik finalizationDate kaynağı.
 import { LegalPeriodCalculationService } from "@/modules/legal-deadline/legal-period-calculation.service";
+import { ServiceOccurrenceDeadlineCalculationService } from "@/modules/legal-deadline/service-occurrence-deadline-calculation.service";
+import { refreshingDebtorTerms } from "@/modules/tebligat/service-term-refresh";
+import { caseRecoveryHidden, RECOVERY_HIDDEN } from "../work-scope-permission/case-recovery-scope";
+import { isoCalendarDay } from "../../common/calendar-day.validator";
 
 // ==================== PR-D5-a: DEPRECATED addressType/isMernis → KANONİK type/source ====================
 // Frontend hâlâ DTO addressType (EV/IS/TEBLIGAT/MERNIS/KEP) + isMernis gönderir; backend KANONİK
@@ -217,6 +230,7 @@ export type DebtorIssueCode =
   | "NO_CONTACT"
   | "SERVICE_NOT_STARTED"
   | "SERVICE_STUCK"
+  | "TK21_2_REVIEW"
   | "RETURN_REASON_MISSING"
   | "DELIVERED_DATE_MISSING"
   | "SERVICE_FAILED"
@@ -225,7 +239,8 @@ export type DebtorIssueCode =
   | "RISK_VERY_HIGH"
   | "RISK_ADDRESS_SUSPECT"
   | "STALE_30D"
-  | "NO_ASSET_QUERY";
+  | "NO_ASSET_QUERY"
+  | "SERVICE_DATE_REVIEW";
 
 export interface DebtorIssue {
   code: DebtorIssueCode;
@@ -250,34 +265,18 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi */
   deliveredAt?: string;
+  /** Muhtara bırakıldı, TK 21/2 incelemesi bekliyor: olası son gün ve nedeni. Kesin tebliğ tarihi değildir (R06b S21 K7) */
+  tk21_2Review?: Tk212Review;
+  /** Karttaki tebliğ günü tebligat kaydındakinden farklı: iki tarih ve hangisinin nerede kullanıldığı. Yalnız uyarıdır. */
+  serviceDateConflict?: ServiceDateConflict;
   /**
-   * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme OLGUSU DEĞİLDİR;
-   * yalnız tebliğ + sabit 7 gün (eski/kaba bir TAHMİN) formülüdür, itiraz/durdurucu-etki/
-   * gerçek-süre gibi hiçbir hukuki fact'i hesaba katmaz. Owner kararı (2026-07-14, "PR-4
-   * final scope"): bu alan `LEGAL_TIME_CUTOVER` flag'inden ETKİLENMEZ, kanonik hesapla ASLA
-   * doldurulmaz, yeniden anlamlandırılmaz veya otomatik üretilmez — GERÇEK kesinleşme
-   * (itiraz fact'i + süre + gerekirse müdürlük/UYAP teyidi) bu PR'ın kapsamı dışındadır,
-   * borçlu temel hattı bittikten sonra ayrı bir tebligat/icra-sonrası workstream'inde
-   * kanonik olarak modellenecektir. `finalizationEligibilitySource` CANONICAL ise (flag
-   * açık) bu alan UI'da ASLA "Kesinleşti" hükmü üretmek için KULLANILMAMALIDIR — yalnız
-   * LEGACY (flag kapalı, backward-compat) durumunda mevcut "Kesinleşti" gösterimi İÇİN
-   * kullanılabilir.
+   * Tebliğ günü, ilk hesap günü ve son gün; evraktan okunur, belirlenemiyorsa inceleme nedeni (owner kararı 27.12.2026, soru 27, 57, 71).
+   * Tebliğ yapılmamışsa yok. Sürenin dolması kesinleşme değildir; hiçbir alan "kesinleşti" demez (soru 10).
    */
-  finalizationDate?: string;
-  /**
-   * MPB-028(a) PR-4: kanonik süre motorundan gelen READ-ONLY PROJECTION tarihi
-   * (`nextActionEligibleDate`) — GERÇEK bir kesinleşme olgusu değildir, yalnız "bu süre
-   * uzunluğuyla, tarih X'te dolar" bilgisidir. İtiraz/durdurucu-etki fact'i henüz kanonik
-   * olarak modellenmediği için bu alan tek başına herhangi bir hukuki hüküm (kesinleşme,
-   * cebrî icra kabiliyeti vb.) TAŞIMAZ — yalnız bir projeksiyondur. `finalizationDate` İLE
-   * KARIŞTIRILMAMALIDIR. `finalizationEligibilitySource` LEGACY ise flag kapalı/servis yok
-   * anlamına gelir ve `finalizationDate` ile AYNI (+7 gün) değeri taşır (yalnız geriye dönük
-   * tutarlılık için). CANONICAL ise kanonik motor sonucu döner; UI bu durumda ASLA
-   * "Kesinleşti"/"Kesinleşme tarihi" YAZMAZ, yalnız nötr bir projeksiyon tarihi olarak
-   * gösterir. UNRESOLVED ise undefined kalır — tahmini bir tarih ASLA üretilmez
-   * (fail-closed).
-   */
+  serviceTerm?: ServiceTerm;
+  /** Takip türünün bekleme süresinin bittiği gün; serviceTerm OK ise aynı evraktan hesaplanır, değilse boş. Kesinleşme olgusu değildir. */
   finalizationRequestEligibleDate?: string;
+  /** LEGACY: tebliğ yok, hesap yapılmadı. CANONICAL: evraktan hesaplandı. UNRESOLVED: hesaplanamadı, tahmin üretilmedi. */
   finalizationEligibilitySource: "LEGACY" | "CANONICAL" | "UNRESOLVED";
   assets: AssetsDTO;
   alertCount: number;
@@ -308,6 +307,8 @@ export interface AssetsDTO {
 }
 
 export interface DebtorDetailDTO extends DebtorListItemDTO {
+  /** Tebligat yolu türe göre ayrılır: özel hukuk tüzel kişisi, kamu kurumu ve tereke `personType`tan anlaşılmaz (soru 25, 26) */
+  debtorType: `${DebtorType}`;
   emailMasked?: string;
   // Full contact info (unmasked) for detail view
   phone?: string;
@@ -319,10 +320,14 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   selectedAddressId?: string;
   /** Adresi kim seçti: SYSTEM | USER | UNKNOWN (kayıtlı değil); adres seçili değilse yok */
   selectedAddressSource?: string;
+  /** Borçluya ait sayılmayan adres seçilirken yazılan gerekçe ve dayanak */
+  selectedAddressJustification?: { addressReason: string; addressBasis: string; selectedAt: string };
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
-  financialSummary?: DebtorFinancialSummaryDTO;
+  /** Müvekkil mali izni yoksa null; `recoveryHidden` nedeni ekrana taşır (soru 61). */
+  financialSummary?: DebtorFinancialSummaryDTO | null;
+  recoveryHidden?: true;
   staleDays?: number;
   quickNote?: string;
   issues: DebtorIssue[];
@@ -390,6 +395,7 @@ const DebtorIssueLabelMap: Record<DebtorIssueCode, string> = {
   NO_CONTACT: "İletişim bilgisi yok",
   SERVICE_NOT_STARTED: "Tebligat başlatılmadı",
   SERVICE_STUCK: "Tebligat takılı (7+ gün)",
+  TK21_2_REVIEW: "Muhtara bırakıldı; inceleme bekliyor",
   RETURN_REASON_MISSING: "İade sebebi girilmedi",
   DELIVERED_DATE_MISSING: "Tebliğ tarihi eksik",
   SERVICE_FAILED: "Tebligat başarısız",
@@ -399,6 +405,7 @@ const DebtorIssueLabelMap: Record<DebtorIssueCode, string> = {
   RISK_ADDRESS_SUSPECT: "Adres şüpheli",
   STALE_30D: "30+ gündür işlem yok",
   NO_ASSET_QUERY: "Malvarlığı sorgusu yapılmadı",
+  SERVICE_DATE_REVIEW: "Tebliğ süresi hesaplanamadı",
 };
 
 // DBND-D1: her DebtorType'ın KENDİNE ÖZEL scalar alanları (estateHeirs relation'ı hariç —
@@ -433,8 +440,16 @@ const NOTIFY_FIELD_CATEGORIES: Record<string, "identity" | "contact" | "name"> =
 // Cross-file alert'in dikkate aldığı audit action'ları (bkz. getCrossFileDebtorAlerts).
 const CROSS_FILE_ALERT_ACTIONS = ["DEBTOR_UPDATE", "DEBTOR_ADDRESS_UPDATE"] as const;
 
+const SERVICE_DATE_FROM_NOTICE =
+  'Tebliğ durumu ve günü borçlu kartından yazılmaz; kart evrakı izler. Sonucu Tebligat kartında evrakın üzerinden girin, gün yanlışsa evraktaki "Tebliğ tarihini düzelt" ile düzeltin.';
+
 const formatServiceDate = (date: Date | null | undefined): string =>
-  date ? new Date(date).toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" }) : "";
+  date ? new Date(date).toLocaleDateString("tr-TR", { timeZone: 'Europe/Istanbul', day: "2-digit", month: "short", year: "numeric" }) : "";
+
+/** R06b S26: kısıtlı profilde toplu borçlu listesi borçlunun ve mirasçılarının adresini taşımaz. */
+const withoutAddresses = <H extends { address: unknown; city: unknown; district: unknown }, T extends { debtorAddresses: unknown; addresses: unknown; estateHeirs: H[] }>(
+  { debtorAddresses: _rows, addresses: _legacy, ...debtor }: T,
+) => ({ ...debtor, estateHeirs: debtor.estateHeirs.map(({ address: _address, city: _city, district: _district, ...heir }) => heir) });
 
 /** Borçlu kartı: gömülü adresler ve dosyalardaki seçili adres aynı doğrulama / hukuki durum alanlarını taşır. */
 const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(debtor: T) => ({
@@ -442,7 +457,7 @@ const debtorCard = <T extends Awaited<ReturnType<DebtorService["findOne"]>>>(deb
   caseDebtors: debtor.caseDebtors?.map((row) => ({
     ...row,
     ...addressSelectionFields(row, debtor.debtorAddresses),
-    selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress),
+    selectedAddress: row.selectedAddress && withAddressFields(row.selectedAddress, debtor.type),
   })),
 });
 
@@ -456,87 +471,45 @@ export class DebtorService {
     // DBND-D6A-2: opsiyonel — mevcut testler (yalnız 4 arg ile constructor çağıran) kırılmasın diye
     // caseDebtorLifecycleGuard ile AYNI opsiyonel-DI deseni. Sağlanmazsa fan-out sessizce atlanır.
     private readonly crossCaseNotification?: DebtorCrossCaseNotificationService,
-    // MPB-028(a) PR-4: opsiyonel — AYNI desen. Sağlanmazsa (ya da flag kapalıysa)
-    // finalizationRequestEligibleDate her zaman LEGACY (+7 gün) hesabına düşer; `finalizationDate`
-    // bu servisten HİÇ etkilenmez (owner kararı — bkz. computeFinalizationEligibilityInfo).
+    // MPB-028(a) PR-4: opsiyonel — AYNI desen. Sağlanmazsa süre "hesaplanamadı" görünür ve kesinleştirme talebi günü verilmez
+    // (UNRESOLVED); karta gün eklenerek tahmin yapılmaz (soru 27, bkz. requestEligibility).
     private readonly legalPeriodCalculationService?: LegalPeriodCalculationService,
     // F02 P3 tarama S4: borçlu kimlikli okumalarda gömülü dosya ayrıntılarının görünürlüğü (bayrak açıkken zorunlu; yoksa 403).
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
     // R03D-06: adres formunun (`type` / `source` gövdesi) yazma kuralı AddressService'tedir.
-    @Optional() private readonly addressService?: AddressService
+    @Optional() private readonly addressService?: AddressService,
+    @Optional() private readonly deadlines?: ServiceOccurrenceDeadlineCalculationService
   ) {}
 
   /** FINAL R04 8-A — aktöre görünen dosya ve borçlu süzgeci; bayrak kapalı → undefined (ek sorgu yok). */
   private async debtorViewScope(tenantId: string, actorUserId: string | undefined) {
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    return visibleCase ? { visibleCase, debtor: writableDebtorWhere(tenantId, visibleCase) } : undefined;
+    return visibleCase ? { visibleCase, debtor: await debtorScopeWhere(this.prisma, tenantId, actorUserId, visibleCase) } : undefined;
   }
 
   /**
-   * MPB-028(a) PR-4: consumer-by-consumer read-only cutover flag. Varsayılan KAPALI —
-   * kapalıyken `computeFinalizationEligibilityInfo` mevcut LEGACY (+7 gün) hesabını birebir
-   * korur, hiçbir davranış değişmez (PR-3B'nin `LEGAL_TIME_SHADOW_ENABLED` deseniyle aynı ilke).
+   * Borçlu süzgecini her çağrıda yeniden hesaplar: mükerrer denetimi kimlik / ad kilidi altında yinelenirken, kilidi bekleten isteğin az önce
+   * açtığı borçlu da aktörün "kaydı açan" kümesinde görünmelidir. Aktör yok ya da bayrak kapalı → undefined.
    */
-  private isLegalTimeCutoverEnabled(): boolean {
-    return process.env.LEGAL_TIME_CUTOVER === "true";
+  private async debtorWriteScope(tenantId: string, actor: AuditActor | undefined) {
+    const visibleCase = actor ? await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actor.userId) : undefined;
+    return async (client: Prisma.TransactionClient) => (visibleCase ? debtorScopeWhere(client, tenantId, actor!.userId, visibleCase) : undefined);
   }
 
-  /**
-   * MPB-028(a) PR-4 (owner revizyonu, 2026-07-14 — "PR-4 LEGAL SEMANTICS"): kesinleştirme
-   * TALEBİ için UYGUN OLUNAN tarihi (`finalizationRequestEligibleDate`) hesaplar — GERÇEK bir
-   * kesinleşme OLGUSU DEĞİLDİR, `finalizationDate`'e YAZILMAZ/karıştırılmaz (owner kararı: bu
-   * PR'da `finalizationDate` hiçbir canonical hesapla doldurulmaz; gerçek kesinleşme yalnız
-   * UYAP/adliye kabulüyle oluşur, kapsam dışıdır).
-   *
-   * Tebliğ edilmemişse (deliveredAt yok) flag'den bağımsız LEGACY döner — hiçbir hesap
-   * yapılmaz, davranış değişmez. Flag açıkken kanonik motoru (LegalPeriodCalculationService)
-   * dener; sınıflandırma/kural/ilgili Tebligat kaydı eksikse UNRESOLVED döner ve
-   * `finalizationRequestEligibleDate` undefined kalır — tahmini bir tarih ASLA üretilmez
-   * (fail-closed).
-   */
-  private async computeFinalizationEligibilityInfo(
-    tenantId: string,
-    caseId: string,
-    cd: { id: string; deliveredAt: Date | null }
-  ): Promise<{
-    finalizationRequestEligibleDate?: string;
-    finalizationEligibilitySource: "LEGACY" | "CANONICAL" | "UNRESOLVED";
-  }> {
-    if (!cd.deliveredAt) {
-      return { finalizationRequestEligibleDate: undefined, finalizationEligibilitySource: "LEGACY" };
-    }
+  /** R06b S25 — aktöre görünmeyen borçlunun kimliğiyle çakışan yazma: aktör nötr yanıt alır, çakışan kayıt denetim izine yazılır. */
+  private async hiddenDuplicateRefusal(tenantId: string, debtorId: string, operation: "CREATE" | "UPDATE", userId: string | undefined) {
+    await this.audit.log({ tenantId, action: DEBTOR_REVIEW_REQUIRED, entityType: "DEBTOR", entityId: debtorId, userId, metadata: { operation } });
+    return debtorReviewRequired();
+  }
 
-    if (!this.isLegalTimeCutoverEnabled() || !this.legalPeriodCalculationService) {
-      return {
-        finalizationRequestEligibleDate: new Date(
-          cd.deliveredAt.getTime() + 7 * 24 * 60 * 60 * 1000
-        ).toISOString(),
-        finalizationEligibilitySource: "LEGACY",
-      };
-    }
-
-    const tebligat = await this.prisma.tebligat.findFirst({
-      where: { tenantId, caseDebtorId: cd.id },
-      orderBy: { createdAt: "desc" },
-      select: { id: true },
-    });
-    if (!tebligat) {
-      return { finalizationRequestEligibleDate: undefined, finalizationEligibilitySource: "UNRESOLVED" };
-    }
-
-    const result = await this.legalPeriodCalculationService.computeCanonicalLegalPeriod({
-      tenantId,
-      tebligatId: tebligat.id,
-      caseId,
-    });
-    if (result.status === "UNRESOLVED") {
-      return { finalizationRequestEligibleDate: undefined, finalizationEligibilitySource: "UNRESOLVED" };
-    }
-
-    return {
-      finalizationRequestEligibleDate: result.nextActionEligibleDate.toISOString(),
-      finalizationEligibilitySource: "CANONICAL",
-    };
+  /** Kesinleştirme talebi için beklenen sürenin sonu: yalnız günü belli evraktan; tahmini "tebliğ + 7 gün" kaldırıldı (soru 27). */
+  private async requestEligibility(tenantId: string, caseId: string, term: ServiceTerm | undefined): Promise<Pick<DebtorListItemDTO, "finalizationRequestEligibleDate" | "finalizationEligibilitySource">> {
+    if (!term) return { finalizationEligibilitySource: "LEGACY" };
+    if (term.status !== "OK" || !term.tebligatId || !this.legalPeriodCalculationService) return { finalizationEligibilitySource: "UNRESOLVED" };
+    const result = await this.legalPeriodCalculationService.computeCanonicalLegalPeriod({ tenantId, tebligatId: term.tebligatId, caseId });
+    return result.status === "RESOLVED"
+      ? { finalizationRequestEligibleDate: result.nextActionEligibleDate.toISOString(), finalizationEligibilitySource: "CANONICAL" }
+      : { finalizationEligibilitySource: "UNRESOLVED" };
   }
 
   private requireCaseDebtorLifecycleGuard(): CaseDebtorLifecycleGuardService {
@@ -591,16 +564,17 @@ export class DebtorService {
     const where: any = { tenantId, ...(scope ? { AND: [scope.debtor] } : {}) };
 
     // Search filter
-    if (search) {
-      where.OR = [
-        { name: { contains: search, mode: "insensitive" } },
-        { identityNo: { contains: search } },
-        { tckn: { contains: search } },
-        { vkn: { contains: search } },
-        { detsisNo: { contains: search } },
-        { email: { contains: search, mode: "insensitive" } },
-        { phone: { contains: search } },
-      ];
+    const searchValues = searchSpellings(search);
+    if (searchValues) {
+      where.OR = searchValues.flatMap((value) => [
+        { name: { contains: value, mode: "insensitive" } },
+        { identityNo: { contains: value } },
+        { tckn: { contains: value } },
+        { vkn: { contains: value } },
+        { detsisNo: { contains: value } },
+        { email: { contains: value, mode: "insensitive" } },
+        { phone: { contains: value } },
+      ]);
     }
 
     // Type filter
@@ -615,6 +589,7 @@ export class DebtorService {
 
     // City filter (from addresses)
     if (city) {
+      refuseClosedSection(); // R06b S26
       where.debtorAddresses = {
         some: { city: { contains: city, mode: "insensitive" } },
       };
@@ -624,11 +599,11 @@ export class DebtorService {
       this.prisma.debtor.findMany({
         where,
         include: {
-          debtorAddresses: addressRows(true),
+          debtorAddresses: limited ? { select: { id: true } } : addressRows(true), // R06b S26: kısıtlı profilde yalnız "adres var mı"
           estateHeirs: true,
           _count: { select: { caseDebtors: scope ? { where: { case: scope.visibleCase } } : true, assets: true } },
         },
-        orderBy: { [sortField]: direction },
+        orderBy: [{ [sortField]: direction }, { id: "asc" }], // eşit değerde sayfalar arası kayma olmaz
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -640,7 +615,7 @@ export class DebtorService {
     const data = debtors.map((d) => {
       const missingFields = computeDebtorMissingFields(d as any);
       return {
-        ...withAddressVerificationBasis(d),
+        ...(limited ? withoutAddresses(d) : withAddressVerificationBasis(d as any)),
         missingFields,
         missingFieldsCount: missingFields.length,
         isComplete: missingFields.length === 0,
@@ -660,13 +635,13 @@ export class DebtorService {
         debtorAddresses: addressRows({ orderBy: { isPrimary: "desc" } }),
         estateHeirs: true,
         caseDebtors: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: {
             case: { select: { id: true, fileNumber: true, status: true, caseStatus: true } },
             selectedAddress: addressRows(true),
           },
         },
         assets: true,
-        communications: { orderBy: { createdAt: "desc" }, take: 10 },
       },
     });
 
@@ -680,16 +655,14 @@ export class DebtorService {
   /**
    * DebtorController.findOne → GET /debtors/:id (F02 P3 tarama S4, owner kararı 09.11.2026).
    * FINAL R04 8-A: kartın kendisi de kapsamdadır (denetleyicideki DebtorCaseViewScoped). Yanıta gömülen DOSYA ayrıntıları (dosya borçlusu
-   * satırları ile dosya no / durum, dosyalı iletişim kayıtları) yalnız aktöre görünen dosyalardan gelir. Dosyasız iletişim kayıtları değişmez.
+   * satırları ile dosya no / durum) yalnız aktöre görünen dosyalardan gelir. İleti metni kartta yoktur; tek okuma yolu
+   * GET /debtors/:debtorId/communications'tır (owner kararı 27.12.2026, soru 35/a).
    * Bayrak kapalı → `findOne` ile aynı sorgu ve gövde (ek sorgu yok). Adresler iki hâlde de doğrulama dayanağı kodunu taşır. Yazım yolları iç `findOne`'ı kullanmayı sürdürür.
    */
   async findOneForActor(tenantId: string, id: string, actorUserId: string | undefined) {
     const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
     if (!caseFilter) return debtorCard(await this.findOne(tenantId, id));
 
-    const visibleCaseIds = (
-      await this.prisma.caseDebtor.findMany({ where: { debtorId: id, case: caseFilter }, select: { caseId: true } })
-    ).map((row) => row.caseId);
     const debtor = await this.prisma.debtor.findFirst({
       where: { id, tenantId },
       include: {
@@ -697,17 +670,13 @@ export class DebtorService {
         estateHeirs: true,
         caseDebtors: {
           where: { case: caseFilter },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: {
             case: { select: { id: true, fileNumber: true, status: true, caseStatus: true } },
             selectedAddress: addressRows(true),
           },
         },
         assets: true,
-        communications: {
-          where: { OR: [{ caseId: null }, { caseId: { in: visibleCaseIds } }] },
-          orderBy: { createdAt: "desc" },
-          take: 10,
-        },
       },
     });
 
@@ -748,18 +717,10 @@ export class DebtorService {
     // Check for duplicates (KESİN kimlik: TCKN/VKN/DETSİS/muris TCKN) → exact duplicate engellenir.
     // FINAL R04 8-A: aktör verildiyse mevcut kayıt bilgisi yalnız görebildiği borçlu için döner. Aktörsüz çağrı (dosya açılışının satır içi
     // borçlusu) kimlik numarasıyla mevcut kaydı yeniden kullanır; yanıta borçlu bilgisi koymaz.
-    const scope = actor ? await this.debtorViewScope(tenantId, actor.userId) : undefined;
+    const visibleDebtor = await this.debtorWriteScope(tenantId, actor);
     const assertIdentityFree = async (client: Prisma.TransactionClient) => {
-      const duplicate = await this.findDuplicateInScope(tenantId, identity, scope?.debtor, undefined, client);
-      if (duplicate?.outsideViewScope) {
-        // Görünmeyen kaydın kimliği (id) de verilmez: kayda kimlik numarasıyla başvurulur (resolveIdentityReferences).
-        throw new ConflictException({
-          code: "DUPLICATE_IDENTITY",
-          message:
-            "Bu kimlik numarası büroda kayıtlı bir borçluya ait, ancak kayıt görünüm kapsamınızda değil. Yeni kayıt açılmadı. Borçluyu bir dosyaya eklemek için dosya açma ekranında \"Yeni Borçlu\" ile aynı kimlik numarasını girip kayıtlı borçluyla devam edin.",
-          outsideViewScope: true,
-        });
-      }
+      const duplicate = await this.findDuplicateInScope(tenantId, identity, await visibleDebtor(client), undefined, client);
+      if (duplicate?.outsideViewScope) throw await this.hiddenDuplicateRefusal(tenantId, duplicate.id, "CREATE", actor?.userId);
       if (duplicate) {
         throw new ConflictException({
           code: "DUPLICATE_IDENTITY",
@@ -775,24 +736,25 @@ export class DebtorService {
     // forceCreate=true ("ayrı kişi olarak kaydet") bu kontrolü bilinçli geçer.
     let similarNameOutsideScope = false;
     const hasIdentity = !!(dto.tckn || dto.vkn || dto.detsisNo);
-    if (!hasIdentity && !dto.forceCreate) {
-      const wantName = normalizePersonName(this.computeNameAndIdentity(dto).name);
-      if (wantName) {
-        const all = await db.debtor.findMany({ where: { tenantId }, select: { id: true, name: true } });
-        const similar = all
-          .filter((d) => normalizePersonName(d.name) === wantName)
-          .map((d) => ({ id: d.id, name: d.name }));
-        const candidates = await this.debtorsInScope(similar, scope?.debtor, db);
-        similarNameOutsideScope = candidates.length < similar.length; // kullanıcıya söylenmez, denetim izine yazılır
-        if (candidates.length > 0) {
-          throw new ConflictException({
-            code: "SIMILAR_NAME_REVIEW",
-            message: "Benzer isimli borçlu mevcut. Mevcut kayıt kullanılabilir veya ayrı kişi olarak yeni kayıt açılabilir.",
-            candidates,
-          });
-        }
+    const reviewName = hasIdentity || dto.forceCreate ? "" : normalizePersonName(this.computeNameAndIdentity(dto).name);
+    const assertNameReviewed = async (client: Prisma.TransactionClient) => {
+      const all = await client.debtor.findMany({ where: { tenantId }, select: { id: true, name: true } });
+      const similar = all
+        .filter((d) => normalizePersonName(d.name) === reviewName)
+        .map((d) => ({ id: d.id, name: d.name }));
+      const candidates = await this.debtorsInScope(similar, await visibleDebtor(client), client);
+      similarNameOutsideScope = candidates.length < similar.length; // kullanıcıya söylenmez, denetim izine yazılır
+      if (candidates.length > 0) {
+        throw new ConflictException({
+          code: "SIMILAR_NAME_REVIEW",
+          message: "Benzer isimli borçlu mevcut. Mevcut kayıt kullanılabilir veya ayrı kişi olarak yeni kayıt açılabilir.",
+          candidates,
+        });
       }
-    }
+    };
+    // Dosya açılışı incelemeyi `forceCreate` ile kendisi geçer: ad kilidi almaz, uzun işlemi öteki eklemeleri bekletmez.
+    const lockName = !!reviewName && !txCtx;
+    if (reviewName && !lockName) await assertNameReviewed(db);
 
     // Compute name and identityNo
     const { name, identityNo } = this.computeNameAndIdentity(dto);
@@ -875,35 +837,32 @@ export class DebtorService {
         estateHeirs: true,
       },
     });
-    // Kimlikli kayıt: kilit + kilit altında yeniden denetim + yazma TEK işlemde (eşzamanlı istek ikinci kaydı açamaz).
+    // Kilit + kilit altında denetim (kimlikli kayıtta kimlik, kimliksizde ad) + yazma TEK işlemde: eşzamanlı istek denetimi atlayamaz.
     const lockedWrite = async (tx: Prisma.TransactionClient) => {
+      if (!Object.keys(identity).length && !lockName) return write(tx);
       await lockDebtorIdentitiesInTx(tx, tenantId, Object.values(identity));
       await assertIdentityFree(tx);
+      if (lockName) {
+        await lockDebtorNameInTx(tx, tenantId, reviewName);
+        await assertNameReviewed(tx);
+      }
       return write(tx);
     };
-    const debtor = !Object.keys(identity).length
-      ? await write(db)
-      : txCtx
-        ? await lockedWrite(txCtx.tx)
-        : await this.prisma.$transaction(lockedWrite, DEBTOR_IDENTITY_TX_OPTIONS);
-
-    // Task D1A: DEBTOR_CREATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).
-    // create() KENDİ transaction'ına sarılı DEĞİL (mevcut davranış korunur) → standalone log().
-    // DAR ATOMİKLİK: ortak transaction verildiyse audit AYNI transaction'a yazılır (logInTransaction
-    // hata YUTMAZ → audit yazılamazsa borçlu satırı da geri alınır); aksi hâlde eski log() davranışı.
-    const debtorCreateAudit = {
-      tenantId,
-      action: 'DEBTOR_CREATE',
-      entityType: 'DEBTOR',
-      entityId: debtor.id,
-      userId: actor?.userId,
-      metadata: { fieldDiff: buildDebtorFieldDiff(null, debtor), ...(similarNameOutsideScope ? { similarNameOutsideScope } : {}) },
-    } as const;
-    if (txCtx) {
-      await this.audit.logInTransaction(txCtx.tx, { ...debtorCreateAudit });
-    } else {
-      await this.audit.log({ ...debtorCreateAudit });
-    }
+    // Task D1A: DEBTOR_CREATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez). R06b S25: dosyasız borçluyu görme yetkisi bu
+    // izden okunduğu için iz her yolda kayıtla AYNI işlemde yazılır; iz yazılamazsa (logInTransaction hata YUTMAZ) borçlu satırı da kalmaz.
+    const writeWithTrail = async (tx: Prisma.TransactionClient) => {
+      const row = await lockedWrite(tx);
+      await this.audit.logInTransaction(tx, {
+        tenantId,
+        action: 'DEBTOR_CREATE',
+        entityType: 'DEBTOR',
+        entityId: row.id,
+        userId: actor?.userId,
+        metadata: { fieldDiff: buildDebtorFieldDiff(null, row), ...(similarNameOutsideScope ? { similarNameOutsideScope } : {}) },
+      });
+      return row;
+    };
+    const debtor = txCtx ? await writeWithTrail(txCtx.tx) : await this.prisma.$transaction(writeWithTrail, DEBTOR_IDENTITY_TX_OPTIONS);
 
     // PR-D4c: completeness görevini senkronla (best-effort).
     // DAR ATOMİKLİK: MEVCUT commit-sonrası iş → transaction'a taşınmaz, dış transaction commit
@@ -951,7 +910,7 @@ export class DebtorService {
       this.validateIdentityFormat(newType as DebtorType, { tckn: dto.tckn, vkn: dto.vkn });
     }
 
-    const scope = actor ? await this.debtorViewScope(tenantId, actor.userId) : undefined; // FINAL R04 8-A
+    const visibleDebtor = await this.debtorWriteScope(tenantId, actor); // FINAL R04 8-A
 
     // Check for duplicates if identity number is changing. Numarası DEĞİŞMEYEN düzenleme denetlenmez: form kimliği her kayıtta yollar ve
     // mevcut verideki mükerrer kayıtların telefonu / adresi de düzenlenebilmelidir; yeni mükerrerlik doğmaz.
@@ -960,13 +919,14 @@ export class DebtorService {
     for (const field of DEBTOR_IDENTITY_FIELDS) if (given[field] && given[field] !== current[field]) changing[field] = given[field];
     const identityChanging = Object.keys(changing).length > 0;
     const assertIdentityFree = async (client: Prisma.TransactionClient) => {
-      const duplicate = await this.findDuplicateInScope(tenantId, changing, scope?.debtor, id, client);
+      const duplicate = await this.findDuplicateInScope(tenantId, changing, await visibleDebtor(client), id, client);
+      if (duplicate?.outsideViewScope) throw await this.hiddenDuplicateRefusal(tenantId, duplicate.id, "UPDATE", actor?.userId);
       if (duplicate) {
         throw new ConflictException({
           // PR-U2: create ile tutarlı code (frontend yapısal ayırt etsin). confirmSimilarNameUpdate GEÇMEZ.
           code: "DUPLICATE_IDENTITY",
           message: "Bu kimlik numarasına sahip başka bir borçlu mevcut",
-          ...(duplicate.outsideViewScope ? { outsideViewScope: true } : { existingDebtor: duplicate }),
+          existingDebtor: duplicate,
         });
       }
     };
@@ -1008,7 +968,14 @@ export class DebtorService {
       detsisNo: dto.detsisNo ?? existing.detsisNo,
       deceasedTckn: dto.deceasedTckn ?? existing.deceasedTckn,
     };
-    const { name, identityNo } = this.computeNameAndIdentity(merged as CreateDebtorDto);
+    const computed = this.computeNameAndIdentity(merged as CreateDebtorDto);
+    // Eski kayıtta ad / numara yalnız birleşik alanda durabilir. Tür alanı kayıtta da istekte de boşsa kullanıcı hiçbir
+    // şey silmemiştir: birleşik değer korunur. Dolu alanın açıkça boşaltılması ve tür değişikliği eskisi gibi işler.
+    const sameType = newType === existing.type;
+    const stored = this.computeNameAndIdentity({ ...existing, type: newType } as unknown as CreateDebtorDto);
+    const blank = this.computeNameAndIdentity({ type: newType } as CreateDebtorDto).name;
+    const name = sameType && computed.name === blank && stored.name === blank ? existing.name : computed.name;
+    const identityNo = sameType && !computed.identityNo && !stored.identityNo ? existing.identityNo : computed.identityNo;
     updateData.name = name;
     updateData.identityNo = identityNo;
 
@@ -1025,7 +992,7 @@ export class DebtorService {
       });
       const candidatesU = await this.debtorsInScope(
         allU.filter((d) => normalizePersonName(d.name) === wantNameU).map((d) => ({ id: d.id, name: d.name })),
-        scope?.debtor
+        await visibleDebtor(this.prisma)
       );
       if (candidatesU.length > 0) {
         throw new ConflictException({
@@ -1066,8 +1033,10 @@ export class DebtorService {
         include: { debtorAddresses: true, estateHeirs: true },
       });
     };
-    const result = identityChanging || estateHeirs !== undefined
-      ? await this.prisma.$transaction(write, DEBTOR_IDENTITY_TX_OPTIONS)
+    // Tür değişince (ölüm hâlinde tereke gibi) tebliğ edilmiş evrakların kayıtlı süresi ve görevi aynı işlemde izler (soru 71).
+    const services = { periods: this.legalPeriodCalculationService, deadlines: this.deadlines };
+    const result = identityChanging || estateHeirs !== undefined || !sameType
+      ? await this.prisma.$transaction((tx) => (sameType ? write(tx) : refreshingDebtorTerms(tx, services, tenantId, id, () => write(tx), actor?.userId)), DEBTOR_IDENTITY_TX_OPTIONS)
       : await write(this.prisma);
 
     // Task D1A: DEBTOR_UPDATE audit (aktör YALNIZ auth context'ten; body/dto'dan türetilmez).
@@ -1241,6 +1210,11 @@ export class DebtorService {
     // deseniyle birebir — audit yazılamazsa silme de rollback olur; geri-dönüşsüz eylem için
     // atomiklik şart).
     return this.prisma.$transaction(async (tx) => {
+      // Denetimden sonra açılan dosya bağı silmeyle birlikte (basamaklı) kaybolmasın: borçlu satırı kilitlenir, bağ yeniden aranır.
+      await tx.$queryRaw`SELECT "id" FROM "Debtor" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`;
+      if (await tx.caseDebtor.count({ where: { debtorId: id } })) {
+        throw new ConflictException('Borçlu bu sırada bir dosyaya bağlandı; silinmedi. Sayfayı yenileyin.');
+      }
       const deleted = await tx.debtor.delete({ where: { id } });
       await this.audit.logInTransaction(tx, {
         tenantId,
@@ -1555,6 +1529,10 @@ export class DebtorService {
       addressText?: string | null;
       actionDate?: Date;
       userId?: string | null;
+      /** Usulsüz tebliğde beyan günü yoksa karttaki gün kaldırılır; durum kalır. */
+      withoutDate?: boolean;
+      /** Tarih düzeltmesinin geçmiş satırı notu (correctionNote); verilmezse olağan sonuç senkronu. */
+      note?: string;
     }
   ): Promise<{ debtorId: string; addressId: string | null; newStatus: string; channel: string | null; returnReason: string | null } | null> {
     await lockServiceStatus(tx, params.caseDebtorId);
@@ -1565,7 +1543,11 @@ export class DebtorService {
     if (!cd) return null; // hedef CaseDebtor yok → NO-OP
 
     const fromStatus = cd.serviceStatus || "NOT_STARTED";
-    const targetAddressId = params.addressId ?? cd.selectedAddressId ?? null;
+    // Adres satırına bağlanmamış tebligat, metni aynı olan adresin denemesidir; metin verilmişse borçluda seçili adres onun yerine geçmez.
+    const written = !params.addressId && params.addressText ? foldField(params.addressText) : null;
+    const targetAddressId = written
+      ? (await tx.debtorAddress.findMany({ where: { debtorId: cd.debtor.id }, orderBy: { createdAt: "asc" } })).find((row: DebtorAddress) => foldField(addressFullText(row)) === written)?.id ?? null
+      : params.addressId ?? cd.selectedAddressId ?? null;
     const actionDate = params.actionDate ?? new Date();
 
     await tx.caseDebtor.update({
@@ -1574,7 +1556,7 @@ export class DebtorService {
         serviceStatus: params.newStatus as any,
         ...(params.channel ? { serviceChannel: params.channel as any } : {}),
         ...(params.returnReason ? { returnReason: params.returnReason as any } : {}),
-        ...(params.newStatus === "DELIVERED" || params.newStatus === "MUHTAR" ? { deliveredAt: actionDate } : {}),
+        ...(DELIVERY_STATUSES.includes(params.newStatus) ? { deliveredAt: params.withoutDate ? null : actionDate } : {}),
         ...(params.newStatus === "RETURNED" ? { returnedAt: actionDate } : {}),
       },
     });
@@ -1583,7 +1565,7 @@ export class DebtorService {
     const address = targetAddressId ? await lockHistoryAddress(tx, targetAddressId) : null;
     const addressId = address ? targetAddressId : null;
     const addressType: string | null = address?.type ?? null;
-    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId ? params.addressText ?? null : null;
+    const addressText = address ? [address.street, address.district, address.city].filter(Boolean).join(", ") : targetAddressId || written ? params.addressText ?? null : null;
 
     await tx.serviceHistory.create({
       data: {
@@ -1593,7 +1575,7 @@ export class DebtorService {
         channel: (params.channel as any) || null,
         returnReason: (params.returnReason as any) || null,
         actionDate,
-        note: TEBLIGAT_SYNC_NOTE,
+        note: params.note ?? TEBLIGAT_SYNC_NOTE,
         createdBy: params.userId || null,
         addressId,
         addressType: addressType as any,
@@ -1605,18 +1587,18 @@ export class DebtorService {
   }
 
   /**
-   * 21/2 yazılmış tebligata yeni sonuç girilince (FINAL R04 ADR-3) o tebligatın borçluya yazdığı muhtar durumu ve tebliğ tarihi geri alınır.
+   * Muhtar rejimi (21/1, 21/2, TK 20) yazılmış tebligata yeni sonuç girilince (FINAL R04 ADR-3) o tebligatın borçluya yazdığı muhtar durumu ve tebliğ tarihi geri alınır.
    * Borçlu, geçerli kalan son kaydın durumuna döner; sonucu incelemeye düşmüş tebligatların satırları sayılmaz. Geçmiş silinmez, geri alma da
    * satır olarak yazılır. Borçlunun durumu geçmişten doğrulanamıyorsa dokunulmaz. Çağıranın transaction'ı içinde çalışır.
    * <remarks>
    * Çağrıldığı yerler:
-   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve 21/2 yazılmış tebligata girilen başka sonuç
+   * - TebligatService.recordPttResult() → "uygulanamaz" kararıyla çelişen sonuç ve rejimi yazılmış tebligata girilen başka sonuç
    * </remarks>
    * @returns geri alma oldu mu; borçluda tebliğ tarihi kaldıysa durumun özeti ve tarihi, durumun ve tarihin dayandığı kaydın bilinip bilinmediği
    */
   async withdrawTk212StatusInTx(
     tx: Prisma.TransactionClient,
-    params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string },
+    params: { tenantId: string; caseDebtorId: string; tebligatId: string; userId: string; regime?: string },
   ): Promise<{ withdrawn: boolean; remaining?: string; remainingDate?: string; statusSourceKnown?: boolean; dateSourceKnown?: boolean }> {
     const { tenantId, caseDebtorId, tebligatId } = params;
     await lockServiceStatus(tx, caseDebtorId); // geçmiş, eşzamanlı yazımlar bitince okunur
@@ -1639,7 +1621,7 @@ export class DebtorService {
           caseDebtorId, fromStatus: before.status, toStatus: after.status, channel: own.channel, addressType: own.addressType, addressText: own.addressText,
           // başka kayda dayanan tebliğ bu adresin başarısı sayılmasın; adres bu arada silinmiş olabilir
           addressId: !after.deliveredAt && own.addressId && (await lockHistoryAddress(tx, own.addressId)) ? own.addressId : null,
-          actionDate: new Date(), createdBy: params.userId, note: TK212_WITHDRAWAL_NOTE,
+          actionDate: new Date(), createdBy: params.userId, note: withdrawalNote(params.regime),
         },
       });
     }
@@ -1660,7 +1642,8 @@ export class DebtorService {
   async checkDuplicate(tenantId: string, dto: CheckDuplicateDto, actorUserId?: string) {
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A
     const duplicate = await this.findDuplicateInScope(tenantId, debtorIdentityOf(dto), scope?.debtor);
-    if (duplicate?.outsideViewScope) return { isDuplicate: true, existingDebtor: null, outsideViewScope: true };
+    // R06b S25: görünmeyen kayıt, kayıt yokmuş gibi yanıtlanır (varlığı açıklanmaz); ikinci kayıt yine POST /debtors denetiminde engellenir.
+    if (duplicate?.outsideViewScope) return { isDuplicate: false, existingDebtor: null };
     return {
       isDuplicate: !!duplicate,
       existingDebtor: duplicate,
@@ -1669,7 +1652,7 @@ export class DebtorService {
 
   /**
    * Mükerrer kimlik denetimi büronun tamamına bakar (ikinci kayıt açılmasın); sonuç aktörün kapsamına göre daraltılır (FINAL R04 8-A):
-   * görünen kayıt varsa o döner, yalnız görünmeyen kayıt varsa id / ad / tür / kimlik no'suz işaret döner.
+   * görünen kayıt varsa o döner; yalnız görünmeyen kayıt varsa işaret ve id döner. Bu id yanıta KONMAZ, yalnız denetim izine yazılır.
    */
   private async findDuplicateInScope(
     tenantId: string,
@@ -1682,7 +1665,7 @@ export class DebtorService {
     if (!duplicate) return null;
     if (!visibleDebtor) return { ...duplicate, outsideViewScope: undefined };
     const shown = await this.checkDuplicateInternal(tenantId, identity, excludeId, db, visibleDebtor);
-    return shown ? { ...shown, outsideViewScope: undefined } : { outsideViewScope: true as const };
+    return shown ? { ...shown, outsideViewScope: undefined } : { id: duplicate.id, outsideViewScope: true as const };
   }
 
   private async debtorsInScope<T extends { id: string }>(
@@ -1724,7 +1707,7 @@ export class DebtorService {
    * ve kaynağın karşılığını AddressService.create yazar; yeni adresin sonuçları (görev, saha teyidi, bildirim) iki gövdede de aşağıdadır.
    */
   async addAddress(tenantId: string, debtorId: string, dto: AddDebtorAddressDto) {
-    await this.findOne(tenantId, debtorId);
+    const debtor = await this.findOne(tenantId, debtorId);
 
     // PR-D5-final-1: DTO addressType/isMernis yalnız kanonik map için kullanılır; deprecated KOLONA
     // ARTIK YAZILMAZ (bağımlılık kesildi). Kanonik type/source asıl kaynak.
@@ -1762,7 +1745,7 @@ export class DebtorService {
       // DBND-D6A-2: yeni adres = adres değişikliği (idempotent eşleşmede tetiklenmez, best-effort).
       await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, created.createdAt, sourceCaseId);
     }
-    return { ...created, ...addressVerificationFields(created) };
+    return { ...created, ...addressVerificationFields(created, debtor?.type) };
   }
 
   private async findOrCreateFormAddress(tenantId: string, debtorId: string, dto: CreateAddressDto) {
@@ -1812,7 +1795,7 @@ export class DebtorService {
     dto: UpdateDebtorAddressDto,
     actor?: AuditActor
   ) {
-    await this.findOne(tenantId, debtorId);
+    const debtor = await this.findOne(tenantId, debtorId);
 
     const address = await this.prisma.debtorAddress.findFirst({
       where: { id: addressId, debtorId },
@@ -1876,7 +1859,7 @@ export class DebtorService {
     // için tüketir). changeGeneration = güncelleme-ÖNCESİ updatedAt.
     await this.notifyCrossCaseAddressChangeSafe(tenantId, debtorId, before.updatedAt, sourceCaseId);
 
-    return { ...updated, ...addressVerificationFields(updated) };
+    return { ...updated, ...addressVerificationFields(updated, debtor?.type) };
   }
 
   /**
@@ -2213,32 +2196,27 @@ export class DebtorService {
       orderBy: [
         { role: "asc" },
         { createdAt: "asc" },
+        { id: "asc" },
       ],
     });
 
     const scope = await this.debtorViewScope(tenantId, actorUserId); // FINAL R04 8-A: eş kaydın adresi yalnız görünen borçludan
     // Transform to DTOs and calculate issues
     const items: DebtorListItemDTO[] = [];
-    
+    const reviews = await this.tk212Reviews(tenantId, caseId, caseDebtors);
+    const dateConflicts = await serviceDateConflicts(this.prisma, tenantId, caseDebtors);
+    const terms = await serviceTermsOf(this.prisma, this.legalPeriodCalculationService, tenantId, caseId, caseDebtors);
+
     for (const cd of caseDebtors) {
       const debtor = cd.debtor;
       const { address } = effectiveDebtorAddress(cd, debtor.debtorAddresses);
-      const issues = this.calculateDebtorIssues(cd, debtor, address);
+      const tk21_2Review = reviews.get(cd.id);
+      const serviceTerm = terms.get(cd.id);
+      const issues = this.calculateDebtorIssues(cd, debtor, address, tk21_2Review, serviceTerm);
       const alertLevel = this.getMaxAlertLevel(issues);
       const serviceStatus = (cd.serviceStatus as ServiceStatus) || "NOT_STARTED";
 
-      // Kesinleşme tarihi hesapla (tebliğ + 7 gün - ilamsız icra için ödeme emrine itiraz süresi)
-      // Owner kararı (2026-07-14): bu alan GERÇEK kesinleşme OLGUSU (UYAP/adliye kabulü) taşır
-      // ve hiçbir canonical/eligibility hesabıyla DOLDURULMAZ — flag'den bağımsız, değişmez.
-      const finalizationDate = cd.deliveredAt
-        ? new Date(cd.deliveredAt.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString()
-        : undefined;
-
-      // MPB-028(a) PR-4: kesinleştirme TALEBİ için uygun olunan tarih (eligibility) — ayrı ve
-      // farklı bir kavram, LEGAL_TIME_CUTOVER flag'i kapalıyken LEGACY (+7 gün); açıkken
-      // kanonik hukuki süre motoru (fail-closed UNRESOLVED).
-      const { finalizationRequestEligibleDate, finalizationEligibilitySource } =
-        await this.computeFinalizationEligibilityInfo(tenantId, caseId, cd);
+      const { finalizationRequestEligibleDate, finalizationEligibilitySource } = await this.requestEligibility(tenantId, caseId, serviceTerm);
 
       // Check if debtor has different address in other cases (cross-file)
       let hasDifferentAddressInOtherCase = false;
@@ -2286,9 +2264,11 @@ export class DebtorService {
         addressShort: address ? `${address.district || ""}/${address.city || ""}`.replace(/^\//, "") : undefined,
         selectedAddressWarning: addressSelectionFields(cd, debtor.debtorAddresses).selectedAddressWarning,
         serviceStatus,
-        serviceLabel: this.computeServiceLabel(serviceStatus, cd),
+        serviceLabel: this.serviceLabelOf(serviceStatus, cd, tk21_2Review),
         deliveredAt: cd.deliveredAt?.toISOString(),
-        finalizationDate,
+        tk21_2Review,
+        serviceDateConflict: dateConflicts.get(cd.id),
+        serviceTerm,
         finalizationRequestEligibleDate,
         finalizationEligibilitySource,
         assets: {
@@ -2324,7 +2304,7 @@ export class DebtorService {
   /**
    * Get detailed debtor info for drawer
    */
-  async getCaseDebtorDetail(tenantId: string, caseId: string, caseDebtorId: string): Promise<DebtorDetailDTO> {
+  async getCaseDebtorDetail(tenantId: string, caseId: string, caseDebtorId: string, actorUserId?: string): Promise<DebtorDetailDTO> {
     const caseDebtor = await this.prisma.caseDebtor.findFirst({
       where: { 
         id: caseDebtorId, 
@@ -2347,18 +2327,15 @@ export class DebtorService {
 
     const debtor = caseDebtor.debtor;
     const { address } = effectiveDebtorAddress(caseDebtor, debtor.debtorAddresses);
-    const issues = this.calculateDebtorIssues(caseDebtor, debtor, address);
+    const tk21_2Review = (await this.tk212Reviews(tenantId, caseId, [caseDebtor])).get(caseDebtor.id);
+    const serviceTerm = (await serviceTermsOf(this.prisma, this.legalPeriodCalculationService, tenantId, caseId, [caseDebtor])).get(caseDebtor.id);
+    const issues = this.calculateDebtorIssues(caseDebtor, debtor, address, tk21_2Review, serviceTerm);
     const alertLevel = this.getMaxAlertLevel(issues);
     const serviceStatus = (caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED";
-    const financialSummary = await this.buildCaseDebtorFinancialSummary(tenantId, caseId, caseDebtor.id);
-    // Kesinleşme tarihi — liste (getDebtorsForCase) ile AYNI: flag'den bağımsız, GERÇEK
-    // kesinleşme olgusu (owner kararı, 2026-07-14) — hiçbir canonical hesapla doldurulmaz.
-    const finalizationDate = caseDebtor.deliveredAt
-      ? new Date(caseDebtor.deliveredAt.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString()
-      : undefined;
-    // MPB-028(a) PR-4: kesinleştirme talebi eligibility — liste ile AYNI kaynak/flag mantığı.
-    const { finalizationRequestEligibleDate, finalizationEligibilitySource } =
-      await this.computeFinalizationEligibilityInfo(tenantId, caseId, caseDebtor);
+    // Soru 61 (A): borçlunun tahsilat, kalan borç ve fazla ödeme özeti müvekkil mali izni ister.
+    const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
+    const financialSummary = recoveryHidden ? null : await this.buildCaseDebtorFinancialSummary(tenantId, caseId, caseDebtor.id);
+    const { finalizationRequestEligibleDate, finalizationEligibilitySource } = await this.requestEligibility(tenantId, caseId, serviceTerm);
 
     return {
       id: debtor.id,
@@ -2366,6 +2343,7 @@ export class DebtorService {
       displayName: debtor.name,
       personType: this.mapDebtorTypeToPersonType(debtor.type),
       role: caseDebtor.role as DebtorRole,
+      debtorType: debtor.type,
       lifecycleStatus: caseDebtor.lifecycleStatus as CaseDebtorLifecycleStatus,
       identityMasked: this.maskIdentity(debtor.identityNo, debtor.type),
       phoneMasked: this.maskPhone(debtor.phone),
@@ -2393,16 +2371,19 @@ export class DebtorService {
         updatedAt: addr.updatedAt?.toISOString(), // karar penceresi görülen satırı bununla bildirir
         verified: addr.verified,
         verifiedAt: addr.verifiedAt?.toISOString(),
-        ...addressVerificationFields(addr),
+        ...addressVerificationFields(addr, debtor.type),
         riskFlags: (addr.riskFlags || []) as string[],
         isPrimary: addr.isPrimary,
         tk21_2Applied: addr.tk21_2Applied || false,
       })),
       selectedAddressId: caseDebtor.selectedAddressId || undefined,
       ...addressSelectionFields(caseDebtor, debtor.debtorAddresses),
+      selectedAddressJustification: await foreignSelectionOf(this.prisma, tenantId, caseDebtor.id, caseDebtor.selectedAddress),
       serviceStatus,
-      serviceLabel: this.computeServiceLabel(serviceStatus, caseDebtor),
-      finalizationDate,
+      serviceLabel: this.serviceLabelOf(serviceStatus, caseDebtor, tk21_2Review),
+      tk21_2Review,
+      serviceDateConflict: (await serviceDateConflicts(this.prisma, tenantId, [caseDebtor])).get(caseDebtor.id),
+      serviceTerm,
       finalizationRequestEligibleDate,
       finalizationEligibilitySource,
       alertCount: issues.length,
@@ -2425,6 +2406,7 @@ export class DebtorService {
       },
       riskFlags: this.extractRiskFlags(debtor, debtor.debtorAddresses, caseDebtor.selectedAddressId ? address?.id : undefined),
       financialSummary,
+      ...(recoveryHidden ? RECOVERY_HIDDEN : {}),
       staleDays: this.calculateStaleDays(caseDebtor.updatedAt),
       quickNote: caseDebtor.quickNote || undefined,
       issues,
@@ -2587,7 +2569,9 @@ export class DebtorService {
   private calculateDebtorIssues(
     caseDebtor: any,
     debtor: any,
-    address: any
+    address: any,
+    review?: Tk212Review,
+    term?: ServiceTerm,
   ): DebtorIssue[] {
     const issues: DebtorIssue[] = [];
 
@@ -2628,7 +2612,14 @@ export class DebtorService {
     // Service status checks
     const status = caseDebtor.serviceStatus || "NOT_STARTED";
     
-    if (status === "NOT_STARTED") {
+    // Muhtara bırakılmış evrak için "başlatılmadı" / "takılı" yanlış olur; süre işliyor olabilir (R06b S21 K7).
+    if (review) {
+      issues.push({ code: "TK21_2_REVIEW", level: "DANGER", label: `${DebtorIssueLabelMap.TK21_2_REVIEW}. ${review.text}` });
+    }
+
+    if (term?.status === "REVIEW" && !review) issues.push({ code: "SERVICE_DATE_REVIEW", level: "DANGER", label: term.text });
+
+    if (status === "NOT_STARTED" && !review) {
       issues.push({
         code: "SERVICE_NOT_STARTED",
         level: "DANGER",
@@ -2636,7 +2627,7 @@ export class DebtorService {
       });
     }
 
-    if (status === "SENT" && caseDebtor.sentAt) {
+    if (status === "SENT" && caseDebtor.sentAt && !review) {
       const daysSinceSent = Math.floor(
         (Date.now() - new Date(caseDebtor.sentAt).getTime()) / (1000 * 60 * 60 * 24)
       );
@@ -2684,6 +2675,33 @@ export class DebtorService {
     }
 
     return issues;
+  }
+
+  /**
+   * Dosya borçlularının inceleme bekleyen muhtar sonuçları; birden çoksa en eski çıkarılan. Borçlu bağı olmayan eski tebligat,
+   * borçlusu belliyse onda (debtorLinkOf), değilse dosyanın bütün etkin borçlularında gösterilir: süre hiçbirinde gizlenmez.
+   */
+  private async tk212Reviews(tenantId: string, caseId: string, caseDebtors: { id: string; lifecycleStatus: string }[]): Promise<Map<string, Tk212Review>> {
+    const reviews = new Map<string, Tk212Review>();
+    if (!caseDebtors.length) return reviews;
+    const ids = caseDebtors.map((cd) => cd.id);
+    const rows = await this.prisma.tebligat.findMany({
+      where: { tenantId, ...AWAITING_TK21_2_REVIEW, OR: [{ caseDebtorId: { in: ids } }, { caseId, caseDebtorId: null, tebligatType: { in: [...TO_DEBTOR_TYPES] as TebligatType[] } }] },
+      orderBy: { createdAt: "asc" },
+    });
+    for (const row of rows) {
+      const review = await describeTk212Review(this.prisma, tenantId, row);
+      const owner = row.caseDebtorId ?? (await debtorLinkOf(this.prisma, tenantId, row))?.id;
+      for (const id of owner ? [owner] : caseDebtors.filter((cd) => cd.lifecycleStatus === "ACTIVE").map((cd) => cd.id)) {
+        if (!reviews.has(id)) reviews.set(id, review);
+      }
+    }
+    return reviews;
+  }
+
+  /** Kayıtlı durum değişmez (kesin tebliğ yazılmadı); yalnız "başlatılmadı" yerine evrakın muhtarda olduğu söylenir. */
+  private serviceLabelOf(status: ServiceStatus, caseDebtor: any, review?: Tk212Review): string {
+    return review && ["NOT_STARTED", "READY", "SENT"].includes(status) ? "Muhtara bırakıldı — inceleme bekliyor" : this.computeServiceLabel(status, caseDebtor);
   }
 
   private getMaxAlertLevel(issues: DebtorIssue[]): AlertLevel {
@@ -2823,6 +2841,11 @@ export class DebtorService {
     return this.SERVICE_TRANSITIONS[from] || [];
   }
 
+  /** Kart, terekenin tamamına ait bir tebliği mi izliyor; tek mirasçının evrakı karta yazmaz, kartı da kilitlemez (soru 26/A). */
+  private async hasServedNotice(client: Pick<Prisma.TransactionClient, "tebligat">, tenantId: string, caseDebtorId: string): Promise<boolean> {
+    return (await client.tebligat.findMany({ where: { tenantId, caseDebtorId } })).some((row) => isServed(row) && writesDebtorCard(row));
+  }
+
   /**
    * Update service status for a case debtor
    */
@@ -2872,6 +2895,32 @@ export class DebtorService {
 
     const newStatus = data.status;
 
+    const serviceDay = (label: string, value: string | null | undefined): string | null => {
+      const day = value ? isoCalendarDay(value) : null;
+      if (value && !day) throw new BadRequestException(`${label} tarihi geçerli değil.`);
+      return day;
+    };
+    const [sentDay, deliveredDay, returnedDay] = [serviceDay("Gönderim", data.sentAt), serviceDay("Tebliğ", data.deliveredAt), serviceDay("İade", data.returnedAt)];
+
+    // Tebliğ durumu ve günü evrakındır; karttan yazılmaz, kart evrakı izler (owner kararı 27.12.2026, soru 71).
+    const isDelivery = (status: string | null | undefined) => DELIVERY_STATUSES.includes(status ?? "");
+    const assertFromNotice = async (from: ServiceStatus, stored: Date | null, client: Pick<Prisma.TransactionClient, "tebligat"> = this.prisma) => {
+      const sameDay = !data.deliveredAt || (!!stored && deliveredDay === turkeyCalendarDate(stored));
+      if (isDelivery(newStatus) ? from === newStatus && sameDay : !data.deliveredAt && !(isDelivery(from) && (await this.hasServedNotice(client, tenantId, caseDebtorId)))) return;
+      throw new ConflictException({ code: "SERVICE_DATE_FROM_NOTICE", message: SERVICE_DATE_FROM_NOTICE });
+    };
+    await assertFromNotice((caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED", caseDebtor.deliveredAt);
+
+    if (data.returnReason && !Object.values(ServiceReturnReason).includes(data.returnReason as ServiceReturnReason)) {
+      throw new BadRequestException("İade nedeni geçerli değil. Listedeki nedenlerden birini seçin.");
+    }
+    if (newStatus === "RETURNED" && !data.returnedAt && !caseDebtor.returnedAt) {
+      throw new BadRequestException("İade tarihi girilmedi. Mazbatadaki günü yazın; tarihsiz iadeye bugünün tarihi yazılmaz.");
+    }
+    for (const [label, day] of [["Gönderim", sentDay], ["İade", returnedDay]] as const) {
+      if (day && day > turkeyCalendarDate(new Date())) throw new BadRequestException(`${label} tarihi ileri bir gün olamaz.`);
+    }
+
     // Direct entry mode allows skipping intermediate states
     const allowedDirectEntryStatuses: ServiceStatus[] = ["DELIVERED", "RETURNED", "MUHTAR", "ANNOUNCEMENT"];
     const isDirectEntryAllowed = data.directEntry && allowedDirectEntryStatuses.includes(newStatus);
@@ -2890,12 +2939,11 @@ export class DebtorService {
     assertTransition((caseDebtor.serviceStatus as ServiceStatus) || "NOT_STARTED");
 
     // Parse dates
-    const sentAt = data.sentAt ? new Date(data.sentAt) : null;
-    const deliveredAt = data.deliveredAt ? new Date(data.deliveredAt) : null;
-    const returnedAt = data.returnedAt ? new Date(data.returnedAt) : null;
+    const sentAt = sentDay ? new Date(`${sentDay}T00:00:00.000Z`) : null;
+    const returnedAt = returnedDay ? new Date(`${returnedDay}T00:00:00.000Z`) : null;
 
-    // Tebliğ tarihi girilmemişse satır kayıt anını taşır (serviceStateFrom onu tarih saymaz); gönderim / iade tarihi tebliğ tarihi yerine geçmez
-    const actionDate = deliveredAt || (DELIVERY_STATUSES.includes(newStatus) ? null : returnedAt || sentAt) || new Date();
+    // Tebliğ kaydının notu ya da takip numarası düzeltilince satır kayıt anını taşır; serviceStateFrom onu tebliğ tarihi saymaz.
+    const actionDate = (isDelivery(newStatus) ? null : returnedAt || sentAt || (newStatus === "RETURNED" ? caseDebtor.returnedAt : null)) || new Date();
 
     // Map frontend channel to Prisma enum (DebtorNotificationMode)
     const channelMapping: Record<string, string> = {
@@ -2932,6 +2980,7 @@ export class DebtorService {
         if (!currentStatus) throw new NotFoundException("Borçlu bulunamadı");
         assertTransition(currentStatus);
         if (addressId && !(await lockHistoryAddress(tx, addressId))) addressId = null; // bu arada silinmiş; metni ve türü satırda kalır
+        await assertFromNotice(currentStatus, caseDebtor.deliveredAt, tx); // araya giren posta sonucu ezilmez
 
         // Verilmeyen alan yazılmaz; eşzamanlı yazımın değeri eski okumayla ezilmez
         await tx.caseDebtor.update({
@@ -2941,7 +2990,6 @@ export class DebtorService {
             serviceChannel: (mappedChannel as any) || undefined,
             trackingNo: data.trackingNo || undefined,
             sentAt: sentAt || undefined,
-            deliveredAt: deliveredAt || undefined,
             returnedAt: returnedAt || undefined,
             returnReason: (data.returnReason as any) || undefined,
           },
@@ -2971,7 +3019,7 @@ export class DebtorService {
       await this.runServiceResultIntelligence(tenantId, caseDebtor.debtor.id, addressId, newStatus, mappedChannel, data.returnReason ?? null);
 
       // Return updated detail
-      return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId);
+      return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId, userId);
     } catch (error) {
       console.error("updateServiceStatus error:", error);
       throw error;
@@ -3055,7 +3103,8 @@ export class DebtorService {
     caseId: string,
     caseDebtorId: string,
     userId: string,
-    newAddressId?: string
+    newAddressId?: string,
+    given: AddressJustificationInput = {}
   ): Promise<DebtorDetailDTO> {
     await this.requireCaseDebtorLifecycleGuard().assertActiveByCaseDebtorId(
       tenantId,
@@ -3098,11 +3147,13 @@ export class DebtorService {
             debtorId: caseDebtor.debtorId,
             debtor: { tenantId },
           },
-          select: { id: true },
+          select: { id: true, ...ADDRESS_ORIGIN_SELECT },
         });
         if (!ownedAddress) {
           throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
         }
+        const foreign = justifyForeignAddress(ownedAddress, given);
+        if (foreign) await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, userId, foreign));
       }
 
       // Create history record
@@ -3133,6 +3184,6 @@ export class DebtorService {
       });
     });
 
-    return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId);
+    return this.getCaseDebtorDetail(tenantId, caseId, caseDebtorId, userId);
   }
 }

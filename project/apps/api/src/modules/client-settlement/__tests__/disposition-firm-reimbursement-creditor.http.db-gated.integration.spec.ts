@@ -9,9 +9,10 @@ import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld, remainingFootprint,
+  appointWorldFinanceAuthority, cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, RemainingWorld, remainingFootprint,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ClientSettlementModule } from '../client-settlement.module';
 import { CollectionDispositionService } from '../collection-disposition.service';
@@ -73,6 +74,9 @@ describeDb('FINAL R01 D05-1 — çok alacaklı dosyada büro masraf iadesi satı
         })
       ).id,
     };
+    // Soru 17-B ve 51-B: öneren ve onaylayan iki alacaklının da mali iznini taşır; ikisi mali yetki sahibi ve ikinci mali yetkilidir.
+    for (const userId of [w.adminId, approverId]) await grantClientFinance(db, w.tenantId, userId, w.clientId, clientId);
+    await appointWorldFinanceAuthority(db, w, approverId);
   });
   afterEach(async () => {
     await cleanupRemainingWorld(db, w);

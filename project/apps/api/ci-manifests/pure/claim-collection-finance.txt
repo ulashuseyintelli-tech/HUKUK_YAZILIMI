@@ -57,6 +57,7 @@ src/modules/claim-item/__tests__/claim-item-formation-legal-basis-eligibility.sp
 src/modules/claim-item/__tests__/legal-basis-projection-binding.contract.spec.ts
 src/modules/claim-item/__tests__/nafaka-legal-basis-release.static.spec.ts
 src/modules/collection/__tests__/collection-ledger-forward.spec.ts
+src/modules/collection/__tests__/cover-engine-remaining.spec.ts
 src/modules/collection/__tests__/collection-confirmed-at-writer.spec.ts
 src/modules/collection/__tests__/collection-idempotency.spec.ts
 src/modules/collection/__tests__/collection-semantic-command.spec.ts
@@ -323,6 +324,7 @@ src/modules/case/__tests__/case-create-responsible-person.spec.ts
 src/modules/case/__tests__/case-create-sorumlu-personel.spec.ts
 src/modules/case/__tests__/case-create-staff.spec.ts
 src/modules/case/__tests__/case-delete-financial-guard.spec.ts
+src/modules/case/__tests__/case-delete-refusal-text.spec.ts
 src/modules/case/__tests__/case-due-claimitem-sync.spec.ts
 src/modules/case/__tests__/case-due-dto-interest-fields.spec.ts
 src/modules/case/__tests__/claim-description-not-validation-message.spec.ts
@@ -341,11 +343,14 @@ src/modules/case/__tests__/case-interest-type-source.kp2.spec.ts
 src/modules/case/__tests__/case-status-side-gate.spec.ts
 src/modules/case/__tests__/case-type-mapping.spec.ts
 src/modules/case/__tests__/due-to-claim-item.mapper.spec.ts
+src/modules/case/__tests__/nafaka-period.spec.ts
 src/modules/case/__tests__/due-type-transition.policy.spec.ts
 src/modules/case/__tests__/ocr-instrument-to-case-instrument.mapper.spec.ts
 src/modules/case/backfill/__tests__/due-to-claimitem-backfill.core.spec.ts
+src/modules/case/fx-claim/__tests__/fx-claim.spec.ts
 src/modules/case/inventory/__tests__/due-claimitem-inventory.core.spec.ts
 src/modules/fee-engine/__tests__/integration.spec.ts
+src/modules/fee-engine/__tests__/penalty-rule-missing.spec.ts
 src/modules/hesap-ozeti-coverage/__tests__/component-coverage.analyzer.spec.ts
 src/modules/precautionary-order/__tests__/precautionary-cost-writer-routing.spec.ts
 
@@ -375,12 +380,15 @@ src/modules/case/__tests__/case-classification-consistency.spec.ts
 #   GOSTERILEMEZ; bilinen tutarlar kendi para birimiyle GECERLI. Dovizli alacakta harc / vekalet ucreti kurali owner karari.
 src/modules/case/__tests__/case-calculation-summary-currency.spec.ts
 src/modules/case/__tests__/case-calculation-summary.principal-legacy.spec.ts
+# Hesap özetinin faiz, toplam ve kalan borç alanları motor hesabından; motor durduysa boş ve nedenli
+src/modules/case/__tests__/case-calculation-summary.engine-fields.spec.ts
 # Masraf paketi onerisi — matraha bagli (oranli) kalemin onerisi hesaplanabilir mi? Saf karar (hesap ve cevirme YOK): yuzde
 #   kurali parasal matraha (dosya anaparasi) uygulaniyorsa ve matrah TL degilse kalem HESAPLANAMAZ; tutar, kur ya da toplam
 #   uretilmez, neden ve gereken bilgi bildirilir. Sabit, adet bazli, adet tabanli oran ve taninmayan kural turu matrahtan
 #   bagimsizdir; siniflandirilmamis taban parasal matrah sayilir (guvenli taraf). Dovizli takipte oranli kalemin kurali
 #   owner karari.
 src/modules/cost-package/__tests__/cost-package-basis.spec.ts
+src/modules/cost-package/__tests__/cost-package-official-tariff.spec.ts
 # Otomatik acilis masraf seti — pesin harc matrahi TL olarak hesaplanabilir mi? Saf karar (hesap ve cevirme YOK): dosya ya da
 #   matrahi olusturan anapara kalemleri TL degilse HESAPLANAMAZ; tutar, kur ya da toplam uretilmez, neden ve gereken bilgi
 #   bildirilir. Dovizli takipte pesin harcin hangi tutar ve kur uzerinden hesaplanacagi owner karari.
@@ -429,6 +437,8 @@ src/modules/fee-engine/__tests__/fee-preview-currency.http.spec.ts
 #   gercek 2026 tarife dosyasi; dosya hesap ozeti (gercek CaseService, sahte Prisma) ile masraf esitligi. Gercek 0 (ilamlida
 #   pesin harc) ile hesaplanamadi AYRI kilitli; dovizli kalemde para birimi kapilari korunur. Vekalet ucreti formulu
 #   SECILMEDI (hukuki karar): bu testler vekalet ucretini karsilastirmaz. Duzeltmesiz kodla DUSER (mutant 7/7 yakalandi).
+src/modules/fee-engine/__tests__/attorney-fee-tariff.spec.ts
+src/modules/fee-engine/__tests__/collection-fee.spec.ts
 src/modules/fee-engine/__tests__/fee-case-type.spec.ts
 src/modules/fee-engine/__tests__/fee-preview-hesaplanamadi.http.spec.ts
 src/modules/fee-engine/__tests__/fee-preview-case-summary-parity.spec.ts
@@ -442,6 +452,15 @@ src/modules/expense-request/__tests__/automatic-stage-expense-set.spec.ts
 src/modules/client/__tests__/client-bank-account-h13a.spec.ts
 # MESE pilot (owner GO-COMPLETE 12.11.2026): kanuni faiz (3095 md.1) oran tablosu - resmi kaynak/kanit, bitisik kapali donemler, 7589 sonrasi %31 (reeskont x 0,80); seed-interest-rates.ts tuketir.
 src/modules/interest-engine/rates/__tests__/legal-3095-rate-table.spec.ts
+# Resmi TCMB gecmisinden donem satiri tureten tek saf islev (31.12/01.01, 30.06/01.07, 30-31.07.2026 sinirlari) ve zorunlu oran okuma.
+src/modules/interest-engine/rates/__tests__/derive-3095-rates.spec.ts
+src/modules/interest-engine/__tests__/rate-sync-avans-period.spec.ts
+src/modules/interest-engine/rates/__tests__/required-rate.spec.ts
+# R06 faiz: tek secim kurali (suresi dolan oranda eski satira dusulmez), dogrulanmis oran katalogu + elle gozlem + fark raporu, oran listesi ve izinleri.
+src/modules/interest-engine/rates/__tests__/rate-selection.spec.ts
+src/modules/interest-engine/rates/__tests__/verified-rate-catalog.spec.ts
+src/modules/interest-engine/rates/__tests__/rate-list.spec.ts
+src/modules/interest-engine/rates/__tests__/official-rate-pages.spec.ts
 # Owner karari R8-4: oran yukleme betigi derleme ciktisina ve kurulum / acilis yoluna girmez.
 src/modules/interest-engine/rates/__tests__/rate-seed-not-released.static.spec.ts
 # Secimlik kalem bazli borclu sorumlulugu (karar gunlugu 2026-11-15, DEBTOR-OD07-CLAIM-LIABILITY-SELECTION-SA01): saf alan modulu - pay yuvarlama, atif cozumleme, tur / kapasite, izdusum, reddedilen girdiler, borclu bakiyesi ek alanlari.

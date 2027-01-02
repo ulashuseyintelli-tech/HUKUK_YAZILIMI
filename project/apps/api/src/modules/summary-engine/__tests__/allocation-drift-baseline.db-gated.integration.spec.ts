@@ -6,6 +6,7 @@ import {
   buildAllocationComparisonContext,
   diagnoseCollectionAllocationProjection,
 } from '../allocation-drift-baseline';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../summary-engine.service';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -102,6 +103,8 @@ describeWithDisposableDb('WS04-P01 allocation drift baseline - disposable DB', (
     const summaryEngine = new SummaryEngineService(
       prisma as never,
       new TBK100AllocatorService(),
+      undefined,
+      noAccruedInterest,
     );
     await summaryEngine.onModuleInit();
 

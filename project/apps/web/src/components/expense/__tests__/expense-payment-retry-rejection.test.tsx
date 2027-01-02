@@ -53,7 +53,7 @@ function fakeServer(total = 1000) {
 const open = async () => { fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' })); await screen.findByLabelText('Masraf ödeme tutarı'); };
 const fill = (amount: string) => {
   fireEvent.change(screen.getByLabelText('Masraf ödeme tutarı'), { target: { value: amount } });
-  fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2031-03-09' } });
+  fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2025-03-09' } });
   fireEvent.change(screen.getByLabelText('Masraf ödeme referansı'), { target: { value: 'SENTETIK-REF-R' } });
 };
 const confirm = () => fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydını onayla' }));

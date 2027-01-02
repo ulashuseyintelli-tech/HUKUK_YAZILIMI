@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { FileCode, Download, AlertCircle, CheckCircle, Loader2, Search, CheckSquare, Square } from "lucide-react";
+import { UyapFileNotice } from "@/components/uyap-export/UyapFileNotice";
 import { api, UyapExportResult, UyapExportableCasesResult } from "@/lib/api";
 
 interface ExportableCase {
@@ -62,6 +63,15 @@ export default function UyapExportPage() {
     }
   };
 
+  // Uyarılar dosya başına okunur: JSON toplu uç kısıtlı kurulumda kapalıdır (F03 izin matrisi), indirme ucu ise dosyayı söylemez
+  const readWarnings = async (selected: ExportableCase[]) =>
+    (await Promise.all(selected.map(({ id, fileNumber }) =>
+      api.validateCaseForUyapExport(id).then(
+        ({ warnings }) => warnings.map((warning) => `${fileNumber}: ${warning}`),
+        () => [`${fileNumber}: Uyarılar okunamadı; dosyayı kendi sayfasından kontrol edin.`],
+      ),
+    ))).flat();
+
   const handleExport = async () => {
     if (selectedIds.size === 0) return;
     
@@ -80,11 +90,13 @@ export default function UyapExportPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
       
+      const warnings = await readWarnings(cases.filter((c) => selectedIds.has(c.id)));
       setResult({ 
         success: true, 
         fileName: a.download, 
         fileSize: blob.size, 
-        caseCount: selectedIds.size 
+        caseCount: selectedIds.size,
+        warnings,
       });
     } catch (err: any) {
       setError(err.message || "Export hatası");
@@ -102,7 +114,7 @@ export default function UyapExportPage() {
             UYAP e-Takip Export
           </h1>
           <p className="text-gray-500 mt-1">
-            Dosyaları seçin ve toplu XML olarak indirin
+            Dosyaları seçin ve UYAP için eksiklerini görün
           </p>
         </div>
         
@@ -116,8 +128,12 @@ export default function UyapExportPage() {
           ) : (
             <Download className="w-4 h-4" />
           )}
-          {selectedIds.size > 0 ? `${selectedIds.size} Dosya İndir` : "Dosya Seçin"}
+          {selectedIds.size > 0 ? `${selectedIds.size} Dosyayı Denetle` : "Dosya Seçin"}
         </button>
+      </div>
+
+      <div className="mb-4">
+        <UyapFileNotice />
       </div>
 
       {result?.success && (
@@ -128,6 +144,20 @@ export default function UyapExportPage() {
             <div className="text-sm text-green-600">
               {result.caseCount} dosya, {(result.fileSize / 1024).toFixed(1)} KB
             </div>
+          </div>
+        </div>
+      )}
+
+      {result?.success && !!result.warnings?.length && (
+        <div role="alert" className="mb-4 p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+          <div className="text-amber-800">
+            <div className="font-medium">İndirilen dosyalar için uyarılar</div>
+            <ul className="text-sm list-disc pl-5">
+              {result.warnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
@@ -209,7 +239,7 @@ export default function UyapExportPage() {
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-green-700 bg-green-100 rounded-full">
                           <CheckCircle className="w-3 h-3" />
-                          Hazır
+                          Uyarı yok
                         </span>
                       )}
                     </td>
@@ -230,7 +260,6 @@ export default function UyapExportPage() {
       <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
         <h3 className="font-medium text-blue-800 mb-2">UYAP e-Takip Hakkında</h3>
         <ul className="text-sm text-blue-700 space-y-1">
-          <li>• XML dosyası UYAP Avukat Portal'a yüklenebilir</li>
           <li>• Toplu dosya yüklemesi için "Ortak Vekil" sistemi kullanılır</li>
           <li>• Belge tarama standartları: TIFF, max 500KB, 75-100 DPI</li>
         </ul>

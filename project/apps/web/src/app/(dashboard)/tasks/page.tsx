@@ -5,12 +5,14 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { getLinkedTask, isLinkedTaskId, type PoolCommand } from "@/lib/work-distribution-api";
 import { Plus, CheckCircle2, Circle, Clock, AlertCircle, LayoutGrid, Loader2, History, Edit2, X, User, Ban, ShieldCheck } from "lucide-react";
 import { Badge } from "@hukuk/ui";
+import { CASE_TASK_CREATE_DENIED, useCaseTaskCreateDenied } from "@/lib/case-task-create-permission";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { MANUAL_TASK_TIMEOUT_MS, useManualTaskReceipt } from "@/lib/manual-task-receipt";
 import { useAuth } from "@/lib/auth-context";
 import { AssignFromPool } from "@/components/tasks/AssignFromPool";
+import { NoticeTaskNote, ServiceDateWarnings, type ServiceDateWarning } from "@/components/tasks/ServiceDateWarnings";
 import { ActionError } from "@/components/ui/action-error";
 import { toActionErrorMessage } from "@/lib/action-error";
 import { expenseTaskClosureText } from "@/lib/expense-task-closure";
@@ -31,7 +33,8 @@ import {
   REVIEW_DECISION_KINDS,
   REVIEW_DECISION_LABEL,
   REVIEW_REQUIRED_HINT,
-  REVIEW_SUBMITTED_NOTICE,
+  reviewIdentityNoticeOf,
+  reviewSubmittedNotice,
   canOfferReviewDecision,
   canOfferReviewRequirementRemoval,
   canOfferReviewRequirementSet,
@@ -74,6 +77,10 @@ interface Task {
   taskSubType?: string | null;
   debtorId?: string | null;
   addressId?: string | null;
+  /** S35-A: tebliğ günü düzeltildi, vade kontrol edilecek. */
+  serviceDateWarnings?: ServiceDateWarning[];
+  /** 89 görevi gereksiz kaldı: süresinde cevap var ya da üçüncü kişi silindi; yahut görevdeki ad dosyadaki kayıtlarla eşleşmiyor. */
+  noticeTaskNote?: string;
 }
 
 
@@ -185,7 +192,7 @@ function visibleTask(row: Task): Task {
     assigneeRestricted, assignee: assigneeRestricted ? null : assignee,
     ...(restricted ? {
       title: row.title === "Masraf takibi" ? "Masraf takibi" : "Kapsamı sınırlı görev",
-      description: null, reviewNote: null,
+      description: null, reviewNote: null, serviceDateWarnings: undefined, noticeTaskNote: undefined,
     } : {}),
   };
 }
@@ -252,6 +259,8 @@ function LinkedTaskDialog({ id, tenantId, remaining }: { id: string | null; tena
         ) : (
           <>
             <h3 className="break-words font-medium">{result.title}</h3>
+            {id && <ServiceDateWarnings taskId={id} warnings={result.serviceDateWarnings} />}
+            <NoticeTaskNote text={result.noticeTaskNote} />
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
               <dt className="text-muted-foreground">Durum</dt>
               <dd>{isAwaitingReview(result) ? "Kontrolde" : statusLabels[result.status]}</dd>
@@ -545,6 +554,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
   useEffect(() => {
     loadLookups();
   }, [loadLookups]);
+  const caseTaskCreateDenied = useCaseTaskCreateDenied(currentUserId);
 
   // F01-C: kanban "Yeni Görev" → /tasks#yeni (eski /tasks/new route'u yoktu → 404). Hash yalnız
   // açılışta okunur ve temizlenir. Görev bağlantısı varsa yalnız ayrıntı açılır.
@@ -620,7 +630,9 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       resetForm();
       // Y-50: atama engellenmez; atanan dosyayı göremiyorsa sunucunun uyarısı kayıttan sonra aynen yazılır.
       const warning = (saved?.data as { assigneeWarning?: { message?: unknown } } | null | undefined)?.assigneeWarning?.message;
-      setInfoNotice(typeof warning === "string" && warning ? `Görev kaydedildi. ${warning}` : null);
+      // R06 / S34: pencereden "Tamamlandı" ile kontrole gönderilen görevde eksik kişi kartı bilgisi de yazılır.
+      const extra = [typeof warning === "string" ? warning : null, reviewIdentityNoticeOf(saved?.data)].filter(Boolean).join(" ");
+      setInfoNotice(extra ? `Görev kaydedildi. ${extra}` : null);
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
@@ -782,7 +794,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       if (outcome.status === "SUCCESS_STALE") setStaleNotice(outcome.stale);
       // F03-C: işaretli görev tamamlanınca tamamlanmış SAYILMAZ; kontrole gider. Ekran bunu söyler (durum uydurulmaz:
       // kartın durumu yeniden okunan listeden gelir).
-      if (newStatus === "COMPLETED" && task.reviewRequired) setInfoNotice(REVIEW_SUBMITTED_NOTICE);
+      if (newStatus === "COMPLETED" && task.reviewRequired) setInfoNotice(reviewSubmittedNotice(outcome.data?.data));
     });
   };
 
@@ -884,7 +896,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
           </button>
         </div>
       ) : null}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold">Görevler</h1>
           {/* F01-B: sayaçlar sunucu toplamından (meta.summary); kapsamı açıkça yazılır. */}
@@ -942,12 +954,12 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
 
         {/* Atanana göre süzgeç (sunucu parametresi). Pasif kullanıcı listede kalır: geçmişte ona atanmış
             görevler süzülebilmeli; yeni atama J1 kapısında zaten reddedilir. */}
-        <label className="ml-auto flex items-center gap-2 text-sm">
+        <label className="ml-auto flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted-foreground">Atanana göre</span>
           <select
             value={assigneeFilter}
             onChange={(e) => selectAssignee(e.target.value)}
-            className="border rounded-lg px-2 py-1.5 text-sm"
+            className="max-w-full border rounded-lg px-2 py-1.5 text-sm"
           >
             <option value="">Tüm atananlar</option>
             <option value="me" disabled={!currentUserId}>Bana atananlar</option>
@@ -961,7 +973,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       </div>
 
       {/* Durum sekmeleri (sunucu parametresi); yalnız API'nin desteklediği durumlar */}
-      <div className="flex gap-2 border-b">
+      <div className="flex flex-wrap gap-2 border-b">
         {STATUS_TABS.map((tab) => (
           <button
             key={tab.value}
@@ -1009,7 +1021,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                 {awaiting ? <ShieldCheck className="h-5 w-5 text-amber-500" /> : statusIcons[task.status] ?? <Circle className="h-5 w-5 text-muted-foreground" />}
               </button>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
+                <div className="flex flex-wrap items-center gap-2 mb-1">
                   <h3
                     className={`font-medium ${
                       task.status === "COMPLETED" || task.status === "CANCELLED" ? "line-through text-muted-foreground" : ""
@@ -1035,6 +1047,8 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                 {task.scopeRestricted && (
                   <p className="mb-2 text-sm text-muted-foreground">Bazı görev ayrıntıları görüntüleme kapsamınız dışında.</p>
                 )}
+                <ServiceDateWarnings taskId={task.id} warnings={task.serviceDateWarnings} />
+                <NoticeTaskNote text={task.noticeTaskNote} />
                 {task.description && (
                   <p className="text-sm text-muted-foreground mb-2">{task.description}</p>
                 )}
@@ -1393,10 +1407,12 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                   {!casesLoadError && editingTask?.case && !cases.some(c => c.id === editingTask.case?.id) && (
                     <option value={editingTask.case.id}>{editingTask.case.fileNumber}</option>
                   )}
-                  {cases.map((c) => (
+                  {/* Owner kararı 27.12.2026, soru 5: izinsiz kişiye yalnız mevcut bağ sunulur; dosyasız görev ve bağı kaldırma açıktır. */}
+                  {cases.filter((c) => !caseTaskCreateDenied || c.id === editingTask?.case?.id).map((c) => (
                     <option key={c.id} value={c.id}>{c.fileNumber}</option>
                   ))}
                 </select>
+                {caseTaskCreateDenied && <p role="note" className="mt-1 text-xs text-amber-800">{CASE_TASK_CREATE_DENIED} Dosyasız görev açabilirsiniz.</p>}
               </div>
 
               <div>

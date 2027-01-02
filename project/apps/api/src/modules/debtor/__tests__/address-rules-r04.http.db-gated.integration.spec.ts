@@ -18,6 +18,7 @@ import { TemplateEngineService } from "../../template-engine/template-engine.ser
 import { UyapXmlService } from "../../uyap/uyap-xml.service";
 import { ValidationGateService } from "../../validation-gate/validation-gate.service";
 import { DebtorModule } from "../debtor.module";
+import { sentetikOranSatirlari, sentetikOranSil } from "../../../../test/sentetik-oran-satirlari";
 
 /**
  * FINAL R04 §3 — borçlu, adres, tebligat kuralları (R03D-22, R03D-23, R03D-27, ADR-1, ADR-2, ADR-3).
@@ -68,12 +69,14 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
     await db.$connect();
     app = await buildScopeApp(() => db, [AuditModule, DebtorModule, AddressDiscoveryModule]);
     w = await createScopeWorld(db, "adresr04");
+    await sentetikOranSatirlari(db, w.tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     flag.off();
   });
   afterAll(async () => {
     flag.restore();
     await app?.close();
     await w?.cleanup(async (tenants) => {
+      await sentetikOranSil(db, tenants);
       const where = { tenantId: { in: tenants } };
       const ofDebtor = { debtor: where };
       await db.debtorIntelligence.deleteMany({ where });
@@ -448,21 +451,21 @@ describeDb("FINAL R04 §3 — adres kuralları (gerçek HTTP + tek kullanımlık
       const d = await debtor();
       const id = await address(d.id, { type: "LEGAL_CENTER", canApply21_2: true, verified: true, verifiedAt: OLD, verifiedSource: null });
       const before = await row(id);
-      expect(legal((await get(`/debtors/${d.id}/addresses`)).body[0])).toEqual({ ownAddress: "NOT_CONFIRMED", ...UNDECIDED, tk21_2Candidate: true });
+      expect(legal((await get(`/debtors/${d.id}/addresses`)).body[0])).toEqual({ ownAddress: "NOT_CONFIRMED", ...UNDECIDED, tk21_2Candidate: false }); // merkez aday değildir (soru 25/B)
       expect(await row(id)).toEqual(before);
     });
   });
 
   describe("ADR-3 — belge, UYAP çıktısı ve haciz öncesi uyarı varsayılan adresi aynı kuraldan alır", () => {
     /** Yalnız veritabanını okuyan özel yöntemler çağrılır; belge dosyası üretilmez, UYAP çağrısı yoktur. */
-    const service = (type: { prototype: object }): any => Object.assign(Object.create(type.prototype), { prisma: db, feeEngine: { getInterestRate: () => 0 }, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
+    const service = (type: { prototype: object }): any => Object.assign(Object.create(type.prototype), { prisma: db, logger: { warn: () => undefined, log: () => undefined, error: () => undefined } });
     const outputs = async (d: { id: string; link: string }) => {
       const name = (await db.debtor.findUniqueOrThrow({ where: { id: d.id } })).name;
       const document = (await service(TemplateEngineService).getCaseData(w.c.c4, w.tA)).debtors.find((x: any) => x.name === name);
       const party = await db.caseDebtor.findUniqueOrThrow({ where: { id: d.link }, include: { debtor: { include: { debtorAddresses: true } }, selectedAddress: true } });
-      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party, "1");
+      const uyap = service(UyapXmlService).debtorToTaraf(party.debtor, party, null);
       const warned = (await service(ValidationGateService).checkPreHacizIntelligence(w.tA, w.c.c4)).warnings.some((x: any) => x.id === "INTEL_NO_ADDRESS" && x.path === `debtor.${d.id}`);
-      return [document.address, uyap.adres?.tamAdres, warned];
+      return [document.address, uyap.adres?.adres, warned];
     };
     const foreign = { verifiedSource: "Borçluya ait sayılmayan yanıt: aile üyelerinin adresi (UYAP 13 - sentetik)" };
 

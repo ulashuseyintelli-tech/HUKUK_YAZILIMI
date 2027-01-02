@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
-import type { PrismaService } from '../../prisma/prisma.service';
+import type { Prisma } from '@prisma/client';
+import { assertClientFinanceVisible, type FinanceSubject } from '../work-scope-permission/client-finance-scope';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
 import type { AccountingJournalCutoverReadinessReport } from './accounting-journal-cutover-readiness.types';
 
@@ -25,7 +26,7 @@ export interface HiddenJournalReferences {
  * satır onun tarafı olduğu GÖRÜNEN bir dosyaya yazılıyorsa ayrıca aranmaz; aksi hâlde satır müvekkilin hesabınadır (S3).
  */
 export async function hiddenJournalReferences(
-  prisma: PrismaService,
+  prisma: Prisma.TransactionClient,
   scope: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string,
@@ -55,6 +56,21 @@ export async function hiddenJournalReferences(
     clientIds: new Set(distinct(lines.filter(isAccountHidden).map((line) => line.clientId))),
     caseClientIds: new Set(caseClientIds.filter((id) => !parties.some((party) => party.id === id && visible.has(party.caseId)))),
   };
+}
+
+/** Soru 17: yevmiye satırlarının mali ilgilileri. Callers: assertJournalFinanceVisible; ClientFinanceScopeGuard ('accountingJournalEntry'). */
+export function journalFinanceSubject(lines: ReadonlyArray<JournalCaseReference>): FinanceSubject {
+  return {
+    clientIds: distinct(lines.map((line) => line.clientId)),
+    cases: { OR: [{ id: { in: distinct(lines.map((line) => line.caseId)) } }, { caseClients: { some: { id: { in: distinct(lines.map((line) => line.caseClientId)) } } } }] },
+  };
+}
+
+/** Soru 17: elle yevmiye ya da ters kayıt, satırlarının dosya ve müvekkillerinin mali iznini ister; dayanağı olmayan büro kaydına uygulanmaz. */
+export async function assertJournalFinanceVisible(
+  prisma: Prisma.TransactionClient, tenantId: string, actorUserId: string, lines: ReadonlyArray<JournalCaseReference>,
+): Promise<void> {
+  await assertClientFinanceVisible(prisma, tenantId, actorUserId, journalFinanceSubject(lines));
 }
 
 export function isHiddenJournalReference(hidden: HiddenJournalReferences, line: JournalCaseReference): boolean {

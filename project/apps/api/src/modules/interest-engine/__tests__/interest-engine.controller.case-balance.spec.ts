@@ -7,15 +7,19 @@ import { InterestEngineController } from '../interest-engine.controller';
 import type { CaseBalanceService, CaseBalanceResult } from '../orchestration/case-balance.service';
 import { buildCaseBalanceFeeProjection } from '../orchestration/case-balance-fee-projection';
 
-function makeController(computeCaseBalance: jest.Mock): InterestEngineController {
+/** Mahsup edilmiş tahsilatı olmayan dosya: denetlenecek ayrım yoktur, sonuç aynen döner (soru 19-A). */
+const tahsilatsiz = { collection: { findMany: jest.fn().mockResolvedValue([]) } };
+
+function makeController(computeCaseBalance: jest.Mock, prisma: unknown = tahsilatsiz): InterestEngineController {
   const caseBalance = { computeCaseBalance } as unknown as CaseBalanceService;
-  // Diğer 4 bağımlılık getCaseBalance tarafından KULLANILMAZ → boş mock.
+  // Öteki servisler getCaseBalance tarafından KULLANILMAZ → boş mock.
   return new InterestEngineController(
     {} as never,
     {} as never,
-    {} as never,
-    {} as never,
     caseBalance,
+    {} as never,
+    undefined,
+    prisma as never,
   );
 }
 
@@ -55,6 +59,26 @@ describe('InterestEngineController.getCaseBalance (G4c-2)', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it.each([
+    ['ayrım denetlenemiyorsa (veritabanı bağlı değil)', undefined],
+    ['ayrım doğrulanamıyorsa', { case: { findFirst: async () => ({ currency: 'TRY' }) }, collection: { findMany: async () => [{ id: 'c1' }], findFirst: async () => null } }],
+  ])('%s sonuç verilmez, nedeni yazılır; hesaplanamayan para birimi kendi nedenini korur', async (_ad, prisma) => {
+    const compute = jest.fn().mockResolvedValue({
+      ...fakeResult,
+      currencyResults: [
+        { currency: 'TRY', grossPrincipal: 100, result: { totalInterest: 7, totalDue: 107, allocations: [], engineVersion: 'v1', segments: [] } },
+        { currency: 'USD', grossPrincipal: 0, result: null, skippedReason: 'INTEREST_UNRESOLVED' },
+      ],
+    });
+    const controller = makeController(compute, prisma);
+    (controller as unknown as { prisma: unknown }).prisma = prisma;
+
+    const ham = await controller.getCaseBalance('tenant-1', 'case-9', '2025-06-01');
+    expect(ham.currencyResults.map((row) => [row.currency, row.result, row.skippedReason])).toEqual([['TRY', null, 'COLLECTION_SPLIT_UNVERIFIED'], ['USD', null, 'INTEREST_UNRESOLVED']]);
+    const gorunum = await controller.getCaseBalanceDisplay('tenant-1', 'case-9', '2025-06-01');
+    expect([gorunum.status, gorunum.unavailableReason, gorunum.currencies[0].interest, gorunum.currencies[0].claimRemaining]).toEqual(['UNAVAILABLE', 'COLLECTION_SPLIT_UNVERIFIED', null, null]);
   });
 
   it('tenantId auth-context argümanından forward edilir (client/body/param değil)', async () => {

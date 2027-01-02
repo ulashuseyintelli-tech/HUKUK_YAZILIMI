@@ -1,19 +1,17 @@
 import { InterestAccrualStatus, InterestTypeCode } from '@prisma/client';
 
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 import {
   resolveUyapInterestProjection,
-  UyapNumericInterestCode,
+  type UyapFaiztInterestCode,
   UyapProjectionEvidence,
   UyapProjectionRequiredContext,
   UyapProjectionVerification,
 } from '../../config/uyap-interest-crosswalk';
 
 /**
- * PR-A4-N1 dormant boundary.
- *
- * This adapter is deliberately not imported by a controller, exporter, XML
- * builder, or submit path. It resolves a persisted ClaimItem interest snapshot
- * into a typed numeric projection result without mutating domain state.
+ * Kayıtlı alacak kaleminin faizini UYAP faiz koduna (FAIZT…) çevirir; kayıt değiştirmez, eksik bilgiyi tahmin etmez.
+ * Dosya adı eskidendir: sayısal 1 / 2 / 4 / 6 kodları UYAP listesinde yoktur ve kaldırılmıştır (karar 27.12.2026).
  */
 
 export type NumericInterestRateInput = number | string | { toString(): string } | null;
@@ -34,7 +32,7 @@ export interface ProjectedNumericInterest {
   readonly claimItemId: string;
   readonly sourceAuthority: 'RICH' | 'STRICT_LEGACY_COMPATIBILITY';
   readonly canonicalCode: InterestTypeCode;
-  readonly numericCode: UyapNumericInterestCode;
+  readonly faizTipKod: UyapFaiztInterestCode;
   readonly verification: Exclude<UyapProjectionVerification, 'UNVERIFIED'>;
   readonly evidence: UyapProjectionEvidence;
   readonly interestRate: number | null;
@@ -89,8 +87,8 @@ const FIXED_CODES: ReadonlySet<InterestTypeCode> = new Set([
   InterestTypeCode.COMMERCIAL_FIXED,
 ]);
 
-/** Identity mirror validation only; external numeric codes remain crosswalk-owned. */
-const EXPECTED_LEGACY_MIRROR: Partial<Record<InterestTypeCode, string>> = Object.freeze({
+/** Identity mirror validation only; external codes remain crosswalk-owned. */
+export const EXPECTED_LEGACY_MIRROR: Partial<Record<InterestTypeCode, string>> = Object.freeze({
   [InterestTypeCode.LEGAL_3095]: 'YASAL',
   [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'TICARI',
   [InterestTypeCode.COMMERCIAL_FIXED]: 'SABIT',
@@ -132,7 +130,7 @@ function numericRate(value: NumericInterestRateInput): number | null {
 function canonicalDate(value: Date | string | null): string | null {
   if (value === null) return null;
   if (value instanceof Date) {
-    return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : null;
+    return Number.isFinite(value.getTime()) ? turkeyCalendarDate(value) : null;
   }
 
   const match = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(value);
@@ -140,10 +138,6 @@ function canonicalDate(value: Date | string | null): string | null {
   const parsed = new Date(value);
   if (!Number.isFinite(parsed.getTime())) return null;
   return parsed.toISOString().slice(0, 10) === match[1] ? match[1] : null;
-}
-
-function isNumericCode(value: string): value is UyapNumericInterestCode {
-  return value === '1' || value === '2' || value === '4' || value === '6';
 }
 
 function hasInterestConfiguration(input: NumericInterestProjectionInput): boolean {
@@ -256,7 +250,7 @@ export function resolveDormantNumericInterestProjection(
 
   const projection = resolveUyapInterestProjection({
     interestTypeCode: canonicalCode,
-    projection: 'NUMERIC',
+    projection: 'FAIZT',
     interestRate: rate,
   });
 
@@ -288,22 +282,13 @@ export function resolveDormantNumericInterestProjection(
     );
   }
 
-  if (!isNumericCode(projection.code)) {
-    return reject(
-      input,
-      'INVALID_INTEREST_STATE',
-      'PROJECTION_NOT_OWNER_ACCEPTED',
-      canonicalCode,
-    );
-  }
-
   return Object.freeze({
     ok: true,
     status: 'PROJECTED',
     claimItemId: input.claimItemId,
     sourceAuthority,
     canonicalCode,
-    numericCode: projection.code,
+    faizTipKod: projection.code,
     verification: projection.verification,
     evidence: projection.evidence,
     interestRate: projection.interestRate,

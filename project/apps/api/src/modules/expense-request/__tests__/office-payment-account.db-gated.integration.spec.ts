@@ -54,8 +54,8 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
 
   it('iki büro: her e-postada yalnız o büronun varsayılan hesabı yazar; genel ayar ve öteki hesaplar yazmaz', async () => {
     const offices = [
-      { office: await world.createOffice({ bankAccounts: [ACCOUNT_A_OTHER, ACCOUNT_A] }), own: ACCOUNT_A },
-      { office: await world.createOffice({ bankAccounts: [ACCOUNT_B] }), own: ACCOUNT_B },
+      { office: await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_A_OTHER, ACCOUNT_A] })), own: ACCOUNT_A },
+      { office: await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_B] })), own: ACCOUNT_B },
     ];
     for (const { office } of offices) {
       const id = await world.createExpense(office);
@@ -79,7 +79,7 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
     ['varsayılan işaretli hesabı yok', [ACCOUNT_A_OTHER], 'PAYMENT_ACCOUNT_MISSING', 'default-account-missing', /varsayılan banka hesabı/i],
     ['iki varsayılan hesabı var', [ACCOUNT_A, ACCOUNT_A_NEW], 'PAYMENT_ACCOUNT_AMBIGUOUS', 'default-account-ambiguous', /varsayılan/i],
   ])('büronun %s: genel ayar tanımlı olsa da gönderim nedeniyle durur; iç onay açılmaz, e-posta çıkmaz', async (_case, bankAccounts, reasonCode, outcome, text) => {
-    const office = await world.createOffice({ bankAccounts });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts }));
     const id = await world.createExpense(office);
     const connections = world.smtp.connections();
 
@@ -93,7 +93,7 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
   });
 
   it('hatırlatma: büronun varsayılan hesabı kaldırılmışsa genel ayar yerine geçmez; gönderim nedeniyle durur', async () => {
-    const office = await world.createOffice({ bankAccounts: [ACCOUNT_A] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_A] }));
     const id = await world.createExpense(office);
     await world.requestAndApprove(office, id);
     expect((await world.send(office, id)).body).toMatchObject({ success: true });
@@ -109,7 +109,7 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
     ['IBAN yazan şablon', undefined],
     ['IBAN yazmayan şablon', '{{items}}\n{{totalAmount}}\n{{dueDate}}'],
   ])('bekleyen onaydan sonra hesap değişirse (%s): eski onay onaylansa da gönderilmez; güncel hesapla yeni onay gerekir', async (_case, templateBody) => {
-    const office = await world.createOffice({ bankAccounts: [ACCOUNT_A], templateBody });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_A], templateBody }));
     const id = await world.createExpense(office);
     const oldApproval = (await world.send(office, id)).body.approvalRequestId;
     await changeDefaultAccount(office);
@@ -133,7 +133,7 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
   });
 
   it('onay denetimi ile gönderim arasında hesap değişirse: eski hesabı yazan e-posta çıkmaz; neden yazar, yeni onay gerekir', async () => {
-    const office = await world.createOffice({ bankAccounts: [ACCOUNT_A] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_A] }));
     const id = await world.createExpense(office);
     const approvalId = await world.requestAndApprove(office, id);
     const connections = world.smtp.connections();
@@ -154,7 +154,7 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
   });
 
   it('hesap özeti taşımayan eski onay: hesap ve içerik aynıysa geçerlidir; gönderilmiş talep yeniden onaya düşmez', async () => {
-    const office = await world.createOffice({ bankAccounts: [ACCOUNT_A] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_A] }));
     const id = await world.createExpense(office);
     const approvalId = (await world.send(office, id)).body.approvalRequestId;
     // Kayıt, bu değişiklikten önce açılmış gibi yazılır: hesap özeti yok, anahtar yalnız içerik özetini taşır.
@@ -172,7 +172,7 @@ dbDescribe('F07 K1 — masraf e-postasında büronun kendi ödeme hesabı (Postg
   });
 
   it('onay kaydı ham banka bilgisi taşımaz', async () => {
-    const office = await world.createOffice({ bankAccounts: [ACCOUNT_A] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT_A] }));
     const id = await world.createExpense(office);
     const approvalId = (await world.send(office, id)).body.approvalRequestId;
 

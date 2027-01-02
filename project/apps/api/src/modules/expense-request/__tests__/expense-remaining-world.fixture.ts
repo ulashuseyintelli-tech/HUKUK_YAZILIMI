@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Currency, Prisma, PrismaClient } from '@prisma/client';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 
 /**
  * F07 R03 PR-1 — ödeme / iptal / mahsup / iade "tek kalan" testlerinin ortak sentetik dünyası (tek kullanımlık PostgreSQL).
@@ -10,6 +12,8 @@ import { Currency, Prisma, PrismaClient } from '@prisma/client';
  *  - müvekkil + dosya + alacaklı ilişkisi + avans hesabı (dünyanın para biriminde; varsayılan TRY),
  *  - müvekkile ödenecek tutar (kayda geçmiş dağıtımın `CLIENT_PAYABLE` satırı) — gerçek mahsup komutunun kaynağı,
  *  - 1.000,00 tutarında masraf talebi (dünyanın para biriminde; varsayılan TRY; dağıtım için onaylı).
+ * Kimseye mali izin YAZILMAZ (yönetici dahil; owner kararı 27.12.2026, soru 17-B / 51-B): test gereken kişiye `grantWorldFinance`, iki kişi
+ * isteyen işleme `appointWorldFinanceAuthority` ile açıkça izin verir.
  * Mahsup satırları testlerde GERÇEK `ClientOffsetService` ile yazılır; iade uygulaması ya gerçek
  * `DispositionPostingService.post` ile (bkz. `seedApprovedReimbursement`) ya da ölçülen katman ödeme / iptal komutu
  * olduğunda doğrudan satırla (bkz. `seedPostedReimbursement`) kurulur.
@@ -59,8 +63,21 @@ export async function createRemainingWorld(
     },
   })).id;
   const world: RemainingWorld = { tenantId, foreignTenantId, adminId, foreignAdminId, clientId, caseId, caseClientId, expenseRequestId, suffix, currency };
+  // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; bu dünyanın dosyası kayıtlı faizsizdir.
+  await seedClaimItem(db, world, 'ATTORNEY_FEE', Number(options.payable ?? 5000), INTEREST_FREE);
   await seedPostedDisposition(db, world, [{ type: 'CLIENT_PAYABLE', amount: options.payable ?? 5000 }]);
   return world;
+}
+
+/**
+ * Para birimi başına ekstre, anaparası olmayan / faizsiz dosyanın faizini ölçemediği için durur (`E2_INTEREST_NOT_PROVEN`). Dünyanın dosyasını faizli
+ * anaparaya çevirir; faiz tahsilat gününde başlar, dolayısıyla tahsilatın faiz payı sıfırdır.
+ */
+export async function chargeInterestFromCollection(db: PrismaClient, w: RemainingWorld, day: string): Promise<void> {
+  await db.claimItem.deleteMany({ where: { tenantId: w.tenantId, caseId: w.caseId } });
+  await db.collection.updateMany({ where: { tenantId: w.tenantId, caseId: w.caseId }, data: { date: new Date(`${day}T09:00:00Z`) } });
+  await db.ledgerEntry.updateMany({ where: { tenantId: w.tenantId, caseId: w.caseId }, data: { entryDate: new Date(`${day}T09:00:00Z`) } });
+  await seedClaimItem(db, w, 'PRINCIPAL', 10_000, accruing(day));
 }
 
 /** Aynı büroda ek hesap (rol verilen; kart / ilişki çağıran tarafından kurulur). */
@@ -68,15 +85,35 @@ export async function createWorldUser(db: PrismaClient, w: RemainingWorld, key: 
   return (await db.user.create({ data: { tenantId: w.tenantId, email: `${key}-${w.suffix}@example.test`, name: 'Synthetic', surname: key, role } })).id;
 }
 
+/** Adı verilen kişilere YALNIZ bu dünyanın müvekkilinin mali bilgisini görme izni. */
+export async function grantWorldFinance(db: PrismaClient, w: RemainingWorld, ...userIds: string[]): Promise<void> {
+  if (!userIds.length) throw new Error('Mali izin testi: kullanıcı verilmedi.');
+  for (const userId of userIds) await grantClientFinance(db, w.tenantId, userId, w.clientId);
+}
+
+/**
+ * İki kişi isteyen mali işlem için hak sahipleri: yönetici mali yetki sahibi, `secondUserId` ikinci mali yetkili olur; verilmezse kartı ve TCKN'si
+ * olan ayrı bir ortak hesap açılır. İkinci yetkilinin kimliğini döner. Görme izni VERMEZ.
+ */
+export async function appointWorldFinanceAuthority(db: PrismaClient, w: RemainingWorld, secondUserId?: string): Promise<string> {
+  const second = secondUserId ?? await createWorldPartner(db, w, 'ikinci-mali');
+  await appointFinanceManager(db, w.tenantId, w.adminId);
+  await appointSecondFinanceApprover(db, w.tenantId, second);
+  return second;
+}
+
 type LineSeed = { type: 'CLIENT_PAYABLE' | 'FIRM_EXPENSE_REIMBURSEMENT' | 'CLIENT_EXPENSE_REIMBURSEMENT'; amount: string | number };
 
 async function seedCollection(db: PrismaClient, w: RemainingWorld, amount: Prisma.Decimal): Promise<string> {
-  return (await db.collection.create({
+  const { id } = await db.collection.create({
     data: {
       tenantId: w.tenantId, caseId: w.caseId, idempotencyKey: `f07p1-col-${randomUUID()}`, amount, currency: currencyOf(w), type: 'TAHSILAT',
       channel: 'BANKA', sourceType: 'MANUAL', status: 'CONFIRMED', confirmedAt: new Date(), date: new Date(), createdById: w.adminId,
     } as never,
-  })).id;
+  });
+  // Soru 50-A: mahsup kaydı olmayan tahsilat ekstreyi ve hesabı durdurur
+  await db.ledgerEntry.create({ data: { tenantId: w.tenantId, caseId: w.caseId, collectionId: id, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: currencyOf(w), entryDate: new Date() } });
+  return id;
 }
 
 /** Kayda geçmiş (POSTED) dağıtım + satırları; satır kimliklerini verilen sırayla döner. */
@@ -216,9 +253,11 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.collectionDispositionLine.deleteMany({ where: { disposition: { tenantId } } }));
   await quiet(db.collectionDisposition.deleteMany({ where: { tenantId } }));
   await quiet(db.officeApprovalRequest.deleteMany({ where: { tenantId } }));
+  await quiet(db.ledgerEntry.deleteMany({ where: { tenantId } }));
   await quiet(db.collection.deleteMany({ where: { tenantId } }));
   await quiet(db.expenseRequest.deleteMany({ where: { tenantId } }));
   await quiet(db.caseBalance.deleteMany({ where: { tenantId } }));
+  await quiet(db.claimItem.deleteMany({ where: { tenantId } }));
   await db.taskHistoryEvent.deleteMany({ where: { tenantId } });
   await quiet(db.task.deleteMany({ where: { tenantId } }));
   await quiet(db.auditLog.deleteMany({ where: { tenantId } }));
@@ -230,8 +269,30 @@ export async function cleanupRemainingWorld(db: PrismaClient, w: RemainingWorld)
   await quiet(db.tenant.deleteMany({ where: { id: { in: [tenantId, w.foreignTenantId] } } }));
 }
 
+/** Biçimi belli rastgele değerler: ISO zaman, UUID, bu dünyanın `f07p1-c29d777e-892` eki (UUID'nin ilk 12 karakteri), sha256 özeti, cuid. */
+const RANDOM_VALUE = new RegExp([
+  String.raw`\d{4}-\d\d-\d\dT[\d:.]+Z`,
+  '(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])',
+  '(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{3}(?![0-9a-f])',
+  '(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])',
+  '(?<![0-9a-z])c[0-9a-z]{24}(?![0-9a-z])',
+].join('|'), 'gi');
+
+/** Rastgele değerler çıkarılmış yanıt metni. Tek başına gizlilik kanıtı değildir: `amountTraces` kullanılır. */
+const withoutRandomValues = (body: unknown): string => JSON.stringify(body).replace(RANDOM_VALUE, '*');
+
 /**
- * Çıktıda bir sayının (tutar, hata kodu) kendisini arar: "777", "777,00", "-777". Rastgele üretilen kimliğin parçasını saymaz
- * (`f07p1-c29d777e-892`); düz `toContain('777')` bu yüzden ara sıra nedensiz düşüyordu.
+ * Yanıtta gizli tutarın izi (owner kararı 27.12.2026, satır 88). Kuruşlu tutar YANITIN BÜTÜN METNİNDE aranır; kimlik, özet ve saat dahil hiçbir
+ * yer dışarıda kalmaz, kuruşlu yazım da rastgele değerle çakışmaz. Ek olarak tam kısım (777, 1777 içinde de) rastgele değerler çıkarılmış
+ * metinde aranır. `amount` iki ondalıklı yazılır: '777.43'. Dönen liste boş olmalıdır.
  */
-export const numberTrace = (value: string) => new RegExp(`(?<![0-9a-z]|[0-9a-z]-)${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9a-z]|-[0-9a-z])`, 'i');
+export function amountTraces(body: unknown, amount: string): string[] {
+  const [whole, cents] = amount.split('.');
+  if (!whole || !/^\d\d$/.test(cents ?? '')) throw new Error('amountTraces: tutar iki ondalıklı yazılır');
+  const grouped = whole.replace(/\B(?=(\d{3})+$)/g, '.');
+  const [text, stripped] = [JSON.stringify(body) ?? '', withoutRandomValues(body) ?? ''];
+  return [
+    ...[`${whole}.${cents}`, `${whole},${cents}`, `${grouped},${cents}`].filter((form) => text.includes(form)),
+    ...[whole, grouped].filter((form) => stripped.includes(form)),
+  ];
+}

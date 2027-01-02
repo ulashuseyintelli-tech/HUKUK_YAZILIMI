@@ -4,6 +4,8 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { AuditService } from '../../audit/audit.service';
@@ -16,7 +18,9 @@ import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
 import { OfficeApprovalService } from '../../office-approval/office-approval.service';
+import { INTEREST_FREE, noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
+import { ErrorLogModule } from '../../error-log/error-log.module';
 import { ClaimLiabilityModule } from '../claim-liability.module';
 
 /**
@@ -63,7 +67,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
     const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ClaimItemModule, ClaimLiabilityModule],
+      imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }), ErrorLogModule, ClaimItemModule, ClaimLiabilityModule],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))
@@ -72,7 +76,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
     await app.init();
     approvals = app.get(OfficeApprovalService);
-    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService());
+    engine = new SummaryEngineService(prisma as never, new TBK100AllocatorService(), undefined, noAccruedInterest);
     await engine.onModuleInit();
   });
 
@@ -114,8 +118,12 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     await prisma.lawyer.create({
       data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER', tckn: '20000000046' },
     });
+    // Kalemin mali bilgisi: talep eden görür, onaylayan mali yetki sahibidir (soru 17-B, 51-B, 61-A).
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
+    await grantClientFinance(prisma, tenantId, requesterUser.id, clientId);
+    await appointFinanceApprovers(prisma, tenantId, approverUser.id, clientId);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `LIAB-SEL-${label}-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
+      data: { tenantId, fileNumber: `LIAB-SEL-${label}-${suffix}`, type: 'GENERAL_EXECUTION', clientId, caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY' } as never,
     });
     await prisma.caseLawyer.create({ data: { caseId: legalCase.id, lawyerId: requesterLawyer.id, casePermissions: { canEditFinance: true } } });
     const debtors: Array<{ caseDebtorId: string; debtorId: string }> = [];
@@ -135,7 +143,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
           demandedAmount: amount,
           amount,
           currency: 'TRY',
-          interestAccrualStatus: 'NO_INTEREST',
+          ...INTEREST_FREE, // beyanı tam faizsiz kalem: tahsilat ayrımı doğrulanır, önizleme tutar yazar (soru 19-A)
           liableDebtorIds: [],
           sortOrder: index + 1,
         },
@@ -193,7 +201,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
     return asked;
   }
 
-  const pay = (f: Fixture, amount: number, caseDebtorId?: string) =>
+  const pay = (f: Fixture, amount: number, caseDebtorId?: string, debtItemId?: string) =>
     collections().create(
       f.tenantId,
       {
@@ -204,8 +212,9 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
         type: CollectionType.BANK_TRANSFER,
         date: '2026-09-20T09:00:00.000Z',
         ...(caseDebtorId ? { caseDebtorId } : {}),
+        ...(debtItemId ? { debtDesignation: { claimItemId: debtItemId, basis: 'DEBTOR_NOTICE', noticeDate: '2026-09-20' } } : {}),
       } as CreateCollectionDto,
-      `actor-${f.tenantId}`,
+      f.requesterUserId, // gerçek ve izinli kişi: tahsilat girişi mali izni kendi işleminde okur (soru 17-B)
     );
 
   const sets = (f: Fixture) =>
@@ -339,8 +348,8 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — seçim, onay ve ge�
   it('AT-20 toplu uygulama: bir kalem engelliyse hiçbir kaleme yazılmaz; engelsizse tek talep, ya hep ya hiç', async () => {
     const f = await fixture('bulk', [8000, 6000]);
     const [k1, k2] = f.itemIds;
-    // Seçimsiz dosyada borçlusuz tahsilat yalnız ilk kaleme düşer → k1'de atıfsız mahsup var
-    await pay(f, 300);
+    // Borçlusuz tahsilat borçlunun bildirimiyle ilk alacağa sayılır (TBK 101) → k1'de atıfsız mahsup var
+    await pay(f, 300, undefined, k1);
     expect((await financialSnapshot(f)).collected).toEqual([300, 0]);
     const selections = [proportional(f, [1, 1], k1), proportional(f, [1, 1], k2)];
     const previewed = await preview(f, selections);

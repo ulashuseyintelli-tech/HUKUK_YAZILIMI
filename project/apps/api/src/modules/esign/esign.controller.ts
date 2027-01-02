@@ -24,9 +24,9 @@ export class ESignController {
    * Provider durumunu kontrol et
    */
   @Get('status')
-  async getStatus() {
+  async getStatus(@CurrentUser('tenantId') tenantId: string) {
     const status = await this.esignService.checkProviderStatus();
-    const stats = await this.esignService.getStats();
+    const stats = await this.esignService.getStats(tenantId);
     return { ...status, stats };
   }
 
@@ -50,8 +50,8 @@ export class ESignController {
    * İmza durumunu sorgula
    */
   @Get('status/:transactionId')
-  async checkSignatureStatus(@Param('transactionId') transactionId: string) {
-    return this.esignService.checkStatus(transactionId);
+  async checkSignatureStatus(@Param('transactionId') transactionId: string, @CurrentUser('tenantId') tenantId: string) {
+    return this.esignService.checkStatus(transactionId, tenantId);
   }
 
   /**

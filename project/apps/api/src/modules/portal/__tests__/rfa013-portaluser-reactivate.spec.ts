@@ -13,6 +13,7 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import * as bcrypt from 'bcrypt';
 import { PortalService } from '../portal.service';
 import { PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 function build(over: any = {}) {
   // Y-18: müvekkilin dosyası yok; etkin büro kullanıcısında dosya kapsamı geçer (kapsam K11 spec'inin [8] kolunda ölçülür).
@@ -36,6 +37,7 @@ function build(over: any = {}) {
       updateMany: jest.fn().mockResolvedValue({}),
     },
   };
+  withFakeFinance(tx, { tenantId: 't1', views: { 'u-test': ['c1'] } }); // soru 17 (B): hesabı açan kişi bu müvekkilin mali iznini taşır
   const prisma = {
     user: scope.user,
     client: { findMany: scope.findMany, findFirst: jest.fn().mockResolvedValue({ id: 'c1', tenantId: 't1', isActive: true, hasPortalAccess: false, portalUserId: null }) },

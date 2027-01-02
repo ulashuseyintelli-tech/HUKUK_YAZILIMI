@@ -8,6 +8,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as net from 'node:net';
 import * as request from 'supertest';
+import { withFinanceRule } from '../../work-scope-permission/__tests__/finance-rule.fixture';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
@@ -37,6 +38,8 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { reopenSupersededFinanceApprovalsInTx } from '../../work-scope-permission/finance-authority-change';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('EXPENSE-SEND-APPROVAL: disposable TEST_DATABASE_URL is required in CI');
@@ -121,6 +124,12 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     await account('MANAGER', 'USER', '30000000014', 'MANAGER');
     await account('FOREIGN', 'USER', '30000000014', 'PARTNER', otherTenantId);
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: '3a client', email: 'recipient@example.test' } })).id;
+    // Soru 17 (B): adı geçen her hesap müvekkili görür; ret yalnız onay, rol, dosya bağı ya da büro kuralındandır.
+    for (const key of ['REQUESTER', 'SAME_PERSON', 'APPROVER', 'DELEGATE', 'VIEWER', 'ADMIN', 'UNRELATED', 'STAFF', 'MANAGER']) await grantClientFinance(db, tenantId, ids[key], clientId);
+    await grantClientFinance(db, otherTenantId, ids.FOREIGN, clientId);
+    // Soru 51 (B): onayı APPROVER verir; devir testinde ikinci mali yetkili DELEGATE'tir.
+    await appointFinanceManager(db, tenantId, ids.APPROVER);
+    await appointSecondFinanceApprover(db, tenantId, ids.DELEGATE);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `3a-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     for (const key of ['REQUESTER', 'SAME_PERSON', 'APPROVER', 'DELEGATE', 'VIEWER', 'MANAGER']) {
@@ -211,9 +220,8 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     await tckn('APPROVER', null);
     try {
       const refused = await send(id);
-      expect([refused.status, refused.body.code]).toEqual([403, 'APPROVAL_IDENTITY_UNPROVEN']);
-      expect(refused.body.message).toMatch(/karar verenin .*TCKN yok\. .*Büro Ayarları/);
-      expect(refused.body.message).not.toMatch(/talep edenin/);
+      // Soru 51 (B): kimliği kanıtsız kişi mali yetkili sayılmaz; ayrı iki yetkili kanıtlanamadığı için gönderim daha erken durur.
+      expect([refused.status, refused.body.code]).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
     } finally { await tckn('APPROVER', '20000000046'); }
     expect(attempts).toBe(before);
   });
@@ -316,6 +324,22 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     });
   });
 
+  it('S2: yetkisi kalkan onaycının onayı geçersizleşip yeniden verilince gönderim yalnız yeni onaya dayanır ve bir kez çıkar', async () => {
+    const id = await makeExpense(), approvalId = await approved(id), before = attempts;
+    const authority = { tenantId, subjectUserId: ids.APPROVER, permissionKey: 'office.client_finance.manage' };
+    await db.permissionGrant.updateMany({ where: authority, data: { validFrom: new Date() } });
+    try {
+      expect((await send(id)).status).toBeGreaterThanOrEqual(400);
+      await db.$transaction((tx) => reopenSupersededFinanceApprovalsInTx(tx, audit, tenantId, ids.APPROVER));
+      expect((await db.officeApprovalRequest.findUniqueOrThrow({ where: { id: approvalId } })).status).toBe('PENDING_APPROVAL');
+      expect((await send(id)).body.approvalRequired).toBe(true);
+      expect(attempts).toBe(before);
+      expect((await approve(approvalId)).status).toBe(201);
+      expect((await send(id)).body.success).toBe(true);
+      expect(attempts - before).toBe(1);
+    } finally { await db.permissionGrant.updateMany({ where: authority, data: { validFrom: new Date('2020-01-01T00:00:00Z') } }); }
+  });
+
   it('independent approval sends once; duplicate and concurrent transport calls have one SMTP delivery, audit and task', async () => {
     const id = await makeExpense(), approvalId = await approved(id), before = attempts;
     const responses = await Promise.all([send(id), send(id)]); expect(responses.every(r => r.status === 201)).toBe(true);
@@ -330,7 +354,7 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
     if (change === 'item') await db.expenseRequestItem.updateMany({ where: { expenseRequestId: id }, data: { description: 'Changed description' } });
     if (change === 'due') await db.expenseRequest.update({ where: { id }, data: { dueDate: new Date('2027-01-01') } });
     if (change === 'recipient') await db.client.update({ where: { id: clientId }, data: { email: `changed-${id}@example.test` } });
-    if (change === 'template') await db.messageTemplate.updateMany({ where: { tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: `Changed ${id}` } });
+    if (change === 'template') await db.messageTemplate.updateMany({ where: { tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: `Changed ${id}`, body: 'Masraf avansı gerekiyor. {{dueDate}} {{officeIban}}' } });
     const next = await requestApproval(id); expect(next).not.toBe(old); expect(attempts).toBe(before);
   });
   it('inactive profile, revoked approver and wrong parent are refused without send', async () => {
@@ -491,9 +515,43 @@ dbDescribe('3a/T-3 expense pre-send approval (HTTP + disposable DB + isolated SM
       const id = await makeExpense(), before = attempts;
       const result = await module.get(NotificationDispatcherService).dispatch(tenantId, ids.REQUESTER, {
         clientId, caseId, templateCode: 'EXPENSE_REQUEST', type: 'MASRAF_ISTEK', refType: 'ExpenseRequest', refId: id,
-        tokens: { items: 'Tebligat gideri: 100,00 TL', totalAmount: '100,00', dueDate: 'Belirtilmedi', officeIban: 'TR000000000000000000000001' },
+        tokens: { items: 'Tebligat gideri: 100,00 TL', totalAmount: '100,00', dueDate: 'Belirtilmedi', officeIban: 'TR000000000000000000000001', accountHolder: 'Synthetic Office', officeName: 'Synthetic Office' },
       });
       expect(result.approval?.approvalRequired).toBe(true); expect(attempts).toBe(before);
     } finally { await module.close(); }
+  });
+
+  it('soru 51 (B): masraf e-postası ve dağıtım kararı — ikinci mali yetkili yokken onay yok; yetki geri alınınca onaylı e-posta gitmez', async () => {
+    for (const [key, tckn] of [['PARTNER2', '50000000050'], ['OTHER_PARTNER', '60000000028']]) {
+      ids[key] = (await db.user.create({ data: { tenantId, email: `${key}-${suffix}@example.test`, name: key, surname: '3a', role: 'USER' } })).id;
+      await db.lawyer.create({ data: { tenantId, userId: ids[key], name: key, surname: '3a', tckn, lawyerRank: 'PARTNER' } });
+    }
+    await withFinanceRule(db, tenantId, ids.APPROVER, async (rule) => {
+      await rule.dropSecond(); // dünyanın ikinci mali yetkilisi (DELEGATE) bu testte yok
+      const id = await makeExpense(), before = attempts;
+      const approvalId = await requestApproval(id);
+      const code = async (work: Promise<{ status: number; body: { code?: string } }>) => { const { status, body } = await work; return [status, body.code]; };
+      const distribute = (actor: string, action = 'approve') => post(actor, `/expense-requests/${id}/${action}`, action === 'reject' ? { note: 'Sentetik ret' } : {});
+      expect(await code(approve(approvalId))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      expect(await code(distribute('APPROVER'))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      expect((await db.expenseRequest.findUniqueOrThrow({ where: { id } })).expenseApprovalStatus).toBe('PENDING_APPROVAL');
+      await rule.appointSecond(ids.PARTNER2);
+      expect(await code(approve(approvalId, 'OTHER_PARTNER'))).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      expect(await code(distribute('OTHER_PARTNER'))).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      expect((await approve(approvalId, 'PARTNER2')).status).toBe(201);
+      await rule.dropSecond();
+      expect(await code(send(id))).toEqual([409, 'SECOND_FINANCE_APPROVER_MISSING']);
+      await rule.appointSecond(ids.OTHER_PARTNER);
+      expect(await code(send(id))).toEqual([409, 'FINANCE_APPROVAL_SUPERSEDED']);
+      expect([attempts, (await db.expenseRequest.findUniqueOrThrow({ where: { id } })).status]).toEqual([before, 'PENDING']);
+      expect((await distribute('OTHER_PARTNER')).status).toBe(201);
+      await rule.appointSecond(ids.PARTNER2);
+      expect((await send(id)).status).toBe(201);
+      expect(attempts).toBe(before + 1);
+      // Ret ikinci mali yetkili istemez.
+      await rule.dropSecond();
+      const other = await makeExpense();
+      expect((await post('APPROVER', `/expense-requests/${other}/reject`, { note: 'Sentetik ret' })).status).toBe(201);
+    });
   });
 });

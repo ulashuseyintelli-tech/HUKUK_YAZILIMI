@@ -27,6 +27,11 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
   const row = (id: string) => db.expenseRequest.findUniqueOrThrow({ where: { id } });
   const setPaid = (id: string, paidTotal: number) => db.expenseRequest.update({ where: { id }, data: { paidTotal, status: paidTotal ? 'PARTIAL' : 'SENT' } });
 
+  /** Hatırlatmanın metnini değiştirir: soru 15 (A) — kalan tutar metinde yazmaz, son ödeme günü yazar. */
+  const changeText = (id: string, day: string) => db.expenseRequest.update({ where: { id }, data: { dueDate: new Date(`${day}T09:00:00.000Z`) } });
+  /** Soru 15 (A) — dosya numarası ve tutar taşıyan büro şablonu yerine giden metin. */
+  const SAFE_REMINDER = 'daha önce talep edilen masraf avansının henüz karşılanmadığını hatırlatmak isteriz. Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.';
+
   /** İlk gönderimi yapılmış talep; sayaç ilk gönderimden sonra başlar. */
   const sentExpense = async (of = office, over: Record<string, unknown> = {}): Promise<string> => {
     const id = await world.createExpense(of, over);
@@ -64,7 +69,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     world = await startExpenseEmailWorld(db);
-    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
   });
   beforeEach(() => {
     world.smtp.script({});
@@ -81,8 +86,8 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     it.each([
       ['TRY', 'TL'],
       ['USD', 'USD'],
-    ])('%s talep: kalem, sabit "TL" etiketli toplam, konu, {{currency}} alanı ve takip görevi %s yazar', async (currency, label) => {
-      const own = await world.createOffice({ bankAccounts: [ACCOUNT], templateBody: '{{items}}\nGenel Toplam: {{totalAmount}} TL\nBirim: {{currency}}\n{{dueDate}}\nIBAN: {{officeIban}}' });
+    ])('%s talep: iletide kalem, tutar ve para birimi yazmaz (soru 15-A); takip görevi %s yazar', async (currency, label) => {
+      const own = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], templateBody: '{{items}}\nGenel Toplam: {{totalAmount}} TL\nBirim: {{currency}}\n{{dueDate}}\nIBAN: {{officeIban}}' }));
       await db.messageTemplate.updateMany({ where: { tenantId: own.tenantId, code: 'EXPENSE_REQUEST' }, data: { subject: 'Masraf ({{totalAmount}} TL)' } });
       const id = await world.createExpense(own, { currency });
       await world.requestAndApprove(own, id);
@@ -90,23 +95,23 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
 
       expect(world.smtp.accepted).toHaveLength(1);
       const body = mailBody(world.smtp.accepted[0].raw);
-      expect(body).toContain(`Tebligat gideri: 1.000,00 ${label}`);
-      expect(body).toContain(`Genel Toplam: 1.000,00 ${label}`);
-      expect(body).toContain(`Birim: ${label}`);
-      if (currency !== 'TRY') expect(body).not.toMatch(/\d TL\b/);
+      expect(body).toContain('büromuzda yürütülen işlemler için masraf avansı gerekmektedir. Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+      expect(body).toContain(`IBAN: ${IBAN}`);
+      expect(body).not.toMatch(/1[.]?000|Tebligat|\bTL\b|\bUSD\b/);
       const sent = await db.clientNotification.findFirstOrThrow({ where: { dedupeKey: { startsWith: `EXPENSE_REQUEST:ExpenseRequest:${id}:` } } });
-      expect(sent.subject).toBe(`Masraf (1.000,00 ${label})`);
+      expect(sent.subject).toBe('Masraf Avansı Talebi');
       const followup = await db.task.findFirstOrThrow({ where: { tenantId: own.tenantId, dedupeKey: `EXPENSE_SENT_FOLLOWUP:${id}` } });
       expect(followup.description).toContain(`1.000,00 ${label} masraf talebi müvekkile gönderildi.`);
     });
   });
 
   describe('metin büronun şablonundan gelir', () => {
-    it('konu ve gövde şablondan üretilir; kalan tutar ve büronun varsayılan hesabı yazar', async () => {
-      const own = await world.createOffice({
+    it('numara ve tutar taşımayan büro metni aynen gider; büronun varsayılan hesabı yazar', async () => {
+      const own = await world.allowFinance(await world.createOffice({
         bankAccounts: [ACCOUNT],
-        reminderTemplateBody: 'Büromuzun kendi metni: {{caseFileNumber}}\nKalan: {{remainingAmount}} {{currency}}\nHesap: {{accountHolder}} {{officeIban}}\nAçıklama: {{paymentReference}}\n{{items}}',
-      });
+        reminderTemplateBody: 'Büromuzun kendi metni\nHesap: {{accountHolder}} {{officeIban}}',
+      }));
+      await db.messageTemplate.updateMany({ where: { tenantId: own.tenantId, code: 'EXPENSE_REMINDER' }, data: { subject: 'Büro hatırlatması' } });
       const id = await sentExpense(own);
       await setPaid(id, 400);
       await remindOnce(id, own);
@@ -114,39 +119,42 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       const { fileNumber } = await db.case.findUniqueOrThrow({ where: { id: own.caseId } });
       const [message] = world.smtp.accepted;
       expect(world.smtp.accepted).toHaveLength(1);
-      expect(mailBody(message.raw)).toContain(`Büromuzun kendi metni: ${fileNumber}`);
-      expect(mailBody(message.raw)).toContain('Kalan: 600,00 TL');
+      expect(mailBody(message.raw)).toContain('Büromuzun kendi metni');
+      expect(mailBody(message.raw)).not.toContain(fileNumber);
+      expect(mailBody(message.raw)).not.toMatch(/600,00|1\.000,00/);
       expect(mailBody(message.raw)).toContain(`Hesap: Sentetik Büro ${IBAN}`);
-      expect(mailBody(message.raw)).toContain('Tebligat gideri: 1.000,00 TL');
       const sent = await db.clientNotification.findFirstOrThrow({ where: { dedupeKey: { startsWith: `EXPENSE_REMINDER:ExpenseRequest:${id}:` } } });
-      expect(sent).toMatchObject({ subject: `${fileNumber} - Masraf Hatırlatma`, status: 'SENT' });
+      expect(sent).toMatchObject({ subject: 'Büro hatırlatması', status: 'SENT' });
     });
 
     it.each([
-      ['TRY', 'Toplam Tutar: 600,00 TL'],
-      ['USD', 'Toplam Tutar: 600,00 USD'],
-    ])('para birimi sabit "TL" yazan kurulu şablonda da kalan ve talebin para birimi yazar (%s)', async (currency, expected) => {
+      ['TRY'],
+      ['USD'],
+    ])('dosya numarası ve tutar yazan kurulu şablon değişmez, yerine numarasız ve tutarsız metin gider (%s)', async (currency) => {
       const id = await sentExpense(office, { currency });
       await setPaid(id, 400);
       await remindOnce(id);
       const body = mailBody(world.smtp.accepted[0].raw);
-      expect(body).toContain(expected);
-      expect(body).not.toContain('1.000,00');
-      if (currency !== 'TRY') expect(body).not.toMatch(/\d TL\b/);
+      expect(body).toContain(SAFE_REMINDER);
+      expect(body).not.toMatch(/600,00|1\.000,00|\bTL\b|\bUSD\b/);
+      expect((await db.messageTemplate.findFirstOrThrow({ where: { tenantId: office.tenantId, code: 'EXPENSE_REMINDER' } })).body).toContain('{{');
     });
 
-    it('icra dosya numarası yoksa cümle boş kalmaz: büro dosya numarası yazar', async () => {
+    it('dosya numarası iletinin ne konusunda ne metninde yazar', async () => {
       const id = await sentExpense();
       await remindOnce(id);
       const { fileNumber } = await db.case.findUniqueOrThrow({ where: { id: office.caseId } });
-      expect(mailBody(world.smtp.accepted[0].raw)).toContain(`${fileNumber} sayılı dosya için`);
+      expect(mailBody(world.smtp.accepted[0].raw)).toContain(SAFE_REMINDER);
+      expect(world.smtp.accepted[0].raw).not.toContain(fileNumber);
+      const sent = await db.clientNotification.findFirstOrThrow({ where: { dedupeKey: { startsWith: `EXPENSE_REMINDER:ExpenseRequest:${id}:` } } });
+      expect(sent.subject).toBe('Masraf Avansı Hatırlatması');
     });
 
     it.each([
       ['hiç yok', null, false],
       ['kapalı', undefined, true],
     ] as const)('hatırlatma şablonu %s: ayrı kodla durur; onay açılmaz, e-posta çıkmaz, sayaç artmaz, neden denetlenir', async (_title, reminderTemplateBody, deactivate) => {
-      const bare = await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody });
+      const bare = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody }));
       if (deactivate) await db.messageTemplate.updateMany({ where: { tenantId: bare.tenantId, code: 'EXPENSE_REMINDER' }, data: { isActive: false } });
       const id = await sentExpense(bare);
       const approvalsBefore = await world.approvals(id);
@@ -164,7 +172,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     });
 
     it('şablonda karşılığı olmayan alan: eksik şablondan ayrı kodla durur; alan adı denetime yazılır, onay açılmaz', async () => {
-      const broken = await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: 'Kalan {{remainingAmount}} {{bilinmeyenAlan}}' });
+      const broken = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: 'Kalan {{remainingAmount}} {{bilinmeyenAlan}}' }));
       const id = await sentExpense(broken);
       const approvalsBefore = await world.approvals(id);
       const refused = await world.remind(broken, id);
@@ -175,7 +183,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
     });
 
     it('dosyaya bağlı olmayan kullanıcı eksik şablonu öğrenemez: 404, denetim ve onay izi yok', async () => {
-      const bare = await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: null });
+      const bare = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT], reminderTemplateBody: null }));
       const id = await sentExpense(bare);
       const before = [await world.audits(id), await world.approvals(id)];
       expect((await world.remind(bare, id, bare.outsiderId)).status).toBe(404);
@@ -219,7 +227,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       expect((await world.remind(office, id)).body).toMatchObject({ success: true, newlySent: false, status: 'EMAIL_ALREADY_SENT', resent: false });
 
       const approvalsBefore = await world.approvals(id);
-      await setPaid(id, 400);
+      await changeText(id, '2031-03-04');
       const refused = await world.remind(office, id);
       expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_TOO_SOON']);
       expect(refused.body.message).toMatch(/^Hatırlatma gönderilmedi\. .*24 saat/);
@@ -233,9 +241,9 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       const id = await sentExpense();
       const unused = await ask(id);
       await world.approve(office, unused);
-      await setPaid(id, 400);
+      await changeText(id, '2031-03-04');
       await remindOnce(id);
-      await setPaid(id, 0);
+      await db.expenseRequest.update({ where: { id }, data: { dueDate: null } });
       const refused = await world.remind(office, id);
       expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_TOO_SOON']);
       expect([attempts(), (await row(id)).reminderCount]).toEqual([1, 1]);
@@ -291,7 +299,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       const approvalsBefore = await world.approvals(id);
 
       expect((await world.remind(office, id)).body).toMatchObject({ success: false, reasonCode: 'DELIVERY_UNCERTAIN', retryable: false });
-      await setPaid(id, 400);
+      await changeText(id, '2031-03-04');
       const refused = await world.remind(office, id);
       expect([refused.status, refused.body.code]).toEqual([409, 'EXPENSE_REMINDER_PREVIOUS_UNCERTAIN']);
       expect(refused.body.message).toMatch(/ulaşmış olabilir/);
@@ -309,7 +317,7 @@ dbDescribe('F07 K10 — masraf hatırlatması: büro şablonu, ayrı onay, tekra
       await db.officeApprovalRequest.update({ where: { id: approvalId }, data: { executionStatus: 'RUNNING', executedAt: null } });
       await db.clientNotification.updateMany({ where: { dedupeKey: `EXPENSE_REMINDER:ExpenseRequest:${id}:${approvalId}` }, data: { status } });
       await db.expenseRequest.update({ where: { id }, data: { reminderCount: 0, lastReminderAt: null } });
-      await setPaid(id, 400);
+      await changeText(id, '2031-03-04');
       const next = await world.remind(office, id);
       expect([next.status, next.body.code]).toEqual([httpStatus, code]);
       expect(attempts()).toBe(1);

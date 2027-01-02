@@ -13,7 +13,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
 import { CLIENT_FINANCIAL_DISCLOSURE_WRITE_FLAG } from '../../client-financial-disclosure/client-financial-disclosure-activation';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld,
+  appointWorldFinanceAuthority, cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, grantWorldFinance, offsetDto, RemainingWorld,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ClientSettlementModule } from '../client-settlement.module';
 
@@ -34,8 +34,8 @@ type Target = { path: string; body: object };
 interface Write {
   /** Var olmayan kaydın 404 iletisi. */
   notFound: string;
-  /** Dosyayı gören ama işlem yetkisi olmayan kullanıcının yanıtı. */
-  withoutAuthority: 201 | 403;
+  /** Gövdesi müvekkili adıyla veren uç: başka büronun yöneticisi dosyadan önce mali izinde durur (soru 17-B). */
+  namesClient?: true;
   /** İşlemin girdisini kurar (bayrak kapalıyken, gerçek uçlarla): gerçek hedef + aynı isteğin var olmayan kayda giden hâli. */
   arrange: () => Promise<{ real: Target; missing: Target }>;
 }
@@ -128,6 +128,9 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
     await mkPartner(w.foreignTenantId, w.foreignAdminId, 'Foreign');
     await db.permissionGrant.create({ data: { tenantId: w.foreignTenantId, subjectUserId: w.foreignAdminId, permissionKey: CASE_VIEW_ALL_KEY, effect: 'ALLOW', scope: 'GLOBAL' } });
     hidden = await mkHiddenCase();
+    // Soru 17-B: müvekkilin mali izni bütün kişilerde vardır; ölçülen retler dosya kapsamının ve işlem yetkisinindir. Soru 51-B: iki onay hakkı sahibi.
+    await grantWorldFinance(db, w, w.adminId, approverId, outsiderId, staffId, viewerId);
+    await appointWorldFinanceAuthority(db, w, approverId);
   });
   afterEach(async () => {
     flag.off();
@@ -199,15 +202,15 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
 
   const WRITES: Array<[string, Write]> = [
     ['POST /collection-dispositions/:id/recommend', {
-      notFound: 'Dağıtım kaydı bulunamadı', withoutAuthority: 403,
+      notFound: 'Dağıtım kaydı bulunamadı',
       arrange: async () => byId(await mkDisposition(), (id) => `/collection-dispositions/${id}/recommend`, { lines: [{ type: 'CLIENT_PAYABLE', amount: '500' }] }),
     }],
     ['POST /collection-dispositions/:id/approve', {
-      notFound: 'Dağıtım kaydı bulunamadı', withoutAuthority: 403,
+      notFound: 'Dağıtım kaydı bulunamadı',
       arrange: async () => byId(await recommended(), (id) => `/collection-dispositions/${id}/approve`),
     }],
     ['POST /collection-dispositions/:id/post', {
-      notFound: 'Dağıtım kaydı bulunamadı', withoutAuthority: 403,
+      notFound: 'Dağıtım kaydı bulunamadı',
       arrange: async () => {
         const id = await recommended();
         await prepare(approverId, `/collection-dispositions/${id}/approve`);
@@ -215,7 +218,7 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       },
     }],
     ['POST /collection-dispositions/:id/financial-disclosure', {
-      notFound: 'Dağıtım kaydı bulunamadı', withoutAuthority: 403,
+      notFound: 'Dağıtım kaydı bulunamadı',
       arrange: async () => {
         disclosureWrite.on();
         const posted = await db.collectionDisposition.findFirstOrThrow({ where: { tenantId: w.tenantId, caseId: w.caseId, status: 'POSTED' }, select: { id: true } });
@@ -223,60 +226,64 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       },
     }],
     ['POST /client-offsets', {
-      notFound: 'Dosya bulunamadı', withoutAuthority: 403,
+      notFound: 'Dosya bulunamadı', namesClient: true,
       arrange: async () => ({
         real: { path: '/client-offsets', body: offsetDto(w, 100, 'mahsup') },
         missing: { path: '/client-offsets', body: { ...offsetDto(w, 100, 'mahsup-yok'), payableCaseId: MISSING, expenseCaseId: MISSING } },
       }),
     }],
     ['POST /client-offsets/:offsetId/reverse', {
-      notFound: 'Mahsup kaydı bulunamadı', withoutAuthority: 403,
+      notFound: 'Mahsup kaydı bulunamadı',
       arrange: async () => {
         const { offsetId } = await prepare(w.adminId, '/client-offsets', offsetDto(w, 100, 'iptal-edilecek'));
         return byId(offsetId, (id) => `/client-offsets/${id}/reverse`, { reason: 'Sentetik mahsup iptali', idempotencyKey: `iptal-${w.suffix}` });
       },
     }],
-    // Ödeme TALEBİ mali kayıt değildir (karar ikinci gözün onayındadır): bugünkü işlem kuralı yalnız VIEWER'ı dışlar; değişmedi.
+    // Owner kararı 27.12.2026, soru 51-B: ödeme TALEBİNİ de yalnız ortak / yönetici avukat açar.
     ['POST /client-payouts', {
-      notFound: 'Dosya bulunamadı', withoutAuthority: 201,
+      notFound: 'Dosya bulunamadı', 
       arrange: async () => ({ real: { path: '/client-payouts', body: payoutDto() }, missing: { path: '/client-payouts', body: payoutDto({ caseId: MISSING }) } }),
     }],
     ['POST /client-payouts/request', {
-      notFound: 'Dosya bulunamadı', withoutAuthority: 201,
+      notFound: 'Dosya bulunamadı', 
       arrange: async () => ({ real: { path: '/client-payouts/request', body: payoutDto() }, missing: { path: '/client-payouts/request', body: payoutDto({ caseId: MISSING }) } }),
     }],
     ['POST /client-payouts/:approvalRequestId/finalize', {
-      notFound: 'Dosya bulunamadı', withoutAuthority: 403,
+      notFound: 'Dosya bulunamadı',
       arrange: async () => {
         const id = await approvedPayout();
         return { real: { path: `/client-payouts/${id}/finalize`, body: payoutDto() }, missing: { path: `/client-payouts/${MISSING}/finalize`, body: payoutDto({ caseId: MISSING }) } };
       },
     }],
     ['POST /client-payout-manual-reversals/:id/close', {
-      notFound: 'Manual reversal workflow bulunamadi', withoutAuthority: 403,
+      notFound: 'Manual reversal workflow bulunamadi',
       arrange: async () => {
-        const row = await db.clientPayoutManualReversal.create({
-          data: { tenantId: w.tenantId, caseId: w.caseId, caseClientId: w.caseClientId, amount: D(75), currency: 'TRY', dedupeKey: `kek09-${w.suffix}` } as never,
+        const payout = await db.clientPayout.create({
+          data: { tenantId: w.tenantId, caseId: w.caseId, caseClientId: w.caseClientId, amount: D(75), currency: 'TRY', idempotencyKey: `kek09-iade-${w.suffix}`, paidById: w.adminId, status: 'RECORDED' } as never,
         });
-        return byId(row.id, (id) => `/client-payout-manual-reversals/${id}/close`, { closureMethod: 'REFUND', closureNote: 'Sentetik iade belgesi' });
+        const evidence = await db.caseDocument.create({ data: { caseId: w.caseId, documentType: 'OTHER', title: 'Sentetik iade dekontu' } });
+        const row = await db.clientPayoutManualReversal.create({
+          data: { tenantId: w.tenantId, caseId: w.caseId, caseClientId: w.caseClientId, amount: D(75), currency: 'TRY', dedupeKey: `kek09-${w.suffix}`, clientPayoutId: payout.id } as never,
+        });
+        return byId(row.id, (id) => `/client-payout-manual-reversals/${id}/close`, { closureMethod: 'REFUND', evidenceRef: evidence.id });
       },
     }],
     ['POST /case-fee-agreements', {
-      notFound: 'Dosya bulunamadı', withoutAuthority: 403,
+      notFound: 'Dosya bulunamadı',
       arrange: async () => ({
         real: { path: '/case-fee-agreements', body: agreementDto(w.caseClientId) },
         missing: { path: '/case-fee-agreements', body: agreementDto(MISSING) },
       }),
     }],
     ['POST /case-fee-agreements/:agreementId', {
-      notFound: 'Ücret sözleşmesi bulunamadı', withoutAuthority: 403,
+      notFound: 'Ücret sözleşmesi bulunamadı',
       arrange: async () => {
         const { id } = await prepare(w.adminId, '/case-fee-agreements', agreementDto(w.caseClientId));
         return byId(id, (x) => `/case-fee-agreements/${x}`, { feeType: 'FLAT_AMOUNT', flatAmount: '250.00' });
       },
     }],
     ['POST /case-fee-agreements/:agreementId/terminate', {
-      notFound: 'Ücret sözleşmesi bulunamadı', withoutAuthority: 403,
+      notFound: 'Ücret sözleşmesi bulunamadı',
       arrange: async () => {
         const { id } = await prepare(w.adminId, '/case-fee-agreements', agreementDto(w.caseClientId));
         return byId(id, (x) => `/case-fee-agreements/${x}/terminate`);
@@ -290,6 +297,12 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       const before = await rows();
       flag.on();
       for (const actor of [outsiderId, w.foreignAdminId]) {
+        if (write.namesClient && actor === w.foreignAdminId) {
+          const [absent, other] = [await http.post(actor, missing.path, missing.body), await http.post(actor, real.path, real.body)];
+          expect([absent.status, absent.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+          expect([other.status, other.body]).toEqual([absent.status, absent.body]);
+          continue;
+        }
         expectHiddenResponse(await http.post(actor, missing.path, missing.body), nf(write.notFound), []);
         expectHiddenResponse(await http.post(actor, real.path, real.body), nf(write.notFound), [w.caseId, w.caseClientId, `F07P1-${w.suffix}`]);
       }
@@ -303,8 +316,9 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       const viewer = await http.post(viewerId, real.path, real.body);
       expect([viewer.status, viewer.body.code]).toEqual([403, 'VIEWER_WRITE_DENIED']);
       const unauthorized = await http.post(staffId, real.path, real.body);
-      expect(unauthorized.status).toBe(write.withoutAuthority);
-      if (write.withoutAuthority === 403) expect(await rows()).toEqual(before);
+      expect(unauthorized.status).toBe(403);
+      expect(unauthorized.body.code).not.toBe('CLIENT_FINANCE_SCOPE_DENIED'); // mali izni vardır; ret işlem yetkisinindir
+      expect(await rows()).toEqual(before);
 
       const accepted = await http.post(approverId, real.path, real.body);
       expect([accepted.status, accepted.status === 201 ? undefined : accepted.body]).toEqual([201, undefined]);
@@ -340,6 +354,28 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
       expectHiddenResponse(missing, nf('Onay talebi bulunamadı.'), []);
       expectHiddenResponse(other, nf('Onay talebi bulunamadı.'), [hidden.caseId, 'PENDING_APPROVAL', 'APPROVED']);
       expect(await rows()).toEqual(before);
+    });
+
+    it.each([
+      ['mali aktarım talebi', { actionCode: 'UNOWNED_EXPENSE_TRANSFER', targetType: 'UNOWNED_EXPENSE' }],
+      ['ödemeyle aynı işlem, başka hedef', { actionCode: 'CLIENT_PAYOUT_POST', targetType: 'COLLECTION_DISPOSITION' }],
+      ['ödeme hedefli, başka işlem', { actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'CLIENT_PAYOUT_REQUEST' }],
+    ])('ödeme kesinleştirme: görünen dosyanın başka tür onay talebi (%s) var olmayan taleple aynı 404 yanıtını alır; talep değişmez', async (_label, kind) => {
+      for (const status of ['PENDING_APPROVAL', 'APPROVED'] as const) {
+        const { id } = await db.officeApprovalRequest.create({
+          data: { tenantId: w.tenantId, ...kind, status, targetRef: randomUUID(), requesterUserId: w.adminId, savedIntent: { caseId: w.caseId, amount: '777.43' }, payloadHash: 'sentetik' } as never,
+        });
+        const before = [await rows(), await db.officeApprovalRequest.findUniqueOrThrow({ where: { id } })];
+        for (const mode of ['off', 'on'] as const) {
+          flag[mode]();
+          const body = payoutDto({ idempotencyKey: `baska-tur-${w.suffix}` });
+          const missing = await http.post(approverId, `/client-payouts/${MISSING}/finalize`, body);
+          const other = await http.post(approverId, `/client-payouts/${id}/finalize`, body);
+          expectHiddenResponse(missing, nf('Onay talebi bulunamadı.'), []);
+          expectHiddenResponse(other, nf('Onay talebi bulunamadı.'), ['777', id, status]);
+        }
+        expect([await rows(), await db.officeApprovalRequest.findUniqueOrThrow({ where: { id } })]).toEqual(before);
+      }
     });
 
     it('ödeme talebi: görünen dosya + gizli dosyanın alacaklısı, var olmayan alacaklıyla aynı yanıtı alır (bugünkü 400) ve talep oluşmaz', async () => {
@@ -387,6 +423,13 @@ describeDb('K-EK-09 — müvekkil hesabı yazma uçlarında dosya kapsamı (ger�
   it.each(WRITES)('bayrak kapalı — %s: kapsam aranmaz; dosyayla ilişkisi olmayan yetkili kullanıcının işlemi bugünkü gibi tamamlanır', async (_route, write) => {
     const { real } = await write.arrange();
     const before = await rows();
+    if (_route.endsWith('/approve')) {
+      // Owner kararı 27.12.2026, soru 51-B: mali onayı yalnız mali yetki sahibi ya da ikinci mali yetkili verir; yönetici ortak olmak yetmez.
+      const refused = await http.post(outsiderId, real.path, real.body);
+      expect([refused.status, refused.body.code]).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
+      expect(await rows()).toEqual(before);
+      await appointWorldFinanceAuthority(db, w, outsiderId);
+    }
     const res = await http.post(outsiderId, real.path, real.body);
     expect([res.status, res.status === 201 ? undefined : res.body]).toEqual([201, undefined]);
     expect(await rows()).not.toEqual(before);

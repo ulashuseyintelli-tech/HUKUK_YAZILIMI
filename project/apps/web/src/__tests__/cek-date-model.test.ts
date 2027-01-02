@@ -2,7 +2,7 @@
  * BUG-X — Çek tip-farkındalı tarih modeli (saf helper + payload fallback).
  * Çekte vade yoktur; OCR ikinci tarihi dueDate'e koymuş olabilir.
  * Kurallar: keşide = issueDate ?? dueDate (çek); ikisi farklıysa uyarı + OTOMATİK swap YOK;
- * senet/poliçe davranışı DEĞİŞMEZ; dueDate payload'da otomatik silinmez.
+ * senet/poliçe davranışı DEĞİŞMEZ; çekte ikinci tarih payload'a girmez (S41: ibraz günü ayrı ve dayanaklı yazılır).
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -11,6 +11,7 @@ import {
   showsVade,
   isInstrumentComplete,
   selectedInstrumentsToPayload,
+  hasIncompleteSelected,
   formatDateTr,
   Instrument,
 } from '../components/debtor/ocr-instrument';
@@ -85,22 +86,29 @@ describe('isInstrumentComplete — çek dueDate fallback', () => {
   });
 });
 
-describe('selectedInstrumentsToPayload — çek tarih fallback (swap yok, dueDate korunur)', () => {
-  it('çek issueDate boş + dueDate dolu → payload.issueDate = dueDate; dueDate KORUNUR', () => {
+describe('selectedInstrumentsToPayload — çek tarih fallback (swap yok, ikinci tarih gönderilmez)', () => {
+  it('çek issueDate boş + dueDate dolu → payload.issueDate = dueDate; dueDate GÖNDERİLMEZ', () => {
     const out = selectedInstrumentsToPayload([
       inst({ documentNo: 'CK-1', amount: 1000, dueDate: '2025-11-25' }),
     ]);
     expect(out).toHaveLength(1);
     expect(out[0].issueDate).toBe('2025-11-25'); // fallback
-    expect(out[0].dueDate).toBe('2025-11-25'); // otomatik silinmez
+    expect([out[0].dueDate, out[0].presentmentDate]).toEqual([undefined, undefined]);
   });
 
-  it('çek iki tarih farklı → issueDate KORUNUR (07.07), dueDate KORUNUR (30.12) — SWAP YOK', () => {
+  it('çek iki tarih farklı → issueDate KORUNUR (07.07), ikinci tarih (30.12) ibraz diye GÖNDERİLMEZ — SWAP YOK', () => {
     const out = selectedInstrumentsToPayload([
       inst({ documentNo: 'CK-1', amount: 1000, issueDate: '2025-07-07', dueDate: '2025-12-30' }),
     ]);
     expect(out[0].issueDate).toBe('2025-07-07');
-    expect(out[0].dueDate).toBe('2025-12-30');
+    expect([out[0].dueDate, out[0].presentmentDate]).toEqual([undefined, undefined]);
+  });
+
+  it('S41: kullanıcının yazdığı ibraz günü dayanağıyla gider; dayanaksız gün onayı kapatır', () => {
+    const cek = inst({ documentNo: 'CK-1', amount: 1000, issueDate: '2025-07-07', presentmentDate: '2025-07-10', presentmentSource: ' Sentetik şerh ' });
+    expect(selectedInstrumentsToPayload([cek])[0]).toMatchObject({ presentmentDate: '2025-07-10', presentmentSource: 'Sentetik şerh' });
+    expect(hasIncompleteSelected([cek])).toBe(false);
+    expect(hasIncompleteSelected([{ ...cek, presentmentSource: undefined }])).toBe(true);
   });
 
   it('senet issueDate boş + dueDate dolu → ELENİR (çek-dışı fallback yok)', () => {

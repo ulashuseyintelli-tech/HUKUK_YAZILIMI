@@ -13,6 +13,10 @@ import { buildScopeApp, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
 import { cleanupOffices, createActor, createCase, createClient, createOffice, ELIGIBLE_ACTORS, officeFootprint } from "./expense-office-world.fixture";
+import { grantClientFinance } from "../../../../test/finance-access";
+import { useTariff2026 } from "../../tariff/__tests__/tariff-2026.fixture";
+
+useTariff2026();
 
 /**
  * FINAL R03 — K-EK-07 (2): kapalı ya da arşivdeki dosyada yeni masraf talebi yalnız GEREKÇEYLE açılır.
@@ -40,6 +44,7 @@ describeDb("FINAL R03 K-EK-07 — kapalı dosyada masraf talebi gerekçe ister (
   let otherTenantId = "";
   let caseId = "";
   let actorId = "";
+  let clientId = "";
 
   const post = (path: string, body: object, userId = actorId) => request(app.getHttpServer()).post(path).set("x-test-user-id", userId).send(body);
   const newKey = () => `kek07-${randomUUID()}`;
@@ -48,7 +53,7 @@ describeDb("FINAL R03 K-EK-07 — kapalı dosyada masraf talebi gerekçe ister (
   }, userId);
   const fromPackage = (extra: object = {}, userId?: string) => post("/expense-requests/from-package", {
     caseId, packageCode: "K-EK-07-SENTETIK", idempotencyKey: newKey(),
-    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 150, finalAmount: 150 }], ...extra,
+    items: [{ itemCode: "TEBLIGAT_GIDERI", label: "Sentetik tebligat", suggestedAmount: 300, finalAmount: 150 }], ...extra,
   }, userId);
   const opening = (extra: object = {}, userId?: string) => post(`/expense-requests/case/${caseId}/opening`, extra, userId);
   const stage = (extra: object = {}, userId?: string) => post(`/expense-requests/case/${caseId}/stage/RE_NOTIFICATION`, extra, userId);
@@ -65,8 +70,11 @@ describeDb("FINAL R03 K-EK-07 — kapalı dosyada masraf talebi gerekçe ister (
     flag.off();
     tenantId = await createOffice(db, "kek07");
     otherTenantId = await createOffice(db, "kek07-b");
-    caseId = await createCase(db, tenantId, [[await createClient(db, tenantId), "ALACAKLI"]]);
+    clientId = await createClient(db, tenantId);
+    caseId = await createCase(db, tenantId, [[clientId, "ALACAKLI"]]);
+    await db.case.update({ where: { id: caseId }, data: { principalAmount: 10_000 } }); // açılış seti asıl alacak ister
     actorId = (await createActor(db, tenantId, ELIGIBLE_ACTORS.ortak, caseId)).userId;
+    await grantClientFinance(db, tenantId, actorId, clientId);
   });
   afterEach(() => cleanupOffices(db, [tenantId, otherTenantId]));
   afterAll(async () => {

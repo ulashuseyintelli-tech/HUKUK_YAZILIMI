@@ -6,6 +6,8 @@
 
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { CaseService } from '../case.service';
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 function buildService(coll: any, prisma: any = {}) {
   // CaseService deps sirasi: prisma, audit, clientInfo, interestEngine, expenseRequest,
@@ -32,6 +34,8 @@ function buildPrisma(collection: any) {
       delete: jest.fn(async () => collection),
     },
   };
+  prisma.$executeRaw = jest.fn(async () => 1);
+  withFakeFinance(prisma, { tenantId: 't1', views: { u1: ['cl1'] } }, [{ id: 'c1', tenantId: 't1', clientId: 'cl1' }]);
   prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
   return prisma;
 }
@@ -145,9 +149,10 @@ describe('CaseService collection delegation (G3d)', () => {
         ]),
       },
     };
-    const svc = buildService({}, prisma);
+    // Dağıtım durumu müvekkil mali verisidir (soru 17-B): okuyan kişiye izin verilir.
+    const svc = buildService({}, withCaseFinance(prisma, { tenantId: 't1', viewers: ['u1'] }));
 
-    const result = await svc.getCaseCollections('t1', 'c1') as any[];
+    const result = await svc.getCaseCollections('t1', 'c1', 'u1') as any[];
 
     expect(prisma.case.findFirst).toHaveBeenCalledWith({ where: { id: 'c1', tenantId: 't1' } });
     expect(prisma.collection.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { caseId: 'c1', tenantId: 't1' } }));
@@ -228,9 +233,10 @@ describe('CaseService collection delegation (G3d)', () => {
       },
       collectionDisposition: { findMany: jest.fn(async () => []) },
     };
-    const svc = buildService({}, prisma);
+    // Dağıtım durumu müvekkil mali verisidir (soru 17-B): okuyan kişiye izin verilir.
+    const svc = buildService({}, withCaseFinance(prisma, { tenantId: 't1', viewers: ['u1'] }));
 
-    const result = await svc.getCaseCollections('t1', 'c1') as any[];
+    const result = await svc.getCaseCollections('t1', 'c1', 'u1') as any[];
 
     expect(prisma.caseDebtor.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
@@ -355,7 +361,7 @@ describe('CaseService collection delegation (G3d)', () => {
     const svc = buildService({}, prisma);
 
     try {
-      await svc.updateCollection('t1', 'c1', 'col1', { amount: 2000 } as any);
+      await svc.updateCollection('t1', 'c1', 'col1', { amount: 2000 } as any, 'u1');
       throw new Error('updateCollection should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['amount']);
@@ -369,7 +375,7 @@ describe('CaseService collection delegation (G3d)', () => {
     const svc = buildService({}, prisma);
 
     try {
-      await svc.updateCollection('t1', 'c1', 'col1', { bankName: 'Banka A' } as any);
+      await svc.updateCollection('t1', 'c1', 'col1', { bankName: 'Banka A' } as any, 'u1');
       throw new Error('updateCollection should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['bankName']);
@@ -382,7 +388,7 @@ describe('CaseService collection delegation (G3d)', () => {
     const prisma = buildPrisma({ id: 'col1', tenantId: 't1', caseId: 'c1', status: 'CONFIRMED' });
     const svc = buildService({}, prisma);
 
-    await svc.updateCollection('t1', 'c1', 'col1', { description: 'dekont notu', receiptNo: 'R-1' } as any);
+    await svc.updateCollection('t1', 'c1', 'col1', { description: 'dekont notu', receiptNo: 'R-1' } as any, 'u1');
 
     expect(prisma.collection.update).toHaveBeenCalledWith({
       where: { id: 'col1' },
@@ -398,7 +404,7 @@ describe('CaseService collection delegation (G3d)', () => {
     const svc = buildService({}, prisma);
 
     try {
-      await svc.updateCollection('t1', 'c1', 'col1', { status: 'CONFIRMED' } as any);
+      await svc.updateCollection('t1', 'c1', 'col1', { status: 'CONFIRMED' } as any, 'u1');
       throw new Error('updateCollection should have failed');
     } catch (error: any) {
       expectCollectionRequiresReversal(error, ['status']);
@@ -412,7 +418,7 @@ describe('CaseService collection delegation (G3d)', () => {
     const svc = buildService({}, prisma);
 
     await expect(
-      svc.updateCollection('tenant-a', 'case-a', 'collection-b', { amount: 2000 } as any),
+      svc.updateCollection('tenant-a', 'case-a', 'collection-b', { amount: 2000 } as any, 'u1'),
     ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(prisma.collection.findFirst).toHaveBeenCalledWith({

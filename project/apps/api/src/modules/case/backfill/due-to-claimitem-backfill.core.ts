@@ -13,6 +13,8 @@ import {
 } from '../../claim-item/claim-item-lifecycle-contract';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonical-json';
+import { lockCaseOrderForChange } from '../../../common/case-task-order';
+import { caseHasFinancialMovement } from '../case-permanent-delete';
 import { DueType, DueDto } from '../dto/case.dto';
 import { mapDueTypeToClaimItemType, buildClaimItemData } from '../due-to-claim-item.mapper';
 
@@ -423,6 +425,8 @@ export interface RollbackReport {
   matched: number;
   deleted: number;
   refused_hasAllocations: number;
+  /** Dosyasında mali hareket olan kalem silinmez (soru 68). */
+  refused_hasFinancialMovement: number;
   refused_invalidProvenance: number;
   refusedIds: string[];
 }
@@ -462,6 +466,7 @@ export async function runRollback(
     matched: items.length,
     deleted: 0,
     refused_hasAllocations: 0,
+    refused_hasFinancialMovement: 0,
     refused_invalidProvenance: 0,
     refusedIds: [],
   };
@@ -477,6 +482,8 @@ export async function runRollback(
       const deleted = await prisma.$transaction(async (tx) => {
         // Allocation eklenmesi ile hard-delete arasında yarış oluşmaması için row lock;
         // source/provenance ve allocation sayısı kilit altında yeniden doğrulanır.
+        await lockCaseOrderForChange(tx, [it.caseId]);
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Case" WHERE "id" = ${it.caseId} FOR UPDATE`);
         await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ClaimItem" WHERE "id" = ${it.id} FOR UPDATE`);
         const current = await tx.claimItem.findFirst({
           where: { id: it.id },
@@ -496,6 +503,8 @@ export async function runRollback(
           );
         }
         if (current._count.ledgerAllocations > 0) return false;
+        // Mali hareket bulunan dosyada kalıcı silme yok (owner kararı 27.12.2026): kalem yerinde kalır, düzeltme kalem iptaliyle yapılır.
+        if (await caseHasFinancialMovement(tx, current.tenantId, current.caseId)) return 'MOVEMENT' as const;
         assertBackfillRollbackCandidate(current, runId);
 
         const metadata = current.metadata as Record<string, any>;
@@ -540,6 +549,11 @@ export async function runRollback(
         await tx.claimItem.delete({ where: { id: current.id } });
         return true;
       });
+      if (deleted === 'MOVEMENT') {
+        report.refused_hasFinancialMovement += 1;
+        report.refusedIds.push(it.id);
+        continue;
+      }
       if (!deleted) {
         report.refused_hasAllocations += 1;
         report.refusedIds.push(it.id);

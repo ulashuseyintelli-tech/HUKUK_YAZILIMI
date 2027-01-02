@@ -115,6 +115,23 @@ describeWithDisposableDb(
       expect(result).toEqual({ total: 3, pending: 1, success: 1, failed: 1 });
     });
 
+    it('yerel simülasyon başarı, yapılmamış sorgu başarısızlık sayılmaz; ikisi de toplamda kalır', async () => {
+      const { tenantId } = await buildTenantFixture('sim', { pending: 0, success: 1, failed: 1 });
+      const caseId = `dosya-${randomUUID()}`;
+      // Gerçek yazım yolu: yapılmamış iki sorgu
+      expect((await service.queryCaseStatus(caseId, tenantId)).success).toBe(false);
+      expect((await service.queryDebtorAssets('10000000146', caseId, tenantId)).success).toBe(false);
+      await prisma.uyapRequestLog.createMany({
+        data: [
+          { tenantId, requestType: 'submitDocument', status: 'SUCCESS', responseData: { success: true, data: { simulated: true, dispatched: false } } },
+          { tenantId, requestType: 'submitDocument', status: 'SUCCESS', responseData: { success: true, data: { simulated: false, dispatched: true } } },
+          { tenantId, requestType: 'submitDocument', status: 'FAILED', errorMessage: 'Sentetik gerçek hata' },
+        ],
+      });
+
+      expect(await service.getStats(tenantId)).toEqual({ total: 7, pending: 0, success: 2, failed: 2 });
+    });
+
     it('tenantId boş/whitespace → fail-closed sıfır sonuç (gerçek Postgres bağlantısına rağmen sorgu HİÇ atılmaz)', async () => {
       await buildTenantFixture('fc', { pending: 1, success: 1, failed: 1 });
       const countSpy = jest.spyOn(prisma.uyapRequestLog, 'count');

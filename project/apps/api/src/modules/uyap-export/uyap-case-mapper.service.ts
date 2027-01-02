@@ -1,6 +1,13 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { PrismaService } from '@/prisma/prisma.service';
-import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
+import { interestDay, interestRateOf, type UyapInterestLine } from '../template-engine/takip-talebi-interest-parity';
+import { practisingCaseLawyers } from '../template-engine/document-party';
+import { isPrincipalClaimType } from '../template-engine/template-case-classification';
+import { exportedClaims, interestConflictError, interestNameOf, knownInterestNameOf, WRITABLE_INTEREST_TYPES, type ExportedClaimRow } from './uyap-export-claim-rows';
+import { UYAP_FAIZ_KODLARI, type UyapFaizKodu } from '../../config/uyap-resmi-kod-listesi';
+import { toISO } from '../interest-engine/orchestration/claim-item-input';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -21,16 +28,17 @@ import {
   UyapAlacakTuru,
 } from './uyap-xml.types';
 import {
+  ClaimItem,
   Client,
   ClientAddress,
   Debtor,
-  Due,
   CaseType,
   ExecutionPath,
   DebtorRole,
   DueType,
   Lawyer,
 } from '@prisma/client';
+import { documentedPresentmentDate } from '../../common/presentment-day';
 import { resolveClientAddress } from '../client/client-address-resolver';
 
 // ClaimItem tipi (schema'da varsa)
@@ -42,6 +50,7 @@ interface ClaimItemWithInstrument {
   branchName?: string | null;
   issueDate?: Date | null;
   presentmentDate?: Date | null;
+  presentmentDateSource?: string | null;
   maturityDate?: Date | null;
   issuePlace?: string | null;
   paymentPlace?: string | null;
@@ -49,9 +58,70 @@ interface ClaimItemWithInstrument {
   currency: string;
 }
 
+/** Owner kararı 27.12.2026, soru 22-A: takip talebi de durur. */
+export const DEFAULT_INTEREST_BLOCK_MESSAGE = `Temerrüt faizi seçili alacak var. ${interestCodeUnverifiedMessage(['temerrüt faizi'])}`;
+
 /**
- * Case verilerini UYAP XML formatına dönüştürür
+ * Takip talebiyle KARŞILAŞTIRMADA adı tanınan faiz türleri; kodunun yazılabildiği anlamına gelmez (bkz. mapInterestTypeToCode).
+ * Listede olmayan tür fark sayılır ve takip talebini de durdurur (S19-d). TEMERRUT bilerek yoktur (soru 22-A); avans (TICARI / AVANS) ve
+ * TTK m. 1530'un kodu resmî listede adıyla doğrulandı (UYAP_INTEREST_CROSSWALK).
  */
+export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
+  'YASAL', 'AVANS', 'TICARI', 'TTK_1530', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
+]);
+
+/**
+ * Dışa aktarım satırlarının XML'e yazılan faiz isteği; takip talebiyle fark karşılaştırması bunu okur. Başlangıç, satırda yazılan gündür
+ * (dayanağı takip tarihi olan kalemde takip günü); faiz istenmeyen satırda faiz alanı yoktur.
+ */
+/// <remarks>
+/// Çağrıldığı yerler:
+///  - UyapExportService.validateCaseForExport() (S19 karşılaştırması), TakipUyapDisputeService.differences() (soru 23-A)
+/// </remarks>
+export function exportInterestLines(rows: readonly ExportedClaimRow[]): UyapInterestLine[] {
+  return rows.map((row) => ({
+    ref: row.id,
+    principal: isPrincipalClaimType(row.type),
+    amount: Number(row.amount),
+    currency: row.currency,
+    interestType: row.noInterest ? null : interestNameOf(row),
+    interestRate: row.noInterest ? null : interestRateOf(row.interestRate),
+    interestStartDate: row.noInterest ? null : (row.interestStart ?? interestDay(row.interestStartDate)),
+  }));
+}
+
+/** Faiz bilgisi eksik satır faizsiz yazılmaz (owner talimatı 27.12.2026: faiz talebi hiçbir yolda sessizce düşmez). */
+export const UYAP_INTEREST_INCOMPLETE_CODE = 'FAIZ_BILGISI_EKSIK';
+/** Takip talebinin aynı durumdaki koduyla (INTEREST_CONTRADICTORY_CODE) aynı ad. */
+export const UYAP_INTEREST_CONFLICT_CODE = 'FAIZ_KAYDI_CELISKILI';
+/**
+ * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
+ */
+function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
+  const typeStr = type as string;
+  const subTypeStr = subType || '';
+
+  // Kambiyo takipleri
+  if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
+    if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
+    if (subTypeStr.includes('SENET')) return 'KAMBIYO_SENET';
+    if (subTypeStr.includes('POLICE')) return 'KAMBIYO_POLICE';
+    return 'KAMBIYO_SENET';
+  }
+
+  // Özel takip türleri
+  if (typeStr.includes('KIRA') || subTypeStr.includes('KIRA')) return 'KIRA';
+  if (typeStr.includes('NAFAKA') || subTypeStr.includes('NAFAKA')) return 'NAFAKA';
+  if (typeStr.includes('IPOTEK')) return 'IPOTEK';
+  if (typeStr.includes('REHIN')) return 'REHIN';
+  if (typeStr.includes('IFLAS')) return 'IFLAS';
+
+  return 'GENEL_HACIZ';
+}
+
+/** Aynı anda eklenen satırlar da hep aynı sırayla yazılır (UyapXmlService ve UyapExportService ile aynı sıra). */
+const ADDED_ORDER = [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
+
 @Injectable()
 export class UyapCaseMapperService {
   constructor(
@@ -64,22 +134,27 @@ export class UyapCaseMapperService {
    */
   /// <remarks>
   /// Çağrıldığı yerler:
-  /// - UyapCaseMapperService.mapCasesToETakipDosyasi() → UYAP e-takip dosyası üretimi
+  /// - Testler (tek dosya); toplu üretim mapCasesToETakipDosyasi() aynı iki adımı kullanır
   /// </remarks>
-  // Y-60 (16-A): alacaklı numarası yalnız görevli kişiye tam; ötekine maskeli + not (aktör yoksa maskeli).
   async mapCaseToTakipTalebi(caseId: string, tenantId: string, actorUserId?: string): Promise<UyapTakipTalebi> {
+    return this.toTakipTalebi(await this.readExportableCase(caseId, tenantId), tenantId, actorUserId);
+  }
+
+  /** Dosyayı okur ve üretilemeyecekse durur; hiçbir iz yazmaz. */
+  private async readExportableCase(caseId: string, tenantId: string) {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
         // I07: resmi UYAP çıktısı yapısal ClientAddress'i (varsa) OKUR. I01/I03 ile AYNI
         // sözleşme: yalnız isCurrent=true, isPrimary desc sıralı.
         caseClients: {
+          orderBy: ADDED_ORDER,
           include: {
             client: {
               include: {
                 addresses: {
                   where: { isCurrent: true },
-                  orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+                  orderBy: [{ isPrimary: 'desc' }, ...ADDED_ORDER],
                 },
               },
             },
@@ -87,12 +162,13 @@ export class UyapCaseMapperService {
         },
         debtors: {
           where: { lifecycleStatus: 'ACTIVE' },
+          orderBy: ADDED_ORDER,
           include: { debtor: true },
         },
-        lawyers: { include: { lawyer: true } },
-        claimItems: true,
+        lawyers: { orderBy: ADDED_ORDER, include: { lawyer: true } },
+        claimItems: { orderBy: [{ sortOrder: 'asc' }, ...ADDED_ORDER] }, // takip talebiyle aynı sıra
         caseInstruments: { select: { id: true } },
-        dues: true,
+        dues: { orderBy: ADDED_ORDER },
       },
     });
 
@@ -101,32 +177,31 @@ export class UyapCaseMapperService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
 
-    const takipTuru = this.mapTakipTuru(caseData.type, caseData.subType);
-    const hasInstrumentClaim = caseData.claimItems.some(
-      (item) =>
-        Boolean(item.instrumentId) ||
-        item.sourceDocumentType === 'CEK' ||
-        item.sourceDocumentType === 'SENET',
-    );
-    const requiresInstrumentOutput =
-      takipTuru.startsWith('KAMBIYO_') ||
-      caseData.caseInstruments.length > 0 ||
-      hasInstrumentClaim;
-
-    if (requiresInstrumentOutput) {
-      throw new BadRequestException({
-        code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
-        message:
-          'Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor',
-      });
+    const takipTuru = mapTakipTuru(caseData.type, caseData.subType);
+    if (exportNeedsInstrumentData(caseData)) {
+      throw instrumentDataUnavailableError();
     }
 
+    // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
+    // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
+    // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) DEĞİŞMEDİ. Due satırı olmayan
+    // kalemler de eklenir.
+    const alacakKalemleri = this.mapDuesToAlacakKalemleri(exportedClaims(caseData));
+    return { caseData, takipTuru, alacakKalemleri };
+  }
+
+  // Y-60 (16-A): alacaklı numarası yalnız görevli kişiye tam; ötekine maskeli + not (aktör yoksa maskeli).
+  private async toTakipTalebi(
+    { caseData, takipTuru, alacakKalemleri }: Awaited<ReturnType<UyapCaseMapperService['readExportableCase']>>,
+    tenantId: string,
+    actorUserId?: string,
+  ): Promise<UyapTakipTalebi> {
     // Tarafları oluştur
     const taraflar: UyapTaraf[] = [];
 
     // Alacaklı (müvekkil) - caseClients üzerinden
     const { clients: creditorClients, notice: kimlikNotu } = await protectCaseDocumentClients(
-      this.prisma, this.auditService, tenantId, caseId, caseData.caseClients.flatMap((cc) => (cc.client ? [cc.client] : [])),
+      this.prisma, this.auditService, tenantId, caseData.id, caseData.caseClients.flatMap((cc) => (cc.client ? [cc.client] : [])),
       (client) => [this.mapClientToTaraf(client, 'ALACAKLI').kisi.kimlikNo],
       { actorUserId, document: 'UYAP_E_TAKIP_DISA_AKTARIM', format: 'XML' },
     );
@@ -139,13 +214,6 @@ export class UyapCaseMapperService {
       const rol = this.mapDebtorRole(cd.role);
       taraflar.push(this.mapDebtorToTaraf(cd.debtor, rol));
     }
-
-    // Alacak kalemleri — onaylı değer bağlı kanonik kalemden okunur (owner 19.11.2026): kalem ekranından onaylanan
-    // tutar / faiz Due satırına geri yazılmaz; Due'daki eski değer yerine kalemin değeri dışa aktarılır. Bağlı kalemi
-    // onayla iptal / feragat edilmiş Due dışa aktarılmaz. Tür eşlemesi (Due alt türü) ve faiz bloğu koşulu DEĞİŞMEDİ.
-    const alacakKalemleri = this.mapDuesToAlacakKalemleri(
-      overlayDuesWithCanonicalItems(caseData.dues, caseData.claimItems, { caseId }).dues,
-    );
 
     // Çek/Senet bilgileri - claimItems üzerinden
     const cekler: UyapCekBilgisi[] = [];
@@ -197,12 +265,11 @@ export class UyapCaseMapperService {
     tenantId: string,
     actorUserId?: string,
   ): Promise<UyapETakipDosyasi> {
+    // Bütün dosyalar kimlik erişim izi yazılmadan ÖNCE denetlenir: biri durursa XML de iz de oluşmaz
+    const exportable: Array<Awaited<ReturnType<UyapCaseMapperService['readExportableCase']>>> = [];
+    for (const caseId of caseIds) exportable.push(await this.readExportableCase(caseId, tenantId));
     const takipTalepleri: UyapTakipTalebi[] = [];
-
-    for (const caseId of caseIds) {
-      const talep = await this.mapCaseToTakipTalebi(caseId, tenantId, actorUserId);
-      takipTalepleri.push(talep);
-    }
+    for (const row of exportable) takipTalepleri.push(await this.toTakipTalebi(row, tenantId, actorUserId));
 
     // Ortak vekiller: dışa aktarılan dosyaların HER BİRİNİN dosya ekibindeki etkin avukatlar (F02 kabul UB-8)
     const ortakVekiller = await this.getOrtakVekiller(caseIds, tenantId);
@@ -282,7 +349,7 @@ export class UyapCaseMapperService {
       kisi.soyad = debtor.lastName || '';
       kisi.babaAdi = debtor.fatherName || undefined;
       kisi.anneAdi = debtor.motherName || undefined;
-      kisi.dogumTarihi = debtor.birthDate?.toISOString().split('T')[0];
+      kisi.dogumTarihi = toISO(debtor.birthDate) ?? undefined;
       kisi.dogumYeri = debtor.birthPlace || undefined;
     } else if (debtor.type === 'COMPANY') {
       kisi.unvan = debtor.companyName || debtor.name || '';
@@ -346,7 +413,7 @@ export class UyapCaseMapperService {
   /**
    * Due listesini UYAP AlacakKalemi formatına dönüştür
    */
-  private mapDuesToAlacakKalemleri(dues: Due[]): UyapAlacakKalemi[] {
+  private mapDuesToAlacakKalemleri(dues: ExportedClaimRow[]): UyapAlacakKalemi[] {
     return dues.map((due) => {
       const kalem: UyapAlacakKalemi = {
         tur: this.mapDueType(due.type),
@@ -355,14 +422,31 @@ export class UyapCaseMapperService {
         paraBirimi: this.mapCurrency(due.currency),
       };
 
+      const celiski = interestConflictError(due);
+      if (celiski) throw new BadRequestException({ code: UYAP_INTEREST_CONFLICT_CODE, message: `${celiski} UYAP dosyası oluşturulmadı.` });
+
+      const faizTuru = knownInterestNameOf(due);
+      // Dayanağı takip tarihi olan kalemde gün takip günüdür: eksik sayılmaz
+      const baslangicTarihi = due.interestStart ?? interestDay(due.interestStartDate);
+      // Bilginin bir parçası yazılıysa faiz istenmiştir: eksiğiyle sessizce faizsiz yazılmaz, çıktı durur.
+      const eksik = [
+        ...(faizTuru ? [] : ['faiz türü']),
+        ...(baslangicTarihi ? [] : ['faiz başlangıç günü']),
+      ];
+      if (!due.noInterest && eksik.length > 0 && (faizTuru || due.interestTypeCode || baslangicTarihi || due.interestRate !== null && due.interestRate !== undefined)) {
+        throw new BadRequestException({
+          code: UYAP_INTEREST_INCOMPLETE_CODE,
+          message: `Alacak satırında faiz bilgisi eksik (${eksik.join(', ')}): ${kalem.aciklama}. Faiz isteği düşeceği için UYAP dosyası oluşturulmadı.`,
+        });
+      }
+
       // Faiz bilgisi ekle
-      if (due.interestType && due.interestStartDate) {
+      if (faizTuru && baslangicTarihi && !due.noInterest) {
         kalem.faiz = {
-          baslangicTarihi: due.interestStartDate.toISOString().split('T')[0],
-          faizTuruKodu: this.mapInterestTypeToCode(due.interestType),
-          faizTuruAciklama: this.getInterestTypeDescription(due.interestType),
+          baslangicTarihi,
+          faizTuruKodu: this.mapInterestTypeToCode(faizTuru),
+          faizTuruAciklama: this.getInterestTypeDescription(faizTuru),
           faizOrani: due.interestRate ? Number(due.interestRate) : undefined,
-          faizSureTipi: 'YILLIK',
         };
       }
 
@@ -420,48 +504,34 @@ export class UyapCaseMapperService {
    * Para birimini UYAP formatına dönüştür
    */
   private mapCurrency(currency: string): 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF' {
-    const validCurrencies = ['TRY', 'USD', 'EUR', 'GBP', 'CHF'];
-    return validCurrencies.includes(currency) 
-      ? (currency as 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF') 
-      : 'TRY';
+    if (!['TRY', 'USD', 'EUR', 'GBP', 'CHF'].includes(currency)) {
+      throw new BadRequestException({ code: 'UYAP_PARA_BIRIMI_KODU_YOK', message: `"${currency || 'boş'}" para biriminin UYAP kodu doğrulanmadı. Başka para birimi yazılmaz; UYAP dosyası oluşturulmadı.` });
+    }
+    return currency as 'TRY' | 'USD' | 'EUR' | 'GBP' | 'CHF';
   }
 
   /**
    * Faiz türünü UYAP koduna dönüştür
    */
-  private mapInterestTypeToCode(interestType: string): string {
-    const codeMap: Record<string, string> = {
+  private mapInterestTypeToCode(interestType: string): UyapFaizKodu {
+    // Temerrüt faizinin UYAP kodu doğrulanmadı; yasal faiz kodu yazılmaz (doğrulama ucu daha önce durdurur, bu son savunmadır)
+    if (interestType === 'TEMERRUT') throw new BadRequestException(DEFAULT_INTEREST_BLOCK_MESSAGE);
+    // Kodu bilinmeyen tür (ör. sabit oranlı ticari) "Diğer" yazılmaz (S19-d)
+    if (!UYAP_MAPPED_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage([interestType === 'SABIT' ? 'sabit oranlı faiz' : 'bu türde faiz']));
+    // Yalnız adı açık olan türlerin kodu vardır (UYAP_INTEREST_CROSSWALK); mevduat, kredi kartı, reeskont ve özel oran için kod yazılmaz (karar 27.12.2026)
+    if (!WRITABLE_INTEREST_TYPES.has(interestType)) throw new BadRequestException(interestCodeUnverifiedMessage(['bu türde faiz']));
+    const codeMap: Record<string, UyapFaizKodu> = {
       YASAL: 'FAIZT00002',
-      TICARI: 'FAIZT00017',
       AVANS: 'FAIZT00007',
-      TEMERRUT: 'FAIZT00002',
-      BANKA_MEVDUAT: 'FAIZT00011',
-      KAMU_BANKASI: 'FAIZT00026',
-      KREDI_KARTI_AKDI: 'FAIZT00018',
-      KREDI_KARTI_GECIKME: 'FAIZT00021',
-      REESKONT: 'FAIZT00001',
-      OZEL: 'FAIZT00003',
+      TICARI: 'FAIZT00007',
+      TTK_1530: 'FAIZT00017',
     };
-    return codeMap[interestType] || 'FAIZT00003';
+    return codeMap[interestType];
   }
 
-  /**
-   * Faiz türü açıklaması
-   */
+  /** Resmî listedeki ad. */
   private getInterestTypeDescription(interestType: string): string {
-    const descMap: Record<string, string> = {
-      YASAL: 'Adi Kanuni Faiz',
-      TICARI: 'TTK 1530. Madde Temerrüt Faizi',
-      AVANS: 'Reeskont Avans',
-      TEMERRUT: 'Adi Kanuni Faiz',
-      BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
-      KAMU_BANKASI: 'Kamu Bankalarınca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
-      KREDI_KARTI_AKDI: 'Kredi Kartı Azami Akdi Faizi (Türk Lirası)',
-      KREDI_KARTI_GECIKME: 'Kredi Kartı Azami Gecikme Faizi (Türk Lirası)',
-      REESKONT: 'Reeskont İskonto',
-      OZEL: 'Diğer',
-    };
-    return descMap[interestType] || 'Diğer';
+    return UYAP_FAIZ_KODLARI[this.mapInterestTypeToCode(interestType)];
   }
 
   // ==========================================
@@ -479,8 +549,8 @@ export class UyapCaseMapperService {
       seriNo: inst.serialNo || '',
       bankaAdi: inst.bankName || '',
       subeAdi: inst.branchName || undefined,
-      kesideTarihi: inst.issueDate?.toISOString().split('T')[0] || '',
-      ibrazTarihi: inst.presentmentDate?.toISOString().split('T')[0],
+      kesideTarihi: toISO(inst.issueDate) ?? '',
+      ibrazTarihi: toISO(documentedPresentmentDate(inst)) ?? undefined,
       tutar: Number(inst.amount),
       paraBirimi: this.mapCurrency(inst.currency),
       alacakKalemleri,
@@ -496,8 +566,8 @@ export class UyapCaseMapperService {
   ): UyapSenetBilgisi {
     return {
       senetNo: inst.serialNo || undefined,
-      duzenlemeTarihi: inst.issueDate?.toISOString().split('T')[0] || '',
-      vadeTarihi: inst.maturityDate?.toISOString().split('T')[0] || '',
+      duzenlemeTarihi: toISO(inst.issueDate) ?? '',
+      vadeTarihi: toISO(inst.maturityDate) ?? '',
       duzenlemeYeri: inst.issuePlace || undefined,
       odemeYeri: inst.paymentPlace || undefined,
       tutar: Number(inst.amount),
@@ -520,31 +590,6 @@ export class UyapCaseMapperService {
       return 'ILAMLI';
     }
     return 'ILAMSIZ';
-  }
-
-  /**
-   * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
-   */
-  private mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
-    const typeStr = type as string;
-    const subTypeStr = subType || '';
-    
-    // Kambiyo takipleri
-    if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
-      if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
-      if (subTypeStr.includes('SENET')) return 'KAMBIYO_SENET';
-      if (subTypeStr.includes('POLICE')) return 'KAMBIYO_POLICE';
-      return 'KAMBIYO_SENET';
-    }
-
-    // Özel takip türleri
-    if (typeStr.includes('KIRA') || subTypeStr.includes('KIRA')) return 'KIRA';
-    if (typeStr.includes('NAFAKA') || subTypeStr.includes('NAFAKA')) return 'NAFAKA';
-    if (typeStr.includes('IPOTEK')) return 'IPOTEK';
-    if (typeStr.includes('REHIN')) return 'REHIN';
-    if (typeStr.includes('IFLAS')) return 'IFLAS';
-
-    return 'GENEL_HACIZ';
   }
 
   /**
@@ -597,7 +642,7 @@ export class UyapCaseMapperService {
 
   /**
    * Ortak vekiller: dışa aktarılan dosyaların HER BİRİNİN dosya ekibinde (CaseLawyer) yer alan, aynı bürodaki etkin
-   * avukatlar (kesişim). Büronun dosya ekibinde olmayan avukatı XML'e girmez; ortak avukat yoksa liste boştur ve büro
+   * avukatlar (kesişim); stajyer vekil yazılmaz. Büronun dosya ekibinde olmayan avukatı XML'e girmez; ortak avukat yoksa liste boştur ve büro
    * avukatlarıyla doldurulmaz (F02 kabul UB-8, 21.11.2026 — önceki sürüm büronun bütün etkin avukatlarını yazıyordu).
    * Sıra: büro avukat sırası (sortOrder), eşitlikte kimlik.
    */
@@ -615,7 +660,7 @@ export class UyapCaseMapperService {
     });
 
     const byLawyer = new Map<string, { lawyer: Lawyer; caseIds: Set<string> }>();
-    for (const row of rows) {
+    for (const row of practisingCaseLawyers(rows)) {
       const entry = byLawyer.get(row.lawyer.id) ?? { lawyer: row.lawyer, caseIds: new Set<string>() };
       entry.caseIds.add(row.caseId);
       byLawyer.set(row.lawyer.id, entry);

@@ -26,6 +26,18 @@ let confirmed: ReturnType<typeof vi.fn>;
 beforeEach(() => { confirmed = vi.fn(() => true); vi.stubGlobal("confirm", confirmed); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+/** Gerekçe penceresi: neden sorulduğu yazar; iki alan da dolmadan düğme kapalıdır. */
+const justify = async (reason: string, basis: string, beforeConfirm: () => void) => {
+  expect((await screen.findByRole("dialog")).textContent).toContain("aile üyelerinin adresi");
+  const use = screen.getByRole("button", { name: "Bu adresi kullan" }) as HTMLButtonElement;
+  expect(use.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Gerekçe *"), { target: { value: reason } });
+  expect(use.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Dayanak *"), { target: { value: basis } });
+  beforeConfirm();
+  fireEvent.click(use);
+};
+
 describe("tebligat zinciri", () => {
   const open = async () => {
     const chain: NotificationChainDTO = {
@@ -55,9 +67,15 @@ describe("tebligat zinciri", () => {
     expect(select).not.toHaveBeenCalled();
     expect(confirmed.mock.calls[0][0]).toContain("tebligata elverişsiz");
     choose(0);
+    expect(select.mock.calls).toEqual([["elverissiz"]]);
+  });
+
+  it("borçluya ait sayılmayan adres gerekçe ve dayanak yazılmadan seçilmez (R06b S21 K6)", async () => {
+    const select = await open();
     choose(1);
-    expect(select.mock.calls).toEqual([["elverissiz"], ["yakin"]]);
-    expect(confirmed.mock.calls[2][0]).toContain("aile üyelerinin adresi");
+    await justify("Sentetik gerekçe", "Sentetik dayanak", () => expect(select).not.toHaveBeenCalled());
+    expect([select.mock.calls, confirmed.mock.calls]).toEqual([[["yakin", { addressReason: "Sentetik gerekçe", addressBasis: "Sentetik dayanak" }]], []]);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("borçlunun kullanılabilen adresi onaysız seçilir", async () => {
@@ -81,9 +99,23 @@ it("adres kartındaki 'Aktif Yap' da aynı onayı ister", async () => {
   await waitFor(() => expect(setActive).toHaveBeenCalledWith("cd1", "elverissiz"));
 });
 
-it.each(["NATURAL", "LEGAL"] as const)("adres formunda tür TK 21/2 sonucu gibi yazılmaz (%s)", (debtorType) => {
+it("adres kartındaki 'Aktif Yap' başkasının adresinde gerekçe ve dayanak ister; sunucuya ikisi de gider (R06b S21 K6)", async () => {
+  const setActive = vi.spyOn(api, "setActiveAddress").mockResolvedValue(undefined as never);
+  render(<AddressListSection debtorId="d1" caseDebtorId="cd1" selectedAddressId="kendi" addresses={[FOREIGN]} onUpdate={vi.fn()} />);
+  fireEvent.click(document.querySelector("button .lucide-ellipsis-vertical, button .lucide-more-vertical")!.closest("button")!);
+  fireEvent.click(await screen.findByText("Aktif Yap"));
+  await justify("Sentetik gerekçe", "Sentetik dayanak", () => expect(setActive).not.toHaveBeenCalled());
+  await waitFor(() => expect(setActive).toHaveBeenCalledWith("cd1", "yakin", { addressReason: "Sentetik gerekçe", addressBasis: "Sentetik dayanak" }));
+});
+
+it("seçili adresin kayıtlı gerekçesi ve dayanağı listede görünür", () => {
+  render(<AddressListSection debtorId="d1" caseDebtorId="cd1" selectedAddressId="yakin" addresses={[FOREIGN]} onUpdate={vi.fn()} selectionJustification={{ addressReason: "Sentetik gerekçe", addressBasis: "Sentetik dayanak", selectedAt: "2026-07-20T09:00:00.000Z" }} />);
+  expect(screen.getByText(/Seçim gerekçesi: Sentetik gerekçe\. Dayanak: Sentetik dayanak\./)).toBeTruthy();
+});
+
+it.each([["NATURAL", /Tür seçimi TK 21\/2 uygulanabilirliğini belirlemez/], ["LEGAL", /Ticaret sicili merkezinde TK 21\/2 uygulanmaz/]] as const)("adres formunda tür TK 21/2 sonucu gibi yazılmaz (%s)", (debtorType, text) => {
   render(<AddressFormModal isOpen onClose={vi.fn()} onSave={vi.fn()} debtorId="d1" debtorType={debtorType} />);
-  expect(screen.getByText(/Tür seçimi TK 21\/2 uygulanabilirliğini belirlemez/)).toBeTruthy();
+  expect(screen.getByText(text)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/✓ TK 21\/2/);
 });
 

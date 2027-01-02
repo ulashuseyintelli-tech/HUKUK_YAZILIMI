@@ -8,8 +8,7 @@ import { extractAllPageCandidates, PageAiExtractor, parseAiJson } from "./page-c
 import { groupPageCandidatesIntoInstruments, pickPrimaryInstrument } from "./debt-instrument-grouping";
 import { applyEndorsementPass, EndorsementExtractor } from "./endorsement-extractor";
 import type { SharpConstructor } from "sharp";
-import * as AdmZip from "adm-zip";
-import { zipEntryReader } from "./zip-entry.util";
+import { openZip } from "./zip-entry.util";
 import * as mammoth from "mammoth";
 import {
   BAR_NUMBER_PATTERN,
@@ -707,6 +706,19 @@ export function sanitizeClientPhone(raw: unknown): string | undefined {
   return `0${national}`;
 }
 
+/**
+ * `text.replace(/\s+/g, " ")` ile aynı sonuç, sınırlı adımla. Süreçte çok düzenli ifade derlendiğinde V8 iyileştirmeyi
+ * kapatır; sınırsız `\s+` o hâlde milyonlarca boşlukta yığını doldurup "Maximum call stack size exceeded" verir.
+ */
+function collapseWhitespace(text: string): string {
+  let length: number;
+  do {
+    length = text.length;
+    text = text.replace(/\s{1,1024}/g, " ");
+  } while (text.length < length);
+  return text;
+}
+
 @Injectable()
 export class OcrService {
   private readonly logger = new Logger(OcrService.name);
@@ -1069,9 +1081,7 @@ JSON formatında yanıt ver:
     try {
       this.logger.log("UDF dosyası açılıyor...");
       
-      const zip = new AdmZip(buffer);
-      const zipEntries = zip.getEntries();
-      const readZipEntry = zipEntryReader();
+      const zipEntries = openZip(buffer);
       
       this.logger.log(`UDF içinde ${zipEntries.length} dosya bulundu`);
       
@@ -1079,11 +1089,11 @@ JSON formatında yanıt ver:
       const metadata: Record<string, string> = {};
       
       for (const entry of zipEntries) {
-        this.logger.debug(`UDF dosya: ${entry.entryName}`);
+        this.logger.debug(`UDF dosya: ${entry.name}`);
         
-        if (entry.entryName === "content.xml") {
+        if (entry.name === "content.xml") {
           // Ana içerik - CDATA içindeki metin
-          const contentXml = readZipEntry(entry).toString("utf-8");
+          const contentXml = entry.read().toString("utf-8");
           
           // CDATA içeriğini çıkar
           const cdataMatch = contentXml.match(/<!\[CDATA\[([\s\S]*?)\]\]>/);
@@ -1097,9 +1107,9 @@ JSON formatında yanıt ver:
               contentText = contentMatch[1];
             }
           }
-        } else if (entry.entryName === "documentproperties.xml") {
+        } else if (entry.name === "documentproperties.xml") {
           // Meta veriler
-          const propsXml = readZipEntry(entry).toString("utf-8");
+          const propsXml = entry.read().toString("utf-8");
           
           // entry key="xxx" değerlerini çıkar
           const entryRegex = /<entry key="([^"]+)">([^<]*)<\/entry>/g;
@@ -1273,9 +1283,7 @@ JSON formatında yanıt ver:
    * OCR metnini temizle
    */
   private cleanOcrText(text: string): string {
-    return text
-      // Fazla boşlukları temizle
-      .replace(/\s+/g, " ")
+    return collapseWhitespace(text) // Fazla boşlukları temizle
       // Satır sonlarını normalize et
       .replace(/\r\n/g, "\n")
       // Çoklu satır sonlarını tek satıra indir
@@ -1312,9 +1320,7 @@ JSON formatında yanıt ver:
     try {
       this.logger.log("Word (DOCX) dosyası açılıyor...");
       
-      const zip = new AdmZip(buffer);
-      const zipEntries = zip.getEntries();
-      const readZipEntry = zipEntryReader();
+      const zipEntries = openZip(buffer);
       
       this.logger.log(`DOCX içinde ${zipEntries.length} dosya bulundu`);
       
@@ -1322,8 +1328,8 @@ JSON formatında yanıt ver:
       
       for (const entry of zipEntries) {
         // Ana içerik word/document.xml içinde
-        if (entry.entryName === "word/document.xml") {
-          const documentXml = readZipEntry(entry).toString("utf-8");
+        if (entry.name === "word/document.xml") {
+          const documentXml = entry.read().toString("utf-8");
           
           // <w:t> tag'leri içindeki metinleri çıkar
           const textMatches = documentXml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g);
@@ -1343,10 +1349,10 @@ JSON formatında yanıt ver:
       if (!contentText) {
         // Alternatif: tüm XML içeriğinden metin çıkar
         for (const entry of zipEntries) {
-          if (entry.entryName.endsWith(".xml") && entry.entryName.includes("word")) {
-            const xml = readZipEntry(entry).toString("utf-8");
+          if (entry.name.endsWith(".xml") && entry.name.includes("word")) {
+            const xml = entry.read().toString("utf-8");
             // Tüm tag'leri kaldır
-            const text = xml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+            const text = collapseWhitespace(xml.replace(/<[^>]+>/g, " ")).trim();
             if (text.length > contentText.length) {
               contentText = text;
             }
@@ -1512,7 +1518,7 @@ JSON formatında yanıt ver:
       rtfContent = rtfContent.replace(/[{}]/g, "");
       
       // 5. Fazla boşlukları temizle
-      rtfContent = rtfContent.replace(/\s+/g, " ").trim();
+      rtfContent = collapseWhitespace(rtfContent).trim();
       
       this.logger.log(`RTF'den ${rtfContent.length} karakter çıkarıldı`);
       

@@ -12,22 +12,22 @@
  *  3. Öz-onay: talep edenle AYNI KİŞİ sayılmaz — aynı hesap YA DA aynı bürodaki kartlarının geçerli TCKN kümeleri kesişen
  *     hesap (`isSameApprovalIdentity` ile aynı tanım; `approvalIdentityCandidates` ortak yardımcısı). Sunucunun ürettiği
  *     talepte (talep eden kişi yok → `requesterId = null`) kimse dışlanmaz: bütün doğrudan büro onaycıları sayılır.
- *  4. Aynı kişinin iki onaycı hesabı (aynı geçerli TCKN) TEK kişi sayılır. Geçerli TCKN'si olmayan onaycı hesabı gerçek
- *     kararda kabul edilir (yalnız hesap kimliğiyle karşılaştırılır) → kendi başına bir kişi olarak sayılır.
+ *  4. Aynı kişinin iki onaycı hesabı (aynı geçerli TCKN) TEK kişi sayılır. R06 / S34, B2: kişi kimliği kanıtsız (kartında
+ *     geçerli TCKN olmayan) onaycı karar veremez → SAYILMAZ. Talep edenin kimliği kanıtsızsa o talep karara kapalıdır:
+ *     sayı `null` ("sayılamadı", 0 değil), `requesterIdentityUnproven` doğru, `canDecide` herkes için `false`.
  *  5. Masraf ya da dosya görünüm kapsamı açıkken talebe yazamayan onaycı karar ucunda 404 alır (FINAL R03 K-EK-01) → o talepte SAYILMAZ.
  *     Kapsam kuralı burada tanımlanmaz; çağıran, yazma kapısının kullandığı süzgeci `visibleTo` ile verir.
  *
- * F05 TOPLU OKUMASIYLA FARK (bilinçli; `common/approval-identity.readApprovalPeople().independent()` KULLANILMAZ):
- * o sözleşme yalnız TEK geçerli TCKN'li ve avukat kartı etkin hesapları aday sayar, talep edenin kimliği çözülemezse boş
- * döner. Dağıtım kararı ise TCKN'siz onaycıyı ve kimliği çözülemeyen (kartsız) talep edenin talebine verilen kararı KABUL
- * EDER; `'system'` talebinde talep eden hesap hiç yoktur. O sözleşmeyle sayım, kabul edilecek kişileri eksik sayardı.
- * Burada aynı İLKEL yardımcılar (yetki yüklemi + kimlik adayları) gerçek kararla aynı biçimde birleştirilir.
+ * F05 toplu okumasından (`readApprovalPeople().independent()`) farkı: orada talep edeni olmayan `'system'` talebi yoktur ve
+ * görünüm kapsamı (kural 5) uygulanmaz. Kanıt kuralı ikisinde aynıdır (`provenApprovalPersonKey`).
+ *  6. Owner kararı 27.12.2026, soru 51 (B): yalnız mali yetki sahibi ve ikinci mali yetkili sayılır; ikinci yetkili yoksa sayı 0'dır.
+ *  7. Owner kararı 31.12.2026, S2: ikinci mali yetkili personel ise (`staffApproverId`) kural 1'e bakılmadan onaycıdır.
  *
  * KİŞİSEL VERİ: sayım yalnız SAYI üretir; aday hesapların kimliği, adı ya da TCKN'si bu dosyadan dışarı çıkmaz.
  */
 import type { Prisma } from '@prisma/client';
 import * as f03 from '../../common/f03-read-fields';
-import { approvalIdentityCandidates } from '../../common/approval-identity';
+import { approvalIdentityCandidates, provenApprovalPersonKey } from '../../common/approval-identity';
 import { isDirectOfficeApprover } from '../office-approval/office-approval-availability';
 import { isOfficeWriteDeniedForRole } from '../office-approval/office-write-role.policy';
 
@@ -36,8 +36,13 @@ export interface ExpenseDistributionDecisionView {
   /**
    * Kararı verebilecek bağımsız kişi sayısı. YALNIZ kararı bekleyen (PENDING_APPROVAL) ve iptal edilmemiş talepte sayıdır;
    * karar verilmiş ya da iptal edilmiş talepte `null` (karar artık verilemez; sayı anlamsızdır — 0 "onaycı yok" demek olurdu).
+   * Talep edenin kişi kimliği kanıtsızsa da `null`: ondan bağımsız kişi sayılamaz.
    */
   independentApproverCount: number | null;
+  /** R06 / S34 — karar bekleyen talepte, talep edenin kişi kartı ya da tek geçerli TCKN'si yok; kart tamamlanana dek kimse karar veremez. Yalnız doğruyken bulunur. */
+  requesterIdentityUnproven?: true;
+  /** Owner kararı 27.12.2026, soru 51 (B) — karar bekleyen talepte: ikinci mali yetkili belirlenmedi; belirlenene dek kimse onaylayamaz. Yalnız doğruyken bulunur. */
+  secondFinanceApproverMissing?: true;
   /**
    * FINAL R03 D06-3 — yanıtı OKUYAN kullanıcı bu kararı verebilir mi (sayımla aynı kurallar: 1, 2, 3, 5). Yalnız kararı bekleyen ve
    * iptal edilmemiş talepte `true` olabilir; doğrulanamayan her durumda `false`. Ekran düğmeyi yalnız bununla çizer; kararı yine uç
@@ -78,13 +83,16 @@ export const DISTRIBUTION_APPROVER_ACCOUNT_SELECT = {
   staffMember: { select: { tenantId: true, tckn: true } },
 } satisfies Prisma.UserSelect;
 
-/** Kural 1 + 2: dağıtım kararını verebilen (yazma yasağı olmayan) doğrudan büro onaycısı hesaplar. */
-const distributionApprovers = (accounts: readonly DistributionApproverAccount[], tenantId: string) =>
-  accounts.filter((account) => !isOfficeWriteDeniedForRole(account.role) && isDirectOfficeApprover(account, tenantId));
+/** Kural 1 + 2 + 7: dağıtım kararını verebilen (yazma yasağı olmayan) doğrudan büro onaycısı hesaplar. */
+const distributionApprovers = (accounts: readonly DistributionApproverAccount[], tenantId: string, staffApproverId?: string | null) =>
+  accounts.filter((account) => !isOfficeWriteDeniedForRole(account.role) && (isDirectOfficeApprover(account, tenantId) || account.id === staffApproverId));
 
-/** Onaycı hesabının kişi kimliği. Onaycı personel kartı taşıyamaz (yetki yüklemi eler) → en çok BİR aday (avukat kartının TCKN'si). */
-const approverIdentity = (account: DistributionApproverAccount, tenantId: string) =>
-  [...approvalIdentityCandidates(account, tenantId)][0] as string | undefined;
+/** Onaycı hesabının kanıtlı kişi anahtarı; yoksa karar veremez ve sayılmaz. */
+const approverIdentity = (account: DistributionApproverAccount, tenantId: string) => provenApprovalPersonKey(account, tenantId) ?? undefined;
+
+/** Talep edenin kişi kimliği kanıtlı mı (`null` = sunucunun ürettiği talep: talep eden kişi yok). */
+const isRequesterProven = (byId: ReadonlyMap<string, DistributionApproverAccount>, requesterId: string | null, tenantId: string) =>
+  requesterId === null || provenApprovalPersonKey(byId.get(requesterId) ?? null, tenantId) !== null;
 
 /** Kural 3: onaycı ile talep eden aynı kişi mi (aynı hesap ya da ortak geçerli kimlik). */
 const isSamePerson = (approver: { id: string; identity: string | undefined }, requesterId: string | null, requesterIdentities: ReadonlySet<string>) =>
@@ -97,7 +105,7 @@ const requesterIdentitiesOf = (byId: ReadonlyMap<string, DistributionApproverAcc
  * Saf sayaç. `accounts`: büronun onaycı adayı hesapları + sayılacak taleplerin talep eden hesapları (tek okuma; talepler
  * arasında paylaşılır). Dönen işlev talep başına çağrılır ve sorgu ÇALIŞTIRMAZ.
  *
- * `requesterId = null` → talep eden kişi yok (sunucunun ürettiği talep): kimse dışlanmaz.
+ * `requesterId = null` → talep eden kişi yok (sunucunun ürettiği talep): kimse dışlanmaz. Sonuç `null` → talep edenin kimliği kanıtsız.
  * `canSee` (kural 5): talep bu onaycının yazma kapsamında mı. Verilmezse kapsam uygulanmıyordur (bayraklar kapalı).
  *
  * <remarks>
@@ -108,17 +116,20 @@ const requesterIdentitiesOf = (byId: ReadonlyMap<string, DistributionApproverAcc
 export function independentDistributionApproverCounter(
   accounts: readonly DistributionApproverAccount[],
   tenantId: string,
-): (requesterId: string | null, canSee?: (approverId: string) => boolean) => number {
+  staffApproverId?: string | null,
+): (requesterId: string | null, canSee?: (approverId: string) => boolean) => number | null {
   const byId = new Map(accounts.map((account) => [account.id, account]));
-  const approvers = distributionApprovers(accounts, tenantId).map((account) => ({ id: account.id, identity: approverIdentity(account, tenantId) }));
+  const approvers = distributionApprovers(accounts, tenantId, staffApproverId).map((account) => ({ id: account.id, identity: approverIdentity(account, tenantId) }));
 
   return (requesterId, canSee = () => true) => {
+    if (!isRequesterProven(byId, requesterId, tenantId)) return null;
     const requesterIdentities = requesterIdentitiesOf(byId, requesterId, tenantId);
     const persons = new Set<string>();
     for (const approver of approvers) {
+      if (approver.identity === undefined) continue; // kişi kimliği kanıtsız: karar veremez
       if (!canSee(approver.id)) continue; // talep kapsamı dışında
       if (isSamePerson(approver, requesterId, requesterIdentities)) continue; // aynı hesap ya da aynı kişinin başka hesabı
-      persons.add(approver.identity !== undefined ? `kisi:${approver.identity}` : `hesap:${approver.id}`);
+      persons.add(approver.identity);
     }
     return persons.size;
   };
@@ -137,12 +148,14 @@ export function distributionDecisionAllowance(
   accounts: readonly DistributionApproverAccount[],
   tenantId: string,
   actorUserId: string | undefined,
+  staffApproverId?: string | null,
 ): (requesterId: string | null, canSee?: (approverId: string) => boolean) => boolean {
-  const actor = distributionApprovers(accounts, tenantId).find((account) => account.id === actorUserId);
+  const actor = distributionApprovers(accounts, tenantId, staffApproverId).find((account) => account.id === actorUserId);
   if (!actor) return () => false;
   const byId = new Map(accounts.map((account) => [account.id, account]));
   const self = { id: actor.id, identity: approverIdentity(actor, tenantId) };
-  return (requesterId, canSee = () => true) => canSee(self.id) && !isSamePerson(self, requesterId, requesterIdentitiesOf(byId, requesterId, tenantId));
+  if (self.identity === undefined) return () => false;
+  return (requesterId, canSee = () => true) => isRequesterProven(byId, requesterId, tenantId) && canSee(self.id) && !isSamePerson(self, requesterId, requesterIdentitiesOf(byId, requesterId, tenantId));
 }
 
 /** Kullanıcının görünen adı (ad + soyad; depodaki onay / devir ekranlarıyla aynı birleştirme). Boşsa `null`. */
@@ -196,6 +209,10 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   options: {
     systemRequesterId: string;
     approverCountAvailable: boolean;
+    /** Kural 6: mali kararı verebilecek kişiler. Boş küme = ikinci mali yetkili yok; kimse karar veremez. */
+    financeApprovers: ReadonlySet<string>;
+    /** Kural 7. */
+    staffApproverId?: string | null;
     actorUserId?: string;
     visibleTo?: (approverId: string, requestIds: readonly string[]) => Promise<ReadonlySet<string>>;
   },
@@ -207,25 +224,28 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   // Gerekçe metni: oluşturana doğrudan açık; ötekiler için onaycı havuzuna bakılır.
   const othersRejected = options.actorUserId ? rejected.filter((row) => row.createdById !== options.actorUserId) : [];
 
-  let countFor: ((row: T) => number) | null = null;
+  let countFor: ((row: T) => number | null) | null = null;
   let canDecideFor: ((row: T) => boolean) | null = null;
   let readableNotes: ReadonlySet<string> = new Set();
   if ((awaiting.length || othersRejected.length) && options.approverCountAvailable) {
+    const { staffApproverId } = options;
     const requesterIds = [...new Set(awaiting.map((row) => row.createdById).filter((id) => id !== options.systemRequesterId))];
     const accounts = await db.user.findMany({
-      where: { tenantId, OR: [{ id: { in: requesterIds } }, { isActive: true, lawyer: { isNot: null } }] },
+      where: { tenantId, OR: [{ id: { in: [...requesterIds, ...(staffApproverId ? [staffApproverId] : [])] } }, { isActive: true, lawyer: { isNot: null } }] },
       select: DISTRIBUTION_APPROVER_ACCOUNT_SELECT,
     });
-    const count = independentDistributionApproverCounter(accounts, tenantId);
-    const allowed = distributionDecisionAllowance(accounts, tenantId, options.actorUserId);
-    const approvers = distributionApprovers(accounts, tenantId);
+    const count = independentDistributionApproverCounter(accounts, tenantId, staffApproverId);
+    const allowed = distributionDecisionAllowance(accounts, tenantId, options.actorUserId, staffApproverId);
+    const approvers = distributionApprovers(accounts, tenantId, staffApproverId);
     const { visibleTo } = options;
     const awaitingIds = awaiting.map((row) => row.id);
     const visible = visibleTo && awaitingIds.length > 0 && new Map(
       await Promise.all(approvers.map(async ({ id }) => [id, await visibleTo(id, awaitingIds)] as const)),
     );
+    const finance = options.financeApprovers;
     const requesterOf = (row: T) => (row.createdById === options.systemRequesterId ? null : row.createdById);
-    const canSee = (row: T) => (visible ? (id: string) => visible.get(id)?.has(row.id) === true : undefined);
+    const canSee = (row: T) =>
+      (id: string) => (!visible || visible.get(id)?.has(row.id) === true) && finance.has(id);
     countFor = (row) => count(requesterOf(row), canSee(row));
     canDecideFor = (row) => allowed(requesterOf(row), canSee(row));
     if (othersRejected.length && approvers.some(({ id }) => id === options.actorUserId)) {
@@ -260,11 +280,14 @@ export async function attachDistributionDecisionView<T extends DecisionRow>(
   return rows.map((row) => {
     const isDecided = row.expenseApprovalStatus !== 'PENDING_APPROVAL';
     const isAwaiting = !isDecided && row.status !== 'CANCELLED';
+    const count = isAwaiting && countFor ? countFor(row) : null;
     const note = row.expenseApprovalStatus === 'REJECTED' ? notes.get(row.id) ?? null : null;
     return {
       ...row,
       distributionDecision: {
-        independentApproverCount: isAwaiting && countFor ? countFor(row) : null,
+        independentApproverCount: count,
+        ...(isAwaiting && countFor && count === null ? { requesterIdentityUnproven: true as const } : {}),
+        ...(isAwaiting && options.financeApprovers.size === 0 ? { secondFinanceApproverMissing: true as const } : {}),
         canDecide: isAwaiting && canDecideFor ? canDecideFor(row) : false,
         decidedByName: isDecided && row.approvedById ? deciderNames.get(row.approvedById) ?? null : null,
         decidedAt: isDecided && row.approvedAt ? row.approvedAt.toISOString() : null,

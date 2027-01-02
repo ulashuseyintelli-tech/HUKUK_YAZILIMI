@@ -1,8 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Currency, PrecautionaryCostType, Prisma, type PrecautionaryCost } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { writeCaseInOrder } from '@/common/case-task-order';
+import { lockCaseOrderForChange, writeCaseInOrder } from '@/common/case-task-order';
+import { assertCaseRecordRemovable } from '../case/case-permanent-delete';
+import { lockClaimItemCaseBeforeWrite } from '../claim-item/claim-item-lifecycle-contract';
 import { ClaimItemWriterRouterService } from '../claim-item/claim-item-writer-router.service';
+import { dayInput, requiredDayInput } from '../../common/calendar-day.validator';
+import { fitsMoneyColumn } from '../../common/money-column';
 
 export interface CreatePrecautionaryOrderDto {
   caseId: string;
@@ -86,7 +90,7 @@ export class PrecautionaryOrderService {
         orderType: dto.orderType || 'IHTIYATI_HACIZ',
         courtName: dto.courtName,
         courtCity: dto.courtCity,
-        decisionDate: new Date(dto.decisionDate),
+        decisionDate: requiredDayInput(dto.decisionDate, 'Karar tarihi'),
         decisionNo: dto.decisionNo,
         scopeNote: dto.scopeNote,
         coveredDebtorIds: dto.coveredDebtorIds || [],
@@ -158,7 +162,7 @@ export class PrecautionaryOrderService {
 
     if (dto.courtName) updateData.courtName = dto.courtName;
     if (dto.courtCity !== undefined) updateData.courtCity = dto.courtCity;
-    if (dto.decisionDate) updateData.decisionDate = new Date(dto.decisionDate);
+    if (dto.decisionDate) updateData.decisionDate = dayInput(dto.decisionDate, 'Karar tarihi');
     if (dto.decisionNo !== undefined) updateData.decisionNo = dto.decisionNo;
     if (dto.scopeNote !== undefined) updateData.scopeNote = dto.scopeNote;
     if (dto.coveredDebtorIds) updateData.coveredDebtorIds = dto.coveredDebtorIds;
@@ -218,43 +222,72 @@ export class PrecautionaryOrderService {
   /**
    * İhtiyati haciz kararını sil
    */
-  async delete(tenantId: string, id: string) {
-    const order = await this.findOne(tenantId, id);
-
-    // Masrafları sil
-    await (this.prisma as any).precautionaryCost.deleteMany({
-      where: { precautionaryOrderId: id },
+  async delete(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return this.prisma.$transaction(async (tx) => {
+      await lockCaseOrderForChange(tx, [caseId]);
+      await assertCaseRecordRemovable(tx, { tenantId, actorUserId, caseId, instead: 'Karar geçersizse "kaldırıldı" olarak işaretleyin ve nedenini yazın.' });
+      // Takipte istenen masrafın alacak kalemi sessizce sahipsiz kalmaz: önce alacak kalemi iptal edilir ve masraf kalemi kaldırılır.
+      if (await tx.precautionaryCost.count({ where: { tenantId, precautionaryOrderId: id, claimItemId: { not: null } } })) {
+        throw new ConflictException({
+          code: 'PRECAUTIONARY_ORDER_HAS_CLAIMED_COST',
+          message: 'Bu kararın takipte istenen masraf kalemi var. Önce alacak kalemini iptal edip masraf kalemini kaldırın ya da kararı "kaldırıldı" olarak işaretleyin.',
+        });
+      }
+      await tx.precautionaryCost.deleteMany({ where: { tenantId, precautionaryOrderId: id } });
+      if (!(await tx.precautionaryOrder.deleteMany({ where: { id, tenantId } })).count) throw new NotFoundException('İhtiyati haciz kararı bulunamadı');
+      // Dosyada başka ihtiyati haciz kalmadıysa işareti kaldır (dosya kilidi yukarıda alındı).
+      if (!(await tx.precautionaryOrder.count({ where: { caseId, tenantId } }))) {
+        await tx.case.updateMany({ where: { id: caseId, tenantId }, data: { hasPrecautionaryOrder: false } });
+      }
+      return { success: true };
     });
-
-    // Kararı sil
-    await (this.prisma as any).precautionaryOrder.delete({
-      where: { id },
-    });
-
-    // Case'de başka ihtiyati haciz var mı kontrol et
-    const remainingOrders = await (this.prisma as any).precautionaryOrder.count({
-      where: { caseId: order.caseId, tenantId },
-    });
-
-    if (remainingOrders === 0) {
-      await writeCaseInOrder(this.prisma, [order.caseId], this.prisma.case.update({
-        where: { id: order.caseId },
-        data: { hasPrecautionaryOrder: false } as any,
-      }));
-    }
-
-    return { success: true };
   }
 
   // ==================== MASRAF KALEMLERİ ====================
 
   /**
-   * İhtiyati haciz masraf kalemi ekle
+   * Masraf tutarı sütuna (Decimal(15,2)) sığan bir sayı, talep işareti evet / hayır olmalıdır; değilse yazılmadan 400.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderService.addCost(), updateCost()</remarks>
+   */
+  private assertCostValues(amount: unknown, isClaimedInEnforcement: unknown): void {
+    if (!fitsMoneyColumn(amount)) {
+      throw new BadRequestException('Masraf tutarı geçerli bir sayı olmalıdır.');
+    }
+    if (isClaimedInEnforcement !== undefined && typeof isClaimedInEnforcement !== 'boolean') {
+      throw new BadRequestException('Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir.');
+    }
+  }
+
+  /**
+   * Masrafın türü, para birimi, açıklaması ve etiketi kaydedilebilir olmalıdır; değilse yazılmadan 400. Boş bırakılan para birimi TRY'dir.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderService.addCost(), updateCost()</remarks>
+   */
+  private assertCostFields({ costType, currency, description, label }: { costType?: unknown; currency?: unknown; description?: unknown; label?: unknown }, typeRequired: boolean): void {
+    if ((typeRequired || costType) && !Object.values<unknown>(PrecautionaryCostType).includes(costType)) throw new BadRequestException('Masraf türü geçerli değil.');
+    if (currency && !(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency))) {
+      throw new BadRequestException('Masrafın para birimi üç harfli kod olmalıdır (örneğin TRY).');
+    }
+    if (currency && !Object.values<unknown>(Currency).includes(currency)) throw new BadRequestException('Masrafın para birimi TRY, USD, EUR, GBP ya da CHF olmalıdır.');
+    if ([description, label].some((text) => text !== undefined && text !== null && typeof text !== 'string')) {
+      throw new BadRequestException('Masrafın açıklaması ve etiketi metin olmalıdır.');
+    }
+  }
+
+  /**
+   * İhtiyati haciz masraf kalemi ekle. Yazılmamış ya da sayı olmayan tutar ve evet / hayır olmayan talep işareti reddedilir (400);
+   * işaret hiç gönderilmezse masraf takipte istenir.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderController.addCost() → POST /precautionary-orders/:id/costs</remarks>
    */
   async addCost(tenantId: string, dto: CreatePrecautionaryCostDto, userId: string) {
+    this.assertCostValues(dto.amount, dto.isClaimedInEnforcement);
     if (dto.isClaimedInEnforcement !== false) {
       this.assertSupportedClaimedCostType(dto.costType);
     }
+    this.assertCostFields(dto, true);
 
     // Kararı kontrol et
     const order = await this.findOne(tenantId, dto.precautionaryOrderId);
@@ -297,17 +330,15 @@ export class PrecautionaryOrderService {
   }
 
   /**
-   * İhtiyati haciz masraf kalemini güncelle
+   * İhtiyati haciz masraf kalemini güncelle. Takipte istenen masrafın borcu bağlı alacak kalemindedir ve yalnız iki kişi onayıyla
+   * değişir: tutar, tür, para birimi ve talep işareti burada ancak alacak kaleminin kayıtlı hâline uyuyorsa yazılır (U-MALI-3).
+   * Sayı olmayan tutar ve evet / hayır olmayan talep işareti yazılmadan reddedilir (400).
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderController.updateCost() → PUT /precautionary-orders/costs/:costId</remarks>
    */
   async updateCost(tenantId: string, costId: string, dto: Partial<CreatePrecautionaryCostDto>) {
-    const cost = await (this.prisma as any).precautionaryCost.findFirst({
-      where: { id: costId, tenantId },
-    });
-
-    if (!cost) {
-      throw new NotFoundException('Masraf kalemi bulunamadı');
-    }
-
+    this.assertCostValues(dto.amount === undefined ? 0 : dto.amount, dto.isClaimedInEnforcement);
+    this.assertCostFields(dto, false);
     const updateData: any = {};
 
     if (dto.costType) updateData.costType = dto.costType;
@@ -317,14 +348,53 @@ export class PrecautionaryOrderService {
     if (dto.label !== undefined) updateData.label = dto.label;
     if (dto.isClaimedInEnforcement !== undefined) updateData.isClaimedInEnforcement = dto.isClaimedInEnforcement;
 
-    return (this.prisma as any).precautionaryCost.update({
-      where: { id: costId },
-      data: updateData,
+    return this.prisma.$transaction(async (tx) => {
+      const found = await tx.precautionaryCost.findFirst({ where: { id: costId, tenantId }, select: { precautionaryOrder: { select: { caseId: true } } } });
+      if (!found) throw new NotFoundException('Masraf kalemi bulunamadı');
+      // Alacak kaleminin onaylı değişikliği de bu kilidi alır; masraf, değişen kalemin eski hâline göre yazılmaz.
+      await lockClaimItemCaseBeforeWrite(tx, found.precautionaryOrder.caseId);
+      const cost = await tx.precautionaryCost.findFirst({ where: { id: costId, tenantId } });
+      if (!cost) throw new NotFoundException('Masraf kalemi bulunamadı');
+      await this.assertCostMatchesClaim(tx, cost, updateData);
+      return tx.precautionaryCost.update({ where: { id: costId }, data: updateData });
+    });
+  }
+
+  /** Masrafın bağlı ve hâlâ istenen alacak kalemi; iptal ya da feragat edilmişse, bağ yoksa null. */
+  private async claimedItemOf(tx: Prisma.TransactionClient, cost: { tenantId: string; claimItemId: string | null }) {
+    if (!cost.claimItemId) return null;
+    const item = await tx.claimItem.findFirst({
+      where: { id: cost.claimItemId, tenantId: cost.tenantId },
+      select: { status: true, itemType: true, currency: true, amount: true, demandedAmount: true },
+    });
+    return item && item.status !== 'CANCELLED' && item.status !== 'WAIVED' ? item : null;
+  }
+
+  private async assertCostMatchesClaim(tx: Prisma.TransactionClient, cost: PrecautionaryCost, change: Partial<CreatePrecautionaryCostDto>): Promise<void> {
+    const next = {
+      costType: change.costType ?? cost.costType,
+      amount: Number(change.amount ?? cost.amount),
+      currency: change.currency ?? cost.currency,
+      claimed: change.isClaimedInEnforcement ?? cost.isClaimedInEnforcement,
+    };
+    if (next.costType === cost.costType && next.amount === Number(cost.amount) && next.currency === cost.currency && next.claimed === cost.isClaimedInEnforcement) return;
+    const item = await this.claimedItemOf(tx, cost);
+    if (!next.claimed && !item) return;
+    if (next.claimed && item && item.itemType === this.mapCostTypeToClaimItemType(next.costType)
+      && item.currency === next.currency && Number(item.demandedAmount ?? item.amount) === next.amount) return;
+    throw new ConflictException({
+      code: 'PRECAUTIONARY_COST_CLAIM_MISMATCH',
+      message: item
+        ? 'Bu masraf takipte isteniyor ve borca bağlı alacak kalemiyle giriyor; yalnız masraf kaydını değiştirmek borcu değiştirmez. Önce dosyanın alacak kalemini düzeltin ya da iptal edin (iki kişi onayı), sonra masrafı alacak kalemiyle aynı değerlerle kaydedin.'
+        : 'Bu masrafın takipte istenen bir alacak kalemi yok. Masraf istenmeyecekse talep işaretini kaldırın; istenecekse masrafı yeni kalem olarak ekleyin ki alacak kalemini de oluştursun.',
     });
   }
 
   /**
-   * İhtiyati haciz masraf kalemini sil
+   * İhtiyati haciz masraf kalemini sil. Takipte istenen masrafın alacak kalemi yalnız iki kişi onayıyla iptal edilir; masraf ondan
+   * sonra silinir, iptal edilmiş alacak kalemi iz olarak kalır.
+   *
+   * <remarks>Çağrıldığı yerler: PrecautionaryOrderController.deleteCost() → DELETE /precautionary-orders/costs/:costId</remarks>
    */
   async deleteCost(tenantId: string, costId: string, actorUserId: string) {
     return this.prisma.$transaction(async (tx) => {
@@ -341,21 +411,17 @@ export class PrecautionaryOrderService {
         throw new NotFoundException('Masraf kalemi bulunamadı');
       }
 
-      // ClaimItem bir retained lifecycle tombstone olarak kalır. Silme hatası
-      // yutulmaz; cancel audit/event veya cost delete başarısızsa bütün tx rollback olur.
-      if (cost.claimItemId) {
-        await this.requireClaimItemWriterRouter().cancelSystemClaimItem(
-          {
-            route: 'PRECAUTIONARY_COST_WRITER',
-            tenantId,
-            caseId: cost.precautionaryOrder.caseId,
-            sourceId: cost.id,
-            initiatedByUserId: actorUserId,
-            claimItemId: cost.claimItemId,
-            currency: cost.currency,
-          },
-          tx,
-        );
+      // Kalem iptali mahsup kilidini alır; tahsilatla aynı sıra için dosya satırından ÖNCE alınır (D02-13 ile aynı kural).
+      if (cost.claimItemId) await lockClaimItemCaseBeforeWrite(tx, cost.precautionaryOrder.caseId);
+      await assertCaseRecordRemovable(tx, {
+        tenantId, actorUserId, caseId: cost.precautionaryOrder.caseId, instead: 'Masraf yanlış yazıldıysa ya da takipte istenmeyecekse önce dosyanın alacak kalemini düzeltin ya da iptal edin (iki kişi onayı), sonra masraf kaydını aynı hâle getirin.',
+      });
+
+      if (await this.claimedItemOf(tx, cost)) {
+        throw new ConflictException({
+          code: 'PRECAUTIONARY_COST_CLAIM_ACTIVE',
+          message: 'Bu masraf takipte isteniyor. Önce dosyanın alacak kalemini iptal edin (iki kişi onayı), sonra masraf kaydını silin.',
+        });
       }
 
       await tx.precautionaryCost.delete({ where: { id: costId } });

@@ -1,5 +1,8 @@
 import { assertCardOfficeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import * as f03 from '../../common/f03-boundary';
+import {
+  assertApprovalIdentityManageable, assertFinanceAccountManageable, recordApprovalIdentityReplacedInTx, STAFF_AUTHORITY_FIELDS,
+} from '../work-scope-permission/finance-authority-protection';
 import { runDeparture } from '../office-lifecycle/departure-transaction';
 import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
 import { assertNotOffboardingInTx } from '../office-lifecycle/access-state';
@@ -12,7 +15,7 @@ import { normalizePersonName } from '../../common/name-match.util';
 import { maskTckn } from '../../common/pii-mask.util';
 import { AuditService } from '../audit/audit.service';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
-import { WORK_SCOPE_VIEW_ALL_KEYS } from '../work-scope-permission/work-scope-permission.constants';
+import { WORK_SCOPE_KEYS } from '../work-scope-permission/work-scope-permission.constants';
 import { ReactivateStaffDto, ReopenStaffAccountDto } from './dto/staff.dto';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { expireUnreviewedStaffAllowsInTx, revokePersonAccessInTx } from '../person-availability/revoke-person-access';
@@ -319,10 +322,19 @@ export class StaffService {
       }
     }
 
+    // S39 (owner 31.12.2026): mali yetkilinin yetki alanlarını yalnız mali yetki sahibi değiştirir; değişmeyen alan ret nedeni değildir.
+    // Maskeli TCKN de değişiklik sayılmaz (updateInTx onu yazmaz).
+    const authorityChanged = (card: StaffMember) => STAFF_AUTHORITY_FIELDS.some((key) =>
+      data[key] !== undefined && (data[key] || null) !== (card[key] || null) && !(key === 'tckn' && String(data.tckn).includes('*')));
+
+    const writesTckn = data.tckn !== undefined && !String(data.tckn).includes('*');
+
     return this.prisma.$transaction(async tx => {
       const writer = await this.lockStaffWriter(tx, tenantId, actor, id);
       const current = await tx.staffMember.findFirst({ where: { id, tenantId } });
       if (!current) throw new NotFoundException('Personel bulunamadı');
+      if (authorityChanged(current)) await assertFinanceAccountManageable(tx, tenantId, writer.userId, current.userId);
+      if (writesTckn) await assertApprovalIdentityManageable(tx, tenantId, writer.userId, current.userId, current.tckn, data.tckn);
       if (STAFF_REACTIVATION_FIELDS.some(key => data[key] !== undefined)
         && (current.isActive !== existing.isActive || current.updatedAt?.getTime() !== existing.updatedAt?.getTime())) {
         throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
@@ -334,7 +346,9 @@ export class StaffService {
         throw new ConflictException({ code: 'STAFF_REVIEW_STALE', message: 'Personel kartı değişti. Listeyi yenileyin.' });
       }
       f03.checkFinance(data, current);
-      return this.updateInTx(tx, id, tenantId, data, writer, current);
+      const updated = await this.updateInTx(tx, id, tenantId, data, writer, current);
+      if (writesTckn) await recordApprovalIdentityReplacedInTx(this.audit, tx, tenantId, writer.userId, current.userId, current.tckn, updated.tckn);
+      return updated;
     });
   }
 
@@ -893,7 +907,7 @@ export class StaffService {
     // "Bitmemiş" = süresiz ya da bitişi gelecekte; başlangıcı gelecekte olan (ileri tarihli) kayıtlar da DAHİL.
     const notEnded = { OR: [{ validUntil: null }, { validUntil: { gt: now } }] };
     const subject = user
-      ? { tenantId, subjectUserId: user.id, permissionKey: { in: [...WORK_SCOPE_VIEW_ALL_KEYS] }, scope: PermissionGrantScope.GLOBAL, ...notEnded }
+      ? { tenantId, subjectUserId: user.id, permissionKey: { in: [...WORK_SCOPE_KEYS] }, scope: PermissionGrantScope.GLOBAL, ...notEnded }
       : null;
     const allow = subject
       ? await db.permissionGrant.findMany({

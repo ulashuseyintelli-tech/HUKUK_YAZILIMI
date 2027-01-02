@@ -15,6 +15,7 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -24,6 +25,11 @@ import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { ExpenseRequestService } from '../expense-request.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Aşama masraf seti — dövizli dosyada oranlı kalem matrahı, /stage/OPENING yan kapısı ve eşzamanlı açılış isteği.
@@ -78,18 +84,18 @@ const OPENING_REASON = 'OPENING_EXPENSE_FX_BASIS_POLICY_MISSING';
 const ALREADY_CREATED = 'Bu takip için açılış masrafları zaten oluşturulmuş';
 
 /** TL dosyada 1.000.000 anapara için bugünkü aşama setleri (değişmemeli). */
-const TL_SEIZURE = { stageCode: 'SEIZURE', totalAmount: 4750, items: [{ itemCode: 'HACIZ_HARCI', amount: 4400 }, { itemCode: 'HACIZ_YOLLUK', amount: 350 }] };
-const TL_SALE = { stageCode: 'SALE', totalAmount: 13800, items: [{ itemCode: 'ILAN_GIDERI', amount: 2500 }, { itemCode: 'SATIS_HARCI', amount: 11300 }] };
-const RE_NOTIFICATION = { stageCode: 'RE_NOTIFICATION', totalAmount: 252, items: [{ itemCode: 'YENIDEN_TEBLIGAT', amount: 252 }] };
+const TL_SEIZURE = { stageCode: 'SEIZURE', totalAmount: 2068.8, items: [{ itemCode: 'HACIZ_HARCI', amount: 1718.8 }, { itemCode: 'HACIZ_YOLLUK', amount: 350 }] };
+const TL_SALE = { stageCode: 'SALE', totalAmount: 4218.8, items: [{ itemCode: 'ILAN_GIDERI', amount: 2500 }, { itemCode: 'SATIS_HARCI', amount: 1718.8 }] };
+const RE_NOTIFICATION = { stageCode: 'RE_NOTIFICATION', totalAmount: 300, items: [{ itemCode: 'YENIDEN_TEBLIGAT', amount: 300 }] };
 
 /** TL dosyada 10.000 anapara + tek borçlu için bugünkü açılış seti (2026 tarifesi; değişmemeli). */
 const TL_OPENING_ITEMS = [
-  { itemCode: 'BASVURMA_HARCI', amount: 738.5 },
+  { itemCode: 'BASVURMA_HARCI', amount: 732 },
   { itemCode: 'DOSYA_GIDERI', amount: 50 },
-  { itemCode: 'PESIN_HARC', amount: 120 },
-  { itemCode: 'TEBLIGAT_GIDERI', amount: 252 },
-  { itemCode: 'VEKALET_HARCI', amount: 105 },
-  { itemCode: 'VEKALET_PULU', amount: 165.6 },
+  { itemCode: 'PESIN_HARC', amount: 50.56 },
+  { itemCode: 'TEBLIGAT_GIDERI', amount: 300 },
+  { itemCode: 'VEKALET_HARCI', amount: 104 },
+  { itemCode: 'VEKALET_PULU', amount: 164 },
 ];
 
 describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem matrahı, açılış yan kapısı, eşzamanlı açılış isteği (HTTP + disposable PostgreSQL)', () => {
@@ -136,6 +142,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
 
     tenantId = `test-ci-sefx-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI SEFX', slug: tenantId } });
+    await sentetikOranSatirlari(prisma, tenantId);
     const admin = await prisma.user.create({
       data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'SEFX', role: 'ADMIN' },
     });
@@ -144,11 +151,17 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       data: { tenantId, type: 'COMPANY', companyName: 'SEFX müvekkil', displayName: 'SEFX müvekkil' },
     });
     clientId = client.id;
+    // Soru 17 (B): dosyayı açan müvekkili görür. Soru 51 (B): karma dosya fikstürünün alacak kalemini ikinci kişi onaylar.
+    const approverId = await ensureDueApprover(prisma, tenantId, adminId);
+    for (const actor of [adminId, approverId]) await grantClientFinance(prisma, tenantId, actor, clientId);
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, approverId);
   });
 
   afterAll(async () => {
     await app?.close();
     await prisma.auditLog.deleteMany({ where: { tenantId } }).catch(() => undefined);
+    await sentetikOranSil(prisma, [tenantId]);
     await prisma.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     await prisma.$disconnect();
   });
@@ -272,7 +285,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
     });
 
     it('YAZMA: haciz, satış ve yeniden tebligat setleri bugünkü tutarlarla, PENDING / BLOCKING ve muhasebe günlüğüyle oluşur', async () => {
-      for (const [stageCode, total] of [['SEIZURE', '4750'], ['SALE', '13800'], ['RE_NOTIFICATION', '252']]) {
+      for (const [stageCode, total] of [['SEIZURE', '2068.8'], ['SALE', '4218.8'], ['RE_NOTIFICATION', '300']]) {
         const res = await stage(caseId, stageCode);
         expect({ stageCode, status: res.status, totalAmount: res.body?.totalAmount }).toEqual({ stageCode, status: 201, totalAmount: total });
       }
@@ -281,7 +294,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       expect(footprint.requests.slice(1)).toEqual(
         [TL_SEIZURE, TL_SALE, RE_NOTIFICATION].map((expected) => expect.objectContaining(requestRow(expected, adminId))),
       );
-      expect(footprint.journal.slice(1)).toEqual([journalRow(4750), journalRow(13800), journalRow(252)]);
+      expect(footprint.journal.slice(1)).toEqual([journalRow(2068.8), journalRow(4218.8), journalRow(300)]);
       // Açılışta oluşan talep değişmedi
       expect(footprint.requests[0]).toEqual(afterOpen.requests[0]);
     });
@@ -333,7 +346,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       expect(res.status).toBe(201);
       const footprint = await expenseFootprint(caseId);
       expect(footprint.requests).toEqual([expect.objectContaining(requestRow(RE_NOTIFICATION, adminId))]);
-      expect(footprint.journal).toEqual([journalRow(252)]);
+      expect(footprint.journal).toEqual([journalRow(300)]);
     });
   });
 
@@ -372,8 +385,8 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
         packageCode: 'SEIZURE',
         stageCode: 'SEIZURE',
         gateType: 'BLOCKING',
-        totalSuggested: 4750,
-        totalAmount: 4750,
+        totalSuggested: 2068.8,
+        totalAmount: 2068.8,
         status: 'PENDING',
         createdById: 'system',
         requestItems: {
@@ -408,11 +421,11 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
 
       const res = await stage(caseId, 'OPENING');
 
-      expect({ status: res.status, stageCode: res.body?.stageCode, totalAmount: res.body?.totalAmount }).toEqual({ status: 201, stageCode: 'OPENING', totalAmount: '1431.1' });
+      expect({ status: res.status, stageCode: res.body?.stageCode, totalAmount: res.body?.totalAmount }).toEqual({ status: 201, stageCode: 'OPENING', totalAmount: '1400.56' });
       const footprint = await expenseFootprint(caseId);
-      expect(footprint.requests).toEqual([expect.objectContaining(requestRow({ stageCode: 'OPENING', totalAmount: 1431.1, items: TL_OPENING_ITEMS }, adminId))]);
+      expect(footprint.requests).toEqual([expect.objectContaining(requestRow({ stageCode: 'OPENING', totalAmount: 1400.56, items: TL_OPENING_ITEMS }, adminId))]);
       expect(footprint.requests[0].items.every((item) => item.amount > 0)).toBe(true);
-      expect(footprint.journal).toEqual([journalRow(1431.1)]);
+      expect(footprint.journal).toEqual([journalRow(1400.56)]);
       // Açılış kuralı her iki uçta da aynıdır: tekrar deneme mükerrer talep üretmez
       expect(brief(await opening(caseId))).toEqual({ status: 400, code: undefined, message: ALREADY_CREATED });
       expect(brief(await stage(caseId, 'OPENING'))).toEqual({ status: 400, code: undefined, message: ALREADY_CREATED });
@@ -447,6 +460,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       // F07 K12: iptal ortak / yönetici yetkisi ister; bu dünyanın yöneticisinin (ADMIN) avukat kartı yoktur.
       const partner = await prisma.user.create({ data: { tenantId, email: `partner-${suffix}@example.test`, name: 'ortak', surname: 'SEFX', role: 'USER' } });
       await prisma.lawyer.create({ data: { tenantId, userId: partner.id, name: 'ortak', surname: 'SEFX', lawyerRank: 'PARTNER' } });
+      await grantClientFinance(prisma, tenantId, partner.id, clientId);
       const cancelled = await http().post(`/expense-requests/${created.requests[0].id}/cancel`).set('x-test-user-id', partner.id)
         .send({ reason: 'test: açılış seti yeniden oluşturulacak' });
       expect({ status: cancelled.status, newStatus: cancelled.body?.status }).toEqual({ status: 201, newStatus: 'CANCELLED' });
@@ -469,8 +483,8 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
         expect({ round, requests: footprint.requests.length, journal: footprint.journal.length }).toEqual({ round, requests: 1, journal: 1 });
         expect(responses.map((res) => res.status).sort()).toEqual([201, 400]);
         expect(responses.find((res) => res.status === 400)?.body?.message).toBe(ALREADY_CREATED);
-        expect(footprint.requests[0]).toEqual(expect.objectContaining(requestRow({ stageCode: 'OPENING', totalAmount: 1431.1, items: TL_OPENING_ITEMS }, adminId)));
-        expect(footprint.journal).toEqual([journalRow(1431.1)]);
+        expect(footprint.requests[0]).toEqual(expect.objectContaining(requestRow({ stageCode: 'OPENING', totalAmount: 1400.56, items: TL_OPENING_ITEMS }, adminId)));
+        expect(footprint.journal).toEqual([journalRow(1400.56)]);
         // Sıralı tekrar (mevcut davranış)
         expect(brief(await opening(caseId))).toEqual({ status: 400, code: undefined, message: ALREADY_CREATED });
         expect(await expenseFootprint(caseId)).toEqual(footprint);
@@ -523,7 +537,7 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       ]);
       const footprint = await expenseFootprint(caseId);
       expect(footprint.requests.slice(1)).toEqual([TL_SEIZURE, TL_SALE].map((expected) => expect.objectContaining(requestRow(expected, 'system'))));
-      expect(footprint.journal.slice(1)).toEqual([journalRow(4750), journalRow(13800)]);
+      expect(footprint.journal.slice(1)).toEqual([journalRow(2068.8), journalRow(4218.8)]);
     });
 
     it('dövizli dosya: aşama değişir; haciz ve satış seti DENENİR ama yanlış tutarla kayda yazılmaz', async () => {
@@ -543,15 +557,17 @@ describeWithDisposableDb('Aşama masraf seti — dövizli dosyada oranlı kalem 
       expect((await prisma.case.findUniqueOrThrow({ where: { id: caseId }, select: { workflowStage: true } })).workflowStage).toBe('SALE_REQUEST');
     });
 
-    it('dövizli dosya: kesinleşme aşamasındaki yeniden tebligat seti (sabit TL gider) yazılmaya devam eder', async () => {
+    it('dövizli dosya: kesinleşme aşaması ve seti otomatik yazılmaz (YR-3); yeniden tebligat seti (sabit TL gider) istenince yazılır', async () => {
       const caseId = await openCase('wf-usd-renotif', { currency: 'USD', subCategory: 'DOVIZ', ...withClient(), dues: [principal(1_000_000)] });
 
-      await engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'test: kesinleşme');
+      await expect(engine.updateCaseStage(caseId, tenantId, 'ENFORCEMENT', 'test: kesinleşme')).rejects.toThrow('İtiraz durumu denetlenmeden');
+      expect(await settledStageAttempts(caseId)).toEqual([]);
+      expect(await expenseFootprint(caseId)).toEqual(EMPTY_FOOTPRINT);
 
-      expect(await settledStageAttempts(caseId)).toEqual([{ stageCode: 'RE_NOTIFICATION', userId: 'system', outcome: 'CREATED' }]);
+      expect((await stage(caseId, 'RE_NOTIFICATION')).status).toBe(201);
       const footprint = await expenseFootprint(caseId);
-      expect(footprint.requests).toEqual([expect.objectContaining(requestRow(RE_NOTIFICATION, 'system'))]);
-      expect(footprint.journal).toEqual([journalRow(252)]);
+      expect(footprint.requests).toEqual([expect.objectContaining(requestRow(RE_NOTIFICATION, adminId))]);
+      expect(footprint.journal).toEqual([journalRow(300)]);
     });
   });
 });

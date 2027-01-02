@@ -6,6 +6,7 @@ function prismaMock() {
   return {
     accountingJournalLine: {
       groupBy: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
     },
     accountingJournalEntry: {
       findMany: jest.fn(),

@@ -222,12 +222,48 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Confirmed Collection toplamından türetilir.',
   },
   {
+    path: 'src/modules/case-status/case-close-finance-block.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Soru 49-A: kapatmadan önce tahsil edilen tutarı mahsup defteriyle karşılaştırır; tutmazsa kapatma durur. Yazma YOK.',
+  },
+  {
+    path: 'src/modules/document/case-document-amounts.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Borçluya özel kalan borç: motorun masraf ve fer\'i kalanını kalemlerin tahsil tutarıyla karşılaştırır; tutmazsa belge durur. Yazma YOK.',
+  },
+  {
     path: 'src/modules/case/debtor-ledger-balance.ts',
     classification: 'DISPLAY_ONLY',
     access: 'READ',
     rationale:
       'K3-L Faz 1c (owner kararı 2026-09-29): borçlu bazlı bakiye gösterimi — kalem tutarı ve kalıcı mahsuptan salt '
       + 'okuma; yazma ve mahsup YOK.',
+  },
+  {
+    path: 'src/modules/interest-engine/orchestration/accrued-interest-coverage.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): faiz kaleminde kalan talep edilmiş faizi salt OKUR; '
+      + 'işlemiş faizi karşılamıyorsa mahsup beklemeye alınır. Yazma YOK.',
+  },
+  {
+    path: 'src/modules/interest-engine/orchestration/converted-debt.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'S52-A: Türk Lirasına çevrilmiş alacakta kalemin tahsilat sayacını salt OKUR ve TL mahsup satırlarıyla birlikte '
+      + 'kalemin TL görünümünü kurar. Yazma YOK.',
+  },
+  {
+    path: 'src/scripts/live-impact-count.core.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'S14 / karar 70 etki sayımı (31.12.2026): kalemin tahsil edilen tutarını defterdeki dağılımla karşılaştıran sorgu metni; '
+      + 'salt okunur işlemde yalnız adet döndürür. Yazma YOK.',
   },
   {
     path: 'src/modules/claim-liability/claim-liability.reader.ts',
@@ -244,6 +280,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale:
       'Seçimlik borçlu sorumluluğu saf hesabı: dağıtıcıya verilen "kalan = kapasite" GÖRÜNÜMÜ (talep = kapasite, '
       + 'tahsil = 0); kalem satırına yazma YOK, borçlu başına ayrı sayaç YOK.',
+  },
+  {
+    path: 'src/modules/work-scope-permission/case-recovery-scope.ts',
+    classification: 'DISPLAY_ONLY',
+    access: 'READ',
+    rationale:
+      'Soru 61 (A), owner kararı 27.12.2026: müvekkil mali izni olmayan kişiye giden yanıtta alan null yapılır; '
+      + 'kalem satırına yazma ve mahsup YOK.',
   },
   {
     path: 'src/modules/case/check-penalty-summary.ts',
@@ -264,6 +308,12 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     classification: 'RECONCILED_CACHE',
     access: 'READ',
     rationale: 'Mutation invariant ve immutable snapshot girdisi.',
+  },
+  {
+    path: 'src/modules/collection/collection-case-status.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Soru 49-A: kapalı dosyada kaleme ödeme sayılmış mı sorusu; defter dağılımıyla birlikte salt OKUR, sonucu yalnız reddi açar. Yazma YOK.',
   },
   {
     path: 'src/modules/collection/collection-cancel-executor.ts',
@@ -302,10 +352,10 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Approval audit snapshot only.',
   },
   {
-    path: 'src/modules/policy-engine/case-policy-engine.service.ts',
+    path: 'src/modules/policy-engine/case-debt-metrics.ts',
     classification: 'OUTSIDE_CLAIM_ITEM_CACHE',
     access: 'NON_CLAIM_ITEM',
-    rationale: 'Collection-derived policy metric.',
+    rationale: 'Policy metric read from the canonical case balance.',
   },
   {
     path: 'src/modules/policy-engine/fact-store/fact-store.service.ts',

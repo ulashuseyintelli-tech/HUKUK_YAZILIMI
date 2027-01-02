@@ -43,6 +43,14 @@ export const CLAIM_ITEM_LIABILITY_INDEPENDENT_PATCH_FIELDS = [
   'noInterestReason',
   'noInterestConfirmedById',
   'attorneyFeeBasis',
+  'commissionBasis',
+  'interestRateSchedule',
+  'paymentConversions',
+  'ttk1530Terms',
+  'interestChoice',
+  'judgmentInterestSource',
+  'issueDate',
+  'issueDateSource',
   ...CLAIM_ITEM_DESCRIPTIVE_FIELDS,
 ] as const;
 

@@ -137,7 +137,7 @@ describe('FinancialStatementPanel (ACCT-5B)', () => {
     expect(screen.queryByText('CLIENT_PAYABLE')).toBeNull();
     expect(screen.queryByText('CREDIT')).toBeNull();
     const table = screen.getByRole('table');
-    expect(within(table).getByText('COLLECTION_DISPOSITION_LINE:posted')).toBeInTheDocument();
+    expect(within(table).getByText('Tahsilat dağıtımı')).toBeInTheDocument();
   });
 
   it('"Müvekkil Ekstresi"nden ayrıştıran uyarı metni gösterilir', async () => {

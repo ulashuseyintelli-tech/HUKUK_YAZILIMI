@@ -14,6 +14,13 @@ export function attorneyFeeBasisLabel(basis: AttorneyFeeBasis | null | undefined
   return basis ? ATTORNEY_FEE_BASIS_LABELS[basis] : ATTORNEY_FEE_BASIS_LABELS.UNKNOWN;
 }
 
+/** Komisyonun hukuki dayanağı (S25); boş kayıtta tür kalemin adından anlaşılır. */
+export const COMMISSION_BASIS_LABELS: Record<"KAMBIYO_SENEDI" | "DIGER" | "UNKNOWN", string> = {
+  KAMBIYO_SENEDI: "Çek ya da senet komisyonu (en çok binde üç)",
+  DIGER: "Banka ya da işlem komisyonu",
+  UNKNOWN: "Dayanağı belirtilmemiş",
+};
+
 /** Kalem türü (ClaimItemType) → Türkçe ad. */
 export const CLAIM_ITEM_TYPE_LABELS: Record<string, string> = {
   PRINCIPAL: "Asıl Alacak",
@@ -103,4 +110,23 @@ export const OPENING_LIABILITY_KIND_LABELS: Record<string, string> = {
   MUTESELSIL: "Müteselsil",
   PAYLI: "Paylı sorumluluk",
   TUTARLA_SINIRLI: "Tutarla sınırlı",
+};
+
+/** Avukatın seçebileceği faiz hesapları (sunucu: interest-choice.ts). */
+export const INTEREST_CHOICE_LABELS: Record<string, string> = {
+  TTK_1530: "TTK m.1530 geç ödeme faizi",
+  AVANS: "Avans faizi",
+  YAZILI_ORAN: "Sözleşmedeki yazılı oran",
+  SINIR_ORANI: "Kanuni sınırdaki oran",
+  KAYITLI_ORAN: "Kayıtlı oran (önceki seçim)",
+  KALEMDEKI_ORAN: "Kalemdeki oran (seçimden sonra değiştirilmiş)",
+};
+
+/** TTK m.1530 koşul kaydındaki seçimler (sunucu: ttk1530-terms.ts). */
+export const TTK1530_SUBJECT_LABELS: Record<string, string> = { MAL: "Mal", HIZMET: "Hizmet", ESER: "Eser" };
+export const TTK1530_BASIS_LABELS: Record<string, string> = {
+  ODEME_SURESI: "Sözleşmedeki ödeme süresinin son günü",
+  FATURA: "Faturanın alındığı gün",
+  TESLIM: "Malın ya da hizmetin teslim günü",
+  KABUL: "Kabul ya da gözden geçirme günü",
 };

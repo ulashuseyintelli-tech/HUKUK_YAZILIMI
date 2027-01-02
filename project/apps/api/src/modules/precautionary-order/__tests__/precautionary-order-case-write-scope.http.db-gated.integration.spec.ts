@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { PrecautionaryOrderModule } from "../precautionary-order.module";
 
@@ -70,6 +71,8 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     await db.$connect();
     app = await buildScopeApp(() => db, [PrecautionaryOrderModule]);
     w = await createScopeWorld(db, "ihtiyati");
+    // Kalıcı silme büronun bütün müvekkillerinin mali iznini ister (soru 68-B): kararı ve masrafı silen kişi izinlidir, ötekiler izinsizdir.
+    await bindScopeWorldClients(db, w, [w.u.nobody]);
   });
 
   afterAll(async () => {
@@ -90,6 +93,8 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
     expect([created.status, created.body.caseId]).toEqual([201, w.c.c6]);
     const id = created.body.id as string;
     expect((await run(w.u.nobody, ORDER_OPS[0], id)).body.notes).toBe("değişti");
+    const refused = await run(w.u.link, ORDER_OPS[5], id); // mali izni olmayan kişi silemez
+    expect([refused.status, refused.body.code]).toEqual([403, "PERMANENT_DELETE_FINANCE_SCOPE_DENIED"]);
     const cost = await send(w.u.nobody, "post", `${ORDERS}/${id}/costs`, { costType: "POSTA", amount: 4, isClaimedInEnforcement: false });
     expect(cost.status).toBe(201);
     expect((await run(w.u.nobody, COST_OPS[0], cost.body.id)).status).toBe(200);
@@ -110,6 +115,73 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
       expect([caseId, res.status, res.body.message]).toEqual([caseId, 400, "İhtiyati haciz kararı için dosya seçilmelidir."]);
     }
     expect(await footprint()).toEqual(before);
+  });
+
+  it("masraf ekleme: tutar yazılmamış / sayı değil / sütuna sığmıyor ya da talep işareti evet / hayır değilse 400 ve açık ileti; hiçbir satır oluşmaz", async () => {
+    flag.off();
+    const { order } = await seed("gecersiz-ekleme", w.c.c4);
+    const before = await footprint();
+    const post = (body: object) => send(w.u.link, "post", `${ORDERS}/${order}/costs`, { costType: "POSTA", ...body });
+    for (const isClaimedInEnforcement of [undefined, false]) {
+      for (const amount of [undefined, null, "", "abc", "9,5", true, {}, [9], 1e13, 9999999999999.999, "9999999999999.995"]) {
+        const res = await post({ amount, isClaimedInEnforcement });
+        expect([amount, res.status, res.body.message]).toEqual([amount, 400, "Masraf tutarı geçerli bir sayı olmalıdır."]);
+      }
+    }
+    for (const isClaimedInEnforcement of [null, "false", "", 0]) {
+      const res = await post({ amount: 7.43, isClaimedInEnforcement });
+      expect([isClaimedInEnforcement, res.status, res.body.message]).toEqual([isClaimedInEnforcement, 400, "Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir."]);
+    }
+    expect(await footprint()).toEqual(before);
+    const added = await post({ amount: "7.43", isClaimedInEnforcement: false });
+    expect([added.status, Number(added.body.amount)]).toEqual([201, 7.43]);
+  });
+
+  it("masraf güncelleme: tutar sayı, talep işareti evet / hayır değilse 400 ve açık ileti; hiçbir satır değişmez", async () => {
+    flag.off();
+    const { cost } = await seed("gecersiz", w.c.c4);
+    const before = await footprint();
+    const put = (body: object) => send(w.u.link, "put", `${ORDERS}/costs/${cost}`, body);
+    for (const amount of [null, "", "abc", "9,5", true, {}, [9], 1e13, 9999999999999.999, "9999999999999.995"]) {
+      const res = await put({ amount });
+      expect([amount, res.status, res.body.message]).toEqual([amount, 400, "Masraf tutarı geçerli bir sayı olmalıdır."]);
+    }
+    for (const isClaimedInEnforcement of [null, "false", "", 0]) {
+      const res = await put({ isClaimedInEnforcement });
+      expect([isClaimedInEnforcement, res.status, res.body.message]).toEqual([isClaimedInEnforcement, 400, "Masrafın takipte istenip istenmediği evet ya da hayır olarak belirtilmelidir."]);
+    }
+    expect(await footprint()).toEqual(before);
+    expect((await put({ amount: 7.43, isClaimedInEnforcement: false })).status).toBe(200);
+    expect(Number((await db.precautionaryCost.findUniqueOrThrow({ where: { id: cost } })).amount)).toBe(7.43);
+  });
+
+  it("masraf ekleme ve güncelleme: para birimi, tür, açıklama ya da etiket bozuksa 400 ve nedeni; hiçbir satır değişmez, geçerli istek yazılır", async () => {
+    flag.off();
+    const { order, cost } = await seed("gecersiz-alan", w.c.c4);
+    const before = await footprint();
+    const post = (body: object) => send(w.u.link, "post", `${ORDERS}/${order}/costs`, { costType: "POSTA", amount: 7.43, isClaimedInEnforcement: false, ...body });
+    const put = (body: object) => send(w.u.link, "put", `${ORDERS}/costs/${cost}`, body);
+    const CURRENCY = "Masrafın para birimi üç harfli kod olmalıdır (örneğin TRY).";
+    const UNSUPPORTED = "Masrafın para birimi TRY, USD, EUR, GBP ya da CHF olmalıdır.";
+    const TYPE = "Masraf türü geçerli değil.";
+    const TEXT = "Masrafın açıklaması ve etiketi metin olmalıdır.";
+    const broken: Array<[object, string]> = [
+      ...[5, true, {}, ["TRY"], "TL", "TRYY", "try", "Try"].map((currency): [object, string] => [{ currency }, CURRENCY]),
+      ...["ZZZ", "JPY"].map((currency): [object, string] => [{ currency }, UNSUPPORTED]),
+      ...["YOK", 5, {}].map((costType): [object, string] => [{ costType }, TYPE]),
+      ...[5, {}, ["a"]].flatMap((text): Array<[object, string]> => [[{ description: text }, TEXT], [{ label: text }, TEXT]]),
+    ];
+    const seen: unknown[] = [];
+    for (const [body] of broken) for (const res of [await post(body), await put(body)]) seen.push([body, res.status, res.body.message]);
+    expect(seen).toEqual(broken.flatMap(([body, message]) => [[body, 400, message], [body, 400, message]]));
+    // Takipte istenen masraf: alacak kalemi yazılmadan aynı ret
+    for (const [currency, message] of [[5, CURRENCY], ["try", CURRENCY], ["ZZZ", UNSUPPORTED]]) {
+      const res = await post({ currency, isClaimedInEnforcement: undefined });
+      expect([currency, res.status, res.body.message]).toEqual([currency, 400, message]);
+    }
+    expect(await footprint()).toEqual(before);
+    for (const currency of [undefined, null, "", "TRY"]) expect([currency, (await post({ currency })).body.currency]).toEqual([currency, "TRY"]);
+    expect((await put({ currency: "USD", costType: "DIGER", description: null, label: null })).body).toMatchObject({ currency: "USD", costType: "DIGER", label: null });
   });
 
   describe("bayrak AÇIK — yazım dosya kapsamı ister", () => {
@@ -151,8 +223,11 @@ describeDb("K-EK-09 — ihtiyati haciz kararı ve masrafı yazım uçları dosya
         // Takipte istenen masrafın alacak kalemi AYNI dosyada doğar.
         expect(await db.claimItem.findMany({ where: { sourceProcessId: id }, select: { caseId: true } })).toEqual([{ caseId: w.c[k] }]);
         const statuses = [];
-        for (const res of [await run(actor, ORDER_OPS[0], id), await run(actor, ORDER_OPS[1], id), await run(actor, ORDER_OPS[2], id), await run(actor, COST_OPS[0], cost.body.id)]) statuses.push(res.status);
+        for (const res of [await run(actor, ORDER_OPS[0], id), await run(actor, ORDER_OPS[1], id), await run(actor, ORDER_OPS[2], id), await send(actor, "put", `${ORDERS}/costs/${cost.body.id}`, { description: "değişti" })]) statuses.push(res.status);
         expect([k, statuses]).toEqual([k, [200, 201, 201, 200]]);
+        // Takipte istenen masrafın tutarı alacak kaleminden ayrı değişmez (U-MALI-3)
+        const amount = await run(actor, COST_OPS[0], cost.body.id);
+        expect([k, amount.status, amount.body.code]).toEqual([k, 409, "PRECAUTIONARY_COST_CLAIM_MISMATCH"]);
       }
     });
 

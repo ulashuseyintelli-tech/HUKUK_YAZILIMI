@@ -7,6 +7,7 @@
  */
 
 import { TemplateEngineService } from '../template-engine.service';
+import { sentetikOran } from './sentetik-oran';
 
 describe('TemplateEngineService.getCaseData — ClaimItem itemType guard (G1)', () => {
   function buildService(opts: { dues?: any[]; claimItems?: any[]; principalAmount?: number }) {
@@ -40,8 +41,8 @@ describe('TemplateEngineService.getCaseData — ClaimItem itemType guard (G1)', 
         })),
       },
     };
-    const feeEngine: any = { getInterestRate: () => 0 };
-    return new TemplateEngineService(prisma, feeEngine);
+    const rateProvider = sentetikOran();
+    return new TemplateEngineService(prisma, rateProvider);
   }
 
   it('ClaimItem (itemType) → principal/interest/fees doğru ayrışır (yığılmaz)', async () => {

@@ -6,7 +6,10 @@
  *   INVARIANT (CaseInstrument zorunlulukları gevşemez; eksikse sessiz create YOK → null).
  */
 
+import 'reflect-metadata';
 import { InstrumentType, ClaimItemType } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import {
   mapOcrInstrumentTypeToCaseInstrumentType,
   resolveCaseInstrumentType,
@@ -15,7 +18,7 @@ import {
   buildEndorsersJson,
   buildInstrumentPrincipalClaimItemData,
 } from '../ocr-instrument-to-case-instrument.mapper';
-import { CaseInstrumentInputDto, OcrInstrumentInputType, Currency } from '../dto/case.dto';
+import { CaseInstrumentInputDto, CreateCaseDto, DueDto, OcrInstrumentInputType, Currency } from '../dto/case.dto';
 
 const input = (over: Partial<CaseInstrumentInputDto>): CaseInstrumentInputDto =>
   ({
@@ -26,6 +29,34 @@ const input = (over: Partial<CaseInstrumentInputDto>): CaseInstrumentInputDto =>
     currency: Currency.TRY,
     ...over,
   } as CaseInstrumentInputDto);
+
+describe('Z-3 — evrak günü: /case-instruments ile aynı kural', () => {
+  const BAD = ['2026', '2026-01', '20260115', '2026-W03', '2026-015', '2026-02-30', '12026-01-01', '1', ''];
+  const errors = (type: new () => object, field: string, value: unknown) =>
+    validateSync(plainToInstance(type, { [field]: value })).filter((error) => error.property === field).length;
+
+  it.each<[string, new () => object, string]>([
+    ['düzenleme günü', CaseInstrumentInputDto, 'issueDate'], ['vade', CaseInstrumentInputDto, 'dueDate'], ['ibraz günü', CaseInstrumentInputDto, 'presentmentDate'],
+    ['karşılıksız günü', CaseInstrumentInputDto, 'bounceDate'], ['alacak kaleminin vadesi', DueDto, 'dueDate'], ['faiz başlangıcı', DueDto, 'interestStartDate'],
+    ['takip günü', CreateCaseDto, 'startDate'],
+  ])('%s: eksik ya da olmayan gün reddedilir, tam gün geçer', (_ad, type, field) => {
+    const body = (value: string) => (field === 'bounceDate' ? { isBounced: true, bounceDate: value } : { [field]: value });
+    const refused = (value: string) => validateSync(plainToInstance(type, body(value))).some((error) => error.property === field);
+    expect(BAD.filter((value) => !refused(value))).toEqual([]);
+    for (const day of ['2026-01-15', '2026-01-15T00:00:00.000Z', '2026-01-15T10:00:00+03:00']) expect([day, refused(day)]).toEqual([day, false]);
+    expect(errors(type, field, 20260115)).toBe(1);
+  });
+
+  it('saatli gün Türkiye takvimindeki güne yazılır (evrak ve bağlı alacak kalemi)', () => {
+    const late = input({ type: OcrInstrumentInputType.SENET, issueDate: '2026-01-01T23:30:00Z', dueDate: '2026-01-31T21:00:00Z' });
+    const day = (value: unknown) => (value as Date).toISOString();
+    const data = buildCaseInstrumentData('t', 'c', late, InstrumentType.SENET);
+    expect([day(data.issueDate), day(data.maturityDate)]).toEqual(['2026-01-02T00:00:00.000Z', '2026-02-01T00:00:00.000Z']);
+    expect(day(buildInstrumentPrincipalClaimItemData('t', 'c', 'i', late).dueDate)).toBe('2026-02-01T00:00:00.000Z');
+    const bounced = buildCaseInstrumentData('t', 'c', input({ isBounced: true, bounceDate: '2026-01-01T23:30:00Z' }), InstrumentType.CEK);
+    expect(day(bounced.bounceDate)).toBe('2026-01-02T00:00:00.000Z');
+  });
+});
 
 describe('mapOcrInstrumentTypeToCaseInstrumentType (D4)', () => {
   const expected: Array<[OcrInstrumentInputType, InstrumentType | null]> = [
@@ -131,10 +162,41 @@ describe('buildCaseInstrumentData', () => {
     expect(data.issueDate).toEqual(new Date('2026-01-10'));
   });
 
-  it('K2 tarih: CEK → presentmentDate (maturityDate null)', () => {
-    const data = buildCaseInstrumentData('t1', 'c1', input({ type: OcrInstrumentInputType.CEK, dueDate: '2026-03-01' }), InstrumentType.CEK);
-    expect(data.presentmentDate).toEqual(new Date('2026-03-01'));
-    expect(data.maturityDate).toBeNull();
+  // S41: çekin ibraz günü vadeden kopyalanmaz; yalnız ayrı alandan ve dayanağıyla yazılır
+  const dayanak = 'Çekin arkasındaki banka şerhi (sentetik)';
+  it('S41: çekte dueDate ibraz günü sayılmaz; gün boş kalır, vade de yazılmaz', () => {
+    const cek = input({ type: OcrInstrumentInputType.CEK, dueDate: '2026-03-01' });
+    const data = buildCaseInstrumentData('t1', 'c1', cek, InstrumentType.CEK);
+    expect([data.presentmentDate, data.presentmentDateSource, data.maturityDate]).toEqual([null, null, null]);
+    expect(buildInstrumentPrincipalClaimItemData('t1', 'c1', 'i1', cek).dueDate).toBeNull();
+    // İleri tarihli vade ibraz günü olmadığı için açılışı da durdurmaz
+    expect(caseInstrumentRejectionReason(input({ type: OcrInstrumentInputType.CEK, dueDate: '2099-01-01' }), '2026-03-01')).toBeNull();
+  });
+
+  it('S41: dayanağıyla yazılan ibraz günü kayda ve kaleme geçer', () => {
+    const cek = input({ type: OcrInstrumentInputType.CEK, presentmentDate: '2026-03-01', presentmentSource: ` ${dayanak} ` });
+    const data = buildCaseInstrumentData('t1', 'c1', cek, InstrumentType.CEK);
+    expect([data.presentmentDate, data.presentmentDateSource, data.maturityDate]).toEqual([new Date('2026-03-01'), dayanak, null]);
+    expect(buildInstrumentPrincipalClaimItemData('t1', 'c1', 'i1', cek).dueDate).toEqual(new Date('2026-03-01'));
+  });
+
+  it('S41: dayanaksız, geçersiz, ileri ya da çek olmayan kayda yazılmış ibraz günü kabul edilmez', () => {
+    const at = (extra: Record<string, unknown>) => caseInstrumentRejectionReason(input({ type: OcrInstrumentInputType.CEK, ...extra } as any), '2026-03-01');
+    expect(at({ presentmentDate: '2026-03-01' })).toBe('PRESENTMENT_SOURCE_MISSING');
+    expect(at({ presentmentDate: '2026-03-01', presentmentSource: ' a ' })).toBe('PRESENTMENT_SOURCE_MISSING');
+    expect(at({ presentmentSource: dayanak })).toBe('PRESENTMENT_DAY_MISSING');
+    expect(at({ presentmentDate: '2026-03-02', presentmentSource: dayanak })).toBe('PRESENTMENT_DAY_IN_FUTURE');
+    expect(at({ presentmentDate: '2026-03-01', presentmentSource: dayanak })).toBeNull();
+    expect(at({ type: OcrInstrumentInputType.SENET, presentmentDate: '2026-03-01', presentmentSource: dayanak })).toBe('PRESENTMENT_ONLY_FOR_CHECK');
+    expect(at({ type: OcrInstrumentInputType.SENET, dueDate: '2026-03-02' })).toBeNull();
+  });
+
+  it('ibraz günü saatli ya da olağan dışı yazılsa da Türkiye takvimindeki gün denetlenir ve o gün yazılır', () => {
+    const cek = (presentmentDate: string) => input({ type: OcrInstrumentInputType.CEK, presentmentDate, presentmentSource: dayanak });
+    for (const ileri of ['2026-03-01T23:30:00-05:00', '2026-03-01T22:30:00.000Z']) expect([ileri, caseInstrumentRejectionReason(cek(ileri), '2026-03-01')]).toEqual([ileri, 'PRESENTMENT_DAY_IN_FUTURE']);
+    for (const olmayan of ['2026-02-30', '+2099-01-01']) expect([olmayan, caseInstrumentRejectionReason(cek(olmayan), '2026-03-01')]).toEqual([olmayan, 'PRESENTMENT_DAY_INVALID']);
+    expect(caseInstrumentRejectionReason(cek('2026-02-28T22:30:00.000Z'), '2026-03-01')).toBeNull();
+    expect(buildCaseInstrumentData('t1', 'c1', cek('2026-02-28T22:30:00.000Z'), InstrumentType.CEK).presentmentDate).toEqual(new Date('2026-03-01'));
   });
 
   it('K2 tarih: SENET → maturityDate (presentmentDate null)', () => {

@@ -28,6 +28,7 @@ import { PortalService } from '../portal.service';
 import { PortalController } from '../portal.controller';
 import { PortalAuthGuard } from '../portal-auth.guard';
 import { PORTAL_PASSWORD_MIN_LENGTH } from '../dto/portal-password.dto';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-8 — portal kimlik: pasif müvekkil OKUMA ANI kapısı (tercih 9) + ilk portal şifresi asgari uzunluk (tercih 10).
@@ -134,6 +135,7 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
     caseId = (await db.case.create({ data: { tenantId: tenant, clientId, type: 'GENERAL_EXECUTION', fileNumber: randomUUID() } })).id;
     caseClientId = (await db.caseClient.create({ data: { caseId, clientId } })).id;
     partner = await actor('USER', 'PARTNER'); ordinary = await actor('ADMIN', 'LAWYER');
+    await grantClientFinance(db, tenant, partner, clientId); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
     portalId = (await db.clientPortalUser.create({ data: { clientId, email, passwordHash: await bcrypt.hash(PASSWORD, 4), resetToken: RESET_HASH, resetTokenExp: new Date(Date.now() + 3_600_000) } })).id;
     await db.client.update({ where: { id: clientId }, data: { portalUserId: portalId } });
     // Etkilenmemesi gereken komşular: aynı kiracıda başka AKTİF müvekkil + başka kiracıda AKTİF müvekkil.
@@ -494,6 +496,7 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
     beforeEach(async () => {
       freshEmail = `${randomUUID()}@portal-pr8.test`;
       freshClientId = (await db.client.create({ data: { tenantId: tenant, type: 'PERSON', name: 'Sentetik PR8 yeni', displayName: 'Sentetik PR8 yeni' } })).id;
+      await grantClientFinance(db, tenant, partner, freshClientId);
     });
     const create = (password: unknown, who = partner, id = freshClientId, address = freshEmail) => office('post', '/portal/admin/create-user', who, { clientId: id, email: address, password });
     const SHORT = 'Abc1234'; // 7 karakter
@@ -569,6 +572,7 @@ dbDescribe('F09 R03 PR-8 — pasif müvekkil okuma anı kapısı + ilk şifre as
     beforeEach(async () => {
       freshEmail = `${randomUUID()}@portal-pr8.test`;
       freshClientId = (await db.client.create({ data: { tenantId: tenant, type: 'PERSON', name: 'Sentetik a2 yeni', displayName: 'Sentetik a2 yeni' } })).id;
+      await grantClientFinance(db, tenant, partner, freshClientId);
     });
     const create = (address: unknown, who = partner, id = freshClientId, password = MINIMAL) => office('post', '/portal/admin/create-user', who, { clientId: id, email: address, password });
     const expectMaskRejection = (body: any, masked: string) => {

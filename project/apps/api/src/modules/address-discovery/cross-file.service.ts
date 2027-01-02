@@ -195,6 +195,7 @@ export class CrossFileService {
               include: {
                 case: { select: { id: true, fileNumber: true } },
               },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               take: 1,
             },
           },
@@ -243,7 +244,7 @@ export class CrossFileService {
         fullText: address.fullText || undefined,
         source: address.source,
         verified: address.verified,
-        ...addressVerificationFields(address),
+        ...addressVerificationFields(address, address.debtor.type),
         confidenceScore: address.confidenceScore || undefined,
         fromCaseId: fromCase.id,
         fromCaseFileNumber: fromCase.fileNumber,

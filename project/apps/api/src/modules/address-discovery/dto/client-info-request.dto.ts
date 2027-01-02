@@ -1,5 +1,6 @@
 import { IsString, IsOptional, IsEmail, IsEnum, IsBoolean, IsArray, ArrayNotEmpty, IsDateString, IsInt, Min } from 'class-validator';
 import { ClientInfoRequestStatus, ClientIntakeFieldCategory } from '@prisma/client';
+import { IsIsoCalendarDayAsWritten } from '../../../common/calendar-day.validator';
 
 export class CreateClientInfoRequestDto {
   @IsString()
@@ -48,7 +49,7 @@ export class CreateClientInfoRequestDto {
 
   /** Baglanti son gecerlilik tarihi (ISO). Verilmezse intake sozlesmesinin varsayilani (suresiz). */
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDayAsWritten() @IsDateString()
   intakeExpiresAt?: string;
 
   /** Azami kullanim (intake sozlesmesi varsayilani 1). */

@@ -1,12 +1,14 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { PrismaService } from '@/prisma/prisma.service';
+import { clientEmailRecipient } from '../client-notification/client-email-recipient';
 import { ClientNotificationService } from '@/modules/client-notification/client-notification.service';
-import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { assertAdvanceCovers, lockCaseAdvance } from './advance-sufficiency';
-import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, writeOwnerFrom } from './balance-ledger-owner';
-import { isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
+import { assertAdvanceActor, recordWriteOwner, replayOwnerMatches, resolveWriteOwner, spendOwnerFrom } from './balance-ledger-owner';
+import { readCaseAdvance } from './case-advance-reader';
+import { claimsUnverifiedRecord, isSystemRecordSource, loadCaseOwnership } from '@/modules/client-statement/client-statement-case-ownership';
 import {
   AccountingJournalWriterService,
   buildAccountingJournal,
@@ -94,9 +96,10 @@ export interface PostExpenseActualResult {
   ledgerId: string;
   newBalance: number;
   notification:
-    | { outcome: 'QUEUED_AND_DISPATCHED'; notificationId: string; dispatchStatus: string }
-    | { outcome: 'QUEUED'; notificationId: string }
-    | { outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' }
+    /** Müvekkile hazırlandı; sorumlu avukatın onayını bekler, kendiliğinden gönderilmez (S12, S34-A). */
+    | { outcome: 'PREPARED_NOT_SENT'; notificationId: string }
+    /** Masraf yazıldı; masrafın müvekkili pasif ya da e-posta adresi yok (S12). */
+    | { outcome: 'NOT_PREPARED'; reason: 'CLIENT_INACTIVE' | 'RECIPIENT_MISSING' }
     | { outcome: 'ALREADY_POSTED_NO_NEW_INTENT' };
 }
 
@@ -138,7 +141,6 @@ export class CaseBalanceService {
     // @Optional: mevcut unit testler `new CaseBalanceService(prisma)` ile kurulabilir kalır;
     // postExpenseActual bu bağımlılıklar olmadan çağrılırsa açıkça reddeder (fail-closed).
     @Optional() private readonly clientNotification?: ClientNotificationService,
-    @Optional() private readonly notificationDispatcher?: NotificationDispatcherService,
   ) {}
 
   /**
@@ -256,6 +258,30 @@ export class CaseBalanceService {
   }
 
   /**
+   * Harcamanın müvekkili ve yeterlilik denetimi (karar 20 ve soru 11-B; K2-A, A4). Ortak dosyada bakiye ile hareketler hesap satırı
+   * kilitliyken YENİDEN okunur: masraf ödemesi avans kilidini değil yalnız bu satırı tutar, yarım görülen ödeme sahibi belirsiz açık
+   * sayılırdı. Kilit kipi ödeme geri almanınkiyle aynıdır. `floor`: koşullu düşümün alt sınırı.
+   */
+  /// <remarks>
+  /// Çağrıldığı yerler:
+  /// - CaseBalanceService.debit(), postExpenseActual()
+  /// </remarks>
+  private async assertSpendable(
+    tx: Prisma.TransactionClient, tenantId: string, caseId: string, balance: { id: string; balance: Prisma.Decimal; currency: string }, dto: { amount: number; clientId?: string },
+  ) {
+    let account: { balance: Prisma.Decimal; currency: string } = balance;
+    let ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
+    let owner = spendOwnerFrom(ownership, dto.clientId);
+    if (owner.clientId && ownership?.hasOtherClient(owner.clientId)) {
+      const current = await readCaseAdvance(tx, { tenantId, caseId, lock: true });
+      account = current.account ?? balance;
+      ownership = current.ownership;
+      owner = spendOwnerFrom(ownership, dto.clientId);
+    }
+    return { ownership, owner, floor: assertAdvanceCovers(ownership, owner.clientId, account, dto.amount) };
+  }
+
+  /**
    * Dosya bakiyesini getir (SALT OKUNUR — satır oluşturmaz).
    *
    * Satır VARSA yanıt eskisi gibidir (+ `exists: true`). Satır YOKSA `exists: false` ve değer alanları `null`'dır:
@@ -264,7 +290,6 @@ export class CaseBalanceService {
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - CaseBalanceController.getBalance() → GET /cases/:caseId/balance (web: Müvekkil Muhasebesi avans kartı, BalanceWidget)
-  /// - StageTriggerService.handleUyapPrepare() → UYAP hazırlığında avans yeterlilik karşılaştırması (yokluk = kullanılabilir avans yok)
   /// </remarks>
   async getBalance(tenantId: string, caseId: string) {
     const balance = await this.findExistingBalance(tenantId, caseId, this.prisma, limited);
@@ -354,7 +379,7 @@ export class CaseBalanceService {
   async credit(tenantId: string, caseId: string, dto: CreditBalanceDto, userId: string, context?: ExpensePaymentCreditContext | ExpenseRequestCreditContext, directIdempotencyKey?: string) {
     let directPostingKey: string | undefined;
     if (!context) {
-      this.validateDirectInput(dto);
+      this.validateDirectInput('CREDIT', dto);
       if (typeof directIdempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{1,96}$/.test(directIdempotencyKey)) {
         throw new BadRequestException({ code: 'ADVANCE_CREDIT_KEY_REQUIRED', message: 'Geçerli Idempotency-Key zorunludur.' });
       }
@@ -366,6 +391,7 @@ export class CaseBalanceService {
     }
     const writeCredit = async (tx: Prisma.TransactionClient) => {
       if (!context) {
+        await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // soru 17 (B): kilit altında yeniden okunur
         await assertAdvanceActor(tx, tenantId, userId);
         const keyLock = `advance-credit-key|${tenantId}|${directPostingKey}`;
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${keyLock}, 0))`;
@@ -434,7 +460,7 @@ export class CaseBalanceService {
   ///   isteğe bağlı Idempotency-Key başlığı beşinci parametre olarak gelir)
   /// </remarks>
   async debit(tenantId: string, caseId: string, dto: DebitBalanceDto, userId: string, directIdempotencyKey?: string) {
-    this.validateDirectInput(dto);
+    this.validateDirectInput('DEBIT', dto);
     // Anahtar İSTEĞE BAĞLIDIR: verilmezse (undefined) eski anahtarsız düşüm aynen sürer. Verilirse doğrudan
     // kredi anahtarıyla aynı sözleşme uygulanır (biçim, büro kapsamı, içerik karşılaştırması).
     let directPostingKey: string | undefined;
@@ -447,6 +473,7 @@ export class CaseBalanceService {
     const currency = this.requireAdvanceCurrency(dto.currency);
     // Transaction ile güncelle
     const result = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // soru 17 (B): kilit altında yeniden okunur
       await assertAdvanceActor(tx, tenantId, userId);
       if (directPostingKey) {
         // Kilit sırası kredi ile aynı: önce anahtar kilidi, sonra dosya para birimi kilidi.
@@ -470,9 +497,7 @@ export class CaseBalanceService {
           return { balance, ledger: existing, lowThreshold: balance.lowThreshold };
         }
       }
-      const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
-      const owner = writeOwnerFrom(ownership, dto.clientId); // K2-A
-      assertAdvanceCovers(ownership, owner?.clientId ?? null, balance, dto.amount); // karar 20
+      const { owner, floor } = await this.assertSpendable(tx, tenantId, caseId, balance, dto);
       // Ledger kaydı oluştur (negatif tutar)
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -494,7 +519,7 @@ export class CaseBalanceService {
       // The H07 advisory lock is preserved; the conditional write is the last defence against a writer
       // that does not take it (an older build, a direct row change).
       const changed = await tx.caseBalance.updateMany({
-        where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
+        where: { id: balance.id, tenantId, currency, balance: { gte: floor } },
         data: {
           balance: { decrement: dto.amount },
         },
@@ -516,7 +541,7 @@ export class CaseBalanceService {
     };
   }
 
-  private validateDirectInput(dto: CreditBalanceDto | DebitBalanceDto): void {
+  private validateDirectInput(type: 'CREDIT' | 'DEBIT', dto: CreditBalanceDto | DebitBalanceDto): void {
     if (!Number.isFinite(dto?.amount) || dto.amount <= 0 || new Prisma.Decimal(dto.amount).decimalPlaces() > 2
       || new Prisma.Decimal(dto.amount).gt('9999999999999.99') || typeof dto.source !== 'string' || !dto.source.trim()
       || (dto.sourceId !== undefined && typeof dto.sourceId !== 'string')
@@ -532,6 +557,13 @@ export class CaseBalanceService {
         message: 'Sistemin ürettiği ödeme, masraf talebi, dağıtım ya da gerçekleşen masraf kaynağı doğrudan kullanılamaz.',
       });
     }
+    // S10: ekstre dolu kayıt numarasını doğrulanması gereken bir iddia sayar; doğrulayamayacağı satır burada yazılmaz, yoksa ekstre durur.
+    if (claimsUnverifiedRecord(type, dto.source, dto.sourceId)) {
+      throw new BadRequestException({
+        code: 'ADVANCE_SOURCE_ID_UNSUPPORTED',
+        message: 'Elle yazılan avans hareketi kayıt numarası ya da sistem kaydı adı taşıyamaz. Dekont ya da belge numarasını açıklama alanına yazın. Kayıt yapılmadı.',
+      });
+    }
   }
 
   /**
@@ -541,12 +573,9 @@ export class CaseBalanceService {
    * - Ledger satırı yazım anında DURABLE + TYPED sınıflandırılır (entryKind=EXPENSE_ACTUAL);
    *   haciz/operasyon/manuel/reversal DEBIT'leri bu değeri ASLA almaz.
    * - Posting idempotency: (tenantId, postingKey) advisory lock + DB unique → EN FAZLA 1 ledger satırı.
-   * - Finansal kayıt + QUEUED notification delivery-intent AYNI transaction'da kalıcılaşır (outcome-4);
-   *   provider çağrısı COMMIT SONRASI yapılır (outcome-5); mail başarısızlığı POSTED kaydı
-   *   rollback ETMEZ (outcome-6) — dispatch best-effort'tur ve asla throw ile yayılmaz.
-   * - Alıcı: dosyanın KESİN TEK creditor müvekkili (CaseClient ∪ Case.clientId aday kümesi tam 1
-   *   farklı müvekkile inerse); belirsizse GÖNDERİM YOK (broadcast yasak) — posting yine POSTED olur.
-   *   Çok müvekkilli dosyada masrafın seçilen müvekkiline (K2-A) bildirim gönderilmesi ayrı karardır; burada başlatılmaz.
+   * - Finansal kayıt + QUEUED notification delivery-intent AYNI transaction'da kalıcılaşır (outcome-4); buradan hiçbir ileti gönderilmez.
+   * - İleti masrafın deftere yazılan müvekkiline hazırlanır ve tek müvekkilli dosyada da sorumlu avukatın onayını bekler
+   *   (HeldClientMessageService; soru 15-A, S34-A).
    * - ExpenseRequest RECEIVED/PAID bu komuta DÖNÜŞTÜRÜLMEZ (onlar müvekkil ödemesi = CREDIT).
    *
    * <remarks>
@@ -560,7 +589,7 @@ export class CaseBalanceService {
     dto: PostExpenseActualDto,
     userId: string,
   ): Promise<PostExpenseActualResult> {
-    if (!this.clientNotification || !this.notificationDispatcher) {
+    if (!this.clientNotification) {
       throw new ConflictException('postExpenseActual: notification bağımlılıkları yapılandırılmamış');
     }
     if (!Number.isFinite(dto.amount) || dto.amount <= 0) {
@@ -576,65 +605,42 @@ export class CaseBalanceService {
 
     const currency = this.requireAdvanceCurrency(dto.currency);
 
-    // Dosya + KESİN creditor müvekkil çözümü (tek source-of-truth aday kümesi; belirsiz → gönderim yok).
     const caseRow = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       select: {
         id: true,
-        clientId: true,
         fileNumber: true,
         executionFileNumber: true,
-        caseClients: { select: { clientId: true } },
       },
     });
     if (!caseRow) {
       throw new NotFoundException('Dava bulunamadı');
     }
-    const candidateClientIds = new Set<string>(caseRow.caseClients.map((cc) => cc.clientId));
-    if (caseRow.clientId) candidateClientIds.add(caseRow.clientId);
-    const recipientClientId = candidateClientIds.size === 1 ? [...candidateClientIds][0] : null;
-
-    // Bildirim token'ları (POL-4: yalnız insan-okur alanlar; raw iç ID YOK; tr-TR biçim).
-    let tokens: Record<string, string> | null = null;
-    if (recipientClientId) {
-      const [client, office] = await Promise.all([
-        this.prisma.client.findFirst({ where: { id: recipientClientId, tenantId }, select: { displayName: true, name: true } }),
-        this.prisma.office.findFirst({ where: { tenantId }, select: { name: true, phone: true } }),
-      ]);
-      tokens = {
-        clientName: client?.displayName || client?.name || 'Müvekkil',
-        caseFileNumber: caseRow.fileNumber ?? '',
-        executionFileNumber: caseRow.executionFileNumber ?? '',
-        expenseDate: new Date().toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' }),
-        description: dto.description || 'Gerçekleşen masraf',
-        amount: dto.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-        currency: currency === 'TRY' ? 'TL' : currency,
-        officeName: office?.name ?? '',
-        officePhone: office?.phone ?? '',
-      };
-    }
+    const office = await this.prisma.office.findFirst({ where: { tenantId }, select: { name: true, phone: true } });
 
     const lockKeyText = `expense-actual-post|${tenantId}|${dto.postingKey}`;
     const txResult = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // soru 17 (B): kilit altında yeniden okunur
       const balance = await this.resolveCurrencyBalance(tx, tenantId, caseId, currency, false);
       // Aynı (tenant, postingKey) posting'leri serileştir; DB unique constraint son savunma hattıdır.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyText}, 0))`;
 
       const existing = await tx.balanceLedger.findFirst({
         where: { tenantId, postingKey: dto.postingKey },
-        select: { id: true },
+        select: { id: true, caseBalanceId: true, type: true, currency: true, entryKind: true, amount: true, description: true },
       });
       if (existing) {
-        if (!(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
-          throw new ConflictException({ code: 'EXPENSE_ACTUAL_KEY_CONFLICT', message: 'Aynı masraf anahtarı başka müvekkil için kullanılamaz.' });
+        // Avans ve elle borçla aynı karşılaştırma: içeriği farklı istek "zaten işlendi" sayılsaydı yeni masraf sessizce yazılmazdı.
+        if (existing.caseBalanceId !== balance.id || existing.type !== 'DEBIT' || existing.currency !== currency
+          || existing.entryKind !== 'EXPENSE_ACTUAL' || !new Prisma.Decimal(existing.amount).eq(new Prisma.Decimal(dto.amount).neg())
+          || existing.description !== (dto.description || 'Gerçekleşen masraf') || !(await replayOwnerMatches(tx, existing.id, dto.clientId))) {
+          throw new ConflictException({ code: 'EXPENSE_ACTUAL_KEY_CONFLICT', message: 'Aynı masraf anahtarı farklı içerikle kullanılamaz. Kayıt yapılmadı.' });
         }
         // İdempotent replay: ikinci ledger/intent/mail YOK (outcome: en fazla 1). Mevcut intent'e
         // DOKUNULMAZ (QUEUED ise drain işler; PENDING/SENT/FAILED durumları korunur).
         return { alreadyPosted: true as const, ledgerId: existing.id, intentId: null, newBalance: Number(balance.balance) };
       }
-      const ownership = await loadCaseOwnership(tx, { tenantId, caseId, caseBalanceId: balance.id });
-      const owner = writeOwnerFrom(ownership, dto.clientId); // K2-A
-      assertAdvanceCovers(ownership, owner?.clientId ?? null, balance, dto.amount); // karar 20
+      const { owner, floor } = await this.assertSpendable(tx, tenantId, caseId, balance, dto);
 
       const ledger = await tx.balanceLedger.create({
         data: {
@@ -655,9 +661,9 @@ export class CaseBalanceService {
 
       // Koşullu düşüm (debit() ile birebir): dosyanın avans kilidini almayan bir yazar (eski derleme, doğrudan
       // satır değişikliği) okuma ile yazım arasında bakiyeyi düşürdüyse koşul güncel satırda tutmaz; işlem tamamen
-      // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz) ve bakiye eksiye inmez.
+      // geri alınır (defter satırı, yevmiye, gönderim niyeti yazılmaz).
       const changed = await tx.caseBalance.updateMany({
-        where: { id: balance.id, tenantId, currency, balance: { gte: dto.amount } },
+        where: { id: balance.id, tenantId, currency, balance: { gte: floor } },
         data: { balance: { decrement: dto.amount } },
       });
       if (changed.count !== 1) throw new BadRequestException('Yetersiz bakiye veya işlem sırasında bakiye değişti.');
@@ -670,23 +676,41 @@ export class CaseBalanceService {
       }
 
       // QUEUED delivery-intent AYNI TX'te (outcome-4). Render YOK; provider YOK.
+      // Alıcı ayrıca aranmaz: masrafın deftere yazılan sahibidir (S12, talimat tercihi 26.12.2026).
+      const client = await tx.client.findFirstOrThrow({
+        where: { id: owner.clientId, tenantId },
+        select: { displayName: true, name: true, email: true, isActive: true, contacts: { select: { type: true, isPrimary: true, value: true } } },
+      });
+      const notPrepared = client.isActive === false ? ('CLIENT_INACTIVE' as const) : clientEmailRecipient(client) ? null : ('RECIPIENT_MISSING' as const);
       let intentId: string | null = null;
-      if (recipientClientId && tokens) {
+      if (!notPrepared) {
+        // Bildirim token'ları (POL-4: yalnız insan-okur alanlar; raw iç ID YOK; tr-TR biçim).
+        const tokens = {
+          clientName: client.displayName || client.name || 'Müvekkil',
+          caseFileNumber: caseRow.fileNumber ?? '',
+          executionFileNumber: caseRow.executionFileNumber ?? '',
+          expenseDate: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric' }),
+          description: dto.description || 'Gerçekleşen masraf',
+          amount: dto.amount.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+          currency: currency === 'TRY' ? 'TL' : currency,
+          officeName: office?.name ?? '',
+          officePhone: office?.phone ?? '',
+        };
         const intent = await this.clientNotification!.enqueueEmailIntentInTransaction(tx, tenantId, userId, {
-          clientId: recipientClientId,
+          clientId: owner.clientId,
           caseId,
           type: 'MASRAF_GERCEKLESEN',
           dedupeKey: `EXPENSE_ACTUAL_POSTED:BalanceLedger:${ledger.id}:1`,
           templateCode: 'EXPENSE_ACTUAL_POSTED',
           tokens,
+          manualSendOnly: true, // S34 (A): tek müvekkilli dosyada da avukat onayı bekler
         });
         intentId = intent.notificationId;
       }
 
-      return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, newBalance: Number(updatedBalance.balance) };
+      return { alreadyPosted: false as const, ledgerId: ledger.id, intentId, notPrepared, newBalance: Number(updatedBalance.balance) };
     });
 
-    // COMMIT SONRASI best-effort teslim (outcome-5/6): başarısızlık POSTED kaydı ETKİLEMEZ.
     if (txResult.alreadyPosted) {
       return {
         success: true,
@@ -697,39 +721,27 @@ export class CaseBalanceService {
       };
     }
     if (!txResult.intentId) {
-      this.logger.warn(`postExpenseActual: alıcı çözülemedi (aday=${candidateClientIds.size}) — bildirim üretilmedi (caseId=${caseId})`);
+      this.logger.warn(`postExpenseActual: bildirim üretilmedi (${txResult.notPrepared}, caseId=${caseId})`);
       return {
         success: true,
         alreadyPosted: false,
         ledgerId: txResult.ledgerId,
         newBalance: txResult.newBalance,
-        notification: { outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' },
+        notification: { outcome: 'NOT_PREPARED', reason: txResult.notPrepared ?? 'RECIPIENT_MISSING' },
       };
     }
-    try {
-      const dispatch = await this.notificationDispatcher!.dispatchQueuedIntent(tenantId, userId, txResult.intentId);
-      return {
-        success: true,
-        alreadyPosted: false,
-        ledgerId: txResult.ledgerId,
-        newBalance: txResult.newBalance,
-        notification: { outcome: 'QUEUED_AND_DISPATCHED', notificationId: txResult.intentId, dispatchStatus: dispatch.status },
-      };
-    } catch {
-      // dispatchQueuedIntent zaten throw etmez; bu guard salt savunmadır. Intent QUEUED/PENDING kalır.
-      return {
-        success: true,
-        alreadyPosted: false,
-        ledgerId: txResult.ledgerId,
-        newBalance: txResult.newBalance,
-        notification: { outcome: 'QUEUED', notificationId: txResult.intentId },
-      };
-    }
+    return {
+      success: true,
+      alreadyPosted: false,
+      ledgerId: txResult.ledgerId,
+      newBalance: txResult.newBalance,
+      notification: { outcome: 'PREPARED_NOT_SENT', notificationId: txResult.intentId },
+    };
   }
 
   /// <remarks>
   /// Cagrildigi yerler:
-  /// - ExpenseRequestService.reversePayment() -> tx-ici expense_payment reversal debit; journal suppress korunur.
+  /// - ExpenseRequestService.reversePaymentInTransaction() (onaylanan duzeltme) -> tx-ici expense_payment reversal debit; journal suppress korunur.
   /// </remarks>
   async reverseExpensePaymentCreditInTransaction(
     tx: Prisma.TransactionClient,

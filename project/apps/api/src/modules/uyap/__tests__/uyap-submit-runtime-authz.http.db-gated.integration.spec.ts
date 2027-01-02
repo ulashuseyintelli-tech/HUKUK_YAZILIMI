@@ -6,6 +6,8 @@ jest.mock('pdf-poppler', () => ({
   },
 }));
 
+import { UyapXmlService } from '../uyap-xml.service';
+import { KAPI, KAPI_ILETISI } from './uyap-ic-veri';
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
@@ -166,6 +168,15 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
     await prisma.$disconnect();
   });
 
+  /**
+   * Uç bugün dosya kapısında durur; yetki zinciri, üretim açıkmış gibi iç doğrulama verisiyle ölçülür. Ön denetimin aradığı iki
+   * öznitelik iç veride yazılmadığından burada sentetik eklenir (içerik ölçülmüyor). Kapının kendisi en altta ölçülür.
+   */
+  beforeEach(() => {
+    const service = app.get(UyapXmlService, { strict: false });
+    jest.spyOn(service, 'generateFromCase').mockImplementation(async (...args) => (await service.buildInternalCheckXml(...args)).xml.replace('<dosya ', '<dosya takipTuru="1" mahiyetKodu="1007" '));
+  });
+
   const as = (userId: string) => ({
     post: (path: string, body: object = {}) => request(app.getHttpServer()).post(path).set('x-test-user-id', userId).send(body),
     get: (path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId),
@@ -177,7 +188,7 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
    */
   const openCase = async (label: string, opts: { clientId?: string; assignLawyer?: boolean; withDebtor?: boolean } = {}) => {
     const created = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-USRA-${label}-${suffix}`, type: 'GENERAL_EXECUTION', workflowStage: 'INITIAL' } as never,
+      data: { tenantId, fileNumber: `CI-USRA-${label}-${suffix}`, type: 'GENERAL_EXECUTION', workflowStage: 'INITIAL', startDate: new Date('2026-01-05') } as never,
     });
     const caseId = created.id;
     await prisma.caseClient.create({ data: { caseId, clientId: opts.clientId ?? poaClientId } });
@@ -186,9 +197,9 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
     if (opts.withDebtor) {
       const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `USRA borçlu ${label}` } as never });
       await prisma.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } as never });
-      // XML doğrulaması en az bir alacak kalemi ister; faizsiz kalem (faiz izdüşümü kapıdan ÖNCE reddetmesin)
+      // XML doğrulaması en az bir alacak kalemi ister; faiz istenmeyen masraf kalemi (S19 karşılaştırması ve faiz izdüşümü kapıdan ÖNCE reddetmesin)
       await prisma.claimItem.create({
-        data: { tenantId, caseId, itemType: 'PRINCIPAL', originalAmount: 10_000, demandedAmount: 10_000, amount: 10_000, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
+        data: { tenantId, caseId, itemType: 'EXPENSE', originalAmount: 10_000, demandedAmount: 10_000, amount: 10_000, currency: 'TRY', interestAccrualStatus: 'NO_INTEREST' } as never,
       });
     }
     return caseId;
@@ -617,6 +628,16 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect(await requestLogs(caseId)).toBe(0);
     });
 
+    it('üretim kapalıyken: hiçbir aktörün gönderimi başlamaz; neden söylenir, karar / istek kaydı YOK', async () => {
+      jest.restoreAllMocks();
+      const caseId = await openCase('xml-kapi', { withDebtor: true });
+      for (const actor of [lawyerUserId, staffId, adminId]) {
+        const res = await as(actor).post(`/uyap/xml/submit/${caseId}`);
+        expect({ status: res.status, code: res.body?.code, message: res.body?.message }).toEqual({ status: 400, code: KAPI, message: KAPI_ILETISI });
+      }
+      expect({ rows: await cpeRows(caseId), logs: await requestLogs(caseId) }).toEqual({ rows: [], logs: 0 });
+    });
+
     it('personel, INITIAL → 400 POWER_OF_ATTORNEY_MISSING (bugün kapısızdı); tek UYAP_SEND kararı', async () => {
       const caseId = await openCase('xml-personel', { withDebtor: true });
       await expectPolicyDenied('xml personel', await as(staffId).post(`/uyap/xml/submit/${caseId}`), caseId, 'POWER_OF_ATTORNEY_MISSING', 'UYAP_SEND');
@@ -650,7 +671,8 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect(validate.status).toBe(201);
       expect(typeof validate.body?.isValid).toBe('boolean');
       const assets = await as(viewerId).post('/uyap/debtor/assets', { debtorIdentityNo: '11111111110', caseId });
-      expect({ status: assets.status, success: assets.body?.success }).toEqual({ status: 201, success: true });
+      // İzin açıktır (403 yok); bağlantı olmadığı için sonuç yerine açık ret döner.
+      expect({ status: assets.status, code: assets.body?.errorCode }).toEqual({ status: 201, code: 'UYAP_QUERY_UNAVAILABLE' });
     });
   });
 
@@ -664,18 +686,17 @@ describeWithDisposableDb('UYAP gönderim uçları — çalışma zamanı yetkisi
       expect(await cpeRows(caseId)).toEqual([]);
     });
 
-    it('geçerli işlem kodu → 200 ve eski yanıt biçimi { success, data } (Y-46: önceden kod taşıyan her gövde 400 alıyordu)', async () => {
-      const caseId = await openCase('k3-actioncode');
-      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });
-      expect(res.status).toBe(200);
-      expect(Object.keys(res.body).sort()).toEqual(['data', 'success']);
-      expect(res.body.success).toBe(true);
-      expect(typeof res.body.data?.allowed).toBe('boolean');
+    it.each([['geçerli', 'UYAP_SEND'], ['bilinmeyen', 'YOK_BOYLE']])('%s işlem kodu taşıyan gövde 400; karar satırı YAZILMAZ — owner kararı 27.12.2026, soru 4 (E2 onaylanmadı)', async (ad, actionCode) => {
+      const caseId = await openCase(`k3-actioncode-${ad}`);
+      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, { actionCode });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain('property actionCode should not exist');
+      expect(await cpeRows(caseId)).toEqual([]);
     });
 
-    it.each([['kodsuz', {}], ['bilinmeyen kodlu', { actionCode: 'YOK_BOYLE' }]])('%s gövde → 400; karar satırı YAZILMAZ (Y-46)', async (ad, body) => {
-      const caseId = await openCase(`k3-${ad.split(' ')[0]}`);
-      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, body);
+    it('kodsuz gövde → 400; karar satırı YAZILMAZ (Y-46, E1: sıkılaşma korunur)', async () => {
+      const caseId = await openCase('k3-kodsuz');
+      const res = await as(staffId).post(`/policy-engine/cases/${caseId}/can-perform-action`, {});
       expect(res.status).toBe(400);
       expect(JSON.stringify(res.body)).toContain('İşlem kodu (actionCode) geçersiz.');
       expect(await cpeRows(caseId)).toEqual([]);

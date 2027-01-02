@@ -32,7 +32,8 @@ export function deriveRateRequirements(buckets: ClaimBucket[], asOfDate: string)
   const byKey = new Map<string, RateRequirement>();
 
   for (const b of buckets) {
-    if (requiresFixedRate(b.interestType)) continue; // fixed → rate tablosu gerekmez
+    // Sabit oranlı ya da faiz işlemeyen kova oran tablosu kullanmaz
+    if (b.nonAccruing || requiresFixedRate(b.interestType)) continue;
 
     const key = `${b.interestType}|${b.currency}`;
     const existing = byKey.get(key);

@@ -5,11 +5,12 @@ import { BadRequestException } from '@nestjs/common';
 import { InterestAccrualStatus, InterestTypeCode } from '@prisma/client';
 
 import { PrismaService } from '../../../prisma/prisma.service';
+import { buildInternalCheckXml, type UyapCheckKalem } from '../uyap-internal-check-xml';
 import { UyapController } from '../uyap.controller';
-import { UYAP_SUBMISSION_IDENTITY, UyapAlacakKalemi, UyapXmlService } from '../uyap-xml.service';
+import { UYAP_SUBMISSION_IDENTITY, UyapXmlService } from '../uyap-xml.service';
 
 type ProjectionHarness = {
-  buildAlacakKalemleri(caseRecord: unknown): UyapAlacakKalemi[];
+  buildAlacakKalemleri(caseRecord: unknown): UyapCheckKalem[];
 };
 
 const START = new Date('2026-01-15T00:00:00.000Z');
@@ -42,11 +43,10 @@ describe('PR-A4-N2 shared numeric XML projection', () => {
   const harness = service as unknown as ProjectionHarness;
 
   it.each([
-    [InterestTypeCode.LEGAL_3095, null, null, '1'],
-    [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, 'TICARI', null, '4'],
-    [InterestTypeCode.TTK_1530, null, null, '2'],
-    [InterestTypeCode.CONTRACTUAL, null, 18.5, '6'],
-  ])('projects %s through the canonical adapter to numeric %s', (
+    [InterestTypeCode.LEGAL_3095, null, null, 'FAIZT00002'],
+    [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, 'TICARI', null, 'FAIZT00007'],
+    [InterestTypeCode.TTK_1530, null, null, 'FAIZT00017'],
+  ])('projects %s through the canonical adapter (%s, %s) to %s', (
     interestTypeCode,
     interestType,
     interestRate,
@@ -57,10 +57,9 @@ describe('PR-A4-N2 shared numeric XML projection', () => {
     });
 
     expect(item.faiz).toEqual({
-      faizTuru: expectedCode,
-      faizOrani: interestRate ?? undefined,
+      faizTipKod: expectedCode,
       baslangicTarihi: '2026-01-15',
-      islemisFaiz: undefined,
+      bitisTarihi: undefined,
     });
   });
 
@@ -81,6 +80,7 @@ describe('PR-A4-N2 shared numeric XML projection', () => {
 
   it.each([
     ['unverified', { interestTypeCode: InterestTypeCode.COMMERCIAL_FIXED, interestType: 'SABIT', interestRate: 18 }, 'UNVERIFIED'],
+    ['sözleşme faizi (kodu yok)', { interestTypeCode: InterestTypeCode.CONTRACTUAL, interestRate: 18.5 }, 'UNVERIFIED'],
     ['deposit', { interestTypeCode: InterestTypeCode.MEVDUAT_TL_BANKALARCA }, 'UNVERIFIED'],
     ['unknown rich', { interestTypeCode: 'UNKNOWN_RICH' }, 'UNKNOWN_CANONICAL_CODE'],
     ['missing fixed rate', { interestTypeCode: InterestTypeCode.CONTRACTUAL }, 'INVALID_RATE'],
@@ -120,7 +120,7 @@ describe('PR-A4-N2 shared numeric XML projection', () => {
     const [item] = harness.buildAlacakKalemleri({
       claimItems: [claimItem({ interestTypeCode: null, interestType: 'YASAL' })],
     });
-    expect(item.faiz?.faizTuru).toBe('1');
+    expect(item.faiz?.faizTipKod).toBe('FAIZT00002');
   });
 
   it.each(['TICARI', 'AKIT', 'TEMERRUT', 'MEVDUAT', 'REESKONT', 'AVANS', 'UNKNOWN']) (
@@ -163,37 +163,42 @@ describe('PR-A4-N2 shared numeric XML projection', () => {
     expect(harness.buildAlacakKalemleri({
       id: 'case-1', claimItems: [], principalAmount: 1000, currency: 'TRY',
     })).toEqual([{
-      siraNo: 1,
+      itemType: 'PRINCIPAL',
       aciklama: 'Asıl Alacak',
       tutar: 1000,
-      paraBirimi: 'TL',
-      vadeTarihi: undefined,
+      paraKodu: 'PRBRMTL',
+      dovizli: false,
+      vergiler: false,
+      oranCizelgeli: false,
     }]);
   });
 
   it('serializes PROJECTED interest and omits NO_INTEREST without a placeholder', () => {
-    const projected = service.generateExchangeXml({
-      dosyaTipi: '1', takipTuru: '1', takipYolu: '1', takipSekli: '1',
-      mahiyetKodu: '1007', birimKodu: '1', takipTarihi: '2026-01-01',
-      paraBirimi: 'TL', taraflar: [],
-      alacakKalemleri: harness.buildAlacakKalemleri({ claimItems: [claimItem()] }),
-    });
-    const noInterest = service.generateExchangeXml({
-      dosyaTipi: '1', takipTuru: '1', takipYolu: '1', takipSekli: '1',
-      mahiyetKodu: '1007', birimKodu: '1', takipTarihi: '2026-01-01',
-      paraBirimi: 'TL', taraflar: [],
-      alacakKalemleri: harness.buildAlacakKalemleri({ claimItems: [claimItem({
-        interestAccrualStatus: InterestAccrualStatus.NO_INTEREST,
-        interestTypeCode: null, interestType: null, interestStartDate: null,
-        interestStartDateProvenance: null,
-      })] }),
-    });
+    const xmlOf = (item: unknown) => buildInternalCheckXml({
+      takip: null, taraflar: [], vekiller: [], belgeler: [], eksikler: [],
+      alacakKalemleri: harness.buildAlacakKalemleri({ claimItems: [item] }).map((kalem) => ({ ...kalem, kalemKodu: '7168' as const })),
+    }).xml;
+    const projected = xmlOf(claimItem());
+    const noInterest = xmlOf(claimItem({
+      interestAccrualStatus: InterestAccrualStatus.NO_INTEREST,
+      interestTypeCode: null, interestType: null, interestStartDate: null,
+      interestStartDateProvenance: null,
+    }));
 
-    expect(projected).toContain('<faizTuru>1</faizTuru>');
-    expect(projected).toContain('<baslangicTarihi>2026-01-15</baslangicTarihi>');
-    expect(noInterest).not.toContain('<faiz>');
-    expect(noInterest).not.toContain('<faizTuru>');
+    expect(projected).toContain('faizTipKod="FAIZT00002"');
+    expect(projected).toContain('baslangicTarihi="15/01/2026"');
+    expect(noInterest).not.toContain('<faiz');
+    expect(noInterest).not.toContain('faizTipKod');
     expect(noInterest).not.toContain('99');
+  });
+
+  it.each(['GBP', 'XXX', null])('%s para birimi Türk lirası sayılmaz: durur', (currency) => {
+    try {
+      harness.buildAlacakKalemleri({ claimItems: [claimItem({ currency })] });
+      throw new Error('durması beklenirdi');
+    } catch (error) {
+      expect(failureBody(error)).toMatchObject({ code: 'UYAP_PARA_BIRIMI_KODU_YOK' });
+    }
   });
 
   it('keeps preview, download and submit on the same generateFromCase path', () => {

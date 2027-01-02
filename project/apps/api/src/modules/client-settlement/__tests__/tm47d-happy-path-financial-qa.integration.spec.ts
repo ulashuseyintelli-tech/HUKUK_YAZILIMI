@@ -21,6 +21,8 @@ import {
   seedTm47dHappyPathFixture,
   Tm47dHappyPathSeedResult,
 } from '../../../scripts/tm47d-happy-path-seed';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 
 const SEED_KEY = 'tm47d-happy-path-e2e';
 const ZERO = new Prisma.Decimal(0);
@@ -137,9 +139,22 @@ describeDb('TM47D-6 happy path financial QA', () => {
 
   beforeEach(async () => {
     fixture = await seedTm47dHappyPathFixture(prisma, { seedKey: SEED_KEY });
+    // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; tohumun dosyası kayıtlı faizsizdir.
+    const claimItemId = await seedClaimItem(prisma, { tenantId: fixture.tenantId, caseId: fixture.payableCaseId }, 'ATTORNEY_FEE', 1000, INTEREST_FREE);
+    // Soru 50-A: mahsup kaydı olmayan tahsilatlı dosyada ekstre üretilmez; tohumun tahsilatı deftere işlenmiştir.
+    const { amount, currency, date } = await prisma.collection.findUniqueOrThrow({ where: { id: fixture.collectionId } });
+    await prisma.ledgerEntry.create({ data: {
+      tenantId: fixture.tenantId, caseId: fixture.payableCaseId, collectionId: fixture.collectionId, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: currency as never, entryDate: date, effectiveDate: date,
+      allocations: { create: [{ claimItemId, amount, allocationOrder: 1 }] },
+    } });
+    // Soru 17-B: mahsubu yapan ortak bu müvekkilin mali iznini taşır; yetkisiz ikinci hesaba izin verilmez.
+    await grantClientFinance(prisma, fixture.tenantId, fixture.actorUserId, fixture.clientId);
   });
 
   afterEach(async () => {
+    await prisma.ledgerAllocation.deleteMany({ where: { ledgerEntry: { tenantId: fixture.tenantId } } });
+    await prisma.ledgerEntry.deleteMany({ where: { tenantId: fixture.tenantId } });
+    await prisma.claimItem.deleteMany({ where: { tenantId: fixture.tenantId } });
     await cleanupTm47dHappyPathFixture(prisma, { seedKey: SEED_KEY });
   });
 

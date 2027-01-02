@@ -7,6 +7,8 @@
  * Amaç: Uzlaşma kabulü + taksit izleme + gecikme aksiyonu.
  */
 
+import { turkeyCalendarDate, turkeyMonthStartOf } from '@/common/turkey-calendar';
+
 // ==================== TYPES ====================
 
 export type InstallmentPlanStatus = 
@@ -80,10 +82,11 @@ export function createInstallmentSchedule(
   const installmentAmount = Math.ceil(totalAmount / installmentCount);
   
   let currentDate = new Date(startDate);
+  const [year, month] = turkeyCalendarDate(currentDate).split('-').map(Number);
   
   for (let i = 1; i <= installmentCount; i++) {
     // Bir sonraki ayın dueDay'ine git
-    currentDate = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, dueDay);
+    currentDate = new Date(turkeyMonthStartOf(year, month + i).getTime() + (dueDay - 1) * 86_400_000);
     
     // Son taksit için kalan tutarı hesapla
     const amount = i === installmentCount 
@@ -167,7 +170,7 @@ export function recordInstallmentPayment(
   const updatedSchedule = plan.schedule.map(entry => {
     if (entry.installmentNo === installmentNo) {
       const newPaidAmount = entry.paidAmount + paidAmount;
-      const status = newPaidAmount >= entry.amount ? 'PAID' : 'PARTIAL';
+      const status: InstallmentScheduleEntry['status'] = newPaidAmount >= entry.amount ? 'PAID' : 'PARTIAL';
       return {
         ...entry,
         paidAmount: newPaidAmount,

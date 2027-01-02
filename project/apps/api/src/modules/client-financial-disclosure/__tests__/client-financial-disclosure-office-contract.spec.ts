@@ -14,6 +14,8 @@ import {
 import { ClientFinancialDisclosureOfficeService } from '../client-financial-disclosure-office-service';
 import * as renderer from '../client-financial-disclosure-renderer';
 import { evaluateDisclosureSourceState } from '../client-financial-disclosure-source';
+import { syntheticPeople } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 
 // F09 R03 PR-1: kaynak güncelliğinin kendisi bu saf testin konusu değil (sahte istemcide kaynak tabloları yok);
 // gerçek okuma `client-financial-disclosure-source-gate.http.db-gated.integration.spec.ts` içinde gerçek
@@ -58,7 +60,7 @@ function version(status: ClientFinancialDisclosureStatus = ClientFinancialDisclo
     clientNetAmount: '1750.50',
     officeApprovalRequestId: status === 'DRAFT' ? null : 'approval-a',
     officeApprovedAt: status === 'DRAFT' ? null : instant,
-    officeApprovedById: status === 'DRAFT' ? null : 'office-approver',
+    officeApprovedById: status === 'DRAFT' ? null : U,
     contentApprovedAt: status === 'CONTENT_APPROVED' ? instant : null,
     contentApprovedById: status === 'CONTENT_APPROVED' ? 'content-approver' : null,
     sendRequestedAt:
@@ -115,7 +117,9 @@ function buildPrisma(overrides?: {
       : { id: C };
   const prisma = {
     // `findUnique`: onay taraflarının kişi kartı (OFF/OD-11); burada kart yoktur, kişi eşitliği db-gated k1 spec'inde ölçülür.
-    user: { findFirst: jest.fn().mockResolvedValue(actorResult), findUnique: jest.fn().mockResolvedValue(null) },
+    // Soru 51-B: mali yetki sahibi ofis onayını veren `U`, ikinci mali yetkili içerik onayını veren kişidir.
+    permissionGrant: fakeFinanceGrants({ tenantId: T, manager: U, second: 'content-approver' }),
+    user: { findFirst: jest.fn(async ({ where }: any) => (where.id === 'content-approver' ? { id: where.id } : actorResult)), findUnique: jest.fn(syntheticPeople(T)) },
     client: { findFirst: jest.fn().mockResolvedValue(clientResult) },
     caseClient: {
       findMany: jest.fn().mockResolvedValue(overrides?.caseClients ?? [{ id: CC }]),
@@ -130,7 +134,7 @@ function buildPrisma(overrides?: {
           id: 'approval-a',
           targetRef: V,
           requesterUserId: 'requester-a',
-          approverUserId: 'office-approver',
+          approverUserId: U,
           createdAt: new Date('2026-08-08T10:00:00.000Z'),
           decidedAt: new Date('2026-08-08T10:01:00.000Z'),
         },

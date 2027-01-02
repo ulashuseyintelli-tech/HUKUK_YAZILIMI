@@ -8,18 +8,14 @@
  *
  * | Yüzey | Sınıf | Runtime erişimi |
  * |---|---|---|
- * | `uyap/uyap-xml.service.ts` `UyapXmlService` | LEGACY_PRODUCTION | `uyap.controller.ts` (canlı) |
- * | `uyap-export/uyap-xml-builder.service.ts` | LEGACY_PRODUCTION | `uyap-export.service.ts` (canlı) |
+ * | `uyap/uyap-internal-check-xml.ts` | INTERNAL_CHECK | yalnız testler; hiçbir uç çağırmaz (27.12.2026) |
  * | `uyap/official/official-canonical-serializer.ts` | **CANONICAL OWNER** | dormant dispatch |
  * | `uyap/official/official-exchange-builder.ts` | DELEGATE (şekil) | canonical owner çağırır |
  * | `uyap/official/official-iso8859-9-encoder.ts` | DELEGATE (byte) | canonical owner çağırır |
  * | `uyap/official/official-dormant-dispatch.ts` | TEST_ONLY | provider kaydı YOK |
  *
- * İki legacy üretim yolu **resmî-şekilli XML üretmez** (legacy/local şekil, kod 1-10,
- * `officialDtdValidated: false`, `contractMode: LEGACY_LOCAL`). Bu görevde birleştirilmezler
- * — legacy→resmî geçiş `rolTur` eşleme kararına (I01B-1 / P03B) bağlıdır. Guard'lar
- * legacy yolların **resmî uyum iddiası üretmemesini** ve resmî hattın **tek sahipli**
- * kalmasını korur.
+ * Eski iki üretim yolu kaldırıldı: uçlar UYAP'a yüklenecek dosya vermez (`uyap-file-gate.ts`). İç doğrulama verisi resmî
+ * uyum iddiası üretmez; resmî hat **tek sahipli** kalır.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -102,12 +98,10 @@ describe('SA-02 — yetkisiz doğrudan XML birleştirme yok', () => {
 
 describe('SA-03 — alternatif üretim yolları delege eder veya allowlisted', () => {
   /**
-   * Legacy iki yol resmî hattın DIŞINDADIR ve resmî uyum iddia ETMEZ. Allowlist
-   * DAR ve dosya-bazlıdır (klasör allowlist'i KULLANILMAZ).
+   * İç doğrulama üreticisi resmî hattın DIŞINDADIR ve resmî uyum iddia ETMEZ. Allowlist DAR ve dosya-bazlıdır.
    */
   const LEGACY_ALLOWLIST = [
-    'src/modules/uyap/uyap-xml.service.ts',
-    'src/modules/uyap-export/uyap-xml-builder.service.ts',
+    'src/modules/uyap/uyap-internal-check-xml.ts',
   ];
 
   it('xmlbuilder2 kullanan UYAP üretim dosyaları tam olarak bilinen kümedir', () => {
@@ -121,6 +115,11 @@ describe('SA-03 — alternatif üretim yolları delege eder veya allowlisted', (
         'src/modules/uyap/official/official-exchange-builder.ts',
       ].sort(),
     );
+  });
+
+  it('iç doğrulama verisini hiçbir üretim kodu istemez (yalnız tanımlandığı servis)', () => {
+    const callers = PRODUCTION_FILES.filter((f) => /buildInternalCheckXml/.test(code(f))).map(rel);
+    expect(callers.sort()).toEqual(['src/modules/uyap/uyap-internal-check-xml.ts', 'src/modules/uyap/uyap-xml.service.ts']);
   });
 
   it('legacy yollar resmî uyum İDDİA ETMEZ', () => {

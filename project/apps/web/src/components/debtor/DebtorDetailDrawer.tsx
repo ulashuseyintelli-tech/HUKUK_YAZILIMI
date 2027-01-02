@@ -27,8 +27,10 @@ import {
 import { Button } from "@hukuk/ui";
 import { api, DebtorDetailDTO, ServiceHistoryItem, DebtorRoleLabels, UpdateServiceStatusDTO, CrossFileDebtorAlertDTO } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
+import { RECOVERY_HIDDEN_REASON } from "@/lib/recovery-scope";
 import { AlertBadge } from "./AlertBadge";
 import { ServiceUpdateModal } from "./modals/ServiceUpdateModal";
+import { ServiceTermBox } from "../tebligat/service-days";
 import { ServiceHistoryTimeline } from "./ServiceHistoryTimeline";
 import { NewDebtorModal } from "./NewDebtorModal";
 import { AddressListSection } from "./AddressListSection";
@@ -48,6 +50,9 @@ interface DebtorDetailDrawerProps {
   clientId?: string;
   clientEmail?: string;
   onUpdate?: () => void;
+  /** Kayıt iletisindeki tarih çelişkisi: `onUpdate` çekmeceyi yeniden kuran sayfa iletiyi burada saklar; verilmezse çekmece kendi tutar. */
+  savedDateConflict?: string | null;
+  onSavedDateConflict?: (text: string | null) => void;
 }
 
 export function DebtorDetailDrawer({
@@ -58,6 +63,8 @@ export function DebtorDetailDrawer({
   clientId,
   clientEmail,
   onUpdate,
+  savedDateConflict: keptDateConflict,
+  onSavedDateConflict,
 }: DebtorDetailDrawerProps) {
   const [debtor, setDebtor] = useState<DebtorDetailDTO | null>(null);
   const [history, setHistory] = useState<ServiceHistoryItem[]>([]);
@@ -68,6 +75,10 @@ export function DebtorDetailDrawer({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editDebtorData, setEditDebtorData] = useState<Debtor | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  /** Kaydedilen tebliğ tarihi tebligat kaydındakinden farklıysa sunucunun uyarısı. */
+  const [ownDateConflict, setOwnDateConflict] = useState<string | null>(null);
+  const savedDateConflict = onSavedDateConflict ? keptDateConflict : ownDateConflict;
+  const setSavedDateConflict = onSavedDateConflict ?? setOwnDateConflict;
   const [quickNote, setQuickNote] = useState("");
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [savingNote, setSavingNote] = useState(false); // ACT-09: kaydetme-durumu göstergesi (UI cilası)
@@ -178,6 +189,7 @@ export function DebtorDetailDrawer({
       // YENİ denemeyi ENGELLEMEMELİ; jenerasyon token'ı ESKİ denemenin GEÇ gelen
       // yanıtını zaten atlar (A4-AB-8/12'de yakalanan aynı tasarım deseni).
       debtorFetchInFlightRef.current = false;
+      setOwnDateConflict(null);
       fetchDebtor();
     }
   }, [isOpen, caseDebtorId, fetchDebtor]);
@@ -283,7 +295,9 @@ export function DebtorDetailDrawer({
     if (debtor?.lifecycleStatus === "PASSIVE") return;
     setIsUpdating(true);
     try {
-      await api.updateServiceStatus(caseId, caseDebtorId, data);
+      setSavedDateConflict(null);
+      const saved = await api.updateServiceStatus(caseId, caseDebtorId, data);
+      setSavedDateConflict(saved?.serviceDateConflict?.text ?? null);
       await fetchDebtor();
       setHistory([]); // Reset history to refetch
       setHistoryLoadError(null); // taze reset — önceki bir hatanın etiketi burada anlamsız kalır
@@ -298,6 +312,7 @@ export function DebtorDetailDrawer({
     setIsUpdating(true);
     try {
       await api.startNewServiceAttempt(caseId, caseDebtorId);
+      setSavedDateConflict(null); // önceki kaydın iletisi yeni denemede geçerli değil
       await fetchDebtor();
       setHistory([]);
       setHistoryLoadError(null); // taze reset — önceki bir hatanın etiketi burada anlamsız kalır
@@ -538,6 +553,9 @@ export function DebtorDetailDrawer({
                   </button>
                 </div>
               )}
+              {savedDateConflict && (
+                <p role="alert" className="mx-2.5 mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">Tebligat bilgileri kaydedildi. {savedDateConflict}</p>
+              )}
               {/* Info Tab Content */}
               {activeTab === 'info' && (
                 <div className="p-2.5 space-y-2">
@@ -574,6 +592,10 @@ export function DebtorDetailDrawer({
                     <AlertBadge alertCount={debtor.alertCount} alertLevel={debtor.alertLevel} issues={debtor.issues} />
                   </div>
                 </div>
+
+                {debtor.tk21_2Review && (
+                  <p role="status" className="p-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">{debtor.tk21_2Review.text}</p>
+                )}
 
                 {/* Contact Info - Full details */}
                 <div className="bg-slate-50 rounded-lg p-1.5 space-y-0.5">
@@ -621,7 +643,9 @@ export function DebtorDetailDrawer({
                     addresses={debtor.addresses || []}
                     selectedAddressId={debtor.selectedAddressId}
                     selectionWarning={debtor.selectedAddressWarning}
+                    selectionJustification={debtor.selectedAddressJustification}
                     debtorType={debtor.personType === "LEGAL" ? "LEGAL" : "NATURAL"}
+                    isCompany={debtor.debtorType === "COMPANY"}
                     identityNo={debtor.identityNo}
                     readOnly={isPassive}
                     onUpdate={fetchDebtor}
@@ -634,10 +658,10 @@ export function DebtorDetailDrawer({
                   <NotificationChainPanel
                     debtorId={debtor.id}
                     readOnly={isPassive}
-                    onAddressSelect={async (addressId) => {
+                    onAddressSelect={async (addressId, justification) => {
                       if (isPassive) return;
                       try {
-                        await api.setActiveAddress(caseDebtorId, addressId);
+                        await api.setActiveAddress(caseDebtorId, addressId, justification);
                         fetchDebtor();
                       } catch (err: any) {
                         alert(err.message || "Adres seçilemedi");
@@ -647,14 +671,14 @@ export function DebtorDetailDrawer({
                 </div>
               </div>
 
-              <DebtorFinancialSummaryCard summary={debtor.financialSummary} />
+              <DebtorFinancialSummaryCard summary={debtor.financialSummary} hidden={debtor.recoveryHidden} />
               <DebtorLedgerBalanceCard caseId={caseId} caseDebtorId={caseDebtorId} onAllocationCompleted={onUpdate} />
 
               {/* Service Status Section */}
               <div className="bg-gray-50 rounded-lg p-2 space-y-1">
                 <h3 className="font-medium text-[11px]">Tebligat Durumu</h3>
 
-                {/* TEBLİĞ TARİHİ + KESİNLEŞME GERİ SAYIMI */}
+                {/* Tebliğ tarihi; süre ve geri sayım aşağıda evraktan */}
                 {debtor.service.deliveredAt && (
                   <div className="p-1.5 bg-amber-50 border border-amber-200 rounded">
                     <div className="flex items-center justify-between">
@@ -668,20 +692,8 @@ export function DebtorDetailDrawer({
                           })}
                         </div>
                       </div>
-                      {/* MPB-028(a) PR-4 (owner kararı, 2026-07-14): finalizationDate bir LEGACY
-                          COMPATIBILITY alanıdır, GERÇEK kesinleşme olgusu değildir. Flag
-                          açıkken (finalizationEligibilitySource !== LEGACY) bu "Kesinleşti"
-                          göstergesi ARTIK HİÇ render edilmez — yalnız flag kapalı/backward-
-                          compat durumunda (mevcut davranış birebir korunur). */}
-                      {(!debtor.finalizationEligibilitySource ||
-                        debtor.finalizationEligibilitySource === "LEGACY") && (
-                        <FinalizationCountdown deliveredAt={debtor.service.deliveredAt} />
-                      )}
                     </div>
-                    {/* Flag açıkken ayrı ve açıkça etiketlenmiş, nötr bir "kesinleştirme talebi
-                        uygunluğu" (read-only projection) göstergesi gösterilir; GERÇEK
-                        finalizationDate ile ASLA karıştırılmaz, "Kesinleşti" ifadesi
-                        KULLANILMAZ. */}
+                    {/* Kesinleştirme talebi uygunluğu bir süre hesabıdır; kesinleşme olgusu değildir. */}
                     {debtor.finalizationEligibilitySource &&
                       debtor.finalizationEligibilitySource !== "LEGACY" && (
                         <div className="flex items-center justify-between mt-1.5 pt-1.5 border-t border-amber-200">
@@ -695,6 +707,11 @@ export function DebtorDetailDrawer({
                         </div>
                       )}
                   </div>
+                )}
+
+                {debtor.serviceTerm && <ServiceTermBox term={debtor.serviceTerm} />}
+                {debtor.serviceDateConflict && debtor.serviceTerm?.status !== "REVIEW" && (
+                  <p role="status" className="p-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded">{debtor.serviceDateConflict.text}</p>
                 )}
 
                 {/* Gönderim Tarihi */}
@@ -968,11 +985,15 @@ export function DebtorDetailDrawer({
 
 function DebtorFinancialSummaryCard({
   summary,
+  hidden,
 }: {
   summary?: DebtorDetailDTO["financialSummary"];
+  hidden?: boolean;
 }) {
   const currencyBreakdown = summary?.currencyBreakdown ?? [];
   const hasCollections = Boolean(summary && summary.collectionCount > 0);
+  // Farklı para birimleri tek sayıda toplanmaz: birden çok para biriminde yalnız aşağıdaki döküm gösterilir
+  const singleCurrency = currencyBreakdown.length > 1 ? null : currencyBreakdown[0]?.currency;
 
   return (
     <section aria-label="Borclu finans ozeti" className="bg-blue-50 border border-blue-100 rounded-lg p-2 space-y-2">
@@ -980,26 +1001,30 @@ function DebtorFinancialSummaryCard({
         <h3 className="font-medium text-[11px] flex items-center gap-1 text-blue-900">
           <CreditCard className="w-3.5 h-3.5" /> Tahsilat Ozeti
         </h3>
-        <span className="text-[10px] text-blue-700">{summary?.collectionCount ?? 0} kayit</span>
+        {!hidden && <span className="text-[10px] text-blue-700">{summary?.collectionCount ?? 0} kayit</span>}
       </div>
 
-      {!hasCollections ? (
+      {hidden ? (
+        <p className="text-xs text-blue-700">{RECOVERY_HIDDEN_REASON}</p>
+      ) : !hasCollections ? (
         <p className="text-xs text-blue-700">Bu borcluya bagli tahsilat kaydi yok.</p>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-1.5">
-            <FinancialMetric label="Onayli tahsilat" value={formatFinancialAmount(summary?.totalConfirmedCollected)} />
-            <FinancialMetric label="Bekleyen" value={formatFinancialAmount(summary?.totalPendingAmount)} />
-            <FinancialMetric label="Iptal" value={formatFinancialAmount(summary?.totalCancelledAmount)} />
-            <FinancialMetric label="Iade" value={formatFinancialAmount(summary?.totalRefundedAmount)} />
+          {singleCurrency !== null && (
+          <div className="grid grid-cols-2 gap-1.5" data-testid="debtor-financial-totals">
+            <FinancialMetric label="Onayli tahsilat" value={formatFinancialAmount(summary?.totalConfirmedCollected, singleCurrency)} />
+            <FinancialMetric label="Bekleyen" value={formatFinancialAmount(summary?.totalPendingAmount, singleCurrency)} />
+            <FinancialMetric label="Iptal" value={formatFinancialAmount(summary?.totalCancelledAmount, singleCurrency)} />
+            <FinancialMetric label="Iade" value={formatFinancialAmount(summary?.totalRefundedAmount, singleCurrency)} />
           </div>
-          {Number(summary?.totalAllocationHeldAmount ?? 0) > 0 && (
+          )}
+          {singleCurrency !== null && Number(summary?.totalAllocationHeldAmount ?? 0) > 0 && (
             <div
               data-testid="debtor-financial-allocation-held"
               className="flex items-center justify-between rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900"
             >
               <span>Mahsubu bekleyen (borctan dusulmedi)</span>
-              <span className="font-medium">{formatFinancialAmount(summary?.totalAllocationHeldAmount)}</span>
+              <span className="font-medium">{formatFinancialAmount(summary?.totalAllocationHeldAmount, singleCurrency)}</span>
             </div>
           )}
           <div className="flex items-center justify-between text-[11px] text-blue-800">
@@ -1073,44 +1098,6 @@ function AssetBadge({
     <span className={`px-2 py-1 rounded text-xs ${colors[status]}`}>
       {icon} {label}: {status === "YES" ? "Var" : status === "NO" ? "Yok" : status === "PENDING" ? "Sorgulanıyor" : "?"}
     </span>
-  );
-}
-
-// Kesinleşme Geri Sayımı (LEGACY) — deliveredAt'ten +7 gün, GERÇEK kesinleşme olgusu
-// (owner kararı, 2026-07-14): bu hesap flag'den bağımsızdır, HİÇ DEĞİŞMEZ.
-function FinalizationCountdown({ deliveredAt }: { deliveredAt: string }) {
-  const delivered = new Date(deliveredAt);
-  const finalization = new Date(delivered);
-  finalization.setDate(finalization.getDate() + 7); // İlamsız icra için 7 gün
-
-  const now = new Date();
-  const diffMs = finalization.getTime() - now.getTime();
-  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-
-  if (diffDays <= 0) {
-    return (
-      <div className="text-right">
-        <div className="px-3 py-1.5 bg-emerald-500 text-white rounded-lg text-sm font-bold">
-          ✓ Kesinleşti
-        </div>
-        <div className="text-xs text-emerald-600 mt-1">
-          {finalization.toLocaleDateString("tr-TR")}
-        </div>
-      </div>
-    );
-  }
-
-  const urgencyColor = diffDays <= 2 ? "bg-red-500" : diffDays <= 5 ? "bg-amber-500" : "bg-blue-500";
-
-  return (
-    <div className="text-right">
-      <div className={`px-3 py-1.5 ${urgencyColor} text-white rounded-lg text-sm font-bold`}>
-        {diffDays} gün kaldı
-      </div>
-      <div className="text-xs text-slate-500 mt-1">
-        Kesinleşme: {finalization.toLocaleDateString("tr-TR")}
-      </div>
-    </div>
   );
 }
 

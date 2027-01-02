@@ -57,8 +57,8 @@ const key = (r: Route) => `${r.method} ${r.full}`;
 const caseKeyed = (r: Route) => /(^|\/):caseId(\/|$)/.test(r.full);
 
 describe("F02 P3-D3b-1 — dosya kayıtlarının dosya kimlikli okuma rota envanteri (fail-closed)", () => {
-  it("envanter boş değil: dört controller okundu (6 + 7 + 6 + 6 uç)", () => {
-    expect(ALL.length).toBe(25);
+  it("envanter boş değil: dört controller okundu (6 + 8 + 6 + 6 uç)", () => {
+    expect(ALL.length).toBe(26);
     expect(new Set(ALL.map((r) => r.ctrl))).toEqual(new Set(["case-collaterals", "case-instruments", "case-judgments", "case-leases"]));
   });
 

@@ -24,14 +24,6 @@ jest.mock(
   { virtual: true },
 );
 
-jest.mock(
-  '@prisma/client',
-  () => ({
-    DueType: { PRINCIPAL: 'PRINCIPAL', NAFAKA: 'NAFAKA' },
-  }),
-  { virtual: true },
-);
-
 jest.mock('../../../prisma/prisma.service', () => ({
   PrismaService: class PrismaService {},
 }));

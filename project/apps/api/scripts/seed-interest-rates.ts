@@ -1,261 +1,145 @@
 /**
- * Faiz Oranları Seed Script
- * 
- * Bu script tüm tenant'lar için tarihi faiz oranlarını veritabanına yükler.
- * 
- * Kullanım:
- *   npx ts-node scripts/seed-interest-rates.ts
- * 
- * Veya pnpm ile:
- *   pnpm --filter @hukuk/api seed:rates
+ * Oran tablosu denetimi ve aday hazırlama. Oran tablosuna YAZMAZ: aday, mali yetki sahibi ekranda belgesiyle onaylayınca yürürlüğe girer.
  *
- * Seçenekler (verilmezse bugünkü davranış: bütün türler, bütün bürolar):
- *   --only=LEGAL_3095[,TTK_1530,...]   yalnız verilen oran türlerini yükler
- *   --tenant-slug=<slug>               yalnız o kiracının bürosuna yükler (bulunamazsa çıkış 1)
- *   --dry-run                          yazmaz; eklenecek satırları listeler
- *   --yalniz-dogrulanmis               yalnız resmî kaynakla doğrulanmış satırlar (LEGAL_3095 tablosunda VERIFIED_OFFICIAL);
- *                                      doğrulama bilgisi taşımayan bir tür (avans, TTK) seçiliyse çıkış 1
- * Bilinmeyen seçenek ya da tür → çıkış 1 (hiçbir şey yazılmaz).
+ * Seçenek verilmezse HİÇBİR ŞEY YAZMAZ: her büronun kayıtlı satırlarını doğrulanmış oranlarla karşılaştırır, farkı yazar.
+ *   apps/api içinde: npx ts-node@10.9.2 scripts/seed-interest-rates.ts
+ * (`pnpm seed:rates` aynı betiği çağırır ama ts-node depoda bağımlılık değildir; makinede yoksa komut açılmaz.)
  *
- * Kanuni faiz (LEGAL_3095) satırları kaynak ve kanıtıyla `src/modules/interest-engine/rates/legal-3095-rate-table.ts`
- * içindedir (kapalı dönemler: validTo yazılır).
+ *   --only=LEGAL_3095[,TTK_1530,...]   yalnız verilen türler
+ *   --tenant-slug=<kiracı>             yalnız o kiracının bürosu (bulunamazsa çıkış 1)
+ *   --gozlem-dosyasi=<yol.json>        resmî sayfadan elle doğrulanmış yeni gözlemi ekler (biçim: rates/manual-rate-observation.ts)
+ *   --gerekce="..." --yapan="..."      hazırlamanın nedeni ve hazırlayan kişi; --aday-hazirla için zorunlu, adaya yazılır
+ *   --aday-hazirla                     eksik, yanlış ya da onaysız dönemler için onay bekleyen aday yazar (Ayarlar > Faiz Oranları)
+ * --aday-hazirla için --tenant-slug ya da --butun-burolar açıkça verilmelidir. Etkin olmayan (askıdaki, kapanan) büroya
+ * aday yazılmaz, atlandığı bildirilir. Bilinmeyen seçenek → çıkış 1, yazma yok.
+ *
+ * Oran değeri bu dosyada YOKTUR; tek kaynak src/modules/interest-engine/rates/verified-rate-catalog.ts.
+ *
+ * TCMB veri servisi veri vermediğinde (27.12.2026 ölçümü) yeni dönem şöyle girilir: TCMB "Reeskont ve Avans Faiz Oranları"
+ * sayfası açılır, 31 Aralık (ya da 30 Haziran) günkü oran görülür, sayfanın SHA-256 özetiyle gözlem dosyası hazırlanır; önce
+ * seçeneksiz koşuyla fark raporu okunur, sonra --aday-hazirla verilir. (Aynı iş ekrandaki elle girişle de yapılır.)
  */
-
+import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
-import { LEGAL_3095_RATE_TABLE } from '../src/modules/interest-engine/rates/legal-3095-rate-table';
+import { turkeyToday } from '../src/common/turkey-calendar';
+import { RateScheduleService, type VerifiedRateInput } from '../src/modules/interest-engine/rate-schedule.service';
+import { InterestTypeCode } from '../src/modules/interest-engine/types/domain.types';
+import { applyManualObservation } from '../src/modules/interest-engine/rates/manual-rate-observation';
+import { diffRateTable, type RateTableDiff } from '../src/modules/interest-engine/rates/rate-table-diff';
+import { MINIMUM_RECOVERY_KIND, PROPOSAL_ORIGIN, type OfficialValueKind } from '../src/modules/interest-engine/rates/rate-candidates';
+import { RateProposalService } from '../src/modules/interest-engine/rates/rate-proposal.service';
+import { RATE_ROW_SELECT, toStoredRateRow } from '../src/modules/interest-engine/rates/rate-schedule-reader';
+import {
+  REPOSITORY_OBSERVATIONS, trDay, verifiedRateCatalog, type RateObservations,
+} from '../src/modules/interest-engine/rates/verified-rate-catalog';
 
-const prisma = new PrismaClient();
+const RATE_TYPES: readonly OfficialValueKind[] = [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2, InterestTypeCode.LEGAL_3095, InterestTypeCode.TTK_1530, MINIMUM_RECOVERY_KIND];
+const ACTOR = 'seed-interest-rates';
+const PROBLEM = {
+  ORAN_FARKLI: 'oranı doğrulanmış orandan farklı',
+  DOGRULANMAMIS: 'oranı aynı; bitiş tarihi, doğrulama bilgisi ya da onayı yok, hesaba girmez',
+  KAYNAGI_YOK: 'bu dönem için doğrulanmış oran yok',
+} as const;
 
-// ═══════════════════════════════════════════════════════════════════════════
-// TİCARİ TEMERRÜT / AVANS FAİZİ (3095 sayılı Kanun m.2/2)
-// Kaynak: TCMB Reeskont ve Avans Faiz Oranları Tablosu
-// ═══════════════════════════════════════════════════════════════════════════
-const AVANS_FAIZ_ORANLARI = [
-  // 2020 değişimleri
-  { validFrom: '2020-01-01', annualRate: 0.1175 },
-  { validFrom: '2020-05-22', annualRate: 0.0925 },
-  { validFrom: '2020-06-13', annualRate: 0.0825 },
-  { validFrom: '2020-09-25', annualRate: 0.0925 },
-  { validFrom: '2020-11-20', annualRate: 0.1425 },
-  { validFrom: '2020-12-25', annualRate: 0.1725 },
-  
-  // 2021 değişimleri
-  { validFrom: '2021-03-19', annualRate: 0.1925 },
-  { validFrom: '2021-09-24', annualRate: 0.1825 },
-  { validFrom: '2021-10-22', annualRate: 0.1625 },
-  { validFrom: '2021-11-19', annualRate: 0.1525 },
-  { validFrom: '2021-12-17', annualRate: 0.1425 },
-  
-  // 2022 değişimleri
-  { validFrom: '2022-08-19', annualRate: 0.1325 },
-  { validFrom: '2022-09-23', annualRate: 0.1225 },
-  { validFrom: '2022-10-21', annualRate: 0.1075 },
-  { validFrom: '2022-11-25', annualRate: 0.095 },
-  
-  // 2023 değişimleri
-  { validFrom: '2023-06-23', annualRate: 0.15 },
-  { validFrom: '2023-07-21', annualRate: 0.175 },
-  { validFrom: '2023-08-25', annualRate: 0.255 },
-  { validFrom: '2023-09-22', annualRate: 0.305 },
-  { validFrom: '2023-10-27', annualRate: 0.355 },
-  { validFrom: '2023-11-24', annualRate: 0.405 },
-  { validFrom: '2023-12-29', annualRate: 0.45 },
-  
-  // 2024 değişimleri
-  { validFrom: '2024-01-26', annualRate: 0.46 },
-  { validFrom: '2024-03-22', annualRate: 0.50 },
-  { validFrom: '2024-12-28', annualRate: 0.4925 }, // VergiNet doğrulamalı
-  
-  // 2025 değişimleri (TCMB resmi tablosu - VergiNet/ASMMMO doğrulamalı)
-  // Kritik tarihler: 08.03, 17.09, 20.12
-  { validFrom: '2025-03-08', annualRate: 0.4425 }, // 08.03.2025'ten itibaren
-  { validFrom: '2025-09-17', annualRate: 0.4225 }, // 17.09.2025'ten itibaren
-  { validFrom: '2025-12-20', annualRate: 0.3975 }, // 20.12.2025'ten itibaren
-];
-
-// ═══════════════════════════════════════════════════════════════════════════
-// YASAL FAİZ (3095 sayılı Kanun m.1) → LEGAL_3095_RATE_TABLE (kaynak + kanıt + kapalı dönemler)
-// ═══════════════════════════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════════════════════════
-// TTK 1530 GEÇ ÖDEME FAİZİ
-// ═══════════════════════════════════════════════════════════════════════════
-const TTK_1530_ORANLARI = [
-  { validFrom: '2020-01-01', annualRate: 0.1575 },
-  { validFrom: '2021-01-01', annualRate: 0.1875 },
-  { validFrom: '2022-01-01', annualRate: 0.1875 },
-  { validFrom: '2023-01-01', annualRate: 0.1875 },
-  { validFrom: '2024-01-01', annualRate: 0.4875 },
-  { validFrom: '2025-01-01', annualRate: 0.5325 },
-  { validFrom: '2026-01-01', annualRate: 0.43 },
-];
-
-import * as crypto from 'node:crypto';
-
-function generateVersionHash(entry: { interestType: string; validFrom: string; annualRate: number }): string {
-  const data = `${entry.interestType}|${entry.validFrom}|${entry.annualRate}|TCMB`;
-  return crypto.createHash('sha256').update(data).digest('hex').substring(0, 16);
-}
-
-const RATE_TYPES = ['COMMERCIAL_AVANS_3095_2_2', 'LEGAL_3095', 'TTK_1530'] as const;
-type RateType = (typeof RATE_TYPES)[number];
-
-interface SeedOptions {
-  only: ReadonlySet<RateType>;
+export interface RateToolOptions {
+  only: readonly OfficialValueKind[];
   tenantSlug?: string;
-  dryRun: boolean;
-  /** Yalnız resmî kaynakla doğrulanmış satırlar (bugün yalnız LEGAL_3095 tablosu doğrulama bilgisi taşır). */
-  verifiedOnly: boolean;
+  allOffices: boolean;
+  prepare: boolean;
+  reason?: string;
+  actor?: string;
+  observationFile?: string;
 }
 
-/** Doğrulama bilgisi (verification) taşıyan türler; --yalniz-dogrulanmis yalnız bunlarla kullanılabilir. */
-const VERIFIABLE_TYPES: ReadonlySet<RateType> = new Set<RateType>(['LEGAL_3095']);
-
-interface SeedRow {
-  validFrom: string;
-  validTo?: string | null;
-  annualRate: number;
-  source: string;
-  sourceRef: string;
-}
-
-/** Komut satırı seçenekleri; bilinmeyen seçenek / tür → hata (hiçbir şey yazılmadan). */
-function parseArgs(argv: readonly string[]): SeedOptions {
-  let only: Set<RateType> = new Set(RATE_TYPES);
-  let tenantSlug: string | undefined;
-  let dryRun = false;
-  let verifiedOnly = false;
+export function parseArgs(argv: readonly string[]): RateToolOptions {
+  const options: RateToolOptions = { only: RATE_TYPES, allOffices: false, prepare: false };
   for (const arg of argv) {
-    if (arg === '--dry-run') {
-      dryRun = true;
-    } else if (arg === '--yalniz-dogrulanmis') {
-      verifiedOnly = true;
-    } else if (arg.startsWith('--only=')) {
-      const requested = arg.slice('--only='.length).split(',').map((t) => t.trim()).filter(Boolean);
-      const unknown = requested.filter((t) => !(RATE_TYPES as readonly string[]).includes(t));
-      if (requested.length === 0 || unknown.length > 0) {
-        throw new Error(`Bilinmeyen oran türü: ${unknown.join(', ') || '(boş)'} — geçerli: ${RATE_TYPES.join(', ')}`);
-      }
-      only = new Set(requested as RateType[]);
-    } else if (arg.startsWith('--tenant-slug=')) {
-      tenantSlug = arg.slice('--tenant-slug='.length).trim();
-      if (!tenantSlug) throw new Error('--tenant-slug boş olamaz');
-    } else {
-      throw new Error(`Bilinmeyen seçenek: ${arg}`);
-    }
+    if (arg === '--') continue; // pnpm ayırıcıyı da iletir
+    const [name, ...rest] = arg.split('=');
+    const value = rest.join('=').trim();
+    if (arg === '--aday-hazirla') options.prepare = true;
+    else if (arg === '--butun-burolar') options.allOffices = true;
+    else if (name === '--only') {
+      const requested = value.split(',').map((type) => type.trim()).filter(Boolean);
+      const unknown = requested.filter((type) => !(RATE_TYPES as readonly string[]).includes(type));
+      if (requested.length === 0 || unknown.length > 0) throw new Error(`Bilinmeyen oran türü: ${unknown.join(', ') || '(boş)'}. Geçerli: ${RATE_TYPES.join(', ')}`);
+      options.only = RATE_TYPES.filter((type) => requested.includes(type));
+    } else if (['--tenant-slug', '--gerekce', '--yapan', '--gozlem-dosyasi'].includes(name)) {
+      if (!value) throw new Error(`${name} boş olamaz`);
+      if (name === '--tenant-slug') options.tenantSlug = value;
+      else if (name === '--gerekce') options.reason = value;
+      else if (name === '--yapan') options.actor = value;
+      else options.observationFile = value;
+    } else throw new Error(`Bilinmeyen seçenek: ${arg}`);
   }
-  if (verifiedOnly) {
-    const unverifiable = [...only].filter((t) => !VERIFIABLE_TYPES.has(t));
-    if (unverifiable.length > 0) {
-      throw new Error(`--yalniz-dogrulanmis: doğrulama bilgisi olmayan tür seçili (${unverifiable.join(', ')}); --only=LEGAL_3095 ile kullanın`);
-    }
+  if (options.tenantSlug && options.allOffices) throw new Error('--tenant-slug ile --butun-burolar birlikte verilemez');
+  if (options.prepare && !options.tenantSlug && !options.allOffices) {
+    throw new Error('Aday hazırlamak için büro açıkça seçilmelidir: --tenant-slug=<kiracı> ya da --butun-burolar');
   }
-  return { only, tenantSlug, dryRun, verifiedOnly };
+  if (options.prepare && !options.reason) throw new Error('Aday hazırlamak için --gerekce="..." gerekir');
+  if (options.prepare && !options.actor) throw new Error('Aday hazırlamak için --yapan="ad soyad" gerekir');
+  return options;
 }
 
-/** Aynı (büro, tür, validFrom) satırı varsa atlar; yoksa ekler (kuru koşuda yalnız listeler). */
-async function seedRows(tenantId: string, interestType: RateType, rows: readonly SeedRow[], opts: SeedOptions): Promise<number> {
-  let added = 0;
-  for (const rate of rows) {
-    const existing = await prisma.rateSchedule.findFirst({
-      where: { tenantId, interestType, validFrom: new Date(rate.validFrom) },
-    });
-    if (existing) continue;
-    if (opts.dryRun) {
-      console.log(`  [kuru] ${interestType} ${rate.validFrom} → ${rate.validTo ?? 'açık'} ${rate.annualRate} (${rate.sourceRef})`);
-      added++;
-      continue;
-    }
-    await prisma.rateSchedule.create({
-      data: {
-        tenantId,
-        interestType,
-        validFrom: new Date(rate.validFrom),
-        validTo: rate.validTo ? new Date(rate.validTo) : null,
-        annualRate: rate.annualRate,
-        source: rate.source,
-        sourceRef: rate.sourceRef,
-        versionHash: generateVersionHash({ interestType, validFrom: rate.validFrom, annualRate: rate.annualRate }),
-      },
-    });
-    added++;
+const percent = (rate: number) => `%${(rate * 100).toFixed(2).replace('.', ',')}`;
+const period = (row: { validFrom: string; validTo: string | null }) => `${trDay(row.validFrom)} – ${row.validTo ? trDay(row.validTo) : 'bitiş yok'}`;
+
+function report(diff: RateTableDiff, log: (line: string) => void): void {
+  const list = (rates: readonly VerifiedRateInput[]) => rates.forEach((rate) => log(`      ${period(rate)}  ${percent(rate.annualRate)}  ${rate.sourceRef}`));
+  log(`    doğru kayıtlı dönem: ${diff.matching}`);
+  log(`    eksik dönem: ${diff.additions.length}`);
+  list(diff.additions);
+  log(`    sorunlu eski satır: ${diff.stale.length}`);
+  for (const { row, problem, expected } of diff.stale) {
+    log(`      ${period(row)}  ${percent(row.annualRate)}  ${PROBLEM[problem]}${problem === 'ORAN_FARKLI' ? ` (${expected.map(percent).join(', ')})` : ''}`);
   }
-  return added;
+  log(`    eski satırla örtüşen dönem: ${diff.corrections.length}`);
+  list(diff.corrections);
 }
 
-async function seedRatesForTenant(tenantId: string, opts: SeedOptions): Promise<number> {
-  let addedCount = 0;
+/** Denetler; yalnız açık seçenekle aday hazırlar. Dönüş: hazırlanan aday sayısı. */
+export async function runRateTool(prisma: PrismaClient, options: RateToolOptions, log: (line: string) => void = console.log): Promise<{ prepared: number }> {
+  const observations: RateObservations = options.observationFile
+    ? applyManualObservation(REPOSITORY_OBSERVATIONS, JSON.parse(readFileSync(options.observationFile, 'utf8')), turkeyToday())
+    : REPOSITORY_OBSERVATIONS;
+  const offices = await prisma.office.findMany({
+    where: options.tenantSlug ? { tenant: { slug: options.tenantSlug } } : undefined,
+    select: { id: true, name: true, tenant: { select: { lifecycle: true } } },
+    orderBy: { id: 'asc' },
+  });
+  if (offices.length === 0) throw new Error(options.tenantSlug ? `Kiracı bulunamadı ya da bürosu yok: ${options.tenantSlug}` : 'Büro kaydı yok');
+  log(options.prepare ? 'ADAY HAZIRLAMA KİPİ: oran tablosu değişmez, adaylar onay bekler.' : 'Yalnız fark raporu; hiçbir şey yazılmaz.');
+  log(`TCMB tarihçesi ${trDay(observations.history.observedThrough)} gününe kadar görülmüş; dayanak günü görülmemiş dönem listede yoktur.`);
 
-  console.log(`\n📊 Tenant ${tenantId} için oranlar yükleniyor...`);
-
-  // Avans Faizi
-  if (opts.only.has('COMMERCIAL_AVANS_3095_2_2')) {
-    const rows = AVANS_FAIZ_ORANLARI.map((r) => ({ ...r, source: 'TCMB', sourceRef: `TCMB ${r.validFrom}` }));
-    const n = await seedRows(tenantId, 'COMMERCIAL_AVANS_3095_2_2', rows, opts);
-    console.log(`  ✅ Avans faizi: ${n} oran eklendi`);
-    addedCount += n;
+  const service = new RateProposalService(prisma as never, new RateScheduleService(prisma as never));
+  const context = { origin: PROPOSAL_ORIGIN.CATALOG, preparedBy: `${ACTOR}: ${options.actor}`, reason: options.reason ?? '' };
+  const total = { prepared: 0 };
+  for (const office of offices) {
+    log(`\n${office.name} (${office.id})`);
+    const writable = office.tenant.lifecycle === 'ACTIVE';
+    if (!writable && options.prepare) log('  büro etkin değil; aday hazırlanmadı');
+    for (const interestType of options.only) {
+      if (options.prepare && writable) total.prepared += await service.prepareFromObservations(office.id, interestType, observations, context);
+      if (interestType === MINIMUM_RECOVERY_KIND) continue; // tutar; oran tablosunda satırı yoktur
+      const stored = (await prisma.rateSchedule.findMany({
+        where: { tenantId: office.id, interestType }, orderBy: { validFrom: 'asc' }, select: RATE_ROW_SELECT,
+      })).map(toStoredRateRow);
+      const diff = diffRateTable(stored, verifiedRateCatalog(interestType, observations));
+      log(`  ${interestType}`);
+      report(diff, log);
+    }
   }
-
-  // Yasal Faiz (kaynak + kanıt + kapalı dönemler: LEGAL_3095_RATE_TABLE)
-  if (opts.only.has('LEGAL_3095')) {
-    const rows = opts.verifiedOnly ? LEGAL_3095_RATE_TABLE.filter((r) => r.verification === 'VERIFIED_OFFICIAL') : LEGAL_3095_RATE_TABLE;
-    const n = await seedRows(tenantId, 'LEGAL_3095', rows, opts);
-    console.log(`  ✅ Yasal faiz: ${n} oran eklendi`);
-    addedCount += n;
-  }
-
-  // TTK 1530
-  if (opts.only.has('TTK_1530')) {
-    const rows = TTK_1530_ORANLARI.map((r) => ({ ...r, source: 'TCMB', sourceRef: `TCMB TTK 1530 ${r.validFrom.substring(0, 4)}` }));
-    const n = await seedRows(tenantId, 'TTK_1530', rows, opts);
-    console.log(`  ✅ TTK 1530: ${n} oran eklendi`);
-    addedCount += n;
-  }
-
-  return addedCount;
+  if (options.prepare) log(`\nHazırlanan aday: ${total.prepared}`);
+  return total;
 }
 
-async function main() {
-  console.log('═══════════════════════════════════════════════════════════════');
-  console.log('  FAİZ ORANLARI SEED SCRIPT');
-  console.log('═══════════════════════════════════════════════════════════════');
-  console.log(`  Tarih: ${new Date().toLocaleString('tr-TR')}`);
-  console.log('');
-
-  try {
-    const opts = parseArgs(process.argv.slice(2));
-    console.log(`  Türler: ${[...opts.only].join(', ')}${opts.tenantSlug ? ` · kiracı: ${opts.tenantSlug}` : ''}${opts.verifiedOnly ? ' · yalnız doğrulanmış' : ''}${opts.dryRun ? ' · KURU KOŞU (yazım yok)' : ''}`);
-
-    // Bürolar (rate_schedule.tenantId → Office.id); --tenant-slug verilmişse yalnız o kiracının bürosu
-    const tenants = await prisma.office.findMany({
-      where: opts.tenantSlug ? { tenant: { slug: opts.tenantSlug } } : undefined,
-      select: { id: true, name: true },
-    });
-
-    if (tenants.length === 0) {
-      if (opts.tenantSlug) throw new Error(`Kiracı bulunamadı ya da bürosu yok: ${opts.tenantSlug}`);
-      console.log('⚠️  Hiç tenant bulunamadı. Önce bir büro oluşturun.');
-      return;
-    }
-
-    console.log(`📋 ${tenants.length} tenant bulundu:`);
-    tenants.forEach(t => console.log(`   - ${t.name} (${t.id})`));
-
-    let totalAdded = 0;
-    for (const tenant of tenants) {
-      const added = await seedRatesForTenant(tenant.id, opts);
-      totalAdded += added;
-    }
-
-    console.log('\n═══════════════════════════════════════════════════════════════');
-    console.log(`✅ TAMAMLANDI: Toplam ${totalAdded} oran ${opts.dryRun ? 'eklenecekti (kuru koşu)' : 'eklendi'}`);
-    console.log('═══════════════════════════════════════════════════════════════');
-  } catch (error) {
-    console.error('❌ Hata:', error);
-    process.exit(1);
-  } finally {
-    await prisma.$disconnect();
-  }
+if (require.main === module) {
+  const prisma = new PrismaClient();
+  Promise.resolve()
+    .then(() => runRateTool(prisma, parseArgs(process.argv.slice(2))))
+    .catch((error) => {
+      console.error(`Hata: ${error instanceof Error ? error.message : 'bilinmeyen hata'}`);
+      process.exitCode = 1;
+    })
+    .finally(() => prisma.$disconnect());
 }
-
-main();

@@ -5,7 +5,7 @@
  * Separate from CalculationRecord - NOT authoritative
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { SegmentSchema } from '../types/domain.types';
 import { PREVIEW_DISCLAIMER } from '../reporter/legal-text-templates';
 

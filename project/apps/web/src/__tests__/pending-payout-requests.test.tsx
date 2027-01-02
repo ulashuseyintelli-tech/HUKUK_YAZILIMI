@@ -5,9 +5,8 @@
  * Doğrulanan kontrat:
  *  - getMine() sonucu actionCode!=='CLIENT_PAYOUT_POST' olanlar HARİÇ tutulur.
  *  - savedIntent.caseId/caseClientId bu widget'ın prop'larıyla EŞLEŞMEYENLER gösterilmez (başka dosya).
- *  - status==='PENDING_APPROVAL' olan satırlarda "Onayla" butonu görünür.
+ *  - status==='PENDING_APPROVAL' olan satırlarda "Onayla" düğmesi YOKTUR (R06 / S34); başka yetkilinin onaylayacağı yazılır.
  *  - Yalnız status==='APPROVED' olan satırlarda "Kesinleştir" butonu görünür.
- *  - "Onayla" tıklanınca officeApprovalApi.approve(id) çağrılır; başarı sonrası approval query'leri yenilenir.
  *  - "Kesinleştir" tıklanınca finalizePayout(id, savedIntent-türevi payload) çağrılır; başarı sonrası
  *    ilgili query'ler invalidate edilir.
  *  - Liste boşsa (veya hiçbiri bu case/caseClient'a ait değilse) widget HİÇBİR ŞEY render ETMEZ.
@@ -134,12 +133,12 @@ describe('PendingPayoutRequests', () => {
     );
   });
 
-  it('sıfır bağımsız onaycıda mevcut özel ödeme onayı ve geri çekme korunur', async () => {
+  it('R06 / S34: sıfır bağımsız onaycıda neden yazılır, kendi talebini onaylama sunulmaz, geri çekme korunur', async () => {
     getMineMock.mockResolvedValue([summaryRow({ status: 'PENDING_APPROVAL' })]);
-    getDetailMock.mockResolvedValue(detailRow({ status: 'PENDING_APPROVAL', independentApproverCount: 0 }));
+    getDetailMock.mockResolvedValue(detailRow({ status: 'PENDING_APPROVAL', independentApproverCount: 0, blockedReason: 'NO_INDEPENDENT_APPROVER' }));
     renderWidget();
-    expect(await screen.findByText('Uygun bağımsız onaycı yok')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Onayla' })).toBeInTheDocument();
+    expect(await screen.findByTestId('approval-blocked-notice')).toHaveTextContent('Uygun bağımsız onaycı yok');
+    expect(screen.queryByRole('button', { name: /Onayla/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Geri Çek' })).toBeInTheDocument();
   });
 
@@ -152,17 +151,14 @@ describe('PendingPayoutRequests', () => {
     expect(screen.queryByRole('button', { name: /Kesinleştir/ })).toBeNull();
   });
 
-  it('PENDING_APPROVAL kendi payout talebi icin "Onayla" butonu görünür, tıklanınca approval approve çağrılır', async () => {
+  it('R06 / S34: bekleyen kendi talebinde "Onayla" düğmesi yok; başka yetkilinin onaylayacağı yazar', async () => {
     getMineMock.mockResolvedValue([summaryRow({ status: 'PENDING_APPROVAL' })]);
     getDetailMock.mockResolvedValue(detailRow({ status: 'PENDING_APPROVAL' }));
-    approveMock.mockResolvedValue(detailRow({ status: 'APPROVED' }));
 
     renderWidget();
-    await waitFor(() => expect(screen.getByRole('button', { name: /Onayla/ })).toBeTruthy());
-
-    fireEvent.click(screen.getByRole('button', { name: /Onayla/ }));
-
-    await waitFor(() => expect(approveMock).toHaveBeenCalledWith('oar-1'));
+    expect(await screen.findByText(/Bu talebi siz onaylayamazsınız/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Onayla/ })).toBeNull();
+    expect(approveMock).not.toHaveBeenCalled();
     expect(finalizePayoutMock).not.toHaveBeenCalled();
   });
 

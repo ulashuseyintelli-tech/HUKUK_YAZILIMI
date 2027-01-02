@@ -3,18 +3,17 @@
  *
  * OWNER kabul kriterleri (local render/capture; GERÇEK SMTP YOK):
  *  1. Client-level metinde dosya numarası cümlesi YOK.
- *  2. Case-level metinde yalnız insan-okur dosya numarası.
+ *  2. E-postada dosya numarası ve bakiye YOK (owner kararı 27.12.2026, soru 15-A); PDF'te insan-okur dosya numarası.
  *  3. Hiçbir subject/body/PDF'de {{...}} token veya internal ID YOK.
  *  4. Tarih 01.08.2026 – 31.08.2026 (Europe/Istanbul, tr-TR; UTC gün kayması YOK).
  *  5. Para 2.250,50 TL (tr-TR).
- *  6. "Ayrıntılı bilgi için büromuzla iletişime geçebilirsiniz." (typo yok).
+ *  6. "Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz." (typo yok).
  *  7. Marka: gerçek Office display-name; "Demo Hukuk Bürosu (Canary)" ÇIKMAZ.
  *  8. Bakiye üç işaret: <0 Büro lehine, >0 Müvekkil lehine, =0 Bakiye bulunmamaktadır (mutlak tutar).
  *  9. Fail-closed: çözülmemiş {{...}} → renderTemplate THROW (dispatch FAILED; provider'a gitmez), PII sızmaz.
  * 10. E-posta ve PDF bakiye semantiği birebir aynı.
  */
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import { defaultMessageTemplateRows } from '../../message-template/message-template-defaults';
 import {
   MessageTemplateService,
   UnresolvedTemplateTokenError,
@@ -32,13 +31,10 @@ import { createClientStatementRender, toClientSafeFileReference } from '../clien
 const svc = new MessageTemplateService(null as any); // renderTemplate saf; prisma kullanılmaz
 const ref = toClientSafeFileReference('2026/9501')!;
 
-// Gerçek STATEMENT_READY seed'ini KAYNAKTAN çıkar (replikasyon-drift yok).
+// Gerçek STATEMENT_READY seed'i.
 const statementReadyTemplate = (() => {
-  const src = readFileSync(join(__dirname, '..', '..', 'message-template', 'message-template-defaults.ts'), 'utf8');
-  const block = src.slice(src.indexOf("code: 'STATEMENT_READY'"), src.indexOf("code: 'INTAKE_LINK'"));
-  const subject = block.match(/subject:\s*'([^']*)'/)![1];
-  const body = block.match(/body:\s*`([\s\S]*?)`/)![1];
-  return { subject, body };
+  const { subject, body } = defaultMessageTemplateRows('t').find((row) => row.code === 'STATEMENT_READY')!;
+  return { subject: subject!, body };
 })();
 
 // Canary-benzeri dönem: periodStart 21:00Z (Istanbul 00:00), periodEnd 20:59:59.999Z (Istanbul 23:59).
@@ -131,13 +127,13 @@ describe('C1-B04 CONTENT ACCEPTANCE', () => {
       expect(subject).toBe('Hesap Ekstreniz Hazır');
     });
 
-    it('tarih + para + bakiye etiketi doğru', () => {
+    it('tarih doğru; bakiye yazmaz (soru 15-A)', () => {
       expect(body).toContain('01.08.2026 - 31.08.2026');
-      expect(body).toContain('Dönem Sonu Bakiye: 2.250,50 TL (Büro lehine)');
+      expect(`${subject}\n${body}`).not.toMatch(/2\.250,50|Bakiye/);
     });
 
     it('copy/typo düzeltmesi', () => {
-      expect(body).toContain('Ayrıntılı bilgi için büromuzla iletişime geçebilirsiniz.');
+      expect(body).toContain('Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
       expect(body).not.toContain('bürumuzla');
       expect(body).not.toContain('Detay için');
     });
@@ -161,9 +157,9 @@ describe('C1-B04 CONTENT ACCEPTANCE', () => {
   describe('STATEMENT_READY render — case-level', () => {
     const { subject, body } = renderStatement({ scope: 'CASE_LEVEL', fileReference: ref });
 
-    it('insan-okur dosya numarası VAR; {{...}} ve internal ID YOK', () => {
-      expect(body).toContain('2026/9501 sayılı dosyanız için');
-      expect(subject).toBe('Hesap Ekstreniz Hazır — 2026/9501');
+    it('dosya numarası YOK (soru 15-A); {{...}} ve internal ID YOK', () => {
+      expect(body).not.toContain('2026/9501');
+      expect(subject).toBe('Hesap Ekstreniz Hazır');
       expect(body).not.toMatch(/{{|}}/);
       expect(body).not.toMatch(CUID_LIKE);
       for (const k of INTERNAL_KEYS) expect(body).not.toContain(k);

@@ -154,6 +154,7 @@ const buildLawyerSvc = (rows: any[], withF01 = false) => {
             // AK-2 ARDIL: ofis al/oluştur adımı da ARTIK bu transaction'ın içinde (eskiden tx dışındaydı).
             office: { findUnique: (args: any) => prisma.office.findUnique(args), create: jest.fn() },
             tenant: { findUnique: jest.fn().mockResolvedValue({ id: 'T1', name: 'T' }) },
+            $executeRaw: jest.fn(async () => 1), // mali yetki kilidi (runDeparture)
             $queryRaw: jest.fn().mockResolvedValue([]),
             lawyer: {
               findFirst: prisma.lawyer.findFirst,

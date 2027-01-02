@@ -70,6 +70,8 @@ export class UserService {
   async findByTenant(tenantId: string) {
     return this.prisma.user.findMany({
       where: { tenantId },
+      // Sıra belirtilmezse satır güncellenince liste yer değiştirir
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
         email: true,

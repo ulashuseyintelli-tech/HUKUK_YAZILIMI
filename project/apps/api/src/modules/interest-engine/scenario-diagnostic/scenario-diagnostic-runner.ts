@@ -146,16 +146,26 @@ async function seedLegalRate(
   await prisma.office.create({
     data: { id: tenantId, tenantId, name: `W0.3 Diagnostic Office (${tenantId})` },
   });
-  await prisma.rateSchedule.create({
-    data: {
-      tenantId,
-      interestType: 'LEGAL_3095',
-      validFrom: new Date('2020-01-01'),
-      validTo: null,
-      annualRate,
-      source: 'MANUAL',
-      versionHash: 'w03-diagnostic-seed',
-    },
+  // Tanı oranının onaylı adayı yoktur; veritabanı onaylı satırı yalnız adaydan kabul eder. Tek kullanımlık veritabanında tetik yalnız bu yazım süresince kapanır
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe('SET LOCAL session_replication_role = replica');
+    await tx.rateSchedule.create({
+      data: {
+        tenantId,
+        interestType: 'LEGAL_3095',
+        validFrom: new Date('2020-01-01'),
+        validTo: new Date('2099-12-31'),
+        annualRate,
+        // Hesaba yalnız doğrulanmış ve bitişi olan satır girer; tanı koşusunun oranı sentetiktir
+        status: 'DOGRULANDI',
+        verifiedAt: new Date('2020-01-01'),
+        approvedById: 'sentetik-senaryo',
+        verificationMethod: 'SENTETIK_TANI',
+        sourceUrl: 'https://example.test/sentetik-oran',
+        source: 'MANUAL',
+        versionHash: 'w03-diagnostic-seed',
+      },
+    });
   });
 }
 

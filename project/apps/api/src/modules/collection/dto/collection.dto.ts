@@ -2,12 +2,15 @@ import {
   IsString,
   IsOptional,
   IsEnum,
-  IsDateString,
   IsNumber,
   IsArray,
+  IsBoolean,
+  IsObject,
   ValidateNested,
-  Min, MaxLength } from 'class-validator';
+  Min, MaxLength, ValidateIf } from 'class-validator';
 import { Type } from "class-transformer";
+import { IsIsoCalendarDay } from "../../../common/calendar-day.validator";
+import type { DebtDesignation } from "../debt-designation";
 
 // Tahsilat Türü
 export enum CollectionType {
@@ -112,11 +115,11 @@ export class CreateCollectionDto {
   @IsEnum(CollectionChannel)
   channel?: CollectionChannel;
 
-  @IsDateString()
+  @IsIsoCalendarDay('Tahsilat tarihi')
   date: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay('Valör tarihi')
   valueDate?: string;
 
   @IsOptional()
@@ -158,6 +161,16 @@ export class CreateCollectionDto {
   @MaxLength(200)
   forwardingOfficeName?: string;
 
+  /** Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı kişi tarafından onaylandı */
+  @IsOptional()
+  @IsBoolean()
+  confirmedNotSecurityDeposit?: boolean;
+
+  /** S22-A (TBK 101): borçlunun bildirimiyle ya da makbuzla seçilen asıl alacak; içerik servis katmanında denetlenir */
+  @IsOptional()
+  @IsObject()
+  debtDesignation?: DebtDesignation;
+
   // Otomatik mahsup yapılsın mı?
   @IsOptional()
   autoAllocate?: boolean;
@@ -177,8 +190,8 @@ export class UpdateCollectionDto {
   @Min(0.01)
   amount?: number;
 
-  @IsOptional()
-  @IsDateString()
+  @ValidateIf((_, value) => value !== undefined) // null, zorunlu günü boşaltmaz: 400
+  @IsIsoCalendarDay('Tahsilat tarihi')
   date?: string;
 
   @IsOptional()
@@ -192,6 +205,11 @@ export class UpdateCollectionDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  /** Soru 25-A: yeni açıklamada teminat geçse de para teminat değildir */
+  @IsOptional()
+  @IsBoolean()
+  confirmedNotSecurityDeposit?: boolean;
 }
 
 // Tahsilat İptal DTO
@@ -200,39 +218,47 @@ export class CancelCollectionDto {
   cancelReason: string;
 }
 
-// Kapak Hesabı (Dosya Borç Özeti)
+// Kapak Hesabı (Dosya Borç Özeti): tutarlar hesap motorundan, borç raporuyla aynı yerden okunur
 export interface CoverCalculation {
   // Ana Alacak
   principalAmount: number;
   principalCurrency: string;
   
   // Faiz
-  interestAmount: number;
+  interestAmount: number | null;
   interestStartDate?: string;
   interestEndDate?: string;
   interestType?: string;
   
   // Masraflar
-  expenseAmount: number;
+  expenseAmount: number | null;
   
   // Harçlar
-  feeAmount: number;
+  feeAmount: number | null;
   
   // Vekalet Ücreti
-  attorneyFeeAmount: number;
+  attorneyFeeAmount: number | null;
   
   // Diğer
-  otherAmount: number;
+  otherAmount: number | null;
   
   // Toplam Alacak
-  totalClaim: number;
+  totalClaim: number | null;
   
   // Tahsilatlar
   totalCollected: number;
   /** K3-L: mahsubu BEKLETİLEN tahsilat — borçtan düşülmedi, totalCollected içinde DEĞİL */
   allocationHeldAmount: number;
   allocationHeldCount: number;
-  collectionDetails: {
+  /** Bekletilen tutarlar para birimi başına; bekleyen yoksa yazılmaz. */
+  allocationHeldByCurrency?: Array<{ currency: string; amount: number }>;
+  /** YR-4: kayıtlı mahsubun anapara / faiz ayrımı doğrulandı mı; hayırsa kırılım ve kalan borç null */
+  allocationVerified: boolean;
+  /** S52-A: alacak Türk Lirasına çevrildiyse kırılım TL borçtandır; yoksa dosyanın para birimindedir. */
+  collectionDetailsCurrency?: string;
+  /** Bu para birimindeki alacağın tamamı Türk Lirasına çevrildi; borç `otherCurrencies` içindeki TRY satırındadır. */
+  debtConvertedToTry?: true;
+  collectionDetails: null | {
     principal: number;
     interest: number;
     expense: number;
@@ -242,7 +268,12 @@ export interface CoverCalculation {
   };
   
   // Kalan Borç
-  remainingDebt: number;
+  remainingDebt: number | null;
+
+  /** Hesaplanamadıysa neden; faiz, masraf, toplam ve kalan tutarları null gelir. */
+  unavailableReason?: string;
+  /** Dosyanın öteki para birimlerindeki borçları (borç raporuyla aynı). */
+  otherCurrencies: Array<{ currency: string; totalClaim: number | null; remainingDebt: number | null; reason?: string }>;
   
   // Hesaplama Tarihi
   calculationDate: string;

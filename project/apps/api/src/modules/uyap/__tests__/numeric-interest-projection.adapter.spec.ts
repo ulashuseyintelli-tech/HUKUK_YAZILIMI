@@ -33,7 +33,7 @@ describe('PR-A4-N1 dormant numeric projection adapter', () => {
       claimItemId: 'claim-1',
       sourceAuthority: 'RICH',
       canonicalCode: InterestTypeCode.LEGAL_3095,
-      numericCode: '1',
+      faizTipKod: 'FAIZT00002',
       verification: 'OWNER_LEGAL_ACCEPTED',
       evidence: { kind: 'OWNER_DECISION', reference: 'PR-A4-3_D1_D9' },
       interestRate: null,
@@ -41,17 +41,11 @@ describe('PR-A4-N1 dormant numeric projection adapter', () => {
     });
   });
 
-  it('projects CONTRACTUAL only with a positive finite owner-supplied rate', () => {
+  it('sözleşme faizinin UYAP kodu yoktur: geçerli oranla da yazılmaz', () => {
     expect(resolveDormantNumericInterestProjection(input({
       interestTypeCode: InterestTypeCode.CONTRACTUAL,
       interestRate: '18.50',
-    }))).toMatchObject({
-      ok: true,
-      status: 'PROJECTED',
-      canonicalCode: InterestTypeCode.CONTRACTUAL,
-      numericCode: '6',
-      interestRate: 18.5,
-    });
+    }))).toMatchObject({ ok: false, status: 'UNVERIFIED', detail: 'PROJECTION_NOT_OWNER_ACCEPTED' });
   });
 
   it.each([null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 'not-a-rate'])(
@@ -76,7 +70,7 @@ describe('PR-A4-N1 dormant numeric projection adapter', () => {
     InterestTypeCode.COMMERCIAL_FIXED,
     InterestTypeCode.MEVDUAT_TL_BANKALARCA,
     InterestTypeCode.MEVDUAT_USD_KAMU,
-  ])('keeps unverified numeric cell %s fail-closed', (interestTypeCode) => {
+  ])('keeps unverified cell %s fail-closed', (interestTypeCode) => {
     const fixed = interestTypeCode === InterestTypeCode.COMMERCIAL_FIXED;
     expect(resolveDormantNumericInterestProjection(input({
       interestTypeCode,
@@ -142,7 +136,7 @@ describe('PR-A4-N1 dormant numeric projection adapter', () => {
 
   it('accepts an exact rich/legacy mirror but rejects mirror drift', () => {
     expect(resolveDormantNumericInterestProjection(input({ legacyInterestType: 'YASAL' })))
-      .toMatchObject({ ok: true, status: 'PROJECTED', numericCode: '1' });
+      .toMatchObject({ ok: true, status: 'PROJECTED', faizTipKod: 'FAIZT00002' });
 
     expect(resolveDormantNumericInterestProjection(input({
       interestTypeCode: InterestTypeCode.CONTRACTUAL,
@@ -164,7 +158,7 @@ describe('PR-A4-N1 dormant numeric projection adapter', () => {
       status: 'PROJECTED',
       sourceAuthority: 'STRICT_LEGACY_COMPATIBILITY',
       canonicalCode: InterestTypeCode.LEGAL_3095,
-      numericCode: '1',
+      faizTipKod: 'FAIZT00002',
     });
   });
 
@@ -201,7 +195,6 @@ describe('PR-A4-N1 dormant numeric projection adapter', () => {
       resolve(sourceRoot, 'uyap.service.ts'),
       resolve(sourceRoot, '..', 'uyap-export', 'uyap-case-mapper.service.ts'),
       resolve(sourceRoot, '..', 'uyap-export', 'uyap-export.service.ts'),
-      resolve(sourceRoot, '..', 'uyap-export', 'uyap-xml-builder.service.ts'),
     ];
 
     const numericXmlSource = readFileSync(numericXmlConsumer, 'utf8');

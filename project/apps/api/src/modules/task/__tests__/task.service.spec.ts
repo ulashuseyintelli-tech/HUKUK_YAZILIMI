@@ -9,9 +9,12 @@
  * yalnız ileriye-dönük write-time enforcement (create + update).
  */
 
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 import { createHash } from "node:crypto";
 import { BadRequestException } from "@nestjs/common";
 import { TaskService } from "../task.service";
+import { syntheticPeople } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { fakeFinanceGrants } from "../../../../test/finance-access";
 
 /**
  * F03-A1: update() durum geçişi kararını satır kilidi altında verir (işlem + `FOR UPDATE`).
@@ -33,6 +36,7 @@ function withTx<T extends Record<string, any>>(prisma: T, actor: { role: string 
     }),
     case: { ...db.case, findMany: jest.fn().mockResolvedValue([]) },
     task: db.task,
+    permissionGrant: fakeFinanceGrants({ tenantId: "t1" }), // görev kuralları mali izin istemez: kimseye izin yok
     expenseRequest: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
     taskHistoryEvent: { createMany: jest.fn().mockResolvedValue({ count: 0 }), groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn().mockResolvedValue([]) },
     user: {
@@ -48,7 +52,9 @@ function withTx<T extends Record<string, any>>(prisma: T, actor: { role: string 
 
 /** F03-A2: yazım yolları denetim servisi ister (yoksa 503). Testler işlem içi denetim yazımını bu sahteyle görür. */
 const auditMock = () => ({ logInTransaction: jest.fn().mockResolvedValue(undefined) });
-const serviceOf = (prisma: any, caseViewScope?: any, audit: any = auditMock()) => new TaskService(prisma, undefined, audit, caseViewScope);
+/** Soru 5: dosyaya bağlı görev açma izni; dosya görünümü testlerinde izin vardır, iznin kendisi kendi testinde değişir. */
+const taskPermission = (resolution = "ALLOW") => ({ resolve: jest.fn().mockResolvedValue(resolution) });
+const serviceOf = (prisma: any, caseViewScope?: any, audit: any = auditMock(), workScope: any = taskPermission()) => new TaskService(prisma, workScope, audit, caseViewScope);
 
 const buildPrisma = (existing: any = { id: "tk", status: "PENDING" }) =>
   withTx({
@@ -432,6 +438,20 @@ describe("TaskService — F03-B2 dosya süzgeci ve dosyaya bağlama kapsamı", (
     expect(summaryWhere.OR).toEqual([{ caseId: null }, { case: { tenantId: "t1" } }]);
   });
 
+  it.each(["NONE", "DENY", null])("soru 5: dosyayı gören ama görev açma izni olmayan kişi (%s) dosyaya görev açamaz ve bağlayamaz; dosyasız görev serbest", async (resolution) => {
+    delete process.env[FLAG];
+    const refused = { status: 403, response: { code: "CASE_TASK_CREATE_NOT_ALLOWED" } };
+    const prisma = buildWritePrisma() as any;
+    const permission = resolution === null ? null : taskPermission(resolution); // null: izin servisi yok → kapalı kalır
+    const service = serviceOf(prisma, scopeOf(null), auditMock(), permission);
+    await expect(service.create("t1", "u1", { title: "G", caseId: "c1" } as any)).rejects.toMatchObject(refused);
+    await expect(service.update("t1", "tk", "u1", { caseId: "c1" } as any)).rejects.toMatchObject(refused);
+    expect(prisma.task.create).not.toHaveBeenCalled();
+    expect(prisma.task.update).not.toHaveBeenCalled();
+    await service.create("t1", "u1", { title: "Dosyasız" } as any);
+    expect(prisma.task.create).toHaveBeenCalledTimes(1);
+  });
+
   it("findAll: caseId verilmezse dosya süzgeci eklenmez (bugünkü liste)", async () => {
     delete process.env[FLAG];
     const prisma = buildListPrisma() as any;
@@ -638,7 +658,7 @@ describe("TaskService — F03-C görev içi bağımsız ilk kontrol", () => {
       { role: opts.actorRole ?? "USER" },
     );
     prisma.$tx.user.findMany = jest.fn().mockResolvedValue((opts.admins ?? []).map(id => ({ id })));
-    prisma.$tx.user.findUnique = jest.fn().mockResolvedValue({ lawyer: null, staffMember: null });
+    prisma.$tx.user.findUnique = jest.fn(syntheticPeople("t1"));
     const audit = auditMock();
     return { prisma, audit, svc: serviceOf(prisma, undefined, audit) };
   };
@@ -830,6 +850,10 @@ describe("TaskService — F03-C görev içi bağımsız ilk kontrol", () => {
     // masraf talebine bagli gorev sistem turevidir (odeme tamamlaninca AUTO_SYSTEM kapanir) -> kontrole girmez
     const expenseLinked = world(baseTask({ reviewRequired: false }), { admins: ["admin"] });
     expenseLinked.prisma.$tx.expenseRequest.count.mockResolvedValue(1);
+    // Masraf bağı mali bilgidir (soru 17-B): izinsiz kişiye kaydın türü söylenmez, izinli oluşturan kişiye söylenir.
+    withCaseFinance(expenseLinked.prisma.$tx, { tenantId: "t1" });
+    await expect(expenseLinked.svc.setReviewRequirement("t1", "tk", "creator", { required: true } as any)).rejects.toMatchObject({ response: { code: "TASK_REVIEW_NOT_APPLICABLE", message: "Bu görev başka bir kayda bağlı olduğu için kontrole tabi tutulamaz." } });
+    withCaseFinance(expenseLinked.prisma.$tx, { tenantId: "t1", viewers: ["creator"] });
     await expect(expenseLinked.svc.setReviewRequirement("t1", "tk", "creator", { required: true } as any)).rejects.toMatchObject(code("TASK_REVIEW_NOT_APPLICABLE"));
     expect(expenseLinked.prisma.$tx.expenseRequest.count).toHaveBeenCalledWith({ where: { tenantId: "t1", taskId: "tk" } });
     expect(expenseLinked.prisma.task.update).not.toHaveBeenCalled();

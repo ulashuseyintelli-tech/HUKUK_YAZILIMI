@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { KAPI } from '../../uyap/__tests__/uyap-ic-veri';
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
@@ -62,6 +63,7 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
       await db.caseClient.create({ data: { caseId: w.c[k], clientId: client.id } });
       const debtor = await db.debtor.create({ data: { tenantId, type: "COMPANY", name: debtorMark(k), companyName: debtorMark(k) } as never });
       await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id } as never });
+      await db.due.create({ data: { caseId: w.c[k], type: 'EXPENSE', amount: 777.43, currency: 'TRY', dueDate: new Date('2026-02-01'), accruesInterest: false } }); // 69-A: alacaksız dosyadan UYAP çıktısı yok
     }
   });
 
@@ -86,6 +88,8 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
     ["GET download/:caseId", (a, id) => http.get(a, `/uyap-export/download/${id}`)],
     ["GET validate/:caseId", (a, id) => http.get(a, `/uyap-export/validate/${id}`)],
   ];
+  /** Kapsamı geçen istek: dosyaya ulaşılır, UYAP dosyasının verilmediği söylenir (kapsam yanıtı 404'tür). */
+  const reached = (res: request.Response) => res.status !== 404 && res.body.code === KAPI && !res.body.xml;
   const BATCH: Array<[string, (actor: string, caseIds: string[]) => request.Test]> = [
     ["POST batch", (a, ids) => http.post(a, "/uyap-export/batch", { caseIds: ids })],
     ["POST batch/download", (a, ids) => http.post(a, "/uyap-export/batch/download", { caseIds: ids })],
@@ -96,14 +100,13 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
 
     it.each(SINGLE)("%s: ilişkisiz kişi C6'yı dışa aktarır (kapı yok)", async (_name, call) => {
       const res = await call(w.u.nobody, w.c.c6);
-      expect(res.status).toBeLessThan(300);
+      expect(reached(res)).toBe(true);
       expect(text(res)).not.toContain("CASE_VIEW_SCOPE");
     });
 
     it.each(BATCH)("%s: ilişkisiz kişi C4 + C6'yı toplu dışa aktarır; biri yoksa bugünkü 400", async (_name, call) => {
       const res = await call(w.u.nobody, [w.c.c4, w.c.c6]);
-      expect(res.status).toBe(201);
-      expect(text(res)).toContain(clientMark("c6"));
+      expect(reached(res)).toBe(true);
       const missing = await call(w.u.nobody, [w.c.c4, w.missing]);
       expect([missing.status, missing.body.message]).toEqual([400, "1 dosya bulunamadı veya erişim yetkiniz yok"]);
     });
@@ -138,7 +141,7 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
       for (const [label, actor, visible] of w.visibility) {
         for (const k of A_CASE_KEYS) {
           const res = await call(actor, w.c[k]);
-          expect([label, k, visible.includes(k) ? res.status < 300 : res.status === 404]).toEqual([label, k, true]);
+          expect([label, k, visible.includes(k) ? reached(res) : res.status === 404]).toEqual([label, k, true]);
         }
       }
     });
@@ -153,13 +156,11 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
 
     it.each(BATCH)("%s: bütün dosyalar görünürse çalışır; büro geneli izin bütün büroyu aktarır; DENY ilişkili dosyayla sınırlar", async (_name, call) => {
       const own = await call(w.u.link, [w.c.c4]);
-      expect(own.status).toBe(201);
-      expect(text(own)).toContain(clientMark("c4"));
+      expect(reached(own)).toBe(true);
       const all = await call(w.u.allow, A_CASE_KEYS.map((k) => w.c[k]));
-      expect(all.status).toBe(201);
-      expect(text(all)).toContain(clientMark("c6"));
+      expect(reached(all)).toBe(true);
       expectHiddenResponse(await call(w.u.deny, [w.c.c4, w.c.c5]), CASE_NOT_FOUND, leaks("c5"));
-      expect((await call(w.u.deny, [w.c.c4])).status).toBe(201);
+      expect(reached(await call(w.u.deny, [w.c.c4]))).toBe(true);
     });
 
     it("dışa aktarılabilir dosyalar: liste de toplam da yalnız görünür dosyalar (her D1 dalı)", async () => {
@@ -190,7 +191,7 @@ describeDb("K-EK-09 — UYAP dışa aktarım uçları dosya görünüm kapsamı 
 
     it("salt okuyucu: bağlı olduğu dosyayı dışa aktarabilir, kapsam dışını aktaramaz (rol kapısı değişmedi)", async () => {
       for (const [, call] of SINGLE) {
-        expect((await call(w.u.viewer, w.c.c4)).status).toBeLessThan(300);
+        expect(reached(await call(w.u.viewer, w.c.c4))).toBe(true);
         expectHiddenResponse(await call(w.u.viewer, w.c.c6), CASE_NOT_FOUND, leaks("c6"));
       }
     });

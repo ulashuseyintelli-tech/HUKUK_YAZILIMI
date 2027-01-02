@@ -47,6 +47,7 @@ describe("checkPreHacizIntelligence (PR-D4e-3b/4/5)", () => {
 
     const res = await svcWith(prisma).checkPreHacizIntelligence("t1", "c1");
 
+    expect(prisma.caseDebtor.findMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]); // sıra açılıştan açılışa değişmez
     expect(res.isValid).toBe(true); // BLOK YOK
     const ids = res.warnings.map((w) => w.id);
     expect(ids).toEqual(expect.arrayContaining(["INTEL_90D_MISSING", "INTEL_ETEBLIGAT_NO_PHYSICAL_VERIFY", "INTEL_ADDRESS_UNVERIFIED"]));

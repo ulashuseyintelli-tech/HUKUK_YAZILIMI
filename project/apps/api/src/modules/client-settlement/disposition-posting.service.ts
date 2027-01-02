@@ -10,6 +10,7 @@ import {
   type AccountingAccountCode,
   type CollectionDispositionExpenseApplicationJournalSource,
   type CollectionDispositionLineJournalSource,
+  type DistributionDebitAccountCode,
   type ValidatedJournalEntryDraft,
 } from '../accounting-journal';
 import { PostDispositionDto } from './dto/post-disposition.dto';
@@ -22,12 +23,13 @@ import { sumOpenReimbursementReservations } from './reimbursement-reservation';
 import { FinanceApprovalIntentBuilder } from './finance-approval-intent.builder';
 import { FinanceRiskEngine } from './finance-risk.engine';
 import { FinanceRiskCollectionDispositionInput, FinanceRiskDecision, FinanceRiskEvaluation } from './finance-risk.types';
-import { clientOffsetLockKey } from './expense-remaining-lock';
+import { lockExpenseTargets } from './expense-remaining-lock';
 import { syncExpenseTasksWithRemaining } from '../expense-request/expense-task-link';
 import { closeSettledExpenseApprovals } from '../expense-request/expense-settled-approvals';
 import { ExpenseSendApprovalService } from '../client-notification/expense-send-approval.service';
 import { actorExpenseScopeWhere } from './expense-visibility';
 import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
+import { assertClientFinanceVisibleInTx, assertFinanceExecutionInTx, isStaffSecondFinanceApprover } from '../work-scope-permission/second-finance-approver';
 
 const HELD = CollectionDispositionLineType.HELD_PENDING_DISTRIBUTION;
 /** CLUSTER'da caseClientId zorunlu olan müvekkile-atfedilen tipler. */
@@ -173,6 +175,7 @@ export class DispositionPostingService {
     // Reddedilen öneri onay talebi bırakmaz. Kilit sırası post() ile aynıdır (ortak kilit → dağıtım satırı). READ COMMITTED
     // açıkça sabitlenir: kilit altındaki okuma, kilidi bırakan işlemin yazdığını görmek zorundadır.
     const approval = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, actor.userId, { cases: { id: disp.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (ortak kalandan önce)
       await this.lockReimbursementTargets(tx, tenantId, disp, reimbursedIds);
       const held = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "CollectionDisposition"
         WHERE "id" = ${dispositionId} AND "tenantId" = ${tenantId} AND "status" = 'HELD_PENDING_DISTRIBUTION' FOR NO KEY UPDATE`;
@@ -236,8 +239,8 @@ export class DispositionPostingService {
     }
     if (!disp.approvalRequestId) throw new ConflictException('Onay talebi bulunamadı (approvalRequestId yok)');
 
-    // K2: capability guard = bypass engeli (P4 da ayrıca enforce eder; defense-in-depth).
-    if (!(await this.officeApproval.isApproverEligible(actor.userId, tenantId))) {
+    // K2: capability guard = bypass engeli (P4 da ayrıca enforce eder; defense-in-depth). S2: ikinci mali yetkili personel de onaylar; post() avukatta kalır.
+    if (!(await this.officeApproval.isApproverEligible(actor.userId, tenantId)) && !(await isStaffSecondFinanceApprover(this.prisma, tenantId, actor.userId))) {
       throw new ForbiddenException('Onay yetkisi yok (PARTNER veya yetkilendirilmiş avukat gerekir)');
     }
     // K2: P4 approval = business karar kaydı (4-göz: requester onaylayamaz → SELF_APPROVAL_FORBIDDEN). Dış-etki YÜRÜTÜLMEZ.
@@ -278,7 +281,7 @@ export class DispositionPostingService {
     // P4 approval kaydını TÜKET: gerçekten APPROVED mı (disp.status ile P4 arasında drift guard).
     const approval = await this.prisma.officeApprovalRequest.findFirst({
       where: { id: disp.approvalRequestId, tenantId },
-      select: { status: true },
+      select: { status: true, approverUserId: true, decidedAt: true },
     });
     if (!approval || (approval.status !== OfficeApprovalStatus.APPROVED && approval.status !== OfficeApprovalStatus.APPROVED_WITH_CHANGES)) {
       throw new ConflictException('Onay kaydı APPROVED değil — post yasak');
@@ -310,25 +313,31 @@ export class DispositionPostingService {
 
     const postedAt = new Date();
     const clientIdsByCaseClientId = await this.resolveJournalLineClientIds(tenantId, disp.caseId, lines);
-    const journalDrafts = this.buildCollectionDispositionJournalDrafts(
-      tenantId,
-      disp,
-      lines,
-      clientIdsByCaseClientId,
-      postedAt,
-      actor?.userId ?? null,
-    );
-
     const messageScope = lines.some((l) => REIMBURSEMENT_TYPES.has(l.type)) ? await this.postExpenseMessageScope(tenantId, actor.userId) : null;
 
     await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, actor.userId, { cases: { id: disp.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       // B4+B10: YETKILI aktor kontrolu. Yukaridaki isApproverEligible yalniz UCUZ ERKEN-FAIL'dir; yetki
       // iptaliyle serilesen, VIEWER'i reddeden karar burada, ILK finansal yazimdan ONCE verilir.
       await this.officeApproval.assertApproverExecutionAuthorityInTx(tx, actor.userId!, tenantId);
+      // Soru 51 (B): karar verilmiş talepte onaylayan değişmez; yetkisinin sürdüğü burada, kilit altında aranır.
+      await assertFinanceExecutionInTx(tx, tenantId, [{ userId: approval.approverUserId, decidedAt: approval.decidedAt }]);
 
       // F04: YETKILI tahsilat kontrolu. Collection satiri ILK finansal yazimdan ONCE kilitlenir
       // ve kilit transaction sonuna kadar tutulur (asagidaki metodun dokumantasyonuna bakiniz).
       await this.assertCollectionConfirmedForUpdate(tx, disp, tenantId);
+      // S16-A: tahsilat kilidi altında; tahsilat fişinin kasaya girişi görülmeden dağıtım fişinin borç bacağı belirlenemez.
+      const journalDrafts = this.buildCollectionDispositionJournalDrafts(
+        tenantId,
+        disp,
+        lines,
+        clientIdsByCaseClientId,
+        postedAt,
+        actor?.userId ?? null,
+        await this.distributionDebitAccount(tx, tenantId, disp.collectionId),
+      );
+      // ROLL-001: iade satırlarının ortak kalan kilitleri, ilk finansal yazımdan ÖNCE ve tek sırayla (over-apply + kilitlenme önlenir).
+      await this.lockReimbursementTargets(tx, tenantId, disp, this.reimbursedExpenseIds(lines));
 
       let caseBalanceId: string | null = null;
       // FINAL R03 K-EK-05: iade alan talebin bu işlemden önceki ve sonraki ortak kalanı (aynı talebe birden çok satır olabilir).
@@ -362,15 +371,7 @@ export class DispositionPostingService {
           // FAZ-1b: reimbursement → ExpenseRequest kapatma PROJECTION'ı (APPLY application). paidTotal MUTATE YOK
           // (projection-first); kapanış computeExpenseRemaining tarafından Σ application'lardan türetilir.
           if (!l.expenseRequestId) throw new BadRequestException(`Reimbursement satırı expenseRequestId taşımıyor (line ${l.id})`);
-          // ROLL-001: lock-key için clientId gerekli — minimal probe read (lock ÖNCESİ, henüz validasyon/hesap YOK).
-          const erForLock = await tx.expenseRequest.findFirst({
-            where: { id: l.expenseRequestId, tenantId, caseId: disp.caseId },
-            select: { clientId: true },
-          });
-          if (!erForLock) throw reimbursementRejection(EXPENSE_REIMBURSEMENT_ERROR.NOT_FOUND, `Reimbursement hedefi masraf bulunamadı/scope dışı (line ${l.id})`);
-          // ClientOffsetService (APPLY/REVERSAL) ile BİREBİR aynı key — computeExpenseRemaining üzerinde
-          // eşzamanlı APPLY yarışını (over-apply) önler. Lock, authoritative okuma+hesaptan ÖNCE alınır.
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clientOffsetLockKey(tenantId, erForLock.clientId, disp.currency)}))`;
+          // Ortak kalan kilidi döngüden önce alındı; bu okuma ve hesap kilit altındadır.
           const er = await tx.expenseRequest.findFirst({
             where: { id: l.expenseRequestId, tenantId, caseId: disp.caseId },
             select: { totalAmount: true, paidTotal: true, currency: true, status: true, expenseApprovalStatus: true, clientId: true },
@@ -568,6 +569,25 @@ export class DispositionPostingService {
       },
     };
   }
+
+  /**
+   * Owner kararı S16-A (31.12.2026): dağıtımlı tahsilatta kasa bir kez borçlanır. Tahsilat fişi kasayı borçlandırıp ara hesabı
+   * (CASE_COLLECTION_CLEARING — dağıtım bekleyen tahsilat) alacaklandırmıştır; dağıtım ara hesabı kapatır. Tahsilat fişi hiç yazılmamış
+   * ya da terslenmiş eski kayıtta para kasaya bu fişle ilk kez girer.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * ///  - DispositionPostingService.post() → $transaction içinde, tahsilat satırı kilitliyken
+   * /// </remarks>
+   */
+  private async distributionDebitAccount(tx: Prisma.TransactionClient, tenantId: string, collectionId: string): Promise<DistributionDebitAccountCode> {
+    const received = await tx.accountingJournalEntry.findFirst({
+      where: { tenantId, sourceType: 'COLLECTION', sourceId: collectionId, sourceAction: 'recorded', reversedByEntry: { is: null } },
+      select: { id: true },
+    });
+    return received ? 'CASE_COLLECTION_CLEARING' : 'CASH_CLEARING';
+  }
+
   private buildCollectionDispositionJournalDrafts(
     tenantId: string,
     disp: {
@@ -581,6 +601,7 @@ export class DispositionPostingService {
     clientIdsByCaseClientId: Map<string, string>,
     postedAt: Date,
     actorUserId: string | null,
+    debitAccountCode: DistributionDebitAccountCode,
   ): ValidatedJournalEntryDraft[] {
     return lines.map((line) => {
       const source = this.collectionDispositionLineJournalSource(
@@ -590,6 +611,7 @@ export class DispositionPostingService {
         clientIdsByCaseClientId,
         postedAt,
         actorUserId,
+        debitAccountCode,
       );
       const built = buildAccountingJournal(source);
       if (!built.ok) {
@@ -616,6 +638,7 @@ export class DispositionPostingService {
     clientIdsByCaseClientId: Map<string, string>,
     postedAt: Date,
     actorUserId: string | null,
+    debitAccountCode: DistributionDebitAccountCode,
   ): CollectionDispositionLineJournalSource {
     const creditAccountCode = this.dispositionCreditAccount(line.type);
     if (!creditAccountCode) {
@@ -647,6 +670,7 @@ export class DispositionPostingService {
         clientId: line.caseClientId ? (clientIdsByCaseClientId.get(line.caseClientId) ?? null) : null,
         collectionId: disp.collectionId,
         dispositionLineId: line.id,
+        debitAccountCode,
         creditAccountCode,
         manualReversalRequiredAt: disp.manualReversalRequiredAt?.toISOString() ?? null,
       },
@@ -788,15 +812,17 @@ export class DispositionPostingService {
    * goremez ve HIC finansal yazim birakmaz).
    *
    * KILIT SIRASI (dongusel bekleme analizi — yalniz asagida SAYILAN yollar icin):
-   *   post()                    : Collection(row) -> clientOffset(advisory, reimb. satiri varsa)
+   *   post()                    : Collection(row) -> clientOffset(advisory, reimb. satiri varsa; anahtar sirasiyla)
    *                               -> CollectionDisposition(row, CAS) -> journal
    *                               -> ExpenseRequest(row) -> Task(row)  [yalniz iade kalani bitirdiyse]
-   *   CollectionCancelExecutor  : Collection(row) -> ledger/journal        [clientOffset/disposition ALMAZ]
+   *   CollectionCancelExecutor  : dosya(advisory) -> Collection(row, FOR NO KEY UPDATE) -> CollectionDisposition(row, yalniz POSTED)
+   *                               -> clientOffset(advisory, iade varsa; anahtar sirasiyla) -> ledger/journal
+   *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan yeniden acildiysa]
    *   recommend()               : clientOffset(advisory, iade satiri varsa) -> CollectionDisposition(row)
    *                               -> onay talebi + satirlar             [Collection/ExpenseRequest(row) ALMAZ]
    *   Reversal PRE-POST (CAS)   : CollectionDisposition(row, tek-ifade)    [Collection/clientOffset ALMAZ]
    *   Reversal POSTED yolu      : journal storno -> CollectionDisposition(row, marker)
-   *                               -> clientOffset(advisory, createReimbursementReversals)
+   *                               -> clientOffset(advisory, writeReimbursementReversals; anahtar sirasiyla)
    *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan yeniden acildiysa]
    *   ClientOffsetService       : clientOffset -> payout                   [Collection ALMAZ]
    *                               -> ExpenseRequest(row) -> Task(row)  [yalniz kalan bittiyse / yeniden acildiysa]
@@ -806,7 +832,10 @@ export class DispositionPostingService {
    * ExpenseRequest ve Task satirlari her yolda clientOffset'ten SONRA ve en son alinir (gorev adimi:
    * expense-task-link.ts, syncExpenseTasksWithRemaining); bu iki satiri tutan hicbir yol clientOffset istemez.
    *
-   * DIKKAT: post() ile Reversal POSTED yolu, clientOffset ve CollectionDisposition ciftini
+   * Birden cok clientOffset alan yollar (post, recommend, iptal, Reversal POSTED) hepsini lockExpenseTargets ile, ilk yazimdan
+   * ONCE ve anahtar sirasiyla alir; iki muvekkili ters sirada kilitleyen iki islem olusmaz.
+   *
+   * DIKKAT: post() ile Reversal POSTED yolu (iptal dahil), clientOffset ve CollectionDisposition ciftini
    * TERS sirada alir (post: clientOffset->disposition; POSTED yolu: disposition->clientOffset).
    * Buna ragmen dongu KAPANMAZ, iki nedenle:
    *   (1) AYNI disposition: POSTED yoluna girebilmek icin kaydin POSTED GORUNMESI gerekir; bu da
@@ -816,11 +845,11 @@ export class DispositionPostingService {
    *       satirini hicbir zaman istemez. Ortak kaynak yalniz clientOffset advisory'sidir ve tek
    *       kaynak uzerindeki bekleme dongu degildir.
    * Yeni Collection kilidi bu degerlendirmeyi degistirmez. Collection satirinda kilit isteyen
-   * UC yol vardir: post() (bu metod), cancel executor'in UPDATE'i ve FK dogrulamasinin ORTULU
+   * UC yol vardir: post() (bu metod), cancel executor (ayni kip: FOR NO KEY UPDATE) ve FK dogrulamasinin ORTULU
    * `KEY SHARE` kilidi (ClientPayoutAllocation/ClientPayoutManualReversal -> Collection).
    * Ilk ikisi Collection'i ILK kaynak olarak alir, dolayisiyla Collection'i beklerken
    * clientOffset/disposition tutmazlar. Ucuncusu ise payout advisory kilidi TUTULURKEN gelir;
-   * bu yuzden mod `FOR NO KEY UPDATE`'tir ve o ortulu kilitle CAKISMAZ (yukaridaki gerekce). Mevcut clientOffset->payout asimetrisi (CBND-5)
+   * bu yuzden ikisinde de mod `FOR NO KEY UPDATE`'tir ve o ortulu kilitle CAKISMAZ (yukaridaki gerekce). Mevcut clientOffset->payout asimetrisi (CBND-5)
    * korunur. SKIP LOCKED KULLANILMAZ: atlanan finansal is asla basarili sayilmaz.
    *
    * Cagrildigi yerler:
@@ -878,9 +907,12 @@ export class DispositionPostingService {
     disp: { beneficiaryScope: string; caseClientId: string | null; totalAmount: Prisma.Decimal },
     lines: PostDispositionDto['lines'],
   ): ResolvedLine[] {
-    if (!lines || lines.length === 0) throw new BadRequestException('En az bir dağıtım satırı gerekir');
+    if (!Array.isArray(lines)) throw new BadRequestException('Dağıtım satırları liste olarak gönderilmelidir');
+    if (lines.length === 0) throw new BadRequestException('En az bir dağıtım satırı gerekir');
     let sum = new Prisma.Decimal(0);
     const resolved = lines.map((ln, i) => {
+      if (!ln || typeof ln !== 'object') throw new BadRequestException(`Satır ${i}: dağıtım satırı okunamadı`);
+      if (!Object.values(CollectionDispositionLineType).includes(ln.type)) throw new BadRequestException(`Satır ${i}: dağıtım türü tanınmıyor`);
       if (ln.type === HELD) {
         throw new BadRequestException(`Satır ${i}: HELD_PENDING_DISTRIBUTION dağıtım satırı olamaz`);
       }
@@ -891,6 +923,9 @@ export class DispositionPostingService {
         throw new BadRequestException(`Satır ${i}: geçersiz tutar`);
       }
       if (amount.lte(0)) throw new BadRequestException(`Satır ${i}: tutar pozitif olmalı`);
+      // Sütun iki ondalıktır: kuruş altı satır yuvarlanır, onaylanan dağıtım tahsilat tutarını tutmaz ve kesinleşemezdi.
+      if (amount.decimalPlaces() > 2) throw new BadRequestException(`Satır ${i}: tutar en çok iki ondalık basamak taşıyabilir`);
+      if (ln.note != null && typeof ln.note !== 'string') throw new BadRequestException(`Satır ${i}: not metin olmalı`);
       sum = sum.plus(amount);
 
       let caseClientId: string | null;
@@ -955,28 +990,19 @@ export class DispositionPostingService {
     return line.caseClientId ?? null;
   }
 
-  /** Öneride iade satırı bağlanan talepler (yinelenmeden). Caller: recommend(). */
-  private reimbursedExpenseIds(resolved: ResolvedLine[]): string[] {
-    return [...new Set(resolved.filter((line) => REIMBURSEMENT_TYPES.has(line.type)).map((line) => line.expenseRequestId as string))];
+  /** İade satırı bağlanan talepler (yinelenmeden). Callers: recommend(), post(). */
+  private reimbursedExpenseIds(resolved: ReadonlyArray<{ type: CollectionDispositionLineType; expenseRequestId?: string | null }>): string[] {
+    return [...new Set(resolved.filter((line) => REIMBURSEMENT_TYPES.has(line.type)).map((line) => line.expenseRequestId as string).filter(Boolean))];
   }
 
   /**
-   * FINAL R03 Y-56 — önerinin hedef masraf taleplerini post(), mahsup, ödeme ve iptal ile BİREBİR aynı ortak kilitle kilitler
-   * (birden çok müvekkil varsa anahtar sırasıyla). Kilit beklenirken talebin müvekkili değiştiyse tutulan kilit yanlıştır → 409.
-   * Caller: recommend().
+   * FINAL R03 Y-56 — hedef masraf taleplerini mahsup, ödeme ve iptal ile BİREBİR aynı ortak kilitle, anahtar sırasıyla kilitler.
+   * Callers: recommend(), post().
    */
   private async lockReimbursementTargets(
     tx: Prisma.TransactionClient, tenantId: string, disp: { caseId: string; currency: string }, expenseRequestIds: string[],
   ): Promise<void> {
-    if (expenseRequestIds.length === 0) return;
-    const keys = async () => [...new Set((await tx.expenseRequest.findMany({
-      where: { id: { in: expenseRequestIds }, tenantId, caseId: disp.caseId }, select: { clientId: true },
-    })).map((request) => clientOffsetLockKey(tenantId, request.clientId, disp.currency)))].sort();
-    const locked = await keys();
-    for (const key of locked) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
-    if ((await keys()).some((key) => !locked.includes(key))) {
-      throw new ConflictException({ code: 'EXPENSE_REMAINING_LOCK_TARGET_CHANGED', message: 'Masraf talebinin müvekkili işlem sırasında değişti; işlemi yeniden deneyin' });
-    }
+    await lockExpenseTargets(tx, { tenantId, caseId: disp.caseId }, expenseRequestIds.map((expenseRequestId) => ({ expenseRequestId, currency: disp.currency })));
   }
 
   /**

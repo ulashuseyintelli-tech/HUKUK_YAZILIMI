@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import {
   addExpenseRequest,
@@ -100,7 +101,10 @@ describeWithDisposableDb('Genel Cari para birimi kapsamı (HTTP + disposable Pos
 
   afterAll(async () => {
     await app?.close();
-    for (const t of [t1, t2]) if (t) await cleanupTenant(prisma, t.tenantId);
+    for (const t of [t1, t2]) if (t) {
+      await prisma.permissionGrant.deleteMany({ where: { tenantId: t.tenantId } });
+      await cleanupTenant(prisma, t.tenantId);
+    }
     await prisma.$disconnect();
   });
 
@@ -114,7 +118,9 @@ describeWithDisposableDb('Genel Cari para birimi kapsamı (HTTP + disposable Pos
   };
 
   async function newClient(label: string, tenant: TenantFixture = t1) {
-    return createClient(prisma, tenant.tenantId, `${label}-${next()}`);
+    const clientId = await createClient(prisma, tenant.tenantId, `${label}-${next()}`);
+    await grantClientFinance(prisma, tenant.tenantId, tenant.userId, clientId); // soru 17-B: kendi bürosundaki okuyucu
+    return clientId;
   }
 
   async function addCase(
@@ -375,15 +381,16 @@ describeWithDisposableDb('Genel Cari para birimi kapsamı (HTTP + disposable Pos
       expect(row(s, f.caseId).paraBirimiKapsami.kapsam).toBe('TAM');
     });
 
-    it('başka büro: kapsam beyanı ve dosya listesi sızmaz (başka büronun kullanıcısı boş görür)', async () => {
+    it('başka büro: kapsam beyanı ve dosya listesi sızmaz (başka büronun kullanıcısı mali izin reddi alır)', async () => {
       const a = await newClient('buro-a');
       const f = await addCase(a, 'buro', 'USD');
       await seedFileMoney(f, 'USD', 500, 0);
 
-      const foreign = await summaryOf(a, 'TRY', t2);
-
-      expect(foreign.caseBreakdown).toEqual([]);
-      expect(foreign.paraBirimiDurumu).toMatchObject({ kapsamDisiKayitVar: false, kapsamDisiParaBirimleri: [], kapsamDisiDosyaSayisi: 0 });
+      // Owner kararı 27.12.2026, soru 17-B: boş özet yerine ret; var olmayan müvekkille aynı yanıt, veri alanı yok.
+      const read = (clientId: string) => http().get(`/clients/${clientId}/accounting/summary?currency=TRY`).set('x-test-user-id', t2.userId);
+      const foreign = await read(a);
+      expect([foreign.status, foreign.body.code, foreign.body.data]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED', undefined]);
+      expect(foreign.body).toEqual((await read('var-olmayan-muvekkil')).body);
       const own = await summaryOf(a, 'TRY', t1);
       expect(own.paraBirimiDurumu.kapsamDisiParaBirimleri).toEqual(['USD']); // kontrol: kendi bürosu görüyor
     });

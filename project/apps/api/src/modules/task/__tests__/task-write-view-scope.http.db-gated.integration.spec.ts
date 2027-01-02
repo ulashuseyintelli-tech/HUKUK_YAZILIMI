@@ -9,12 +9,14 @@ import { INestApplication } from "@nestjs/common";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { officeFingerprint } from "../../case/__tests__/office-fingerprint";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { TaskModule } from "../task.module";
 import { TASK_VIEW_ALL_KEY, TASK_VIEW_SCOPE_FLAG, TASK_WRITE_HIDDEN_MESSAGE } from "../task-view-scope";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 /**
  * K-EK-09 (owner kararı FINAL R03 §3, 23.12.2026) — görev YAZMA kapsamı.
@@ -86,6 +88,7 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
       name: "POST /tasks/:id/review", verb: "post", path: (id) => `/tasks/${id}/review`, body: () => ({ decision: "APPROVE" }), ok: 201, missing: notFound("Görev bulunamadı."),
       data: () => ({ status: "IN_PROGRESS", reviewRequired: true, reviewStatus: "AWAITING", reviewSubmittedAt: new Date(), reviewSubmittedByUserId: w.u.staff }),
     },
+    { name: "POST /tasks/:id/service-date-warnings/seen", verb: "post", path: (id) => `/tasks/${id}/service-date-warnings/seen`, body: () => ({ warningIds: ["yok"] }), ok: 201, missing: notFound("Görev bulunamadı.") },
     { name: "POST /tasks/:id/assign-from-pool", verb: "post", path: (id) => `/tasks/${id}/assign-from-pool`, body: () => ({ poolId, idempotencyKey: randomUUID() }), ok: 201, missing: POOL_NOT_FOUND },
   ];
   const named = WRITES.map((r) => [r.name, r] as const);
@@ -119,7 +122,9 @@ describeDb("K-EK-09 — görev yazma kapsamı (gerçek HTTP + tek kullanımlık 
     u.tasksAll = await user("tasks-all", "USER", [TASK_VIEW_ALL_KEY]);
     u.adminTasksAll = await user("admin-tasks-all", "ADMIN", [TASK_VIEW_ALL_KEY]);
     u.bothAll = await user("both-all", "ADMIN", [TASK_VIEW_ALL_KEY, "office.cases.view_all"]);
+    await allowCaseTaskCreate(db, w.tA, ...Object.values(w.u), ...Object.values(u)); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     poolId = await mkPool(w.u.link);
+    await proveTestIdentities(db, w.tA, [w.u.admin, w.u.staff, w.u.link, u.adminTasksAll, u.bothAll]);
   });
 
   afterEach(() => flags(false, false));

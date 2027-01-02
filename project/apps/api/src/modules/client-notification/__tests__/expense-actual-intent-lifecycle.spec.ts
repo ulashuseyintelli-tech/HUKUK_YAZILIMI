@@ -11,14 +11,15 @@ import { UnresolvedTemplateTokenError } from '@/modules/message-template/message
 const TENANT = 'tenant-b05b';
 const USER = 'user-b05b';
 
+// S34 (A): masraf ve ödeme bildirimi buradan gönderilmez (aşağıda ayrıca ölçülür); kuyruk mekaniği mali olmayan iletiyle ölçülür.
 const QUEUED_ROW = {
   id: 'intent-1',
   status: 'QUEUED',
-  dedupeKey: 'EXPENSE_ACTUAL_POSTED:BalanceLedger:bl-1:1',
+  dedupeKey: 'CLIENT_INFO:Case:case-1:1',
   clientId: 'client-1',
   caseId: 'case-1',
-  type: 'MASRAF_GERCEKLESEN',
-  metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'EXPENSE_ACTUAL_POSTED', tokens: { clientName: 'X', amount: '250,00' } },
+  type: 'GENEL_BILGILENDIRME',
+  metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'CLIENT_INFO', tokens: { clientName: 'X', amount: '250,00' } },
 };
 
 function makeDispatcher(row: any = QUEUED_ROW) {
@@ -55,11 +56,23 @@ describe('C1-B05-B dispatchQueuedIntent', () => {
     expect(h.clientNotification.sendEmail).toHaveBeenCalledWith(TENANT, USER, expect.objectContaining({
       clientId: 'client-1',
       caseId: 'case-1',
-      type: 'MASRAF_GERCEKLESEN',
+      type: 'GENEL_BILGILENDIRME',
       dedupeKey: QUEUED_ROW.dedupeKey,
       reuseNotificationId: 'intent-1',
     }));
     expect(result.status).toBe('sent');
+  });
+
+  it.each([
+    ['masraf', { type: 'MASRAF_GERCEKLESEN', metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'EXPENSE_ACTUAL_POSTED', tokens: {} } }],
+    ['ödeme', { type: 'PAYMENT_INFO', metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'PAYMENT_RECEIVED', tokens: {} } }],
+    ['türü örtülmüş masraf', { metadata: { intent: 'EMAIL_TEMPLATE', templateCode: 'EXPENSE_ACTUAL_POSTED', tokens: {} } }],
+  ])('S34 (A) — %s bildirimi işaretsiz olsa da gönderilmez, satır QUEUED kalır', async (_ad, over) => {
+    const h = makeDispatcher({ ...QUEUED_ROW, ...over });
+    await expect(h.dispatcher.dispatchQueuedIntent(TENANT, USER, 'intent-1')).resolves.toMatchObject({ status: 'skipped', awaitingApproval: true });
+    expect(h.clientNotification.claimQueuedNotificationSlot).not.toHaveBeenCalled();
+    expect(h.prisma.clientNotification.updateMany).not.toHaveBeenCalled();
+    expect(h.clientNotification.sendEmail).not.toHaveBeenCalled();
   });
 
   it.each(['PENDING', 'SENT', 'FAILED'])('%s satıra DOKUNMAZ → skipped (otomatik resend YOK)', async (status) => {

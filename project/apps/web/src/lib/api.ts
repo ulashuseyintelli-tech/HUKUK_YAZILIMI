@@ -1,6 +1,7 @@
+import type { SecurityDeposit } from "./security-deposit";
 import type { InstrumentChain, ChainAnalysis } from "./instrument-chain";
 import type { CekFormationPreviewRequest, CekFormationPreviewResult } from "./check-penalty-formation";
-import type { CostPackageIncompleteSuggestion } from "./cost-package-suggestion";
+import type { CostPackageIncompleteSuggestion, CostPackageNotice } from "./cost-package-suggestion";
 import { createIdempotencyKey } from "./idempotency-key";
 import { buildResponsibilityAtPath, type CombinedResponsibilityResult } from "./responsibility-at";
 import { buildResponsibilityHistoryPath, type ResponsibilityHistoryResult, type ResponsibilityHistoryParams } from "./responsibility-history";
@@ -12,6 +13,10 @@ import { resolveApiBaseUrl } from './api-base-url';
 import { reportClientError, shouldReportNetworkError } from "./error-reporter"; // PR-4: yalnız network-failure
 
 const API_URL = API_BASE_URL;
+
+/** Sunucudaki `/documents/case/:caseId/<ad>` belgeleri. */
+export type CaseLetter = 'seizure-notice' | 'sale-request' | 'ihbarname-89-1' | 'ihbarname-89-2' | 'ihbarname-89-3' | 'alacak-haczi-talebi';
+export type LetterFormat = 'pdf' | 'docx';
 
 export interface ExpensePaymentCommand {
   idempotencyKey: string;
@@ -122,15 +127,40 @@ export interface ClientOperatingSnapshot {
   signals: ClientOperatingSignal[];
 }
 
+export interface FinanceAuthorityHistory {
+  items: Array<{ id: string; action: string; personName: string; actorName: string; reason: string; reopenedApprovals: number; at: string }>;
+  managers: Array<{ id: string; personName: string; reason: string | null; from: string; until: string | null }>;
+}
+
+/** S17 (owner 31.12.2026) — etkin mali izinler ve eski mali işaretler; yalnız mali yetki sahibi okur. */
+export interface FinanceGrantReport {
+  grants: Array<{
+    id: string; kind: "MANAGER" | "SECOND_APPROVER" | "CLIENT_VIEW"; effect: string; personName: string; accountActive: boolean; clientName: string | null;
+    grantedByName: string; byManager: boolean; reason: string | null; from: string; until: string | null;
+  }>;
+  legacy: Array<{ cardType: "LAWYER" | "STAFF"; cardId: string; personName: string; flags: string[]; caseCount: number | null }>;
+}
+
 /** F02-B-1: görev / masraf / (P3-D1) dosya "büro geneli görünüm" izin anahtarları (API: PermissionGrant GLOBAL). */
 export type WorkScopeViewAllKey = "office.tasks.view_all" | "office.expenses.view_all" | "office.cases.view_all";
+/** Kişi kartından yönetilen bütün izinler: üç görünüm izni + dosyaya bağlı görev açma (owner kararı 27.12.2026, soru 5). */
+export type WorkScopeKey = WorkScopeViewAllKey | "office.case_tasks.create";
+/** Müvekkil bazında mali görme izni (owner kararı 27.12.2026, soru 17); anahtar müvekkil kimliğini taşır. */
+export type ClientFinanceKey = `office.client_finance.view:${string}`;
+/** İkinci mali yetkili (owner kararı 27.12.2026, soru 51); yalnız mali yetki sahibi verir ve geri alır. */
+export type SecondFinanceApproverKey = "office.finance.second_approver";
+export type ManagedPermissionKey = WorkScopeKey | ClientFinanceKey | SecondFinanceApproverKey;
 export type WorkScopeResolution = "ALLOW" | "DENY" | "NONE";
 export interface WorkScopePermissionState {
   personType: "lawyer" | "staff";
   personId: string;
   /** Kişi kartına bağlı giriş hesabı var mı (yoksa izin verilemez: önce davet). */
   linked: boolean;
-  permissions: Array<{ key: WorkScopeViewAllKey; effect: WorkScopeResolution; validUntil: string | null }>;
+  permissions: Array<{ key: WorkScopeKey; effect: WorkScopeResolution; validUntil: string | null }>;
+  /** Mali bilgisi açılmış ya da açıkça kapatılmış müvekkiller; listede olmayan müvekkil kapalıdır. */
+  clientFinance: Array<{ clientId: string; clientName: string; identityMasked?: string | null; effect: "ALLOW" | "DENY"; validUntil: string | null }>;
+  /** Mali yetki durumu; giriş hesabı olmayan kişide null, eski sunucuda alan yoktur (ikisinde de mali izin düzenlenemez). */
+  financeAuthority?: { canManage: boolean; managerAssigned: boolean; secondApprover: { assigned: boolean; isPerson: boolean; recorded: boolean } } | null;
 }
 
 // F02 K-A1 B-1 (owner kararı 31.10.2026): kartsız hesabı kişi kartına bağlama (ADMIN; yeni kimlik mimarisi yok; e-posta yok).
@@ -153,7 +183,9 @@ export interface ClientCaseListRow {
   lastAutoActionAt: string | null;
   lastActionDate: string | null;
   daysUntilPassive: number | null;
-  totalClaim: number;
+  /** Dosyanın para biriminde tek toplam; kalemlerden biri başka para birimindeyse null (bkz. claimTotals). */
+  totalClaim: number | null;
+  claimTotals: Array<{ currency: string; total: number }>;
   totalCollected: number;
   /** Dosyanın para biriminde tek toplam; taleplerden biri başka para birimindeyse null (bkz. expenseTotals). */
   totalExpense: number | null;
@@ -222,11 +254,77 @@ export interface ExpensePaymentReversalOption {
   completedAt: string | null;
   eligible: boolean;
   blockedReason: string | null;
+  /** Düzeltilebilir ödemede: düzeltmenin etkisi. Avans yetse de belge ve ikinci kişi onayı gerekir. */
+  correction?: { note: string };
+}
+/** Avans düzeltmesinin dayanağı olarak seçilebilen dosya evrakı. */
+/** Müvekkili kalmamış dosyanın sahibi bekleyen giderleri (soru 14-A). */
+export interface UnownedExpenses {
+  /** Dosyada bugün bağlı müvekkil yok. */
+  clientless: boolean;
+  /** Bu kişi yeni gider talebi açabilir. */
+  canRecord: boolean;
+  /** Bu kişi gideri müvekkile ya da büroya aktarma talebi açabilir (S33-A). */
+  canTransfer?: boolean;
+  /** Aktarımda seçilebilen, bugün dosyaya bağlı alacaklılar. */
+  clients?: { id: string; name: string }[];
+  /** Onay bekleyen talep sayısı. */
+  pending: number;
+  documents?: AdvanceEvidence[];
+  rows: {
+    id: string; amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string; createdAt: string;
+    transferPending?: boolean;
+    transfer?: { target: 'CLIENT' | 'OFFICE'; clientName: string | null; reason: string; documentRef: string; createdAt: string };
+  }[];
+}
+
+/** Dosyanın elle yazılmış muhasebe fişleri (S16-A). */
+export interface ManualJournalEntry {
+  id: string;
+  currency: string;
+  postedAt: string;
+  reason: string | null;
+  documentTitle: string | null;
+  /** false: belge ve ikinci kişi onayı aranmadan yazılmış eski kayıt. */
+  secondPersonApproved: boolean;
+  reversed: boolean;
+  reversalPending: boolean;
+  lines: { accountCode: string; direction: string; amount: string; label: string | null }[];
+}
+export interface ManualJournalEntries {
+  canRequest: boolean;
+  pendingEntries: number;
+  documents?: AdvanceEvidence[];
+  parties?: { caseClientId: string; clientId: string; name: string }[];
+  rows: ManualJournalEntry[];
+}
+export interface ManualJournalRequest {
+  idempotencyKey: string; sourceName: string; reason: string; caseId: string; evidenceRef: string; amount: string; currency: string;
+  lines: { accountCode: string; direction: 'DEBIT' | 'CREDIT'; amount: string; caseId?: string; clientId?: string; caseClientId?: string }[];
+}
+
+export interface AdvanceEvidence {
+  id: string;
+  title: string;
+  createdAt: string;
+  /** Yalnız büronun yüklediği dekontta: ait olduğu müvekkil (soru 8-A). */
+  clientId?: string;
 }
 export interface ExpensePaymentReversalOptions {
   expenseRequestId: string;
   caseId: string;
   payments: ExpensePaymentReversalOption[];
+  /** Yalnız düzeltilebilir ödeme varken gelir. */
+  documents?: AdvanceEvidence[];
+}
+export interface ExpensePaymentCorrectionRequest {
+  status: 'PENDING_APPROVAL';
+  officeApprovalRequestId: string;
+  expensePaymentId: string;
+  expenseRequestId: string;
+  originalAmount: string;
+  currency: string;
+  message: string;
 }
 export interface ExpensePaymentReversalResult {
   status: 'CREATED' | 'REPLAYED';
@@ -247,9 +345,14 @@ const ADDRESS_WARNING_TEXTS: Record<string, string> = {
   SELECTION_SOURCE_UNKNOWN: "Kimin seçtiği kayıtlı olmayan bir adres tebligata elverişsiz ya da borçluya ait sayılmıyor; belgede bu adres kullanıldı.",
 };
 
-function alertAddressWarning(response: Response): void {
+/** Sunucunun `X-Takip-Yolu-Uyari` başlığındaki kodlardan kullanıcıya söylenen; öteki kodlar söylenmez. */
+const PATH_WARNING_CODE = "ILAMSIZ_SECILDI_ILAM_KAYDI_VAR";
+const PATH_WARNING_TEXT = "Dosyada ilam kaydı var ama takip yolu ilamsız seçilmiş; belge ilamsız takip olarak hazırlandı ve ilam bölümü yazılmadı. Takip türünü kontrol edin.";
+
+function alertOutputWarnings(response: Response): void {
   const codes = response.headers?.get?.("X-Adres-Uyari")?.split(",") ?? [];
   if (codes.length) window.alert(["Belgedeki borçlu adresini kontrol edin:", ...codes.map((code) => ADDRESS_WARNING_TEXTS[code] ?? code)].join("\n"));
+  if (response.headers?.get?.("X-Takip-Yolu-Uyari")?.split(",").includes(PATH_WARNING_CODE)) window.alert(PATH_WARNING_TEXT);
 }
 
 class ApiClient {
@@ -508,15 +611,31 @@ class ApiClient {
     );
   }
 
-  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeViewAllKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string }) {
-    return this.request<{ key: WorkScopeViewAllKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number }>(
+  /** İzin verilecek müvekkili seçme listesi (yalnız yönetici): dosyada görevi olmayan yönetici de büronun bütün müvekkillerini görür. */
+  async getPermissionClients(search: string, page: number) {
+    return this.request<{ items: Array<{ clientId: string; clientName: string; identityMasked: string | null }>; page: number; hasMore: boolean }>(
+      `/office/view-all-permissions/clients?search=${encodeURIComponent(search)}&page=${page}`
+    );
+  }
+
+  /** S2 (owner 31.12.2026) — ikinci mali yetkilinin atanma / görevden alınma geçmişi ve mali yetki sahibi kayıtları (yalnız yönetici). */
+  async getFinanceAuthorityHistory() {
+    return this.request<FinanceAuthorityHistory>("/office/view-all-permissions/finance-authority-history");
+  }
+
+  async getFinanceGrantReport() {
+    return this.request<FinanceGrantReport>("/office/view-all-permissions/finance-grants");
+  }
+
+  async setWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil?: string; reason?: string; replaceExisting?: true }) {
+    return this.request<{ key: ManagedPermissionKey; effect: "ALLOW" | "DENY"; validUntil: string | null; supersededCount: number; reopenedApprovals?: number }>(
       "/office/view-all-permissions",
       { method: "POST", body: JSON.stringify(data) }
     );
   }
 
-  async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: WorkScopeViewAllKey; reason?: string }) {
-    return this.request<{ key: WorkScopeViewAllKey; revoked: number }>(
+  async revokeWorkScopePermission(data: { personType: "lawyer" | "staff"; personId: string; key: ManagedPermissionKey; reason?: string }) {
+    return this.request<{ key: ManagedPermissionKey; revoked: number; reopenedApprovals?: number }>(
       "/office/view-all-permissions/revoke",
       { method: "POST", body: JSON.stringify(data) }
     );
@@ -781,7 +900,12 @@ class ApiClient {
   async completeCollectionAllocation(
     caseId: string,
     collectionId: string,
-    data: { caseDebtorId: string; confirmationToken?: string },
+    data: {
+      caseDebtorId?: string;
+      /** S7-A, S52-A: ödeme günü kuru; `basis` (kurun dayanağı) Türk Lirasına çevrilmiş alacakta zorunludur */
+      paymentRate?: { rate: number; rateDate: string; rateType: string; source: string; noRateOnPaymentDay: boolean; basis?: string };
+      confirmationToken?: string;
+    },
   ) {
     return this.request<CollectionAllocationCompletionDTO>(
       `/cases/${caseId}/collections/${collectionId}/allocation/complete`,
@@ -864,7 +988,12 @@ class ApiClient {
     });
   }
 
-  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu */
+  /** Karar penceresi: kullanıcı karar yazabilir mi */
+  async getAddressEligibility(addressId: string) {
+    return this.request<AddressEligibilityContextDTO>(`/addresses/${addressId}/eligibility`);
+  }
+
+  /** Tebligata elverişlilik ve TK 21/2 kararı; gerekçe zorunlu, yalnız görevli avukat */
   async decideAddressEligibility(addressId: string, data: AddressEligibilityDTO) {
     return this.request<AddressDTO>(`/addresses/${addressId}/eligibility`, {
       method: "PUT",
@@ -888,12 +1017,12 @@ class ApiClient {
     });
   }
 
-  async setActiveAddress(caseDebtorId: string, addressId: string) {
+  async setActiveAddress(caseDebtorId: string, addressId: string, justification?: AddressJustification) {
     return this.request<{ success: boolean }>(
       `/case-debtors/${caseDebtorId}/active-address`,
       {
         method: "POST",
-        body: JSON.stringify({ addressId }),
+        body: JSON.stringify({ addressId, ...justification }),
       }
     );
   }
@@ -1058,6 +1187,7 @@ class ApiClient {
    * Cagrildigi yerler:
    * - ClientProfile.loadCases -> GET /clients/:clientId/cases (Dosyalar sekmesi, "Dosya" kartı)
    * - ClientActionsTab dosya durumu bildirimi dosya seçimi (`assigned`: yalnız komutun kabul edeceği dosyalar)
+   * - DraftIdentityCaseSelect taslak takip talebinde kimlik numarası için dosya seçimi (`assigned`)
    */
   async getClientCases(clientId: string, params?: { page?: number; limit?: number; assigned?: boolean }) {
     const query = new URLSearchParams();
@@ -1309,7 +1439,7 @@ class ApiClient {
         throw buildApiHttpError(await readErrorBody(response), response.status, "İndirme hatası");
       }
       const blob = await response.blob();
-      alertAddressWarning(response);
+      alertOutputWarnings(response);
       return { data: blob as unknown as T };
     }
     const data = await this.request<T>(endpoint, { signal: options?.signal });
@@ -1676,6 +1806,15 @@ class ApiClient {
     return this.request<CaseCollateral[]>(`/case-collaterals/case/${caseId}`);
   }
 
+  /** Dosya sayfasındaki rehin bölümü: boş bırakılan alan boş metin olarak gider ve kayıtta silinir. */
+  async createPledge(caseId: string, data: Record<string, string>) {
+    return this.request<CaseCollateral>("/case-collaterals", { method: "POST", body: JSON.stringify({ caseId, ...data }) });
+  }
+
+  async updatePledge(id: string, data: Record<string, string>) {
+    return this.request<CaseCollateral>(`/case-collaterals/${id}`, { method: "PUT", body: JSON.stringify(data) });
+  }
+
   async getCollateral(id: string) {
     return this.request<CaseCollateral>(`/case-collaterals/${id}`);
   }
@@ -1802,7 +1941,7 @@ class ApiClient {
       },
     });
     if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, fallbackMessage);
-    alertAddressWarning(response);
+    alertOutputWarnings(response);
     return response.blob();
   }
 
@@ -1831,25 +1970,39 @@ class ApiClient {
   }
 
   /**
+   * Onay bekleyen belge metninin filigranlı taslağı; belge kaydı oluşmaz.
+   * /// <remarks>Çağrıldığı yerler: PendingTextPreview (dosya sayfası, belge ekranı)</remarks>
+   */
+  async downloadApprovalPreview(caseId: string, documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri', format: 'pdf' | 'docx'): Promise<Blob> {
+    const token = this.getToken();
+    const response = await fetch(`${this.getApiUrl()}/api/template-engine/case/${caseId}/onay-taslagi?type=${documentType}&format=${format}`, {
+      headers: { ...(token && { Authorization: `Bearer ${token}` }) },
+    });
+    if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, "Taslak alınamadı");
+    return response.blob();
+  }
+
+  /**
+   * Haciz müzekkeresi, satış talebi, 89 ihbarnamesi ve alacak haczi talebi. `draft`: metni onay bekleyen belgenin taslak ibareli hâli.
+   * /// <remarks>Çağrıldığı yerler: LetterDownloadButtons (dosya sayfası)</remarks>
+   */
+  async downloadCaseLetter(caseId: string, letter: CaseLetter, body: Record<string, unknown>, format: LetterFormat, draft = false): Promise<Blob> {
+    const token = this.getToken();
+    const suffix = draft ? `/taslak?format=${format}` : format === 'docx' ? '/word' : '';
+    const response = await fetch(`${this.getApiUrl()}/api/documents/case/${caseId}/${letter}${suffix}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw buildApiHttpError(await readErrorBody(response), response.status, "Belge oluşturulamadı");
+    return response.blob();
+  }
+
+  /**
    * Case ID'den UDF oluştur (UYAP için)
    */
   async generateUdfFromCase(caseId: string, documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi'): Promise<UdfDocument> {
     return this.request<UdfDocument>(`/template-engine/case/${caseId}/udf?type=${documentType}`);
-  }
-
-  /**
-   * Case ID'den UDF dosyası indir
-   */
-  async downloadUdfFromCase(caseId: string, documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi'): Promise<Blob> {
-    const token = this.getToken();
-    const response = await fetch(`${this.getApiUrl()}/api/template-engine/case/${caseId}/udf/download?type=${documentType}`, {
-      headers: {
-        ...(token && { Authorization: `Bearer ${token}` }),
-      },
-    });
-    if (!response.ok) throw new Error("UDF indirme hatası");
-    alertAddressWarning(response);
-    return response.blob();
   }
 
   /**
@@ -2132,15 +2285,30 @@ class ApiClient {
   }
 
   async recordPttResult(id: string, data: {
+    /** Yalnız borçlu bağı olmayan eski tebligatta: sonucun ait olduğu dosya borçlusu */
+    caseDebtorId?: string;
     pttResult: TebligatPttResult;
     pttResultDate?: string;
     pttResultNote?: string;
     barcodeNo?: string;
-    tk21Type?: 'TK_21_1' | 'TK_21_2';
+    tk21Type?: 'TK_21_1' | 'TK_21_2' | 'TK_20';
     muhtarlikDate?: string;
     ilanDate?: string;
+    /** Kullanıcının açık işareti: ihbarname muhtara bırakıldığı gün kapıya yapıştırıldı */
+    noticeSameDay?: boolean;
+    tk20CompletionMode?: Tk20CompletionMode;
+    tk20CompletionDate?: string;
+    substituteRecipientBasis?: SubstituteRecipientBasis;
   }) {
     return this.request<{ tebligat: Tebligat; nextAction: TebligatNextAction; message: string }>(`/tebligat/${id}/ptt-result`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  /** Tebliğ gününü evrakın üzerinde düzeltir; elektronik ve ilanen tebligatta ilk günü yazar. Verilmeyen gün değişmez. */
+  async correctServiceDate(id: string, data: CorrectServiceDateInput) {
+    return this.request<{ serviceTerm: ServiceTermDTO | null; cardFollowed: boolean; message: string }>(`/tebligat/${id}/service-date`, {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -2703,16 +2871,29 @@ class ApiClient {
         || typeof row.currency !== 'string' || !row.currency.trim() || typeof row.paymentDate !== 'string' || !Number.isFinite(Date.parse(row.paymentDate))
         || typeof row.eligible !== 'boolean' || !(row.blockedReason === null || typeof row.blockedReason === 'string')
         || !(row.completedAt === null || (typeof row.completedAt === 'string' && Number.isFinite(Date.parse(row.completedAt))))
-        || (row.eligible && (row.completedAt !== null || row.blockedReason !== null)))) {
+        || (row.eligible && (row.completedAt !== null || row.blockedReason !== null))
+        || (row.correction !== undefined && (row.eligible || row.completedAt !== null || typeof row.correction?.note !== 'string' || !row.correction.note)))
+      || (value.payments.some(row => row.correction) && (!Array.isArray(value.documents)
+        || value.documents.some(row => typeof row?.id !== 'string' || !row.id || typeof row.title !== 'string')))) {
       throw new Error('Ödeme düzeltme kaynağı doğrulanamadı');
     }
     return value;
   }
 
-  async reverseExpensePayment(id: string, paymentId: string, reason: string): Promise<ExpensePaymentReversalResult> {
-    const value = await this.request<ExpensePaymentReversalResult>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
-      method: 'POST', body: JSON.stringify({ reason }),
+  /** Ödeme düzeltmesi: belgeyle ikinci kişinin onayına gider. Ödeme daha önce düzeltilmişse sunucu o kaydı döner. */
+  async requestExpensePaymentCorrection(id: string, paymentId: string, reason: string, documentId: string): Promise<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest> {
+    const value = await this.request<ExpensePaymentReversalResult | ExpensePaymentCorrectionRequest>(`/expense-requests/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/reverse`, {
+      method: 'POST', body: JSON.stringify({ reason, documentId }),
     });
+    if (value?.status !== 'PENDING_APPROVAL') return this.verifiedReversal(id, paymentId, value);
+    if (value.expenseRequestId !== id || value.expensePaymentId !== paymentId || typeof value.officeApprovalRequestId !== 'string'
+      || !value.officeApprovalRequestId || typeof value.message !== 'string' || !value.message) {
+      throw new Error('Onay talebinin sonucu doğrulanamadı; güncel kayıtları yeniden okuyun');
+    }
+    return value;
+  }
+
+  private verifiedReversal(id: string, paymentId: string, value: ExpensePaymentReversalResult): ExpensePaymentReversalResult {
     if (!value || value.expenseRequestId !== id || value.expensePaymentId !== paymentId
       || !['CREATED', 'REPLAYED'].includes(value.status) || typeof value.expensePaymentReversalId !== 'string' || !value.expensePaymentReversalId
       || typeof value.originalAmount !== 'string' || !/^\d+\.\d{2}$/.test(value.originalAmount)
@@ -2882,6 +3063,7 @@ class ApiClient {
       totalSuggested: number;
       messageTemplateCode: string | null;
       incompleteSuggestion?: CostPackageIncompleteSuggestion;
+      notices?: CostPackageNotice[];
     }>('/cost-packages/compute', {
       method: 'POST',
       body: JSON.stringify({ caseId, packageCode, ...params }),
@@ -2892,14 +3074,53 @@ class ApiClient {
   // Case Balance API (Masraf Bakiyesi)
   // ============================================
 
+  /** İzni eksik kişiye kayıt olsa da olmasa da aynı 403 döner. */
+  async getUnownedExpenses(caseId: string): Promise<UnownedExpenses> {
+    return this.request<UnownedExpenses>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses`);
+  }
+
+  /** Kayıt talebi; ikinci kişi onaylayınca yazılır. */
+  async requestUnownedExpense(caseId: string, input: { amount: string; currency: string; expenseDate: string; description: string; reason: string; documentRef: string }) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
+  /** Aktarım talebi (S33-A); ikinci kişi onaylayınca yazılır. */
+  async requestUnownedExpenseTransfer(caseId: string, expenseId: string, input: { target: 'CLIENT' | 'OFFICE'; clientId?: string; reason: string; documentRef: string }) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/cases/${encodeURIComponent(caseId)}/unowned-expenses/${encodeURIComponent(expenseId)}/transfer`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
+  async getManualJournalEntries(caseId: string): Promise<ManualJournalEntries> {
+    return this.request<ManualJournalEntries>(`/accounting-journal/cases/${encodeURIComponent(caseId)}/manual-adjustments`);
+  }
+
+  /** Fiş talebi; ikinci kişi onaylayınca yazılır. */
+  async requestManualJournalEntry(input: ManualJournalRequest) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>('/accounting-journal/entries/manual-adjustments', {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
+  /** Elle yazılmış fişin ters kayıt talebi; ikinci kişi onaylayınca yazılır. */
+  async requestJournalReversal(entryId: string, input: { reason: string; caseId: string; evidenceRef: string }) {
+    return this.request<{ status: 'PENDING_APPROVAL'; officeApprovalRequestId: string; message: string }>(`/accounting-journal/entries/${encodeURIComponent(entryId)}/reverse`, {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  }
+
   async getCaseBalance(caseId: string) {
     return this.request<{
       id: string;
       caseId: string;
-      balance: number;
-      lowThreshold: number;
-      isLow: boolean;
+      /** Ortak dosyada null; nedeni balanceNotice taşır (S41). */
+      balance: number | null;
+      lowThreshold: number | null;
+      isLow: boolean | null;
       recentLedger: any[];
+      balanceNotice?: string;
     }>(`/cases/${caseId}/balance`);
   }
 
@@ -2916,7 +3137,7 @@ class ApiClient {
     /** Birden çok müvekkilli dosyada zorunlu (FINAL R04 K2-A). */
     clientId?: string;
   }, idempotencyKey: string) {
-    // Dosyanın bütün masraflarını göremeyen kişiye bakiye null döner, nedeni balanceNotice taşır (Y-78).
+    // Dosyanın bütün masraflarını göremeyen kişiye (Y-78) ve ortak dosyada (S41) bakiye null döner, nedeni balanceNotice taşır.
     return this.request<{ success: boolean; newBalance: number | null; ledgerId: string; balanceNotice?: string }>(`/cases/${caseId}/balance/credit`, {
       method: 'POST',
       headers: { 'Idempotency-Key': idempotencyKey },
@@ -3096,7 +3317,7 @@ class ApiClient {
   }
 
   async recordUyapQueryResponse(id: string, data: UpdateUyapQueryResponseDTO) {
-    return this.request<UyapQueryDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/uyap-query/${id}/response`, {
+    return this.request<UyapQueryDTO & { addressNotices?: AddressNoticeDTO[]; registryDecision?: RegistryDecisionDTO }>(`/address-discovery/uyap-query/${id}/response`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -3141,7 +3362,7 @@ class ApiClient {
   }
 
   async markInstitutionLetterAsResponded(id: string, data: MarkLetterAsRespondedDTO) {
-    return this.request<InstitutionLetterDTO & { addressNotices?: AddressNoticeDTO[] }>(`/address-discovery/institution-letter/${id}/responded`, {
+    return this.request<InstitutionLetterDTO & { addressNotices?: AddressNoticeDTO[]; registryDecision?: RegistryDecisionDTO }>(`/address-discovery/institution-letter/${id}/responded`, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
@@ -3567,6 +3788,22 @@ class ApiClient {
   }
 
   /**
+   * Soru 25-A: dosyadaki teminatlar (ödeme sayılmaz).
+   * Çağrıldığı yerler: SecurityDepositPanel (dosya ekranı, Ödemeler sütununun altı)
+   */
+  async getSecurityDeposits(caseId: string) {
+    return this.request<SecurityDeposit[]>(`/cases/${caseId}/security-deposits`);
+  }
+
+  async createSecurityDeposit(caseId: string, data: object) {
+    return this.request<SecurityDeposit>(`/cases/${caseId}/security-deposits`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  async closeSecurityDeposit(caseId: string, id: string, data: object) {
+    return this.request<SecurityDeposit>(`/cases/${caseId}/security-deposits/${id}/close`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  /**
    * Tahsilat ekle
    */
   async createCollection(caseId: string, data: CreateCollectionDTO) {
@@ -3593,6 +3830,16 @@ class ApiClient {
     return this.request<CollectionCancelApprovalDTO>(`/cases/${caseId}/collections/${collectionId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    });
+  }
+
+  /**
+   * S32-A: iptal edilmiş tahsilatı gerekçeyle yeniden kaydet
+   */
+  async reenterCollection(caseId: string, collectionId: string, data: { reason: string; confirmedNotSecurityDeposit?: true; confirmationToken?: string }) {
+    return this.request<CollectionDTO>(`/cases/${caseId}/collections/${collectionId}/reentry`, {
+      method: 'POST',
+      body: JSON.stringify(data),
     });
   }
 
@@ -4156,20 +4403,12 @@ export interface CaseInstrument {
   amount: number;
   currency: string;
   bankName?: string;
-  branchName?: string;
+  bankBranch?: string;
   accountNo?: string;
-  checkNo?: string;
   drawerName?: string;
-  drawerIdentityNo?: string;
-  endorserName?: string;
-  endorserIdentityNo?: string;
-  issuerName?: string;
-  issuerIdentityNo?: string;
-  issuerAddress?: string;
+  drawerIdentity?: string;
   payeeName?: string;
-  payeeIdentityNo?: string;
-  guarantorName?: string;
-  guarantorIdentityNo?: string;
+  payeeIdentity?: string;
   protestDate?: string;
   protestNo?: string;
   notes?: string;
@@ -4242,13 +4481,18 @@ export interface CaseJudgment {
   nafakaStartDate?: string;
   notes?: string;
   createdAt: string;
+  /** Mahkeme ilamı dışındaki dayanak belgenin türü ve kendi alanları; sunucu `metadata.belge` içinde saklar. */
+  metadata?: { belge?: { tur?: string; yevmiyeNo?: string; taraflar?: string; serh?: string } } | null;
 }
 
 // ============================================
 // Case Collateral (Rehin/Ipotek) Types
 // ============================================
 
-export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_ISLETME_REHNI' | 'MENKUL_REHNI' | 'DIGER';
+export type CollateralType = 'IPOTEK' | 'TASIT_REHNI' | 'TICARI_REHIN' | 'ALACAK_REHNI' | 'MENKUL_REHIN' | 'DIGER';
+/** İpotek akit tablosunun niteliği; ödeme emri mi icra emri mi gönderileceğini belirler (İİK m. 149, 149/b, 150/ı). */
+export type MortgageDeedNature = 'KAYITSIZ_SARTSIZ_IKRAR' | 'KREDI_HESAP_OZETI' | 'DIGER';
+export type PledgeOwnerStatus = 'BORCLU' | 'UCUNCU_KISI_REHIN_VERDI' | 'MULKIYET_UCUNCU_KISIYE_GECTI';
 
 export interface CaseCollateral {
   id: string;
@@ -4270,6 +4514,14 @@ export interface CaseCollateral {
   currency: string;
   registrationDate?: string;
   registrationNo?: string;
+  registrationOffice?: string | null;
+  mortgageDeedNature?: MortgageDeedNature | null;
+  accountStatementServedAt?: string | null;
+  ownerStatus?: PledgeOwnerStatus | null;
+  ownerName?: string | null;
+  ownerAddress?: string | null;
+  subsequentCreditor?: string | null;
+  subsequentAddress?: string | null;
   notaryName?: string;
   notaryCity?: string;
   notes?: string;
@@ -4286,6 +4538,79 @@ export type TebligatChannel = 'PTT' | 'KEP' | 'UETS' | 'ILANEN' | 'ELDEN';
 export type TebligatStatus = 'HAZIRLANDI' | 'GONDERILDI' | 'TESLIM_EDILDI' | 'IADE_GELDI' | 'MUHTARLIGA_BIRAKILDI' | 'TEBLIG_EDILMIS_SAYILDI' | 'IPTAL';
 export type TebligatPttResult = 'TESLIM_EDILDI' | 'AYNI_KONUTTA_TESLIM' | 'ISYERINDE_TESLIM' | 'ADRESTE_BULUNAMADI' | 'TASINMIS' | 'ADRES_YETERSIZ' | 'BINA_YIKILMIS' | 'ADRES_KAPALI' | 'IMTINA' | 'MUHTARLIGA_BIRAKILDI' | 'VEFAT' | 'TANIMIYOR' | 'DIGER';
 export type TebligatNextAction = 'MERNIS_TEBLIGAT' | 'ILANEN_TEBLIGAT' | 'TEBLIG_TAMAMLANDI' | 'YENI_ADRES_ARA' | 'BEKLE';
+
+/** Avukat incelemesi bekleyen posta sonucunun açıklaması; tahmini gün taşımaz */
+export interface Tk212ReviewDTO {
+  text: string;
+}
+
+/**
+ * Evrakın tebliğ günü ve sürenin günleri (YYYY-MM-DD); sunucu belirler. OK: üç gün de belli. DAY_ONLY: bu evrakın süresini program hesaplamaz.
+ * REVIEW: belirlenemedi, avukat incelemesi ister.
+ */
+export interface ServiceTermDTO {
+  status: 'OK' | 'DAY_ONLY' | 'REVIEW';
+  serviceDay: string | null;
+  firstDay: string | null;
+  /** Kanuni son gün */
+  lastDay: string | null;
+  /** Büro içi güvenli işlem günü; kanuni son günün yerine geçmez. Belirlenemediyse null. */
+  safeDay?: string | null;
+  /** Kullanılan tatil takvimi henüz onaylanmadıysa bunu söyler. */
+  calendarNote?: string | null;
+  /** Son gün itiraz süresinin mi; ilamlı takipte itiraz değildir. */
+  objection?: boolean;
+  holidayNote: string | null;
+  tebligatId: string | null;
+  text: string;
+}
+
+export interface ServiceDateCorrectionDTO {
+  at: string;
+  reason: string;
+  from: Record<string, string | null>;
+  to: Record<string, string | null>;
+}
+
+export type Tk20CompletionMode = 'NOTICE_POSTED' | 'DELIVERED_TO_AUTHORIZED_PERSON';
+export type SubstituteRecipientBasis = 'ARTICLE_13' | 'ARTICLE_14' | 'ARTICLE_16' | 'ARTICLE_17' | 'ARTICLE_18';
+
+/** Yalnız değişen günler gönderilir; tebliğ edilmiş evrakta gerekçe zorunludur. */
+export interface CorrectServiceDateInput {
+  reason?: string;
+  evidence?: string;
+  notDeliveredDate?: string;
+  sentDate?: string;
+  deliveredDate?: string;
+  muhtarlikDate?: string;
+  ilanDate?: string;
+  /** İlanen tebligatta merciin belirlediği süre (7–15 gün, TK 31); uzun sürede evidence karardır */
+  publicationDays?: number;
+  noticeSameDay?: boolean;
+  pttResultDate?: string;
+  tk20CompletionMode?: Tk20CompletionMode;
+  tk20CompletionDate?: string;
+  substituteRecipientBasis?: SubstituteRecipientBasis;
+  irregular?: boolean;
+  declaredDate?: string;
+}
+
+/** Görevli avukatın yazdığı elektronik tebligat sonucu (owner kararı 27.12.2026, soru 26/A). */
+export interface ElectronicResultDTO {
+  at: string;
+  outcome: "DELIVERED" | "NOT_DELIVERED";
+  day: string;
+  evidence: string;
+  reason: string;
+}
+
+/** Borçlu kartındaki tebliğ günü tebligat kaydındakinden farklı: metni sunucu yazar, ekran karşılaştırma yapmaz. */
+export interface ServiceDateConflictDTO {
+  cardDay: string;
+  tebligatDay: string;
+  tebligatId: string;
+  text: string;
+}
 
 export interface Tebligat {
   id: string;
@@ -4308,13 +4633,18 @@ export interface Tebligat {
   pttResult?: TebligatPttResult;
   pttResultDate?: string;
   pttResultNote?: string;
-  tk21Type?: 'TK_21_1' | 'TK_21_2';
+  tk21Type?: 'TK_21_1' | 'TK_21_2' | 'TK_20';
   muhtarlikDate?: string;
   ilanDate?: string;
   tebligSayilmaDate?: string;
+  serviceTerm?: ServiceTermDTO;
+  serviceDateCorrections?: ServiceDateCorrectionDTO[];
+  metadata?: { service?: { tk20?: { mode: Tk20CompletionMode; day: string; basis?: string | null }; irregular?: { declaredDay: string | null }; publication?: { days: number; evidence: string }; electronicResults?: ElectronicResultDTO[] } } | null;
   nextAction?: TebligatNextAction;
   /** Posta sonucu kayıtlı "TK 21/2 uygulanamaz" kararıyla çelişiyor: sonuç incelenip yeniden girilir */
   tk21_2ReviewRequired?: boolean;
+  tk21_2Review?: Tk212ReviewDTO;
+  serviceDateConflict?: ServiceDateConflictDTO;
   notes?: string;
   createdAt: string;
 }
@@ -4441,7 +4771,9 @@ export interface DashboardStats {
   totalCases: number;
   activeCases: number;
   closedCases: number;
+  /** Yalnız Türk Lirası; öteki para birimleri otherCollections içindedir. */
   totalCollection: number;
+  otherCollections?: Array<{ currency: string; amount: number }>;
   byTakipTuru: Array<{ takipTuru: string; count: number }>;
 }
 
@@ -4460,7 +4792,8 @@ export interface RiskReport {
     id: string;
     fileNumber: string;
     principalAmount: number;
-    riskScore?: number;
+    /** Borç hesaplanamadıysa boştur; ekranda "Hesaplanamadı" yazılır (S30). */
+    riskScore?: number | null;
     risk?: string;
     riskColor?: string;
     asama?: string;
@@ -4491,9 +4824,10 @@ export interface RiskSummary {
 export interface GroupReport {
   group: { id: string; name: string; color?: string };
   totalCases: number;
-  totalAmount: number;
-  totalCollection: number;
-  collectionRate: number;
+  /** Grupta farklı para birimleri varsa ya da mali izin yoksa boştur. */
+  totalAmount: number | null;
+  totalCollection: number | null;
+  collectionRate: number | null;
   byAsama: Array<{ asama: string; count: number }>;
 }
 
@@ -4524,7 +4858,7 @@ export interface CaseDebtReport {
     feeAmount: number;
     attorneyFeeAmount: number;
     otherAmount: number;
-    totalClaim: number;
+    totalClaim: number | null;
   };
   collectionDetails: {
     totalCollected: number;
@@ -4532,13 +4866,14 @@ export interface CaseDebtReport {
     byType: Record<string, number>;
     lastCollectionDate?: string;
   };
+  /** null: hesaplanamadı (0 değildir) */
   balance: {
-    remainingDebt: number;
-    remainingPrincipal: number;
-    remainingInterest: number;
-    remainingExpense: number;
-    remainingFee: number;
-    remainingAttorneyFee: number;
+    remainingDebt: number | null;
+    remainingPrincipal: number | null;
+    remainingInterest: number | null;
+    remainingExpense: number | null;
+    remainingFee: number | null;
+    remainingAttorneyFee: number | null;
   };
   calculationDate: string;
   generatedAt: string;
@@ -4674,18 +5009,20 @@ export interface SummaryResult {
   currency: string;
   sections: SectionResult[];
   totals: {
-    takipTutari: number;
+    takipTutari: number | null;
     icraMasraflari: number;
     vekaletUcreti: number;
-    takipSonrasiFaiz: number;
-    toplamBorc: number;
+    takipSonrasiFaiz: number | null;
+    toplamBorc: number | null;
     toplamTahsilat: number;
-    sonBorc: number;
+    sonBorc: number | null;
   };
+  /** Hesap durduysa boş tutarların nedeni. */
+  unavailableReason?: string;
   alternativeScenarios: Array<{
     rate: number;
     label: string;
-    amount: number;
+    amount: number | null;
   }>;
   items: ClaimItemSummary[];
 }
@@ -4697,13 +5034,13 @@ export interface SectionResult {
   isSubtotal?: boolean;
   isTotal?: boolean;
   lines: LineResult[];
-  sectionTotal: number;
+  sectionTotal: number | null;
 }
 
 export interface LineResult {
   key: string;
   label: string;
-  amount: number;
+  amount: number | null;
   originalAmount?: number;
   collectedAmount?: number;
   remainingAmount?: number;
@@ -4817,7 +5154,8 @@ export interface TemplateData {
   debtors: Array<{ type: 'INDIVIDUAL' | 'COMPANY'; name: string; identityNo?: string; taxNo?: string; address?: string; role?: string }>;
   claimItems: Array<{ type: string; description: string; amount: number; currency: string; dueDate?: string }>;
   totals: { principal: number; interest: number; fees: number; total: number; currency: string };
-  interestInfo: { type: 'YASAL' | 'TICARI' | 'CUSTOM'; rate?: number; description: string; variableRate: boolean };
+  /** Faiz türü; oran yalnız kullanıcının yazdığı sabit oranda gönderilir, değişen oranı ve metni sunucu yazar. */
+  interestInfo: { type: string | null; rate?: number | null };
   caseType: string;
   subCategory: string;
   executionPath: string;
@@ -4997,6 +5335,24 @@ export interface AddressNoticeDTO {
   message: string;
 }
 
+/** Nüfus adres yanıtında kaynak sistem + sorgu tarihi yolunun durumu; öteki yanıtlarda yok (soru 24-B) */
+export interface RegistryEvidenceNoticeDTO {
+  open: boolean;
+  text: string;
+}
+
+/** Bu yoldan elverişlilik / TK 21/2 kararı yazıldı mı, yazılmadıysa nedeni */
+export interface RegistryDecisionDTO {
+  applied: boolean;
+  message: string;
+}
+
+/** Yanıtta yazan kaynak sistem ve sorgu tarihi (YYYY-AA-GG) */
+export interface RegistryEvidenceDTO {
+  registrySource?: string;
+  registryQueriedAt?: string;
+}
+
 export interface UyapQueryDTO {
   id: string;
   caseDebtorId: string;
@@ -5009,6 +5365,7 @@ export interface UyapQueryDTO {
   errorMessage?: string;
   /** Sorgu borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
   addressNotice?: string;
+  registryEvidence?: RegistryEvidenceNoticeDTO;
   addressesFound: number;
   /** Yenilediği önceki sorgu */
   renewsQueryId?: string | null;
@@ -5021,7 +5378,7 @@ export interface UyapQueryDTO {
   };
 }
 
-export interface UpdateUyapQueryResponseDTO {
+export interface UpdateUyapQueryResponseDTO extends RegistryEvidenceDTO {
   status: 'COMPLETED' | 'FAILED' | 'NO_RESULT';
   response?: any;
   errorMessage?: string;
@@ -5078,6 +5435,9 @@ export interface InstitutionLetterDTO {
   sentMethod?: string;
   respondedAt?: string;
   responseNotes?: string;
+  /** Yazı borçlunun kendi adresini bildirmiyorsa yanıt penceresinde gösterilen uyarı */
+  addressNotice?: string;
+  registryEvidence?: RegistryEvidenceNoticeDTO;
   addressesFound: number;
   createdAt: string;
   caseDebtor?: {
@@ -5092,7 +5452,7 @@ export interface MarkLetterAsSentDTO {
   notes?: string;
 }
 
-export interface MarkLetterAsRespondedDTO {
+export interface MarkLetterAsRespondedDTO extends RegistryEvidenceDTO {
   responseNotes?: string;
   addressesFound?: number;
   addresses?: AddressFromQueryDTO[];
@@ -5347,6 +5707,7 @@ export type DebtorIssueCode =
   | "NO_CONTACT"
   | "SERVICE_NOT_STARTED"
   | "SERVICE_STUCK"
+  | "TK21_2_REVIEW"
   | "RETURN_REASON_MISSING"
   | "DELIVERED_DATE_MISSING"
   | "SERVICE_FAILED"
@@ -5386,29 +5747,16 @@ export interface DebtorListItemDTO {
   serviceLabel: string;
   /** Tebliğ tarihi - hukuki süreler için kritik */
   deliveredAt?: string;
+  /** Muhtara bırakıldı, avukat incelemesi bekliyor: nedeni */
+  tk21_2Review?: Tk212ReviewDTO;
+  serviceDateConflict?: ServiceDateConflictDTO;
+  /** Evraktan gelen tebliğ günü ve süre; belirlenemiyorsa inceleme uyarısı */
+  serviceTerm?: ServiceTermDTO;
   /**
-   * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme olgusu DEĞİLDİR;
-   * yalnız tebliğ + sabit 7 gün (eski/kaba bir tahmin), itiraz/durdurucu-etki gibi hiçbir
-   * hukuki fact'i hesaba katmaz. Owner kararı (2026-07-14, "PR-4 final scope"):
-   * `finalizationEligibilitySource` CANONICAL ise (flag açık) bu alan UI'da ASLA "Kesinleşti"
-   * hükmü üretmek için kullanılmamalıdır — yalnız LEGACY (flag kapalı, backward-compat)
-   * durumunda mevcut gösterim için kullanılır.
-   */
-  finalizationDate?: string;
-  /**
-   * MPB-028(a) PR-4: kanonik süre motorundan gelen READ-ONLY PROJECTION tarihi — GERÇEK bir
-   * kesinleşme olgusu değildir, yalnız bir süre hesabıdır. İtiraz/durdurucu-etki fact'i henüz
-   * kanonik olarak modellenmediği için tek başına herhangi bir hukuki hüküm taşımaz.
-   * `finalizationDate` İLE KARIŞTIRILMAMALIDIR.
+   * Takip türünün bekleme süresinin bittiği gün; yalnız CANONICAL iken doludur. Kesinleşme olgusu değildir, ekran "Kesinleşti" yazmaz.
+   * LEGACY: henüz tebliğ yok; UNRESOLVED: belirlenemedi.
    */
   finalizationRequestEligibleDate?: string;
-  /**
-   * `finalizationRequestEligibleDate`'in kaynağı. LEGACY = sabit +7 gün (flag kapalı/servis
-   * yok, varsayılan); CANONICAL = kanonik hukuki süre motoru (flag açık) — UI ASLA
-   * "Kesinleşti" yazmaz, yalnız nötr bir projeksiyon tarihi gösterir; UNRESOLVED = flag açık
-   * ama sınıflandırma/kural/tebligat eksik — bu durumda undefined'dır, tahmini bir tarih ASLA
-   * üretilmez.
-   */
   finalizationEligibilitySource: "LEGACY" | "CANONICAL" | "UNRESOLVED";
   assets: AssetsDTO;
   alertCount: number;
@@ -5493,12 +5841,32 @@ export interface AddressLegalStatusDTO {
   tk21_2Eligibility?: "APPLICABLE" | "NOT_APPLICABLE" | "UNDETERMINED" | "UNAVAILABLE";
   /** Türü TK 21/2 değerlendirmesine aday; uygulanabilir demek değildir */
   tk21_2Candidate?: boolean;
+  /** Eski "uygulanabilir" kararı kayıtlı ama artık geçerli sayılmıyor; karar "belirlenmedi" gelir (soru 25/B) */
+  tk21_2Superseded?: boolean;
 }
 
 export interface AddressEligibilityDTO extends Pick<AddressLegalStatusDTO, "serviceEligibility" | "tk21_2Eligibility"> {
   basis: string;
   /** Kararı verenin gördüğü adres kaydının zamanı */
   expectedUpdatedAt: string;
+}
+
+/** Borçluya ait sayılmayan adres kullanılırken yazılan gerekçe ve dayanak */
+export interface AddressJustification {
+  addressReason?: string;
+  addressBasis?: string;
+}
+
+export interface AddressEligibilityContextDTO {
+  /** Kullanıcı borçlunun dosyasında görevli avukat mı; değilse karar yazamaz */
+  canDecide: boolean;
+  /** Adresin geçerli kararı yokken aynı metnin önceki kararı; yalnız gösterilir, yeni karar gerekir */
+  previousDecision?: {
+    serviceEligibility: "ELIGIBLE" | "NOT_ELIGIBLE" | null;
+    tk21_2Eligibility: "APPLICABLE" | "NOT_APPLICABLE" | null;
+    basis: string | null;
+    decidedAt: string | null;
+  };
 }
 
 /** Adresin değişiklikten önceki hâli */
@@ -5754,6 +6122,8 @@ export interface CrossFileDebtorAlertDTO {
 }
 
 export interface DebtorDetailDTO extends DebtorListItemDTO {
+  /** Borçlunun türü; tebligat yolu buna göre ayrılır (personType tereke ve kamu kurumunu ayırmaz) */
+  debtorType?: "INDIVIDUAL" | "COMPANY" | "PUBLIC_INSTITUTION" | "ESTATE";
   emailMasked?: string;
   // Full contact info (unmasked) for detail view
   phone?: string;
@@ -5766,10 +6136,14 @@ export interface DebtorDetailDTO extends DebtorListItemDTO {
   selectedAddressSource?: "SYSTEM" | "USER" | "UNKNOWN";
   /** Seçili adres elverişsizse ya da borçlununki sayılmıyorsa ne kullanıldığı ve nedeni */
   selectedAddressWarning?: string;
+  /** Borçluya ait sayılmayan adres seçilirken yazılan gerekçe ve dayanak */
+  selectedAddressJustification?: AddressJustification & { selectedAt: string };
   service: ServiceDTO;
   assets: AssetsDTO;
   riskFlags: string[];
-  financialSummary?: DebtorFinancialSummaryDTO;
+  financialSummary?: DebtorFinancialSummaryDTO | null;
+  /** Soru 61: tahsilat özeti görüntüleyene kapalı (financialSummary null gelir). */
+  recoveryHidden?: boolean;
   staleDays?: number;
   quickNote?: string;
   issues: DebtorIssue[];
@@ -5833,14 +6207,9 @@ export interface UpdateServiceStatusDTO {
   returnedAt?: string;
   returnReason?: ServiceReturnReason;
   note?: string;
-  directEntry?: boolean; // Skip state machine validation for manual date entry
+  directEntry?: boolean; // İade doğrudan girilir; tebliğ durumu ve günü evraktan gelir, karttan yazılmaz
   // Address tracking
   addressId?: string;
-  // TK 21/2 fields
-  applyTK21_2?: boolean;
-  tk21_2MuhtarDate?: string;
-  tk21_2DoorPostDate?: string;
-  tk21_2NoticeDate?: string;
 }
 
 export interface ServiceHistoryItem {
@@ -5865,7 +6234,7 @@ export const ServiceStatusTransitions: Record<ServiceStatus, ServiceStatus[]> = 
   NOT_STARTED: ["READY", "FAILED"],
   READY: ["SENT", "FAILED"],
   SENT: ["DELIVERED", "RETURNED", "MUHTAR", "FAILED"],
-  DELIVERED: [], // Terminal - kesinleşme otomatik hesaplanır
+  DELIVERED: [], // Son durum; gün evrakta düzeltilir, dosya kendiliğinden kesinleşmez
   RETURNED: ["READY", "FAILED"],
   MUHTAR: ["DELIVERED", "FAILED"],
   ANNOUNCEMENT: ["DELIVERED", "FAILED"],
@@ -5969,6 +6338,8 @@ export interface DueChangePendingDTO {
   approvalRequestId: string;
   status: string;
   fields?: string[];
+  /** Aynı içerikli talep zaten bekliyordu; bu istek yeni talep açmadı. */
+  alreadyPending?: boolean;
   message: string;
 }
 
@@ -6013,6 +6384,12 @@ export interface CreateDueDTO {
   interestRate?: number | null;
   interestAccrualStatus?: 'NO_INTEREST' | 'UNKNOWN';
   noInterestReason?: string;
+  /** Yalnız vekâlet ücreti; boş = bilinmiyor. */
+  attorneyFeeBasis?: 'JUDGMENT_AWARDED' | 'ENFORCEMENT_TARIFF';
+  /** Yalnız komisyon; boş = bilinmiyor. */
+  commissionBasis?: 'KAMBIYO_SENEDI' | 'DIGER';
+  /** Aylık nafaka anahtarı (tür:etiket:YYYY-MM). */
+  nafakaPeriodKey?: string;
   interestStartDate?: string;
   interestEndDate?: string;
   sourceDocumentNo?: string;
@@ -6082,6 +6459,8 @@ export interface CollectionDTO {
   status: CollectionStatus;
   cancelledAt?: string;
   cancelReason?: string;
+  /** S32-A: iptal edilmiş tahsilatın yeniden kaydı */
+  replacedBy?: { id: string } | null;
   accountingDispositionStatus?: CollectionDispositionStatus;
   accountingPostedAt?: string;
   manualReversalRequiredAt?: string;
@@ -6253,8 +6632,9 @@ export interface DebtorLedgerItemLineDTO {
   aciklama: string | null;
   paraBirimi: string;
   tutar: number;
-  tahsilEdilen: number;
-  kalan: number;
+  /** `mahsupDogrulanamadi` yanıtında tahsil edilen ve kalan null gelir. */
+  tahsilEdilen: number | null;
+  kalan: number | null;
   ortak: boolean;
   sorumluluk?: DebtorLedgerLineLiabilityDTO;
 }
@@ -6268,6 +6648,9 @@ export interface DebtorLedgerBalanceResultDTO {
   kaynak: "KALICI_DEFTER";
   isleyenFaizDahil: false;
   not: string;
+  /** Tahsilatların anapara / faiz ayrımı doğrulanamadı: kalan, toplam ve fazla ödeme tutarı gelmez; nedeni `mahsupNotu`. */
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   borclular: Array<{
     caseDebtorId: string;
     debtorId: string;
@@ -6313,9 +6696,10 @@ export interface ClaimLiabilityStateDTO {
     secimSurumu: number | null;
     tavanKapsami: "ITEM_AMOUNT" | null;
     tutar: number;
-    tahsilEdilen: number;
-    ortakKalan: number;
-    atifsizMahsup: number;
+    /** `mahsupDogrulanamadi` yanıtında null gelir (soru 19-A). */
+    tahsilEdilen: number | null;
+    ortakKalan: number | null;
+    atifsizMahsup: number | null;
     uzlasiyor: boolean;
     engeller: Array<{ kod: string; debtorId: string | null; borcluAdi: string | null; tutar: number | null; sinir: number | null }>;
     borcluGerekli: boolean;
@@ -6327,12 +6711,14 @@ export interface ClaimLiabilityStateDTO {
       payAgirligi: number | null;
       tavan: number | null;
       sinirsiz: boolean;
-      borcluHesabinaMahsup: number;
+      borcluHesabinaMahsup: number | null;
       kalanSorumluluk: number | null;
     }>;
   }>;
   borclular: Array<{ caseDebtorId: string; debtorId: string; ad: string; rol: string; etkin: boolean }>;
   dosyaKalani: CurrencyRemainingDTO[];
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   borcluGerekli: boolean;
   /** Yeni seçim oluşturma açık mı (bayrak). Kapalıyken okuma ve mevcut seçimler aynen çalışır. */
   secimYazmaAcik: boolean;
@@ -6365,8 +6751,9 @@ export interface ClaimLiabilityPreviewDTO {
     aciklama: string | null;
     paraBirimi: string;
     tutar: number;
-    tahsilEdilen: number;
-    ortakKalan: number;
+    /** `mahsupDogrulanamadi` yanıtında null gelir (soru 19-A). */
+    tahsilEdilen: number | null;
+    ortakKalan: number | null;
     oncekiTur: ClaimLiabilityKindDTO;
     oncekiSecimSurumu: number | null;
     sonrakiTur: ClaimLiabilityKindDTO | null;
@@ -6376,7 +6763,7 @@ export interface ClaimLiabilityPreviewDTO {
       caseDebtorId: string;
       debtorId: string;
       ad: string;
-      borcluHesabinaMahsup: number;
+      borcluHesabinaMahsup: number | null;
       oncekiKalanSorumluluk: number | null;
       sonrakiKalanSorumluluk: number | null;
       sonrakiPay: number | null;
@@ -6385,6 +6772,8 @@ export interface ClaimLiabilityPreviewDTO {
     }>;
     degisiklikYok: boolean;
   }>;
+  mahsupDogrulanamadi?: true;
+  mahsupNotu?: string;
   aciklamalar: Record<string, string>;
 }
 
@@ -6428,13 +6817,16 @@ export interface PaymentPreviewRequestDTO {
   /** Seçimlik sorumluluk: haciz / icra dairesi kaynağında sınırı aşan ödeme kayıttan önce engel olarak gösterilir. */
   channel?: string;
   sourceType?: string;
+  /** S22-A: ödemenin sayılacağı seçilen alacak */
+  designatedClaimItemId?: string;
 }
 
 /** Seçimlik sorumluluk — önizlemede borçlu kapasitesi ve aşan tutarın akıbeti (sunucu hesabı). */
 export interface PaymentPreviewLiabilityDTO {
   shareOrCapBound: boolean;
-  debtorCapacityAmount: number;
-  excessAmount: number;
+  /** Kalan borç gösterilemiyorsa ikisi de null. */
+  debtorCapacityAmount: number | null;
+  excessAmount: number | null;
   excessHandling: "DEBTOR_OVERPAYMENT_HELD" | "ALLOCATION_HELD_LIMIT_EXCEEDED" | null;
   refundCommandsAvailable: false;
 }
@@ -6465,14 +6857,18 @@ export interface PaymentPreviewResponseDTO {
   acceptance: {
     wouldAccept: boolean;
     blockingReasons: string[];
+    /** Kaydın aynı durumda döneceği ret metni; varsa koda ait sabit etiket yerine gösterilir. */
+    blockingDetails?: Array<{ code: string; message: string }>;
     warnings: string[];
   };
   balanceImpact: {
-    currentOutstandingAmount: number;
+    /** null: kalan borç hesaplanamadı (0 değildir); neden `unavailableReason`da. */
+    currentOutstandingAmount: number | null;
     paymentAmount: number;
-    appliedAmount: number;
-    overpaymentAmount: number;
-    projectedOutstandingAmount: number;
+    appliedAmount: number | null;
+    overpaymentAmount: number | null;
+    projectedOutstandingAmount: number | null;
+    unavailableReason?: string;
   };
   distributionPreview: {
     source: PaymentPreviewDistributionSource;
@@ -6498,9 +6894,17 @@ export interface PaymentPreviewResponseDTO {
  * önce reddedilir (hiçbir mali kayıt oluşmaz); ALLOCATION_HELD: haricî kaynaklı gerçekleşmiş tahsilat kaydedilir, tamamı bekletilir.
  */
 export interface PaymentPreviewRemainderDTO {
-  allocatableAmount: number;
-  excessAmount: number;
+  /** Dosyanın mahsubu doğrulanamıyorsa ikisi de null. */
+  allocatableAmount: number | null;
+  excessAmount: number | null;
   handling: "REJECTED" | "ALLOCATION_HELD";
+}
+
+export interface DebtDesignationDTO {
+  claimItemId: string;
+  basis: 'DEBTOR_NOTICE' | 'RECEIPT';
+  noticeDate?: string;
+  noImmediateObjection?: true;
 }
 
 export interface CreateCollectionDTO {
@@ -6522,12 +6926,17 @@ export interface CreateCollectionDTO {
   // K3-L kaynak kimlikleri (borçlu kimliği DEĞİL): parayı gönderen / ödeyen adı; ileten icra dairesi.
   payerName?: string;
   forwardingOfficeName?: string;
+  // S22-A (TBK 101): borçlunun bildirimiyle ya da makbuzla seçilen alacak
+  debtDesignation?: DebtDesignationDTO;
+  // Soru 25-A: açıklamasında teminat geçen paranın teminat olmadığı onaylandı
+  confirmedNotSecurityDeposit?: true;
   // PR-1: guarded-edge CONFIRM_REQUIRED retry'ında backend'e geri verilen onay token'ı.
   // İlk denemede undefined; zarf gelirse kullanıcı onayı sonrası TEK retry'da dolu gider.
   confirmationToken?: string;
 }
 
 export interface UpdateCollectionDTO {
+  confirmedNotSecurityDeposit?: true;
   amount?: number;
   type?: CollectionType;
   channel?: CollectionChannel;
@@ -6574,9 +6983,14 @@ export const CollectionStatusLabels: Record<CollectionStatus, string> = {
 export interface CaseFinanceSummaryDTO {
   caseId: string;
   currency: string;
+  /** Toplamlar ve kırılımlar yalnız dosyanın para birimindedir; ötekiler otherCurrencyTotals'tadır. */
   totalDues: number;
   totalCollections: number;
-  balance: number;
+  otherCurrencyTotals: Array<{ currency: string; totalDues: number; totalCollections: number }>;
+  /** Bugünkü kalan borç (borç raporuyla aynı hesap). null: hesaplanamadı, 0 değildir; neden unavailableReason'dadır. */
+  balance: number | null;
+  unavailableReason?: string;
+  otherCurrencies: Array<{ currency: string; totalClaim: number | null; remainingDebt: number | null; reason?: string }>;
   duesByType: Array<{ type: DueType; amount: number; count: number }>;
   collectionsByChannel: Array<{ channel: CollectionChannel; amount: number; count: number }>;
 }

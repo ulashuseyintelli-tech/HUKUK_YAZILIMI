@@ -12,6 +12,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
@@ -104,6 +105,7 @@ describeWithDisposableDb('Anaparasız dosya — kanonik görünüm + hesap özet
     const admin = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `pf-admin-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
     const client = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `PF Sentetik Şirket ${suffix}` } })).id;
     const lawyer = (await prisma.lawyer.create({ data: { tenantId, name: 'Eşlenen', surname: 'Avukat', lawyerRank: 'PARTNER' } })).id;
+    await grantClientFinance(prisma, tenantId, admin, client); // borç özeti ve bakiye müvekkilin mali iznini ister (soru 61-A)
     return { tenantId, admin, client, lawyer, suffix };
   }
 
@@ -176,8 +178,9 @@ describeWithDisposableDb('Anaparasız dosya — kanonik görünüm + hesap özet
       .query({ date: AS_OF })
       .set('x-test-user-id', f.admin);
     expect(summary.status).toBe(200);
-    // Eski alanlar aynen var (değer değişmedi; ekran döküm varken bunları nihai borç diye göstermez)
-    expect(typeof summary.body.toplamBorc).toBe('number');
+    // Faizi belirlenemeyen dosyada toplam yazılmaz; nedeni yazılır
+    expect(summary.body.toplamBorc).toBeNull();
+    expect(summary.body.hesaplanamamaNedeni).toEqual(expect.any(String));
     expect(summary.body.anaparasizKalemDokumu).toMatchObject({
       durum: 'NIHAI_TOPLAM_HESAPLANAMADI',
       otorite: 'ACIKLAYICI_DOKUM',

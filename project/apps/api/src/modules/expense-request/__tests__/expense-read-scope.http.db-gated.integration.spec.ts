@@ -19,6 +19,7 @@ import { ExpenseRequestService } from "../expense-request.service";
 import { ExpenseViewService } from "../expense-view.service";
 import { ClientSettlementReadService } from "../../client-settlement/client-settlement-read.service";
 import { linkClient } from "../../../../test/client-currency-fixture";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * F02 P3 tarama S2 (owner kararı 09.11.2026) — MEVCUT masraf görünüm kapsamı (OFFICE_EXPENSE_VIEW_SCOPE_ENABLED;
@@ -86,6 +87,12 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       await db.permissionGrant.create({ data: { tenantId, subjectUserId, permissionKey: "office.expenses.view_all", effect: "ALLOW", scope: "GLOBAL" } as never });
     }
     for (const tenantId of [w.tA, w.tB]) client[tenantId] = (await db.client.create({ data: { tenantId, type: "COMPANY", name: `MUVEKKIL-${w.suffix}` } as never })).id;
+    // Soru 17 (B): dünyanın her aktörü kendi bürosunun müvekkilini görür; ölçülen ret yalnız masraf / dosya kapsamındandır (mali izin reddi: kendi testlerinde)
+    for (const actor of [...Object.values(w.u), expAll]) await grantClientFinance(db, w.tA, actor, client[w.tA]);
+    for (const actor of [...Object.values(w.v), expAllB]) await grantClientFinance(db, w.tB, actor, client[w.tB]);
+    await grantClientFinance(db, w.tA, expAll, client[w.tB]); // başka büronun müvekkili: boş liste yalnız büro sınırından doğar
+    // Müvekkili yazılı olmayan dosyanın toplamı herkese kapalıdır (soru 17-B); dünyanın dosyalarına müvekkil yazılır.
+    for (const tenantId of [w.tA, w.tB]) await db.case.updateMany({ where: { tenantId }, data: { clientId: client[tenantId] } });
     const mk = async (key: string, tenantId: string, caseId: string, createdById: string, approvedById?: string) =>
       (req[key] = (
         await db.expenseRequest.create({
@@ -406,6 +413,7 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
         ownClients.push(row.id); return row.id;
       };
       selectedClient = await makeClient('selected'); otherClient = await makeClient('other');
+      for (const actor of [...Object.values(w.u), expAll]) await grantClientFinance(db, w.tA, actor, selectedClient, otherClient);
       const cc = await linkClient(db, w.c.c4, selectedClient, w.u.admin);
       await linkClient(db, w.c.c6, selectedClient, w.u.admin);
       await linkClient(db, w.c.c4, otherClient, w.u.admin, 'ORTAK_ALACAKLI');
@@ -493,12 +501,12 @@ describeDb("F02 P3 tarama S2 — masraf okuma uçlarında masraf görünüm kaps
       const current = await http.get(w.u.nobody, url(w.c.c4, selectedClient, 'TRY'));
       expect([legacy.status, current.status, current.body]).toEqual([404, 404, legacy.body]);
       // Existing GLOBAL expense permission short-circuits the visibility check in the actor's own tenant.
-      // Cross-tenant aggregate reads therefore retain legacy empty 200, indistinguishable from a missing case.
+      // Dosya görünüm bayrağı da açıkken başka büronun dosyası ile olmayan dosya aynı 404'ü alır (eskiden ikisi de boş 200).
       const foreignLegacy = await http.get(expAllB, url());
       const foreign = await http.get(expAllB, url(w.c.c4, selectedClient, 'TRY'));
       const missing = await http.get(expAllB, url('missing-clr12-case', selectedClient, 'TRY'));
-      expect([foreignLegacy.status, foreignLegacy.body.totalRequested, foreignLegacy.body.requestCount]).toEqual([200, 0, 0]);
-      expect([foreign.status, foreign.body]).toEqual([200, { ...foreignLegacy.body, expenseUnpaid: '0', expenseUnpaidCurrency: 'TRY' }]);
+      expect([foreignLegacy.status, foreignLegacy.body]).toEqual([404, CASE_EXPENSE_NOT_FOUND]);
+      expect([foreign.status, foreign.body]).toEqual([404, CASE_EXPENSE_NOT_FOUND]);
       expect([missing.status, missing.body]).toEqual([foreign.status, foreign.body]);
       const wrongCase = await http.get(w.u.link, url(w.c.c6, selectedClient, 'TRY'));
       expect(wrongCase.status).toBe(404);

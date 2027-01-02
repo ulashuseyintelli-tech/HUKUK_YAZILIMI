@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { AuditService } from '../../audit/audit.service';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import { CollectionService } from '../../collection/collection.service';
@@ -45,6 +46,7 @@ describeWithDisposableDb('W2.2D-3 bank match + Collection admission atomicity', 
     const client = await prisma.client.create({
       data: { tenantId, displayName: 'Atomicity Client', type: 'INDIVIDUAL' },
     });
+    await grantClientFinance(prisma, tenantId, 'actor-1', client.id);
     const caseRow = await prisma.case.create({
       data: {
         tenantId,
@@ -412,6 +414,19 @@ describeWithDisposableDb('W2.2D-3 bank match + Collection admission atomicity', 
       outbox: 1,
       audits: 2,
     });
+  });
+
+  it('soru 25-A: açıklaması teminat olan banka hareketi onaylanmadan tahsilat olmaz; hiçbir kayıt yazılmaz', async () => {
+    const fixture = await createFixture('teminat');
+    await prisma.bankTransaction.update({ where: { id: fixture.transactionId }, data: { description: 'TEHIRI ICRA TEMINATI' } });
+    const match = (options?: { confirmedNotSecurityDeposit: boolean }) =>
+      buildService(prisma).matchTransaction(fixture.transactionId, fixture.caseId, 'actor-1', fixture.tenantId, 'corr-teminat', options);
+    const before = await snapshot(fixture);
+    await expect(match()).rejects.toMatchObject({ response: { code: 'COLLECTION_LOOKS_LIKE_SECURITY_DEPOSIT' } });
+    expect(await snapshot(fixture)).toEqual(before);
+    const { collection } = await match({ confirmedNotSecurityDeposit: true });
+    // Eşleşmiş hareketin tekrarı beyansız da aynı kaydı döner
+    await expect(match()).resolves.toMatchObject({ collection: { id: collection.id } });
   });
 
   it('same candidate cannot be redirected to a different target case', async () => {

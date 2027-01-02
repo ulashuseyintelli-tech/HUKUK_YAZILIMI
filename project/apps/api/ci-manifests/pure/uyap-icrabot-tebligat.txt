@@ -147,6 +147,10 @@
 src/modules/icrabot/admin/__tests__/admin-write-permission-closed.static.spec.ts
 src/modules/icrabot/__tests__/icrabot-digital-twin-tenant-guard.spec.ts
 src/modules/icrabot/__tests__/icrabot-governance-guard.spec.ts
+# R06j: yapilmamis is yapilmis gosterilmez (tiklama testi, hesap motoru, gonderilmeyen eylem; HTTP, DB yok)
+src/modules/icrabot/__tests__/recorder-no-fabricated-click.http.spec.ts
+src/modules/icrabot/v28-engine/__tests__/action-not-performed.spec.ts
+src/modules/icrabot/v28-engine/__tests__/compute-no-fabricated-result.http.spec.ts
 # DEBTOR-ENTERPRISE-APPROVAL-AUTHORIZATION-P0-I01 (R02-F09A): enterprise approval HTTP
 # yuzeyinin trust boundary'si. Bu modulde daha once HIC spec yoktu ve manifestlerde hic
 # enterprise girdisi yoktu -> yuzey CI'da tamamen olculmuyordu.
@@ -167,6 +171,8 @@ src/modules/icrabot/v28-engine/__tests__/outbox-consumer-tenant-ownership.spec.t
 # terminal kapatildigini; stale-claim recovery'nin bunu yeniden acmadigini; ve
 # replay sonrasi handler registry'nin yeniden kontrol edildigini kanitlar.
 src/modules/icrabot/v28-engine/__tests__/outbox-no-handler-poison-disposition.spec.ts
+# S40: kapali, gerekceli olay atlama listesi; listede olmayan tur hata kuyrugunda kalir.
+src/modules/icrabot/v28-engine/__tests__/outbox-predefined-skips.spec.ts
 src/modules/icrabot/v28-engine/__tests__/outbox-platform-cron.spec.ts
 src/modules/icrabot/v28-engine/__tests__/outbox-residual-tenant-isolation.spec.ts
 src/modules/icrabot/v28-engine/__tests__/outbox-tenancy.spec.ts
@@ -194,6 +200,9 @@ src/modules/tebligat/__tests__/tebligat-late-result-and-update-guard.spec.ts
 src/modules/tebligat/__tests__/tebligat-ptt-result-tk212-regression.spec.ts
 src/modules/tebligat/__tests__/tebligat-service-occurrence-integration.spec.ts
 # R12 Kabul A (09.11.2026): GET /tebligat/summary, GET /tebligat/:id tarafından gölgeleniyordu (404 "Tebligat bulunamadı").
+src/modules/tebligat/__tests__/ptt-tracking-no-fabricated-result.http.spec.ts
+# R06j: UETS baglantisi yokken kayit / adres / durum uydurulmaz (HTTP, DB yok)
+src/modules/tebligat/__tests__/uets-no-fabricated-registration.http.spec.ts
 src/modules/tebligat/__tests__/tebligat-controller-route-order.spec.ts
 # F02 P3 Tebligat (09.11.2026): dosyaya bagli tebligat okuma rota envanteri (fail-closed; kapsam kapisi siniflandirmasi).
 src/modules/tebligat/__tests__/tebligat-case-view-scope-routes.static.spec.ts
@@ -202,7 +211,10 @@ src/modules/tebligat/service-occurrence/__tests__/service-occurrence-recorded.re
 src/modules/tebligat/service-occurrence/__tests__/service-occurrence.service.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper.debtor-role-mapping.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper-creditor-address.spec.ts
+src/modules/uyap-export/__tests__/uyap-case-mapper.faiz-turu.spec.ts
+src/modules/uyap-export/__tests__/uyap-case-mapper.interest-not-dropped.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper.kisi-turu-ortak-vekil.spec.ts
+src/modules/uyap-export/__tests__/uyap-export-claim-rows.spec.ts
 src/modules/uyap-export/__tests__/uyap-export-passive-policy.spec.ts
 src/modules/uyap-export/__tests__/uyap-export.gercek-kisi-ad-soyad.spec.ts
 src/modules/uyap-export/projection/__tests__/batch-faizt-readiness.contract.spec.ts
@@ -217,6 +229,7 @@ src/modules/uyap/__tests__/uyap-expense-blocking-fact-bridge.spec.ts
 src/modules/uyap/__tests__/numeric-interest-projection.adapter.spec.ts
 src/modules/uyap/__tests__/uyap-case-status-tenant-scope.spec.ts
 src/modules/uyap/__tests__/uyap-debtor-assets-pii-persistence.spec.ts
+src/modules/uyap/__tests__/uyap-query-no-fabricated-result.http.spec.ts
 src/modules/uyap/__tests__/uyap-history-h2a-containment.spec.ts
 src/modules/uyap/__tests__/uyap-legacy-flag-deprecation.spec.ts
 src/modules/uyap/__tests__/uyap-legacy-truthfulness.spec.ts
@@ -248,6 +261,7 @@ src/modules/uyap/official/__tests__/official-serializer-architecture-guard.spec.
 #   kural sentetik pozitiflerle kor degil kanitli. SINIR: statik testtir, RUNTIME YETKI ACIGINI KAPATMAZ (belge / evrak / dava
 #   gonderim uclari politika motorunu cagirmiyor; bos musteri / avukatta vekalet gecerli doner — ACIK urun isi).
 src/modules/uyap/__tests__/uyap-real-transport-gate.static-guard.spec.ts
+src/modules/uyap/__tests__/uyap-resmi-yapi.spec.ts
 src/modules/uyap/official/__tests__/official-alacakkalemi-structured-emission.spec.ts
 src/modules/uyap/official/__tests__/official-alacakkalemi-structured-emission-boundary.spec.ts
 src/modules/uyap/official/__tests__/official-exchange-builder.spec.ts

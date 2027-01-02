@@ -21,6 +21,7 @@ import {
 } from '../collection/collection-semantic-command';
 import { AuditService } from '../audit/audit.service';
 import { clientAccountFilter } from './bank-account-scope';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import {
   CollectionChannel,
   CollectionSource,
@@ -549,7 +550,7 @@ export class BankService {
     userId: string,
     tenantId: string,
     correlationId?: string,
-    options?: { caseDebtorId?: string },
+    options?: { caseDebtorId?: string; confirmedNotSecurityDeposit?: boolean },
   ) {
     if (!caseId?.trim()) {
       throw new BadRequestException({ code: 'BANK_RECEIPT_CASE_REQUIRED' });
@@ -560,6 +561,7 @@ export class BankService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await assertClientFinanceVisibleInTx(tx, tenantId, userId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (kabul kilidinden önce)
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${
           `bank:collection-admission:${tenantId}:${transactionId}`
         }))`;
@@ -608,6 +610,7 @@ export class BankService {
             receiptNo: transaction.referenceNo || undefined,
             ...(identity.caseDebtorId ? { caseDebtorId: identity.caseDebtorId } : {}),
             ...(identity.payerName ? { payerName: identity.payerName } : {}),
+            ...(options?.confirmedNotSecurityDeposit ? { confirmedNotSecurityDeposit: true } : {}), // soru 25-A
           } as any,
           userId,
         ] as const;
@@ -627,13 +630,26 @@ export class BankService {
             // parmak izi aynı kalır). Tekrar isteğiyle borçlu DEĞİŞTİRİLEMEZ; bekletilen mahsup tamamlama ucu kullanılır.
             const persisted = await tx.collection.findFirst({
               where: { id: transaction.matchedCollectionId, tenantId },
-              select: { caseDebtorId: true, payerName: true },
+              select: { caseDebtorId: true, payerName: true, replacesCollectionId: true, status: true },
             });
+            if (persisted?.status === 'CANCELLED') {
+              throw new ConflictException({
+                code: 'BANK_TRANSACTION_COLLECTION_CANCELLED',
+                message: 'Bu banka hareketinin tahsilatı iptal edilmiş; yeniden eşleştirme yeni tahsilat oluşturmaz. Dosyanın Ödemeler bölümünde iptal edilen tahsilatta "Yeniden kaydet" düğmesini kullanın; hareket yeni kayda bağlanır.',
+              });
+            }
             if (requestedCaseDebtorId && persisted && persisted.caseDebtorId !== requestedCaseDebtorId) {
               throw new ConflictException({
                 code: 'BANK_TRANSACTION_MATCH_DEBTOR_CONFLICT',
                 message: 'Banka hareketi zaten eşleşmiş; hesabına ödeme yapılan borçlu tekrar isteğinde değiştirilemez.',
               });
+            }
+            // S32-A: eşleşme, iptalden sonra yeniden kaydedilen tahsilata taşındıysa ilk isteğin anahtarı eski kaydı gösterir; yeni kayıt döner
+            if (persisted?.replacesCollectionId) {
+              const reentered = await tx.collection.findFirst({
+                where: { id: transaction.matchedCollectionId, tenantId, caseId, sourceType: CollectionSource.BANK_INTEGRATION, sourceId: transaction.id },
+              });
+              if (reentered) return { transaction, collection: reentered };
             }
             const collection = await this.collectionService.create(
               ...buildCollectionArgs({ caseDebtorId: persisted?.caseDebtorId, payerName: persisted?.payerName }),

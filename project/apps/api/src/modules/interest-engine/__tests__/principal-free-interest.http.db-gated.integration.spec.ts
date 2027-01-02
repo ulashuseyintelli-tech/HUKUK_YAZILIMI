@@ -12,7 +12,9 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -110,12 +112,13 @@ describeWithDisposableDb('D1 anaparasız açıklayıcı faiz — HTTP + gerçek 
     const office = await prisma.office.create({ data: { tenantId, name: `CI PFI ${label} Büro` } });
     officeIds.add(office.id);
     if (withRate) {
-      await prisma.rateSchedule.create({
+      await sentetikOranYaz(prisma, {
         data: {
+          ...SENTETIK_DOGRULAMA,
           tenantId: office.id,
           interestType: 'LEGAL_3095',
           validFrom: new Date('2025-01-01T00:00:00.000Z'),
-          validTo: null,
+          validTo: SENTETIK_ORAN_SONU,
           annualRate: ORAN,
           source: 'MANUAL',
           sourceRef: 'sentetik test orani',
@@ -126,6 +129,7 @@ describeWithDisposableDb('D1 anaparasız açıklayıcı faiz — HTTP + gerçek 
     const admin = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `pfi-admin-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
     const client = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `PFI Sentetik Şirket ${suffix}` } })).id;
     const lawyer = (await prisma.lawyer.create({ data: { tenantId, name: 'Eşlenen', surname: 'Avukat', lawyerRank: 'PARTNER' } })).id;
+    await grantClientFinance(prisma, tenantId, admin, client); // borç özeti ve bakiye müvekkilin mali iznini ister (soru 61-A)
     return { tenantId, admin, client, lawyer, suffix };
   }
   type Fixture = Awaited<ReturnType<typeof fixture>>;

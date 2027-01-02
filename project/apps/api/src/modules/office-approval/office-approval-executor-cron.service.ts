@@ -9,6 +9,8 @@ import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
 import { runWithOverlapGuard } from '../../common/scheduler-overlap-guard';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter';
+import { AuditService } from '../audit/audit.service';
+import { settleExpiredFinanceAuthority } from '../work-scope-permission/finance-authority-change';
 
 // P4-5B/P4-5C-2 — OfficeApproval executor AUTOMATION (config-gated cron). Onaylanmış (APPROVED/APPROVED_WITH_CHANGES) NOT_RUN
 // backlog'unu deferred yürütür + stuck RUNNING'i reconcile eder + FAILED satırları BOUNDED retry eder. Yetki+karar P4-4'te; burası zamanlayıcı.
@@ -52,6 +54,7 @@ export class OfficeApprovalExecutorCronService {
     private readonly prisma: PrismaService,
     private readonly executor: OfficeApprovalExecutorService,
     private readonly errorReporter: IntegrationErrorReporter,
+    private readonly audit: AuditService,
   ) {}
 
   // W3-F07: overlap guard yalniz bu cron-entrypoint'i sarar — runSweep() testler icin
@@ -59,6 +62,13 @@ export class OfficeApprovalExecutorCronService {
   @Cron(CronExpression.EVERY_30_MINUTES, { name: 'officeApprovalExecutor', timeZone: SCHEDULER_TIMEZONE })
   async handleCron(): Promise<void> {
     const result = await runWithOverlapGuard('officeApprovalExecutor', async () => {
+      try {
+        // S2 (owner 31.12.2026): süresi dolan mali yetkinin onayları yeniden onaya döner. Yürütme açmaz; yürütme ayarından bağımsızdır.
+        await settleExpiredFinanceAuthority(this.prisma, this.audit);
+      } catch (error) {
+        this.logger.error('Süresi dolan mali yetki işlenemedi:', error);
+        reportCronJobFailure(this.errorReporter, 'officeApprovalExecutorCron.settleExpiredFinanceAuthority', error);
+      }
       try {
         await this.runSweep();
       } catch (error) {

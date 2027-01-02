@@ -26,6 +26,7 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R05 / F1 (KARAR-LISTESI 8 ve 61; OFF/OD-11, K-A1 sınır, B03-b) — İKİNCİ HESAPLA MALİ ONAY MATRİSİ.
@@ -80,6 +81,7 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
     await db.clientFinancialDisclosure.updateMany({ where, data: { currentVersionId: null } });
     await db.clientFinancialDisclosureVersion.deleteMany({ where });
     await db.clientFinancialDisclosure.deleteMany({ where });
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.collectionDispositionLine.deleteMany({ where: { disposition: where } });
     await db.collectionDisposition.deleteMany({ where });
@@ -118,11 +120,19 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       });
       return request(app.getHttpServer()).post(path).set('Authorization', `Bearer ${token}`).send(body);
     };
+    /** Soru 17-B: her dosyanın müvekkilinde mali izinli hesaplar; ret kişi eşitliğinden / kimlikten gelir. */
+    let viewers: string[] = [];
+    /** Soru 51-B: mali yetki sahibi ve ikinci mali yetkili. */
+    const appoint = async (manager: string, second: string) => {
+      await appointFinanceManager(db, tenantId, manager);
+      await appointSecondFinanceApprover(db, tenantId, second);
+    };
     const dossier = async () => {
       const key = randomUUID();
       const { id: clientId } = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik', email: `${key}@example.test` } });
       const { id: caseId } = await db.case.create({ data: { tenantId, fileNumber: key, type: 'GENERAL_EXECUTION', clientId } });
       const { id: caseClientId } = await db.caseClient.create({ data: { caseId, clientId } });
+      for (const userId of viewers) await grantClientFinance(db, tenantId, userId, clientId);
       return { key, clientId, caseId, caseClientId, recipient: `${key}@example.test` };
     };
 
@@ -200,12 +210,14 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       };
     };
 
-    return {
-      tenantId, officeId, post, closure, disclosure, partner,
+    const people = {
       card1: await partner(syntheticTckn(1)), card1b: await partner(syntheticTckn(1)),
       card2: await partner(syntheticTckn(2)), card3: await partner(syntheticTckn(3)),
       noTckn: await partner(null), bare: await account(), bare2: await account(),
     };
+    viewers = [people.card1, people.card1b, people.card2, people.card3, people.noTckn, people.bare, people.bare2];
+    await appoint(people.card2, people.card3);
+    return { tenantId, officeId, post, closure, disclosure, partner, appoint, ...people };
   }
 
   /** Reddedilen onayın değişmeyen kalanı: talep bekler, onaylayan yok, onay izi 0. */
@@ -214,7 +226,7 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
   const officeRefused = (code: string) => [403, code, 'OFFICE_APPROVAL_PENDING', 'PENDING_APPROVAL', null, 0];
   const officeApproved = (by: string) => [201, undefined, 'OFFICE_APPROVED', 'APPROVED', by, 1];
 
-  describe.each([['KAPALI (kod varsayılanı)', false], ['AÇIK', true]])('kimlik kanıtı zorunluluğu %s', (_label, required) => {
+  describe.each([['KAPALI (kod varsayılanı)', false], ['AÇIK', true]])('kimlik kanıtı ayarı %s (sonuç aynıdır)', (_label, required) => {
     const flag = scopeFlag(APPROVAL_IDENTITY_PROOF_FLAG);
     beforeAll(() => (required ? flag.on() : flag.off()));
     afterAll(() => flag.restore());
@@ -223,6 +235,7 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       const o = await office();
       const unproven = closureRefused(403, 'APPROVAL_IDENTITY_UNPROVEN');
       const notEligible = closureRefused(403, 'OFFICE_APPROVAL_NOT_ELIGIBLE');
+      await o.appoint(o.card1, o.card2); // soru 51-B: kararı ölçülen iki kartlı kişi
       const fromBare = await o.closure(o.bare);
       expect(await fromBare.approve(o.card1)).toEqual(unproven); // aynı kişinin kartlı hesabı
       expect(await fromBare.approve(o.card2)).toEqual(unproven); // farklı kişi: aynı kişi OLMADIĞI bilinemez
@@ -230,24 +243,25 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       expect(await fromBare.approve(o.bare)).toEqual(closureRefused(400, 'SELF_APPROVAL_FORBIDDEN'));
       const fromCard = await o.closure(o.card1);
       expect(await fromCard.approve(o.bare)).toEqual(notEligible);
-      expect(await fromCard.approve(o.noTckn)).toEqual(unproven);
+      // Soru 51-B: kimliği kanıtsız hesap mali yetkili olamaz; hakkı yazılsa da ret değişmez, talep karara kapanır.
+      expect(await fromCard.approve(o.noTckn)).toEqual(closureRefused(403, 'FINANCE_APPROVER_NOT_AUTHORIZED'));
+      await o.appoint(o.card2, o.noTckn);
+      expect(await fromCard.approve(o.noTckn)).toEqual(closureRefused(409, 'SECOND_FINANCE_APPROVER_MISSING'));
+      await o.appoint(o.card1, o.card2);
       expect(await fromCard.approve(o.card1b)).toEqual(closureRefused(400, 'SELF_APPROVAL_FORBIDDEN'));
       expect(await fromCard.approve(o.card2)).toEqual(closureApproved(o.card2));
     });
 
-    it(required
-      ? 'mali bildirim: kartsız ya da TCKN\'siz tarafın bulunduğu ofis onayı reddedilir; talep bekler, onaylayan yok, onay izi 0'
-      : 'BİLİNEN AÇIK (F1) — mali bildirim: kartsız ya da TCKN\'siz tarafın bulunduğu ofis onayı geçer', async () => {
+    it('mali bildirim: kartsız ya da TCKN\'siz tarafın bulunduğu ofis onayı reddedilir; talep bekler, onaylayan yok, onay izi 0', async () => {
       const o = await office();
-      const outcome = (by: string) => (required ? officeRefused(FD_UNPROVEN) : officeApproved(by));
-      expect(await (await o.disclosure(o.bare)).approve(o.card1)).toEqual(outcome(o.card1)); // aynı kişi, biri kartsız
-      expect(await (await o.disclosure(o.noTckn)).approve(o.card1)).toEqual(outcome(o.card1));
-      expect(await (await o.disclosure(o.card1)).approve(o.noTckn)).toEqual(outcome(o.noTckn));
+      expect(await (await o.disclosure(o.bare)).approve(o.card1)).toEqual(officeRefused(FD_UNPROVEN)); // aynı kişi, biri kartsız
+      expect(await (await o.disclosure(o.noTckn)).approve(o.card1)).toEqual(officeRefused(FD_UNPROVEN));
+      expect(await (await o.disclosure(o.card1)).approve(o.noTckn)).toEqual(officeRefused(FD_UNPROVEN));
     });
 
     it('mali bildirim: kartsız hesap onaylayan olamaz; aynı TCKN\'li iki kartın hesapları birbirini onaylayamaz', async () => {
       const o = await office();
-      const bareApprover = officeRefused(required ? FD_UNPROVEN : 'DISCLOSURE_APPROVAL_NOT_ELIGIBLE');
+      const bareApprover = officeRefused(FD_UNPROVEN);
       expect(await (await o.disclosure(o.bare)).approve(o.bare2)).toEqual(bareApprover);
       const own = await o.disclosure(o.card1);
       expect(await own.approve(o.bare)).toEqual(bareApprover);
@@ -276,12 +290,13 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       expect((await o.post(o.card2, '/auth/account-card-links', { userId: o.bare, lawyerId: lawyer.id })).status).toBe(409);
       expect((await db.lawyer.findUniqueOrThrow({ where: { id: lawyer.id } })).userId).toBe(o.card1);
 
+      await o.appoint(o.card1, o.card2);
       const fd = await o.disclosure(o.bare);
       const closure = await o.closure(o.bare);
       const staff = await db.staffMember.create({
         data: { tenantId: o.tenantId, officeId: o.officeId, firstName: 'Test', lastName: 'R05', staffType: 'SEKRETER', tckn: syntheticTckn(1) },
       });
-      const linked = await o.post(o.card2, '/auth/account-card-links', { userId: o.bare, staffMemberId: staff.id });
+      const linked = await o.post(o.card1, '/auth/account-card-links', { userId: o.bare, staffMemberId: staff.id });
       expect([linked.status, linked.body.identityProofReady]).toEqual([201, true]);
       expect(await fd.approve(o.card1)).toEqual(officeRefused(FD_SELF));
       expect(await closure.approve(o.card1)).toEqual(closureRefused(400, 'SELF_APPROVAL_FORBIDDEN'));
@@ -300,24 +315,30 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
       expect(await (await same.renew(o.card2, o.card1)).approve(o.card2)).toEqual(officeApproved(o.card2));
       const bare = await o.disclosure(o.bare);
       await bare.consume(o.card1);
-      expect(await bare.recover(o.card1)).toEqual(required
-        ? [403, FD_UNPROVEN, 'OFFICE_APPROVAL_PENDING', 'APPROVED', null, 0]
-        : officeApproved(o.card1)); // BİLİNEN AÇIK (F1)
+      expect(await bare.recover(o.card1)).toEqual([403, FD_UNPROVEN, 'OFFICE_APPROVAL_PENDING', 'APPROVED', null, 0]);
       const other = await o.disclosure(o.card1);
       await other.consume(o.card2);
       expect(await other.recover(o.card2)).toEqual(officeApproved(o.card2));
     });
   });
 
-  it('bayrak açılmadan önce kartsız talep edenle geçmiş ofis onayı, açıldıktan sonra içerik onayında durur; kart bağlanınca sürer', async () => {
+  /** Kural gelmeden ÖNCE verilmiş ofis onayının kaydı (bugün HTTP ile üretilemez): sürüm ve talep o günkü hâliyle yazılır. */
+  const legacyOfficeApproval = async (requestId: string, by: string) => {
+    const decided = new Date('2026-03-04T08:00:00Z');
+    await db.officeApprovalRequest.update({ where: { id: requestId }, data: { status: 'APPROVED', approverUserId: by, decidedAt: decided } });
+    await db.clientFinancialDisclosureVersion.updateMany({
+      where: { officeApprovalRequestId: requestId }, data: { status: 'OFFICE_APPROVED', officeApprovedById: by, officeApprovedAt: decided },
+    });
+  };
+
+  it('kural gelmeden önce kartsız talep edenle geçmiş ofis onayı içerik onayında durur; kart bağlanınca sürer (bayrak kapalıyken de)', async () => {
     const flag = scopeFlag(APPROVAL_IDENTITY_PROOF_FLAG);
     try {
       flag.off();
       const o = await office();
       const fd = await o.disclosure(o.bare);
-      expect(await fd.approve(o.card2)).toEqual(officeApproved(o.card2));
+      await legacyOfficeApproval(fd.requestId, o.card2);
       expect(await fd.requestContent(o.bare)).toBe(201);
-      flag.on();
       expect(await fd.approveContent(o.card3)).toEqual([403, FD_UNPROVEN, 'CONTENT_APPROVAL_PENDING', null, 0]);
       await db.staffMember.create({
         data: { tenantId: o.tenantId, officeId: o.officeId, userId: o.bare, firstName: 'Test', lastName: 'R05', staffType: 'SEKRETER', tckn: syntheticTckn(1) },
@@ -329,13 +350,13 @@ describeDb('İkinci hesapla mali onay matrisi (gerçek HTTP + JWT + PostgreSQL)'
     }
   });
 
-  it('bayrak kapalıyken aynı kişinin iki hesabıyla geçmiş ofis onayı, kart bağlanıp kişi eşitliği belli olunca içerik onayında geçmez; çıkışı iptal + yeni sürümdür', async () => {
+  it('kural gelmeden önce aynı kişinin iki hesabıyla geçmiş ofis onayı, kart bağlanıp kişi eşitliği belli olunca içerik onayında geçmez; çıkışı iptal + yeni sürümdür', async () => {
     const flag = scopeFlag(APPROVAL_IDENTITY_PROOF_FLAG);
     try {
       flag.off();
       const o = await office();
       const fd = await o.disclosure(o.bare);
-      expect(await fd.approve(o.card1)).toEqual(officeApproved(o.card1)); // BİLİNEN AÇIK (F1)
+      await legacyOfficeApproval(fd.requestId, o.card1);
       expect(await fd.requestContent(o.bare)).toBe(201);
       flag.on();
       expect(await fd.approveContent(o.card3)).toEqual([403, FD_UNPROVEN, 'CONTENT_APPROVAL_PENDING', null, 0]);

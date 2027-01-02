@@ -13,6 +13,7 @@ import { CLIENT_TOTAL_SCOPE_DENIED } from "../../case/case-view-scope.service";
 import { CLIENT_STATEMENT_EXPENSE_SCOPE_DENIED } from "../../client-settlement/expense-visibility";
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from "../../expense-request/expense-view-scope";
 import { ClientStatementModule } from "../client-statement.module";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * K-EK-09 (owner 23.12.2026) — ekstre YAZIM uçları okumayla AYNI kapsamı ister. Rota envanteri kapanışında ölçüldü: dosyayı görmeyen kişi
@@ -59,6 +60,8 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
     const mk = async (tenantId: string, name: string) => (await db.client.create({ data: { tenantId, type: "COMPANY", displayName: `${name}-${w.suffix}` } as never })).id;
     Object.assign(client, { own: await mk(w.tA, "TEK"), mixed: await mk(w.tA, "KARMA"), b: await mk(w.tB, "B") });
     for (const k of ["c1", "c3", "c4", "c5", "c6", "b1"] as CaseKey[]) await db.caseClient.create({ data: { caseId: w.c[k], clientId: clientOf(k), role: "ALACAKLI" } as never });
+    // Soru 17-B: büro A'nın bütün aktörleri iki müvekkilde de mali izinlidir; ölçülen ret dosya / masraf kapsamından, rolden ya da onay yetkisinden gelir.
+    for (const userId of Object.values(w.u)) await grantClientFinance(db, w.tA, userId, client.own, client.mixed);
     await db.lawyer.updateMany({ where: { id: { in: [w.lawyer.link, w.lawyer.resp] } }, data: { lawyerRank: "PARTNER" } });
   });
 
@@ -182,6 +185,7 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
         const grants = { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: EXPENSE_VIEW_ALL_KEY };
         await db.permissionGrant.deleteMany({ where: grants });
         const clean = (await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", displayName: `TEMIZ-${w.suffix}` } as never })).id;
+        for (const userId of [w.u.allow, w.u.link, w.u.nobody]) await grantClientFinance(db, w.tA, userId, clean); // bütün müvekkillere izinli kişi olmayan kayıtta 404 alır
         await db.caseClient.create({ data: { caseId: w.c.c6, clientId: clean, role: "ALACAKLI" } as never }); // c6'da masraf yalnız öteki müvekkilin
         const res = await createCase(w.u.allow, w.c.c6, clean);
         expect([res.status, res.body]).toEqual([403, DENIED]);
@@ -191,6 +195,7 @@ describeDb("K-EK-09 — ekstre yazım uçları dosya görünüm kapsamı (gerçe
       it("K6-A: kayıtlı dosya ekstresinde de dosyanın bütün masrafları aranır; öteki müvekkilin gizli masrafı okuma, yenileme ve geçersiz kılmayı kapatır", async () => {
         await db.permissionGrant.deleteMany({ where: { tenantId: w.tA, subjectUserId: w.u.allow, permissionKey: EXPENSE_VIEW_ALL_KEY } });
         const clean = (await db.client.create({ data: { tenantId: w.tA, type: "COMPANY", displayName: `KAYITLI-${w.suffix}` } as never })).id; // kendi masrafı yok
+        for (const userId of [w.u.allow, w.u.link, w.u.nobody]) await grantClientFinance(db, w.tA, userId, clean); // bütün müvekkillere izinli kişi olmayan kayıtta 404 alır
         const id = (await statement("c6", clean)).id;
         const before = await footprint();
         for (const call of [() => http.get(w.u.allow, `/client-statements/${id}`), () => supersede(w.u.allow, id), () => voidIt(w.u.allow, id)]) {

@@ -16,6 +16,8 @@ import { LegalCaseStatus, Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -39,6 +41,7 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
   let admin: Person;
   let actor: Person;
   let next: Person;
+  let clientId: string;
   type Person = { userId: string; lawyerId: string; token: string };
   type Setup = { caseId: string; taskId: string };
 
@@ -74,7 +77,11 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     officeId = (await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } })).id;
     const password = randomUUID();
     admin = await person('yonetici', 'ADMIN', password);
+    // Dosyayı kapatan, arşivleyen ve silen kişi mali izinlidir (soru 61-A, 68-B): burada ölçülen kilit sırasıdır.
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik müvekkil' } })).id;
+    await grantClientFinance(db, tenantId, admin.userId, clientId);
     actor = await person('eski', 'USER', password);
+    await allowCaseTaskCreate(db, tenantId, actor.userId); // soru 5: burada ölçülen sıra kuralıdır
     next = await person('yeni', 'USER', password);
   });
 
@@ -85,11 +92,13 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
       await restricted?.$disconnect();
       const own = { where: { tenantId } };
       await db.taskHistoryEvent.deleteMany(own);
+      await db.permissionGrant.deleteMany(own);
       await db.auditLog.deleteMany(own);
       await db.errorLog.deleteMany(own);
       await db.task.deleteMany(own);
       await db.precautionaryOrder.deleteMany(own);
       await db.case.deleteMany(own);
+      await db.client.deleteMany(own);
       await db.executionOffice.deleteMany(own);
       await db.lookupTakipTuru.deleteMany(own);
       await db.lawyer.deleteMany(own);
@@ -105,7 +114,7 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
   /** `team`: aktörün dosya bağı ekip satırıdır; değilse operasyon sorumluluğudur. */
   async function setup(team: boolean): Promise<Setup> {
     const row = await db.case.create({ data: {
-      tenantId, fileNumber: `SIRA-${randomUUID()}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', createdById: admin.userId,
+      tenantId, clientId, fileNumber: `SIRA-${randomUUID()}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', createdById: admin.userId,
       ...(team ? { lawyers: { create: { lawyerId: actor.lawyerId } } } : { responsibleLawyerId: actor.lawyerId }),
     } });
     const task = await db.task.create({ data: { tenantId, caseId: row.id, title: 'Sentetik mevcut görev', createdById: actor.userId } });
@@ -329,12 +338,11 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     const { IcrabotService } = await import('../../icrabot/icrabot.service');
     return new IcrabotService(client as never, recipes as never, { enqueueTasks: async () => [] } as never, {} as never, await caseService());
   };
-  const notifications = () => service(async () => (await import('../../notification/notification.service')).NotificationService);
   const precautionary = () => service(async () => (await import('../../precautionary-order/precautionary-order.service')).PrecautionaryOrderService);
   const scheduler = () => service(async () => (await import('../../scheduler/scheduler.service')).SchedulerService);
   const takipTuru = (code: string) => db.lookupTakipTuru.create({ data: { tenantId, code, name: code } });
   const order = { courtName: 'Sentetik mahkeme', decisionDate: '2026-01-05', securedAmount: 1 };
-  const delivered = ({ caseId }: Setup, status: 'SENT' | 'DELIVERED') => db.notificationQueue.create({ data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: 'sentetik', status } });
+  const delivered = ({ caseId }: Setup, status: 'DELIVERED') => db.notificationQueue.create({ data: { tenantId, caseId, type: 'PAYMENT_ORDER', channel: 'E_TEBLIGAT', recipient: 'sentetik', status } });
 
   const productPaths: Record<string, Path> = {
     'PUT dosya: yeni dosya numarası': { run: async ({ caseId }) => (await caseService()).update(tenantId, caseId, { fileNumber: `YENI-${randomUUID()}` }, admin.userId) },
@@ -414,12 +422,13 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     },
     'icrabot v28 statü eylemi': {
       run: async ({ caseId }) => (await service(async () => (await import('../../icrabot/v28-engine/action-handler.service')).ActionHandlerService))
-        .executeDirectly('update_case_status', { status: 'ARCHIVED' }, caseId, { kind: 'tenant', tenantId }),
+        // Aktörsüz kapanış ve arşivleme, dosya onaylı yoldan kapanmadıkça reddedilir (soru 19-A × 61-A); burada izinli durum yazımı ölçülür.
+        .executeDirectly('update_case_status', { status: 'SUSPENDED' }, caseId, { kind: 'tenant', tenantId }),
     },
-    'ödeme emri tebligatı oluşturma': { run: async ({ caseId }) => (await notifications()).createPaymentOrderNotification(tenantId, caseId, { tcNo: 'sentetik', name: 'Sentetik' }) },
-    'tebligat teslim bilgisi': {
-      prepare: (row) => delivered(row, 'SENT'),
-      run: async (_row, sent) => (await notifications()).updateStatus(tenantId, sent.id, 'DELIVERED', { deliveredAt: new Date() }),
+    'icrabot v28 arşivleme (onaylı kapanıştan sonra)': {
+      prepare: ({ caseId }) => db.case.update({ where: { id: caseId }, data: { caseStatus: 'SULH' } }),
+      run: async ({ caseId }) => (await service(async () => (await import('../../icrabot/v28-engine/action-handler.service')).ActionHandlerService))
+        .executeDirectly('update_case_status', { status: 'ARCHIVED' }, caseId, { kind: 'tenant', tenantId }),
     },
     'politika motoru geçişi': {
       run: async ({ caseId }) => {
@@ -431,7 +440,7 @@ describeDb('F03 kısıtlı profil — dosyaya bağlı görev ile dosya değişik
     'ihtiyati haciz ekleme': { run: async ({ caseId }) => (await precautionary()).create(tenantId, { caseId, ...order }, admin.userId) },
     'ihtiyati haciz silme': {
       prepare: ({ caseId }) => db.precautionaryOrder.create({ data: { ...order, tenantId, caseId, orderType: 'IHTIYATI_HACIZ', decisionDate: new Date(order.decisionDate), status: 'DECIDED' } }),
-      run: async (_row, created) => (await precautionary()).delete(tenantId, created.id),
+      run: async (_row, created) => (await precautionary()).delete(tenantId, created.id, admin.userId),
     },
     'zamanlayıcı: ödeme emri süresi': { run: async ({ caseId }) => (await scheduler()).processExpiredPaymentOrder({ id: caseId, tenantId, fileNumber: 'SENTETIK' }) },
     'zamanlayıcı: MTS dönüşü': { run: async ({ caseId }) => (await scheduler()).processMtsReturn({ id: caseId, tenantId, fileNumber: 'SENTETIK' }) },

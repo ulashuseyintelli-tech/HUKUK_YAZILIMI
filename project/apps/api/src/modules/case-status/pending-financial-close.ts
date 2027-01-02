@@ -42,6 +42,9 @@ const CLOSE_STATUS_LABELS: Readonly<Record<string, string>> = {
   BATAK: 'Batak',
   MAHSUP: 'Mahsup',
   TEMLIK: 'Temlik',
+  SULH: 'Sulh',
+  FERAGAT: 'Feragat',
+  AZIL: 'Azil',
 };
 
 /** Mali kapanış onayına takılan statü değişikliği (409). `approvalRequestId` kapanış talebidir; `refusal` ret kaydının açıklaması. */
@@ -114,10 +117,10 @@ export async function lockCaseStatus(
   tx: Prisma.TransactionClient,
   tenantId: string,
   caseId: string,
-): Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }> {
+): Promise<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean; status: string }> {
   await lockCaseOrderForChange(tx, [caseId]);
-  const [row] = await tx.$queryRaw<Array<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean }>>`
-    SELECT "caseStatus"::text AS "caseStatus", "isAutomationEnabled" FROM "Case"
+  const [row] = await tx.$queryRaw<Array<{ caseStatus: LegalCaseStatus; isAutomationEnabled: boolean; status: string }>>`
+    SELECT "caseStatus"::text AS "caseStatus", "isAutomationEnabled", "status"::text AS "status" FROM "Case"
     WHERE "id" = ${caseId} AND "tenantId" = ${tenantId} FOR NO KEY UPDATE`;
   if (!row) throw new NotFoundException('Dosya bulunamadı');
   return row;

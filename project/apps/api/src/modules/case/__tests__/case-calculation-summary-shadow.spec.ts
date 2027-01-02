@@ -1,14 +1,16 @@
 import { CaseService } from '../case.service';
+import { FeeEngineService } from '../../fee-engine/fee-engine.service';
+import { TariffService } from '../../tariff/tariff.service';
 import { buildCaseBalanceFeeProjection } from '../../interest-engine/orchestration/case-balance-fee-projection';
 
-const stub = {} as any;
+const stub = { allocationVerified: async () => true } as any; // soru 19-A: tahsilat ayrımı doğrulanmış dosya
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function deltaPercent(delta: number | null, legacyValue: number): number | null {
-  return delta != null && legacyValue !== 0 ? round2((delta / legacyValue) * 100) : null;
+function deltaPercent(delta: number | null, legacyValue: number | null): number | null {
+  return delta != null && legacyValue ? round2((delta / legacyValue) * 100) : null;
 }
 
 function hasUnavailableScopeStatus(entry: { scopeStatus: string }): boolean {
@@ -115,8 +117,17 @@ function makeService(prisma: any, canonical?: any) {
     stub,
     stub,
     canonical,
+    ...Array(CaseService.length - 12).fill(undefined),
+    feeEngine as never,
   );
 }
+
+// Gerçek 2026 tarifesi; dosya ocak tarihli olduğu için ekimde başlayan tebligat ücreti bütün yıl geçerli sayılır
+const tariff2026 = new TariffService().getTariff(2026)!;
+const feeEngine = new FeeEngineService({
+  getTariff: () => ({ ...tariff2026, postage: { NORMAL: { ...tariff2026.postage.NORMAL, effectiveFrom: undefined } } }), getActiveTariff: () => null, getAvailableYears: () => [2026],
+});
+beforeAll(() => feeEngine.onModuleInit());
 
 describe('CaseService.getCalculationSummary canonicalShadow', () => {
   it('legacy hesap ozeti alanlarini koruyarak delta/deltaPercent diagnostic ekler', async () => {
@@ -131,14 +142,24 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
     }));
     expect(canonical.computeCaseBalance).toHaveBeenCalledWith('tenant-1', 'case-1', '2026-06-21');
     expect(canonical.computeCaseBalance).toHaveBeenCalledTimes(1);
-    expect(result.asilAlacak).toBe(1000);
     expect(result.kalemTuru).toBe('PRINCIPAL');
     expect(result.toplamTahsilat).toBe(0);
-    expect(result.sonBorc).toBeCloseTo(11536.26, 2);
-    expect(result.kalanBorc).toBeCloseTo(result.sonBorc, 2);
+    // Kullanıcının okuduğu alanlar motorun sonucudur
+    expect(result).toMatchObject({
+      asilAlacak: 1200, takipOncesiFaiz: 0, takipSonrasiFaiz: 34.56, toplamBorc: 1234.56, sonBorc: 1234.56, kalanBorc: 1234.56, hesaplanamamaNedeni: null,
+    });
 
-    const expectedDelta = round2(1234.56 - result.sonBorc);
-    const expectedDeltaPercent = deltaPercent(expectedDelta, result.sonBorc);
+    // Tanı karşılaştırmasının eski tarafı motora bağlanmadan önceki tutarlardır
+    const legacy = await service.getLegacyCalculationSummary('tenant-1', 'case-1', '2026-06-21');
+    expect(legacy.asilAlacak).toBe(1000);
+    // Bu yol faizi hesaplamaz: 0 değil null; karşılaştırma da onu 0 TL faiz saymaz
+    expect(legacy).toMatchObject({ takipOncesiFaiz: null, takipSonrasiFaiz: null });
+    expect((legacy.canonicalCompatibility as any).parity.entries.find((entry: any) => entry.field === 'takipSonrasiFaiz')).toMatchObject({ legacyAmount: null, status: 'NOT_COMPARABLE' });
+    expect(legacy.sonBorc).toBeCloseTo(3395.5, 2); // 1.000 + masraf 1.355 + vekâlet ücreti 1.000 (asıl alacağı geçemez) + tahsil harcı 40,50
+    expect(legacy.kalanBorc).toBe(legacy.sonBorc);
+
+    const expectedDelta = round2(1234.56 - legacy.sonBorc!);
+    const expectedDeltaPercent = deltaPercent(expectedDelta, legacy.sonBorc);
     const expectedProjectedWithCosts = round2(1234.56 + 12.5);
     const expectedProjectedWithCostsAndAncillaries = round2(1234.56 + 12.5 + 100);
 
@@ -160,13 +181,13 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       canonicalPaymentSource: 'LEDGER_CONFIRMED_OR_CONFIRMED_COLLECTION_FALLBACK',
       paymentSourceParity: 'NOT_PROVEN',
       paymentSourceParityReason: 'LEGACY_COLLECTION_FILTER_DIFFERS_FROM_CANONICAL_PAYMENT_MAPPER',
-      legacyToplamBorc: result.toplamBorc,
-      legacySonBorc: result.sonBorc,
+      legacyToplamBorc: legacy.toplamBorc,
+      legacySonBorc: legacy.sonBorc,
       legacyToplamTahsilat: result.toplamTahsilat,
-      legacyKalanBorc: result.kalanBorc,
-      legacyTahsilHarci: result.pesinHarcHaricTahsilHarci,
-      legacyIcraMasraflari: result.icraMasraflari,
-      legacyVekaletUcreti: result.vekaletUcreti,
+      legacyKalanBorc: legacy.kalanBorc,
+      legacyTahsilHarci: legacy.pesinHarcHaricTahsilHarci,
+      legacyIcraMasraflari: legacy.icraMasraflari,
+      legacyVekaletUcreti: legacy.vekaletUcreti,
       legacyCurrency: 'TRY',
       canonicalTotalDue: 1234.56,
       canonicalProjectionCostsTotal: 12.5,
@@ -205,10 +226,10 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       {
         legacyField: 'toplamBorc',
         canonicalScope: 'CLAIM_ONLY',
-        legacyValue: result.toplamBorc,
+        legacyValue: legacy.toplamBorc,
         canonicalValue: 1234.56,
-        delta: round2(1234.56 - result.toplamBorc),
-        deltaPercent: deltaPercent(round2(1234.56 - result.toplamBorc), result.toplamBorc),
+        delta: round2(1234.56 - legacy.toplamBorc!),
+        deltaPercent: deltaPercent(round2(1234.56 - legacy.toplamBorc!), legacy.toplamBorc),
         scopeStatus: 'CANDIDATE_ONLY',
         paymentScopeAlignment: 'MISMATCH_NET_TO_GROSS',
         paymentSourceParity: 'NOT_PROVEN',
@@ -216,12 +237,12 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       {
         legacyField: 'sonBorc',
         canonicalScope: 'PROJECTED_WITH_COSTS_AND_ANCILLARIES',
-        legacyValue: result.sonBorc,
+        legacyValue: legacy.sonBorc,
         canonicalValue: expectedProjectedWithCostsAndAncillaries,
-        delta: round2(expectedProjectedWithCostsAndAncillaries - result.sonBorc),
+        delta: round2(expectedProjectedWithCostsAndAncillaries - legacy.sonBorc!),
         deltaPercent: deltaPercent(
-          round2(expectedProjectedWithCostsAndAncillaries - result.sonBorc),
-          result.sonBorc,
+          round2(expectedProjectedWithCostsAndAncillaries - legacy.sonBorc!),
+          legacy.sonBorc,
         ),
         scopeStatus: 'CANDIDATE_ONLY',
         paymentScopeAlignment: 'MISMATCH_NET_TO_GROSS',
@@ -230,12 +251,12 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       {
         legacyField: 'kalanBorc',
         canonicalScope: 'PROJECTED_WITH_COSTS_AND_ANCILLARIES',
-        legacyValue: result.kalanBorc,
+        legacyValue: legacy.kalanBorc,
         canonicalValue: expectedProjectedWithCostsAndAncillaries,
-        delta: round2(expectedProjectedWithCostsAndAncillaries - result.kalanBorc),
+        delta: round2(expectedProjectedWithCostsAndAncillaries - legacy.kalanBorc!),
         deltaPercent: deltaPercent(
-          round2(expectedProjectedWithCostsAndAncillaries - result.kalanBorc),
-          result.kalanBorc,
+          round2(expectedProjectedWithCostsAndAncillaries - legacy.kalanBorc!),
+          legacy.kalanBorc!,
         ),
         scopeStatus: 'CANDIDATE_ONLY',
         paymentScopeAlignment: 'POSSIBLE_NET_TO_NET',
@@ -249,12 +270,15 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       primaryAuthorityPromoted: false,
       legacyFieldsPreserved: true,
     });
-    const { canonicalShadow, canonicalCompatibility, ...legacyResponse } = result;
+    const { canonicalShadow, canonicalCompatibility, motorHesabi, ...legacyResponse } = result;
+    expect(motorHesabi.durum).toBe('HESAPLANDI');
     expect(canonicalShadow).toBeDefined();
     expect(canonicalCompatibility).toBeDefined();
     expect(Object.keys(legacyResponse).sort()).toEqual([
+      'hesaplanamamaNedeni',
       'caseId',
       'hesapTarihi',
+      'tahsilatAyrimiDogrulandi',
       'takipTarihi',
       'kalemTuru',
       // K3-L KP-2 (owner kararı 2026-10-01): eklemeli — dosya faiz türü ve kaynağı
@@ -288,6 +312,9 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       'mahsubuBekleyenTahsilat',
       // K3-L KP-3 / TK-7: eklemeli — talep edilmiş işlemiş faiz (hesaba dahil DEĞİL; kayıt yoksa null)
       'talepEdilenIslemisFaiz',
+      'tarifeDurumu',
+      // Eklemeli — bütün faiz dönemleri doğrulanmış oran satırına mı dayanıyor (yalnız ekran uyarısı)
+      'faizOranlariDogrulandi',
       'kalanBorc',
       'kalanAnapara',
       'mahsupDetaylari',
@@ -305,6 +332,11 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
 
     const result = await service.getCalculationSummary('tenant-1', 'case-1', '2026-06-21');
 
+    // Hesap servisi yokken tutar yazılmaz; neden yazılır
+    expect(result).toMatchObject({ toplamBorc: null, sonBorc: null, kalanBorc: null, kalanAnapara: null, takipSonrasiFaiz: null });
+    expect(result.hesaplanamamaNedeni).toContain('Faiz motoru yanıt vermedi');
+    expect(canonical.computeCaseBalance).toHaveBeenCalledTimes(1);
+    const legacy = await service.getLegacyCalculationSummary('tenant-1', 'case-1', '2026-06-21');
     expect(result.asilAlacak).toBe(1000);
     expect(result.kalemTuru).toBe('PRINCIPAL');
     expect(result.canonicalShadow).toMatchObject({
@@ -325,13 +357,13 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       canonicalPaymentSource: 'LEDGER_CONFIRMED_OR_CONFIRMED_COLLECTION_FALLBACK',
       paymentSourceParity: 'NOT_PROVEN',
       paymentSourceParityReason: 'LEGACY_COLLECTION_FILTER_DIFFERS_FROM_CANONICAL_PAYMENT_MAPPER',
-      legacyToplamBorc: result.toplamBorc,
-      legacySonBorc: result.sonBorc,
+      legacyToplamBorc: legacy.toplamBorc,
+      legacySonBorc: legacy.sonBorc,
       legacyToplamTahsilat: result.toplamTahsilat,
-      legacyKalanBorc: result.kalanBorc,
-      legacyTahsilHarci: result.pesinHarcHaricTahsilHarci,
-      legacyIcraMasraflari: result.icraMasraflari,
-      legacyVekaletUcreti: result.vekaletUcreti,
+      legacyKalanBorc: legacy.kalanBorc,
+      legacyTahsilHarci: legacy.pesinHarcHaricTahsilHarci,
+      legacyIcraMasraflari: legacy.icraMasraflari,
+      legacyVekaletUcreti: legacy.vekaletUcreti,
       legacyCurrency: 'TRY',
       canonicalTotalDue: null,
       canonicalProjectionCostsTotal: null,
@@ -360,7 +392,6 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
     ]));
     expect((result.canonicalShadow as any).error).toBeUndefined();
     expect(JSON.stringify(result.canonicalShadow)).not.toContain('engine down');
-    expect(canonical.computeCaseBalance).toHaveBeenCalledTimes(1);
     expect(result.canonicalCompatibility).toMatchObject({
       status: 'UNAVAILABLE',
       canonical: null,
@@ -374,6 +405,10 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
 
     const result = await service.getCalculationSummary('tenant-1', 'case-1', '2026-06-21');
 
+    // Hesap servisi yokken tutar yazılmaz; neden yazılır
+    expect(result).toMatchObject({ toplamBorc: null, sonBorc: null, kalanBorc: null, kalanAnapara: null, takipSonrasiFaiz: null });
+    expect(result.hesaplanamamaNedeni).toContain('Faiz motoru yanıt vermedi');
+    const legacy = await service.getLegacyCalculationSummary('tenant-1', 'case-1', '2026-06-21');
     expect(result.asilAlacak).toBe(1000);
     expect(result.canonicalShadow).toMatchObject({
       status: 'UNAVAILABLE',
@@ -393,13 +428,13 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
       canonicalPaymentSource: 'LEDGER_CONFIRMED_OR_CONFIRMED_COLLECTION_FALLBACK',
       paymentSourceParity: 'NOT_PROVEN',
       paymentSourceParityReason: 'LEGACY_COLLECTION_FILTER_DIFFERS_FROM_CANONICAL_PAYMENT_MAPPER',
-      legacyToplamBorc: result.toplamBorc,
-      legacySonBorc: result.sonBorc,
+      legacyToplamBorc: legacy.toplamBorc,
+      legacySonBorc: legacy.sonBorc,
       legacyToplamTahsilat: result.toplamTahsilat,
-      legacyKalanBorc: result.kalanBorc,
-      legacyTahsilHarci: result.pesinHarcHaricTahsilHarci,
-      legacyIcraMasraflari: result.icraMasraflari,
-      legacyVekaletUcreti: result.vekaletUcreti,
+      legacyKalanBorc: legacy.kalanBorc,
+      legacyTahsilHarci: legacy.pesinHarcHaricTahsilHarci,
+      legacyIcraMasraflari: legacy.icraMasraflari,
+      legacyVekaletUcreti: legacy.vekaletUcreti,
       legacyCurrency: 'TRY',
       canonicalTotalDue: null,
       canonicalProjectionCostsTotal: null,
@@ -566,7 +601,7 @@ describe('CaseService.getCalculationSummary canonicalShadow', () => {
 });
 
 describe('K3-L KP-7 / KP-3: legacy hesap özeti — tarih kapsamı ve talep edilmiş işlemiş faiz (eklemeli bilgi)', () => {
-  it('hesap tarihinden sonraki kayıtlı tahsilat ayrıca yazılır; toplamTahsilat ve kalanBorc DEĞİŞMEZ', async () => {
+  it('hesap tarihinden sonraki kayıtlı tahsilat ayrıca yazılır; toplamTahsilat değişmez, kalanBorc motorun o günkü kalanıdır', async () => {
     const prisma = makePrisma({
       collections: [
         { id: 'c1', status: 'CONFIRMED', amount: 300, date: new Date('2026-06-01T00:00:00.000Z') },
@@ -577,9 +612,9 @@ describe('K3-L KP-7 / KP-3: legacy hesap özeti — tarih kapsamı ve talep edil
 
     const result = await service.getCalculationSummary('tenant-1', 'case-1', '2026-06-21');
 
-    // Legacy değerleri aynen (tarih süzgeçsiz): 300 + 120
+    // Tahsilat toplamı tarih süzgeçsizdir: 300 + 120
     expect(result.toplamTahsilat).toBe(420);
-    expect(result.kalanBorc).toBeCloseTo(result.sonBorc - 420, 2);
+    expect(result.kalanBorc).toBe(1234.56);
     // Yeni bilgi: 120'si hesap tarihinden (21.06) sonra
     expect(result.hesapTarihindenSonrakiTahsilat).toBe(120);
     expect(result.hesapTarihindenSonrakiTahsilatAdedi).toBe(1);
@@ -650,14 +685,7 @@ describe('K3-L KP-2: legacy hesap özeti — dosya faiz türü ve kaynağı (ekl
   });
 });
 
-describe('Legacy hesap özeti — para birimi bağlamı (eklemeli bilgi; mevcut alanların değeri değişmez, tutar çevrilmez)', () => {
-  const NUMERIC_FIELDS = [
-    'asilAlacak', 'tazminat', 'komisyon', 'takipOncesiFaiz', 'takipTutari',
-    'basvurmaHarci', 'vekaletHarci', 'pesinHarc', 'dosyaGideri', 'tebligatGideri', 'vekaletPulu', 'icraMasraflari',
-    'pesinHarcDahilTahsilHarci', 'pesinHarcHaricTahsilHarci', 'vekaletUcreti', 'takipSonrasiFaiz',
-    'toplamBorc', 'sonBorc', 'toplamTahsilat', 'kalanBorc', 'kalanAnapara',
-  ] as const;
-  const numbersOf = (result: Record<string, any>) => Object.fromEntries(NUMERIC_FIELDS.map((field) => [field, result[field]]));
+describe('Legacy hesap özeti — para birimi bağlamı (tutar çevrilmez; tek toplam gösterilemezse alan boştur)', () => {
   const summaryOf = (overrides: Record<string, any>) =>
     makeService(makePrisma(overrides), makeCanonical()).getCalculationSummary('tenant-1', 'case-1', '2026-06-21');
 
@@ -675,7 +703,7 @@ describe('Legacy hesap özeti — para birimi bağlamı (eklemeli bilgi; mevcut 
     expect(Object.values(result.paraBirimiDurumu.alanlar).every((alan: any) => alan.durum === 'GECERLI' && alan.paraBirimi === 'TRY')).toBe(true);
   });
 
-  it('dövizli dosya: sayılar TL dosyayla AYNI kalır (legacy değişmedi) ama oranlı kalemler ve toplam geçerli sayılmaz', async () => {
+  it('dövizli dosya: sabit tarife satırları TL dosyayla aynı; orana bağlı satırlar, toplam ve kalan boştur, nedeni yazılıdır', async () => {
     const tl = await summaryOf({ dues: [{ id: 'due-1', type: 'PRINCIPAL', amount: 10_000, currency: 'TRY' }] });
     const usd = await summaryOf({
       currency: 'USD',
@@ -683,9 +711,15 @@ describe('Legacy hesap özeti — para birimi bağlamı (eklemeli bilgi; mevcut 
       collections: [{ id: 'c1', status: 'CONFIRMED', amount: 1_000, currency: 'USD', date: new Date('2026-06-01T00:00:00.000Z') }],
     });
 
-    // Mevcut alanların anlamı sessizce değiştirilmedi: tahsilat dışındaki sayılar birebir aynı
-    expect({ ...numbersOf(usd), toplamTahsilat: 0, kalanBorc: usd.sonBorc }).toEqual(numbersOf(tl));
-    expect(usd.vekaletUcreti).toBe(9000); // 10.000 USD'ye TL asgari ücreti — geçerli olmadığı aşağıda bildirilir
+    for (const field of ['basvurmaHarci', 'vekaletHarci', 'dosyaGideri', 'tebligatGideri', 'vekaletPulu'] as const) {
+      expect(usd[field]).toBe(tl[field]);
+      expect(usd[field]).toBeGreaterThan(0);
+    }
+    // S42: TL tarifesinin oranı döviz tutarına uygulanmaz
+    expect(usd).toMatchObject({ pesinHarc: null, icraMasraflari: null, pesinHarcDahilTahsilHarci: null, pesinHarcHaricTahsilHarci: null, vekaletUcreti: null });
+    // Dövizli dosyada tek toplam yoktur; motorun taklidi yalnız TL satırı verdiği için USD faiz ve kalan da boştur
+    expect(usd).toMatchObject({ asilAlacak: 10_000, toplamBorc: null, sonBorc: null, kalanBorc: null, takipSonrasiFaiz: null, kalanAnapara: null });
+    expect(usd.hesaplanamamaNedeni).toContain('USD cinsindendir');
 
     expect(usd.paraBirimiDurumu).toMatchObject({
       dosyaParaBirimi: 'USD',

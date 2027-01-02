@@ -204,7 +204,7 @@ describe('loadOpeningExpenseRequirement', () => {
 
       await loadOpeningExpenseRequirement(client, 'tenant-a', 'case-1');
 
-      expect(Object.keys(caseFindFirst.mock.calls[0][0].select)).toEqual(['currency', 'claimItems', 'dues']);
+      expect(Object.keys(caseFindFirst.mock.calls[0][0].select)).toEqual(['currency', 'type', 'proceedingType', 'principalAmount', 'claimItems', 'dues']);
       expect(linkFindMany).toHaveBeenCalledTimes(1);
       expect(linkFindMany.mock.calls[0][0].where).toEqual({ caseId: 'case-1', case: { tenantId: 'tenant-a' }, client: { tenantId: 'tenant-a' } });
     });

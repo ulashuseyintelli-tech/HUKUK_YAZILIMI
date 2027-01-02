@@ -1,4 +1,6 @@
+import { requireCalendarDay } from '../../common/calendar-day-input';
 import * as f03 from '../../common/f03-read-fields';
+import { HELD_DELIVERY, HELD_DELIVERY_REASONS } from './client-statement-delivery-ledger.contract';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Optional } from '@nestjs/common';
 import { IntegrationErrorReporter } from '@/modules/error-log/integration-error-reporter';
 import { reportCronJobFailure } from '../../common/cron-failure-reporting';
@@ -21,8 +23,14 @@ import {
 } from './dto/client-statement.dto';
 import { CaseBalanceService, type CaseBalanceResult } from '../interest-engine/orchestration/case-balance.service';
 import { findExpenseCatalogEntry } from '../expense-request/expense-item-catalog';
+import { listPayoutRefunds, sumPayoutRefunds } from '../accounting-journal/client-payout-refund-lines';
 import { completedExpensePaymentReversalWhere } from '../expense-request/expense-payment-reversal-completed';
 import { EMPTY_PERIOD_REFUSAL } from './client-statement-native.contract';
+import { COLLECTION_SPLIT_CREATE_REFUSAL, statementSplitVerified, UNLEDGERED_COLLECTION_CREATE_REFUSAL, type StatementSplitScope } from './client-statement-collection-split';
+import { hasUnledgeredCollection } from '../interest-engine/orchestration/unledgered-collections';
+import { caseAllocationVerified, countedCollections, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import { classifyClaimItemType } from '../interest-engine/classification/claim-item-classifier';
+import { isConvertedToTry } from '../interest-engine/orchestration/fx-claim-conversion';
 import { lockCaseOwnership, resolveCaseStatementLedgerIds, soleClientCaseIds } from './client-statement-case-ownership';
 import { formatDateTrIstanbul } from './client-statement-pdf.document';
 import {
@@ -47,6 +55,8 @@ const INTEREST_CLAIM_ITEM_TYPES = [
   ClaimItemType.PRE_INTEREST,
   ClaimItemType.POST_INTEREST,
 ] as const;
+/** Müvekkilin iade ettiği ödemenin satırı; adı kaynağından yazılır (yeni satır türü eklenmez). */
+const PAYOUT_REFUND_LINE = { lineType: ClientStatementLineType.ADJUST, refType: 'ClientPayoutRefund', note: 'Müvekkil ödemeyi iade etti' } as const;
 /** Faz B: client-level ekstre kapsamı (müvekkilin alacaklı olduğu dosyalar). */
 const ELIGIBLE_ROLES = ['ALACAKLI', 'ORTAK_ALACAKLI'];
 
@@ -472,11 +482,19 @@ export class ClientStatementService {
    * </remarks>
    */
   async listByClient(tenantId: string, clientId: string, status?: ClientStatementStatus) {
-    return this.prisma.clientStatement.findMany({
+    const statements = await this.prisma.clientStatement.findMany({
       ...(f03.limited ? { select: f03.clientStatement } : {}),
       where: { tenantId, clientId, caseId: null, status: status ?? ClientStatementStatus.ACTIVE },
       orderBy: { createdAt: 'desc' },
     });
+    // F03 kısıtlı profilin teslim defterinde okuma hakkı yok; liste eskisi gibi açılır, onay işareti yazılmaz
+    if (f03.limited) return statements;
+    // S34 (A): hiç gönderilmemiş, avukat onayı bekleyen aylık ekstre listede işaretlenir; yönetici olmayan yetkili avukat da buradan onaylar.
+    const held = await this.prisma.clientStatementDeliveryLedger?.findMany({
+      where: { tenantId, clientId, ...HELD_DELIVERY, lastError: { in: HELD_DELIVERY_REASONS }, statementId: { in: statements.map(({ id }) => id) } }, select: { statementId: true },
+    });
+    const awaiting = new Set(held?.map(({ statementId }) => statementId));
+    return statements.map((statement) => (awaiting.has(statement.id) ? { ...statement, awaitingApproval: true } : statement));
   }
 
   /**
@@ -494,7 +512,7 @@ export class ClientStatementService {
     } satisfies import('@prisma/client').Prisma.ClientStatementFindFirstArgs;
     const record = await (f03.limited
       ? this.prisma.clientStatement.findFirst({ ...args, select: f03.statementDetail })
-      : this.prisma.clientStatement.findFirst({ ...args, include: { lines: { orderBy: [{ lineDate: 'asc' }, { createdAt: 'asc' }] } } }));
+      : this.prisma.clientStatement.findFirst({ ...args, include: { lines: { orderBy: f03.statementLineOrder } } }));
     if (!record) throw new NotFoundException('Ekstre bulunamadı');
     return record;
   }
@@ -502,6 +520,8 @@ export class ClientStatementService {
   // ==================== iç yardımcılar ====================
 
   private parsePeriod(startStr: string, endStr: string) {
+    requireCalendarDay(startStr);
+    requireCalendarDay(endStr);
     const periodStart = new Date(startStr);
     const periodEnd = new Date(endStr);
     if (periodStart.getTime() > periodEnd.getTime()) {
@@ -525,6 +545,41 @@ export class ClientStatementService {
     if (!caseItem) throw new NotFoundException('Takip bulunamadı');
     const client = await this.prisma.client.findFirst({ where: { id: clientId, tenantId }, select: { id: true } });
     if (!client) throw new NotFoundException('Müvekkil bulunamadı');
+  }
+
+  /**
+   * YR-4b: dönemde müvekkile pay ayrılmış bir tahsilatın anapara / faiz ayrımı doğrulanamıyorsa ekstre üretilmez (hiçbir kayıt yazılmaz).
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - collect(), collectClientLevel(), collectNativeClientLevel() → üretim ve yenileme
+   * </remarks>
+   */
+  private async assertCollectionSplit(reader: Prisma.TransactionClient, scope: StatementSplitScope): Promise<void> {
+    if (!(await statementSplitVerified(reader, this.caseBalance, scope))) throw new ConflictException(COLLECTION_SPLIT_CREATE_REFUSAL);
+  }
+
+  /**
+   * Soru 50-A: ekstrenin dosyalarından birinde dönem sonuna kadar mahsup kaydı olmayan eski tahsilat varsa ekstre üretilmez (kayıt yazılmaz).
+   *
+   * <remarks>Çağrıldığı yerler: collect(), collectClientLevel(), collectNativeClientLevel() → üretim ve yenileme</remarks>
+   */
+  private async assertNoUnledgeredCollection(reader: Prisma.TransactionClient, tenantId: string, caseIds: readonly string[], periodEnd: Date): Promise<void> {
+    if (await hasUnledgeredCollection(reader, { tenantId, caseIds }, periodEnd.toISOString().slice(0, 10))) throw new ConflictException(UNLEDGERED_COLLECTION_CREATE_REFUSAL);
+  }
+
+  /**
+   * YR-4b: üretilmiş belge dışa aktarılmadan / gönderilmeden önce aynı ölçüm. Yalnız okur; belge ve teslim kaydı değişmez.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - ClientStatementNativeService.download(), ClientStatementNativeMonthlyService.deliver() → para birimi başına belge
+   * - ClientStatementMonthlyDeliveryService.deliverStatement() → genel ekstre
+   * - ClientStatementReviewService.list() → yenilenmesi gerekebilecek ekstreler
+   * </remarks>
+   */
+  collectionSplitVerified(scope: StatementSplitScope, reader: Prisma.TransactionClient = this.prisma, measured?: Map<string, CollectionSplit>): Promise<boolean> {
+    return statementSplitVerified(reader, this.caseBalance, scope, measured);
   }
 
   /** Faz B — client-level ekstre: yalnız müvekkil var mı (tenant içi). caseId yok. */
@@ -561,6 +616,7 @@ export class ClientStatementService {
       currencies.add(currency);
     };
     for (const row of observations) if (row.count > 0) add(row.currency);
+    await this.assertNoUnledgeredCollection(reader, tenantId, links.map((link) => link.caseId), periodEnd);
     const balances = new Map<string, CaseBalanceResult>();
     // K1-B: ortak dosyanın faizi bu müvekkilin belgesine girmez → hesaplanmaz, para birimi belgesi de açmaz.
     for (const caseId of [...await soleClientCaseIds(reader, tenantId, clientId, links.map(x => x.caseId))].sort()) {
@@ -572,6 +628,7 @@ export class ClientStatementService {
       }
     }
     if (!currencies.size) throw new BadRequestException(EMPTY_PERIOD_REFUSAL);
+    await this.assertCollectionSplit(reader, { tenantId, clientId, caseId: null, periodStart, periodEnd });
     const documents = [];
     for (const currency of [...currencies].sort()) {
       documents.push({ currency, ...await this.collectClientLevel(tenantId, clientId, periodStart, periodEnd, { reader, currency, balances }) });
@@ -588,6 +645,7 @@ export class ClientStatementService {
    * Kaynak/etki (KİLİTLİ — Ulaş):
    *   CLIENT_PAYABLE disposition (POSTED, manualReversalRequiredAt null) → credit + (CASE_COLLECTION_PAYABLE)
    *   ClientPayout (RECORDED)                                            → debit −  (CLIENT_PAYOUT_SENT)
+   *   Müvekkilin iade ettiği ödeme (yevmiye; kendi tarihinde)            → credit + (ADJUST*)
    *   ExpenseRequest (≠CANCELLED)                                        → debit −  (EXPENSE_REQUESTED*)
    *   ExpensePayment                                                     → credit + (CLIENT_PAYMENT*)
    *   ExpensePaymentReversal (kesinleşmiş; kendi tarihinde)              → debit −  (ADJUST*)
@@ -617,6 +675,8 @@ export class ClientStatementService {
 
     // E1: ekstreye girecek kaynaklar (devir dahil) yalnız TL ise üretim sürer; aksi halde HİÇBİR kayıt yazılmadan reddedilir.
     if (!native) await this.assertClientLevelSourceCurrency(tenantId, clientId, ccIds, periodStart, periodEnd);
+    if (!native) await this.assertNoUnledgeredCollection(db, tenantId, ccRows.map((row) => row.caseId), periodEnd);
+    if (!native) await this.assertCollectionSplit(db, { tenantId, clientId, caseId: null, periodStart, periodEnd });
 
     // ── opening = dönem ÖNCESİ net CLIENT_SPECIFIC pozisyon (devir) ──
     let opening = ZERO;
@@ -634,7 +694,8 @@ export class ClientStatementService {
         _sum: { amount: true },
         where: { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, status: 'RECORDED', paidAt: { lt: periodStart } },
       });
-      opening = opening.minus(payoutBefore._sum.amount ?? ZERO);
+      opening = opening.minus(payoutBefore._sum.amount ?? ZERO)
+        .plus(await sumPayoutRefunds(db, { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, postedAt: { lt: periodStart } }));
     }
     // W4 MODEL-1 RATIFIED (owner D2): PENDING ExpenseRequest bilgi/ödeme TALEBİDİR — açılış
     // bakiyesine KATILMAZ (önceki erBefore düşümü kaldırıldı). Bakiye etkisi yalnız POSTED
@@ -673,8 +734,9 @@ export class ClientStatementService {
           currency: true,
           caseId: true,
           postedAt: true,
-          lines: { select: { id: true, type: true, amount: true, caseClientId: true } },
+          lines: { select: { id: true, type: true, amount: true, caseClientId: true }, orderBy: { id: 'asc' } },
         },
+        orderBy: { id: 'asc' },
       });
       const interestShares = await this.loadCollectedInterestShares(tenantId, postedDispositions, native?.reader, currency);
       for (const disposition of postedDispositions) {
@@ -729,6 +791,7 @@ export class ClientStatementService {
       const payouts = await db.clientPayout.findMany({
         where: { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, status: 'RECORDED', paidAt: { gte: periodStart, lte: periodEnd } },
         select: { id: true, amount: true, paidAt: true, caseId: true, caseClientId: true },
+        orderBy: { id: 'asc' },
       });
       for (const p of payouts) {
         items.push({
@@ -747,6 +810,14 @@ export class ClientStatementService {
           },
         });
       }
+      const refunds = await listPayoutRefunds(db, { tenantId, ...(currency ? { currency } : {}), caseClientId: { in: ccIds }, postedAt: { gte: periodStart, lte: periodEnd } });
+      for (const refund of refunds) {
+        items.push({
+          date: refund.journalEntry.postedAt,
+          effect: refund.amount, // iade edilen ödeme müvekkilin borcunu kapatır +
+          draft: { ...PAYOUT_REFUND_LINE, lineDate: refund.journalEntry.postedAt, refId: refund.id, caseId: refund.caseId, caseClientId: refund.caseClientId, debit: ZERO, credit: refund.amount },
+        });
+      }
     }
 
     // ExpenseRequest — müvekkilin masraf borcu artar → net pozisyon DÜŞER (debit −).
@@ -756,6 +827,7 @@ export class ClientStatementService {
         id: true, caseId: true, totalAmount: true, currency: true, status: true, createdAt: true,
         requestItems: { select: { label: true, itemCode: true }, orderBy: { sortOrder: 'asc' } },
       },
+      orderBy: { id: 'asc' },
     });
     for (const e of ers) {
       // W4 MODEL-1 (owner D2): talep satırı BİLGİ satırıdır — debit=0/credit=0/effect=0;
@@ -781,6 +853,7 @@ export class ClientStatementService {
     const eps = await db.expensePayment.findMany({
       where: { expenseRequest: { tenantId, clientId, ...(currency ? { currency } : {}) }, paymentDate: { gte: periodStart, lte: periodEnd } },
       select: { id: true, amount: true, paymentDate: true, expenseRequest: { select: { caseId: true } } },
+      orderBy: { id: 'asc' },
     });
     for (const p of eps) {
       items.push({
@@ -804,6 +877,7 @@ export class ClientStatementService {
     const reversals = await db.expensePaymentReversal.findMany({
       where: { ...reversalScope, completedAt: { gte: periodStart, lte: periodEnd } },
       select: { id: true, amount: true, completedAt: true, expensePayment: { select: { paymentDate: true, expenseRequest: { select: { caseId: true } } } } },
+      orderBy: { id: 'asc' },
     });
     for (const r of reversals) {
       if (!r.completedAt) continue;
@@ -829,9 +903,11 @@ export class ClientStatementService {
     //   REVERSAL→ payable bacağı credit (net +X) + expense bacağı debit (net −X)  → net delta 0
     // opening/closing offset'e DUYARSIZ (iki bacak sıfırlanır; dönem öncesi offset de net 0 → opening doğru).
     // Satırlar yalnız GÖRÜNÜRLÜK. Period dahil = ClientOffset.createdAt. Mevcut statement MUTATE EDİLMEZ (yeni snapshot).
+    // Bütün kaynaklar kimlik sırasıyla okunur: aynı andaki kayıtlar yeniden üretilen belgede de aynı sırada gelir.
     const offsets = await db.clientOffset.findMany({
       where: { tenantId, clientId, ...(currency ? { currency } : {}), createdAt: { gte: periodStart, lte: periodEnd } },
       select: { id: true, amount: true, kind: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, createdAt: true },
+      orderBy: { id: 'asc' },
     });
     for (const o of offsets) {
       const isApply = o.kind === 'APPLY';
@@ -950,6 +1026,8 @@ export class ClientStatementService {
       balance?.id ?? null,
       ledgerOwner,
     );
+    await this.assertNoUnledgeredCollection(this.prisma, tenantId, [caseId], periodEnd);
+    if (statementCaseClientId) await this.assertCollectionSplit(this.prisma, { tenantId, clientId, caseId, periodStart, periodEnd });
 
     if (balance) {
       const agg = await this.prisma.balanceLedger.aggregate({
@@ -960,14 +1038,14 @@ export class ClientStatementService {
       ledgerRows = await this.prisma.balanceLedger.findMany({
         where: { tenantId, caseBalanceId: balance.id, createdAt: { gte: periodStart, lte: periodEnd }, ...ledgerOwner },
         select: { id: true, amount: true, type: true, description: true, source: true, createdAt: true },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
     }
 
     // H-07: devir, dönem içindeki AYNI parasal etkileri taşır. Bilgi satırları ve
     // OFFSET_CLIENT_ADVANCE burada eklenmez (avans zaten BalanceLedger içindedir).
     if (statementCaseClientId) {
-      const [proceeds, payouts, offsets] = await Promise.all([
+      const [proceeds, payouts, refunds, offsets] = await Promise.all([
         this.prisma.collectionDispositionLine.aggregate({
           where: {
             caseClientId: statementCaseClientId,
@@ -980,13 +1058,14 @@ export class ClientStatementService {
           where: { tenantId, caseId, caseClientId: statementCaseClientId, status: 'RECORDED', paidAt: { lt: periodStart } },
           _sum: { amount: true },
         }),
+        sumPayoutRefunds(this.prisma, { tenantId, caseId, caseClientId: statementCaseClientId, postedAt: { lt: periodStart } }),
         this.prisma.clientOffset.groupBy({
           by: ['kind'],
           where: { tenantId, payableCaseId: caseId, payableCaseClientId: statementCaseClientId, createdAt: { lt: periodStart } },
           _sum: { amount: true },
         }),
       ]);
-      opening = opening.plus(proceeds._sum.amount ?? ZERO).minus(payouts._sum.amount ?? ZERO);
+      opening = opening.plus(proceeds._sum.amount ?? ZERO).minus(payouts._sum.amount ?? ZERO).plus(refunds);
       for (const offset of offsets) {
         const amount = offset._sum.amount ?? ZERO;
         opening = offset.kind === 'APPLY' ? opening.minus(amount) : opening.plus(amount);
@@ -1003,7 +1082,7 @@ export class ClientStatementService {
           id: true, totalAmount: true, currency: true, status: true, createdAt: true,
           requestItems: { select: { label: true, itemCode: true }, orderBy: { sortOrder: 'asc' } },
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
     }
 
@@ -1027,8 +1106,9 @@ export class ClientStatementService {
           currency: true,
           caseId: true,
           postedAt: true,
-          lines: { select: { id: true, type: true, amount: true, caseClientId: true } },
+          lines: { select: { id: true, type: true, amount: true, caseClientId: true }, orderBy: { id: 'asc' } },
         },
+        orderBy: { id: 'asc' },
       });
       const interestShares = await this.loadCollectedInterestShares(tenantId, posted);
       for (const d of posted) {
@@ -1054,9 +1134,13 @@ export class ClientStatementService {
       const payouts = await this.prisma.clientPayout.findMany({
         where: { tenantId, caseId, caseClientId: statementCaseClientId, status: 'RECORDED', paidAt: { gte: periodStart, lte: periodEnd } },
         select: { id: true, amount: true, paidAt: true },
+        orderBy: { id: 'asc' },
       });
       payoutRows = payouts.map((p) => ({ id: p.id, amount: p.amount, paidAt: p.paidAt }));
     }
+    const refundRows = statementCaseClientId
+      ? await listPayoutRefunds(this.prisma, { tenantId, caseId, caseClientId: statementCaseClientId, postedAt: { gte: periodStart, lte: periodEnd } })
+      : [];
 
     // TM3 Faz C C-1 — ClientOffset bacakları (yalnız bu dosyaya ait). payable bacağı (payableCaseId==caseId &&
     // payableCaseClientId==statementCaseClientId) proceeds gibi case-level bakiyeyi OYNATIR; expense bacağı
@@ -1071,6 +1155,7 @@ export class ClientStatementService {
         ],
       },
       select: { id: true, amount: true, kind: true, payableCaseId: true, payableCaseClientId: true, expenseCaseId: true, createdAt: true },
+      orderBy: { id: 'asc' },
     });
     const offsetPayableItems = offsetRows
       .filter((o) => !!statementCaseClientId && o.payableCaseId === caseId && o.payableCaseClientId === statementCaseClientId)
@@ -1084,6 +1169,7 @@ export class ClientStatementService {
       ...requestRows.map((r) => ({ kind: 'info' as const, date: r.createdAt, r })),
       ...dispositionRows.map((d) => ({ kind: 'proceeds' as const, date: d.postedAt, d })),
       ...payoutRows.map((p) => ({ kind: 'payout' as const, date: p.paidAt, p })),
+      ...refundRows.map((refund) => ({ kind: 'payoutRefund' as const, date: refund.journalEntry.postedAt, refund })),
       ...offsetPayableItems,
       ...offsetExpenseItems,
     ].sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -1190,6 +1276,18 @@ export class ClientStatementService {
           runningBalance: running,
           note: 'Müvekkile ödeme',
         });
+      } else if (it.kind === 'payoutRefund') {
+        running = running.plus(it.refund.amount);
+        lines.push({
+          ...PAYOUT_REFUND_LINE,
+          lineDate: it.date,
+          refId: it.refund.id,
+          caseId: null, // case-level ekstre satırı
+          caseClientId: statementCaseClientId,
+          debit: ZERO,
+          credit: it.refund.amount,
+          runningBalance: running,
+        });
       } else if (it.kind === 'offsetPayable') {
         // Mahsup payable bacağı — proceeds payable azalır. APPLY → debit (running −X); REVERSAL → credit (running +X).
         const isApply = it.o.kind === 'APPLY';
@@ -1282,34 +1380,47 @@ export class ClientStatementService {
           collectionId: { in: collectionIds },
           entryType: 'PAYMENT',
           status: 'CONFIRMED',
-          currency: currency,
+          // S7-A, S52-A: kurla borca sayılan ödemenin defteri borcun para birimindedir; müvekkile ödenen ise tahsilatın para birimidir
+          OR: [{ currency }, { currency: { not: 'TRY' }, collection: { is: { currency: 'TRY' } } }, ...(currency === 'TRY' ? [] : [{ currency: 'TRY', collection: { is: { currency } } }])],
         },
-        claimItem: {
-          tenantId,
-          itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] },
-          currency: currency,
-        },
+        claimItem: { tenantId, itemType: { in: [...INTEREST_CLAIM_ITEM_TYPES] } },
       },
       select: {
         id: true,
         amount: true,
-        ledgerEntry: { select: { collectionId: true, caseId: true, currency: true } },
+        debtAmount: true,
+        ledgerEntry: { select: { id: true, collectionId: true, caseId: true, currency: true } },
         claimItem: { select: { caseId: true, tenantId: true, currency: true, itemType: true } },
       },
+      orderBy: { id: 'asc' },
     });
 
+    // Kur kaydı yalnız çevrilmiş ödeme varsa okunur: kısıtlı rol bu tabloyu okuyamaz, öteki ekstreler etkilenmez
+    const convertedEntryIds = [...new Set(allocations.filter(({ ledgerEntry }) => ledgerEntry.currency !== currency).map(({ ledgerEntry }) => ledgerEntry.id))];
+    const conversions = new Map((convertedEntryIds.length === 0 ? [] : await reader.collectionFxConversion.findMany({
+      where: { tenantId, ledgerEntryId: { in: convertedEntryIds }, paymentCurrency: currency, reversedAt: null }, select: { ledgerEntryId: true, paymentAmount: true, rate: true },
+    })).map((row) => [row.ledgerEntryId, row]));
+    // Kuruş yuvarlaması ödemenin tutarını aşmaz: bir ödemenin payları birlikte sınırlanır
+    const left = new Map([...conversions].map(([id, row]) => [id, row.paymentAmount]));
+    const paidInterest = ({ amount, debtAmount, ledgerEntry: { id } }: (typeof allocations)[number]): Prisma.Decimal => {
+      const conversion = conversions.get(id);
+      if (!conversion) return debtAmount ?? amount;
+      const share = Prisma.Decimal.min((debtAmount ? debtAmount.div(conversion.rate) : amount.times(conversion.rate)).toDecimalPlaces(2), left.get(id)!);
+      left.set(id, left.get(id)!.minus(share));
+      return share;
+    };
     const result = new Map<string, CollectedInterestShare[]>();
     for (const disposition of eligibleDispositions) {
       const exactAllocations = allocations
         .filter((allocation) =>
           allocation.ledgerEntry.collectionId === disposition.collectionId
           && allocation.ledgerEntry.caseId === disposition.caseId
-          && allocation.ledgerEntry.currency === disposition.currency
+          && (allocation.ledgerEntry.currency === disposition.currency || conversions.has(allocation.ledgerEntry.id))
           && allocation.claimItem.tenantId === tenantId
           && allocation.claimItem.caseId === disposition.caseId
-          && allocation.claimItem.currency === disposition.currency,
+          && (allocation.claimItem.currency === allocation.ledgerEntry.currency || Boolean(allocation.debtAmount)),
         )
-        .map((allocation) => ({ id: allocation.id, amount: allocation.amount }));
+        .map((allocation) => ({ id: allocation.id, amount: paidInterest(allocation) }));
       const shares = projectCollectedInterestShares({
         dispositionTotal: disposition.totalAmount,
         allocations: exactAllocations,
@@ -1326,7 +1437,24 @@ export class ClientStatementService {
     return result;
   }
 
-  /** CLIENT hesaplamaz; RECEIVABLE CaseBalanceService sonucundaki outstanding faizi projekte eder. */
+  /**
+   * Verilen para birimindeki borca, `until` gününe kadar sayılabilecek onaylı ödeme var mı? Aynı para biriminden ödeme ile dosyada kendi
+   * para biriminden asıl alacağı bulunmayan ödeme sayılır; kendi asıl alacağı duran ödeme bu borcu etkilemez. Türk Lirasına çevrilen alacak,
+   * dövizle gelen ödemenin kendi alacağı değildir.
+   *
+   * <remarks>Çağrıldığı yerler: loadAccruedInterest().</remarks>
+   */
+  private async hasPaymentTowards(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, currency: string, until: string): Promise<boolean> {
+    const payments = await countedCollections(db, scope, until);
+    if (payments.length === 0) return false;
+    if (payments.some((row) => !row.currency || row.currency === currency)) return true;
+    const form = (await db.case.findFirst({ where: { id: scope.caseId, tenantId: scope.tenantId }, select: { fxClaimForm: true } }))?.fxClaimForm;
+    const claims = (await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { currency: true, itemType: true } }))
+      .filter((item) => classifyClaimItemType(item.itemType).category === 'PRINCIPAL' && !isConvertedToTry(form, item.currency));
+    return payments.some((row) => !claims.some((item) => item.currency === row.currency));
+  }
+
+  /** CLIENT hesaplamaz; RECEIVABLE CaseBalanceService sonucundaki outstanding faizi projekte eder. Bu para birimindeki borcu etkileyen ödemenin ayrımı doğrulanamıyorsa satır çıkmaz. */
   private async loadAccruedInterest(
     tenantId: string,
     caseIds: readonly string[],
@@ -1342,7 +1470,11 @@ export class ClientStatementService {
         ? await this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate, reader)
         : await this.caseBalance.computeCaseBalance(tenantId, caseId, asOfDate));
       const amount = projectAccruedInterest(balance, currency);
-      if (amount) result.push({ caseId, amount });
+      if (!amount) continue;
+      const db = reader ?? this.prisma;
+      const scope = { tenantId, caseId };
+      if (!(await this.hasPaymentTowards(db, scope, currency, asOfDate)) || (await caseAllocationVerified(db, this.caseBalance, scope, asOfDate))) result.push({ caseId, amount });
+      else this.logger.warn(`Ekstreye ödenmemiş faiz yazılmadı: tahsilat ayrımı doğrulanamadı (dosya ${caseId})`);
     }
     return result;
   }

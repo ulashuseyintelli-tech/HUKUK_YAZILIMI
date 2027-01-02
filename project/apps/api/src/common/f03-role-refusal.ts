@@ -13,6 +13,7 @@ const MODEL_QUERY_REFUSAL = /PostgresError \{ code: "42501", message: "((?:[^"\\
  * <remarks>
  * Çağrıldığı yerler:
  * - AllExceptionsFilter.catch() → bütün HTTP uçları (koruma, doğrulama ve işleyici hataları)
+ * - closeFinanceBlock() → kapanış okumasında avans denetiminin yetki nedeniyle yapılamadığı
  * </remarks>
  */
 export function roleRefusal(error: unknown): string | null {

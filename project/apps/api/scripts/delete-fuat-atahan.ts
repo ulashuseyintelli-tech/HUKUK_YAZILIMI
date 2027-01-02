@@ -22,6 +22,18 @@ async function main() {
   for (const client of clients) {
     console.log(`Siliniyor: ${client.displayName} (ID: ${client.id})`);
     
+    // Owner kararı 27.12.2026: dosyası ya da mali izi olan müvekkil kalıcı silinmez; ekrandan pasife alınır.
+    const traces = await Promise.all([
+      prisma.case.count({ where: { OR: [{ clientId: client.id }, { caseClients: { some: { clientId: client.id } } }] } }),
+      prisma.expenseRequest.count({ where: { clientId: client.id } }), prisma.clientOffset.count({ where: { clientId: client.id } }),
+      prisma.clientStatement.count({ where: { clientId: client.id } }), prisma.balanceLedgerOwner.count({ where: { clientId: client.id } }),
+      prisma.accountingJournalLine.count({ where: { clientId: client.id } }),
+    ]);
+    if (traces.some((count) => count > 0)) {
+      console.log('  Dosyası ya da mali kaydı var; silinmedi.');
+      continue;
+    }
+
     // Önce ilişkili vekaletleri sil
     const poas = await prisma.clientPowerOfAttorney.findMany({
       where: { clientId: client.id },

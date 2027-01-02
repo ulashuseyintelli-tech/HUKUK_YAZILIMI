@@ -17,6 +17,8 @@ src/modules/automation/__tests__/enforcement-action-tenant-case-debtor-fk.db-gat
 # Otomasyon: suresi dolan tebligat olayi (buro, olay, eylem) basina TEK sonuc (owner karari 11): GERCEK HTTP + disposable PostgreSQL;
 #   esz zamanlilik (3 cagri + iki surec, bariyerli), surec yeniden baslatma, isaret-yan etki yarim kalma, 9 mutant.
 src/modules/automation/__tests__/notification-expiry-single-result.http.db-gated.integration.spec.ts
+# R06b YR-3: itiraz denetlenmeden kesinlesme asamasina gecilmez - gercek HTTP + disposable PostgreSQL
+src/modules/automation/__tests__/objection-review-before-enforcement.http.db-gated.integration.spec.ts
 src/modules/automation/__tests__/workflow-engine-build-context-tenant-guard.db-gated.integration.spec.ts
 src/modules/automation/__tests__/workflow-engine-legal-time-cutover.db-gated.integration.spec.ts
 src/modules/automation/__tests__/workflow-engine-remaining-tenant-boundaries.db-gated.integration.spec.ts
@@ -30,6 +32,7 @@ src/modules/claim-item/__tests__/cek-formation-resolvers.db-gated.integration.sp
 src/modules/claim-item/__tests__/cek-auto-generate-formation.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/case-open-check-penalty-formation.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-formation-intent.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-collected-requires-collection.http.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-lifecycle.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-source-integrity.db-gated.integration.spec.ts
 src/modules/claim-item/__tests__/claim-item-user-interest-accrual-gate.db-gated.integration.spec.ts
@@ -42,6 +45,8 @@ src/modules/debtor/__tests__/debtor-finalization-cutover.db-gated.integration.sp
 src/modules/icrabot/domain-event-ingest/__tests__/domain-event-ingest.integration.spec.ts
 src/modules/icrabot/v28-engine/__tests__/uyap-event-ingest.boundary.integration.spec.ts
 src/modules/interest-engine/__tests__/golden-fixture-matrix.db-gated.integration.spec.ts
+src/modules/interest-engine/orchestration/__tests__/r06f-scenarios.db-gated.integration.spec.ts
+src/modules/interest-engine/orchestration/__tests__/faiz-referans.http.db-gated.integration.spec.ts
 src/modules/interest-engine/__tests__/scenario-diagnostic.db-gated.integration.spec.ts
 src/modules/lawyer/__tests__/office-update-boundary.db-gated.integration.spec.ts
 # O-5: personel yeniden etkinlestirme — yazimsiz create reddi, F01 403, secilen izinler,
@@ -214,6 +219,7 @@ src/modules/case/__tests__/case-open-default-permissions.http.db-gated.integrati
 #   COLLECTION_CURRENCY_MISMATCH); artik dosya para birimindeki tahsilat kaydedilir. Guncel main servis koduyla
 #   11 testin 8'i DUSER (RED kanitlandi). Gecmis kayitlar DUZELTILMEDI.
 src/modules/case/__tests__/case-create-due-currency.http.db-gated.integration.spec.ts
+src/modules/case/fx-claim/__tests__/fx-claim.http.db-gated.integration.spec.ts
 
 # Dosya acilisi — istenen masraf e-postasi GONDERILEMEDIGINDE sonuc, GERCEK HTTP + disposable PostgreSQL + surec ici
 #   sahte SMTP alicisi (yalniz 127.0.0.1; ileti hicbir yere iletilmez). Olculen kusur (main 6681b1d5, gercek tarayici):
@@ -257,6 +263,8 @@ src/modules/case/__tests__/case-calculation-summary-currency.http.db-gated.integ
 #   (ADMIN / USER yazar, VIEWER 403 ve bos tutar 400: olculdu). Duzeltmesiz servis koduyla 53 testin 33'u DUSER, TL
 #   kontrolleri, oranli kalemi olmayan paketler ve elle giris yolu GECER (RED kanitlandi).
 src/modules/cost-package/__tests__/cost-package-compute-fx-basis.http.db-gated.integration.spec.ts
+# Buroya ozel masraf paketi tanimi denetim kaydi birakir (paketle ayni islemde) - gercek HTTP + disposable PostgreSQL.
+src/modules/cost-package/__tests__/cost-package-audit.http.db-gated.integration.spec.ts
 
 # Otomatik acilis masraf talebi — dovizli dosyada pesin harc matrahi, GERCEK HTTP + disposable PostgreSQL. Olculen kusur
 #   (main 6917e8aa): muvekkilli dosya acilinca arka planda olusan acilis masraf seti pesin harci (TL tarifesi orani) anapara
@@ -267,6 +275,7 @@ src/modules/cost-package/__tests__/cost-package-compute-fx-basis.http.db-gated.i
 #   dosyanin talebi ve gecmis talepler DEGISMEZ. Duzeltmesiz servis koduyla 14 testin 12'si DUSER, TL dosyanin yazma ve
 #   tekrar deneme testleri GECER (RED kanitlandi: USD dosyada 1.431,10 TL talep + gunluk kaydi yaziliyor).
 src/modules/expense-request/__tests__/opening-expense-fx-basis.http.db-gated.integration.spec.ts
+src/modules/expense-request/__tests__/opening-principal-basis.http.db-gated.integration.spec.ts
 
 # Masraf kapisi durum uclari ve paket hesabi — buro (tenant) siniri, GERCEK HTTP + disposable PostgreSQL. Olculen kusur
 #   (main ef16f07f): A burosunun kullanicisi B burosuna ait dosya kimligini vererek POST /cost-packages/compute (dosyanin
@@ -342,6 +351,21 @@ src/modules/claim-item/__tests__/claim-summary-currency.http.db-gated.integratio
 #   iddialari duzeltmesiz kodla gecer, eklemeli blok / baslik iddialari duser).
 src/modules/template-engine/__tests__/template-totals-currency.http.db-gated.integration.spec.ts
 
+# Faiz orani tek kaynak (owner 25.12.2026): ayni dosyada Word, PDF, XML, UDF, metin, taslak, on izleme ve computeCaseBalance ayni
+#   rate_schedule satirini kullanir; oran yoksa 28 dosya + 9 taslak yolu ayni hatayla durur, iz kalmaz. Duzeltmesiz kodda 17/17 DUSER.
+src/modules/template-engine/__tests__/faiz-orani-tek-kaynak.http.db-gated.integration.spec.ts
+# R06 belge: takip belgeleri ve muzekkereler hesap motorunun oranini, baslangic gununu ve kalan borcunu yazar; motor durursa belge de durur; dayanilan
+#   hesap saklanir; dovizli belge kur, karsilik ve talep bicimi olmadan uretilmez. Duzeltmesiz kodda 21/23 DUSER.
+src/modules/template-engine/__tests__/belge-motor-esitligi.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/belge-taraf-ve-metin-r06i.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/pledge-documents.http.db-gated.integration.spec.ts
+src/modules/interest-engine/__tests__/rate-sync-avans-rows.db-gated.integration.spec.ts
+src/modules/interest-engine/__tests__/official-rate-check.db-gated.integration.spec.ts
+# R06 faiz: tek yazma yolu (dogrulama, cakisma, tek islem, degismez gecmis) + yukleme betigi varsayilan yazmaz; salt okunur oran listesi ve ayri izinler.
+src/modules/interest-engine/rates/__tests__/rate-schedule-write.db-gated.integration.spec.ts
+src/modules/interest-engine/rates/__tests__/rate-list.http.db-gated.integration.spec.ts
+src/modules/interest-engine/rates/__tests__/rate-proposal.http.db-gated.integration.spec.ts
+
 # Y-60 (owner karari 16-A): taslak takip talebinde kayitli muvekkilin tam TCKN / VKN'sini sunucu yazar; yetkisiz kiside alan bos + aciklama,
 #   her istek denetim izinde, izde numara yok. Kimlik hizmeti devre disiyken 10 testin 9'u DUSER.
 src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.http.db-gated.integration.spec.ts
@@ -349,6 +373,20 @@ src/modules/template-engine/__tests__/draft-takip-talebi-client-identity-y60.htt
 # Y-1: karsiliksiz cek dilekcesinin yedi ucu — cek kaydi yoksa / ilk evrak cek degilse 500 yerine nedeni soyleyen 400; cekli dosya 200;
 #   baska buro 404. Duzeltmesiz kodda 15 testin 7si DUSER.
 src/modules/template-engine/__tests__/check-complaint-without-check-y1.http.db-gated.integration.spec.ts
+# R06b YR-1 / YR-1b / S18-e: zorunlu bilgisi eksik belge hicbir yoldan uretilmez (GERCEK HTTP + disposable PostgreSQL)
+src/modules/template-engine/__tests__/case-document-claim-consistency.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/case-document-requirements.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/interest-code-unverified.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/interest-rate-unverified.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/takip-uyap-dispute.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/belge-birlikte-durma.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/uyap-bicimleri-dogruluk.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/mixed-interest-demand.http.db-gated.integration.spec.ts
+src/modules/template-engine/__tests__/belge-metni-onayi.http.db-gated.integration.spec.ts
+# R06f: eski /documents uclari — dogrulanmamis oran, para birimi, tutar kaynagi, adsiz 89, alacaksiz belge, takip yolu uyarisi
+src/modules/document/__tests__/legacy-document-endpoints.http.db-gated.integration.spec.ts
+src/modules/document/__tests__/borclunun-sorumlu-oldugu-borc.http.db-gated.integration.spec.ts
+src/modules/document/__tests__/haciz-belgeleri-word-ve-onay.http.db-gated.integration.spec.ts
 
 # Asama masraf seti — dovizli dosyada oranli kalem matrahi, /stage/OPENING yan kapisi ve eszamanli acilis istegi, GERCEK
 #   HTTP + disposable PostgreSQL. Olculen kusurlar (main ef16f07f): (1) asama seti haciz harcini (anapara x 0,0044) ve satis
@@ -391,6 +429,8 @@ src/modules/expense-request/__tests__/expense-unpaid-cancellation.http.db-gated.
 src/modules/expense-request/__tests__/expense-cancel-payment-history.http.db-gated.integration.spec.ts
 # FINAL R03 F07 K12: masraf talebi iptali ile odeme ters kaydi yalniz buro ortagi / yoneticisi (aktif avukat karti PARTNER / MANAGER); yetkisiz rol iki islemde ayni kod ve metinle 403 alir, mali kayit / denetim / gorev degismez; gorunmeyen talep once 404 - gercek HTTP + disposable PostgreSQL.
 src/modules/expense-request/__tests__/expense-correction-authority.http.db-gated.integration.spec.ts
+# R06b S8: ileri tarihli masraf odemesi iki odeme ucunda da 400 (kayit yok, bakiye degismez); gun Turkiye takvimine gore, bugunun odemesi her saatte gecer; onceden yazilmis odemenin tekrari surer - gercek HTTP + disposable PostgreSQL.
+src/modules/expense-request/__tests__/expense-payment-future-date.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining.http.db-gated.integration.spec.ts
 src/modules/expense-request/__tests__/expense-payment-remaining-race.db-gated.integration.spec.ts
 # T-3 olcum boslugu: masraf e-postasi / hatirlatma ile odeme ve iptal yarisi (iki yon, pg_blocking_pids); gec gelen sonuc durumu ezmez, odeme kaybolmaz, en cok bir e-posta - gercek HTTP + disposable PostgreSQL + yerel sahte SMTP.
@@ -455,6 +495,8 @@ src/modules/case/__tests__/case-view-scope.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-list-poa-all-creditors.http.db-gated.integration.spec.ts
 # B02-EK-5 + Y-4 + F07 EK-2: GET /cases ve GET /clients/:id/cases masraf olcusu (iptal haric, kayitli odemeler, para birimi basina) = dosya ekrani satirlari; masraf gorunum kapsami disindaki talep yanita girmez; case-buckets gecikme isareti = dosya ekrani isareti - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-list-expense-summary.http.db-gated.integration.spec.ts
+# A10: GET /cases?search= numara, muvekkil ve borclu adiyla arar; gorunum kapsamini genisletmez - gercek HTTP (CaseModule) + disposable PostgreSQL.
+src/modules/case/__tests__/case-list-search.http.db-gated.integration.spec.ts
 # F02 P3-D2 (owner 08.11.2026): dosyaya bagli belge okuma yollari (documents / template-engine / pdf) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-documents.http.db-gated.integration.spec.ts
 # F02 P3-D3 (owner 08.11.2026): dosya alt kaynagi okuma yollari (18 GET) - gercek HTTP + disposable PostgreSQL.
@@ -474,12 +516,14 @@ src/modules/group/__tests__/group-case-scope.http.db-gated.integration.spec.ts
 src/modules/precautionary-order/__tests__/precautionary-order-case-write-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): dogrulama kapisi, asama tetigi, politika, sure golgesi, faiz ve zamanasimi kayit uclari dosya kapsami
 src/modules/validation-gate/__tests__/case-decision-write-scope.http.db-gated.integration.spec.ts
+src/modules/limitation-engine/__tests__/limitation-warning-trail.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): adres gorevi ve mal varligi sorgusu yazim uclari dosya kapsami ister
 src/modules/address-task/address-task-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/asset-query/__tests__/asset-query-case-write-scope.http.db-gated.integration.spec.ts
 src/modules/notification/__tests__/notification-case-write-scope.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): borclu, adres, dosya borclusu, ucuncu sahis, dis dosya ve borclu iletisimi yazim uclari dosya kapsami ister
 src/modules/debtor/__tests__/debtor-case-write-scope.http.db-gated.integration.spec.ts
+src/modules/debtor/__tests__/garnishment-service-day.http.db-gated.integration.spec.ts
 # FINAL R04 8-A (owner 24.12.2026): borclu listesi, sayaclari, aramasi, karti, disa aktarmasi, mukerrer denetimi ve dosyaya baglanmasi dosya gorunumu kapsaminda; kapsam disi = var olmayan = ayni 404
 src/modules/debtor/__tests__/debtor-office-list-case-view-scope.http.db-gated.integration.spec.ts
 # FINAL R04 8-A: ayni buroda ayni kimlik (TCKN, VKN, DETSIS, muris TCKN) eszamanli istekte de tek borclu; gorunmeyen kayda kimlik numarasiyla basvurulur
@@ -492,6 +536,11 @@ src/modules/address-discovery/__tests__/address-research-read-without-write.http
 src/modules/debtor/__tests__/address-registry-verification-no-fake-success.http.db-gated.integration.spec.ts
 # FINAL R04 §3: adres dogrulamasi, hukuki uygunluk (belirlenmedi dahil), kurum yaniti ve UYAP sorgusu yenileme kurallari - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/address-rules-r04.http.db-gated.integration.spec.ts
+# FINAL R06b S21 / S22: adres kararini gorevli avukat kaydeder, tukenen adreste yol onerilmez - gercek HTTP + disposable PostgreSQL.
+src/modules/debtor/__tests__/address-rules-r06b.http.db-gated.integration.spec.ts
+src/modules/debtor/__tests__/company-tk212-closed-r06g.http.db-gated.integration.spec.ts
+src/modules/address-discovery/__tests__/registry-evidence-r06g.http.db-gated.integration.spec.ts
+src/modules/owner-confirmation/__tests__/owner-confirmation-r06i.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3 ikinci tur: adres kökeni kalıcı, seçim kaynağı ayrı, silinen adres geçmişi, çıktı uyarısı - gercek HTTP + disposable PostgreSQL.
 src/modules/debtor/__tests__/address-selection-origin-r04.http.db-gated.integration.spec.ts
 # FINAL R03 2-C (Y-30): kullanicinin yazdigi kaynak etiketi adresi dogrulamaz; duzenleme dogrulama durumunu degistirmez
@@ -502,6 +551,8 @@ src/modules/case/__tests__/case-view-scope-records.http.db-gated.integration.spe
 src/modules/case/__tests__/case-view-scope-own-records.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): dosya kayitlarinin yazim uclari (teminat / cek-senet / ilam / kira; olusturma, degistirme, silme) dosya kapsami ister; kapsam disi 404 + satir degismez - gercek HTTP + disposable PostgreSQL.
 src/modules/case-instrument/__tests__/case-record-write-scope.http.db-gated.integration.spec.ts
+src/modules/case-instrument/__tests__/instrument-write-validation.http.db-gated.integration.spec.ts
+src/modules/case-instrument/__tests__/check-presentment-change-approval.http.db-gated.integration.spec.ts
 # F02 P3 (owner 08.11.2026): D2b belge uretim ucu kapsami + artefakt/dosya/aktor kiraci eslesmesi (bayraktan bagimsiz) - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-view-scope-d2b-artifacts.http.db-gated.integration.spec.ts
 # F02 P3 Tebligat (R12 Kabul A sonrasi, 09.11.2026): dosyaya bagli tebligat okumalari (liste/ozet/detay/borclu/oncelik, 5 GET) - gercek HTTP + disposable PostgreSQL.
@@ -510,6 +561,20 @@ src/modules/tebligat/__tests__/tebligat-case-view-scope.http.db-gated.integratio
 src/modules/tebligat/__tests__/tebligat-case-write-scope.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3: kayitli "TK 21/2 uygulanamaz" karari varken rejim ve tarih yazilmaz, sonuc incelemeye duser - disposable PostgreSQL.
 src/modules/tebligat/__tests__/tk21-2-decision-r04.db-gated.integration.spec.ts
+# FINAL R06g soru 26/A, 57, 71: elektronik tebligat sonucu, elektronik ve ilanen teblig icin olgu ve kayitli sure - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/electronic-service-r06g.http.db-gated.integration.spec.ts
+# FINAL R06b S21 K7: muhtara birakilan sonucta olasi sure, sorumlu avukat gorevi ve sure tuketicisi - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/service-date-conflict-r06f.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-date-correction-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-notice-day-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-term-cross-check-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/service-term-safety-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/tk212-review-r06b.http.db-gated.integration.spec.ts
+# R06g soru 26/A: tereke / kamu kurumu borclusunda gorevli avukatin muhatap karari ve incelemenin kapatilmasi - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/recipient-decision-r06g.http.db-gated.integration.spec.ts
+src/modules/tebligat/__tests__/tebligat-debtor-link-r06b.http.db-gated.integration.spec.ts
+# R06d: tebligat sonucu kapilari (kararin metni, gonderildi / genel guncelleme, tarihsiz TK 21/1) - gercek HTTP + disposable PostgreSQL.
+src/modules/tebligat/__tests__/tebligat-result-guards-r06d.http.db-gated.integration.spec.ts
 # FINAL R04 ADR-3: borclu durum satir kilidi, ayni dosyaya yazan oteki yollarla (posta sonucu, elle durum, UYAP sorgusu, adres, gorev, dosya) es zamanli kilitlenmez - gercek HTTP + disposable PostgreSQL.
 src/modules/tebligat/__tests__/service-status-lock-r04.http.db-gated.integration.spec.ts
 # F02 P3 Bulgu 3 (09.11.2026): web'in kullandigi dosyaya bagli borclu okumalari (liste / detay / tebligat gecmisi / aktif surec ozeti, 4 GET) - gercek HTTP + disposable PostgreSQL.
@@ -530,6 +595,9 @@ src/modules/icrabot/v28-engine/__tests__/v28-case-write-scope.http.db-gated.inte
 src/modules/case/__tests__/case-financial-reads-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S3 (owner 09.11.2026): muvekkil mali okumalari (muvekkil toplami 403 / dosya duzeyi 404 / liste suzgecleri / mali bildirimler, 23 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/client-settlement/__tests__/client-financial-reads-view-scope.http.db-gated.integration.spec.ts
+# Soru 17-B: muvekkil toplami uclari izinsiz kisiye muvekkilin varligini soylemez (11 istek; kapsam bayragi acik / kapali) - gercek HTTP + disposable PostgreSQL.
+src/modules/work-scope-permission/__tests__/client-total-existence.http.db-gated.integration.spec.ts
+src/modules/work-scope-permission/__tests__/case-existence-before-finance.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: muvekkil hesabi yazma uclari (dagitim, mahsup, odeme, manuel ters kayit, ucret sozlesmesi; 13 uc) dosya kapsami + islem yetkisi ister - gercek HTTP + disposable PostgreSQL.
 src/modules/client-settlement/__tests__/client-settlement-writes-view-scope.http.db-gated.integration.spec.ts
 # F02 P3 tarama S2 (owner 09.11.2026): masraf gorunum kapsami tek kayit / dosya listesi / dosya ozetleri / kuyruklar (15 uc) + masraf kapsami ile P3 dosya kapsami farklari - gercek HTTP + disposable PostgreSQL.
@@ -540,9 +608,14 @@ src/modules/expense-request/__tests__/expense-write-scope.http.db-gated.integrat
 src/modules/case/__tests__/case-view-scope-misc-reads.http.db-gated.integration.spec.ts
 # K-EK-09 (owner 23.12.2026): UYAP disa aktarim uclari dosya gorunum kapsami (tek / toplu XML, on dogrulama, aktarilabilir dosyalar; 6 uc) - gercek HTTP + disposable PostgreSQL.
 src/modules/uyap-export/__tests__/uyap-export-case-view-scope.http.db-gated.integration.spec.ts
+# R06b (TEMERRUT / S19): UYAP ciktisinda faiz denetimleri - gercek HTTP + disposable PostgreSQL
+src/modules/uyap-export/__tests__/uyap-export-interest-guards.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: cekirdek modul yazma uclari dosya kapsaminda - kapsam disi istek var olmayanla ayni yaniti alir, hicbir satir yazmaz.
 src/modules/case/__tests__/case-write-view-scope.http.db-gated.integration.spec.ts
+src/modules/case/__tests__/case-permanent-delete.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-04: mali kapanis onayi beklerken statu degisikligi 409; onay sonuclaninca yeniden mumkun; yarislar
+src/modules/case-status/__tests__/case-close-unsettled-interest.http.db-gated.integration.spec.ts
+src/modules/case-status/__tests__/case-close-finance-block.http.db-gated.integration.spec.ts
 src/modules/case-status/__tests__/financial-close-pending-status-lock.http.db-gated.integration.spec.ts
 # F02 P3 K1 (owner 11.11.2026): banka hareket okumalari (hesap hareketleri / eslesmemis / istatistik) yalniz ADMIN; kiraci siniri + P3 maskelemesi - gercek HTTP + disposable PostgreSQL.
 src/modules/bank/__tests__/bank-movement-reads-admin.http.db-gated.integration.spec.ts
@@ -556,6 +629,8 @@ src/modules/case/__tests__/case-opening-claim-requests.http.db-gated.integration
 src/modules/case/__tests__/case-lawyer-candidates.http.db-gated.integration.spec.ts
 # Vekalet ucreti hukuki kaynagi (owner K1 13.11.2026): PUT /claim-items yuksek etkili -> K4 onay, yalniz ATTORNEY_FEE (400 + DB CHECK), kiraci siniri; tarihsel aktarimda acik deger tasinir, bos deger NULL, dokum ILAM / BILINMIYOR - gercek HTTP + disposable PostgreSQL.
 src/modules/claim-item/__tests__/claim-item-attorney-fee-basis.http.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-fee-day.http.db-gated.integration.spec.ts
+src/modules/claim-item/__tests__/claim-item-rate-schedule.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-historical-import-attorney-fee-basis.http.db-gated.integration.spec.ts
 # Anaparasiz dosya (owner 13.11.2026 GO-COMPLETE): yalniz ilam vekalet ucreti + yargilama gideri - kanonik gorunum kalem tutarlari, faiz / anapara null, nihai toplam yok; hesap ozetinde aciklayici dokum; anaparali dosya degismez - gercek HTTP + disposable PostgreSQL.
 src/modules/case/__tests__/case-principal-free-balance.http.db-gated.integration.spec.ts
@@ -565,6 +640,7 @@ src/modules/case/__tests__/case-client-address-clz05.http.db-gated.integration.s
 src/modules/case/__tests__/case-detail-client-identity-mask.http.db-gated.integration.spec.ts
 # F09 K16: dosyayi muvekkile goster / gizle yalniz ekip avukati ya da ortak / yonetici; denetim eski ve yeni deger; gizli dosya portal listesinde yok, yayimlanmis bildirimi gorunur - gercek HTTP + PostgreSQL.
 src/modules/case/__tests__/case-client-visibility.http.db-gated.integration.spec.ts
+src/modules/case/__tests__/list-order-stable-r06j.http.db-gated.integration.spec.ts
 src/modules/case/__tests__/case-claim-currency-fr7.http.db-gated.integration.spec.ts
 # P02 ekran eksikleri (18.11.2026): kalem faiz durumu / baslangic dayanagi talep + iki kisi onayi; Belirlenmedi korunur; yetkisiz yazamaz; dosya ekibinden cikarma (sorumlu cikarilamaz, goruntuleyici cikaramaz) (gercek HTTP + PostgreSQL).
 src/modules/claim-item/__tests__/claim-item-interest-status-team-removal.http.db-gated.integration.spec.ts
@@ -579,6 +655,8 @@ src/modules/claim-item/__tests__/claim-item-approval-currency-admission.http.db-
 src/modules/claim-item/__tests__/claim-item-case-write-scope.http.db-gated.integration.spec.ts
 # F03-B2 (OFP-02): dosyadan gorev — dosyaya bagli gorev olusturma kapsami (dosya gorunum kapsami; kapsam disi = var olmayanla ayni 400) + GET /tasks?caseId= dosya suzgeci.
 src/modules/task/__tests__/task-case-bound.http.db-gated.integration.spec.ts
+# Owner karari 27.12.2026, soru 5: dosyaya bagli gorevi yalniz ayri izni olan kisi acar (gorev, masraf gecikmesi, adres gorevi); dosyasiz ve sistem gorevi etkilenmez.
+src/modules/task/__tests__/case-task-create-permission.http.db-gated.integration.spec.ts
 # F03-A1 (K-7): tamamlama atfi yalniz gercek geciste yazilir; COMPLETED -> COMPLETED gidis-donusu ve sistem kapanisi atfi ezmez; yeniden acma sonrasi yeni kisi.
 src/modules/task/__tests__/task-completion-attribution.http.db-gated.integration.spec.ts
 # F03-A2 (OFP-03a / OFF-INV-08): genel gorev gecmisi — islem ici yazim (atomiklik), GET /tasks/:id/history birlesik okuma, kapsam ve dosya numarasi gorunurlugu.
@@ -590,7 +668,9 @@ src/modules/task/__tests__/task-review.http.db-gated.integration.spec.ts
 # F03-C (R02 kabul olcutu): "kontrolde" gorevin tuketicileri gercek tuketici koduyla — dosya gorevi eskalasyonu acik is olarak tarar, performans raporu onaydan once saymaz ve isi yapana yazar; operasyonel / zamanlayici gorevleri kontrole giremez.
 src/modules/task/__tests__/task-review-consumers.db-gated.integration.spec.ts
 # Owner karari 1-A: iki is gunu bakilmayan kontrol icin kontrolcuye uygulama ici tek uyari; motor kapaliyken uretilmez.
+src/modules/task/__tests__/limitation-task-closing.http.db-gated.integration.spec.ts
 src/modules/task/__tests__/task-review-overdue-alert.http.db-gated.integration.spec.ts
+src/modules/task/__tests__/service-date-warning-r06i.http.db-gated.integration.spec.ts
 # F04 R03: gorev atama, pasiflestirme, inceleme ve geri alma yarislari.
 src/modules/task/__tests__/task-assignment.db-gated.integration.spec.ts
 # F05 R03 PR-5: sirali atama, ayrilis ve kisisel uyeliklerin atomik iptali.
@@ -609,5 +689,10 @@ src/modules/client/__tests__/contact-followup-task-history.db-gated.integration.
 src/modules/report/__tests__/workload.http.db-gated.integration.spec.ts
 # FINAL R03 K-EK-09: raporlar ve sayaclar aktorun gorebildigi dosyalardan uretilir; buro geneli yalniz office.cases.view_all ile.
 src/modules/report/__tests__/report-view-scope.http.db-gated.integration.spec.ts
+# Dosya tutarı tek kaynak: ekran, rapor, kapak, ön izleme, belge ve dışa aktarma aynı sonucu verir ya da nedeniyle durur
+src/modules/report/__tests__/dosya-tutar-tek-kaynak.http.db-gated.integration.spec.ts
+src/modules/report/__tests__/hatlar-arasi-mali-tutarlilik.http.db-gated.integration.spec.ts
+src/modules/case-security-deposit/__tests__/case-security-deposit.http.db-gated.integration.spec.ts
+src/modules/report/__tests__/mahsupsuz-eski-tahsilat.http.db-gated.integration.spec.ts
 # F05 R03 PR-7 — yetkili yonetim ozeti ve gorev baglantisi.
 src/modules/report/__tests__/work-management.http.db-gated.integration.spec.ts

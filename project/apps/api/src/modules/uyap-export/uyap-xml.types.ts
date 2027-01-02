@@ -1,8 +1,7 @@
 /**
  * UYAP e-Takip XML Tipleri
  * 
- * Bu dosya UYAP sistemine gönderilecek XML yapısının TypeScript tiplerini içerir.
- * Adalet Bakanlığı DTD (Document Type Definition) standartlarına uygun.
+ * Dosya kaydının iç denetim modeli. UYAP'ın yayımladığı yapı DEĞİLDİR ve hiçbir uçtan dosya olarak verilmez.
  */
 
 // ==========================================
@@ -104,8 +103,6 @@ export interface UyapFaizBilgisi {
   faizTuruAciklama: string;
   /** Sabit faiz oranı (yıllık %) - Diğer seçilirse */
   faizOrani?: number;
-  /** Faiz süre tipi: YILLIK | AYLIK | GUNLUK */
-  faizSureTipi: 'YILLIK' | 'AYLIK' | 'GUNLUK';
 }
 
 export interface UyapAlacakKalemi {

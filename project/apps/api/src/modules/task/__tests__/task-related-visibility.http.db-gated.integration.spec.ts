@@ -146,6 +146,7 @@ describeDb('F05 PR-8 — görev ve bağlı nesne görünürlüğü (JWT + Postgr
       await db.task.deleteMany({ where: { tenantId } });
       await db.caseClient.deleteMany({ where: { client: { tenantId } } });
       await db.client.deleteMany({ where: { tenantId } });
+      await db.auditLog.deleteMany({ where: { tenantId, action: 'DEBTOR_CREATE' } });
       await db.debtorAddress.deleteMany({ where: { debtor: { tenantId } } });
       await db.debtor.deleteMany({ where: { tenantId } });
     });
@@ -222,7 +223,10 @@ describeDb('F05 PR-8 — görev ve bağlı nesne görünürlüğü (JWT + Postgr
     }
   });
 
-  it('borçlu kartı aynı büroda görünür, dosyasız görev yalnız ad ve kimlik taşır', async () => {
+  // R06b S25: dosyasız borçlunun kartını yalnız kaydı açan ve yetkili yönetici görür.
+  it('dosyasız borçlunun kartı kaydı açana görünür (yalnız ad ve kimlik); kaydı başkası açtıysa boş kalır', async () => {
+    for (const row of await readBoth(w.u.nobody, 'debtor')) expect(row.debtor).toBeNull();
+    await db.auditLog.create({ data: { tenantId: w.tA, userId: w.u.nobody, action: 'DEBTOR_CREATE', entityType: 'DEBTOR', entityId: debtorId('a') } });
     for (const row of await readBoth(w.u.nobody, 'debtor')) {
       expect(row.debtor).toEqual({ id: debtorId('a'), name: 'Sentetik Borçlu' });
       expect(row.case).toBeNull();

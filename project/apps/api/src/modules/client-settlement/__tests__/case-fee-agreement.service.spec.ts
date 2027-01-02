@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { CaseFeeAgreementService } from '../case-fee-agreement.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const TENANT = 't-1';
 const ACTOR = { userId: 'u-1' };
@@ -28,18 +29,24 @@ function buildPrisma(
     active?: unknown; // getActiveForCaseClient
   } = {},
 ) {
-  const tx = {
+  const party = { clientId: 'cl-1' };
+  const target: any = over.txActive ?? over.current ?? null;
+  const tx: any = {
+    $executeRaw: jest.fn().mockResolvedValue(1),
+    caseClient: { findFirst: jest.fn().mockResolvedValue(party) },
     caseFeeAgreement: {
       findFirst: jest
         .fn()
+        // İlk okuma mali izin içindir (update / terminate): sözleşmenin müvekkili.
         // create akışı ilk çağrı = existingActive; update akışı ilk çağrı = current;
         // A1A: terminate akışı ilk çağrı = before-snapshot (over.current ile paylaşılır).
-        .mockResolvedValueOnce(over.txActive ?? over.current ?? null),
+        .mockImplementation(async ({ select }: any) => (Object.keys(select ?? {}).join() === 'caseClientId' ? target && { caseClientId: target.caseClientId ?? 'cc-1' } : target)),
       // A1A: terminate artık $transaction içinde tx.updateMany kullanıyor (fenceCount=update, termCount=terminate).
       updateMany: jest.fn().mockResolvedValue({ count: over.fenceCount ?? over.termCount ?? 1 }),
       create: jest.fn().mockImplementation(({ data }: any) => ({ id: 'cfa-new', ...data })),
     },
   };
+  withFakeFinance(tx, { tenantId: TENANT, views: { [ACTOR.userId]: [party.clientId] } });
   const prisma = {
     caseFeeAgreement: {
       findFirst: jest

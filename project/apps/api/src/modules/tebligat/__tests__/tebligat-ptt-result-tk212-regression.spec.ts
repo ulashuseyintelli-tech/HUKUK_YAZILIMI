@@ -50,35 +50,39 @@ describe("TebligatService.determinePttResultAction — TK 21/1 ve TK 21/2 (regre
     expect(result.serviceCompletionMode).toBeUndefined();
   });
 
-  it("MUHTARLIGA_BIRAKILDI + BİLİNEN adres (TK 21/1): tebligSayilmaDate = muhtarlikDate, gecikmesiz", () => {
+  it("MUHTARLIGA_BIRAKILDI + BİLİNEN adres (TK 21/1): tebligSayilmaDate = kapıya yapıştırma günü; muhtara bırakma günü değil (R06g soru 57)", () => {
     const svc = buildService();
     const tebligat = { addressType: TebligatAddressType.BILINEN };
-    const muhtarlikDate = "2026-01-10";
+    const muhtarlikDate = "2026-01-09";
+    const ilanDate = "2026-01-10";
 
     const result = callDeterminePttResultAction(svc, tebligat, {
       pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI,
       muhtarlikDate,
+      ilanDate,
     });
 
     expect(result.tk21Type).toBe(Tk21Type.TK_21_1);
-    expect(result.tebligSayilmaDate).toEqual(new Date(muhtarlikDate));
+    expect(result.tebligSayilmaDate).toEqual(new Date(ilanDate));
     // TEST-03 (DEBTOR-OF01-HISTORY-P04-A1-R1): bilinen adres + normal muhtar yolu → TK_21_1.
     expect(result.serviceRegimeCode).toBe(ServiceOccurrenceRegimeCode.TK_21_1);
     expect(result.serviceCompletionMode).toBeUndefined();
   });
 
-  it("IMTINA + BİLİNEN adres (TK 21/1): tebligSayilmaDate = muhtarlikDate, gecikmesiz", () => {
+  it("IMTINA + BİLİNEN adres (TK 21/1): tebligSayilmaDate = kapıya yapıştırma günü; muhtara bırakma günü değil (R06g soru 57)", () => {
     const svc = buildService();
     const tebligat = { addressType: TebligatAddressType.BILINEN };
-    const muhtarlikDate = "2026-01-10";
+    const muhtarlikDate = "2026-01-09";
+    const ilanDate = "2026-01-10";
 
     const result = callDeterminePttResultAction(svc, tebligat, {
       pttResult: TebligatPttResult.IMTINA,
       muhtarlikDate,
+      ilanDate,
     });
 
     expect(result.tk21Type).toBe(Tk21Type.TK_21_1);
-    expect(result.tebligSayilmaDate).toEqual(new Date(muhtarlikDate));
+    expect(result.tebligSayilmaDate).toEqual(new Date(ilanDate));
     expect(result.serviceRegimeCode).toBe(ServiceOccurrenceRegimeCode.TK_21_1);
     expect(result.serviceCompletionMode).toBeUndefined();
   });
@@ -142,25 +146,24 @@ describe("TebligatService.determinePttResultAction — TK m.20 explicit override
   const callDeterminePttResultAction = (svc: TebligatService, tebligat: any, dto: any) =>
     (svc as any).determinePttResultAction(tebligat, dto);
 
-  it("explicit TK_20 + ilanDate (kanıt) + tk20CompletionMode=NOTICE_POSTED → PASS, tebligSayilmaDate (LEGACY) = ilanDate + 15 gün, serviceOccurredOnOverride = tk20CompletionDate AYNEN", () => {
+  it("explicit TK_20 + tk20CompletionMode=NOTICE_POSTED → PASS, tebligSayilmaDate = tk20CompletionDate + 15 gün, serviceOccurredOnOverride = tk20CompletionDate AYNEN", () => {
     const svc = buildService();
     const tebligat = { addressType: TebligatAddressType.MERNIS };
 
     const result = callDeterminePttResultAction(svc, tebligat, {
       pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI,
       tk21Type: Tk21Type.TK_20,
-      ilanDate: "2026-01-10",
+      ilanDate: "2026-01-12",
       tk20CompletionMode: Tk20CompletionMode.NOTICE_POSTED,
       tk20CompletionDate: "2026-01-12",
     });
 
     expect(result.tk21Type).toBe(Tk21Type.TK_20);
-    // LEGACY tebligSayilmaDate: bu görevde BİLİNÇLİ OLARAK dokunulmadı, hâlâ ilanDate + 15 gün.
-    expect(result.tebligSayilmaDate).toEqual(new Date("2026-01-25T00:00:00.000Z"));
+    expect(result.tebligSayilmaDate).toEqual(new Date("2026-01-27T00:00:00.000Z"));
     expect(result.status).toBe("MUHTARLIGA_BIRAKILDI");
     expect(result.serviceRegimeCode).toBe(ServiceOccurrenceRegimeCode.TK_20_TEMPORARY_ABSENCE);
     expect(result.serviceCompletionMode).toBe(ServiceCompletionMode.NOTICE_POSTED);
-    // YENİ serviceOccurredOnOverride: tk20CompletionDate'ten AYNEN gelir, ilanDate'ten BAĞIMSIZ,
+    // serviceOccurredOnOverride: tk20CompletionDate'ten AYNEN gelir,
     // +15 gün EKLENMEZ (owner "STOP-03 RESOLUTION": "tk20CompletionDate occurrence.occurredOn'a taşınmalı").
     expect(result.serviceOccurredOnOverride).toEqual(new Date("2026-01-12"));
   });
@@ -179,7 +182,7 @@ describe("TebligatService.determinePttResultAction — TK m.20 explicit override
     });
 
     expect(result.tk21Type).toBe(Tk21Type.TK_20);
-    expect(result.tebligSayilmaDate).toEqual(new Date("2026-01-25T00:00:00.000Z"));
+    expect(result.tebligSayilmaDate).toEqual(new Date("2026-01-11T00:00:00.000Z")); // TK 20: kişiye verildiği gün, 15 gün eklenmez
     expect(result.serviceRegimeCode).toBe(ServiceOccurrenceRegimeCode.TK_20_TEMPORARY_ABSENCE);
     expect(result.serviceCompletionMode).toBe(ServiceCompletionMode.DELIVERED_TO_AUTHORIZED_PERSON);
     expect(result.substituteRecipientBasis).toBe("ARTICLE_16");
@@ -369,22 +372,22 @@ describe("TebligatService.determinePttResultAction — DEBTOR-OF01-HISTORY-P04-A
     expect(result.serviceCompletionMode).toBe(ServiceCompletionMode.NOTICE_POSTED);
   });
 
-  // TEST-24: tk20CompletionDate occurredOn olarak aynen korunur (ilanDate'ten FARKLI bir tarih
-  // kullanılarak ikisinin karıştırılmadığı da ayrıca kanıtlanır).
-  it("TEST-24 — tk20CompletionDate serviceOccurredOnOverride'a aynen taşınır, ilanDate'ten bağımsızdır", () => {
+  // TEST-24: kapıya yapıştırılan ihbarın iki günü çelişirse biri seçilmez (R06g soru 57).
+  it("TEST-24 — ihbarın yapıştırma günü ile tamamlanma günü farklıysa sonuç reddedilir; aynıysa gün aynen taşınır", () => {
     const svc = buildService();
     const tebligat = { addressType: TebligatAddressType.MERNIS };
 
-    const result = callDeterminePttResultAction(svc, tebligat, {
-      pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI,
-      tk21Type: Tk21Type.TK_20,
-      ilanDate: "2026-02-01", // BİLİNÇLİ OLARAK farklı — legacy tebligSayilmaDate kaynağı
-      tk20CompletionMode: Tk20CompletionMode.NOTICE_POSTED,
-      tk20CompletionDate: "2026-03-15", // occurredOn kaynağı — ilanDate'ten TAMAMEN bağımsız
-    });
+    const posted = (ilanDate: string) =>
+      callDeterminePttResultAction(svc, tebligat, {
+        pttResult: TebligatPttResult.MUHTARLIGA_BIRAKILDI,
+        tk21Type: Tk21Type.TK_20,
+        ilanDate,
+        tk20CompletionMode: Tk20CompletionMode.NOTICE_POSTED,
+        tk20CompletionDate: "2026-03-15",
+      });
 
-    expect(result.serviceOccurredOnOverride).toEqual(new Date("2026-03-15"));
-    expect(result.serviceOccurredOnOverride).not.toEqual(new Date("2026-02-01"));
+    expect(() => posted("2026-02-01")).toThrow(/iki yerde farklı/);
+    expect(posted("2026-03-15").serviceOccurredOnOverride).toEqual(new Date("2026-03-15"));
   });
 
   // TEST-25: serbest metinden (pttResultNote) veya eski tarih alanlarından (muhtarlikDate/ilanDate)
@@ -435,5 +438,20 @@ describe("TebligatService.determinePttResultAction — DEBTOR-OF01-HISTORY-P04-A
     });
 
     expect(result.substituteRecipientBasis).toBeUndefined();
+  });
+});
+
+/** FINAL R06b S21 K4: "ihbar + 15 gün" yalnız TK m.20 hesabına aittir; TK 21/2 sonucunun iletisinde geçmez. */
+describe("TebligatService.getNextActionMessage — bekleme iletisi", () => {
+  const message = (tk21Type?: Tk21Type) =>
+    (new (TebligatService as any)({}, {}, {}, {}) as any).getNextActionMessage("BEKLE", tk21Type) as string;
+
+  it("TK 21/2 iletisinde 15 gün geçmez, süreyi avukatın kontrol edeceği yazar", () => {
+    expect(message(Tk21Type.TK_21_2)).toMatch(/^TK 21\/2 .*avukat kontrol etsin/);
+    expect(message(Tk21Type.TK_21_2)).not.toMatch(/15/);
+  });
+
+  it("TK m.20 iletisi kendi maddesini söyler; günü ve süreyi serviceTerm söyler (R06g soru 27)", () => {
+    expect(message(Tk21Type.TK_20)).toBe("TK 20 sonucu kaydedildi.");
   });
 });

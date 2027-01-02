@@ -41,7 +41,7 @@ it("elle giriş: her alan ve düğme adlı; kalemlerin adları birbirinden ayrı
   expect(screen.getByLabelText("Notlar (Opsiyonel)").tagName).toBe("TEXTAREA");
   expect(screen.getByLabelText("1. kalem türü").tagName).toBe("SELECT");
   expect(screen.getByLabelText("2. kalem açıklaması")).toHaveValue("");
-  expect(screen.getByLabelText("2. kalem tutarı")).toHaveAttribute("type", "number");
+  expect(screen.getByLabelText("2. kalem tutarı")).toHaveAttribute("inputmode", "decimal");
   fireEvent.click(screen.getByRole("button", { name: "2. kalemi sil" }));
   expect(screen.queryByLabelText("2. kalem türü")).toBeNull();
   expect(screen.getByRole("button", { name: "Pencereyi kapat" })).toBeInTheDocument();
@@ -51,6 +51,6 @@ it("paket: hesaplanan kalemin tutar alanı kalem adıyla adlandırılır", async
   await open();
   fireEvent.click(screen.getByRole("button", { name: "Paket Seç" }));
   await act(async () => { fireEvent.change(screen.getByLabelText("Masraf Paketi"), { target: { value: "P1" } }); });
-  expect(screen.getByLabelText("Tebligat Gideri tutarı")).toHaveValue(15);
+  expect(screen.getByLabelText("Tebligat Gideri tutarı")).toHaveValue("15");
   expect(unnamed()).toEqual([]);
 });

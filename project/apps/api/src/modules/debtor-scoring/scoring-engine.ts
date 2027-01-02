@@ -15,7 +15,8 @@ import {
  * - Polarite: yüksek skor = KÖTÜ. Skor 0-100'e clamp'lenir.
  * - Ağırlıklar (M1): FIN_RECOVERY 25 / ASSET_COVERAGE 25 / CASE_AGE 20 /
  *   STAGE_PROGRESS 15 / BEHAVIOR 15. LEGAL_DEADLINE v1'de 0 (daima DATA_GAP, M5).
- * - Eksik veri (M2): nötr puan (NEUTRALIZED) + dataGaps + warnings; confidence alanı YOK.
+ * - Borç hesaplanamadıysa skor ve bant null (S30-A); yanıltıcı orta puan verilmez.
+ * - Diğer eksik veri (M2): nötr puan (NEUTRALIZED) + dataGaps + warnings; confidence alanı YOK.
  * - Manuel etiket eksenleri (borçlu-düzeyi el etiketi, dosya-düzeyi el etiketi),
  *   operasyonel bildirim kuyruğu durumu ve dormant v4 motoru girdi DEĞİLDİR —
  *   ScoringInput kontratında bu alanlar bilinçli olarak tanımsızdır (statik guard kilitler).
@@ -29,7 +30,7 @@ import {
  * </remarks>
  */
 
-export const CALCULATION_VERSION = "dscan-v1.0";
+export const CALCULATION_VERSION = "dscan-v1.1";
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
@@ -59,18 +60,18 @@ export function calculateScore(input: ScoringInput): DebtorScoringResult {
   // ---------- FIN_RECOVERY (0-25): kanonik tahsilat ilerlemesi ----------
   {
     const { source, outstandingTotal, confirmedPaidTotal } = input.financial;
-    let points: number;
+    let points: number | null;
     let note: string | undefined;
 
     if (source === "NOT_AVAILABLE" || outstandingTotal === null || confirmedPaidTotal === null) {
-      points = 12; // NEUTRALIZED — orta puan (M2)
-      note = "Finansal girdi yok — nötr puan uygulandı";
+      points = null; // S30-A: hesaplanamayan borca puan verilmez
+      note = "Borç hesaplanamadı — puan üretilmedi";
       dataGaps.push({
         code: "FINANCIAL_INPUT_UNAVAILABLE",
         factorCode: "FIN_RECOVERY",
-        effect: "NEUTRALIZED",
+        effect: "EXCLUDED",
       });
-      warnings.push("FIN_RECOVERY nötr: kanonik finansal girdi sağlanamadı");
+      warnings.push("Skor hesaplanamadı: dosyanın borcu hesaplanamadı");
     } else {
       const totalDebt = confirmedPaidTotal + outstandingTotal;
       if (totalDebt <= 0) {
@@ -100,7 +101,7 @@ export function calculateScore(input: ScoringInput): DebtorScoringResult {
       rawInput: { source, outstandingTotal, confirmedPaidTotal },
       points,
       maxPoints: 25,
-      direction: points > 12 ? "RAISES" : points < 12 ? "LOWERS" : "NEUTRAL",
+      direction: points === null ? "NEUTRAL" : points > 12 ? "RAISES" : points < 12 ? "LOWERS" : "NEUTRAL",
       note,
     });
   }
@@ -265,11 +266,8 @@ export function calculateScore(input: ScoringInput): DebtorScoringResult {
   warnings.push("LEGAL_DEADLINE faktörü v1'de hesaplanmıyor (Legal Time Authority bekleniyor)");
 
   // ---------- Toplam ----------
-  const score = clampScore(
-    factors.reduce((sum, f) => sum + f.points, 0),
-    0,
-    100,
-  );
+  const known = factors.flatMap((f) => (f.points === null ? [] : [f.points]));
+  const score = known.length < factors.length ? null : clampScore(known.reduce((sum, points) => sum + points, 0), 0, 100);
 
   const inputProvenance: InputProvenance = {
     financial: input.financial.source,
@@ -280,7 +278,7 @@ export function calculateScore(input: ScoringInput): DebtorScoringResult {
 
   return {
     score,
-    scoreBand: resolveScoreBand(score),
+    scoreBand: score === null ? null : resolveScoreBand(score),
     calculationVersion: CALCULATION_VERSION,
     factorBreakdown: factors,
     inputProvenance,

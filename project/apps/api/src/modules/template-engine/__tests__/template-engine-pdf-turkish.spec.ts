@@ -12,10 +12,12 @@
  *
  * Kapsam dışı (ölçüm kaydında): sayfa görüntüsü, sütun taşması, geometri — bunlar PDF'i resme çevirip gözle / PyMuPDF ile ölçülür.
  */
+import * as AdmZip from 'adm-zip';
 import { createHash } from 'crypto';
 import { TemplateEngineService, type TemplateData } from '../template-engine.service';
 import { getTemplatePdfFonts, resetTemplatePdfFontsCacheForTest, TEMPLATE_PDF_FONT } from '../template-pdf-fonts';
 import { collectDefinitionText, extractPdfText, stripWhitespace } from './pdf-text-extract';
+import { sentetikOran } from './sentetik-oran';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const pdfmakeModule = require('pdfmake');
@@ -45,7 +47,7 @@ function baseData(overrides: Partial<TemplateData> = {}): TemplateData {
     }],
     claimItems,
     totals: { principal: 17000, interest: 1250.5, fees: 0, total: 18250.5, currency: 'TRY' },
-    interestInfo: { type: 'TICARI', rate: 24, description: 'Ticari faiz', variableRate: true },
+    interestInfo: { type: 'TICARI', rate: 24, description: 'YILLIK %24,00 (TİCARİ) değişen oranlarda', variableRate: true },
     caseType: 'GENEL_ICRA',
     subCategory: 'ILAMSIZ',
     executionPath: 'HACIZ',
@@ -85,7 +87,7 @@ function longData(): TemplateData {
 
 function buildService(data: TemplateData, prisma: Record<string, unknown> = {}) {
   const audit: any = { logAction: jest.fn(), log: jest.fn() };
-  const service = new TemplateEngineService(prisma as any, { getInterestRate: jest.fn().mockReturnValue(24) } as any, audit);
+  const service = new TemplateEngineService(prisma as any, sentetikOran(), audit);
   jest.spyOn((service as any).logger, 'log').mockImplementation(() => undefined);
   jest.spyOn(service as any, 'getCaseData').mockResolvedValue(data);
   return service;
@@ -207,7 +209,7 @@ describe('belge PDF — hukuki metin ve hesap DEĞİŞMEZ (belge tanımındaki m
     );
     expect(metin).toContain('17.000,00 TL Asıl Alacak (01.06.2026)');
     expect(metin).toContain('1.250,50 TL Işleyen faiz ve ödeme şekli (01.06.2026)');
-    expect(metin).toContain(': HACİZ');
+    expect(metin).toMatch(/^HACİZ$/m);
     expect(metin).toContain('Alacaklı veya Vekilinin İmzası');
   });
 
@@ -219,8 +221,8 @@ describe('belge PDF — hukuki metin ve hesap DEĞİŞMEZ (belge tanımındaki m
 
     expect(metin).toContain('1. Asıl Alacak: 17.000,00 TL');
     expect(metin).toContain('18.250,50 TL');
-    expect(metin).toContain('Yukarda yazili borcun ve takip giderlerinin isbu odeme emrinin tebliginden itibaren');
-    expect(metin).toContain('Teblig Tarihi: ....../....../..........');
+    expect(metin).toContain('İşbu ödeme emrinin tebliğinden itibaren 7 GÜN içinde yukarıda yazılı borcu ve takip masraflarını');
+    expect(metin).toContain('Tebliğ Tarihi: ....../....../..........');
   });
 });
 
@@ -286,7 +288,7 @@ describe('ödeme / icra emri — dinamik uzun satır SAYFA İÇİNDE kalır (geo
     // "DOSYA NO        : …" → ":" 16. sütunda (40 + 16 × 6 pt); imza bloğu 42. sütunda (40 + 42 × 6 = 292 pt)
     expect(x('DOS')).toBeCloseTo(40, 0); // pdfmake kerning'de "DOSY" + "A" böler
     expect(out.placed.filter((w) => w.text.startsWith(':')).every((w) => Math.abs(w.x - 136) < 0.6)).toBe(true);
-    expect(x('Icr')).toBeCloseTo(292, 0); // pdfmake "Icra" kelimesini kerning'de iki parçaya böler
+    expect(x('İmz')).toBeCloseTo(292, 0); // imza bloğu: "İmza - Mühür"; pdfmake kelimeyi kerning'de iki parçaya bölebilir
   });
 });
 
@@ -321,7 +323,7 @@ describe('büyük "Ğ" ve şablon varyantları (nafaka icra emri, kambiyo ödeme
 
     const out = extractPdfText(await service.generatePdfFromCase('case-1', 'icra-emri', 't1'));
 
-    expect(out.text).toContain('NAFAKAALACAGI');
+    expect(out.text).toContain('NAFAKAALACAĞI');
     expect(out.text).toBe(sourceText());
     expect(out.placed.filter((w) => w.text.trim() && (w.x < 39.4 || w.x1 > out.pageWidth - 39.4))).toEqual([]);
   });
@@ -331,7 +333,7 @@ describe('büyük "Ğ" ve şablon varyantları (nafaka icra emri, kambiyo ödeme
 
     const out = extractPdfText(await service.generatePdfFromCase('case-1', 'odeme-emri', 't1'));
 
-    expect(out.text).toContain('KAMBIYOSENETLERINEMAHSUSHACIZYOLU');
+    expect(out.text).toContain('KAMBİYOSENETLERİNEMAHSUSHACİZYOLU');
     expect(out.text).toBe(sourceText());
     expect(out.placed.filter((w) => w.text.trim() && (w.x < 39.4 || w.x1 > out.pageWidth - 39.4))).toEqual([]);
   });
@@ -392,5 +394,55 @@ describe('çıkarıcı kör değil — eski (standart Courier) yol aynı metni B
     );
     expect(sadeceAscii.text).toContain('Gökçe'); // ö ç WinAnsi'de: sağlam
     expect(sadeceAscii.text).not.toContain('Müşteri'); // ş WinAnsi'de değil: bozuk
+  });
+});
+
+describe('takip talebi — kısa tablo satırı sayfa sonunda bölünmez', () => {
+  /** n kısa kalem: 9. madde satırını sayfa sonunun her konumuna getirir. */
+  const sized = (n: number): TemplateData => {
+    const claimItems = Array.from({ length: n }, (_, i) => claimItem(i, 1000 + i, `Kalem ${i + 1}`));
+    return baseData({ claimItems, totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' } });
+  };
+  /** Bölünen uzun satırda iki hücrenin akış sırası karışır: eksik / fazla harf sıradan bağımsız ölçülür. */
+  const letters = (text: string): string => [...text].sort().join('');
+  const LABELS: Array<[string, string]> = [
+    ['2-Borçlunun', 'yerleşim yerindeki adresi:'], ['3-Takip', 'adı, soyadı ve yerleşim yerindeki adresleri:'], ['5-Taşınır', 'rehnedilenin ne olduğu:'],
+    ['6-Takip,', 'numarası ve özeti:'], ['7-Adî', 'ait takip talebi:'], ['9-Alacaklının', 'hangisini seçtiği:HACİZ'],
+  ];
+
+  it('her uzunlukta: kısa satırların başlığı ve değeri tek sayfada, metin eksiksiz, boş sayfa yok', async () => {
+    const split: string[] = [];
+    let moved = 0;
+    for (let n = 1; n <= 75; n += 1) {
+      const out = extractPdfText(await buildService(sized(n)).generatePdfFromCase('case-1', 'takip-talebi', 't1'));
+      expect(letters(out.text)).toBe(letters(sourceText()));
+      expect(out.pages.filter((page) => page.length === 0)).toEqual([]);
+      for (const [start, end] of LABELS) {
+        const first = out.pages.findIndex((page) => page.includes(stripWhitespace(start)));
+        const last = out.pages.findIndex((page, i) => i >= first && page.slice(i === first ? page.indexOf(stripWhitespace(start)) : 0).includes(stripWhitespace(end)));
+        if (first < 0 || first !== last) split.push(`${n} kalem: ${start}`);
+        if (first > 0) moved += 1;
+      }
+    }
+    expect(split).toEqual([]);
+    expect(moved).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('bir sayfadan uzun satır yine bölünür, içeriği eksilmez', async () => {
+    const out = extractPdfText(await buildService(sized(200)).generatePdfFromCase('case-1', 'takip-talebi', 't1'));
+    expect(letters(out.text)).toBe(letters(sourceText()));
+    expect(out.pages.filter((page) => /Kalem\d+/u.test(page)).length).toBeGreaterThan(2);
+    // Uzun satır kendi başladığı sayfayı boş bırakmaz
+    expect(out.pages[0]).toContain('Kalem1(');
+  });
+
+  it('Word: kısa satırlar bölünmez (cantSplit), uzun satırlar bölünebilir', async () => {
+    const rows = async (n: number): Promise<boolean[]> => {
+      const file = await buildService(sized(n)).generateWordFromCase('case-1', 'takip-talebi', 't1');
+      const xml = new AdmZip(file).readAsText('word/document.xml');
+      return xml.split('<w:tr>').slice(1).map((row) => /<w:cantSplit\s*\/>/u.test(row));
+    };
+    expect(await rows(2)).toEqual(Array(9).fill(true));
+    expect(await rows(60)).toEqual([true, true, true, false, true, true, true, false, true]);
   });
 });

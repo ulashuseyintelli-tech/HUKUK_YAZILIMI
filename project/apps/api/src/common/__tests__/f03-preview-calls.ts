@@ -12,7 +12,8 @@ const document = {
   debtors: [{ type: 'INDIVIDUAL', name: 'Sentetik Borçlu' }],
   claimItems: [{ type: 'PRINCIPAL', description: 'Asıl alacak', amount: 1000, currency: 'TRY' }],
   totals: { principal: 1000, interest: 0, fees: 0, total: 1000, currency: 'TRY' },
-  interestInfo: { type: 'YASAL', description: 'Yasal faiz', variableRate: true },
+  // Soru 6-A: faiz isteyen taslak doğrulanmış oran yokken üretilmez; önizlemenin sonuna kadar gitmesi için faiz istenmez.
+  interestInfo: { type: 'YASAL', description: '', variableRate: true, demanded: false },
   caseType: 'GENERAL_EXECUTION', subCategory: 'GENEL', executionPath: 'ILAMSIZ',
 };
 
@@ -23,7 +24,7 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
   return {
     'POST /case-instruments/chain/analyze': { body: { nodes: [{ role: 'DRAWER', party: { type: 'INDIVIDUAL', name: 'Sentetik' }, position: 0, provenance: manual }] } },
     'POST /cases/suggest-type': { body: { text: 'Sentetik çek metni' } },
-    'POST /claim-engine/calculate-penalty': { body: {} },
+    'POST /claim-engine/calculate-penalty': { body: { calculatorName: 'bad_check_compensation', principalAmount: 1000 } },
     'POST /claim-engine/classify': { body: { ocrText: 'Sentetik çek metni' }, status: 400 },
     'POST /claim-engine/generate-items': { body: {} },
     'POST /claim-engine/route': { body: {} },
@@ -45,7 +46,7 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
     'POST /debtors/check-duplicate': { body: { type: 'INDIVIDUAL', tckn: '10000000146' } },
     'POST /documents/templates/:code/preview': { path: `/documents/templates/${ids.code}/preview`, body: { ad: 'Sentetik' } },
     'POST /expense-requests/calculate-preview': { body: { principalAmount: 1000 } },
-    'POST /icrabot/v28/compute/:engineName': { path: '/icrabot/v28/compute/RecoverySimulator', body: { enforcementRank: 1 }, status: 200 },
+    'POST /icrabot/v28/compute/:engineName': { path: '/icrabot/v28/compute/SettlementCalculator', body: { totalDebt: 1000, riskScore: 60, debtorBehavior: 'NEUTRAL' }, status: 200 },
     'POST /interest-engine/preview': { body: { principalAmount: 1000, interestType: 'LEGAL_3095', startDate: '2026-01-01', endDate: '2026-02-01' }, status: 200 },
     'POST /limitation-engine/check': { body: { caseType: 'GENERAL_EXECUTION', startDate: '2026-01-01' } },
     'POST /limitation-engine/recommend': { body: { hasInstrument: true, instrumentType: 'CHECK', instrumentStartDate: '2026-01-01' } },
@@ -55,6 +56,8 @@ export function f03PreviewCalls(ids: PreviewIds): Record<string, { path?: string
     'POST /poa/check/valid-for-lawyers': { body: { clientId: ids.clientId, lawyerIds: [ids.lawyerId] } },
     ...Object.fromEntries(['haciz-tutanagi', 'icra-emri', 'odeme-emri', 'takip-talebi', 'takip-talebi/download',
       'takip-talebi/preview', 'takip-talebi/udf'].map((name) => [`POST /template-engine/${name}`, { body: document }])),
+    // YR-1: ekrandaki taslak ilam bilgisi taşımaz; icra emri taslağı belge üretmeden durur (yazma yine yok).
+    'POST /template-engine/icra-emri': { body: document, status: 400 },
     'POST /uyap/xml/validate': { body: { xml: '<exchangeData><dosyalar></dosyalar></exchangeData>' } },
     'POST /validation-gate/bank-claim-validation': { body: { mahiyetCode: 'BANKA' } },
   };

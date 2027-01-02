@@ -3,6 +3,17 @@
 import { useState, useEffect } from "react";
 import { X, Loader2, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { InterestTypeNotes } from "@/components/interest/InterestTypeNotes";
+import { interestTypeOptions, useInterestTypeCatalog } from "@/lib/interest-type-catalog";
+import {
+  buildUiInterestWriteIntent,
+  InterestSelectionError,
+  isApiInterestTypeCode,
+  isUserRateInterestType,
+  mapApiToUiInterestType,
+  type InterestTypeCode,
+} from "@/lib/interest-type-resolver";
+import { ATTORNEY_FEE_BASIS_LABELS, COMMISSION_BASIS_LABELS, type AttorneyFeeBasis } from "@/components/claim-item/claim-item-labels";
 import { recordCurrencyCode } from "@/lib/record-currency-display";
 import { caseClaimCurrencyMatches, CASE_CLAIM_CURRENCY_MESSAGE } from "@/lib/case-claim-currency";
 
@@ -32,13 +43,6 @@ export function dueTypeOptionsForMode(existingType?: string) {
   return DUE_TYPES;
 }
 
-const INTEREST_TYPES = [
-  { value: "YASAL", label: "Yasal Faiz (%24)" },
-  { value: "TICARI_DEGISEN", label: "Ticari Faiz - TCMB Avans (Değişken)" },
-  { value: "TICARI_SABIT", label: "Ticari Faiz - Sabit Oran" },
-  { value: "OZEL", label: "Özel Oran (Sözleşme)" },
-];
-
 /** Para birimi seçim alanında sabit duran seçenekler */
 const LISTED_CURRENCIES = ["TRY", "USD", "EUR", "GBP"];
 
@@ -58,7 +62,30 @@ export interface DueFormState {
   amount: string;
   dueDate: string;
   currency: string;
+  /** Formdaki faiz türü kodu; kayıtta karşılığı bulunamayan eski tür ham hâliyle kalır. */
   interestType: string;
+  /** Yalnız sabit oranlı türde: yıllık yüzde. */
+  interestRate: string;
+  /** Yalnız nafaka: satırın alacak kalemi olmadığından "faiz istenmiyor" kaydı satırda tutulur. */
+  noInterest?: boolean;
+  noInterestReason?: string;
+  /** Yalnız yeni vekâlet ücreti; boş = bilinmiyor (gönderilmez). */
+  attorneyFeeBasis?: "" | AttorneyFeeBasis;
+  commissionBasis?: "" | "KAMBIYO_SENEDI" | "DIGER";
+}
+
+/** Eski kayıtların tek kelimelik türü → form kodu. Karşılığı kesin olmayan tür (ör. TEMERRUT) çevrilmez. */
+const LEGACY_FORM_CODES: Record<string, string> = { YASAL: "YASAL", TICARI: "TICARI_DEGISEN", SABIT: "TICARI_SABIT" };
+
+function recordInterestType(due: any): string {
+  if (due.interestTypeCode) return isApiInterestTypeCode(due.interestTypeCode) ? mapApiToUiInterestType(due.interestTypeCode) : String(due.interestTypeCode);
+  return due.interestType ? (LEGACY_FORM_CODES[due.interestType] ?? due.interestType) : "";
+}
+
+/** Faiz seçiminin sunucuya giden alanları; seçim eksikse InterestSelectionError verir. */
+function dueInterestFields(form: DueFormState): Record<string, unknown> {
+  if (!form.interestType) throw new InterestSelectionError("Asıl alacağın faiz türünü seçin.");
+  return { ...buildUiInterestWriteIntent(form.interestType as InterestTypeCode, form.interestRate === "" ? null : Number(form.interestRate)) };
 }
 
 /** Düzenleme formunun kayıttan türetilen başlangıç değerleri (değişiklik tespitinin de ölçütü). */
@@ -69,7 +96,9 @@ export function dueFormFromRecord(due: any): DueFormState {
     amount: due.amount?.toString() || "",
     dueDate: due.dueDate ? new Date(due.dueDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
     currency: due.currency || "TRY",
-    interestType: due.interestType || "YASAL",
+    interestType: recordInterestType(due),
+    interestRate: due.interestRate == null ? "" : String(Number(due.interestRate)),
+    ...(due.type === "NAFAKA" ? { noInterest: due.accruesInterest === false } : {}),
   };
 }
 
@@ -87,7 +116,13 @@ export function buildDueUpdatePayload(initial: DueFormState, form: DueFormState)
   if (parseFloat(form.amount) !== parseFloat(initial.amount)) changes.amount = parseFloat(form.amount);
   if (form.dueDate !== initial.dueDate) changes.dueDate = form.dueDate;
   if (form.currency !== initial.currency) changes.currency = form.currency;
-  if (form.type === "PRINCIPAL" && form.interestType !== initial.interestType) changes.interestType = form.interestType;
+  if (form.type === "PRINCIPAL" && (form.interestType !== initial.interestType || (isUserRateInterestType(form.interestType) && form.interestRate !== initial.interestRate))) {
+    Object.assign(changes, dueInterestFields(form));
+  }
+  if (form.type === "NAFAKA" && Boolean(form.noInterest) !== Boolean(initial.noInterest)) {
+    if (form.noInterest) Object.assign(changes, { interestAccrualStatus: "NO_INTEREST", noInterestReason: form.noInterestReason?.trim(), interestTypeCode: null });
+    else changes.interestAccrualStatus = "UNKNOWN";
+  }
   return changes;
 }
 
@@ -134,8 +169,10 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
     amount: "",
     dueDate: new Date().toISOString().split("T")[0],
     currency: newDueCurrency,
-    interestType: "YASAL", // Default: Yasal Faiz
+    interestType: newDueCurrency === "TRY" ? "YASAL" : "",
+    interestRate: "",
   });
+  const faizTurleri = useInterestTypeCatalog();
   const availableDueTypes = dueTypeOptionsForMode(due?.type);
   // Dosyanın / kaydın para birimi sabit listede yoksa (ör. CHF) seçim alanına eklenir: alan ilk seçeneği gösterirken
   // form başka bir para birimi göndermesin, kullanıcı dosya para birimine geri dönebilsin.
@@ -155,7 +192,8 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
         amount: "",
         dueDate: new Date().toISOString().split("T")[0],
         currency: newDueCurrency,
-        interestType: "YASAL",
+        interestType: newDueCurrency === "TRY" ? "YASAL" : "", // yasal faiz dövize uygulanmaz; tür seçilir
+        interestRate: "",
       });
     }
   }, [due, isOpen, newDueCurrency]);
@@ -169,7 +207,16 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
     }
 
     // Düzenleme: yalnız değişen alanlar gider; hiçbir alan değişmediyse istek atılmaz.
-    const changes = due?.id ? buildDueUpdatePayload(dueFormFromRecord(due), form) : null;
+    let changes: Record<string, unknown> | null = null;
+    let interestFields: Record<string, unknown> = {};
+    try {
+      if (due?.id) changes = buildDueUpdatePayload(dueFormFromRecord(due), form);
+      else if (form.type === "PRINCIPAL") interestFields = dueInterestFields(form);
+    } catch (error) {
+      if (!(error instanceof InterestSelectionError)) throw error;
+      setBlockNotice(error.message);
+      return;
+    }
     if (changes && Object.keys(changes).length === 0) {
       onClose();
       return;
@@ -188,7 +235,12 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
               amount: parseFloat(form.amount),
               dueDate: form.dueDate,
               currency: form.currency,
-              interestType: form.type === 'PRINCIPAL' ? form.interestType : undefined,
+              ...(interestFields as any),
+              ...(form.type === 'VEKALET_UCRETI' && form.attorneyFeeBasis ? { attorneyFeeBasis: form.attorneyFeeBasis } : {}),
+              ...(form.type === 'KOMISYON' && form.commissionBasis ? { commissionBasis: form.commissionBasis } : {}),
+              ...(form.type === 'NAFAKA' && form.noInterest
+                ? { interestAccrualStatus: 'NO_INTEREST' as const, noInterestReason: form.noInterestReason?.trim() }
+                : {}),
             });
       const pending = dueApprovalNotice(result);
       if (pending) {
@@ -234,6 +286,9 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
   };
 
   if (!isOpen) return null;
+
+  /** Faiz istenmediği bu pencerede yeni bildiriliyor: gerekçe zorunludur. */
+  const declaresNoInterest = form.type === "NAFAKA" && Boolean(form.noInterest) && !(due?.id && dueFormFromRecord(due).noInterest);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -375,16 +430,100 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
                 onChange={(e) => setForm({ ...form, interestType: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
               >
-                {INTEREST_TYPES.map((t) => (
-                  <option key={t.value} value={t.value}>{t.label}</option>
+                <option value="">Seçiniz</option>
+                {interestTypeOptions(faizTurleri.katalog, form.currency, form.interestType).map((t) => (
+                  <option key={t.value} value={t.value} disabled={t.disabled}>{t.label}</option>
                 ))}
               </select>
-              <p className="text-[10px] text-gray-400 mt-1">
-                {form.interestType === 'YASAL' && 'Genel haciz takiplerinde varsayılan faiz türü'}
-                {form.interestType === 'TICARI_DEGISEN' && 'Çek/Senet takiplerinde ve ticari ilişkilerde kullanılır'}
-                {form.interestType === 'TICARI_SABIT' && 'Sözleşmede belirlenmiş sabit ticari faiz oranı'}
-                {form.interestType === 'OZEL' && 'Sözleşmede belirlenmiş özel faiz oranı'}
-              </p>
+              {isUserRateInterestType(form.interestType) && (
+                <label className="mt-2 flex items-center gap-2 text-xs text-gray-700">
+                  Yıllık oran (%)
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={form.interestRate}
+                    onChange={(e) => setForm({ ...form, interestRate: e.target.value })}
+                    className="w-28 rounded-lg border border-gray-300 px-2 py-1 text-sm"
+                  />
+                </label>
+              )}
+              <InterestTypeNotes katalog={faizTurleri.katalog} hata={faizTurleri.hata} onYenile={faizTurleri.yenile} secili={[form.interestType]} currency={form.currency} />
+            </div>
+          )}
+
+          {/* S24: faiz varsayılanını sunucu yazar; burada yalnız sonucu ve ilam ayrımı gösterilir */}
+          {!due?.id && form.type === 'VEKALET_UCRETI' && (
+            <div>
+              <label htmlFor="due-attorney-fee-basis" className="block text-xs font-medium text-gray-700 mb-1">Vekâlet ücretinin kaynağı</label>
+              <select
+                id="due-attorney-fee-basis"
+                value={form.attorneyFeeBasis ?? ""}
+                onChange={(e) => setForm({ ...form, attorneyFeeBasis: e.target.value as "" | AttorneyFeeBasis })}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              >
+                <option value="">{ATTORNEY_FEE_BASIS_LABELS.UNKNOWN}</option>
+                <option value="ENFORCEMENT_TARIFF">{ATTORNEY_FEE_BASIS_LABELS.ENFORCEMENT_TARIFF}</option>
+                <option value="JUDGMENT_AWARDED">{ATTORNEY_FEE_BASIS_LABELS.JUDGMENT_AWARDED}</option>
+              </select>
+            </div>
+          )}
+          {!due?.id && form.type === 'KOMISYON' && (
+            <div>
+              <label htmlFor="due-commission-basis" className="block text-xs font-medium text-gray-700 mb-1">Komisyonun dayanağı</label>
+              <select
+                id="due-commission-basis"
+                required
+                value={form.commissionBasis ?? ""}
+                onChange={(e) => setForm({ ...form, commissionBasis: e.target.value as "" | "KAMBIYO_SENEDI" | "DIGER" })}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              >
+                <option value="">Seçin</option>
+                <option value="KAMBIYO_SENEDI">{COMMISSION_BASIS_LABELS.KAMBIYO_SENEDI}</option>
+                <option value="DIGER">{COMMISSION_BASIS_LABELS.DIGER}</option>
+              </select>
+            </div>
+          )}
+          {!due?.id && ['EXPENSE', 'HARC', 'VEKALET_UCRETI'].includes(form.type) && (
+            <p data-testid="due-buro-tercihi" className="text-[11px] text-gray-600 leading-snug">
+              {form.attorneyFeeBasis === 'JUDGMENT_AWARDED' && form.type === 'VEKALET_UCRETI'
+                ? "İlamda hükmedilen vekâlet ücreti faizsiz sayılmaz; kalem eklenince faizini Alacak Kalemleri panelinde belirleyin."
+                : `Büro tercihi: bu kalem faizsiz gelir. Kanun hükmü değildir; faiz istenecekse kalem eklenince Alacak Kalemleri panelinden değiştirin.${
+                    form.type === 'VEKALET_UCRETI' ? " İlamlı takipte kaynak seçilmezse faiz belirlenmemiş kalır." : ""}`}
+            </p>
+          )}
+
+          {/* Nafaka: satırın alacak kalemi yoktur; faiz istenmediği burada kaydedilir (owner kararı 27.12.2026, soru 69-A) */}
+          {form.type === 'NAFAKA' && (
+            <div className="space-y-2">
+              <div>
+                <label htmlFor="due-interest-status" className="block text-xs font-medium text-gray-700 mb-1">Faiz durumu</label>
+                <select
+                  id="due-interest-status"
+                  value={form.noInterest ? "NO_INTEREST" : "UNKNOWN"}
+                  onChange={(e) => setForm({ ...form, noInterest: e.target.value === "NO_INTEREST" })}
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                >
+                  <option value="UNKNOWN">Faiz isteniyor ya da henüz belirlenmedi</option>
+                  <option value="NO_INTEREST">Faiz istenmiyor</option>
+                </select>
+                <p className="text-[10px] text-gray-500 mt-1">
+                  {form.noInterest ? "Takip talebi bu satır için faiz istemez." : "Takip talebinde bu satır için faiz istendiği kabul edilir."}
+                </p>
+              </div>
+              {declaresNoInterest && (
+                <div>
+                  <label htmlFor="due-no-interest-reason" className="block text-xs font-medium text-gray-700 mb-1">Faiz istenmeme gerekçesi *</label>
+                  <input
+                    id="due-no-interest-reason"
+                    type="text"
+                    required
+                    value={form.noInterestReason ?? ""}
+                    onChange={(e) => setForm({ ...form, noInterestReason: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -398,7 +537,7 @@ export function DueModal({ isOpen, onClose, caseId, due, onSuccess, defaultCurre
             </button>
             <button
               type="submit"
-              disabled={loading || !form.amount}
+              disabled={loading || !form.amount || (declaresNoInterest && !form.noInterestReason?.trim())}
               className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2"
             >
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}

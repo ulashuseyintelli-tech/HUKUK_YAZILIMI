@@ -86,7 +86,7 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
       uq[k] = (await db.uyapQuery.create({ data: { tenantId, caseDebtorId: cd[k], queryType: "SGK", queryCode: "AB", requestedBy: userOf(k), errorMessage: mark("UYAP", k) } as never })).id;
       il[k] = (await db.institutionLetter.create({ data: { tenantId, caseDebtorId: cd[k], institution: "SGK", letterType: "ADRES", subject: mark("YAZI", k), body: "x" } as never })).id;
       aq[k] = (await db.assetQuery.create({ data: { tenantId, caseDebtorId: cd[k], queryType: "VEHICLE", requestedBy: userOf(k), errorMessage: mark("MALV", k) } as never })).id;
-      tp[k] = (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd[k], type: "BANKA", name: mark("UCUNCU", k), address: "x", ihbarname89_1_date: past, ihbarname89_1_status: "GONDERILDI" } as never })).id;
+      tp[k] = (await db.thirdParty.create({ data: { tenantId, caseDebtorId: cd[k], type: "BANKA", name: mark("UCUNCU", k), address: "x", ihbarname89_1_date: past, ihbarname89_1_served_on: past, ihbarname89_1_status: "TEBLIG_EDILDI" } as never })).id;
       await db.externalCase.create({ data: { tenantId, caseDebtorId: cd[k], externalOffice: "Ankara 1. İcra", externalCaseNo: mark("DIS", k), counterpartyName: "x", claimAmount: 10 } as never });
       await db.addressTask.create({ data: { tenantId, caseId: w.c[k], debtorId: d[k], taskType: "DOC_EXTRACT_DEBTOR_ADDRESSES", status: "WAITING_EXTERNAL", dueAt: past, title: mark("ADRGOREV", k) } as never });
       await db.addressAuditLog.create({ data: { tenantId, caseId: w.c[k], debtorId: d[k], action: "NOTE", showInNotes: true, noteText: mark("ADRNOT", k) } as never });
@@ -304,15 +304,15 @@ describeDb("F02 P3 tarama S4 — borçlu tarafı dosyaya bağlı okumalar (gerç
     const DEBTOR_NOT_FOUND = { statusCode: 404, message: "Borçlu bulunamadı", error: "Not Found" };
     const ADDRESS_NOT_FOUND = { statusCode: 404, message: "Adres bulunamadı", error: "Not Found" };
 
-    it("GET debtors/:id — görünen dosyası olmayana 404; kartta dosya borçlusu satırları ve dosyalı iletişimler yalnız görünen dosyalardan", async () => {
+    it("GET debtors/:id — görünen dosyası olmayana 404; kartta dosya borçlusu satırları yalnız görünen dosyalardan, ileti metni hiç yok (R06d 35/a)", async () => {
       for (const actor of actorsUnderTest()) {
         if (!seen(actor).length) { await expectDebtorHidden(actor, `/debtors/${shared.debtor}`); continue; }
         const res = await http.get(actor, `/debtors/${shared.debtor}`);
         expect([res.status, res.body.name]).toEqual([200, mark("ORTAK", "borclu")]);
         expect((res.body.caseDebtors as Array<{ case: { fileNumber: string } }>).map((x) => x.case.fileNumber).sort()).toEqual(seen(actor).map((k) => w.fileNo(k as K)).sort());
-        expect(has(res, "ORTAK-ILETISIM", "dosyasiz")).toBe(true); // dosyasız kayıt değişmez
+        expect(res.body).not.toHaveProperty("communications"); // iletinin tek okuma yolu GET debtors/:debtorId/communications
+        for (const k of ["dosyasiz", ...SHARED_CASES]) expect([actor, k, has(res, "ORTAK-ILETISIM", k)]).toEqual([actor, k, false]);
         for (const k of SHARED_CASES) {
-          expect([actor, k, has(res, "ORTAK-ILETISIM", k)]).toEqual([actor, k, seen(actor).includes(k)]);
           if (!seen(actor).includes(k)) for (const leak of [w.fileNo(k), w.c[k], shared.cd[k]]) expect(text(res)).not.toContain(leak);
         }
       }

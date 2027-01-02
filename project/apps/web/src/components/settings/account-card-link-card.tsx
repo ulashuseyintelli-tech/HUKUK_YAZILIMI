@@ -14,7 +14,7 @@ import { api, type AccountCardLinkResult, type UnlinkedAccountRow } from "@/lib/
 
 export const ACCOUNT_CARD_LINK_TEXT = {
   title: "Giriş Hesabı Bağlama",
-  hint: "Mevcut kartsız giriş hesabını bu kişi kartına bağlar (yalnız ADMIN). Hesabın ad, soyad, rol ve parolası değişmez; e-posta gönderilmez.",
+  hint: "Mevcut kartsız giriş hesabını bu kişi kartına bağlar (yalnız ADMIN). Hesabın ad, soyad, rol ve parolası değişmez; e-posta gönderilmez. Kartta geçerli TCKN yazılıysa bağlamayı yalnız büronun mali yetki sahibi yapabilir.",
   linked: "Bu karta bağlı bir giriş hesabı var.",
   empty: "Bağlanabilecek kartsız aktif hesap yok.",
   readyTrue: "Bağlandı. Kartta geçerli TCKN var: kişi kimliği kanıtı hazır.",

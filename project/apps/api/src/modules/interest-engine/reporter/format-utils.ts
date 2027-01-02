@@ -50,6 +50,7 @@ export function formatDate(isoDate: string): string {
 export function formatDateLong(isoDate: string): string {
   const date = new Date(isoDate + 'T00:00:00+03:00');
   return date.toLocaleDateString('tr-TR', {
+    timeZone: 'Europe/Istanbul',
     day: 'numeric',
     month: 'long',
     year: 'numeric',

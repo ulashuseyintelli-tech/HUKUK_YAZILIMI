@@ -1,7 +1,8 @@
-import { Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, UseInterceptors, StreamableFile } from '@nestjs/common';
+import { applyDecorators, Controller, Get, Post, Body, Param, UseGuards, Res, Query, ForbiddenException, Optional, UseInterceptors, StreamableFile } from '@nestjs/common';
 import { Response } from 'express';
-import { IsString, IsOptional, IsArray, IsObject, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsArray, IsObject, ValidateIf, ValidateNested, IsNumber, IsBoolean, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsIsoCalendarDay } from '../../common/calendar-day.validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -9,11 +10,23 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING } from './verified-interest-rate';
+import { PATH_WARNING_HEADER, PathWarningInterceptor } from './path-warning.interceptor';
+import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
+import { IsClaimDescriptionLength } from '../claim-item/claim-description.validator';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
 
+/** Belgeye basılan gün: boş değeri belgenin kendi kuralı karşılar; dolu değer takvimde olan bir gün olmalı, saatli gün Türkiye gününe iner. */
+/// <remarks>Çağrıldığı yerler: GenerateTakipTalebiDto.filingDate, ClaimItemDto günleri, SourceDocumentDto.date.</remarks>
+const PrintedDay = () => applyDecorators(ValidateIf((_, value) => value !== ''), IsIsoCalendarDay());
+
 // Nested DTO'lar
+/** Taslağın dosya adına giren takip numarası: yanıt başlığının taşıyamadığı karakter (kontrol karakteri, ş, ğ, ı) isteği düşürmesin. */
+/// <remarks>Çağrıldığı yerler: TemplateEngineController taslak metin, PDF, Word ve XML indirme uçları.</remarks>
+const draftFileLabel = (fileNumber?: string): string => (fileNumber || 'belge').replace(/[^\x20-\x7e\xa0-\xff]|["\\]/g, '_');
+
 class ExecutionOfficeDto {
   @IsString()
   name: string;
@@ -99,6 +112,9 @@ class LawyerDto {
   iban?: string;
 }
 
+/** Virgülle ayrılmış kimlik listesi; boşsa verilmemiş sayılır. Çağrıldığı yerler: dava ve suç duyurusu dilekçesi uçları. */
+const idList = (value?: string): string[] => String(value ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+
 class DebtorDto {
   @IsString()
   type: string;
@@ -139,6 +155,7 @@ class ClaimItemDto {
   @IsString()
   type: string;
 
+  @IsClaimDescriptionLength()
   @IsString()
   description: string;
 
@@ -149,8 +166,17 @@ class ClaimItemDto {
   currency: string;
 
   @IsOptional()
-  @IsString()
+  @PrintedDay()
   dueDate?: string;
+
+  /** İşlemiş faiz satırının dönemi; öteki satırlarda kullanılmaz. */
+  @IsOptional()
+  @PrintedDay()
+  interestStartDate?: string;
+
+  @IsOptional()
+  @PrintedDay()
+  interestEndDate?: string;
 }
 
 class TotalsDto {
@@ -174,15 +200,24 @@ class InterestInfoDto {
   @IsString()
   type: string;
 
+  /** Yalnız sabit oranlı türde, kullanıcının yazdığı yıllık yüzde. */
   @IsOptional()
   @IsNumber()
   rate?: number;
 
+  /** Eski istemciler gönderir; yok sayılır (metni ve değişen oranı sunucu yazar). */
+  @IsOptional()
   @IsString()
-  description: string;
+  description?: string;
 
+  @IsOptional()
   @IsBoolean()
-  variableRate: boolean;
+  variableRate?: boolean;
+
+  /** Yalnız açıkça `false` ise faiz istenmiyor sayılır (soru 6-A). Oran ve açıklama sunucuda belirlenir. */
+  @IsOptional()
+  @IsBoolean()
+  demanded?: boolean;
 }
 
 class SourceDocumentDto {
@@ -194,7 +229,7 @@ class SourceDocumentDto {
   number?: string;
 
   @IsOptional()
-  @IsString()
+  @PrintedDay()
   date?: string;
 
   @IsOptional()
@@ -208,10 +243,16 @@ class SourceDocumentDto {
 
 // Ana DTO
 export class GenerateTakipTalebiDto {
+  /** Soru 33 (A): kayıtlı müvekkilin tam numarası için seçilen dosya. Yalnız bu dosyanın görevlisi görür; seçilmezse numara yazılmaz. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  identityCaseId?: string;
+
   @IsString()
   fileNumber: string;
 
-  @IsString()
+  @PrintedDay()
   filingDate: string;
 
   @IsObject()
@@ -274,7 +315,7 @@ export class GenerateTakipTalebiDto {
 
 // F02-D-2 dilim 2 (owner "Burada başla" 30.10.2026): VIEWER dosyadan belge artifact ÜRETEMEZ (`cases/:caseId/documents/:format` —
 // artifact kaydı + denetim izi = yazma). Ölçülen boşluk: yalnız JWT; TemplateEngineService rol sormuyor. JSON gövdesinden üreten 10 POST
-// (metin / önizleme / indirme / PDF / Word / UDF / XML) DB okumaz-yazmaz, denetim izi yazmaz, dış çağrı yapmaz → `@AllowViewerReadOnlyPost`
+// (metin / önizleme / indirme / PDF / Word / UDF / XML) yazmaz; faiz oranını büronun tablosundan OKUR, denetim izi yazmaz, dış çağrı yapmaz → `@AllowViewerReadOnlyPost`
 // (kaynaktan doğrulandı; statik bekçi template-engine-viewer-read-only-posts.static.spec.ts). Kapalı kural OWN-13 §51 / AK-1a / B4-B6
 // `ViewerWriteDenyGuard` (JwtAuthGuard'dan SONRA). Okuma uçları (GET; dosyadan üretim/indirme dahil) DEĞİŞMEZ.
 @Controller('template-engine')
@@ -291,10 +332,21 @@ export class TemplateEngineController {
   /**
    * Takip Talebi (Örnek 1) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi')
-  generateTakipTalebi(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
-    return this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async generateTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<GeneratedDocument> {
+    return this.draftText(dto, tenantId, userId);
+  }
+
+  /** Taslağın metin biçimi: elle yazılan numara denetlenir, not metnin başına yazılır. */
+  private async draftText(dto: GenerateTakipTalebiDto, tenantId: string, userId: string): Promise<GeneratedDocument> {
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'takip-talebi', 'TEXT'), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
+    return this.templateEngineService.withIdentityNotice(this.templateEngineService.generateTakipTalebi(data), data);
   }
 
   /**
@@ -305,6 +357,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateTakipTalebiFromCase() → GET /template-engine/takip-talebi/case/:caseId (case bazlı takip talebi üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('takip-talebi/case/:caseId')
   async generateTakipTalebiFromCase(
     @Param('caseId') caseId: string,
@@ -317,10 +370,14 @@ export class TemplateEngineController {
   /**
    * Takip Talebi önizleme - HTML formatında
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/preview')
-  previewTakipTalebi(@Body() dto: GenerateTakipTalebiDto): { html: string } {
-    const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async previewTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<{ html: string }> {
+    const doc = await this.draftText(dto, tenantId, userId);
     // Text'i HTML'e çevir (basit dönüşüm)
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
@@ -333,17 +390,22 @@ export class TemplateEngineController {
   /**
    * Takip Talebi indir - Text dosyası olarak
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/download')
-  downloadTakipTalebi(@Body() dto: GenerateTakipTalebiDto, @Res({ passthrough: true }) res: Response): StreamableFile {
-    const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async downloadTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const doc = await this.draftText(dto, tenantId, userId);
     const content = Buffer.from(doc.content, 'utf8');
 
     // İçerik kullanıcı girdisi taşır: yalnız ek dosya olarak iner, tarayıcı türü HTML sanamaz.
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return new StreamableFile(content, {
       type: 'text/plain; charset=utf-8',
-      disposition: `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.txt"`,
+      disposition: `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.txt"`,
       length: content.length,
     });
   }
@@ -359,10 +421,11 @@ export class TemplateEngineController {
   /**
    * Ödeme Emri (Örnek 7) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // yazma / denetim izi / dış çağrı yok; yalnız faiz oranı okunur (template-engine.service.ts, statik bekçi)
   @Post('odeme-emri')
-  generateOdemeEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
-    return this.templateEngineService.generateOdemeEmri(dto as TemplateData);
+  async generateOdemeEmri(@Body() dto: GenerateTakipTalebiDto, @CurrentUser('tenantId') tenantId: string): Promise<GeneratedDocument> {
+    assertClientDraftRequirements(dto, 'odeme-emri');
+    return this.templateEngineService.generateOdemeEmri(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'odeme-emri'));
   }
 
   /**
@@ -373,21 +436,24 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateOdemeEmriFromCase() → GET /template-engine/odeme-emri/case/:caseId (case bazlı ödeme emri üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('odeme-emri/case/:caseId')
   async generateOdemeEmriFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateOdemeEmriFromCase(caseId, tenantId);
+    return this.templateEngineService.generateOdemeEmriFromCase(caseId, tenantId, userId);
   }
 
   /**
    * İcra Emri (Örnek 4-5) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // yazma / denetim izi / dış çağrı yok; yalnız faiz oranı okunur (template-engine.service.ts, statik bekçi)
   @Post('icra-emri')
-  generateIcraEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
-    return this.templateEngineService.generateIcraEmri(dto as TemplateData);
+  async generateIcraEmri(@Body() dto: GenerateTakipTalebiDto, @CurrentUser('tenantId') tenantId: string): Promise<GeneratedDocument> {
+    assertClientDraftRequirements(dto, 'icra-emri');
+    return this.templateEngineService.generateIcraEmri(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'icra-emri'));
   }
 
   /**
@@ -402,8 +468,9 @@ export class TemplateEngineController {
   async generateIcraEmriFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateIcraEmriFromCase(caseId, tenantId);
+    return this.templateEngineService.generateIcraEmriFromCase(caseId, tenantId, userId);
   }
 
   /**
@@ -430,11 +497,13 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
     @Res() res: Response,
   ): Promise<void> {
-    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'PDF' });
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'PDF', caseId: dto.identityCaseId });
     const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.pdf"`);
     res.send(pdfBuffer);
   }
 
@@ -446,6 +515,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadPdfFromCase() → GET /template-engine/case/:caseId/pdf (case bazlı PDF indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/pdf')
   async downloadPdfFromCase(
     @Param('caseId') caseId: string,
@@ -477,11 +547,13 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
-    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'WORD' });
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId), { tenantId, userId, format: 'WORD', caseId: dto.identityCaseId });
     const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.docx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.docx"`);
     res.send(wordBuffer);
   }
 
@@ -493,6 +565,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadWordFromCase() → GET /template-engine/case/:caseId/word (case bazlı Word indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/word')
   async downloadWordFromCase(
     @Param('caseId') caseId: string,
@@ -515,10 +588,17 @@ export class TemplateEngineController {
   /**
    * Takip Talebi UDF oluştur - JSON data ile (UYAP'a gönderim için)
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; faiz oranı yalnız okunur; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/udf')
-  generateTakipTalebiUdf(@Body() dto: GenerateTakipTalebiDto): UdfDocument {
-    return this.templateEngineService.generateTakipTalebiUdf(dto as TemplateData);
+  async generateTakipTalebiUdf(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<UdfDocument> {
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'takip-talebi', 'UDF'), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
+    return this.templateEngineService.generateTakipTalebiUdf(data);
   }
 
   /**
@@ -529,6 +609,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateUdfFromCase() → GET /template-engine/case/:caseId/udf (case bazlı UDF üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/udf')
   async generateUdfFromCase(
     @Param('caseId') caseId: string,
@@ -540,26 +621,22 @@ export class TemplateEngineController {
   }
 
   /**
-   * UDF dosyası indir - Case ID ile
+   * UDF dosyası - Case ID ile; dosya verilmez, neden söylenir (bkz. refuseUdfFile)
    */
   /// <remarks>
   /// Çağrıldığı yerler:
   /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (case bazlı UDF indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/udf/download')
   async downloadUdfFromCase(
     @Param('caseId') caseId: string,
     @Query('type') documentType: 'takip-talebi' | 'odeme-emri' | 'icra-emri' = 'takip-talebi',
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
-  ): Promise<void> {
-    const udfDocument = await this.templateEngineService.generateUdfFromCase(caseId, documentType, tenantId, userId);
-    
-    res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="${documentType}-${caseId}.udf"`);
-    res.send(JSON.stringify(udfDocument, null, 2));
+  ): Promise<never> {
+    return this.templateEngineService.refuseUdfFile(caseId, documentType, tenantId, userId);
   }
 
   // ============================================
@@ -577,11 +654,13 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
     @Res() res: Response,
   ): Promise<void> {
-    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'XML' });
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    // Oran ÖNCE çözülür: bulunamazsa belge durur ve numaraya erişim izi yazılmaz
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.resolveDraftInterest(dto as TemplateData, tenantId, 'takip-talebi', 'XML'), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${dto.fileNumber || 'belge'}.xml"`);
+    res.setHeader('Content-Disposition', `attachment; filename="takip-talebi-${draftFileLabel(dto.fileNumber)}.xml"`);
     res.send(xmlContent);
   }
 
@@ -593,6 +672,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadXmlFromCase() → GET /template-engine/case/:caseId/xml (case bazlı XML indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/xml')
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
@@ -625,8 +705,9 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
+    @Query('instrumentId') instrumentId?: string,
   ): Promise<GeneratedDocument> {
-    return this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
+    return this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId, 'TEXT', instrumentId);
   }
 
   /**
@@ -642,14 +723,15 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-  ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
+    @Query('instrumentId') instrumentId?: string,
+  ): Promise<{ html: string; warnings?: string[] }> {
+    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId, 'TEXT', instrumentId);
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
       </div>
     `;
-    return { html };
+    return { html, ...(doc.warnings ? { warnings: doc.warnings } : {}) };
   }
 
   /**
@@ -665,9 +747,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('instrumentId') instrumentId?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId);
+    const wordBuffer = await this.templateEngineService.generateKarsiliksizCekSikayetWord(caseId, tenantId, userId, instrumentId);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.docx"`);
@@ -687,9 +770,10 @@ export class TemplateEngineController {
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('instrumentId') instrumentId?: string,
   ): Promise<void> {
-    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId);
+    const doc = await this.templateEngineService.generateKarsiliksizCekSikayetFromCase(caseId, tenantId, userId, 'TEXT', instrumentId);
     
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="karsiliksiz-cek-sikayet-${caseId}.txt"`);
@@ -712,8 +796,9 @@ export class TemplateEngineController {
   async generateItirazinIptaliFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ title: string; content: string }> {
-    return this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId);
+    return this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
   }
 
   /**
@@ -728,8 +813,9 @@ export class TemplateEngineController {
   async previewItirazinIptali(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateItirazinIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -750,9 +836,10 @@ export class TemplateEngineController {
   async downloadItirazinIptaliWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateItirazinIptaliWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateItirazinIptaliWord(caseId, tenantId, idList(caseDebtorIds));
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="itirazin-iptali-${caseId}.docx"`);
@@ -775,8 +862,9 @@ export class TemplateEngineController {
   async generateTasarrufunIptaliFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ title: string; content: string }> {
-    return this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId);
+    return this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
   }
 
   /**
@@ -791,8 +879,9 @@ export class TemplateEngineController {
   async previewTasarrufunIptali(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateTasarrufunIptaliFromCase(caseId, tenantId, idList(caseDebtorIds));
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -813,9 +902,10 @@ export class TemplateEngineController {
   async downloadTasarrufunIptaliWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateTasarrufunIptaliWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateTasarrufunIptaliWord(caseId, tenantId, idList(caseDebtorIds));
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="tasarrufun-iptali-${caseId}.docx"`);
@@ -838,8 +928,9 @@ export class TemplateEngineController {
   async generateDolandiricilikFromCase(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ title: string; content: string }> {
-    return this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId);
+    return this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId, idList(caseDebtorIds));
   }
 
   /**
@@ -854,8 +945,9 @@ export class TemplateEngineController {
   async previewDolandiricilik(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<{ html: string }> {
-    const doc = await this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId);
+    const doc = await this.templateEngineService.generateDolandiricilikSucDuyurusuFromCase(caseId, tenantId, idList(caseDebtorIds));
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
         ${doc.content.replace(/\n/g, '<br>')}
@@ -876,9 +968,10 @@ export class TemplateEngineController {
   async downloadDolandiricilikWord(
     @Param('caseId') caseId: string,
     @CurrentUser('tenantId') tenantId: string,
-    @Res() res: Response
+    @Res() res: Response,
+    @Query('caseDebtorIds') caseDebtorIds?: string,
   ): Promise<void> {
-    const wordBuffer = await this.templateEngineService.generateDolandiricilikSucDuyurusuWord(caseId, tenantId);
+    const wordBuffer = await this.templateEngineService.generateDolandiricilikSucDuyurusuWord(caseId, tenantId, idList(caseDebtorIds));
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="dolandiricilik-suc-duyurusu-${caseId}.docx"`);
@@ -901,6 +994,7 @@ export class TemplateEngineController {
   // düzeyindeki kimlik + VIEWER yazım reddinden SONRA, render / dosya yazımı / DocumentArtifact + denetim kaydından ÖNCE çalışır;
   // kapsam dışı istek kalıcı çıktı üretmez (404). Tek başına belge üretme yetkisi VERMEZ.
   @UseGuards(CaseViewScopeGuard)
+  @UseInterceptors(PathWarningInterceptor)
   @Post('cases/:caseId/documents/:format')
   async generateDocumentFromCase(
     @Param('caseId') caseId: string,
@@ -922,7 +1016,8 @@ export class TemplateEngineController {
     // K3-L Faz 2: şablonun dayandığı takip yolu seçimi sessiz bırakılmaz (yalnız ASCII kodlar)
     if (result.selection) {
       res.setHeader('X-Takip-Yolu-Secimi', `${result.selection.kind};basis=${result.selection.basis};explicit=${result.selection.explicit}`);
-      if (result.selection.warnings.length > 0) res.setHeader('X-Takip-Yolu-Uyari', result.selection.warnings.join(','));
+      const warnings = [res.getHeader(PATH_WARNING_HEADER), ...result.selection.warnings].filter(Boolean); // önce konan uyarı ezilmez
+      if (warnings.length > 0) res.setHeader(PATH_WARNING_HEADER, warnings.join(','));
     }
     
     const mimeTypes: Record<string, string> = {
@@ -986,6 +1081,7 @@ export class TemplateEngineController {
     }
     
     res.setHeader('Content-Type', result.mimeType);
+    if (result.interestUnverified) res.setHeader(INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING); // soru 56-A
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
     res.send(result.buffer);
   }

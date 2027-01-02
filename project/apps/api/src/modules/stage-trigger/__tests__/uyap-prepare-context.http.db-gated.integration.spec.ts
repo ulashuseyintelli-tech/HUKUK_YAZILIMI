@@ -13,7 +13,9 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
@@ -21,6 +23,9 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { UyapModule } from '../../uyap/uyap.module';
 import { StageTriggerModule } from '../stage-trigger.module';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * UYAP gönderim hazırlığı — büro / kullanıcı bağlamı ve GERÇEK ret gerekçesi. GERÇEK HTTP + disposable PostgreSQL.
@@ -64,7 +69,7 @@ class DbUserIdentityGuard implements CanActivate {
 }
 
 const REASON = {
-  unpaidTotal: '1 adet ödenmemiş masraf talebi var. Toplam: 1431.10 TL',
+  unpaidTotal: '1 adet ödenmemiş masraf talebi var. Toplam: 1400.56 TL',
   engineExpense: 'Ödenmemiş masraf talebi var. UYAP işlemi yapılamaz.',
   poa: 'UYAP işlemi için vekaletname gerekli.',
   outage: 'UYAP sistemi geçici olarak devre dışı. Gönderim yapılamaz.',
@@ -127,11 +132,14 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
     await prisma.lawyer.create({data:{tenantId,userId:advanceUserId,name:'Synthetic',surname:'Advance',lawyerRank:'PARTNER'}});
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `b-${suffix}@example.test`, name: 'b', surname: 'UPC', role: 'ADMIN' } })).id;
     const office = await prisma.office.create({ data: { tenantId, name: 'UPC Bürosu' } });
+    await sentetikOranSatirlari(prisma, tenantId); // masraf matrahındaki işlemiş faiz oranı
     lawyerUserId = (await prisma.user.create({ data: { tenantId, email: `av-${suffix}@example.test`, name: 'av', surname: 'UPC', role: 'USER' } })).id;
     const lawyerId = (await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: lawyerUserId, name: 'av', surname: 'UPC', lawyerRank: 'LAWYER' } })).id;
     noPoaLawyerUserId = (await prisma.user.create({ data: { tenantId, email: `av2-${suffix}@example.test`, name: 'av2', surname: 'UPC', role: 'USER' } })).id;
     await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: noPoaLawyerUserId, name: 'av2', surname: 'UPC', lawyerRank: 'LAWYER' } });
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UPC müvekkil', displayName: 'UPC müvekkil' } })).id;
+    // Soru 17-B: masraf kapısını ve avansı okuyan / yazan üç kişi; vekaleti olmayan avukata izin verilmez.
+    for (const userId of [adminId, advanceUserId, lawyerUserId]) await grantClientFinance(prisma, tenantId, userId, clientId);
     // Yalnız avukat 1'in yürürlükte, GENEL kapsamlı vekaleti var
     const poa = await prisma.clientPowerOfAttorney.create({ data: { tenantId, clientId, dateIssued: new Date('2026-01-10'), status: 'ACTIVE', isActive: true, isLimited: false, scopeType: 'GENEL' } });
     await prisma.poaLawyer.create({ data: { tenantId, poaId: poa.id, lawyerId, isPrimary: true } });
@@ -168,6 +176,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
       await prisma.expenseBlockReason.deleteMany({ where: { tenantId: id } });
       await prisma.uyapRequestLog.deleteMany({ where: { tenantId: id } });
       await prisma.auditLog.deleteMany({ where: { tenantId: id } });
+      await sentetikOranSil(prisma, [id]);
       await prisma.tenant.delete({ where: { id } }); // hata YUTULMAZ: temizlik gerçekten silmiyorsa test kırılır
     }
     expect(await prisma.tenant.count({ where: { id: { in: [tenantId, otherTenantId] } } })).toBe(0); // temizlik kanıtı
@@ -202,7 +211,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
   const settleOpening = (caseId: string, data: Record<string, unknown>) => prisma.expenseRequest.updateMany({ where: { tenantId, caseId }, data: data as never });
   const openPaidCase = async (label: string) => {
     const caseId = await openCase(label);
-    await settleOpening(caseId, { status: 'PAID', paidTotal: 1431.1 });
+    await settleOpening(caseId, { status: 'PAID', paidTotal: 1400.56 });
     return caseId;
   };
 
@@ -299,8 +308,8 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
 
       expect(prepared.body).toEqual({
         action: 'OPEN_EXPENSE_MODAL',
-        blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: avans kaydı yok',
-        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 957,90 TL', packageCode: 'UYAP_PRE' },
+        blockReason: 'Yetersiz bakiye. Gerekli: 1.352,00 TL, Mevcut: avans kaydı yok',
+        suggestion: { title: 'UYAP Öncesi / Takip Açılış Masrafları için masraf gerekiyor', description: 'Toplam: 1.352,00 TL', packageCode: 'UYAP_PRE' },
       });
       expect(prepared.body.blockReason).not.toContain('Mevcut: 0');
       expect(await sideEffectsOf(caseId)).toEqual(before); // okuma satır oluşturmaz
@@ -312,13 +321,13 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
       const credit = (amount: number) => as(advanceUserId).post(`/cases/${caseId}/balance/credit`, { amount, currency: 'TRY', source: 'manual', description: 'masraf avansı' });
 
       expect((await credit(100)).status).toBe(201);
-      expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 957,90 TL, Mevcut: 100,00 TL' });
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: 'Yetersiz bakiye. Gerekli: 1.352,00 TL, Mevcut: 100,00 TL' });
 
-      expect((await credit(900)).status).toBe(201);
+      expect((await credit(1300)).status).toBe(201);
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (1.000,00 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (1.400,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
       });
     });
   });
@@ -460,7 +469,7 @@ describeWithDisposableDb('UYAP hazırlığı — büro / kullanıcı bağlamı v
     it('ret ve hazır yollarında UYAP isteği, muhasebe, bakiye, bildirim ya da yeni masraf kaydı YAZILMAZ (karar günlüğü hariç)', async () => {
       const unpaidId = await openCase('yan-etki-ret');
       const readyId = await openPaidCase('yan-etki-hazir');
-      const credited = await as(advanceUserId).post(`/cases/${readyId}/balance/credit`, { amount: 1000, currency: 'TRY', source: 'manual', description: 'masraf avansı' });
+      const credited = await as(advanceUserId).post(`/cases/${readyId}/balance/credit`, { amount: 1400, currency: 'TRY', source: 'manual', description: 'masraf avansı' });
       expect(credited.status).toBe(201);
       const beforeUnpaid = await sideEffectsOf(unpaidId);
       const beforeReady = await sideEffectsOf(readyId);

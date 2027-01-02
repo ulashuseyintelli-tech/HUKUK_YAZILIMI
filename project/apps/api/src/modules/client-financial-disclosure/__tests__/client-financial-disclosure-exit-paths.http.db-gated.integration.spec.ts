@@ -25,6 +25,8 @@ import {
 import { CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS } from '../client-financial-disclosure-publication.contract';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 R03 PR-3 — ÇIKIŞ YOLLARI (tercih 1, 2, 3). GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -235,6 +237,11 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
     const l = (userId: string, tenant: string, rank: string) => `('lw-${userId}','${tenant}','${userId}','L','${rank}','${rank}'::"LawyerRank",false,now())`;
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ${l(uP1, tA, 'PARTNER')}, ${l(uP2, tA, 'PARTNER')}, ${l(uL, tA, 'LAWYER')}, ${l(uViewer, tA, 'PARTNER')}, ${l(uForeign, tB, 'PARTNER')}`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2, uL, uViewer]);
+    // Owner kararı 27.12.2026: mali bilgi gören herkese müvekkil izni (soru 17-B), onaylayan iki kişiye mali yetki (soru 51-B) açıkça verilir.
+    for (const id of [uReq, uP1, uP2, uL, uViewer]) await grantClientFinance(prisma, tA, id, clA);
+    await appointFinanceManager(prisma, tA, uP1);
+    await appointSecondFinanceApprover(prisma, tA, uP2);
   });
 
   afterAll(async () => {
@@ -252,6 +259,8 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
     await sql(`DELETE FROM "ClientContact" WHERE "clientId" = '${clA}'`);
     await sql(`DELETE FROM "ClientPortalUser" WHERE id = '${puA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);
@@ -1246,5 +1255,53 @@ describeDb('F09 R03 PR-3 — çıkış yolları: gerekçeli iptal ve yeni bildir
       expect(await rootOf(id)).toEqual(before);
       expect(await prisma.clientFinancialDisclosureLine.count({ where: { tenantId: tA, disclosureVersion: { disclosureId: before.root.id } } })).toBe(2);
     }, { wrap });
+  });
+
+  describe('S34 (A) — iki onaydan en az birini stajyer olmayan etkin avukat vermiş olmalı', () => {
+    const rank = (ids: string[], lawyerRank: 'INTERN' | 'PARTNER') =>
+      prisma.lawyer.updateMany({ where: { userId: { in: ids } }, data: { lawyerRank, canApproveOfficeActions: lawyerRank === 'INTERN' } });
+    let original: Array<{ id: string; lawyerRank: any; canApproveOfficeActions: boolean }>;
+    beforeAll(async () => {
+      original = await prisma.lawyer.findMany({ where: { userId: { in: [uP1, uP2] } }, select: { id: true, lawyerRank: true, canApproveOfficeActions: true } });
+    });
+    afterEach(async () => {
+      for (const { id, ...data } of original) await prisma.lawyer.update({ where: { id }, data });
+    });
+
+    it('L1 iki onaylayan da stajyerse içerik onayı verilmez; yayın yapılamaz, e-posta gitmez', async () => {
+      await withHttp(OK, async (ctx) => {
+        await rank([uP1, uP2], 'INTERN');
+        const { id } = await advance(ctx, 'l1', 'CONTENT_APPROVAL_PENDING');
+        await post(ctx.http, id, 'complete-content-approval', uP2).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_APPROVAL_LAWYER_REQUIRED'));
+        await post(ctx.http, id, 'publish', uP1).expect(409);
+        expect((await persisted(id)).version).toMatchObject({ status: 'CONTENT_APPROVAL_PENDING', contentApprovedById: null });
+        expect(providerCalls).toHaveLength(0);
+      });
+    });
+
+    it('L2 onaylardan sonra ikisi de stajyere düşürülürse gönderim ve yayın 403 alır; neden ekrana gider, yayın düğmesi çıkmaz', async () => {
+      await withHttp(OK, async (ctx) => {
+        const { id } = await advance(ctx, 'l2', 'CONTENT_APPROVED');
+        await rank([uP1, uP2], 'INTERN');
+        await post(ctx.http, id, 'publish', uP1).expect(403)
+          .expect((r) => expect(r.body.code).toBe('DISCLOSURE_PUBLICATION_LAWYER_REQUIRED'));
+        expect(providerCalls).toHaveLength(0);
+        expect((await persisted(id)).version.publishedAt).toBeNull();
+        await detail(ctx.http, id).expect(200).expect((r) => {
+          expect(r.body.approvalLawyerMissing).toBe(true);
+          expect(r.body.actions).toMatchObject({ canPublish: false, canCancel: true });
+        });
+      });
+    });
+
+    it.each([['ofis', 'l3', () => uP1], ['içerik', 'l4', () => uP2]] as const)('L3 yalnız %s onayını veren stajyerse öteki avukatın onayı yeter; bildirim yayımlanır', async (_name, key, intern) => {
+      await withHttp(OK, async (ctx) => {
+        await rank([intern()], 'INTERN');
+        const id = await published(ctx, key);
+        await detail(ctx.http, id).expect(200).expect((r) => expect(r.body).not.toHaveProperty('approvalLawyerMissing'));
+        expect(providerCalls).toHaveLength(1);
+      });
+    });
   });
 });

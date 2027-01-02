@@ -24,6 +24,11 @@ function compareClaimId(a: ClaimWithInterest, b: ClaimWithInterest): number {
   return a.claim.id < b.claim.id ? -1 : a.claim.id > b.claim.id ? 1 : 0;
 }
 
+/** Vadesi yazılı olmayan faizsiz kalem en sonda gelir: kovadaki başlangıç günü vade değildir. */
+function interestFreeRank(item: ClaimWithInterest): number {
+  return isInterestFree(item.claim) && !item.claim.priorityDate ? 1 : 0;
+}
+
 export enum ClaimPriorityRule {
   OLDEST_DUE_FIRST = 'OLDEST_DUE_FIRST',
   HIGHEST_RATE_FIRST = 'HIGHEST_RATE_FIRST',
@@ -44,6 +49,17 @@ export interface ClaimWithInterest {
 // ═══════════════════════════════════════════════════════════════════════════
 // CLAIM PRIORITY SERVICE
 // ═══════════════════════════════════════════════════════════════════════════
+
+/** Eski borç önce kuralının baktığı gün: yazılı vade, yoksa faizin asıl başlangıcı. */
+const dueOf = (claim: ClaimBucket): string => claim.priorityDate || claim.ibrazTarihi || claim.startDate;
+const isInterestFree = (claim: ClaimBucket): boolean => claim.nonAccruing === 'NO_INTEREST_DECLARED' || claim.nonAccruing === 'NO_INTEREST_BASIS';
+
+/**
+ * TBK 102'nin baktığı vade; bilinmiyorsa null.
+ *
+ * <remarks>Çağrıldığı yerler: AllocationEngineService.allocateSinglePayment(), CaseBalanceService.computeCaseBalance().</remarks>
+ */
+export const legalDueOf = (claim: ClaimBucket): string | null => (isInterestFree(claim) && !claim.priorityDate ? null : dueOf(claim));
 
 @Injectable()
 export class ClaimPriorityService {
@@ -82,8 +98,11 @@ export class ClaimPriorityService {
    */
   sortByOldestDueFirst(claims: ClaimWithInterest[]): ClaimWithInterest[] {
     return claims.sort((a, b) => {
-      const dateA = a.claim.ibrazTarihi || a.claim.startDate;
-      const dateB = b.claim.ibrazTarihi || b.claim.startDate;
+      const rankCompare = interestFreeRank(a) - interestFreeRank(b);
+      if (rankCompare !== 0) return rankCompare;
+
+      const dateA = dueOf(a.claim);
+      const dateB = dueOf(b.claim);
       
       // Primary: startDate ascending
       const dateCompare = dateA.localeCompare(dateB);
@@ -107,8 +126,8 @@ export class ClaimPriorityService {
       if (Math.abs(rateCompare) > 0.0001) return rateCompare;
       
       // Secondary: startDate ascending (older first for same rate)
-      const dateA = a.claim.ibrazTarihi || a.claim.startDate;
-      const dateB = b.claim.ibrazTarihi || b.claim.startDate;
+      const dateA = dueOf(a.claim);
+      const dateB = dueOf(b.claim);
       const dateCompare = dateA.localeCompare(dateB);
       if (dateCompare !== 0) return dateCompare;
 
@@ -129,8 +148,8 @@ export class ClaimPriorityService {
       if (priorityCompare !== 0) return priorityCompare;
       
       // Secondary: startDate ascending
-      const dateA = a.claim.ibrazTarihi || a.claim.startDate;
-      const dateB = b.claim.ibrazTarihi || b.claim.startDate;
+      const dateA = dueOf(a.claim);
+      const dateB = dueOf(b.claim);
       const dateCompare = dateA.localeCompare(dateB);
       if (dateCompare !== 0) return dateCompare;
 

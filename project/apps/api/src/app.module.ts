@@ -39,6 +39,7 @@ import { OfficeApprovalExecutorModule } from "./modules/office-approval/office-a
 import { StaffModule } from "./modules/staff/staff.module";
 import { ClientNotificationModule } from "./modules/client-notification/client-notification.module";
 import { WorkScopePermissionModule } from "./modules/work-scope-permission/work-scope-permission.module"; // F02-B-1: görev/masraf büro geneli görünüm izinleri (PermissionGrant)
+import { OwnerConfirmationModule } from "./modules/owner-confirmation/owner-confirmation.module";
 import { GreetingModule } from "./modules/greeting/greeting.module";
 import { EscalationModule } from "./modules/escalation/escalation.module";
 import { ExportImportModule } from "./modules/export-import/export-import.module";
@@ -70,6 +71,7 @@ import { CaseInstrumentModule } from "./modules/case-instrument/case-instrument.
 import { CaseLeaseModule } from "./modules/case-lease/case-lease.module";
 import { CaseJudgmentModule } from "./modules/case-judgment/case-judgment.module";
 import { CaseCollateralModule } from "./modules/case-collateral/case-collateral.module";
+import { CaseSecurityDepositModule } from "./modules/case-security-deposit/case-security-deposit.module";
 import { ESignModule } from "./modules/esign/esign.module";
 import { BankModule } from "./modules/bank/bank.module";
 import { SummaryEngineModule } from "./modules/summary-engine/summary-engine.module";
@@ -112,7 +114,9 @@ import { MetricsAggregatorModule } from "./modules/metrics-aggregator/metrics-ag
 import { MetricsRegistryModule } from "./modules/metrics-registry/metrics-registry.module";
 import { HttpMetricsMiddleware } from "./modules/metrics-registry/http-metrics.middleware";
 import { RequestIdMiddleware } from "./common/request-id.middleware";
+import { StorableTextMiddleware } from "./common/storable-text.middleware";
 import { F03ProfileModule } from "./common/f03-profile.module";
+import { SchemaStartupCheck } from "./common/schema-startup-check";
 // TODO: IcrabotModule geçici olarak devre dışı - Prisma client regenerate gerekli
 // import { IcrabotModule } from "./modules/icrabot/icrabot.module";
 
@@ -209,6 +213,7 @@ function getConditionalImports(): Type<unknown>[] {
     ClientNotificationModule,
     WorkScopePermissionModule, // F02-B-1 (owner 29–30.10.2026): grant/revoke ürün yolu; liste kapsamını genişletmez (ayrı dilim)
     GreetingModule,
+    OwnerConfirmationModule, // S35-A / S36: takvim onayı ve hukukçu incelemesi
     EscalationModule,
     ExportImportModule,
     PoaModule,
@@ -235,6 +240,7 @@ function getConditionalImports(): Type<unknown>[] {
     CaseLeaseModule,
     CaseJudgmentModule,
     CaseCollateralModule,
+    CaseSecurityDepositModule,
     ESignModule,
     BankModule,
     SummaryEngineModule,
@@ -275,11 +281,12 @@ function getConditionalImports(): Type<unknown>[] {
     // Conditional imports (Sprint 2F)
     ...getConditionalImports(),
   ],
+  providers: [SchemaStartupCheck], // migration'ı eksik veritabanıyla açılmaz
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     // PR-2a: RequestIdMiddleware ÖNCE çalışır → x-request-id tüm downstream (metrics + ExceptionFilter)
     // tarafından görülür.
-    consumer.apply(RequestIdMiddleware, HttpMetricsMiddleware).forRoutes('*');
+    consumer.apply(RequestIdMiddleware, HttpMetricsMiddleware, StorableTextMiddleware).forRoutes('*');
   }
 }

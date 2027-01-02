@@ -9,10 +9,11 @@ import {
   type OfficeDisclosureDetail,
   type OfficeDisclosureSummary,
 } from '@/lib/api/client-financial-disclosure';
+import { ClientFinanceScopeNote } from '@/components/scope/ClientFinanceScopeNote';
 import type { DisclosureCommandOutcome } from './disclosure-command-outcome';
 import { DisclosureCorrectionPanel } from './DisclosureCorrectionPanel';
 import { DISCLOSURE_ACCEPTED_CLIENT_INACTIVE_TEXT, DISCLOSURE_CLIENT_INACTIVE_TEXT } from './disclosure-client-inactive';
-import { DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from './disclosure-same-person-approval';
+import { DISCLOSURE_FINANCE_AUTHORITY_TEXT, DISCLOSURE_IDENTITY_UNPROVEN_TEXT, DISCLOSURE_LAWYER_REQUIRED_TEXT, DISCLOSURE_SAME_PERSON_APPROVAL_TEXT } from './disclosure-same-person-approval';
 import { DisclosureCancelPanel } from './DisclosureCancelPanel';
 import { DisclosureSendClosurePanel } from './DisclosureSendClosurePanel';
 import { readDisclosureSendClosure } from './disclosure-send-closure';
@@ -101,6 +102,7 @@ function DisclosureList({
       <h2 className="flex items-center gap-2 text-base font-semibold">
         <FileText className="h-4 w-4" aria-hidden /> Finansal bildirimler
       </h2>
+      <ClientFinanceScopeNote className="mt-1" />
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
@@ -221,6 +223,7 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
   ) : listed.length === 0 ? (
     <Card className="p-4">
       <h2 className="font-semibold">Finansal bildirimler</h2>
+      <ClientFinanceScopeNote className="mt-1" />
       <p className="mt-2 text-sm text-gray-500">Bu müvekkil için finansal bildirim bulunmuyor.</p>
     </Card>
   ) : null;
@@ -286,6 +289,27 @@ export function FinancialDisclosureWorkspace({ clientId }: { clientId: string })
         <p role="alert" data-testid="financial-disclosure-same-person"
           className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
           {DISCLOSURE_SAME_PERSON_APPROVAL_TEXT}
+        </p>
+      ) : null}
+
+      {detail.isSuccess && detail.data.approvalIdentityUnproven === true ? (
+        <p role="alert" data-testid="financial-disclosure-identity-unproven"
+          className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          {DISCLOSURE_IDENTITY_UNPROVEN_TEXT}
+        </p>
+      ) : null}
+
+      {detail.isSuccess && detail.data.approvalLawyerMissing === true ? (
+        <p role="alert" data-testid="financial-disclosure-lawyer-required"
+          className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          {DISCLOSURE_LAWYER_REQUIRED_TEXT}
+        </p>
+      ) : null}
+
+      {detail.isSuccess && detail.data.financeAuthorityBlock ? (
+        <p role="alert" data-testid="financial-disclosure-finance-authority"
+          className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          {DISCLOSURE_FINANCE_AUTHORITY_TEXT[detail.data.financeAuthorityBlock]}
         </p>
       ) : null}
 

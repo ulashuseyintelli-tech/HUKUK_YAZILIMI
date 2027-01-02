@@ -14,9 +14,10 @@ import { isValidTckn } from './identity-validation.util';
  * BİLİNEN SINIR (F02 karar listesi K-A1): kartsız hesabın aday kümesi BOŞTUR → kartsız talep eden ile aynı
  * kişinin kartlı hesabı ayrı kişi gibi görünür. Bu yüklem kimlik kanıtı ÜRETMEZ; mevcut kanıtı tüketir.
  * FINAL R03 / B03-b: genel onay motoru bu boşluğu artık KULLANMAZ — tek kanıtlı kişi anahtarı olmayan tarafın talebi
- * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı). Sınır yalnız kendi karar yolu
- * olan akışlarda sürer (K-30; k30-unlinked-second-account spec'i ölçer): mali bildirim onayı (bayrak
- * `OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED` kapalıyken), masraf dağıtım kararı ve görev kontrolü (bayraktan bağımsız).
+ * karara kapalıdır (`findUnresolvedApprovalParties`; ekranın kullandığı kuralla aynı).
+ * R06 / S34 ve B2: kendi karar yolu olan akışlar da (mali bildirim onayı ve gönderimi, masraf dağıtım kararı, masraf
+ * e-postası, görev kontrolü, hukuki saklamanın kaldırılması) aynı kanıtı BAYRAKTAN BAĞIMSIZ ister (k30 spec'i ölçer).
+ * Kodla çözülemeyen kalan: bir kişinin iki kartına iki FARKLI geçerli TCKN yazılırsa iki ayrı kişi görünür.
  *
  * Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
  */
@@ -79,6 +80,44 @@ export function isUsableApproverCard<T extends { tenantId?: string | null; isAct
   return !!card && card.isActive !== false && (!card.tenantId || card.tenantId === tenantId);
 }
 
+/** Karttaki değerin onayda kişiyi belirleyen hâli; geçersiz ya da boş değer kimlik değildir. */
+export const approvalIdentityKey = (tckn: string | null | undefined): string | null =>
+  isValidTckn(tckn) ? String(tckn).replace(/\D/g, '') : null;
+
+/** Hesaba bağlı kartta KANITLI bir kimliğin değiştiğini ya da silindiğini yazan denetim eylemi (hedef: hesap). */
+export const APPROVAL_IDENTITY_REPLACED = 'APPROVAL_IDENTITY_REPLACED';
+
+/**
+ * Talep açıldıktan sonra kanıtlı kimliği değişen taraf var mı. Kişi ayrılığı kararın verildiği andaki karttan okunur; arada değişen
+ * kimlik iki hesabı ayrı kişi gibi gösterebilir. İlk kez doldurulan kimlik değişiklik sayılmaz (B03-b: talep kart tamamlanınca açılır).
+ *
+ * <remarks>Çağrıldığı yer: OfficeApprovalService.authorizeDecisionInTx (yalnız onay; ret açıktır).</remarks>
+ */
+export async function hasReplacedApprovalIdentity(
+  db: Pick<Prisma.TransactionClient, 'auditLog'>, tenantId: string, userIds: readonly string[], since: Date,
+): Promise<boolean> {
+  return !!(await db.auditLog.findFirst({
+    where: { tenantId, action: APPROVAL_IDENTITY_REPLACED, entityType: 'USER', entityId: { in: [...userIds] }, createdAt: { gte: since } },
+    select: { id: true },
+  }));
+}
+
+/**
+ * Toplu okuma: hesapların kanıtlı kimliğinin son değiştiği an. `hasReplacedApprovalIdentity` ile aynı izi ve sınırı (>=) kullanır.
+ *
+ * <remarks>Çağrıldığı yer: readApprovalAvailability (onay kutusu; yalnız bilgi, karar kendi işleminde yeniden bakar).</remarks>
+ */
+export async function readReplacedApprovalIdentities(
+  db: Pick<Prisma.TransactionClient, 'auditLog'>, tenantId: string, since: Date,
+): Promise<(userId: string, requestedAt: Date) => boolean> {
+  const rows = await db.auditLog.findMany({
+    where: { tenantId, action: APPROVAL_IDENTITY_REPLACED, entityType: 'USER', createdAt: { gte: since } },
+    select: { entityId: true, createdAt: true }, orderBy: { createdAt: 'asc' },
+  });
+  const last = new Map(rows.map((row) => [row.entityId, row.createdAt]));
+  return (userId, requestedAt) => (last.get(userId)?.getTime() ?? -Infinity) >= requestedAt.getTime();
+}
+
 /** Aynı hesap ya da aynı tenant'ta geçerli TCKN kesişimi → aynı kişi. */
 export async function isSameApprovalIdentity(
   db: ApprovalIdentityDb,
@@ -112,7 +151,8 @@ export const APPROVAL_IDENTITY_UNPROVEN = 'APPROVAL_IDENTITY_UNPROVEN';
  * Öz-onaya DUYARLI türler (owner karar listesi K-A1-sınır): COLLECTION_VOID, FINANCIAL_CASE_CLOSE,
  * CLAIM_ITEM_HIGH_IMPACT_CHANGE ve FD onayı. Değerler enum/sabitlerle BİREBİR aynıdır (saf spec drift'i yakalar);
  * policy-engine ya da collection modülüne import bağımlılığı bilinçli olarak kurulmaz.
- * B03-b'den sonra genel onay motoru kanıtı türden ve bayraktan BAĞIMSIZ ister; bayrak yalnız FD onayını etkiler.
+ * B03-b'den sonra genel onay motoru, R06 / S34'ten sonra FD onayı da kanıtı bayraktan BAĞIMSIZ ister; bayrağı okuyan
+ * karar yolu kalmamıştır (yalnız yetki kapsamı raporunda gösterilir).
  */
 export const APPROVAL_IDENTITY_PROOF_SENSITIVE_ACTION_CODES: ReadonlySet<string> = new Set([
   'COLLECTION_VOID',
@@ -149,8 +189,8 @@ export async function findUnprovenApprovalIdentities(
 }
 
 /**
- * FINAL R03 / B03-b (owner kararı B: "karar okumaya hizalanır") — genel onay motorunda TEK kanıtlı kişi anahtarı olmayan
- * taraflar. Bayraktan ve işlem türünden BAĞIMSIZDIR; kural ekranın kullandığıyla aynıdır (`provenApprovalPersonKey`).
+ * FINAL R03 / B03-b (owner kararı B: "karar okumaya hizalanır"), R06 / S34 — çift onaylı yollarda TEK kanıtlı kişi anahtarı
+ * olmayan taraflar. Bayraktan ve işlem türünden BAĞIMSIZDIR; kural ekranın kullandığıyla aynıdır (`provenApprovalPersonKey`).
  * Çağıran boş olmayan sonucu 403'e çevirir: talep açık kalır, kart bağlanınca kendiliğinden karara açılır.
  * Sorgular SIRALIDIR (interaktif transaction istemcisi).
  */
@@ -186,13 +226,14 @@ const PARTY_LABEL: Record<ApprovalIdentityParty, string> = {
 export function approvalIdentityUnprovenMessage(unproven: ReadonlyArray<ApprovalIdentityParty>): string {
   const who = unproven.map((p) => PARTY_LABEL[p]).join(' ve ');
   return `Kişi kimliği kanıtlanamadı: ${who} kişi kartı ya da kartında tek ve geçerli TCKN yok. `
-    + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun, sonra yeniden deneyin.';
+    + 'ADMIN hesabıyla Büro Ayarları ekranında giriş hesabına kart bağlayın ve TCKN alanını doldurun (mali yetki sahibi tanımlıysa '
+    + 'TCKN yazılı kartı o bağlar, TCKN alanını o doldurur), sonra yeniden deneyin.';
 }
 
-/** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. */
-export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId: string, related: Set<string>) {
+/** Toplu okuma için kişi bağı. Kimlik değerleri bu fonksiyon dışına verilmez. `staffApproverId`: ikinci mali yetkili personel (S2); yalnız istenirse sayılır. */
+export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId: string, related: Set<string>, staffApproverId: string | null = null) {
   const users = await db.user.findMany({
-    where: { tenantId, OR: [{ id: { in: [...related] } }, { isActive: true, lawyer: { tenantId, isActive: true } }] },
+    where: { tenantId, OR: [{ id: { in: [...related, ...(staffApproverId ? [staffApproverId] : [])] } }, { isActive: true, lawyer: { tenantId, isActive: true } }] },
     select: {
       id: true, tenantId: true, role: true, isActive: true,
       lawyer: { select: { tenantId: true, isActive: true, tckn: true, lawyerRank: true, canApproveOfficeActions: true } },
@@ -202,6 +243,7 @@ export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId:
   const identities = new Map(users.map(user => [user.id, provenApprovalPersonKey(user, tenantId)]));
   const candidates = users.filter(u => u.isActive && u.tenantId === tenantId && !u.staffMember &&
     u.lawyer?.tenantId === tenantId && u.lawyer.isActive && identities.get(u.id));
+  const staffApprover = users.filter(u => u.id === staffApproverId && u.isActive && identities.get(u.id));
 
   const persons = new Map([...new Set(identities.values())].map((key, index) => [key, index]));
   return {
@@ -213,11 +255,11 @@ export async function readApprovalPeople(db: Prisma.TransactionClient, tenantId:
     proven(userId: string) {
       return !!identities.get(userId);
     },
-    independent(requesterId: string, excludedId?: string) {
+    independent(requesterId: string, excludedId?: string, withStaffApprover = false) {
       const requester = identities.get(requesterId);
       const excluded = excludedId && identities.get(excludedId);
       if (!requester || (excludedId && !excluded)) return [];
-      return candidates.flatMap(u => {
+      return [...candidates, ...(withStaffApprover ? staffApprover : [])].flatMap(u => {
         const key = identities.get(u.id);
         if (!key || key === requester || key === excluded) return [];
         const { id, role, isActive, tenantId, lawyer } = u;

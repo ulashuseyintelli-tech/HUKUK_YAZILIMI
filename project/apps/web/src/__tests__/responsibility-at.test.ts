@@ -27,7 +27,7 @@ describe("WP-1d-4a responsibility-at helpers", () => {
   });
 
   it("(confidence label) üç düzey + bilinmeyen", () => {
-    expect(confidenceLabel("EVENT_CONFIRMED")).toBe("Audit kaydıyla doğrulandı");
+    expect(confidenceLabel("EVENT_CONFIRMED")).toBe("Değişiklik kaydıyla doğrulandı");
     expect(confidenceLabel("INFERRED_FROM_SNAPSHOT")).toBe("Mevcut kayıttan çıkarıldı");
     expect(confidenceLabel("UNKNOWN_BEFORE_HORIZON")).toBe("Bu tarih için kesin kayıt yok");
     expect(confidenceLabel(null)).toBe("—");
@@ -35,10 +35,14 @@ describe("WP-1d-4a responsibility-at helpers", () => {
   });
 
   it("(confidence tooltip) açıklama metinleri dürüst (kesinlik iddiası yok)", () => {
-    expect(confidenceTooltip("EVENT_CONFIRMED")).toContain("AuditLog event stream");
-    expect(confidenceTooltip("INFERRED_FROM_SNAPSHOT")).toContain("mevcut kayıt/snapshot");
-    expect(confidenceTooltip("UNKNOWN_BEFORE_HORIZON")).toContain("enstrümantasyon");
+    expect(confidenceTooltip("EVENT_CONFIRMED")).toContain("sorumluluk değişikliği kaydından");
+    expect(confidenceTooltip("INFERRED_FROM_SNAPSHOT")).toContain("dosyadaki bugünkü kayıttan");
+    expect(confidenceTooltip("UNKNOWN_BEFORE_HORIZON")).toContain("kayıt tutulmaya başlanmadan önce");
     expect(confidenceTooltip(null)).toBe("");
+    // D09-8: kullanıcıya giden metin teknik sözcük taşımaz
+    for (const level of ["EVENT_CONFIRMED", "INFERRED_FROM_SNAPSHOT", "UNKNOWN_BEFORE_HORIZON"]) {
+      expect(`${confidenceLabel(level)} ${confidenceTooltip(level)}`).not.toMatch(/audit|event|snapshot|stream|enstrüman/i);
+    }
   });
 
   it("(badge) güven düzeyine göre ton; bilinmeyen → nötr", () => {

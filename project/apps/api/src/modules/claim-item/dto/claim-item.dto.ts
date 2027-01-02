@@ -1,10 +1,13 @@
+import { CommissionBasis } from '../commission-basis';
 import {
   IsString,
   IsOptional,
+  IsInt,
   IsNumber,
+  Min,
   IsEnum,
   IsBoolean,
-  IsDateString,
+  IsIn,
   IsArray,
   ValidateNested,
 } from 'class-validator';
@@ -12,7 +15,12 @@ import { Type } from 'class-transformer';
 import { InterestTypeCode } from '@prisma/client';
 import type { ClaimSummaryCurrencyStatus, ClaimSummaryTotals } from '../claim-summary-currency';
 import { AttorneyFeeBasis } from '../attorney-fee-basis';
-import { IsClaimDescription } from '../claim-description.validator';
+import { CLAIM_RATE_KINDS, type ClaimRateKind } from '../../interest-engine/calc-prep/claim-rate-records';
+import { CONTRACT_RATE_KINDS, INTEREST_CHOICES, type ContractRateKind, type InterestChoiceCode } from '../../interest-engine/calc-prep/interest-choice';
+import { TTK1530_BASES, TTK1530_SUBJECTS } from '../../interest-engine/calc-prep/ttk1530-terms';
+import { IsIsoCalendarDay } from '../../../common/calendar-day.validator';
+import { IsKurusAmount } from '../claim-amount.validator';
+import { IsClaimDescription, IsClaimDescriptionLength } from '../claim-description.validator';
 
 export { AttorneyFeeBasis };
 
@@ -99,6 +107,7 @@ export class CreateClaimItemDto {
   @IsEnum(ClaimItemType)
   itemType: ClaimItemType;
 
+  @IsKurusAmount()
   @IsNumber()
   amount: number;
 
@@ -127,19 +136,19 @@ export class CreateClaimItemDto {
   interestRate?: number | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   interestStartDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   interestEndDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   dueDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   issueDate?: string;
 
   @IsOptional()
@@ -155,11 +164,17 @@ export class CreateClaimItemDto {
   @IsEnum(AttorneyFeeBasis)
   attorneyFeeBasis?: AttorneyFeeBasis | null;
 
+  // Komisyonun hukuki dayanağı (S25). Yalnız EXPENSE; NULL = bilinmiyor. Değişikliği onaya gider.
+  @IsOptional()
+  @IsEnum(CommissionBasis)
+  commissionBasis?: CommissionBasis | null;
+
   @IsOptional()
   @IsString()
   noInterestReason?: string;
 
   @IsClaimDescription()
+  @IsClaimDescriptionLength()
   @IsOptional()
   @IsString()
   description?: string;
@@ -182,6 +197,108 @@ export class CreateClaimItemDto {
   sortOrder?: number;
 }
 
+// Oran çizelgesi satırı (kurallar: interest-engine/calc-prep/claim-rate-records.ts)
+export class ClaimRateRowDto {
+  @IsIn(CLAIM_RATE_KINDS)
+  kind: ClaimRateKind;
+
+  @IsIsoCalendarDay()
+  validFrom: string;
+
+  @IsOptional()
+  @IsIsoCalendarDay()
+  validTo?: string | null;
+
+  /** Yıllık yüzde: 24 = %24 */
+  @IsNumber()
+  annualRatePercent: number;
+
+  @IsString()
+  sourceReference: string;
+}
+
+// Farklı para birimindeki ödemenin ödeme günü kuru
+export class PaymentConversionDto {
+  @IsString()
+  paymentId: string;
+
+  @IsString()
+  paymentCurrency: string;
+
+  @IsIsoCalendarDay()
+  rateDate: string;
+
+  /** Yabancı paranın bir biriminin TL karşılığı. */
+  @IsNumber()
+  rate: number;
+
+  @IsString()
+  sourceReference: string;
+}
+
+// TTK m.1530 geç ödeme faizinin koşulları (kural: interest-engine/calc-prep/ttk1530-terms.ts)
+export class Ttk1530TermsDto {
+  @IsBoolean()
+  commercialEnterprises: boolean;
+
+  @IsBoolean()
+  creditorPerformed: boolean;
+
+  @IsIn(TTK1530_SUBJECTS)
+  subject: (typeof TTK1530_SUBJECTS)[number];
+
+  @IsIn(TTK1530_BASES)
+  basis: (typeof TTK1530_BASES)[number];
+
+  @IsIsoCalendarDay()
+  basisDate: string;
+
+  @IsString()
+  sourceReference: string;
+
+  /** Yalnız ODEME_SURESI: sürenin sayıldığı fatura, teslim ya da kabul günü (TTK m.1530/5). */
+  @IsOptional()
+  @IsIsoCalendarDay()
+  termCountedFrom?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  longerTermConfirmed?: boolean;
+}
+
+// İki faiz hesabı arasındaki gerekçeli seçim (S23). Tür / oran alanlarını sunucu türetir; istemci tutar gönderemez.
+export class InterestChoiceDto {
+  @IsIn(INTEREST_CHOICES)
+  chosen: InterestChoiceCode;
+
+  @IsString()
+  reason: string;
+
+  @IsString()
+  sourceReference: string;
+
+  /** Yalnız TBK sınırında: iş iki tarafın da ticari işletmesiyle ilgili mi. */
+  @IsOptional()
+  @IsBoolean()
+  bothMerchants?: boolean;
+
+  /** Yalnız kalemin tek oranı varsa: bu oran akdi faiz mi temerrüt faizi mi. */
+  @IsOptional()
+  @IsIn(CONTRACT_RATE_KINDS)
+  rateKind?: ContractRateKind;
+
+  /** Yeniden seçimde avukatın sözleşmeden bildirdiği asıl oran (yüzde; kalemin tek oranı varsa). */
+  @IsOptional()
+  @IsNumber()
+  contractRatePercent?: number;
+
+  /** Yeniden seçimde sözleşmedeki çizelge: karşılaştırmanın `rateSchedules` listesindeki sırası (0 = kalemdeki). */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  contractRateScheduleIndex?: number;
+}
+
 // Alacak Kalemi Güncelleme DTO
 export class UpdateClaimItemDto {
   @IsOptional()
@@ -189,6 +306,7 @@ export class UpdateClaimItemDto {
   itemType?: ClaimItemType;
 
   @IsOptional()
+  @IsKurusAmount()
   @IsNumber()
   amount?: number;
 
@@ -209,16 +327,17 @@ export class UpdateClaimItemDto {
   interestRate?: number | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   interestStartDate?: string | null;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   interestEndDate?: string | null;
 
+  // `null` vadeyi boşaltır (onaydan geçer); aylık nafaka kaleminde reddedilir.
   @IsOptional()
-  @IsDateString()
-  dueDate?: string;
+  @IsIsoCalendarDay()
+  dueDate?: string | null;
 
   @IsOptional()
   @IsEnum(InterestAccrualStatus)
@@ -234,10 +353,56 @@ export class UpdateClaimItemDto {
   @IsEnum(AttorneyFeeBasis)
   attorneyFeeBasis?: AttorneyFeeBasis | null;
 
+  // Komisyonun hukuki dayanağı (S25). Yalnız EXPENSE; NULL = bilinmiyor. Değişikliği onaya gider.
+  @IsOptional()
+  @IsEnum(CommissionBasis)
+  commissionBasis?: CommissionBasis | null;
+
+  // Kaynağı yazılı oran çizelgesi; gönderilen liste kayıtlı çizelgenin yerine geçer, boş liste kaldırır. Onaya gider.
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ClaimRateRowDto)
+  interestRateSchedule?: ClaimRateRowDto[];
+
+  // Alacaktan farklı para birimindeki ödemenin ödeme günü kuru; aynı kurallar.
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PaymentConversionDto)
+  paymentConversions?: PaymentConversionDto[];
+
+  // TTK m.1530 koşul kaydı; `null` kaydı kaldırır. Onaya gider.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => Ttk1530TermsDto)
+  ttk1530Terms?: Ttk1530TermsDto | null;
+
+  // İki faiz hesabı arasındaki gerekçeli seçim; tek başına gönderilir. Onaya gider.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InterestChoiceDto)
+  interestChoice?: InterestChoiceDto;
+
+  // İlam fer'isine yasal faizden başka tür yazan hüküm fıkrası; boş metin kaydı kaldırır. Onaya gider.
+  @IsOptional()
+  @IsString()
+  judgmentInterestSource?: string;
+
+  // Masraf / yan alacağın borca girdiği gün ve dayanağı; ikisi birlikte gönderilir (kural: claim-item-fee-day.ts).
+  @IsOptional()
+  @IsIsoCalendarDay()
+  issueDate?: string;
+
+  @IsOptional()
+  @IsString()
+  issueDateSource?: string;
+
   @IsOptional()
   @IsString()
   noInterestReason?: string;
 
+  @IsClaimDescriptionLength()
   @IsOptional()
   @IsString()
   description?: string;
@@ -286,11 +451,11 @@ export class AutoGenerateClaimItemsDto {
   currency?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   dueDate?: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   issueDate?: string;
 
   @IsOptional()
@@ -329,11 +494,11 @@ export class CalculateInterestDto {
   @IsEnum(InterestType)
   interestType: InterestType;
 
-  @IsDateString()
+  @IsIsoCalendarDay()
   startDate: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   endDate?: string;
 
   @IsOptional()
@@ -389,7 +554,7 @@ export class CekFormationPreviewInstrumentDto {
   isBounced?: boolean;
 
   @IsOptional()
-  @IsDateString()
+  @IsIsoCalendarDay()
   bounceDate?: string;
 }
 

@@ -1,3 +1,4 @@
+import { BadRequestException } from "@nestjs/common";
 import {
   IsOptional,
   IsString,
@@ -120,7 +121,7 @@ export class CreateClientDto {
 
   @IsOptional() @IsString() @MaxLength(5000) notes?: string;
 
-  // Tarihler string olarak gelir; service new Date() yapar → lenient @IsString (sıkı tarih = audit task).
+  // Tarihler string olarak gelir; gün ölçüsü serviste uygulanır (`dayInput`): boş değer yok sayılır, geçersiz gün 400.
   @IsOptional() @IsString() birthDate?: string;
   @IsOptional() @IsString() foundingDate?: string;
   @IsOptional() @IsString() poaStartDate?: string;
@@ -138,6 +139,21 @@ export class CreateClientDto {
 
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => ClientAddressInputDto)
   addresses?: ClientAddressInputDto[];
+}
+
+/**
+ * Yeni müvekkilde ad zorunludur: kişide ad ve soyad, kurumda (COMPANY / PUBLIC) kurum adı — web formlarının istediği alanlar.
+ * Her çağıran için geçerli DEĞİLDİR: dosya açılışı tek kelimelik kişi adını soyadsız yollar ve bu geçerlidir.
+ *
+ * Çağrıldığı yerler:
+ * - ClientService.create() → yalnız `requireName` ile (POST /clients), mükerrer kimlik denetiminden sonra
+ */
+export function assertNewClientName(dto: CreateClientDto): void {
+  const organization = dto.type === "COMPANY" || dto.type === "PUBLIC";
+  const required = organization ? [dto.companyName] : [dto.firstName, dto.lastName];
+  if (required.some((value) => !value?.trim())) {
+    throw new BadRequestException(organization ? "Kurum adı zorunludur" : "Ad ve soyad zorunludur");
+  }
 }
 
 export class UpdateClientDto extends CreateClientDto {

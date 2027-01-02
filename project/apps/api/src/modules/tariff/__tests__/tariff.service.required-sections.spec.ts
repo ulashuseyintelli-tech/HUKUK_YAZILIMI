@@ -2,7 +2,8 @@
  * FEE-TARIFF-2026-001A-TEST — regresyon kilidi.
  *
  * PR #997, `TariffService.toSharedFormat()`'a fail-closed bir guard ekledi: 5 zorunlu
- * bölümden (fixed_fees/rate_fees/postage/interest_rates/penalties) biri eksikse artık
+ * bölümden (fixed_fees/rate_fees/postage/interest_rates/penalties; interest_rates 25.12.2026'da tarifeden çıkarıldı,
+ * faiz oranı yalnız rate_schedule'dan okunur — eski tarifedeki bölüm yok sayılır, aşağıdaki fixture'lar bunu taşır) biri eksikse artık
  * sessizce {} / 0 üretmek yerine `MissingTariffSectionError` fırlatıyor. Bu guard'ın kendisi
  * committed bir test taşımıyordu (yalnız ad-hoc js-yaml reprodüksiyonuyla doğrulanmıştı) —
  * bu dosya o boşluğu kapatır.
@@ -36,6 +37,22 @@ describe('TariffService — fail-closed required tariff sections (FEE-TARIFF-202
     expect(tariff!.year).toBe(2025);
     expect(tariff!.penalties).toBeDefined();
     expect(Object.keys(tariff!.penalties).length).toBeGreaterThan(0);
+  });
+
+  it.each([[2025, 1445], [2026, 1718.8]])('%d haciz ve satış harcı maktu %d TL (Harçlar Kanunu (1) sayılı tarife B/III)', (year, amount) => {
+    const tariff = service.getTariff(year)!;
+    expect([tariff.seizureFees?.haciz_harci, tariff.saleFees?.satis_harci]).toEqual([expect.objectContaining({ amount }), expect.objectContaining({ amount })]);
+  });
+
+  it('posta ücretinin yıl içi dönemleri: sıralı liste yazılır, bozuk liste reddedilir, yeni yıla taşınmaz (D05-07)', () => {
+    const raw = service.createEmptyTariff(2027);
+    expect(Object.values(raw.postage).some((fee) => fee.earlier || fee.effective_from)).toBe(false);
+    for (const fee of Object.values(raw.fixed_fees)) fee.amount = 777.43;
+    const withPeriods = (earlier: unknown) => service.isComplete(2027, { ...raw, postage: { NORMAL: { amount: 300, label: 'x', description: 'x', effective_from: '2027-10-01', earlier } } } as never);
+    expect(withPeriods([{ amount: 210, effective_from: '2027-01-01' }, { amount: 265, effective_from: '2027-02-04' }])).toBe(true);
+    for (const bad of ['x', [{ amount: '210', effective_from: '2027-01-01' }], [{ amount: 210 }], [{ amount: 210, effective_from: '2027-11-01' }], [{ amount: 265, effective_from: '2027-02-04' }, { amount: 210, effective_from: '2027-01-01' }]]) {
+      expect(withPeriods(bad)).toBe(false);
+    }
   });
 
   describe('test-only kasıtlı-eksik fixture — gerçek dosya yükleme/parse/validation zinciri (fs mock sınırında)', () => {
@@ -174,7 +191,7 @@ interest_rates:
     });
   });
 
-  it('4) fixed_fees/rate_fees/postage/interest_rates/penalties alanlarından herhangi biri eksikse sessiz {} veya 0 dönmez, MissingTariffSectionError fırlatır', () => {
+  it('4) fixed_fees/rate_fees/postage/penalties alanlarından herhangi biri eksikse sessiz {} veya 0 dönmez, MissingTariffSectionError fırlatır', () => {
     const completeData: TariffData = {
       version: 1,
       year: 2099,
@@ -182,14 +199,12 @@ interest_rates:
       fixed_fees: { x: { amount: 1, label: 'x', item_type: 'FEE', applies_to: [] } },
       rate_fees: { x: { rate: 0.1, label: 'x', item_type: 'FEE', base: 'principal', applies_to: [] } },
       postage: { x: { amount: 1, label: 'x', description: 'x' } },
-      interest_rates: { TRY: { YASAL: [{ start_date: '2099-01-01', rate: 10 }] } },
       penalties: { x: { default_rate: 0.1, label: 'x' } },
     };
     const requiredSections: Array<keyof TariffData> = [
       'fixed_fees',
       'rate_fees',
       'postage',
-      'interest_rates',
       'penalties',
     ];
 

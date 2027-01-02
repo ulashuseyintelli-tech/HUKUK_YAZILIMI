@@ -24,7 +24,7 @@
  * - actions.<action_type>.last_status, last_action_id, last_result
  * - actions.last.success_at / fail_at timestamps
  */
-import { HttpException, Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable, Logger, Inject, forwardRef, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import {
@@ -33,13 +33,17 @@ import {
   FinancialCloseStatusRefusal,
   lockCaseStatus,
 } from '../../case-status/pending-financial-close';
+import { assertLegacyCloseAllowed, CLOSE_REVIEW_MESSAGES, closeReviewReasonOf } from '../../case-status/case-close-interest-gate';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { OutboxService, OutboxFailureMarkResult } from './outbox.service';
-import { isCaseVisibleInScope, OutboxScope, outboxRowInScope, outboxScopeWhere } from './outbox-scope';
+import { isCaseVisibleInScope, OutboxScope, outboxRowInScope } from './outbox-scope';
+import { isRecoveryActionHidden, outboxActorWhere } from './recovery-scope';
 import { TimelineService } from './timeline.service';
 import { FactStoreService } from './factstore.service';
 import { maskPhone } from '../../../common/pii-mask.util';
 import { NonRetryableOutboxError } from './non-retryable-outbox.error';
 import { resolveOutboxActionOwnership } from './outbox-action-ownership';
+import { PredefinedOutboxSkip, resolvePredefinedOutboxSkip } from './outbox-predefined-skips';
 import {
   getIcrabotOutboxMaxAttempts,
   getIcrabotOutboxRetryBaseMs,
@@ -53,6 +57,7 @@ import {
  * String — bu değer migration gerektirmez.)
  */
 const ICRABOT_NOTIFICATION_NOT_SENT_STATUS = 'NOT_SENT';
+const UYAP_NOT_SUBMITTED = 'Belge UYAP’a gönderilmedi: UYAP bağlantısı kurulu değil.';
 
 /**
  * TM3 M1: handler'a outbox satır bağlamı. Consumer'ın IcrabotOutboxAction.tenantId'yi
@@ -86,6 +91,16 @@ function scopeFromHandlerContext(
   return { kind: 'tenant', tenantId };
 }
 
+/**
+ * Bağlantısı olmayan eylem türleri `{ notPerformed: neden }` döner: kayıt yazılmıştır ama iş yapılmamıştır. Böyle bir eylem tamamlanmış
+ * sayılmaz; yeniden denemek bağlantı kurmayacağı için doğrudan hata kuyruğuna düşer.
+ */
+const assertPerformed = (result: Record<string, any> | void): void => {
+  if (!result?.notPerformed) return;
+  const body = { code: 'TRANSPORT_NOT_CONFIGURED', message: result.notPerformed as string };
+  throw new NonRetryableOutboxError({ reasonCode: body.code, message: body.message, cause: new ConflictException(body) });
+};
+
 export type ActionHandler = (
   payload: Record<string, any>,
   caseId: string,
@@ -101,7 +116,10 @@ export interface ActionDispatchResult {
   retryScheduled?: boolean;
   deadLettered?: boolean;
   feedbackWritten?: boolean;
+  /** Satır alınamadı (başka işçide ya da zaten kapalı). Gerekçeli atlama DEĞİLDİR; o `predefinedSkip`tir. */
   skipped?: boolean;
+  /** S40: olay, kapalı listedeki gerekçeyle atlandı; kayıt dosya çizelgesindedir. */
+  predefinedSkip?: { reason: string; effectCompletedAt: string };
 }
 
 export interface LockInfo {
@@ -132,6 +150,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     private readonly timeline: TimelineService,
     private readonly factStore: FactStoreService,
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {
     this.registerDefaultHandlers();
   }
@@ -175,7 +194,8 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     // satirin tenant'inin cagiranin kapsamiyla esleştigini yeniden dogrular.
     // Kapsam disi satir "bulunamadi" ile AYNI sekilde doner (varlik sizintisi yok)
     // ve HICBIR state mutation (claim/attempt/timeline/feedback) uretilmez.
-    if (!outboxRowInScope(action, scope)) {
+    // Soru 61 (A): izinsiz kişi tahsilat olayını çalıştıramaz; yanıt var olmayan satırla aynıdır.
+    if (!outboxRowInScope(action, scope) || (await isRecoveryActionHidden(this.prisma, scope, action))) {
       return {
         success: false,
         actionId,
@@ -227,7 +247,9 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     }
 
     const handler = this.handlers.get(action.actionType);
-    if (!handler) {
+    // S40: kayıtlı işleyici her zaman önceliklidir; atlama yalnız işleyicisi olmayan ve kapalı listede bulunan tür içindir.
+    const predefinedSkip = handler ? null : resolvePredefinedOutboxSkip(action.actionType);
+    if (!handler && !predefinedSkip) {
       // W3-F05-OUTBOX-NO-HANDLER-POISON-DISPOSITION-R01: kayitli handler'i olmayan
       // bir action tipi, MISSING_TENANT_ID ile AYNI desen izlenerek terminal kapatilir.
       // ONCE claim (mevcut atomik CAS — claimForProcessing) alinir: aksi halde satir
@@ -297,6 +319,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       // security mismatch ile ayni kategoriye KONMAZ). Sahiplik henuz KANITLANAMADigi
       // icin handler yine de cagrilmaz, ama mevcut markFailed/retry-backoff yoluna gider;
       // case-timeline'a yazilmaz (sahiplik dogrulanamadi — ayni "timeline:0" gerekcesi).
+      if (predefinedSkip) return this.failPredefinedSkip(action, lookupError);
       const failure = await this.outbox.markFailed(actionId, lookupError.message, this.retryBaseMs);
       return {
         success: false,
@@ -331,6 +354,10 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       };
     }
 
+    if (!handler) {
+      return this.completePredefinedSkip(action, effectiveTenantId, predefinedSkip!);
+    }
+
     try {
       // Handler may return a result object.
       // TM3 M1: outbox satır bağlamı (tenantId/actionId) handler'a thread edilir → consumer
@@ -341,6 +368,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         actionType: action.actionType,
         idempotencyKey: action.idempotencyKey,
       });
+      assertPerformed(handlerResult);
       await this.outbox.markDone(actionId);
 
       // Timeline: OUTCOME success
@@ -476,6 +504,87 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
         };
       }
     }
+  }
+
+  /**
+   * S40: kapalı listedeki olayı gerekçesiyle kapatır. İşleyici çalışmaz, FactStore'a yazılmaz. Kayıt yazılamazsa satır
+   * tamamlanmış sayılmaz (mevcut yeniden deneme yolu); kaynak olay bulunamazsa hata kuyruğuna düşer.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * /// - dispatch() → claim ve dosya sahipliği doğrulandıktan sonra
+   * /// </remarks>
+   */
+  private async completePredefinedSkip(
+    action: { id: string; caseId: string; runId: string | null; actionType: string; payload: any; attemptCount: number },
+    tenantId: string,
+    skip: PredefinedOutboxSkip,
+  ): Promise<ActionDispatchResult> {
+    const base = { actionId: action.id, actionType: action.actionType };
+    let outcome: Awaited<ReturnType<OutboxService['completePredefinedSkip']>>;
+    try {
+      outcome = await this.outbox.completePredefinedSkip({
+        actionId: action.id,
+        caseId: action.caseId,
+        tenantId,
+        runId: action.runId,
+        actionType: action.actionType,
+        eventId: action.payload?.eventId,
+        skip,
+      });
+    } catch (error: any) {
+      return this.failPredefinedSkip(action, error);
+    }
+
+    if (outcome === 'CLAIM_LOST') return this.predefinedSkipClaimLost(action);
+
+    if (outcome === 'SOURCE_EVENT_NOT_FOUND') {
+      const reasonCode = 'SKIP_SOURCE_EVENT_NOT_FOUND';
+      await this.outbox.markDeadLetter(action.id, {
+        error: reasonCode,
+        reasonCode,
+        failureClass: 'NON_RETRYABLE',
+        actionType: action.actionType,
+        tenantId,
+        attempt: action.attemptCount,
+        correlationId: action.runId ?? action.id,
+      });
+      this.logger.error(
+        `Outbox action dead-lettered: ${reasonCode} (actionId=${action.id}, actionType=${action.actionType})`,
+      );
+      return { ...base, success: false, error: reasonCode, deadLettered: true };
+    }
+
+    return {
+      ...base,
+      success: true,
+      predefinedSkip: { reason: skip.reason, effectCompletedAt: skip.effectCompletedAt },
+    };
+  }
+
+  /** S40: atlama yolundaki hata; satır artık işlemde değilse durumuna dokunulmaz (kapanmış satır yeniden açılmaz). */
+  private async failPredefinedSkip(action: { id: string; actionType: string }, error: Error): Promise<ActionDispatchResult> {
+    const failure = await this.outbox.markFailedIfProcessing(action.id, error.message, this.retryBaseMs);
+    if (!failure) return this.predefinedSkipClaimLost(action);
+    return {
+      success: false,
+      actionId: action.id,
+      actionType: action.actionType,
+      error: error.message,
+      retryScheduled: failure.status === 'failed',
+      deadLettered: failure.status === 'dead',
+    };
+  }
+
+  private predefinedSkipClaimLost(action: { id: string; actionType: string }): ActionDispatchResult {
+    this.logger.warn(`Outbox action claim lost: ${action.id} (${action.actionType})`);
+    return {
+      success: false,
+      actionId: action.id,
+      actionType: action.actionType,
+      error: `Action claim lost: ${action.id}`,
+      skipped: true,
+    };
   }
 
   /**
@@ -697,6 +806,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           status: ICRABOT_NOTIFICATION_NOT_SENT_STATUS,
         },
       });
+      return { notPerformed: 'E-posta gönderilmedi: bu eylem türünün e-posta bağlantısı kurulu değil.' };
     });
 
     // Send SMS Handler
@@ -717,6 +827,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           status: ICRABOT_NOTIFICATION_NOT_SENT_STATUS,
         },
       });
+      return { notPerformed: 'SMS gönderilmedi: bu eylem türünün SMS bağlantısı kurulu değil.' };
     });
 
     // Send Notification Handler
@@ -742,9 +853,8 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     this.register('uyap_submit', async (payload, caseId) => {
       const { document_type, document_id } = payload;
 
-      // UYAP submission placeholder
-      // Gerçek implementasyonda UYAP API'sine bağlanılacak
-      this.logger.log(`[UYAP] Submit document: ${document_type} (${document_id}) for case ${caseId}`);
+      // UYAP bağlantısı yok: belge iletilmez, yalnız gönderilmedi kaydı yazılır.
+      this.logger.warn(`[UYAP][NOT_SENT] Submit document: ${document_type} (${document_id}) for case ${caseId}`);
 
       // Log submission attempt
       await (this.prisma as any).icrabotUyapSubmission.create({
@@ -752,10 +862,12 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
           caseId,
           documentType: document_type,
           documentId: document_id,
-          status: 'pending',
+          status: 'failed',
+          errorMessage: UYAP_NOT_SUBMITTED,
           payload,
         },
       });
+      return { notPerformed: UYAP_NOT_SUBMITTED };
     });
 
     // Update Case Status Handler
@@ -769,8 +881,11 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       try {
         await auditPendingFinancialCloseRefusal(this.audit, { tenantId, caseId, refusedStatus: status }, () =>
           this.prisma.$transaction(async (tx) => {
-            await lockCaseStatus(tx, tenantId, caseId);
+            const locked = await lockCaseStatus(tx, tenantId, caseId);
             await assertNoPendingFinancialClose(tx, tenantId, caseId);
+            // Soru 19-A / 61-A: otomatik eylem dosyayı onaysız kapatamaz. Eylemin sonucu dosyayı gören herkese açık olduğundan mali durum
+            // okunmaz (aktör yok = göremez); ret her dosyada aynıdır ve kalıcıdır.
+            await assertLegacyCloseAllowed(tx, this.caseBalance, { tenantId, caseId, actorUserId: null, status, currentCaseStatus: locked.caseStatus });
             await tx.case.update({
               where: { id: caseId },
               data: {
@@ -793,6 +908,10 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       } catch (error) {
         if (error instanceof FinancialCloseStatusRefusal) {
           throw new NonRetryableOutboxError({ reasonCode: error.code, message: error.refusal, cause: error });
+        }
+        const code = closeReviewReasonOf(error instanceof ConflictException ? (error.getResponse() as { code?: string }).code : undefined);
+        if (code) {
+          throw new NonRetryableOutboxError({ reasonCode: code, message: CLOSE_REVIEW_MESSAGES[code], cause: error });
         }
         throw error;
       }
@@ -1014,7 +1133,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
       throw new Error(`No handler for action type: ${actionType}`);
     }
     try {
-      await handler(payload, caseId);
+      assertPerformed(await handler(payload, caseId));
     } catch (error) {
       // Kuyruk yok: kalıcı reddin asıl nedeni (ör. mali kapanış, 409) çağırana döner.
       if (error instanceof NonRetryableOutboxError && error.cause instanceof HttpException) throw error.cause;
@@ -1047,7 +1166,7 @@ export class ActionHandlerService implements OnApplicationBootstrap, OnModuleDes
     // V28-XTEN-I03: onceki hali TUM tenant'larin outbox sayimlarini donen global
     // aggregate'ti. `IcrabotOutboxAction.tenantId` NOT NULL oldugu icin burada
     // gercek kolon predicate'i kullanilabilir (OUTBOX-F4 ile ayni kapsam sozlesmesi).
-    const scoped = outboxScopeWhere(scope);
+    const scoped = await outboxActorWhere(this.prisma, scope);
 
     for (const actionType of this.handlers.keys()) {
       const [total, success, failed] = await Promise.all([

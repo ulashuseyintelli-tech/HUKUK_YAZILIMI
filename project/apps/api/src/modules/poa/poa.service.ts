@@ -7,6 +7,8 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { PoaStatus, PoaScopeType } from "@prisma/client";
 import * as fs from "fs";
 import * as path from "path";
+import { createHash, randomUUID } from "node:crypto";
+import { withSystemCreation } from "../task/task-history";
 import { AuditService } from "../audit/audit.service";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
 import { RuntimeStoragePaths, runtimeStoragePaths } from "../../common/storage/runtime-storage-paths";
@@ -17,9 +19,84 @@ import {
   type ClientWorkspaceCommandActor,
 } from "../client/client-workspace-command-authority";
 import { CLIENT_REACTIVATION_UNAVAILABLE } from "../client-notification/inactive-client";
+import { dayInput } from "../../common/calendar-day.validator";
 
 export const POA_UPLOAD_ALLOWED_MIME_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/jpg"] as const;
 export const POA_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
+const POA_DISMISSAL_ACTION = "POA_DISMISSAL_RECEIVED";
+const POA_DISMISSAL_DECISION_ACTION = "POA_DISMISSAL_DECIDED";
+const POA_DISMISSAL_REASON_MIN = 10;
+const POA_FILE_EXTENSION: Record<string, string> = { "application/pdf": ".pdf", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png" };
+
+/** Azil belgesiyle birlikte girilen bilgiler (R06 / S31); hepsi isteğe bağlıdır. `noticeDate`: YYYY-AA-GG. */
+export interface PoaDismissalInput {
+  notaryName?: string;
+  noticeDate?: string;
+  journalNo?: string;
+  /** Azil bildirimini gönderen kişi (owner kararı 27.12.2026, soru 31). */
+  sender?: string;
+}
+
+/** Avukatın mükerrer adayı hakkındaki kararı: ayrı kayıt ya da `duplicateOfId` kaydının mükerreri. */
+export interface PoaDismissalDecisionInput {
+  decision?: string;
+  duplicateOfId?: string;
+  reason?: string;
+}
+
+/** İncelemeye alınan azil belgesi kaydı (`AuditLog.metadata`). Sunucu dosya adı dışarı verilmez. */
+interface PoaDismissalRecord {
+  sha256: string;
+  storedFile: string;
+  mimeType: string;
+  fileSize: number;
+  notaryName: string | null;
+  noticeDate: string | null;
+  journalNo: string | null;
+  /** 27.12.2026 öncesinde alınan belgelerde bu alan yoktur. */
+  sender?: string | null;
+  taskId: string;
+}
+
+/** Avukat kararı kaydı (`AuditLog.metadata`); karar değişirse yeni satır eklenir, eskisi kalır. */
+interface PoaDismissalDecision {
+  recordId: string;
+  decision: "SEPARATE" | "DUPLICATE";
+  duplicateOfId: string | null;
+  reason: string;
+}
+
+const optionalText = (value: unknown, label: string): string | null => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length > 200) throw new BadRequestException(`${label} geçersiz`);
+  return value.trim() || null;
+};
+
+function parsePoaDismissalInput(input: PoaDismissalInput | undefined) {
+  const noticeDate = optionalText(input?.noticeDate, "Azil tarihi");
+  if (noticeDate) {
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(noticeDate) ? new Date(`${noticeDate}T00:00:00Z`) : null;
+    if (!parsed || isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== noticeDate) throw new BadRequestException("Azil tarihi geçersiz");
+  }
+  return { notaryName: optionalText(input?.notaryName, "Noter adı"), noticeDate, journalNo: optionalText(input?.journalNo, "Yevmiye no"),
+    sender: optionalText(input?.sender, "Gönderen") };
+}
+
+/**
+ * Mükerrer ADAYI mı (owner kararı 27.12.2026, soru 31): aynı vekâletnamede dosyanın kendisi aynı ya da tarih + gönderen ikisi de
+ * dolu ve eşit ya da noter + tarih + yevmiye üçü de dolu ve eşit. Boş alanla eşitlik kurulmaz. Sonuç yalnız uyarıdır: belge her
+ * durumda kaydedilir ve incelemeye alınır; mükerrer olup olmadığını avukat belirler.
+ */
+function isDismissalCandidate(a: PoaDismissalFacts, b: PoaDismissalFacts): boolean {
+  if (a.sha256 === b.sha256) return true;
+  if (!a.noticeDate || a.noticeDate !== b.noticeDate) return false;
+  const key = (value?: string | null) => (value ?? "").replace(/\s+/g, "").toLocaleUpperCase("tr-TR");
+  const same = (left?: string | null, right?: string | null) => !!key(left) && key(left) === key(right);
+  if (same(a.sender, b.sender)) return true;
+  return same(a.journalNo, b.journalNo) && !!normalizeNotaryName(a.notaryName) && normalizeNotaryName(a.notaryName) === normalizeNotaryName(b.notaryName);
+}
+type PoaDismissalFacts = Pick<PoaDismissalRecord, "sha256" | "notaryName" | "noticeDate" | "journalNo" | "sender">;
 
 /** D-5: legacy `POST /poa/:id/upload` yaniti — sunucu dosya yolu YOK. */
 export interface LegacyPoaUploadResult {
@@ -199,6 +276,7 @@ export function projectPoaWritableInput(
   const allow = op === 'UPDATE' ? POA_UPDATE_WRITABLE_FIELDS : POA_CREATE_WRITABLE_FIELDS;
   const out: Record<string, unknown> = {};
   for (const k of allow) if (src[k] !== undefined) out[k] = src[k];
+  for (const [k, label] of [['dateIssued', 'Vekâletname tarihi'], ['validUntil', 'Geçerlilik bitiş tarihi']] as const) if (k in out) out[k] = dayInput(out[k] as string, label);
   return out;
 }
 
@@ -675,11 +753,12 @@ export class PoaService {
   /// Çağrıldığı yerler:
   /// - PoaController.delete() → DELETE /poa/:id (userId req.user.id'den; Task P1A)
   ///
-  /// Task P1A: bu artık fiziksel silme DEĞİL, status=REVOKED + isActive=false iptalidir. Zaten
-  /// iptal edilmiş bir kayıt için idempotent şekilde tekrar uygulanır (ClientService.remove() /
-  /// LawyerService.delete() ile birebir); ayrı bir "already revoked" dalı YOK.
+  /// Task P1A: bu artık fiziksel silme DEĞİL, status=REVOKED + isActive=false iptalidir.
+  /// R06 / S31 (talimat tercihi): süresi dolmuş vekâlet, iptal yetkisi olan kişinin açık teyidi (`confirmExpired`) olmadan
+  /// iptal edilmez (409); zaten iptal edilmiş kayıt değişmez ve iptal izi çoğalmaz; sonuç yine
+  /// başarıdır, ikinci deneme `POA_REVOKE_REPEATED` adıyla ize yazılır (R06i S18, satır 86).
   /// </remarks>
-  async delete(id: string, tenantId: string, actor?: AuditActor) {
+  async delete(id: string, tenantId: string, actor?: AuditActor, options: { confirmExpired?: boolean } = {}) {
     const existing = await this.findOne(id, tenantId); // Yetki kontrolü + old snapshot
     // K-EK-09: kapsam yetkiden ÖNCE; yetkisiz kişi kapsam dışı vekâletin varlığını 403'ten öğrenemez.
     await assertOwnedObjectClientScope(POA_NOT_FOUND, this.prisma, tenantId, actor?.userId, existing.clientId);
@@ -687,14 +766,27 @@ export class PoaService {
     // P1A: iptal yetkisi — transaction'dan ÖNCE (yetkisiz aktör hiçbir yazma yapmaz).
     await this.assertCanManagePoaLifecycle(actor?.userId, tenantId);
 
+    const revoked = existing.status === PoaStatus.REVOKED && !existing.isActive;
+    const expired = existing.status === PoaStatus.EXPIRED || (existing.isLimited && !!existing.validUntil && existing.validUntil < new Date());
+    if (expired && !revoked && options.confirmExpired !== true) {
+      throw new ConflictException({
+        code: "POA_EXPIRED_REVOKE_CONFIRMATION_REQUIRED",
+        message: "Vekâletin süresi dolmuş. İptal, vekâletin durumunu değiştirir; yetkili avukatın açık teyidi gerekir. Sonradan gelen azil belgesini teyitsiz olarak incelemeye alabilirsiniz.",
+      });
+    }
+
     // P1A: revoke + audit AYNI transaction (old snapshot revoke ÖNCESİ alındı).
     return this.prisma.$transaction(async (tx) => {
       await assertOwnedObjectClientScope(POA_NOT_FOUND, tx, tenantId, actor?.userId, existing.clientId);
       const { count } = await tx.clientPowerOfAttorney.updateMany({
-        where: { id, client: { tenantId } },
+        where: { id, client: { tenantId }, OR: [{ status: { not: PoaStatus.REVOKED } }, { isActive: true }] },
         data: { status: PoaStatus.REVOKED, isActive: false },
       });
-      if (count === 0) throw new NotFoundException(POA_NOT_FOUND);
+      if (count === 0) {
+        await this.findOne(id, tenantId, tx); // kayıt yoksa 404; varsa zaten iptal edilmiştir
+        await this.audit.logInTransaction(tx, { tenantId, action: "POA_REVOKE_REPEATED", entityType: "POA", entityId: id, userId: actor?.userId });
+        return { success: true };
+      }
 
       await this.audit.logInTransaction(tx, {
         tenantId,
@@ -704,12 +796,177 @@ export class PoaService {
         userId: actor?.userId,
         oldValues: existing,
         newValues: { status: PoaStatus.REVOKED, isActive: false },
+        ...(expired ? { metadata: { expiredRevokeConfirmed: true } } : {}),
       });
 
       this.logger.log(`Vekalet iptal edildi: ${id}`);
 
       return { success: true };
     });
+  }
+
+  /**
+   * R06 / S31 (talimat tercihi) — sonradan gelen azil belgesini İNCELEMEYE alır. Vekâletin durumuna, etkinliğine, bitiş
+   * tarihine ve kendi belgesine dokunmaz; hukuki sonucu avukat belirler. Yetki, vekâlet belgesi yüklemeyle aynıdır.
+   * Belge hiçbir zaman kendiliğinden atlanmaz (owner kararı 27.12.2026, soru 31): öncekine benziyorsa yalnız mükerrer ADAYI olarak
+   * bildirilir (`isDismissalCandidate`) ve yine kendi kaydıyla görevini alır. Aynı vekâletin istekleri satır kilidiyle sıraya girer.
+   * Kayıt = denetim satırı + inceleme görevi; ikisi aynı işlemdedir, işlem düşerse yazılan dosya da kaldırılır.
+   *
+   * @remarks Çağrıldığı yerler:
+   * - PoaController.receiveDismissal() -> POST /poa/:id/dismissal-documents
+   */
+  async receiveDismissal(
+    id: string, file: Express.Multer.File, input: PoaDismissalInput | undefined, tenantId: string, actor: ClientWorkspaceCommandActor,
+  ): Promise<{ status: "RECEIVED"; recordId: string; taskId: string; duplicateCandidateOf: string[]; message: string }> {
+    validatePoaUploadFile(file);
+    await this.assertDismissalAccess(id, tenantId, actor, this.prisma);
+    const details = parsePoaDismissalInput(input);
+    const sha256 = createHash("sha256").update(file.buffer).digest("hex");
+    let written: string | null = null;
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "ClientPowerOfAttorney" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+        const poa = await this.assertDismissalAccess(id, tenantId, actor, tx);
+        const earlier = await this.dismissalRecords(id, tenantId, tx);
+        const candidates = earlier.filter((row) => isDismissalCandidate({ sha256, ...details }, row.record)).map((row) => row.id);
+
+        // Aynı dosya yeniden gelebilir: her kaydın kendi dosyası vardır, geri alınan işlem önceki kaydın dosyasını silmez.
+        const uploadId = randomUUID();
+        const storedFile = `azil_${id}_${uploadId}${POA_FILE_EXTENSION[file.mimetype]}`;
+        const target = this.storage.filePath("POA_UPLOADS", storedFile, tenantId);
+        fs.writeFileSync(target, file.buffer);
+        written = target;
+
+        const task = await tx.task.create({
+          data: withSystemCreation({
+            tenantId, clientId: poa.clientId, assigneeId: actor.userId, priority: "HIGH",
+            title: "Azil belgesini inceleyin",
+            description: "Müvekkilin vekâleti için azil belgesi geldi. Vekâletin durumu ve bitiş tarihi değiştirilmedi; belgenin sonucunu avukat belirlemelidir."
+              + (candidates.length > 0 ? " Bu belge daha önce alınan bir azil belgesinin aynısı, yani mükerrer olabilir. Ayrı kayıt mı mükerrer mi olduğuna avukat, azil belgeleri listesinde gerekçesiyle karar vermelidir."
+                : earlier.length > 0 ? " Bu vekâlet için daha önce de azil belgesi alınmış; aynı bildirim olup olmadığını denetleyin." : ""),
+            dedupeKey: `POA_DISMISSAL:${id}:${uploadId}`,
+          }, POA_DISMISSAL_ACTION),
+        });
+        const record: PoaDismissalRecord = { sha256, storedFile, mimeType: file.mimetype, fileSize: file.size, ...details, taskId: task.id };
+        await this.audit.logInTransaction(tx, {
+          tenantId, action: POA_DISMISSAL_ACTION, entityType: "POA", entityId: id, userId: actor.userId ?? undefined,
+          metadata: { ...record },
+        });
+        const saved = (await this.dismissalRecords(id, tenantId, tx)).find((row) => row.record.taskId === task.id)!;
+        return { status: "RECEIVED" as const, recordId: saved.id, taskId: task.id, duplicateCandidateOf: candidates,
+          message: "Azil belgesi incelemeye alındı. Vekâletin durumu değişmedi."
+            + (candidates.length > 0 ? " Belge daha önce alınan bir belgeye benziyor; ayrı kayıt mı mükerrer mi olduğuna avukat karar vermelidir." : "") };
+      });
+    } catch (error) {
+      if (written) fs.rmSync(written, { force: true });
+      throw error;
+    }
+  }
+
+  /**
+   * Vekâlet için incelemeye alınmış azil belgeleri; sunucudaki dosya adı ve özet dönmez.
+   * @remarks Çağrıldığı yerler: PoaController.listDismissals() -> GET /poa/:id/dismissal-documents
+   */
+  async listDismissals(id: string, tenantId: string, actor: ClientWorkspaceCommandActor) {
+    await this.findOneRowForActor(id, tenantId, actor.userId!);
+    const rows = await this.dismissalRecords(id, tenantId, this.prisma);
+    const decisions = await this.dismissalDecisions(id, tenantId, this.prisma);
+    const canDecide = rows.length > 0 && (await this.isActiveLawyer(actor, tenantId, this.prisma)) && (await this.canManageCaseLinks(actor, tenantId));
+    return rows.map(({ id: recordId, createdAt, record }, index) => {
+      const decision = decisions.get(recordId);
+      return {
+        id: recordId, receivedAt: createdAt.toISOString(), notaryName: record.notaryName, noticeDate: record.noticeDate, journalNo: record.journalNo,
+        sender: record.sender ?? null, fileName: `azil${path.extname(record.storedFile)}`,
+        duplicateCandidateOf: rows.slice(0, index).filter((earlier) => isDismissalCandidate(record, earlier.record)).map((earlier) => earlier.id),
+        decision: decision ? { decision: decision.decision, duplicateOfId: decision.duplicateOfId, reason: decision.reason, decidedAt: decision.decidedAt.toISOString() } : null,
+        canDecide,
+      };
+    });
+  }
+
+  /**
+   * Avukatın gerekçeli kararı (owner kararı 27.12.2026, soru 31): "ayrı kayıt" ya da "şu kaydın mükerreri". Belgeyi, görevini ve
+   * vekâleti değiştirmez; hiçbir kaydı listeden düşürmez. Karar değiştirilebilir, eski karar kaydı kalır.
+   * Mükerrer sayılan kayda dayanılmaz ve dayanılan kayıt mükerrer yapılmaz; böylece her bildirimin geçerli bir kaydı kalır.
+   *
+   * @remarks Çağrıldığı yerler: PoaController.decideDismissal() -> POST /poa/:id/dismissal-documents/:recordId/decision
+   */
+  async decideDismissal(id: string, recordId: string, input: PoaDismissalDecisionInput | undefined, tenantId: string, actor: ClientWorkspaceCommandActor) {
+    await this.assertDismissalAccess(id, tenantId, actor, this.prisma);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "ClientPowerOfAttorney" WHERE "id" = ${id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      await this.assertDismissalAccess(id, tenantId, actor, tx);
+      if (!(await this.isActiveLawyer(actor, tenantId, tx))) {
+        throw new ForbiddenException({ code: "POA_DISMISSAL_LAWYER_REQUIRED", message: "Azil belgesinin ayrı kayıt mı mükerrer mi olduğuna yalnız avukat karar verebilir." });
+      }
+      const rows = await this.dismissalRecords(id, tenantId, tx);
+      if (!rows.some((row) => row.id === recordId)) throw new NotFoundException("Azil belgesi kaydı bulunamadı");
+      const { decision, duplicateOfId } = input ?? {};
+      if (decision !== "SEPARATE" && decision !== "DUPLICATE") throw new BadRequestException('"Ayrı kayıt" ya da "mükerrer" seçin.');
+      const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
+      if (reason.length < POA_DISMISSAL_REASON_MIN || reason.length > 1000) throw new BadRequestException(`Gerekçe en az ${POA_DISMISSAL_REASON_MIN}, en çok 1000 karakter olmalıdır.`);
+      if (decision === "DUPLICATE") {
+        if (duplicateOfId === recordId || !rows.some((row) => row.id === duplicateOfId)) throw new BadRequestException("Belgenin hangi kaydın mükerreri olduğunu seçin.");
+        const decisions = await this.dismissalDecisions(id, tenantId, tx);
+        if (decisions.get(duplicateOfId!)?.decision === "DUPLICATE") throw new ConflictException("Seçilen kayıt da mükerrer sayılmış; asıl kaydı seçin.");
+        if ([...decisions.values()].some((row) => row.decision === "DUPLICATE" && row.duplicateOfId === recordId)) {
+          throw new ConflictException("Başka bir belge bu kaydın mükerreri sayılmış; önce o kararı değiştirin.");
+        }
+      }
+      const metadata: PoaDismissalDecision = { recordId, decision, duplicateOfId: decision === "DUPLICATE" ? duplicateOfId! : null, reason };
+      await this.audit.logInTransaction(tx, {
+        tenantId, action: POA_DISMISSAL_DECISION_ACTION, entityType: "POA", entityId: id, userId: actor.userId ?? undefined, metadata: { ...metadata },
+      });
+      return { success: true as const, message: decision === "DUPLICATE" ? "Belge mükerrer olarak işaretlendi; kaydı ve dosyası duruyor." : "Belge ayrı kayıt olarak işaretlendi." };
+    });
+  }
+
+  private async isActiveLawyer(actor: ClientWorkspaceCommandActor, tenantId: string, db: PoaDb): Promise<boolean> {
+    return !!actor.userId && !!(await db.lawyer.findFirst({ where: { tenantId, userId: actor.userId, isActive: true }, select: { id: true } }));
+  }
+
+  /** Her azil belgesi kaydının SON kararı. */
+  private async dismissalDecisions(id: string, tenantId: string, db: PoaDb) {
+    const rows = await db.auditLog.findMany({
+      where: { tenantId, entityType: "POA", entityId: id, action: POA_DISMISSAL_DECISION_ACTION },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { createdAt: true, metadata: true },
+    });
+    return new Map(rows.map((row) => {
+      const decision = row.metadata as unknown as PoaDismissalDecision;
+      return [decision.recordId, { ...decision, decidedAt: row.createdAt }] as const;
+    }));
+  }
+
+  /** @remarks Çağrıldığı yerler: PoaController.downloadDismissal() -> GET /poa/:id/dismissal-documents/:recordId/download */
+  async getDismissalFile(id: string, recordId: string, tenantId: string, actorUserId: string) {
+    await this.findOneRowForActor(id, tenantId, actorUserId);
+    const row = (await this.dismissalRecords(id, tenantId, this.prisma)).find((candidate) => candidate.id === recordId);
+    const target = row && path.join(this.storage.resolveBucketDir("POA_UPLOADS", tenantId), row.record.storedFile);
+    if (!row || !target || !fs.existsSync(this.storage.assertContained("POA_UPLOADS", target, tenantId))) {
+      throw new NotFoundException("Dosya bulunamadı");
+    }
+    return { buffer: fs.readFileSync(target), mimeType: row.record.mimeType, filename: `azil${path.extname(target)}` };
+  }
+
+  /** Kapsam (404) yetkiden (403) ÖNCE. Yetki kuralı vekâlet belgesi yüklemenin aynısıdır (ADMIN ya da onay yetkili avukat). */
+  private async assertDismissalAccess(id: string, tenantId: string, actor: ClientWorkspaceCommandActor, db: PoaDb) {
+    const poa = await this.findOne(id, tenantId, db);
+    await assertOwnedObjectClientScope(POA_NOT_FOUND, db, tenantId, actor?.userId, poa.clientId);
+    if (!actor?.userId || !(await this.canManageCaseLinks(actor, tenantId))) {
+      throw new ForbiddenException({ reasonCode: CLIENT_MUTATION_REASON.WORKSPACE_COMMAND_DENIED,
+        message: "Azil belgesini incelemeye alma yetkiniz yok (yönetici, ortak ya da yetkilendirilmiş avukat gerekir)." });
+    }
+    return poa;
+  }
+
+  private async dismissalRecords(id: string, tenantId: string, db: PoaDb) {
+    const rows = await db.auditLog.findMany({
+      where: { tenantId, entityType: "POA", entityId: id, action: POA_DISMISSAL_ACTION },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, createdAt: true, metadata: true },
+    });
+    return rows.map((row) => ({ id: row.id, createdAt: row.createdAt, record: row.metadata as unknown as PoaDismissalRecord }));
   }
 
   /**

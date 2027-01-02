@@ -47,7 +47,8 @@ describe('CaseService.create() debtor ownership guard', () => {
 
     expect(prisma.debtorAddress.findMany).toHaveBeenCalledWith({
       where: { id: { in: ['addr-foreign'] } },
-      select: { id: true, debtorId: true },
+      // R06b K6: borçluya ait sayılmayan adres için gerekçe arandığından kaynak alanları da okunur.
+      select: { id: true, debtorId: true, recordedOrigin: true, verified: true, verifiedSource: true },
     });
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });

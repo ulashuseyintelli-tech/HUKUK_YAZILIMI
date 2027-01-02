@@ -18,6 +18,7 @@
 
 import { useState } from 'react';
 import { createIdempotencyKey } from '@/lib/idempotency-key';
+import { resolveMoneyInput } from '@/lib/money-input';
 import { useMutation } from '@tanstack/react-query';
 import { Button, Spinner } from '@hukuk/ui';
 import { X, AlertCircle, Wallet } from 'lucide-react';
@@ -88,14 +89,17 @@ export function PayoutCreateModal({
   const outstandingNum =
     outstanding != null && Number.isFinite(Number(outstanding)) ? Number(outstanding) : null;
 
+  const resolved = resolveMoneyInput(amount);
+
   const mutation = useMutation({
     mutationFn: () => {
       // Fail-closed: guvenli anahtar yoksa API'ye HIC gidilmez.
       if (!idempotencyKey) throw new Error('INSECURE_ENTROPY');
+      if (!resolved.ok) throw new Error(resolved.message);
       return clientAccountingApi.requestPayout({
         caseId,
         caseClientId,
-        amount: amount.replace(',', '.'),
+        amount: resolved.amount,
         currency,
         note: note.trim() || undefined,
         idempotencyKey,
@@ -104,14 +108,14 @@ export function PayoutCreateModal({
     onSuccess: (result) => onSuccess(result),
   });
 
-  const parsedAmount = Number(amount.replace(',', '.'));
-  const amountValid = amount.trim() !== '' && Number.isFinite(parsedAmount) && parsedAmount > 0;
-  const exceedsOutstanding = outstandingNum != null && amountValid && parsedAmount > outstandingNum;
+  const exceedsOutstanding = outstandingNum != null && resolved.ok && Number(resolved.amount) > outstandingNum;
+  // Yazılmış ama okunamayan tutarın nedeni hemen gösterilir ("Devam" kapalı kalır); boş alanda uyarı çıkmaz.
+  const amountError = !resolved.ok && resolved.reason !== 'EMPTY' ? resolved.message : null;
 
   const goConfirm = () => {
     setValidationError(null);
-    if (!amountValid) {
-      setValidationError('Geçerli bir pozitif tutar girin.');
+    if (!resolved.ok) {
+      setValidationError(resolved.message);
       return;
     }
     if (exceedsOutstanding) {
@@ -184,10 +188,10 @@ export function PayoutCreateModal({
                   {entropyError}
                 </div>
               )}
-              {validationError && (
-                <div className="flex items-center gap-2 text-red-600 text-xs">
-                  <AlertCircle className="w-4 h-4" />
-                  {validationError}
+              {(amountError ?? validationError) && (
+                <div className="flex items-center gap-2 text-red-600 text-xs" role="alert">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  {amountError ?? validationError}
                 </div>
               )}
               <p className="text-[11px] text-gray-400">
@@ -197,7 +201,7 @@ export function PayoutCreateModal({
                 <Button variant="ghost" onClick={onClose}>
                   Vazgeç
                 </Button>
-                <Button onClick={goConfirm} disabled={!amountValid || exceedsOutstanding || !idempotencyKey}>
+                <Button onClick={goConfirm} disabled={!resolved.ok || exceedsOutstanding || !idempotencyKey}>
                   Devam
                 </Button>
               </div>
@@ -208,7 +212,7 @@ export function PayoutCreateModal({
                 <div className="flex justify-between">
                   <span className="text-gray-500">Tutar</span>
                   <span className="font-semibold text-emerald-700">
-                    {formatMoneyString(amount.replace(',', '.'), currency)}
+                    {resolved.ok ? formatMoneyString(resolved.amount, currency) : '—'}
                   </span>
                 </div>
                 {note.trim() && (
@@ -219,8 +223,8 @@ export function PayoutCreateModal({
                 )}
               </div>
               <p className="text-xs text-gray-600">
-                Bu tutarda payout <strong>onay talebi</strong> oluşturulacak; PARTNER/MANAGER onayı
-                sonrası kesinleşecektir. Devam edilsin mi?
+                Bu tutarda payout <strong>onay talebi</strong> oluşturulacak; sizden başka bir yetkili
+                onayladıktan sonra kesinleştirilebilecektir. Devam edilsin mi?
               </p>
               {submitError && (
                 <div className="flex items-start gap-2 text-red-600 text-xs">

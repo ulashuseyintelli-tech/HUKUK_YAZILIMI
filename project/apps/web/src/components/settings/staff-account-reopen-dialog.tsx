@@ -114,9 +114,9 @@ export function StaffAccountReopenDialog({
               ))}
             </ul>
             <fieldset className="mt-3 border-t pt-3" disabled={busy}>
-              <legend className="font-medium mb-2">Korunacak büro geneli görünüm izinleri</legend>
+              <legend className="font-medium mb-2">Korunacak büro geneli görünüm ve görev açma izinleri</legend>
               {review.allowGrants.length === 0 ? (
-                <p className="text-gray-500">Bu hesapta büro geneli görünüm izni yok.</p>
+                <p className="text-gray-500">Bu hesapta büro geneli görünüm ya da görev açma izni yok.</p>
               ) : (
                 <div className="space-y-2">
                   {review.allowGrants.map((g) => (

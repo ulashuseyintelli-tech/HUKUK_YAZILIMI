@@ -53,7 +53,8 @@ export type LegacyCalculationSummaryNumericField =
 export type CompatibilityFieldStatus = 'AVAILABLE' | 'NOT_CALCULATED' | 'UNAVAILABLE';
 
 export interface LegacyCalculationSummaryCompatibilityInput
-  extends Record<LegacyCalculationSummaryNumericField, number> {
+  // null: tarife eksik, eski alan hesaplanamadı
+  extends Record<LegacyCalculationSummaryNumericField, number | null> {
   caseId: string;
   hesapTarihi: string;
 }
@@ -68,7 +69,7 @@ export interface CompatibilityMappedField {
 
 export interface CompatibilityParityEntry {
   field: LegacyCalculationSummaryNumericField;
-  legacyAmount: number;
+  legacyAmount: number | null;
   canonicalAmount: number | null;
   status: 'MATCH' | 'CONFLICT' | 'NOT_COMPARABLE';
   deltaCents: number | null;
@@ -150,7 +151,8 @@ export interface CaseCalculationSummaryCompatibilityAdapter {
   };
   canonical: CanonicalCalculationSummaryCompatibilityEvidence | null;
   diagnostics: CaseCalculationSummaryCompatibilityDiagnostic[];
-  unavailableReason?: 'CASE_BALANCE_SERVICE_UNAVAILABLE' | 'CANONICAL_COMPUTE_FAILED';
+  /** `COLLECTION_SPLIT_UNVERIFIED`: tahsilatın anapara / faiz ayrımı doğrulanamadı; teşhis bloğu da rakam vermez (soru 19-A). */
+  unavailableReason?: 'CASE_BALANCE_SERVICE_UNAVAILABLE' | 'CANONICAL_COMPUTE_FAILED' | 'COLLECTION_SPLIT_UNVERIFIED';
 }
 
 const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -310,19 +312,20 @@ function buildParity(
 ): CaseCalculationSummaryCompatibilityAdapter['parity'] {
   const entries = LEGACY_CALCULATION_SUMMARY_NUMERIC_FIELDS.map((field): CompatibilityParityEntry => {
     const mapped = mappedFields[field];
-    if (mapped.status !== 'AVAILABLE' || mapped.amount == null) {
+    const legacyAmount = legacy[field];
+    if (mapped.status !== 'AVAILABLE' || mapped.amount == null || legacyAmount == null) {
       return {
         field,
-        legacyAmount: legacy[field],
+        legacyAmount,
         canonicalAmount: null,
         status: 'NOT_COMPARABLE',
         deltaCents: null,
       };
     }
-    const deltaCents = toCents(mapped.amount) - toCents(legacy[field]);
+    const deltaCents = toCents(mapped.amount) - toCents(legacyAmount);
     return {
       field,
-      legacyAmount: legacy[field],
+      legacyAmount,
       canonicalAmount: mapped.amount,
       status: deltaCents === 0 ? 'MATCH' : 'CONFLICT',
       deltaCents,
@@ -413,7 +416,7 @@ export function buildCaseCalculationSummaryCompatibilityAdapter(input: {
 }
 
 export function buildUnavailableCaseCalculationSummaryCompatibilityAdapter(input: {
-  reason: 'CASE_BALANCE_SERVICE_UNAVAILABLE' | 'CANONICAL_COMPUTE_FAILED';
+  reason: NonNullable<CaseCalculationSummaryCompatibilityAdapter['unavailableReason']>;
 }): CaseCalculationSummaryCompatibilityAdapter {
   const mappedFields = Object.fromEntries(
     LEGACY_CALCULATION_SUMMARY_NUMERIC_FIELDS.map((field) => [

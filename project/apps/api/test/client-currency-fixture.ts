@@ -5,6 +5,7 @@
  * (TL / USD / boş / karma) birebir kurmak ve sonra GERÇEK HTTP uçlarını sınamaktır. Hiçbir canlı kayıt okunmaz / yazılmaz.
  * Her büro (tenant) kendi kimliğiyle kurulur ve `cleanupTenant` ile yalnız kendi kayıtları silinir.
  */
+import { INTEREST_FREE, seedClaimItem } from './interest-claim-seeds';
 import { Prisma, PrismaClient } from '@prisma/client';
 
 type Db = PrismaClient;
@@ -124,9 +125,15 @@ export async function addPostedPayable(
     currency: string;
     postedAt: Date;
     key: string;
+    /** Alacak kalemini test kendisi kurar (ya da kalemsiz dosyayı ölçer). */
+    ownClaimItems?: boolean;
   },
 ): Promise<void> {
   const amount = new Prisma.Decimal(input.amount);
+  // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; bu dünyanın dosyası kayıtlı faizsizdir.
+  if (!input.ownClaimItems && !(await prisma.claimItem.count({ where: { tenantId: input.tenantId, caseId: input.caseId } }))) {
+    await seedClaimItem(prisma, input, 'ATTORNEY_FEE', input.amount, { ...INTEREST_FREE, dueDate: input.postedAt }); // günü yazılmayan kalemde motor durur
+  }
   await prisma.collection.create({
     data: {
       tenantId: input.tenantId,
@@ -146,6 +153,10 @@ export async function addPostedPayable(
   });
   const collection = await prisma.collection.findFirstOrThrow({
     where: { tenantId: input.tenantId, idempotencyKey: `test:ccy:${input.key}` },
+  });
+  // Soru 50-A: mahsup kaydı olmayan tahsilat ekstreyi durdurur; dağıtımı test kuran dosyada kaydı da test yazar
+  if (!input.ownClaimItems) await prisma.ledgerEntry.create({
+    data: { tenantId: input.tenantId, caseId: input.caseId, collectionId: collection.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount, currency: input.currency, entryDate: input.postedAt },
   });
   const disposition = await prisma.collectionDisposition.create({
     data: {
@@ -263,6 +274,7 @@ export async function cleanupTenant(prisma: Db, tenantId: string): Promise<void>
   await swallow(prisma.collectionDispositionLine.deleteMany({ where: { disposition: { tenantId } } }));
   await swallow(prisma.collectionDisposition.deleteMany({ where: { tenantId } }));
   await swallow(prisma.collection.deleteMany({ where: { tenantId } }));
+  await swallow(prisma.permissionGrant.deleteMany({ where: { tenantId } }));
   await swallow(prisma.caseClient.deleteMany({ where: { case: { tenantId } } }));
   await swallow(prisma.case.deleteMany({ where: { tenantId } }));
   await swallow(prisma.user.deleteMany({ where: { tenantId } }));

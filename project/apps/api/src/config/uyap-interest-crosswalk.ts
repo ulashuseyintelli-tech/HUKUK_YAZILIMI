@@ -1,6 +1,7 @@
 import { InterestTypeCode } from '@prisma/client';
+import { UYAP_FAIZ_KODLARI, UYAP_KOD_LISTESI_KAYNAGI, type UyapFaizKodu } from './uyap-resmi-kod-listesi';
 
-export type UyapInterestProjection = 'NUMERIC' | 'FAIZT';
+export type UyapInterestProjection = 'FAIZT';
 
 export type UyapProjectionVerification =
   | 'OWNER_LEGAL_ACCEPTED'
@@ -13,8 +14,7 @@ export type UyapProjectionRequiredContext =
   | 'EXPLICIT_LEGAL_BASIS'
   | 'EXPLICIT_DEPOSIT_TERM';
 
-export type UyapNumericInterestCode = '1' | '2' | '4' | '6';
-export type UyapFaiztInterestCode = 'FAIZT00002' | 'FAIZT00007' | 'FAIZT00017';
+export type UyapFaiztInterestCode = Extract<UyapFaizKodu, 'FAIZT00002' | 'FAIZT00007' | 'FAIZT00017'>;
 
 export type UyapProjectionEvidence =
   | Readonly<{
@@ -50,7 +50,6 @@ export type UyapProjectionCell<Code extends string> =
     }>;
 
 export interface UyapInterestCrosswalkEntry {
-  readonly numeric: UyapProjectionCell<UyapNumericInterestCode>;
   readonly faizt: UyapProjectionCell<UyapFaiztInterestCode>;
 }
 
@@ -72,6 +71,19 @@ function accepted<Code extends string>(
   });
 }
 
+/** Kanıt: bakanlığın güncel kod dosyası (owner'ın indirmeye izin verdiği resmî paket). */
+const OFFICIAL_LIST_EVIDENCE = Object.freeze({
+  kind: 'OFFICIAL_UYAP_DOCUMENT' as const,
+  reference: `${UYAP_KOD_LISTESI_KAYNAGI.dosya}, paket ${UYAP_KOD_LISTESI_KAYNAGI.paketTarihi}, sha256 ${UYAP_KOD_LISTESI_KAYNAGI.sha256}`,
+});
+
+/** Kodun resmî listedeki adı burada yazılanla birebir aynı değilse modül yüklenmez: liste yenilenip ad değişirse eşleme sessizce sürmez. */
+/// <remarks>Çağrıldığı yerler: UYAP_INTEREST_CROSSWALK (avans ve TTK m. 1530).</remarks>
+export function verifiedOfficially<Code extends UyapFaizKodu>(code: Code, officialName: (typeof UYAP_FAIZ_KODLARI)[Code]): UyapProjectionCell<Code> {
+  if (UYAP_FAIZ_KODLARI[code] !== officialName) throw new Error(`${code} resmî listede "${officialName}" adıyla yazılı değil`);
+  return Object.freeze({ verification: 'VERIFIED_OFFICIAL' as const, code, evidence: OFFICIAL_LIST_EVIDENCE, requiredContext: NO_CONTEXT });
+}
+
 function unverified<Code extends string>(
   requiredContext: readonly UyapProjectionRequiredContext[],
 ): UyapProjectionCell<Code> {
@@ -83,14 +95,10 @@ function unverified<Code extends string>(
   });
 }
 
-function entry(
-  numeric: UyapProjectionCell<UyapNumericInterestCode>,
-  faizt: UyapProjectionCell<UyapFaiztInterestCode>,
-): UyapInterestCrosswalkEntry {
-  return Object.freeze({ numeric, faizt });
+function entry(faizt: UyapProjectionCell<UyapFaiztInterestCode>): UyapInterestCrosswalkEntry {
+  return Object.freeze({ faizt });
 }
 
-const EXACT_MAPPING_REQUIRED = ['EXACT_MAPPING_ACCEPTANCE'] as const;
 const FIXED_MAPPING_REQUIRED = [
   'POSITIVE_USER_SUPPLIED_RATE',
   'EXACT_MAPPING_ACCEPTANCE',
@@ -104,53 +112,42 @@ const DEPOSIT_FAIZT_CONTEXT_REQUIRED = [
 /**
  * PR-A4-R1 canonical UYAP interest projection contract.
  *
- * This registry is deliberately dormant: exporters do not import it in R1. It
- * records the owner-accepted projection cells independently and keeps every
- * unresolved cell code-less and fail-closed.
+ * Yalnız UYAP'ın güncel listesindeki FAIZT kodları (paket 11.12.2026). Adı açık olan üç tür eşlenir; avans ve TTK m. 1530'un adı
+ * listede birebir aranır (soru 22-A'nın koşulu bu iki tür için gerçekleşti); akdi, sabit
+ * oranlı ve mevduat faizinin kodu yoktur (karar 27.12.2026).
  */
 export const UYAP_INTEREST_CROSSWALK = Object.freeze({
   [InterestTypeCode.LEGAL_3095]: entry(
-    accepted('1'),
     accepted('FAIZT00002'),
   ),
   [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: entry(
-    accepted('4'),
-    accepted('FAIZT00007'),
+    verifiedOfficially('FAIZT00007', 'Reeskont Avans'),
   ),
   [InterestTypeCode.TTK_1530]: entry(
-    accepted('2'),
-    accepted('FAIZT00017'),
+    verifiedOfficially('FAIZT00017', 'TTK.1530. Madde Temerrüt Faizi'),
   ),
   [InterestTypeCode.CONTRACTUAL]: entry(
-    accepted('6', ['POSITIVE_USER_SUPPLIED_RATE']),
     unverified<UyapFaiztInterestCode>(FIXED_MAPPING_REQUIRED),
   ),
   [InterestTypeCode.COMMERCIAL_FIXED]: entry(
-    unverified<UyapNumericInterestCode>(FIXED_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(FIXED_MAPPING_REQUIRED),
   ),
   [InterestTypeCode.MEVDUAT_TL_BANKALARCA]: entry(
-    unverified<UyapNumericInterestCode>(EXACT_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(DEPOSIT_FAIZT_CONTEXT_REQUIRED),
   ),
   [InterestTypeCode.MEVDUAT_USD_BANKALARCA]: entry(
-    unverified<UyapNumericInterestCode>(EXACT_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(DEPOSIT_FAIZT_CONTEXT_REQUIRED),
   ),
   [InterestTypeCode.MEVDUAT_EUR_BANKALARCA]: entry(
-    unverified<UyapNumericInterestCode>(EXACT_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(DEPOSIT_FAIZT_CONTEXT_REQUIRED),
   ),
   [InterestTypeCode.MEVDUAT_TL_KAMU]: entry(
-    unverified<UyapNumericInterestCode>(EXACT_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(DEPOSIT_FAIZT_CONTEXT_REQUIRED),
   ),
   [InterestTypeCode.MEVDUAT_USD_KAMU]: entry(
-    unverified<UyapNumericInterestCode>(EXACT_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(DEPOSIT_FAIZT_CONTEXT_REQUIRED),
   ),
   [InterestTypeCode.MEVDUAT_EUR_KAMU]: entry(
-    unverified<UyapNumericInterestCode>(EXACT_MAPPING_REQUIRED),
     unverified<UyapFaiztInterestCode>(DEPOSIT_FAIZT_CONTEXT_REQUIRED),
   ),
 } satisfies Record<InterestTypeCode, UyapInterestCrosswalkEntry>);
@@ -168,7 +165,7 @@ export interface ResolvedUyapInterestProjection {
   readonly projection: UyapInterestProjection;
   readonly verification: Exclude<UyapProjectionVerification, 'UNVERIFIED'>;
   readonly evidence: UyapProjectionEvidence;
-  readonly code: UyapNumericInterestCode | UyapFaiztInterestCode;
+  readonly code: UyapFaiztInterestCode;
   readonly interestRate: number | null;
 }
 
@@ -191,14 +188,6 @@ function isInterestTypeCode(value: string): value is InterestTypeCode {
   return (Object.values(InterestTypeCode) as string[]).includes(value);
 }
 
-function projectionCell(
-  canonicalCode: InterestTypeCode,
-  projection: UyapInterestProjection,
-): UyapProjectionCell<UyapNumericInterestCode | UyapFaiztInterestCode> {
-  const crosswalk = UYAP_INTEREST_CROSSWALK[canonicalCode];
-  return projection === 'NUMERIC' ? crosswalk.numeric : crosswalk.faizt;
-}
-
 /**
  * Resolves only canonical rich identity into a selected external code space.
  * Unknown, unverified, or context-incomplete inputs return an explicit rejected
@@ -217,7 +206,7 @@ export function resolveUyapInterestProjection(
     };
   }
 
-  const cell = projectionCell(input.interestTypeCode, input.projection);
+  const cell: UyapProjectionCell<UyapFaiztInterestCode> = UYAP_INTEREST_CROSSWALK[input.interestTypeCode].faizt;
   if (cell.verification === 'UNVERIFIED' || cell.code === null) {
     return {
       ok: false,

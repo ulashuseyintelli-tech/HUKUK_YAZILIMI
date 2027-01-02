@@ -5,7 +5,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { maskIban } from '../../common/pii-mask.util';
 import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
-import { assertClientObjectScope } from './client-object-scope';
+import { assertClientObjectScope, clientObjectScope } from './client-object-scope';
 import { decideClientUpdate } from './client-mutation-policy';
 import { normalizeClientIban, validateClientBankAccountInput } from './dto/client-bank-account.dto';
 
@@ -29,6 +29,8 @@ export class ClientBankAccountService {
     const users = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "User" WHERE "id"=${actor.userId} AND "tenantId"=${actor.tenantId} FOR SHARE`;
     if (users.length !== 1) throw new ForbiddenException({ code: 'CLIENT_READ_DENIED' });
+    // Salt okuma rolü, müvekkil aranmadan reddedilir: var olan ve olmayan müvekkilde aynı yanıt. Kesin denetim kilitten sonra yinelenir.
+    await clientObjectScope(tx, actor.tenantId, actor.userId);
     const clients = write
       ? await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Client" WHERE "id"=${clientId} AND "tenantId"=${actor.tenantId} AND "isActive"=true FOR UPDATE`
       : await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Client" WHERE "id"=${clientId} AND "tenantId"=${actor.tenantId} AND "isActive"=true FOR SHARE`;

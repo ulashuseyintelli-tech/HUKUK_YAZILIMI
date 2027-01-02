@@ -8,6 +8,7 @@ const createCollection = vi.fn();
 const previewCasePayment = vi.fn();
 
 vi.mock("@/lib/api", () => ({
+  DebtorRoleLabels: { ASIL_BORCLU: "Asıl Borçlu" },
   api: {
     createCollection: (...a: unknown[]) => createCollection(...a),
     updateCollection: vi.fn(),
@@ -108,6 +109,66 @@ describe("CollectionModal hesabına ödeme yapılan borçlu (K3-L)", () => {
     await waitFor(() => expect(createCollection).toHaveBeenCalledTimes(1));
     expect(createCollection.mock.calls[0][1]).not.toHaveProperty("forwardingOfficeName");
     expect(createCollection.mock.calls[0][1]).not.toHaveProperty("payerName");
+  });
+
+  it("YR-4: işleyen faiz kalemlerce karşılanmıyorsa tahsilatın kaydedileceği ama mahsubun bekletileceği sade Türkçe yazılır", async () => {
+    previewCasePayment.mockResolvedValue({
+      nonPersistent: true,
+      caseId: "case-1",
+      input: { amount: 500, currency: "TRY", caseDebtorId: null },
+      acceptance: { wouldAccept: true, blockingReasons: [], warnings: ["ALLOCATION_HELD_ACCRUED_INTEREST_NOT_COVERED"] },
+      balanceImpact: { currentOutstandingAmount: 1000, paymentAmount: 500, appliedAmount: 0, overpaymentAmount: 0, projectedOutstandingAmount: 1000 },
+      distributionPreview: { status: "BLOCKED", source: "SINGLE_CASE_CLIENT", totalAmount: 500, requiresClientSelection: false, lines: [] },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    const blocked = await screen.findByTestId("collection-preview-distribution-blocked");
+    expect(blocked.textContent).toMatch(/işleyen faizin alacak kalemlerinde karşılandığı doğrulanınca/);
+    expect(document.body.textContent).toMatch(/Tahsilat kaydedilecek; ödeme gününe kadar işleyen faizin/);
+    expect(document.body.textContent).not.toMatch(/ACCRUED_INTEREST/);
+  });
+
+  it.each([
+    ["ALLOCATION_HELD_SECURITY_ORDER_UNKNOWN", /vadesi gelmiş alacaklardan artan kısmı vadesi gelmemiş birden çok alacağa kalıyor/],
+    ["ALLOCATION_HELD_DEBT_DUE_DATE_UNKNOWN", /birinin vadesi yazılı olmadığı için.*alacak kalemine vadesini yazınca/],
+  ])("S22-A: borç sırası bilinmiyorsa (%s) nedeni önizlemede Türkçe yazılır", async (warning, text) => {
+    previewCasePayment.mockResolvedValue({
+      nonPersistent: true,
+      caseId: "case-1",
+      input: { amount: 777.43, currency: "TRY", caseDebtorId: null },
+      acceptance: { wouldAccept: true, blockingReasons: [], warnings: [warning] },
+      balanceImpact: { currentOutstandingAmount: 5000, paymentAmount: 777.43, appliedAmount: 0, overpaymentAmount: 0, projectedOutstandingAmount: 5000 },
+      distributionPreview: { status: "BLOCKED", source: "SINGLE_CASE_CLIENT", totalAmount: 777.43, requiresClientSelection: false, lines: [] },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "777.43" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    expect((await screen.findByTestId("collection-preview-distribution-blocked")).textContent).toMatch(/nedeni yukarıda yazılıdır/);
+    expect(document.body.textContent).toMatch(text);
+    expect(document.body.textContent).not.toMatch(/ALLOCATION_HELD/);
+  });
+
+  it("borçlunun rolü ham kodla değil Türkçe adıyla yazılır", () => {
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={[{ id: "cd-asil", role: "ASIL_BORCLU", lifecycleStatus: "ACTIVE", debtor: { name: "Sentetik Borçlu" } }]} />);
+    expect(screen.getByRole("option", { name: "Sentetik Borçlu (Asıl Borçlu)" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/ASIL_BORCLU/);
+  });
+
+  it("Türk Lirasına çevrilen dövizli dosyada ödemeden sonra kur isteneceği önizlemede Türkçe yazılır", async () => {
+    previewCasePayment.mockResolvedValue({
+      nonPersistent: true,
+      caseId: "case-1",
+      input: { amount: 100, currency: "USD", caseDebtorId: null },
+      acceptance: { wouldAccept: true, blockingReasons: [], warnings: ["ALLOCATION_HELD_PAYMENT_RATE_PENDING"] },
+      balanceImpact: { currentOutstandingAmount: null, paymentAmount: 100, appliedAmount: null, overpaymentAmount: null, projectedOutstandingAmount: null },
+      distributionPreview: { status: "CLIENT_PAYABLE", source: "SINGLE_CASE_CLIENT", totalAmount: 100, requiresClientSelection: false, lines: [] },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    await waitFor(() => expect(document.body.textContent).toMatch(/ödeme günü kuru yazılana kadar borçtan düşülmez, dosya hesabı ve borç belgeleri durur.*ödemeyi açıp yazabilirsiniz/));
+    expect(document.body.textContent).not.toMatch(/PAYMENT_RATE_PENDING/);
   });
 
   it("K3-L: mahsup bekletilecekse dağıtım önizlemesi satır GÖSTERMEZ; dağıtımın ertelendiği açıkça yazılır", async () => {

@@ -17,6 +17,8 @@
  * Dayanak: RECEIVABLE-GOVERNANCE REC-FX-002 (yetkili kur sözleşmesi olmadan çevirme yok), REC-FEE-003 (eksik hukuki /
  * tarife verisi sessiz 0 ya da varsayılan üretmez).
  */
+import { DueCanonicalViewUnsafeError, type DueCanonicalUnsafeCode } from '@/modules/case/due-canonical-overlay';
+import { principalRequiredFor, readCasePrincipal, type CaseDebtDue, type CaseDebtItem, type CasePrincipal } from './case-principal';
 
 import type { OpeningExpenseEmailNotSentStatus } from './opening-expense-email-outcome';
 
@@ -24,6 +26,14 @@ import type { OpeningExpenseEmailNotSentStatus } from './opening-expense-email-o
 export const OPENING_EXPENSE_TARIFF_CURRENCY = 'TRY' as const;
 
 export const OPENING_EXPENSE_FX_BASIS_POLICY_MISSING = 'OPENING_EXPENSE_FX_BASIS_POLICY_MISSING' as const;
+
+/** Dosyada asıl alacak kaydı yok: oranlı harç 0 matrahla hesaplanmaz. */
+export const OPENING_EXPENSE_PRINCIPAL_MISSING = 'OPENING_EXPENSE_PRINCIPAL_MISSING' as const;
+
+/** Borç kayıtlı ama asıl alacak türünde değil: peşin harcın matrahı karara bağlanmamıştır. */
+export const OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED = 'OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED' as const;
+/** Borç satırları ile alacak kalemleri farklı asıl alacak gösteriyor: biri seçilmez. */
+export const OPENING_EXPENSE_PRINCIPAL_CONFLICT = 'OPENING_EXPENSE_PRINCIPAL_CONFLICT' as const;
 
 /** Tarife ORANININ matraha uygulanmasıyla bulunan açılış kalemleri (sabit tutarlı kalemler burada yer almaz). */
 const RATE_BASED_OPENING_ITEMS = [{ itemCode: 'PESIN_HARC', label: 'Peşin Harç' }] as const;
@@ -46,7 +56,8 @@ export interface OpeningExpenseBasisCalculable {
 
 export interface OpeningExpenseBasisNotCalculable {
   readonly calculable: false;
-  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING;
+  readonly reasonCode: typeof OPENING_EXPENSE_FX_BASIS_POLICY_MISSING | typeof OPENING_EXPENSE_PRINCIPAL_MISSING
+    | typeof OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED | typeof OPENING_EXPENSE_PRINCIPAL_CONFLICT | 'TARIFF_ITEM_MISSING' | 'INTEREST_RATE_UNAVAILABLE' | DueCanonicalUnsafeCode;
   /** Kullanıcıya gösterilecek neden. */
   readonly message: string;
   /** Talebin oluşturulabilmesi için tamamlanması gereken bilgi. */
@@ -88,30 +99,6 @@ const normalizeCurrency = (value: string | null | undefined, fallback: string): 
   const code = String(value ?? '').trim().toUpperCase();
   return code || fallback;
 };
-
-/**
- * Açılış masraf setinin asıl alacak seçimiyle AYNI öncelik: anapara kalemleri (Due) varsa onlar, yoksa anapara alacak
- * kalemleri (ClaimItem), o da yoksa dosya anaparası (dosya para biriminde).
- *
- * <remarks>
- * Çağrıldığı yerler:
- * - ExpenseRequestService.createOpeningExpenseSet() (yazma koruması)
- * - ExpenseRequestService.evaluateOpeningExpenseBasisForCase() (salt okuma)
- * </remarks>
- */
-export function openingExpenseBasisInputOfCase(caseItem: {
-  currency?: string | null;
-  dues?: readonly { currency?: string | null }[] | null;
-  claimItems?: readonly { currency?: string | null }[] | null;
-}): OpeningExpenseBasisInput {
-  const dues = caseItem.dues ?? [];
-  const claimItems = caseItem.claimItems ?? [];
-  const basisRecords = dues.length > 0 ? dues : claimItems;
-  return {
-    caseCurrency: caseItem.currency,
-    basisRecordCurrencies: basisRecords.map((record) => record.currency),
-  };
-}
 
 /** Tarife oranının uygulanacağı matrahın para birimi durumu (tutar, kur ya da toplam İÇERMEZ). */
 export interface ExpenseBasisCurrencyProfile {
@@ -180,6 +167,116 @@ export function evaluateOpeningExpenseBasis(input: OpeningExpenseBasisInput): Op
     notCalculableItems: RATE_BASED_OPENING_ITEMS,
     caseCurrency,
     basisCurrencies,
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+  };
+}
+
+/**
+ * Asıl alacak tutarı okunamıyorsa nedeninin durum cümlesi; açılış seti ile masraf paketi aynı nedeni söyler. Matrah kararı vermez.
+ *
+ * <remarks>Çağrıldığı yerler: openingPrincipalGap(), describeMissingPrincipal() (cost-package-basis.ts)</remarks>
+ */
+export function describePrincipalGap(basis: Pick<CasePrincipal, 'state' | 'debtLabels'>): { sentence: string; remedy: string; requiredInfo: string[] } {
+  if (basis.state === 'UNDECIDED') {
+    return {
+      sentence: `dosyadaki borç türünde (${basis.debtLabels.join(', ')}) peşin harç matrahı belirlenmedi`,
+      remedy: 'Peşin harcın tutarını belirleyip masraf talebini, "Peşin Harç" dahil kalemleri elle girerek oluşturun. Dosyada ayrıca asıl alacak varsa onu kaydedin.',
+      requiredInfo: ['Peşin harç tutarı (TL)'],
+    };
+  }
+  if (basis.state === 'CONFLICT') {
+    return {
+      sentence: 'dosyanın borç satırları ile alacak kalemlerindeki asıl alacak tutarı uyuşmuyor',
+      remedy: 'Hangisinin doğru olduğu seçilmedi. Kayıtları düzeltin ya da masraf talebini, "Peşin Harç" dahil kalemleri elle girerek oluşturun.',
+      requiredInfo: ['Doğru asıl alacak tutarı (TL)'],
+    };
+  }
+  return {
+    sentence: basis.state === 'EXCLUDED'
+      ? 'dosyada etkin asıl alacak tutarı kayıtlı değil; asıl alacak kalemlerinin tamamı iptal ya da feragat edilmiş'
+      : 'dosyada asıl alacak tutarı kayıtlı değil',
+    remedy: 'Önce asıl alacağı kaydedin ya da masraf talebini kalemleri elle girerek oluşturun.',
+    requiredInfo: ['Asıl alacak tutarı (TL)'],
+  };
+}
+
+/**
+ * Açılış setinin matrahı ve matrahın para birimi kararı. Borç satırının dövizi kararı tek başına veriyorsa, kalemle bağı uyuşmasa da
+ * neden döviz gerekçesidir; öteki uyuşmazlık okuyucunun kendi hatasıyla (409) durur.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase(), loadOpeningExpenseRequirement()</remarks>
+ */
+export function readOpeningBasis<D extends CaseDebtDue>(caseItem: {
+  id?: string; currency?: string | null; principalAmount?: unknown; dues?: D[]; claimItems?: CaseDebtItem[];
+}): { basis: OpeningExpenseBasisDecision; principal: CasePrincipal<D> } {
+  const decide = (currencies: OpeningExpenseBasisInput['basisRecordCurrencies']) => evaluateOpeningExpenseBasis({ caseCurrency: caseItem.currency, basisRecordCurrencies: currencies });
+  try {
+    const principal = readCasePrincipal(caseItem, caseItem.dues, caseItem.claimItems);
+    return { basis: decide(principal.currencies), principal };
+  } catch (error) {
+    const currencies = (caseItem.dues ?? []).filter((due) => (due.type ?? 'PRINCIPAL') === 'PRINCIPAL').map((due) => due.currency);
+    const basis = decide(currencies);
+    if (!(error instanceof DueCanonicalViewUnsafeError) || basis.calculable) throw error;
+    return { basis, principal: { state: 'CONFLICT', principal: 0, dues: [], currencies, debtLabels: [] } };
+  }
+}
+
+const PRINCIPAL_GAP_CODES = { UNDECIDED: OPENING_EXPENSE_PRINCIPAL_BASIS_UNDECIDED, CONFLICT: OPENING_EXPENSE_PRINCIPAL_CONFLICT } as const;
+
+/**
+ * Peşin harcın matrahı okunamayan TL dosyanın kararı: peşin harç 0 sayılmaz, talep yazılmaz. Matrah kayıtlıysa ya da takip türü
+ * asıl alacak gerektirmiyorsa null. Çelişkili kayıt tahliye takibinde de durdurur: orada matrah isteğe bağlıdır ama 0 değildir.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.createOpeningExpenseSet() ve evaluateOpeningExpenseBasisForCase(), loadOpeningExpenseRequirement()</remarks>
+ */
+export function openingPrincipalGap(basis: CasePrincipal, feeCaseType: string): OpeningExpenseBasisNotCalculable | null {
+  if (basis.state === 'RECORDED' || feeCaseType === 'ILAMLI' || (basis.state !== 'CONFLICT' && !principalRequiredFor(feeCaseType))) return null;
+  const { sentence, remedy, requiredInfo } = describePrincipalGap(basis);
+  return {
+    calculable: false,
+    reasonCode: PRINCIPAL_GAP_CODES[basis.state as keyof typeof PRINCIPAL_GAP_CODES] ?? OPENING_EXPENSE_PRINCIPAL_MISSING,
+    message: `Açılış masraf talebi oluşturulmadı: ${sentence}. Peşin harç hesaplanmadı ve 0 sayılmadı. ${remedy}`,
+    requiredInfo,
+    notCalculableItems: RATE_BASED_OPENING_ITEMS,
+    caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+  };
+}
+
+/**
+ * Takip öncesi faizi hesaplanamayan dosyanın kararı: eksik faizle peşin harç yazılmaz. İleti faiz hesabının kendisindendir.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.evaluateOpeningExpenseBasisForCase()</remarks>
+ */
+export function openingInterestUnavailable(message: string): OpeningExpenseBasisNotCalculable {
+  return {
+    calculable: false,
+    reasonCode: 'INTEREST_RATE_UNAVAILABLE',
+    message,
+    requiredInfo: ['Takip öncesi dönemin faiz oranı'],
+    notCalculableItems: RATE_BASED_OPENING_ITEMS,
+    caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],
+    tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+  };
+}
+
+/**
+ * Borç satırı ile kaleminin bağı okunamayan dosyanın kararı: hangi tutarın doğru olduğu belli değildir, tutar üretilmez. Durum uçları
+ * nedeni bununla söyler; yazan yol aynı kodla (409) durmaya devam eder.
+ *
+ * <remarks>Çağrıldığı yerler: ExpenseRequestService.evaluateOpeningExpenseBasisForCase()</remarks>
+ */
+export function openingLinkUnreadable(error: DueCanonicalViewUnsafeError): OpeningExpenseBasisNotCalculable {
+  return {
+    calculable: false,
+    reasonCode: error.code,
+    message: `Açılış masraf talebi oluşturulmadı. ${error.message}`,
+    requiredInfo: ['Borç kaydına bağlı tek ve aynı para biriminde alacak kalemi'],
+    notCalculableItems: RATE_BASED_OPENING_ITEMS,
+    caseCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
+    basisCurrencies: [OPENING_EXPENSE_TARIFF_CURRENCY],
     tariffCurrency: OPENING_EXPENSE_TARIFF_CURRENCY,
   };
 }

@@ -179,7 +179,7 @@ describeDb('SpecialDay / MessageTemplate ORM boundary — real HTTP and disposab
 
   it('direct service consumers cannot bypass the runtime boundaries', async () => {
     await unchanged(async () => {
-      await expect(greeting.upsertSpecialDay(tenantA, { ...day, tenantId: tenantB } as any)).rejects.toMatchObject({ status: 400 });
+      await expect(greeting.upsertSpecialDay(tenantA, 'yok', { ...day, tenantId: tenantB } as any)).rejects.toMatchObject({ status: 400 });
       await expect(templates.update(tenantA, templateA, { body: { set: 'Nested' } } as any)).rejects.toMatchObject({ status: 400 });
       await expect(templates.update(tenantA, templateA, JSON.parse('{"constructor":{}}'))).rejects.toMatchObject({ status: 400 });
     });

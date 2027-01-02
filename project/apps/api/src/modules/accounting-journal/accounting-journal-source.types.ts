@@ -102,6 +102,7 @@ const SUPPORTED_SOURCE_TYPES: ReadonlyArray<AccountingJournalSourceType> = [
 const SUPPORTED_SOURCE_ACTIONS: ReadonlyArray<JournalSourceAction> = [
   'posted',
   'recorded',
+  'refunded',
   'apply',
   'reversal',
   'cancel',

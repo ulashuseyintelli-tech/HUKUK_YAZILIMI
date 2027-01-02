@@ -1,8 +1,13 @@
-import { Injectable, OnModuleInit, Logger, Inject, Optional } from '@nestjs/common';
+import { Injectable, OnModuleInit, Logger, Inject, Optional, UnprocessableEntityException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { turkeyToday } from '../../common/turkey-calendar';
+import { postageAmountOn } from '../tariff/postage-on';
+import { enforcementAttorneyFee, type EnforcementAttorneyFee } from './attorney-fee-tariff';
+import { collectionFeeEstimate, type CollectionFeeEstimate } from './collection-fee';
 import { FEE_PROFILE_CASE_TYPE_BY_TAKIP_TURU } from './fee-case-type';
+import { penaltyAmount, type PenaltyAmount } from './penalty-amount';
 import type {
   ITariffRepository,
   Tariff,
@@ -56,10 +61,6 @@ export const TARIFF_REPOSITORY = 'TARIFF_REPOSITORY';
 export class FeeEngineService implements OnModuleInit {
   private readonly logger = new Logger(FeeEngineService.name);
   private feeProfiles: Map<string, InternalFeeProfile> = new Map();
-  private currentYear: number = new Date().getFullYear();
-  
-  // Fallback tariff (TariffRepository yoksa)
-  private fallbackTariff: Tariff | null = null;
 
   constructor(
     @Optional() @Inject(TARIFF_REPOSITORY) private readonly tariffRepository?: ITariffRepository,
@@ -67,59 +68,15 @@ export class FeeEngineService implements OnModuleInit {
 
   async onModuleInit() {
     await this.loadFeeProfiles();
-    
-    // TariffRepository yoksa fallback yükle
-    if (!this.tariffRepository) {
-      this.logger.warn('TariffRepository not injected, using fallback tariff');
-      this.fallbackTariff = this.getDefaultTariff();
-    }
   }
 
   // ============================================
   // TARIFF ACCESS (via Repository or Fallback)
   // ============================================
 
+  /** İstenen yılın tarifesi; yoksa null. Başka yılın harcı yerine konmaz (S42). */
   private getTariff(year?: number): Tariff | null {
-    const targetYear = year || this.currentYear;
-    
-    if (this.tariffRepository) {
-      return this.tariffRepository.getTariff(targetYear) 
-        || this.tariffRepository.getActiveTariff();
-    }
-    
-    return this.fallbackTariff;
-  }
-
-  private getDefaultTariff(): Tariff {
-    return {
-      version: 1,
-      year: 2025,
-      effectiveDate: '2025-01-01',
-      fixedFees: {
-        application_fee: { amount: 615.40, label: 'Başvurma Harcı', itemType: 'FEE', appliesTo: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-        poa_copy_fee: { amount: 87.50, label: 'Vekalet Suret Harcı', itemType: 'FEE', appliesTo: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-        bar_stamp_fee: { amount: 138.00, label: 'Vekalet Pulu', itemType: 'STAMP', appliesTo: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-      },
-      rateFees: {
-        ilamsiz_pesin_harc: { rate: 0.005, label: 'Peşin Harç', itemType: 'FEE', base: 'principal_plus_interest', appliesTo: ['ILAMSIZ', 'KIRA'], minAmount: 100 },
-        kambiyo_pesin_harc: { rate: 0.005, label: 'Peşin Harç', itemType: 'FEE', base: 'principal_plus_interest', appliesTo: ['KAMBIYO'], minAmount: 100 },
-      },
-      postage: {
-        UETS: { amount: 15.00, label: 'UETS Tebligat', description: 'Elektronik tebligat' },
-        NORMAL: { amount: 210.00, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
-        FAST: { amount: 420.00, label: 'Hızlı Tebligat', description: 'PTT hızlı tebligat' },
-        PUBLIC_ANNOUNCEMENT: { amount: null, label: 'İlanen Tebligat', description: 'Gazete ilanı' },
-      },
-      interestRates: {
-        TRY: {
-          YASAL: [{ startDate: '2024-01-01', rate: 24 }],
-          TICARI: [{ startDate: '2024-01-01', rate: 48 }],
-        },
-      },
-      penalties: {
-        bad_check_compensation: { defaultRate: 0.10, maxRate: 0.20, label: 'Karşılıksız Çek Tazminatı' },
-      },
-    };
+    return this.tariffRepository?.getTariff(year ?? this.getCurrentTariffYear()) ?? null;
   }
 
   // ============================================
@@ -209,8 +166,7 @@ export class FeeEngineService implements OnModuleInit {
    *
    * Cagrildigi yerler:
    * - FeeEngineController.calculateOpeningFees() / calculate() (POST /fee-engine/calculate-opening-fees, /calculate)
-   * Çıktı `calculateOpeningFeesDetailed().items` ile AYNIDIR; eksik tarife kalemi ve profil yokluğu burada sessizce
-   * atlanır (eski sözleşme DEĞİŞMEDİ). Önizleme yolu (`previewCalculation`) bunları "hesaplanamadı" diye bildirir.
+   * Tarife ya da gerekli kalemi yoksa ya da takip türünün masraf profili yoksa reddeder (422): eksik kalemle toplam, profilsiz türde 0 vermez.
    */
   calculateOpeningFees(
     caseType: string,
@@ -220,14 +176,25 @@ export class FeeEngineService implements OnModuleInit {
     postageType: string = 'NORMAL',
     tariffYear?: number,
   ): GeneratedFeeItem[] {
-    return this.calculateOpeningFeesDetailed(
+    const calculation = this.calculateOpeningFeesDetailed(
       caseType,
       principalAmount,
       accruedInterest,
       debtorCount,
       postageType,
       tariffYear,
-    ).items;
+    );
+    if (!calculation.tariffFound || calculation.missingTariffCodes.length > 0) {
+      throw new UnprocessableEntityException({
+        code: calculation.tariffFound ? 'TARIFF_ITEM_MISSING' : 'TARIFF_NOT_FOUND',
+        message: 'Bu yılın tarifesinde gerekli harç ya da gider kayıtlı değil; masraflar hesaplanamadı.',
+      });
+    }
+    if (!calculation.profileFound) {
+      const { error } = this.resolveFeeCaseType(undefined, caseType) as { error: { code: string; message: string } };
+      throw new UnprocessableEntityException(error);
+    }
+    return calculation.items;
   }
 
   /**
@@ -247,6 +214,7 @@ export class FeeEngineService implements OnModuleInit {
     debtorCount: number = 1,
     postageType: string = 'NORMAL',
     tariffYear?: number,
+    gun?: string,
   ): OpeningFeesCalculation {
     const tariff = this.getTariff(tariffYear);
     if (!tariff) {
@@ -293,17 +261,13 @@ export class FeeEngineService implements OnModuleInit {
         missingTariffCodes.push(feeItem.code);
         continue;
       }
-      if (tariffFee.appliesTo.includes(caseType)) {
-        const base = principalAmount + accruedInterest;
-        let amount = base * tariffFee.rate;
-        
-        if (tariffFee.minAmount && amount < tariffFee.minAmount) {
-          amount = tariffFee.minAmount;
-        }
-        if (tariffFee.maxAmount && amount > tariffFee.maxAmount) {
-          amount = tariffFee.maxAmount;
-        }
-        
+      if (!tariffFee.appliesTo.includes(caseType)) {
+        // Profil bu harcı istiyor, tarife metni bu takip türünü saymıyor: tarife eski demektir, harç 0 yazılmaz
+        missingTariffCodes.push(feeItem.code);
+      } else {
+        // Asgari / azami tutar uygulanmaz: peşin harç binde beştir, kanunda alt ve üst sınırı yoktur (492 s. Kanun m.29)
+        const amount = (principalAmount + accruedInterest) * tariffFee.rate;
+
         items.push({
           type: feeItem.item_type,
           label: feeItem.label,
@@ -319,7 +283,8 @@ export class FeeEngineService implements OnModuleInit {
     // 3. Tebligat gideri
     if (profile.postage_policy.auto_add) {
       const postage = tariff.postage[postageType] || tariff.postage[profile.postage_policy.default];
-      if (!postage || !postage.amount) {
+      const amount = postageAmountOn(postage, gun ?? this.postageDayOf(tariff.year));
+      if (!postage || !amount) {
         // Tarifede tebligat ücreti yok / tutarsız: gider hesaplanamıyor (gerçek 0 değil)
         missingTariffCodes.push(`postage.${tariff.postage[postageType] ? postageType : profile.postage_policy.default}`);
       } else {
@@ -327,7 +292,7 @@ export class FeeEngineService implements OnModuleInit {
         items.push({
           type: 'POSTAGE',
           label: postage.label,
-          amount: postage.amount * count,
+          amount: amount * count,
           currency: 'TRY',
           description: count > 1 ? `${count} borçlu için` : undefined,
           isAutoGenerated: true,
@@ -377,6 +342,17 @@ export class FeeEngineService implements OnModuleInit {
     };
   }
 
+  /**
+   * Doğrudan hesap uçlarının takip türü: takip türü kodu (ILAMSIZ_GENEL …) masraf profiline çevrilir, profil kodu aynen geçer.
+   * Çözülemeyen değer olduğu gibi döner; hesap onu 422 ile reddeder.
+   *
+   * <remarks>Çağrıldığı yerler: FeeEngineController.calculateOpeningFees() / calculate()</remarks>
+   */
+  feeCaseTypeFrom(value?: string): string {
+    const code = String(value ?? '').trim();
+    return FEE_PROFILE_CASE_TYPE_BY_TAKIP_TURU[code] ?? code;
+  }
+
   private findProfileForCaseType(caseType: string): InternalFeeProfile | null {
     for (const [, profile] of this.feeProfiles) {
       if (profile.applies_to_case_types.includes(caseType)) {
@@ -386,52 +362,41 @@ export class FeeEngineService implements OnModuleInit {
     return null;
   }
 
-  /**
-   * Faiz oranını getir
-   * @deprecated Use interest-engine/RateProviderService instead
-   */
-  getInterestRate(
-    currency: string,
-    interestType: string,
-    date?: Date,
-    tariffYear?: number,
-  ): number {
-    this.logger.warn('fee-engine.getInterestRate() is deprecated. Use interest-engine instead.');
-    
+  /** Yılın tarifesi; yoksa 422. Tutar yerine 0 verilmez. Callers: getPostageAmount(), calculatePenaltyDetailed(), getPostageTypes(). */
+  private requireTariff(tariffYear?: number): Tariff {
     const tariff = this.getTariff(tariffYear);
-    if (!tariff) return 24;
-    
-    const currencyRates = tariff.interestRates[currency];
-    if (!currencyRates) return 24;
-    
-    const typeRates = currencyRates[interestType];
-    if (!typeRates || typeRates.length === 0) return 24;
-    
-    const dateStr = (date || new Date()).toISOString().split('T')[0];
-    let applicableRate = typeRates[0].rate;
-    
-    for (const entry of typeRates) {
-      if (entry.startDate <= dateStr) {
-        applicableRate = entry.rate;
-      }
-    }
-    
-    return applicableRate;
+    if (tariff) return tariff;
+    throw new UnprocessableEntityException({
+      code: 'TARIFF_NOT_FOUND',
+      message: `${tariffYear ?? this.getCurrentTariffYear()} yılı harç ve masraf tarifesi kayıtlı değil; tutar hesaplanamadı. Büronun mali yetkilisi yılın tarifesini onaylamalıdır.`,
+    });
+  }
+
+  private tariffItemMissing(label: string): UnprocessableEntityException {
+    return new UnprocessableEntityException({ code: 'TARIFF_ITEM_MISSING', message: `Yılın tarifesinde ${label} kayıtlı değil; tutar hesaplanamadı.` });
   }
 
   /**
-   * Tebligat ücretini getir
+   * Tebligat ücretini getir; tarifede tutar yoksa hata verir, 0 dönmez.
+   *
+   * <remarks>Çağrıldığı yerler: ürün kodunda çağıran yok (yalnız birim sınaması)</remarks>
    */
   getPostageAmount(postageType: string, tariffYear?: number): number {
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return 0;
-    
-    const postage = tariff.postage[postageType];
-    return postage?.amount || 0;
+    const tariff = this.requireTariff(tariffYear);
+    const amount = postageAmountOn(tariff.postage[postageType], this.postageDayOf(tariff.year));
+    if (amount == null) throw this.tariffItemMissing('bu tebligat türünün ücreti');
+    return amount;
+  }
+
+  /** Gün verilmeyen soruda ücretin günü: içinde bulunulan yılda bugün, geçmiş yılda yılın son günü. Caller: tebligat ücreti okuyan yollar. */
+  private postageDayOf(tariffYear: number): string {
+    return tariffYear === this.getCurrentTariffYear() ? turkeyToday() : `${tariffYear}-12-31`;
   }
 
   /**
-   * Ceza/tazminat hesapla
+   * Ceza/tazminat tutarı; tarife, ceza kalemi ya da oran yoksa hata verir, 0 dönmez.
+   *
+   * <remarks>Çağrıldığı yerler: ürün kodunda çağıran yok (yalnız birim sınaması); uç calculatePenaltyDetailed() kullanır</remarks>
    */
   calculatePenalty(
     penaltyType: string,
@@ -439,36 +404,37 @@ export class FeeEngineService implements OnModuleInit {
     customRate?: number,
     tariffYear?: number,
   ): number {
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return 0;
-    
-    const penalty = tariff.penalties[penaltyType];
-    if (!penalty) return 0;
-    
-    const rate = customRate ?? penalty.defaultRate;
-    const effectiveRate = penalty.maxRate ? Math.min(rate, penalty.maxRate) : rate;
-    
-    return Math.round(principalAmount * effectiveRate * 100) / 100;
+    return this.calculatePenaltyDetailed(penaltyType, principalAmount, customRate, tariffYear).amount;
+  }
+
+  /**
+   * Ceza/tazminat tutarı ve gerçekten uygulanan oran.
+   *
+   * <remarks>Çağrıldığı yerler: FeeEngineController.calculatePenalty() → POST /fee-engine/calculate-penalty; calculatePenalty()</remarks>
+   */
+  calculatePenaltyDetailed(penaltyType: string, principalAmount: number, customRate?: number, tariffYear?: number): PenaltyAmount {
+    const penalty = this.requireTariff(tariffYear).penalties?.[penaltyType];
+    if (!penalty) throw this.tariffItemMissing('bu ceza türü');
+    return penaltyAmount(principalAmount, customRate, penalty, () => this.tariffItemMissing('bu ceza türünün oranı'));
   }
 
   /**
    * Mevcut tarife yılını getir
    */
   getCurrentTariffYear(): number {
-    return this.currentYear;
+    return Number(turkeyToday().slice(0, 4));
   }
 
   /**
    * Tüm tebligat türlerini getir
    */
   getPostageTypes(tariffYear?: number): Array<{ code: string; label: string; amount: number | null }> {
-    const tariff = this.getTariff(tariffYear);
-    if (!tariff) return [];
-    
+    const tariff = this.requireTariff(tariffYear);
+
     return Object.entries(tariff.postage).map(([code, data]) => ({
       code,
       label: data.label,
-      amount: data.amount,
+      amount: postageAmountOn(data, this.postageDayOf(tariff.year)),
     }));
   }
 
@@ -525,6 +491,12 @@ export class FeeEngineService implements OnModuleInit {
     debtorCount?: number;
     postageType?: string;
     tariffYear?: number;
+    /** Takip günü: harç, pul ve tebligat bu günün tarifesinden okunur. Verilmezse bugün. */
+    takipTarihi?: string;
+    /** Hesap günü: vekâlet ücreti tarifesi bu güne göre seçilir (AAÜT m.21). Verilmezse bugün. */
+    hesapTarihi?: string;
+    /** Asıl alacak; verilmezse `principalAmount` (takip miktarının faiz dışındaki kısmı). */
+    asilAlacak?: number;
     /** true: takip türü verilmemişse eski varsayılana (ILAMSIZ) DÜŞÜLMEZ, "hesaplanamadı" döner (sihirbaz yolu). */
     requireCaseType?: boolean;
   }): FeePreviewResult {
@@ -538,20 +510,27 @@ export class FeeEngineService implements OnModuleInit {
     } = params;
     const hasCaseTypeInput = Boolean(String(takipTuruCode ?? '').trim() || String(params.caseType ?? '').trim());
 
-    // Vekalet ücreti masraf profiline de tarifeye de bağlı DEĞİLDİR (servisteki mevcut tablo; formül seçimi ayrı hukuki karar).
-    // Masraf hesaplanamasa bile bu değer hata yanıtında `partial` olarak taşınır: vekalet satırı kaybolmaz, tabandaki gibi
-    // hesaplanır; masraf ve ona bağlı satırlar "hesaplanamadı", toplamlar "gösterilemez" kalır.
-    const partial = { estimatedAttorneyFee: this.calculateAttorneyFeePreview(Number(principalAmount) + Number(accruedInterest)) };
+    const year = tariffYear ?? (params.takipTarihi ? Number(params.takipTarihi.slice(0, 4)) : this.getCurrentTariffYear());
+
+    // Vekâlet ücreti ayrı tarifededir (AAÜT); harç / masraf hesaplanamasa bile hata yanıtında `partial` olarak taşınır.
+    const takipMiktari = Number(principalAmount) + Number(accruedInterest);
+    const attorneyFee = enforcementAttorneyFee({
+      gun: params.hesapTarihi ?? turkeyToday(),
+      takipMiktari,
+      asilAlacak: Number(params.asilAlacak ?? principalAmount),
+      tahliye: FEE_PROFILE_CASE_TYPE_BY_TAKIP_TURU[String(takipTuruCode ?? '').trim()] === 'TAHLIYE' || params.caseType === 'TAHLIYE',
+    });
+    const partial = { estimatedAttorneyFee: attorneyFee.hesaplandi ? attorneyFee.tutar : null, attorneyFee };
 
     // 1. Get tariff
-    const tariff = this.getTariff(tariffYear);
+    const tariff = this.getTariff(year);
     if (!tariff) {
       return {
         success: false,
         partial,
         error: {
           code: 'TARIFF_NOT_FOUND',
-          message: `Tarife bulunamadı (${tariffYear || this.currentYear}); masraflar hesaplanamadı.`,
+          message: `Tarife bulunamadı (${year}); masraflar hesaplanamadı.`,
         },
       };
     }
@@ -572,7 +551,8 @@ export class FeeEngineService implements OnModuleInit {
       accruedInterest,
       debtorCount,
       postageType,
-      tariffYear,
+      year,
+      params.takipTarihi,
     );
     if (!calculation.profileFound) {
       return {
@@ -608,17 +588,15 @@ export class FeeEngineService implements OnModuleInit {
     // 5. Build breakdown
     const breakdown = this.buildPreviewBreakdown(feeItems, dosyaGideri);
 
-    // 6. Calculate attorney fee (yukarıdaki `partial` ile aynı hesap; sayısal girdi: metin gövde "10000"+0 = "100000" olmasın)
-    const estimatedAttorneyFee = partial.estimatedAttorneyFee;
-
-    // 7. Total fees (satırların toplamı: dosya gideri dahil)
+    // 6. Total fees (satırların toplamı: dosya gideri dahil)
     const estimatedFees = Math.round((this.calculateTotalFees(feeItems) + dosyaGideri) * 100) / 100;
 
     return {
       success: true,
       data: {
         estimatedFees,
-        estimatedAttorneyFee,
+        ...partial,
+        tahsilHarci: collectionFeeEstimate(takipMiktari, breakdown.pesinHarc),
         tariffYear: tariff.year,
         breakdown,
         itemCount: feeItems.length + (dosyaGideri > 0 ? 1 : 0),
@@ -652,36 +630,90 @@ export class FeeEngineService implements OnModuleInit {
   }
 
   /**
-   * Vekalet ücreti hesaplama (2025 tarife)
-   * GERÇEK tarife değerleri
+   * Dosya hesap özetinin harç, masraf ve vekâlet ücreti satırları. Harç takip gününün, vekâlet ücreti hesap gününün
+   * tarifesinden okunur. Bulunmayan kalem null'dır; diğer satırlar görünür kalır, toplam eksik kalemle yazılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: CaseService.enforcementCostFields() → GET /cases/:id/calculation-summary</remarks>
    */
-  private calculateAttorneyFeePreview(takipTutari: number): number {
-    // 2025 Avukatlık Asgari Ücret Tarifesi - İcra Takipleri
-    const tarifeler = [
-      { min: 0, max: 55000, fixed: 11000, rate: 0 },
-      { min: 55000, max: 130000, fixed: 11000, rate: 0.14 },
-      { min: 130000, max: 390000, fixed: 21500, rate: 0.12 },
-      { min: 390000, max: 780000, fixed: 52700, rate: 0.08 },
-      { min: 780000, max: 1950000, fixed: 83900, rate: 0.04 },
-      { min: 1950000, max: Infinity, fixed: 130700, rate: 0.01 },
-    ];
-    const minimum = 11000;
+  enforcementCosts(input: {
+    caseType: string;
+    /** Takip miktarı; motor hesaplayamadıysa null: orana bağlı satırlar da hesaplanmaz. */
+    takipMiktari: number | null;
+    asilAlacak: number;
+    debtorCount: number;
+    takipTarihi: string;
+    hesapTarihi: string;
+  }): EnforcementCosts {
+    const { caseType, takipMiktari, asilAlacak, debtorCount, takipTarihi, hesapTarihi } = input;
+    const year = Number(takipTarihi.slice(0, 4));
+    const tariff = this.getTariff(year);
+    const opening = this.calculateOpeningFeesDetailed(caseType, takipMiktari ?? 0, 0, debtorCount, 'NORMAL', year, takipTarihi);
+    const usable = opening.tariffFound && opening.profileFound;
+    const missing = (code: string) => !usable || opening.missingTariffCodes.includes(code);
+    const fixed = (code: string) => (missing(code) ? null : opening.items.find((item) => item.tariffCode === code)?.amount ?? 0);
+    const rate = opening.missingTariffCodes.some((code) => code.endsWith('_pesin_harc'));
+    const postage = opening.missingTariffCodes.some((code) => code.startsWith('postage.'));
+    const file = tariff?.fixedFees['file_expense'];
 
-    for (const tarife of tarifeler) {
-      if (takipTutari <= tarife.max) {
-        const ucret = tarife.fixed + ((takipTutari - tarife.min) * tarife.rate);
-        return Math.max(ucret, minimum);
-      }
-    }
+    const lines = {
+      basvurmaHarci: fixed('application_fee'),
+      vekaletHarci: fixed('poa_copy_fee'),
+      pesinHarc: !usable || rate || takipMiktari === null ? null : opening.items.find((item) => item.tariffCode?.endsWith('_pesin_harc'))?.amount ?? 0,
+      dosyaGideri: !usable || !file ? null : file.appliesTo.includes(caseType) ? file.amount : 0,
+      tebligatGideri: !usable || postage ? null : opening.items.find((item) => item.type === 'POSTAGE')?.amount ?? 0,
+      vekaletPulu: fixed('bar_stamp_fee'),
+    };
+    const amounts = Object.values(lines);
+    const icraMasraflari = amounts.some((amount) => amount === null)
+      ? null
+      : Math.round(amounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0) * 100) / 100;
+    const attorneyFee = takipMiktari === null
+      ? null
+      : enforcementAttorneyFee({ gun: hesapTarihi, takipMiktari, asilAlacak, tahliye: caseType === 'TAHLIYE' });
 
-    const sonTarife = tarifeler[tarifeler.length - 1];
-    return sonTarife.fixed + ((takipTutari - sonTarife.min) * sonTarife.rate);
+    const nedenler: string[] = [];
+    if (!opening.tariffFound) nedenler.push(`${year} yılı harç tarifesi kayıtlı değil; harç ve masraflar hesaplanamadı.`);
+    else if (!opening.profileFound) nedenler.push('Bu takip türü için masraf profili tanımlı değil; masraflar hesaplanamadı.');
+    else if (takipMiktari !== null && icraMasraflari === null) nedenler.push('Takip günü için bazı harç ya da giderlerin tarifesi kayıtlı değil; bu satırlar ve toplam hesaplanamadı.');
+    if (takipMiktari === null) nedenler.push('Takip tutarı TL olarak hesaplanamadığı için peşin harç, tahsil harcı ve vekâlet ücreti hesaplanamadı.');
+    if (attorneyFee && !attorneyFee.hesaplandi) nedenler.push(attorneyFee.neden);
+
+    return {
+      ...lines,
+      icraMasraflari,
+      vekaletUcreti: attorneyFee?.hesaplandi ? attorneyFee.tutar : null,
+      attorneyFee,
+      tahsilHarci: takipMiktari === null || lines.pesinHarc === null ? null : collectionFeeEstimate(takipMiktari, lines.pesinHarc),
+      nedenler,
+    };
   }
 }
 
 // ============================================
 // PREVIEW RESULT TYPES
 // ============================================
+
+/** Vekâlet ücreti ve dayanağı; `null` hesaplanamadı demektir (neden `attorneyFee.neden`). */
+export interface FeePreviewAttorneyFee {
+  estimatedAttorneyFee: number | null;
+  attorneyFee: EnforcementAttorneyFee;
+}
+
+/** Dosya hesap özetinin tarife satırları. `null`: hesaplanamadı (sıfır değildir). */
+export interface EnforcementCosts {
+  basvurmaHarci: number | null;
+  vekaletHarci: number | null;
+  pesinHarc: number | null;
+  dosyaGideri: number | null;
+  tebligatGideri: number | null;
+  vekaletPulu: number | null;
+  icraMasraflari: number | null;
+  vekaletUcreti: number | null;
+  attorneyFee: EnforcementAttorneyFee | null;
+  tahsilHarci: CollectionFeeEstimate | null;
+  /** Hesaplanamayan satırların kullanıcıya gösterilecek nedenleri. */
+  nedenler: string[];
+}
 
 /** `calculateOpeningFeesDetailed` sonucu: kalemler + tarifede bulunamayan kalem kodları (gerçek 0'dan AYRI). */
 export interface OpeningFeesCalculation {
@@ -702,11 +734,11 @@ export interface FeePreviewBreakdown {
 
 export interface FeePreviewResult {
   success: boolean;
-  /** Masraf hesaplanamadığında (success:false) yine de hesaplanabilen kısım: vekalet ücreti masraf profiline / tarifeye bağlı değil. */
-  partial?: { estimatedAttorneyFee: number };
-  data?: {
+  /** Masraf hesaplanamadığında (success:false) yine de hesaplanabilen kısım: vekâlet ücreti ayrı tarifededir. */
+  partial?: FeePreviewAttorneyFee;
+  data?: FeePreviewAttorneyFee & {
     estimatedFees: number;
-    estimatedAttorneyFee: number;
+    tahsilHarci: CollectionFeeEstimate;
     tariffYear: number;
     breakdown: FeePreviewBreakdown;
     itemCount: number;

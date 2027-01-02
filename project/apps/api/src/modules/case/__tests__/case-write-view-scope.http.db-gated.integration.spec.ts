@@ -10,6 +10,9 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { CASE_NOT_FOUND, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag } from "../../../../test/p3-scope-world";
+import { INTEREST_FREE } from "../../../../test/interest-claim-seeds";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AutomationModule } from "../../automation/automation.module";
 import { CalendarModule } from "../../calendar/calendar.module";
@@ -66,6 +69,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
   let db: PrismaClient;
   let app: INestApplication;
   let w: ScopeWorld;
+  let clients = { A: "", B: "" };
   let adminLink = "";
   let adminLawyer = "";
   const spare = {} as Record<string, { lawyer: string; staff: string; joinLawyer: string; joinStaff: string; debtor: string; user: string }>;
@@ -87,7 +91,7 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const s = spare[tenantId];
     const fileNumber = `EK09-${n}-${w.suffix}`;
     const note = `EK09-NOT-${n}-${w.suffix}`;
-    const caseId = (await db.case.create({ data: { tenantId, fileNumber, type: "GENERAL_EXECUTION" } })).id;
+    const caseId = (await db.case.create({ data: { tenantId, fileNumber, type: "GENERAL_EXECUTION", clientId: tenantId === w.tA ? clients.A : clients.B } })).id;
     if (tenantId === w.tA && options.members !== false) {
       for (const lawyerId of [w.lawyer.link, w.lawyer.viewer, adminLawyer]) {
         const responsible = lawyerId === adminLawyer;
@@ -100,11 +104,13 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     const noteId = (await db.caseLifecycle.create({ data: { caseId, stage: "INITIAL", action: "NOTE_ADDED", description: note } })).id;
     const caseDebtorId = (await db.caseDebtor.create({ data: { caseId, debtorId: s.debtor } })).id;
     const dueId = (await db.due.create({ data: { caseId, type: "NAFAKA", amount: 100, dueDate: new Date("2026-01-01T00:00:00Z") } as never })).id;
-    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000 } as never })).id;
+    const claimItemId = (await db.claimItem.create({ data: { tenantId, caseId, itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000, collectedAmount: 10, ...INTEREST_FREE } as never })).id; // soru 19-A: faizi belirsiz dosya kapatılamaz
     const collection = async (status: "PENDING" | "CONFIRMED") =>
       (await db.collection.create({ data: { tenantId, caseId, amount: 10, type: "BANK_TRANSFER", date: new Date("2026-01-02T00:00:00Z"), idempotencyKey: randomUUID(), status, description: note } as never })).id;
     const collectionId = await collection("PENDING");
     const confirmedId = await collection("CONFIRMED");
+    // Soru 50-A / 49-A: mahsup kaydı olmayan ya da hiçbir kaleme sayılmayan tahsilat dosyayı kapattırmaz
+    await db.ledgerEntry.create({ data: { tenantId, caseId, collectionId: confirmedId, entryType: "PAYMENT", status: "CONFIRMED", amount: 10, currency: "TRY", entryDate: new Date("2026-01-02T00:00:00Z"), allocations: { create: { claimItemId, amount: 10, allocationOrder: 1 } } } });
     const eventId = (await db.calendarEvent.create({ data: { tenantId, caseId, title: note, date: new Date("2027-01-02T00:00:00Z"), type: "DURUSMA", createdById: s.user } })).id;
     return { caseId, fileNumber, note, noteId, caseDebtorId, caseLawyerId, caseStaffId, dueId, claimItemId, collectionId, confirmedId, eventId };
   };
@@ -121,6 +127,10 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     w = await createScopeWorld(db, "ek09w");
     adminLink = (await db.user.create({ data: { tenantId: w.tA, email: `ek09w-admin-link-${w.suffix}@example.test`, name: "admin-link", surname: "P3", role: "ADMIN" } })).id;
     adminLawyer = (await db.lawyer.create({ data: { tenantId: w.tA, userId: adminLink, name: "Av", surname: "Yonetici", isActive: true } })).id;
+    // Bu testin konusu dosya kapsamı ve işlem yetkisidir: ölçülen kişiler müvekkilin mali iznini taşır (soru 17-B, 61-A, 68-B). VIEWER taşımaz.
+    const { admin, resp, link, noView, allow, nobody } = w.u;
+    clients = await bindScopeWorldClients(db, w, [admin, resp, link, noView, allow, nobody, w.v.allow]);
+    await grantClientFinance(db, w.tA, adminLink, clients.A);
     for (const tenantId of [w.tA, w.tB]) {
       await db.office.create({ data: { tenantId, name: `EK09-BURO-${tenantId}` } as never });
       const lawyer = async (surname: string) => (await db.lawyer.create({ data: { tenantId, name: "Av", surname, isActive: true } })).id;
@@ -179,11 +189,14 @@ describeDb("K-EK-09 — dosyaya bağlı yazma uçları (gerçek HTTP + tek kulla
     { name: "PATCH /cases/:id/staff/:caseStaffId", verb: "patch", path: (t) => `/cases/${t.caseId}/staff/${t.caseStaffId}`, body: () => ({ notes: "EK09" }), ok: 200, nested: true },
     { name: "DELETE /cases/:id/staff/:caseStaffId", verb: "delete", path: (t) => `/cases/${t.caseId}/staff/${t.caseStaffId}`, ok: 200, adminOnly: true, nested: true },
     { name: "POST /cases/:id/dues", verb: "post", path: (t) => `/cases/${t.caseId}/dues`, body: () => ({ type: "EXPENSE", amount: 5, dueDate: "2026-02-01" }), ...finance, ok: 202 },
+    { name: "POST /cases/:id/dues/minimum-recovery", verb: "post", path: (t) => `/cases/${t.caseId}/dues/minimum-recovery`, body: (t) => ({ claimItemId: t.claimItemId, year: 2026 }), ...finance, ok: 400, nested: true },
     { name: "PATCH /cases/:id/dues/:dueId", verb: "patch", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, body: () => ({ description: "EK09" }), ...finance, ok: 200, nested: true },
-    { name: "DELETE /cases/:id/dues/:dueId", verb: "delete", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, ...finance, ok: 202, nested: true },
+    // Dosyada tahsilat var: kalem kalıcı silinmez (owner kararı 27.12.2026, soru 68). Hareketsiz dosyadaki silme talebi: case-permanent-delete.
+    { name: "DELETE /cases/:id/dues/:dueId", verb: "delete", path: (t) => `/cases/${t.caseId}/dues/${t.dueId}`, ...finance, ok: 409, nested: true },
     { name: "POST /cases/:id/collections", verb: "post", path: (t) => `/cases/${t.caseId}/collections`, body: receipt, ...finance },
     { name: "PATCH /cases/:id/collections/:collectionId", verb: "patch", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, body: () => ({ notes: "EK09" }), ok: 200, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/cancel", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/cancel`, body: () => ({ reason: "EK09" }), ok: 201, nested: true },
+    { name: "POST /cases/:id/collections/:collectionId/reentry", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/reentry`, body: () => ({ reason: "EK09" }), ...finance, ok: 409, nested: true },
     { name: "POST /cases/:id/collections/:collectionId/allocation/complete", verb: "post", path: (t) => `/cases/${t.caseId}/collections/${t.confirmedId}/allocation/complete`, body: (t) => ({ caseDebtorId: t.caseDebtorId }), ...finance, ok: 409, nested: true },
     { name: "DELETE /cases/:id/collections/:collectionId", verb: "delete", path: (t) => `/cases/${t.caseId}/collections/${t.collectionId}`, ok: 409, nested: true },
     { name: "POST /case-status/:caseId/change", verb: "post", path: (t) => `/case-status/${t.caseId}/change`, body: () => ({ status: "SULH", reason: "EK09" }), ok: 201 },

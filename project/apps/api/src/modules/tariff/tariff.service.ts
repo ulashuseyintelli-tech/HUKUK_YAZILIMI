@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { isZeroAmount } from './postage-on';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { RuntimeStoragePaths, runtimeStoragePaths } from '../../common/storage/runtime-storage-paths';
-import type { ITariffRepository, Tariff as SharedTariff } from '@shared/types';
+import { turkeyToday } from '../../common/turkey-calendar';
+import type { ITariffRepository, Tariff as SharedTariff, TariffStageFee } from '@shared/types';
 
 /**
  * Tariff Service
@@ -36,11 +38,12 @@ export interface TariffData {
   version: number;
   year: number;
   effective_date: string;
-  fixed_fees: Record<string, { amount: number; label: string; item_type: string; applies_to: string[] }>;
+  fixed_fees: Record<string, { amount: number | null; label: string; item_type: string; applies_to: string[] }>;
   rate_fees: Record<string, { rate: number; label: string; item_type: string; base: string; applies_to: string[]; min_amount?: number }>;
-  postage: Record<string, { amount: number | null; label: string; description: string }>;
-  interest_rates: Record<string, Record<string, Array<{ start_date: string; rate: number }>>>;
+  postage: Record<string, { amount: number | null; label: string; description: string; effective_from?: string; earlier?: Array<{ amount: number; effective_from: string }> }>;
   penalties: Record<string, { default_rate: number; max_rate?: number; label: string }>;
+  seizure_fees?: Record<string, { amount?: number; label: string; item_type: string }>;
+  sale_fees?: Record<string, { amount?: number; label: string; item_type: string }>;
 }
 
 /**
@@ -53,9 +56,20 @@ const REQUIRED_TARIFF_SECTIONS: Array<keyof TariffData> = [
   'fixed_fees',
   'rate_fees',
   'postage',
-  'interest_rates',
   'penalties',
 ];
+
+/** Resmî tarifeden gelen harç ve pul kalemleri: türü yanlış (`EXPENSE`) yazılsa da büro tahmini sayılmaz. */
+const OFFICIAL_CHARGE_KEYS: ReadonlySet<string> = new Set(['application_fee', 'poa_copy_fee', 'bar_stamp_fee', 'haciz_harci', 'satis_harci']);
+
+/**
+ * Resmî harç / pul 0 mı? Resmî tarifede sıfır tutar yoktur, kuruşa yuvarlanınca 0 kalan tutar "girilmedi" demektir. Büro tahmini
+ * (`EXPENSE`) 0 olabilir; hangi kalemin resmî olduğu türünden değil anahtarından anlaşılır.
+ *
+ * <remarks>Çağrıldığı yerler: TariffService.toSharedFormat() ve isComplete()</remarks>
+ */
+const isZeroCharge = ([key, fee]: [string, { amount?: number | null; item_type?: string }]): boolean =>
+  isZeroAmount(fee.amount) && (fee.item_type !== 'EXPENSE' || OFFICIAL_CHARGE_KEYS.has(key));
 
 export interface TariffSummary {
   year: number;
@@ -103,20 +117,26 @@ export class TariffService implements ITariffRepository {
       }
     }
 
+    const stageFees = (section: TariffData['seizure_fees']): Record<string, TariffStageFee> =>
+      Object.fromEntries(Object.entries(section ?? {}).map(([k, v]) => [k, { amount: isZeroCharge([k, v]) ? undefined : v.amount, label: v.label, itemType: v.item_type }]));
+
     return {
       version: data.version,
       year: data.year,
       effectiveDate: data.effective_date,
+      seizureFees: stageFees(data.seizure_fees),
+      saleFees: stageFees(data.sale_fees),
       fixedFees: Object.fromEntries(
-        Object.entries(data.fixed_fees).map(([k, v]) => [k, {
-          amount: v.amount,
+        // Tutarı girilmemiş ya da 0 girilmiş resmî harç tarifede yok sayılır: hesap "hesaplanamadı" der, sıfır ya da eski yılın tutarını kullanmaz
+        Object.entries(data.fixed_fees).filter((entry) => entry[1].amount != null && !isZeroCharge(entry)).map(([k, v]) => [k, {
+          amount: v.amount as number,
           label: v.label,
           itemType: v.item_type,
           appliesTo: v.applies_to,
         }])
       ),
       rateFees: Object.fromEntries(
-        Object.entries(data.rate_fees).map(([k, v]) => [k, {
+        Object.entries(data.rate_fees).filter(([, v]) => v.rate !== 0).map(([k, v]) => [k, {
           rate: v.rate,
           label: v.label,
           itemType: v.item_type,
@@ -130,18 +150,9 @@ export class TariffService implements ITariffRepository {
           amount: v.amount,
           label: v.label,
           description: v.description,
+          ...(v.effective_from ? { effectiveFrom: v.effective_from } : {}),
+          ...(v.earlier ? { earlier: v.earlier.map((period) => ({ amount: period.amount, effectiveFrom: period.effective_from })) } : {}),
         }])
-      ),
-      interestRates: Object.fromEntries(
-        Object.entries(data.interest_rates).map(([currency, types]) => [
-          currency,
-          Object.fromEntries(
-            Object.entries(types).map(([type, rates]) => [
-              type,
-              rates.map(r => ({ startDate: r.start_date, rate: r.rate }))
-            ])
-          )
-        ])
       ),
       penalties: Object.fromEntries(
         Object.entries(data.penalties).map(([k, v]) => [k, {
@@ -157,7 +168,7 @@ export class TariffService implements ITariffRepository {
    * ITariffRepository: Get tariff by year (returns SharedTariff for interface compliance)
    */
   getTariff(year: number): SharedTariff | null {
-    const data = this.tariffs.get(year);
+    const data = this.getTariffData(year);
     return data ? this.toSharedFormat(data) : null;
   }
 
@@ -176,11 +187,11 @@ export class TariffService implements ITariffRepository {
   }
 
   /**
-   * ITariffRepository: Get active tariff (returns SharedTariff for interface compliance)
+   * Türkiye takvimine göre içinde bulunulan yılın tarifesi. Yılın tarifesi girilmemişse null: önceki yılın harcı yürürlükten
+   * kalktığı için yerine geçmez (S42).
    */
   getActiveTariff(): SharedTariff | null {
-    const currentYear = new Date().getFullYear();
-    const data = this.tariffs.get(currentYear) || this.tariffs.get(currentYear - 1);
+    const data = this.getActiveTariffData();
     return data ? this.toSharedFormat(data) : null;
   }
 
@@ -188,8 +199,7 @@ export class TariffService implements ITariffRepository {
    * Get active raw tariff data (internal use)
    */
   getActiveTariffData(): TariffData | null {
-    const currentYear = new Date().getFullYear();
-    return this.tariffs.get(currentYear) || this.tariffs.get(currentYear - 1) || null;
+    return this.tariffs.get(Number(turkeyToday().slice(0, 4))) ?? null;
   }
 
   /**
@@ -227,7 +237,7 @@ export class TariffService implements ITariffRepository {
 
   // Tum tarifelerin ozetini getir
   getAllTariffs(): TariffSummary[] {
-    const currentYear = new Date().getFullYear();
+    const currentYear = Number(turkeyToday().slice(0, 4));
     return Array.from(this.tariffs.entries()).map(([year, tariff]) => ({
       year,
       effectiveDate: tariff.effective_date,
@@ -238,8 +248,27 @@ export class TariffService implements ITariffRepository {
     })).sort((a, b) => b.year - a.year);
   }
 
-  // Yeni tarife olustur/guncelle
-  saveTariff(year: number, data: TariffData): { success: boolean; message: string } {
+  /** Diskteki sürüm; tarife yoksa null. Caller: TariffChangeService. */
+  versionOnDisk(year: number): number | null {
+    const filePath = this.tariffFilePath(year);
+    return fs.existsSync(filePath) ? this.readVersionFromDisk(filePath) : null;
+  }
+
+  /** Bir sonraki sürüm: geri çekilmiş yıl yeniden açılsa da saklanan bir sürümün numarası yeniden kullanılmaz. */
+  nextVersion(year: number): number {
+    const kept = fs.readdirSync(this.configPath).flatMap((name) => {
+      const match = new RegExp(`^${year}\\.v(\\d+)(-\\d+)?\\.onceki$`).exec(name);
+      return match ? [Number(match[1])] : [];
+    });
+    return Math.max(this.readVersionFromDisk(this.tariffFilePath(year)), ...kept) + 1;
+  }
+
+  /**
+   * Yeni tarife olustur/guncelle. Üzerine yazmadan önce diskteki metin olduğu gibi `<yıl>.v<sürüm>.onceki` adıyla saklanır (R06b S27).
+   * `expected`: çağıranın gördüğü sürüm (null = tarife yoktu); verilmişse kilit altında karşılaştırılır, uymazsa yazılmaz.
+   * HTTP yolu yalnız TariffChangeService'tir (yetki, dayanak, denetim izi orada).
+   */
+  saveTariff(year: number, data: TariffData, expected?: number | null): { success: boolean; message: string } {
     try {
       // Veriyi dogrula
       if (!data.fixed_fees || !data.postage) {
@@ -257,8 +286,12 @@ export class TariffService implements ITariffRepository {
         return { success: false, message: `${year} yili tarifesi su an baska bir islem tarafindan yaziliyor` };
       }
       try {
+        if (expected !== undefined && this.versionOnDisk(year) !== expected) {
+          return { success: false, message: `${year} yili tarifesi bu sirada degisti` };
+        }
         data.year = year;
-        data.version = this.readVersionFromDisk(filePath) + 1;
+        data.version = this.nextVersion(year);
+        this.keepPreviousText(year, filePath);
 
         // YAML olarak kaydet — atomik: once temp, sonra rename.
         const yamlContent = yaml.dump(data, { indent: 2, lineWidth: 120 });
@@ -302,6 +335,21 @@ export class TariffService implements ITariffRepository {
     }
   }
 
+  /**
+   * Diskteki metni değiştirmeden saklar. Uzantı bilerek `.yaml` değildir: tarife yükleyicisi (eski sürümler dahil) dizindeki her
+   * `*.yaml` dosyasını yıl tarifesi sayar. Saklanan dosyanın üzerine yazılmaz; aynı metin zaten saklıysa yeniden yazılmaz.
+   */
+  private keepPreviousText(year: number, filePath: string): void {
+    if (!fs.existsSync(filePath)) return;
+    const text = fs.readFileSync(filePath, 'utf8');
+    const version = this.readVersionFromDisk(filePath);
+    for (let copy = 1; ; copy += 1) {
+      const kept = this.storage.filePath('TARIFFS', `${year}.v${version}${copy === 1 ? '' : `-${copy}`}.onceki`);
+      if (!fs.existsSync(kept)) return this.atomicWriteFile(kept, text);
+      if (fs.readFileSync(kept, 'utf8') === text) return;
+    }
+  }
+
   /** Ayni dizinde temp yaz + fsync + rename. Kismi dosya nihai ada sahip olmaz. */
   private atomicWriteFile(filePath: string, content: string): void {
     const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
@@ -337,31 +385,48 @@ export class TariffService implements ITariffRepository {
     try { fs.unlinkSync(lockPath); } catch { /* yoksay */ }
   }
 
-  // Tarife sil
-  deleteTariff(year: number): { success: boolean; message: string } {
+  // Tarife geri cek: metin saklanir, yalniz etkin dosya kalkar (R06b S27). `expected` saveTariff'taki gibidir.
+  deleteTariff(year: number, expected?: number | null): { success: boolean; message: string } {
     try {
       const filePath = this.tariffFilePath(year);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-        this.tariffs.delete(year);
-        this.logger.log(`Tarife silindi: ${year}`);
-        return { success: true, message: `${year} yili tarifesi silindi` };
+      const lock = this.acquireTariffLock(year);
+      if (!lock) {
+        return { success: false, message: `${year} yili tarifesi su an baska bir islem tarafindan yaziliyor` };
       }
-      return { success: false, message: 'Tarife bulunamadi' };
+      try {
+        const version = this.versionOnDisk(year);
+        if (version === null || (expected !== undefined && version !== expected)) {
+          return { success: false, message: 'Tarife bulunamadi' };
+        }
+        this.keepPreviousText(year, filePath);
+        fs.unlinkSync(filePath);
+      } finally {
+        this.releaseTariffLock(lock);
+      }
+      this.tariffs.delete(year);
+      this.logger.log(`Tarife geri cekildi: ${year}`);
+      return { success: true, message: `${year} yili tarifesi geri cekildi` };
     } catch (error) {
       this.logger.error('Tarife silme hatasi:', error);
       return { success: false, message: 'Tarife silinemedi' };
     }
   }
 
-  // Bos tarife sablonu olustur
+  /**
+   * Yeni yılın şablonu. Harç, pul ve tebligat tutarları her yıl değiştiği için önceki yıldan taşınmaz; boş gelir ve girilene
+   * kadar o kalem hesaplanmaz. Nispi oranlar ve kalem adları taşınır. Caller: TariffChangeService.create().
+   */
   createEmptyTariff(year: number): TariffData {
     const prevYear = this.tariffs.get(year - 1);
     
     // Onceki yildan kopyala veya bos olustur
     if (prevYear) {
+      const copy = JSON.parse(JSON.stringify(prevYear)) as TariffData;
+      for (const fee of [...Object.values(copy.fixed_fees), ...Object.values(copy.postage)]) fee.amount = null;
+      for (const fee of Object.values(copy.postage)) { delete fee.effective_from; delete fee.earlier; }
+      for (const fee of [...Object.values(copy.seizure_fees ?? {}), ...Object.values(copy.sale_fees ?? {})]) delete fee.amount;
       return {
-        ...JSON.parse(JSON.stringify(prevYear)),
+        ...copy,
         year,
         version: 1,
         effective_date: `${year}-01-01`,
@@ -373,23 +438,17 @@ export class TariffService implements ITariffRepository {
       year,
       effective_date: `${year}-01-01`,
       fixed_fees: {
-        application_fee: { amount: 0, label: 'Basvurma Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-        poa_copy_fee: { amount: 0, label: 'Vekalet Suret Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
-        bar_stamp_fee: { amount: 0, label: 'Vekalet Pulu', item_type: 'STAMP', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
+        application_fee: { amount: null, label: 'Basvurma Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
+        poa_copy_fee: { amount: null, label: 'Vekalet Suret Harci', item_type: 'FEE', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
+        bar_stamp_fee: { amount: null, label: 'Vekalet Pulu', item_type: 'STAMP', applies_to: ['ILAMSIZ', 'ILAMLI', 'KAMBIYO'] },
       },
       rate_fees: {
-        ilamsiz_pesin_harc: { rate: 0.005, label: 'Pesin Harc', item_type: 'FEE', base: 'principal_plus_interest', applies_to: ['ILAMSIZ', 'KIRA'], min_amount: 100 },
+        ilamsiz_pesin_harc: { rate: 0.005, label: 'Pesin Harc', item_type: 'FEE', base: 'principal_plus_interest', applies_to: ['ILAMSIZ', 'KIRA', 'TAHLIYE', 'REHIN', 'IFLAS'] },
       },
       postage: {
-        UETS: { amount: 0, label: 'UETS Tebligat', description: 'Elektronik tebligat' },
-        NORMAL: { amount: 0, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
-        FAST: { amount: 0, label: 'Hizli Tebligat', description: 'PTT hizli tebligat' },
-      },
-      interest_rates: {
-        TRY: {
-          YASAL: [{ start_date: `${year}-01-01`, rate: 24 }],
-          TICARI: [{ start_date: `${year}-01-01`, rate: 48 }],
-        },
+        UETS: { amount: null, label: 'UETS Tebligat', description: 'Elektronik tebligat' },
+        NORMAL: { amount: null, label: 'Normal Tebligat', description: 'PTT normal tebligat' },
+        FAST: { amount: null, label: 'Hizli Tebligat', description: 'PTT hizli tebligat' },
       },
       penalties: {
         bad_check_compensation: { default_rate: 0.10, max_rate: 0.20, label: 'Karsiliksiz Cek Tazminati' },
@@ -397,24 +456,51 @@ export class TariffService implements ITariffRepository {
     };
   }
 
-  // JSON'dan tarife import et
-  importFromJSON(year: number, jsonData: any): { success: boolean; message: string } {
-    try {
-      const tariff: TariffData = {
-        version: 1,
-        year,
-        effective_date: jsonData.effective_date || `${year}-01-01`,
-        fixed_fees: jsonData.fixed_fees || {},
-        rate_fees: jsonData.rate_fees || {},
-        postage: jsonData.postage || {},
-        interest_rates: jsonData.interest_rates || {},
-        penalties: jsonData.penalties || {},
-      };
+  /** Yıl içi ücret dönemleri okunabilir ve eskiden yeniye sıralı mı; dönem yoksa geçerlidir. Caller: isComplete. */
+  private periodsInOrder(fee: { effective_from?: unknown; earlier?: unknown }): boolean {
+    if (fee.earlier === undefined) return true;
+    if (!Array.isArray(fee.earlier) || !fee.earlier.every((period) => typeof period?.amount === 'number' && Number.isFinite(period.amount) && period.amount > 0 && !isZeroAmount(period.amount))) return false;
+    const days = [...fee.earlier.map((period) => period.effective_from), fee.effective_from];
+    return days.every((day, index) => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && (index === 0 || days[index - 1] < day));
+  }
 
-      return this.saveTariff(year, tariff);
-    } catch (error) {
-      return { success: false, message: 'JSON import hatasi' };
+  /** Yazılacak tarife okunabilir ve hesaplanabilir mi: beş bölüm, boş olmayan harç ve posta, sayı olan tutarlar; resmî harç, pul, tebligat ve oran 0 olamaz. Caller: TariffChangeService. */
+  isComplete(year: number, data: TariffData): boolean {
+    const isObject = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(data) || !REQUIRED_TARIFF_SECTIONS.every((section) => isObject(data[section]))) return false;
+    const isAmount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    const [fixed, rates, postage] = [data.fixed_fees, data.rate_fees, data.postage].map((section) => Object.values(section as Record<string, any>));
+    if (!fixed.length || !postage.length) return false;
+    if (!fixed.every((fee) => isAmount(fee?.amount)) || Object.entries(data.fixed_fees).some(isZeroCharge) || !rates.every((fee) => isAmount(fee?.rate) && fee.rate > 0)) return false;
+    const stage = [data.seizure_fees, data.sale_fees].filter((section) => section !== undefined);
+    if (!stage.every(isObject) || !stage.flatMap((section) => Object.entries(section as Record<string, any>)).every((entry) => isObject(entry[1]) && (entry[1].amount === undefined || (isAmount(entry[1].amount) && !isZeroCharge(entry))))) return false;
+    if (!postage.every((fee) => isObject(fee) && (fee.amount === null || (isAmount(fee.amount) && !isZeroAmount(fee.amount))) && this.periodsInOrder(fee))) return false;
+    // Tarifedeki eski faiz bölümü hesaba girmez (oran kaynağı `rate_schedule`); gelirse yine okunabilir olmalıdır, bozuk metin yazılmaz.
+    const interest = (data as TariffData & { interest_rates?: unknown }).interest_rates;
+    const isRateList = (rows: unknown) => Array.isArray(rows) && rows.every((row) => isObject(row) && isAmount(row.rate));
+    if (interest !== undefined && !(isObject(interest) && Object.values(interest as object).every((types) => isObject(types) && Object.values(types).every(isRateList)))) return false;
+    try {
+      this.toSharedFormat({ ...data, year });
+      return true;
+    } catch {
+      return false;
     }
+  }
+
+  // JSON'dan tarife import et. Gelmeyen bolum bos sayilmaz: eksik kalir ve yazimdan once reddedilir.
+  fromJSON(year: number, jsonData: any): TariffData {
+    return {
+      version: 1,
+      year,
+      effective_date: jsonData.effective_date || `${year}-01-01`,
+      fixed_fees: jsonData.fixed_fees,
+      rate_fees: jsonData.rate_fees,
+      postage: jsonData.postage,
+      ...(jsonData.seizure_fees === undefined ? {} : { seizure_fees: jsonData.seizure_fees }),
+      ...(jsonData.sale_fees === undefined ? {} : { sale_fees: jsonData.sale_fees }),
+      ...(jsonData.interest_rates === undefined ? {} : { interest_rates: jsonData.interest_rates }), // hesaba girmez; isComplete denetler
+      penalties: jsonData.penalties,
+    };
   }
 
   // Tarifeyi JSON olarak export et

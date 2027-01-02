@@ -23,7 +23,12 @@ import { ExpenseRequestService } from '../../expense-request/expense-request.ser
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { AutomationModule } from '../automation.module';
 import { claimNotificationEvent, eventIdempotencyKey } from '../event-consumption';
+import { OBJECTION_REVIEW_REQUIRED } from '../objection-review';
+import { RuleEngine } from '../rule-engine.service';
 import { WorkflowEngine } from '../workflow-engine.service';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+
+useTariff2026();
 
 /**
  * Otomasyon — süresi dolan tebligat OLAYI (büro, olay, eylem) başına TEK sonuç. GERÇEK HTTP + disposable PostgreSQL.
@@ -117,6 +122,14 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
     await app.listen(0, '127.0.0.1');
     // Zamanlanmış görevler testin dışında kalır: işleme YALNIZ bu testin HTTP çağrılarıyla olur.
     for (const job of app.get(SchedulerRegistry, { strict: false }).getCronJobs().values()) job.stop();
+    // YR-3 (R06): bu olay artık aşama DEĞİŞTİRMEZ (objection-review-before-enforcement testi). Olay başına tek sonuç mekanizması aşama +
+    // masraf seti yazan bir olay kuralıyla ölçülmeye devam eder: kuralın hedefi burada SEIZURE yapılır, geri kalanı üretimdeki kuraldır.
+    const rules = app.get(RuleEngine);
+    const real = rules.checkNotificationExpiry.bind(rules);
+    rules.checkNotificationExpiry = async (caseId) => {
+      const rule = await real(caseId);
+      return rule && { ...rule, requiresObjectionReview: false, nextStage: 'SEIZURE' };
+    };
     apps.push(app);
     return { app, engine: app.get(WorkflowEngine), expense: app.get(ExpenseRequestService, { strict: false }) };
   };
@@ -200,11 +213,11 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
 
   /** Bir olayın bu eylem için yazdığı TÜM yan etkiler (dosya başına). */
   const effects = async (caseId: string) => {
-    const sets = await prisma.expenseRequest.findMany({ where: { caseId, stageCode: 'RE_NOTIFICATION' } });
+    const sets = await prisma.expenseRequest.findMany({ where: { caseId, stageCode: 'SEIZURE' } });
     const row = await prisma.case.findUniqueOrThrow({ where: { id: caseId } });
     return {
       decisions: await prisma.decisionLog.count({ where: { caseId, decision: ACTION } }),
-      lifecycles: await prisma.caseLifecycle.count({ where: { caseId, stage: 'ENFORCEMENT', action: 'Aşama değişikliği: ENFORCEMENT' } }),
+      lifecycles: await prisma.caseLifecycle.count({ where: { caseId, stage: 'SEIZURE', action: 'Aşama değişikliği: SEIZURE' } }),
       sets: sets.length,
       setTotal: sets.reduce((sum, s) => sum + Number(s.totalAmount), 0),
       counter: row.autoActionsCount,
@@ -225,8 +238,8 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
 
       expect((await processVia(first, adminId, caseId)).status).toBe(201);
       const afterFirst = await effects(caseId);
-      expect(afterFirst).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'ENFORCEMENT' });
-      expect(afterFirst.setTotal).toBe(252);
+      expect(afterFirst).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
+      expect(afterFirst.setTotal).toBe(2068.8);
       expect(await marker(eventId)).toEqual([ACTION]);
 
       expect((await processVia(first, adminId, caseId)).status).toBe(201);
@@ -259,7 +272,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect(await marker(b)).toEqual([ACTION]);
       const afterBoth = await effects(caseId);
       expect(afterBoth).toMatchObject({ decisions: 2, lifecycles: 2, sets: 2, counter: 2 });
-      expect(afterBoth.setTotal).toBe(504);
+      expect(afterBoth.setTotal).toBeCloseTo(4137.6, 2);
 
       await processVia(first, adminId, caseId);
       await processVia(second, adminId, caseId);
@@ -284,7 +297,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect(await marker(eventId)).toEqual([ACTION, 'BASKA_EYLEM'].sort());
       expect(await prisma.decisionLog.count({ where: { caseId, decision: ACTION } })).toBe(1);
       expect(await prisma.decisionLog.count({ where: { caseId, decision: 'BASKA_EYLEM' } })).toBe(1);
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 2, stage: 'ENFORCEMENT' }); // sayaç: iki eylem × bir kez
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 2, stage: 'SEIZURE' }); // sayaç: iki eylem × bir kez
     });
 
     it('DOLU metadata: işaret yazılırken tebligatın öteki anahtarları (iç içe nesne dahil) ve önceki işaretler KORUNUR', async () => {
@@ -330,7 +343,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       } finally {
         barrier.dispose();
       }
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'ENFORCEMENT' });
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
       expect(await marker(eventId)).toEqual([ACTION]);
     });
 
@@ -391,7 +404,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect(await marker(eventId)).toEqual([]);
 
       await processVia(second, adminId, caseId); // "süreç yeniden başladı": olay hâlâ işlenmemiş
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'ENFORCEMENT' });
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
       expect(await marker(eventId)).toEqual([ACTION]);
     });
 
@@ -405,7 +418,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect(await marker(eventId)).toEqual([]);
 
       await processVia(first, adminId, caseId);
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'ENFORCEMENT' });
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
     });
 
     it('masraf seti KESİN reddedilirse (iş kuralı) eski davranış sürer: aşama değişir, olay tüketilir, set yazılmaz', async () => {
@@ -414,7 +427,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       jest.spyOn(first.expense, 'createStageExpenseSet').mockRejectedValueOnce(new BadRequestException('kesin ret'));
 
       await processVia(first, adminId, caseId);
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 0, counter: 1, stage: 'ENFORCEMENT' });
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 0, counter: 1, stage: 'SEIZURE' });
       expect(await marker(eventId)).toEqual([ACTION]);
     });
 
@@ -429,7 +442,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       expect(await marker(eventId)).toEqual([]);
 
       await processVia(first, adminId, caseId); // sarmalanmış geçici hata TEKRAR DENENİR
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'ENFORCEMENT' });
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
       expect(await marker(eventId)).toEqual([ACTION]);
     });
 
@@ -448,7 +461,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       await processVia(first, adminId, caseId);
 
       if (definite) {
-        expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 0, counter: 1, stage: 'ENFORCEMENT' });
+        expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 0, counter: 1, stage: 'SEIZURE' });
         expect(await marker(eventId)).toEqual([ACTION]);
       } else {
         expect(await effects(caseId)).toMatchObject({ decisions: 0, lifecycles: 0, sets: 0, counter: 0, stage: 'WAITING_RESPONSE' });
@@ -460,7 +473,7 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       const caseId = await openCase('anahtar');
       const eventId = await seedEvent(caseId);
       await processVia(first, adminId, caseId);
-      const set = await prisma.expenseRequest.findFirstOrThrow({ where: { caseId, stageCode: 'RE_NOTIFICATION' } });
+      const set = await prisma.expenseRequest.findFirstOrThrow({ where: { caseId, stageCode: 'SEIZURE' } });
       expect(set.idempotencyKey).toBe(eventIdempotencyKey(ACTION, eventId));
       expect(eventIdempotencyKey(ACTION, 'a')).not.toBe(eventIdempotencyKey(ACTION, 'b'));
     });
@@ -488,14 +501,9 @@ describeWithDisposableDb('Otomasyon tebligat süresi doldu — (büro, olay, eyl
       await processVia(first, adminId, caseId);
 
       const decisions = (await prisma.decisionLog.findMany({ where: { caseId } })).map((d) => d.decision).sort();
-      expect(decisions).toContain(ACTION);
-      expect(decisions.some((d) => d.includes('REQUEST_ENFORCEMENT'))).toBe(true); // öteki kural da çalıştı (izinli ya da CPE engelli kaydı)
-      expect(decisions.filter((d) => d === ACTION)).toHaveLength(1);
-      // ÖLÇÜM (inceleme C3): REQUEST_ENFORCEMENT bu dosyada politika motoru tarafından ENGELLENİR (TRIGGER_HACIZ, aşama sözlüğü) → aşama
-      // değişikliği ve ikinci (anahtarsız) masraf seti YAZILMAZ: tek ENFORCEMENT geçişi + tek set. Kural bir gün izin verilirse aynı geçiş için
-      // iki set (biri updateCaseStage'in anahtarsız yolu) çıkabilir — bilinen açık (PR metni), bu iddia o gün bilinçle güncellenir.
-      expect(decisions).toContain('BLOCKED: REQUEST_ENFORCEMENT');
-      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'ENFORCEMENT' });
+      // YR-3 (R06): REQUEST_ENFORCEMENT politika kapısına sorulmaz ve aşama yazmaz; yalnız itiraz denetimi uyarısı bırakır.
+      expect(decisions).toEqual([ACTION, OBJECTION_REVIEW_REQUIRED].sort());
+      expect(await effects(caseId)).toMatchObject({ decisions: 1, lifecycles: 1, sets: 1, counter: 1, stage: 'SEIZURE' });
       expect(await marker(eventId)).toEqual([ACTION]);
       await processVia(first, adminId, caseId);
       expect(await prisma.decisionLog.count({ where: { caseId, decision: ACTION } })).toBe(1);

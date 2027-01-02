@@ -1,25 +1,32 @@
-import * as XLSX from 'xlsx';
+import { readExcelFile } from '../scripts/lib/excel-reader';
 import * as path from 'path';
 
 const filePath = path.join(__dirname, 'icra-daireleri.xlsx');
-const workbook = XLSX.readFile(filePath);
 
-// İlk sheet'i al
-const sheetName = workbook.SheetNames[0];
-const sheet = workbook.Sheets[sheetName];
+async function main() {
+  const workbook = await readExcelFile(filePath);
 
-// JSON'a çevir
-const data = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+  // İlk sheet'i al
+  const sheet = workbook.sheets[0];
 
-// İlk 20 satırı göster
-console.log('Sheet adı:', sheetName);
-console.log('Toplam satır:', data.length);
-console.log('\nİlk 20 satır (boş olmayanlar):');
-let count = 0;
-for (let i = 0; i < data.length && count < 20; i++) {
-  const row = data[i] as any[];
-  if (row && row.length > 0 && row.some(cell => cell !== undefined && cell !== null && cell !== '')) {
-    console.log(`Satır ${i}:`, row);
-    count++;
+  // Satırlara çevir
+  const data = sheet.rows();
+
+  // İlk 20 satırı göster
+  console.log('Sheet adı:', sheet.name);
+  console.log('Toplam satır:', data.length);
+  console.log('\nİlk 20 satır (boş olmayanlar):');
+  let count = 0;
+  for (let i = 0; i < data.length && count < 20; i++) {
+    const row = data[i];
+    if (row && row.length > 0 && row.some(cell => cell !== undefined && cell !== null && cell !== '')) {
+      console.log(`Satır ${i}:`, row);
+      count++;
+    }
   }
 }
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

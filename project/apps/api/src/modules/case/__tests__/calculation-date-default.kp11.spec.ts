@@ -36,8 +36,17 @@ function reportService(caseRow: Record<string, unknown>): ReportService {
     collection: { findMany: jest.fn(async () => []) },
     collectionAllocationHold: { findMany: jest.fn(async () => []) },
   };
-  const collectionService = { getCollectedBreakdown: jest.fn(async () => ({})) };
-  return new ReportService(prisma as never, collectionService as never, {} as never);
+  const collectionService = { allocationVerified: jest.fn(async () => true), getCollectedBreakdown: jest.fn(async () => ({})) };
+  // Rapor faizi hesap motorundan okunur (Case.interestRate değil): 20.09'dan hesap gününe, 36.500 × %10
+  const computeCaseBalance = async (_tenantId: string, _caseId: string, asOfDate: string) => {
+    const days = (Date.parse(asOfDate) - Date.parse('2026-09-20')) / 86_400_000;
+    const segment = { claimBucketId: 'anapara', rateId: 'FIXED', periodStart: '2026-09-20', periodEnd: asOfDate, days, rate: 0.1, principal: 36_500, segmentInterest: 10 * days };
+    return {
+      currencyResults: [{ currency: 'TRY', grossPrincipal: 36_500, result: { totalInterest: 10 * days, interestType: 'CONTRACTUAL', segments: [segment] } }],
+      asOfDate, feeProjection: { groups: [] }, diagnostics: { perCurrency: [], fatal: [] },
+    };
+  };
+  return new ReportService(prisma as never, collectionService as never, {} as never, undefined, { computeCaseBalance } as never);
 }
 
 const CASE_ROW = {
@@ -50,7 +59,6 @@ const CASE_ROW = {
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
   debtors: [],
   principalAmount: 36500,
-  interestRate: 10,
   interestType: 'YASAL',
   interestStartDate: new Date('2026-09-20T00:00:00.000Z'),
   currency: 'TRY',

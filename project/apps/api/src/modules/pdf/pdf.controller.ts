@@ -1,5 +1,6 @@
 import { Controller, Post, Body, Res, Get, Param, HttpStatus, UseGuards, UseInterceptors } from '@nestjs/common';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { PathWarningInterceptor } from '../template-engine/path-warning.interceptor';
 import { Response } from 'express';
 import { PdfService } from './pdf.service';
 import { TemplateEngineService } from '../template-engine/template-engine.service';
@@ -27,7 +28,7 @@ export class PdfController {
 
   // Takip Talebi PDF indir
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
-  @UseInterceptors(AddressWarningInterceptor)
+  @UseInterceptors(AddressWarningInterceptor, PathWarningInterceptor)
   @Get('takip-talebi/:caseId')
   async downloadTakipTalebi(
     @Param('caseId') caseId: string,
@@ -41,7 +42,7 @@ export class PdfController {
       title: document.title,
       content: toStandardFontText(document.content),
       fileNumber: caseId,
-      date: new Date().toLocaleDateString('tr-TR'),
+      date: new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }),
     });
 
     res.set({

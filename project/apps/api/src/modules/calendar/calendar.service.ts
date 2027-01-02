@@ -1,7 +1,9 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
+import { turkeyDayStart, turkeyMonthStartOf } from "../../common/turkey-calendar";
 import { PrismaService } from "../../prisma/prisma.service";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
+import { requiredDayInput } from "../../common/calendar-day.validator";
 
 /** F02 P3 tarama S7: aday dosya kimliklerinden aktörün görebildiklerini çözer (`null` → süzme yok). */
 export type CaseVisibility = (caseIds: Array<string | null>) => Promise<Set<string> | null>;
@@ -38,10 +40,8 @@ export class CalendarService {
   }
 
   async getEvents(tenantId: string, year: number, month: number, caseVisibility?: CaseVisibility) {
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0, 23, 59, 59);
-
-    const where: Prisma.CalendarEventWhereInput = { tenantId, date: { gte: startDate, lte: endDate } };
+    // Ay sınırları Türkiye takvimindedir
+    const where: Prisma.CalendarEventWhereInput = { tenantId, date: { gte: turkeyMonthStartOf(year, month), lt: turkeyMonthStartOf(year, month + 1) } };
     return this.prisma.calendarEvent.findMany({
       where: { ...where, ...(await this.caseScope(where, caseVisibility)) },
       orderBy: { date: "asc" },
@@ -63,7 +63,7 @@ export class CalendarService {
         createdById: userId,
         title: data.title,
         description: data.description,
-        date: new Date(data.date),
+        date: requiredDayInput(data.date, "Etkinlik tarihi"),
         time: data.time,
         type: data.type,
         caseId: data.caseId,
@@ -92,7 +92,7 @@ export class CalendarService {
       data: {
         title: data.title,
         description: data.description,
-        date: data.date ? new Date(data.date) : undefined,
+        date: data.date ? requiredDayInput(data.date, "Etkinlik tarihi") : undefined,
         time: data.time,
         type: data.type,
         location: data.location,
@@ -111,12 +111,17 @@ export class CalendarService {
     return { success: true };
   }
 
+  /**
+   * Bugün ve izleyen günlerdeki tamamlanmamış etkinlikler.
+   *
+   * <remarks>Çağrıldığı yerler: CalendarController.getUpcomingEvents() → GET /calendar/upcoming.</remarks>
+   */
   async getUpcomingEvents(tenantId: string, days: number = 7, caseVisibility?: CaseVisibility) {
-    const now = new Date();
     const futureDate = new Date();
     futureDate.setDate(futureDate.getDate() + days);
 
-    const where: Prisma.CalendarEventWhereInput = { tenantId, date: { gte: now, lte: futureDate }, isCompleted: false };
+    // Alt sınır bugünün başıdır: bugünkü duruşma saati geçse de gün bitene kadar listede kalır
+    const where: Prisma.CalendarEventWhereInput = { tenantId, date: { gte: turkeyDayStart(), lte: futureDate }, isCompleted: false };
     return this.prisma.calendarEvent.findMany({
       where: { ...where, ...(await this.caseScope(where, caseVisibility)) }, // süzgeç `take`ten ÖNCE uygulanır
       orderBy: { date: "asc" },

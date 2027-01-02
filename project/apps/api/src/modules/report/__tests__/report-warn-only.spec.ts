@@ -6,6 +6,10 @@
 
 import { ReportController } from "../report.controller";
 import { WarnOnlyAuditService } from "../../permission-diagnostics/warn-only-audit.service";
+import { fakeFinanceGrants } from "../../../../test/finance-access";
+
+/** Tek dosya, tek müvekkil (`client-1`): mali süzgeç yalnız bu müvekkilin izni varsa eşleşir. */
+const caseCount = async ({ where }: any) => (JSON.stringify(where).includes("caseClients") && !JSON.stringify(where).includes("client-1") ? 0 : 1);
 
 function mk(auditOverride?: { log: jest.Mock }) {
   const service = {
@@ -14,7 +18,9 @@ function mk(auditOverride?: { log: jest.Mock }) {
   };
   const audit = auditOverride ?? { log: jest.fn().mockResolvedValue(undefined) };
   const warn = new WarnOnlyAuditService(audit as any);
-  const controller = new ReportController(service as any, warn);
+  // Soru 61-A: u1 büronun tek müvekkilinde mali izinlidir; tahsilat toplamı ona gizlenmez.
+  const prisma = { $queryRaw: jest.fn().mockResolvedValue([]), permissionGrant: fakeFinanceGrants({ tenantId: "t1", views: { u1: ["client-1"] } }), case: { count: jest.fn(caseCount) } };
+  const controller = new ReportController(service as any, warn, undefined, prisma as any);
   return { controller, service, audit };
 }
 

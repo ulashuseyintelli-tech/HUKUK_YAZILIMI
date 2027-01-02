@@ -10,7 +10,7 @@ import { PrismaClient } from '@prisma/client';
 import { buildScopeApp, CASE_NOT_FOUND, expectHiddenResponse, scopeFlag, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, grantWorldFinance, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -33,6 +33,7 @@ const DENIED = {
     'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi ve hareketleri gösterilemiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni isteyin.',
 };
 const PATHS = ['balance', 'balance/ledger'] as const;
+const SUMMARY = 'balance/expense-actual-summary';
 
 describeDb('Y-76 — dosyanın avans bakiyesinde masraf görünüm kapsamı (gerçek HTTP + tek kullanımlık PostgreSQL)', () => {
   jest.setTimeout(300_000);
@@ -77,6 +78,8 @@ describeDb('Y-76 — dosyanın avans bakiyesinde masraf görünüm kapsamı (ger
     const linked = await mk('linked', []);
     actors.linked = linked.userId;
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: linked.lawyerId } });
+    // Soru 17-B: müvekkilin mali izni hepsinde vardır; ölçülen fark masraf görünüm kapsamıdır.
+    await grantWorldFinance(db, w, w.adminId, ...Object.values(actors));
     const paid = await http.post(w.adminId, `/expense-requests/${w.expenseRequestId}/payment`, {
       amount: 333, paymentDate: '2026-02-01T10:00:00.000Z', method: 'BANK_TRANSFER', idempotencyKey: `y76-${w.suffix}`,
     });
@@ -153,25 +156,61 @@ describeDb('Y-76 — dosyanın avans bakiyesinde masraf görünüm kapsamı (ger
     }
   });
 
-  it('gerçekleşen masraf toplamı masraf talebi ve ödemesi taşımaz: kapsam dışındaki kullanıcıya gizli ödemeyi göstermez', async () => {
+  it('gerçekleşen masraf toplamı da aynı kapıdan geçer: gizli masrafı olan dosyada tutar ve adet yerine neden döner', async () => {
+    expect((await get(actors.none, SUMMARY)).body.totals).toEqual([{ currency: 'TRY', amount: '0.00', count: 0 }]); // bayrak kapalı: bugünkü davranış
     expenseFlag.on();
-    const res = await get(actors.none, 'balance/expense-actual-summary');
-    expect(res.status).toBe(200);
-    expect(res.body.totals).toEqual([{ currency: 'TRY', amount: '0.00', count: 0 }]);
+    for (const actor of [actors.none, actors.denied]) {
+      const res = await get(actor, SUMMARY);
+      expect([res.status, Object.keys(res.body).sort()]).toEqual([403, ['code', 'message']]);
+      expect(res.body).toMatchObject(DENIED);
+      expect(JSON.stringify(res.body)).not.toMatch(/totals|count|amount|\d/);
+    }
+    for (const actor of [actors.linked, actors.granted]) expect((await get(actor, SUMMARY)).status).toBe(200);
+  });
+
+  it('masraf talebi olmayan, TEK gerçekleşen masrafı olan dosya: izinsiz kişi bakiye, hareket ve özetten tutarı çıkaramaz', async () => {
+    const only = (await db.case.create({ data: { tenantId: w.tenantId, type: 'GENERAL_EXECUTION', fileNumber: `Y76-3-${w.suffix}`, clientId: w.clientId, currency: 'TRY' } })).id;
+    const account = await db.caseBalance.create({ data: { tenantId: w.tenantId, caseId: only, balance: 500, currency: 'TRY' } });
+    expenseFlag.on();
+    const every = [...PATHS, SUMMARY];
+    for (const path of every) expect((await get(actors.none, path, only)).status).toBe(200); // yalnız avans: masraf yok
+    const key = `y76-gercek-${w.suffix}`;
+    const row = await db.balanceLedger.create({
+      data: {
+        tenantId: w.tenantId, caseBalanceId: account.id, type: 'DEBIT', amount: -73.41, currency: 'TRY', entryKind: 'EXPENSE_ACTUAL',
+        postingKey: key, source: `expense_actual:${key}`, sourceId: key, createdById: w.adminId,
+      },
+    });
+    for (const path of every) {
+      const res = await get(actors.none, path, only);
+      expect([path, res.status]).toEqual([path, 403]);
+      expect(res.body).toMatchObject(DENIED);
+      expect(JSON.stringify(res.body)).not.toMatch(/73|426|500|\d/);
+      expect((await get(actors.granted, path, only)).status).toBe(200);
+    }
+    expect((await get(actors.granted, SUMMARY, only)).body.totals).toEqual([{ currency: 'TRY', amount: '73.41', count: 1 }]);
+    // Masraf talebindeki kuralın aynısı: dosyaya bağlı kişi ve kaydı kendisi yazan kişi görür.
+    const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId: w.tenantId, userId: actors.linked } });
+    await db.caseLawyer.create({ data: { caseId: only, lawyerId: lawyer.id } });
+    for (const path of every) expect((await get(actors.linked, path, only)).status).toBe(200);
+    await db.balanceLedger.update({ where: { id: row.id }, data: { createdById: actors.none } });
+    for (const path of every) expect((await get(actors.none, path, only)).status).toBe(200);
   });
 
   it('bayrak kapalıyken masraf kapsamı için ek sorgu yapılmaz', async () => {
     const prisma = app.get(PrismaService, { strict: false }); // uygulamanın KENDİ istemcisi (testin `db` istemcisi değil)
     const count = jest.spyOn(prisma.expenseRequest, 'count');
+    const actuals = jest.spyOn(prisma.balanceLedger, 'count');
     const resolve = jest.spyOn(app.get(WorkScopePermissionService, { strict: false }), 'resolve');
     try {
-      for (const path of PATHS) expect((await get(actors.none, path)).status).toBe(200);
-      expect([count.mock.calls.length, resolve.mock.calls.length]).toEqual([0, 0]);
+      for (const path of [...PATHS, SUMMARY]) expect((await get(actors.none, path)).status).toBe(200);
+      expect([count.mock.calls.length, actuals.mock.calls.length, resolve.mock.calls.length]).toEqual([0, 0, 0]);
       expenseFlag.on(); // casuslar gerçekten ölçüyor
       for (const path of PATHS) expect((await get(actors.none, path)).status).toBe(403);
       expect([count.mock.calls.length, resolve.mock.calls.length]).toEqual([4, 2]);
     } finally {
       count.mockRestore();
+      actuals.mockRestore();
       resolve.mockRestore();
     }
   });

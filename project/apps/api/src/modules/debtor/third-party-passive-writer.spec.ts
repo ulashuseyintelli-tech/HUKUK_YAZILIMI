@@ -19,7 +19,11 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
   const CD = "cd1"; // caseDebtorId
 
   function makePrisma() {
-    return {
+    const prisma = {
+      // Kalıcı silme işlem içinde, satır kilidi altında karar verir (mali inceleme M-2).
+      $transaction: jest.fn(async (work: any) => work(prisma)),
+      $queryRaw: jest.fn(async () => [{ receivedAmount: 0, attachmentStatus: "HACIZ_KONDU" }]),
+      collection: { count: jest.fn().mockResolvedValue(0) },
       thirdParty: {
         findFirst: jest.fn(),
         create: jest.fn().mockResolvedValue({ id: "tp1" }),
@@ -39,6 +43,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
       },
       caseDebtor: { findFirst: jest.fn() },
     } as any;
+    return prisma;
   }
 
   // ACTIVE: guard resolve; PASSIVE: guard BadRequestException (gerçek guard davranışı).
@@ -56,7 +61,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
     // collectionService yalnız addExternalCaseCollection'da kullanılır. Bu suite'in
     // addExternalCaseCollection senaryosu syncToMainCase=false ile erken fail-closed
     // olur (transition service'e hiç ulaşmaz) — {} as any stub yeterlidir.
-    return new ThirdPartyService(prisma, { create: jest.fn() } as any, guard, {} as any, {} as any);
+    return new ThirdPartyService(prisma, { create: jest.fn() } as any, guard, { logDeletedInTransaction: jest.fn() } as any, {} as any);
   }
 
   const tp = { id: "tp1", tenantId: TENANT, caseDebtorId: CD };
@@ -68,7 +73,9 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
     ["delete", (s: ThirdPartyService) => s.delete(TENANT, "tp1"), "thirdParty", "delete"],
     ["recordIhbarname", (s: ThirdPartyService) => s.recordIhbarname(TENANT, "tp1", { ihbarnameType: "89_1", date: "2026-01-01" } as any), "thirdParty", "update"],
     ["sendNextIhbarname", (s: ThirdPartyService) => s.sendNextIhbarname(TENANT, "tp1"), "thirdParty", "update"],
-  ])("%s (ThirdParty)", (_name, call, model, mutateFn) => {
+  ])("%s (ThirdParty)", (name, call, model, mutateFn) => {
+    // İhbarname kaydı işlem içindedir: denetim aynı işlemden okur (D05-Y2).
+    const guardArgs = (prisma: any) => (name === "recordIhbarname" ? [TENANT, CD, { prisma }] : [TENANT, CD]);
     it("NEGATIF: PASSIVE → reddedilir + mutation çağrılmaz + guard doğru caseDebtorId ile çağrılır", async () => {
       const prisma = makePrisma();
       prisma.thirdParty.findFirst.mockResolvedValue({ ...tp }); // ihbarname tarihleri null → sendNext canProceed
@@ -76,7 +83,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
       const svc = makeService(prisma, guard);
 
       await expect(call(svc)).rejects.toBeInstanceOf(BadRequestException);
-      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(TENANT, CD);
+      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(...guardArgs(prisma));
       expect(prisma[model][mutateFn]).not.toHaveBeenCalled();
     });
 
@@ -87,14 +94,14 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
       const svc = makeService(prisma, guard);
 
       await call(svc);
-      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(TENANT, CD);
+      expect(guard.assertActiveByCaseDebtorId).toHaveBeenCalledWith(...guardArgs(prisma));
       expect(prisma[model][mutateFn]).toHaveBeenCalled();
     });
   });
 
   // ─── recordResponse: late-result İSTİSNASI (ürün kararı) → PASSIVE'de BLOKLANMAZ ───
   describe("recordResponse (ThirdParty) — late-result istisnası", () => {
-    const tpResp = { id: "tp1", tenantId: TENANT, caseDebtorId: CD, ihbarname89_1_date: new Date() };
+    const tpResp = { id: "tp1", tenantId: TENANT, caseDebtorId: CD, ihbarname89_1_date: new Date("2025-12-01T00:00:00.000Z") };
 
     it("PASSIVE: recordResponse ÇALIŞIR — lifecycle guard ÇAĞRILMAZ + update çağrılır", async () => {
       const prisma = makePrisma();
@@ -122,7 +129,7 @@ describe("ThirdPartyService — Gate-2 passive writer hardening", () => {
   // ───────────────────────── ExternalCase writes ─────────────────────────
   describe.each([
     ["updateExternalCase", (s: ThirdPartyService) => s.updateExternalCase(TENANT, "ec1", { notes: "x" }), "update"],
-    ["deleteExternalCase", (s: ThirdPartyService) => s.deleteExternalCase(TENANT, "ec1"), "delete"],
+    ["deleteExternalCase", (s: ThirdPartyService) => s.deleteExternalCase(TENANT, "ec1", "u1"), "delete"],
   ])("%s (ExternalCase)", (_name, call, mutateFn) => {
     it("NEGATIF: PASSIVE → reddedilir + mutation çağrılmaz + guard doğru caseDebtorId ile çağrılır", async () => {
       const prisma = makePrisma();

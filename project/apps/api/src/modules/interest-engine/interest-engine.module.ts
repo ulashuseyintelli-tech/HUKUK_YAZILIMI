@@ -5,11 +5,13 @@ import { PrismaModule } from '../../prisma/prisma.module';
 import { InterestEngineService } from './interest-engine.service';
 import { RateScheduleService } from './rate-schedule.service';
 // payment-allocation.service: @deprecated/ölü → DI provider'ından ÇIKARILDI (de-fang). Import yok.
-import { PolicyGateService } from './policy-gate.service';
 import { InterestAuditLogService } from './audit-log.service';
 import { RateSyncService } from './rate-sync.service';
-import { CekTazminatService } from './cek-tazminat.service';
+// cek-tazminat.service: çağıranı yok → DI'dan çıkarıldı; dosya yalnız characterization testi için durur.
 import { InterestEngineController } from './interest-engine.controller';
+import { RateListController } from './rates/rate-list.controller';
+import { RateProposalController } from './rates/rate-proposal.controller';
+import { RateProposalService } from './rates/rate-proposal.service';
 
 // New services from refactored architecture
 import { RateProviderService } from './rates/rate-provider.service';
@@ -32,6 +34,7 @@ import { CaseTypeStrategyRegistry } from './strategy/case-type-strategy.registry
 import { StrategySelectorService } from './strategy/strategy-selector.service';
 import { InterestEngineMetricsService } from './metrics/interest-engine-metrics.service';
 // G4c-1: compute-on-demand bakiye orkestrasyonu (additive, read-only)
+import { CalculationRecordService } from './calculation-record/calculation-record.service';
 import { CaseBalanceService } from './orchestration/case-balance.service';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
 
@@ -70,17 +73,16 @@ const AuditServiceProvider = {
 
 @Module({
   imports: [CaseViewScopeModule, PrismaModule, ScheduleModule.forRoot(SCHEDULE_OPTIONS)],
-  controllers: [InterestEngineController],
+  controllers: [InterestEngineController, RateListController, RateProposalController],
   providers: [
     // Legacy services (deprecated, kept for backward compatibility)
     InterestEngineService,
     RateScheduleService, // @deprecated - use RateProviderService
     // PaymentAllocationService KALDIRILDI (de-fang): ölü + ESKİ faiz-önce sıra (P-0 ihlali);
     //   kanonik = AllocationEngineService + TBK100AllocatorService. Dosya yalnız characterization için durur.
-    PolicyGateService,
     InterestAuditLogService,
+    RateProposalService,
     RateSyncService,
-    CekTazminatService,
     
     // New architecture services
     RateProviderService,
@@ -112,11 +114,11 @@ const AuditServiceProvider = {
 
     // G4c-1 orchestration (additive, read-only)
     CaseBalanceService,
+    CalculationRecordService,
   ],
   exports: [
     InterestEngineService,
     RateScheduleService, // @deprecated
-    CekTazminatService,
 
     // New exports
     RateProviderService,
@@ -133,6 +135,7 @@ const AuditServiceProvider = {
 
     // G4c-1
     CaseBalanceService,
+    CalculationRecordService,
   ],
 })
 export class InterestEngineModule {}

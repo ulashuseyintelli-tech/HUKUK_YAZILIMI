@@ -2,13 +2,14 @@
  * Alacak Kalemleri paneli — faiz durumu ve faiz başlangıcının dayanağı (P02 ekran eksikleri, 18.11.2026).
  *
  * Kural: alanlar yüksek etkilidir; YALNIZ kullanıcı değiştirirse yüke girer ve onaya gider. "Belirlenmedi" kayıt kendiliğinden
- * değişmez. "Faiz işler" için dayanak ve (takip tarihi dayanağı dışında) başlangıç tarihi zorunludur; faiz türü kalemde kayıtlı
+ * değişmez. "Faiz işler" için dayanak ve (takip tarihi dayanağı dışında) başlangıç tarihi zorunludur; faiz türü seçilmiş
  * olmalıdır. "Faiz işlemez" için gerekçe zorunludur; kayıtlı başlangıç / dayanak açıkça boşaltılır. Tutarlar SENTETİK.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ClaimItemPanel, validateInterestEdit } from "../ClaimItemPanel";
 import { api } from "@/lib/api";
+import { OFFICE_NO_INTEREST_REASON } from "@/lib/case-opening-claims";
 
 vi.mock("@/lib/api", () => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
@@ -41,6 +42,11 @@ const ITEMS = [
     id: "faizsiz", itemType: "EXPENSE", amount: 20, currency: "TRY", description: "Sentetik faizsiz masraf", status: "ACTIVE",
     isCalculated: false, interestAccrualStatus: "NO_INTEREST", interestType: null, interestTypeCode: null,
   },
+  {
+    id: "buro", itemType: "HARC", amount: 777.43, currency: "TRY", description: "Sentetik harç", status: "ACTIVE",
+    isCalculated: false, interestAccrualStatus: "NO_INTEREST", interestType: null, interestTypeCode: null,
+    noInterestReason: OFFICE_NO_INTEREST_REASON, noInterestConfirmedById: "kullanici-1",
+  },
 ];
 
 function yanitla() {
@@ -59,8 +65,8 @@ async function duzenle(itemId: string) {
   render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
   await screen.findByText(`Alacak Kalemleri (${ITEMS.length})`);
   const satir = screen.getByText(ITEMS.find((i) => i.id === itemId)!.description).closest("div.p-4") as HTMLElement;
-  fireEvent.click(satir.querySelector("button[title^='Metadata']") as HTMLElement);
-  await screen.findByText("Kalem Metadata Düzenle");
+  fireEvent.click(satir.querySelector("button[title^='Faiz, gün ve kaynak']") as HTMLElement);
+  await screen.findByText("Alacak kalemini düzenle");
 }
 
 const durumSec = (value: string) => fireEvent.change(screen.getByTestId("claim-item-interest-accrual-status-select"), { target: { value } });
@@ -78,6 +84,19 @@ afterEach(() => {
 });
 
 describe("ClaimItemPanel — faiz durumu ve başlangıç dayanağı", () => {
+  it("işlemiş faiz satırı dönemini yazar; yalnız başlangıç kayıtlıysa onu söyler", async () => {
+    const satir = (id: string, ek: object) => ({ id, itemType: "PRE_INTEREST", amount: 250.25, currency: "TRY", description: `Sentetik faiz ${id}`, status: "ACTIVE", isCalculated: false, interestStartDate: "2026-11-15T00:00:00.000Z", ...ek });
+    const onceki = ITEMS.splice(0, ITEMS.length, satir("yalniz-baslangic", {}) as never, satir("donemli", { interestEndDate: "2026-12-15T00:00:00.000Z" }) as never);
+    try {
+      render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
+      await screen.findByText("Alacak Kalemleri (2)");
+      expect(screen.getByTestId("claim-item-interest-period-yalniz-baslangic").textContent).toBe("Başlangıç: 15.11.2026");
+      expect(screen.getByTestId("claim-item-interest-period-donemli").textContent).toBe("15.11.2026 - 15.12.2026");
+    } finally {
+      ITEMS.splice(0, ITEMS.length, ...onceki);
+    }
+  });
+
   it("satır kayıtlı durumu yazar: belirlenmedi; işliyorsa başlangıç ve dayanak", async () => {
     render(<ClaimItemPanel caseId="case-1" readOnly metadataEdit />);
     await screen.findByText(`Alacak Kalemleri (${ITEMS.length})`);
@@ -138,13 +157,13 @@ describe("ClaimItemPanel — faiz durumu ve başlangıç dayanağı", () => {
     expect(validateInterestEdit({ ...base, status: "NO_INTEREST", provenance: "" })).toBe("Faiz işlememe gerekçesi zorunludur.");
   });
 
-  it("faiz türü kayıtlı olmayan kalemde 'Faiz işler' gönderilmez (bu pencerede tür seçilmez)", async () => {
+  it("faiz türü kayıtlı olmayan kalemde 'Faiz işler' tür seçilmeden gönderilmez", async () => {
     await duzenle("tursuz");
     durumSec("ACCRUES");
     fireEvent.change(screen.getByTestId("claim-item-interest-start-provenance-select"), { target: { value: "JUDGMENT_DATE" } });
     fireEvent.change(screen.getByTestId("claim-item-interest-start-date"), { target: { value: "2026-01-01" } });
     fireEvent.click(screen.getByRole("button", { name: "Onaya Gönder" }));
-    expect(await screen.findByText("Kalemde faiz türü kayıtlı değil; 'Faiz işler' bu pencereden seçilemez.")).toBeInTheDocument();
+    expect(await screen.findByText("'Faiz işler' için faiz türü seçilmelidir.")).toBeInTheDocument();
     expect(apiPut).not.toHaveBeenCalled();
   });
 
@@ -162,6 +181,15 @@ describe("ClaimItemPanel — faiz durumu ve başlangıç dayanağı", () => {
     expect((screen.getByTestId("claim-item-interest-start-date") as HTMLInputElement).disabled).toBe(true);
   });
 
+
+  it("S24: büro tercihiyle faizsiz gelen kalemde gerekçe görünür ve durum değiştirilebilir", async () => {
+    await duzenle("buro");
+    expect(screen.getByTestId("claim-item-interest-status-buro")).toHaveTextContent(OFFICE_NO_INTEREST_REASON);
+    const durum = screen.getByTestId("claim-item-interest-accrual-status-select") as HTMLSelectElement;
+    expect(durum).toBeEnabled();
+    expect(durum.selectedOptions[0]).toHaveTextContent("büro tercihi");
+    expect(screen.getByText(/kanun hükmü değildir/)).toBeInTheDocument();
+  });
 
   it("Faiz işlemez geçişi gerekçeli açık null değerlerini onaya yollar ve vadeyi yükten çıkarır", async () => {
     await duzenle("yg-isler");

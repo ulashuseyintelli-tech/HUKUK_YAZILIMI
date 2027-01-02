@@ -9,7 +9,7 @@ vi.mock('@/lib/api', () => ({ api: {
 } }));
 const candidates = [{ clientId: 'a', name: 'Alacaklı A' }, { clientId: 'b', name: 'Alacaklı B' }];
 const props = { isOpen: true, onClose: vi.fn(), caseId: 'case-a', clientId: '', clientName: '', caseFileNumber: '3b', targetClients: candidates };
-const setup = async () => { await screen.findByRole('combobox', { name: 'Masraf hedefi' }); fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '100' } }); };
+const setup = async () => { await screen.findByRole('combobox', { name: 'Masraf hedefi' }); fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: '100' } }); };
 describe('3b canonical expense target selection', () => {
   beforeEach(() => {
     vi.clearAllMocks();

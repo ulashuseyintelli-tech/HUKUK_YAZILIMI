@@ -19,8 +19,9 @@ import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld, seedPostedReimbursement,
+  cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, createWorldUser, D, offsetDto, RemainingWorld, seedPostedReimbursement,
 } from './expense-remaining-world.fixture';
+import { correctExpensePayment } from './expense-correction.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-5 expense view status requires disposable TEST_DATABASE_URL');
@@ -46,6 +47,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
   let app: INestApplication;
   let offsets: ClientOffsetService;
   let w: RemainingWorld;
+  let requests: ExpenseRequestService;
   const extraTenantRows: Array<() => Promise<unknown>> = [];
 
   const get = (path: string, actor = w.adminId) => http(app.getHttpServer()).get(`/expense-requests${path}`).set('x-test-user-id', actor);
@@ -104,7 +106,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
       }
     }
     const writer = new AccountingJournalWriterService(db);
-    const requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
+    requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       { sendExpenseRequest: jest.fn() } as never, { dispatch: jest.fn().mockResolvedValue({ status: 'sent' }) } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
       undefined, new WorkScopePermissionService(db, new AuditService(db)));
@@ -120,6 +122,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
   beforeEach(async () => {
     delete process.env[FLAG];
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
     offsets = new ClientOffsetService(db, new AuditService(db), new ClientSettlementReadService(db));
   });
   afterEach(async () => {
@@ -239,6 +242,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
 
       it('başka büronun mahsubu ve iadesi bu büronun listelerindeki kalanı değiştirmez', async () => {
         const foreign = await createRemainingWorld(db);
+        await grantWorldFinance(db, foreign, foreign.adminId);
         extraTenantRows.push(() => cleanupRemainingWorld(db, foreign));
         await new ClientOffsetService(db, new AuditService(db), new ClientSettlementReadService(db))
           .createOffset(foreign.tenantId, foreign.adminId, offsetDto(foreign, 700, 'b02-foreign') as never);
@@ -277,7 +281,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
       const secondKey = `synthetic-p5-second-${w.suffix}`;
       expect((await pay(400, firstKey)).status).toBe(201);
       const first = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
-      expect((await post(`/payments/${first.id}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' })).status).toBe(201);
+      expect((await correctExpensePayment(db, requests, { tenantId: w.tenantId, requestId: w.expenseRequestId, paymentId: first.id, actorId: w.adminId })).status).toBe('COMPLETED');
       expect((await pay(100, secondKey)).status).toBe(201);
       const legacy = await db.expensePayment.create({ data: { expenseRequestId: w.expenseRequestId, amount: 5, paymentDate: new Date('2026-01-02T10:00:00.000Z'), method: 'CASH' } });
 
@@ -375,7 +379,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
       expect((await pay(1000, `synthetic-p5-full-${w.suffix}`)).status).toBe(201);
       expect((await single()).finance).toMatchObject({ status: 'PAID', pastDue: false, remaining: '0.00' });
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: w.expenseRequestId } });
-      expect((await post(`/payments/${payment.id}/reverse`, { reason: 'Sentetik düzeltme gerekçesi' })).status).toBe(201);
+      expect((await correctExpensePayment(db, requests, { tenantId: w.tenantId, requestId: w.expenseRequestId, paymentId: payment.id, actorId: w.adminId })).status).toBe('COMPLETED');
       expect((await single()).finance).toMatchObject({ status: 'SENT', pastDue: true, remaining: '1000.00', paidAmount: 0 });
     });
   });
@@ -412,6 +416,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
 
     it('görünüm bayrağı açık: kapsam dışı kullanıcı 404 alır; dosyaya bağlı kullanıcı yeni alanlarla okur; bayrak kapalıyken herkes okur', async () => {
       const outsider = await createWorldUser(db, w, 'outsider');
+      await grantWorldFinance(db, w, outsider);
       expect((await get(`/${w.expenseRequestId}/three-view`, outsider)).status).toBe(200);
       process.env[FLAG] = 'true';
       const hidden = await get(`/${w.expenseRequestId}/three-view`, outsider);
@@ -469,6 +474,7 @@ dbDescribe('F07 R03 PR-5 — masraf görünümü: kalan, para birimi, vade, son 
     it('görünüm bayrağı açık: kapsam dışı kullanıcı satır almaz; talebi oluşturan kendi talebinin durumunu görür', async () => {
       const outsider = await createWorldUser(db, w, 'outsider');
       const creator = await createWorldUser(db, w, 'creator');
+      await grantWorldFinance(db, w, outsider, creator);
       const caseA = await addCase('A');
       await addRequest({ status: 'OVERDUE' }, caseA);
       await addRequest({ status: 'PENDING', createdById: creator }, caseA);

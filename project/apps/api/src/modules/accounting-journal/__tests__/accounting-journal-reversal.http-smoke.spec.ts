@@ -6,6 +6,8 @@ import { PassportModule } from '@nestjs/passport';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -46,6 +48,21 @@ const users: Record<string, TestUser> = {
   },
 };
 
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-auth', views: { 'partner-user': ['client-1'], 'plain-user': ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
+const prisma = {
+  ...financeDb,
+  accountingJournalEntry: {
+    findFirst: jest.fn(async ({ where }: { where: { id: string; tenantId: string } }) => (where.id === 'journal-original-1' && where.tenantId === 'tenant-auth'
+      ? { caseId: 'case-1', lines: [{ caseId: 'case-1', clientId: 'client-1', caseClientId: 'cc-1' }] } : null)),
+  },
+};
+
 function signToken(user: TestUser): string {
   return jwt.sign(
     {
@@ -62,20 +79,14 @@ function signToken(user: TestUser): string {
 function validBody(overrides: Record<string, unknown> = {}) {
   return {
     reason: 'Yanlis muhasebe kaydini ters cevirme',
+    caseId: 'case-1',
     evidenceRef: 'EV-1',
     ...overrides,
   };
 }
 
-function successResult(status: 'CREATED' | 'REPLAYED' = 'CREATED') {
-  return {
-    status,
-    originalJournalEntryId: 'journal-original-1',
-    reversalJournalEntryId: 'journal-reversal-1',
-    idempotencyKey: 'journal-reversal-key',
-    sourceVersion: '2026-06-30T08:00:00.000Z:journal-original-1:reversal',
-    lineCount: 2,
-  };
+function successResult() {
+  return { status: 'PENDING_APPROVAL', officeApprovalRequestId: 'approval-1', message: 'Onay talebi oluşturuldu.' };
 }
 
 function classGuards(): any[] {
@@ -121,6 +132,7 @@ describe('AccountingJournalReversalController HTTP smoke', () => {
           },
         },
         { provide: AccountingJournalReversalService, useValue: service },
+        { provide: PrismaService, useValue: prisma },
       ],
     }).compile();
 
@@ -166,6 +178,7 @@ describe('AccountingJournalReversalController HTTP smoke', () => {
 
     expect(service.reverseEntry).toHaveBeenCalledWith('tenant-auth', 'plain-user', 'journal-original-1', {
       reason: 'Yanlis muhasebe kaydini ters cevirme',
+      caseId: 'case-1',
       evidenceRef: 'EV-1',
     });
   });
@@ -179,6 +192,7 @@ describe('AccountingJournalReversalController HTTP smoke', () => {
 
     expect(service.reverseEntry).toHaveBeenCalledWith('tenant-auth', 'partner-user', 'journal-original-1', {
       reason: 'Yanlis muhasebe kaydini ters cevirme',
+      caseId: 'case-1',
       evidenceRef: 'EV-1',
     });
     expect(JSON.stringify(service.reverseEntry.mock.calls[0])).not.toContain('tenant-spoof');
@@ -192,19 +206,17 @@ describe('AccountingJournalReversalController HTTP smoke', () => {
       .send(validBody())
       .expect(201);
 
-    expect(response.body).toEqual(successResult('CREATED'));
+    expect(response.body).toEqual(successResult());
   });
 
-  it('replay response service contract temel alanlarini tasir', async () => {
-    service.reverseEntry.mockResolvedValueOnce(successResult('REPLAYED'));
-
-    const response = await request(app.getHttpServer())
+  it.each([['evidenceRef', undefined], ['evidenceRef', '  '], ['caseId', undefined]])('S16-A: %s verilmezse (%s) 400 doner ve service cagrilmaz', async (field, value) => {
+    await request(app.getHttpServer())
       .post('/accounting-journal/entries/journal-original-1/reverse')
       .set('Authorization', `Bearer ${partnerToken}`)
-      .send(validBody())
-      .expect(201);
+      .send(validBody({ [field]: value }))
+      .expect(400);
 
-    expect(response.body).toEqual(successResult('REPLAYED'));
+    expect(service.reverseEntry).not.toHaveBeenCalled();
   });
 
   it('original not found service path 404 olarak doner', async () => {

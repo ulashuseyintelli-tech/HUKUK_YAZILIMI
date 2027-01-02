@@ -7,6 +7,9 @@ import { ClientSettlementReadService } from './client-settlement-read.service';
 import { CreateClientPayoutDto } from './dto/create-client-payout.dto';
 import { CaseViewScopedBy } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
+import { assertClientFinanceVisible, financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
+import { PrismaService } from '../../prisma/prisma.service';
 
 /** actor compile-time shape — req.user.id auth context (body'den ASLA). */
 interface AuthRequest {
@@ -20,6 +23,7 @@ export class ClientPayoutController {
     private readonly service: ClientPayoutService,
     private readonly readService: ClientSettlementReadService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   /** ClientPayout listesi (paginated, read). tenant-scoped; cross-tenant/caseClient sızdırmaz. */
@@ -37,6 +41,7 @@ export class ClientPayoutController {
   ) {
     // S3: dosya kimliği verilmişse kapı (dekoratör) doğrular; verilmemişse liste aktörün görebildiği dosyalarla sınırlanır.
     const viewScope = requireCaseViewScope(this.caseViewScope);
+    if (caseId) await assertClientFinanceVisible(this.prisma, req.user.tenantId, req.user.id, { cases: { id: caseId } }); // soru 17
     const filters = {
       caseId,
       caseClientId,
@@ -46,9 +51,12 @@ export class ClientPayoutController {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
     };
-    const data = viewScope
-      ? await this.readService.listPayouts(req.user.tenantId, filters, (caseIds) => viewScope.visibleCaseIds(req.user.tenantId, req.user.id, caseIds))
-      : await this.readService.listPayouts(req.user.tenantId, filters); // bayrak kapalı: bugünkü çağrı aynen
+    // Soru 17: ödeme satırı ve toplamı yalnız bütün müvekkillerinin mali bilgisi görülebilen dosyalardan gelir.
+    const visible = async (caseIds: readonly string[]) => {
+      const inView = await viewScope?.visibleCaseIds(req.user.tenantId, req.user.id, caseIds);
+      return financeVisibleCaseIds(this.prisma, req.user.tenantId, req.user.id, inView ? [...inView] : caseIds);
+    };
+    const data = await this.readService.listPayouts(req.user.tenantId, filters, visible);
     return { data };
   }
 
@@ -63,6 +71,7 @@ export class ClientPayoutController {
    * yalnızca artık hiçbir route'tan ULAŞILMAZ.
    */
   @Post()
+  @ClientFinanceScoped('case', 'caseId', 'body')
   @CaseViewScopedBy('body', 'caseId') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async create(@Request() req: AuthRequest, @Body() body: CreateClientPayoutDto) {
     const data = await this.service.requestPayout(req.user.tenantId, body, { userId: req.user.id });
@@ -74,6 +83,7 @@ export class ClientPayoutController {
    * satırı henüz yaratılmaz. Onaylandıktan sonra POST /:approvalRequestId/finalize ile kesinleştirilir.
    */
   @Post('request')
+  @ClientFinanceScoped('case', 'caseId', 'body')
   @CaseViewScopedBy('body', 'caseId') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   async request(@Request() req: AuthRequest, @Body() body: CreateClientPayoutDto) {
     const data = await this.service.requestPayout(req.user.tenantId, body, { userId: req.user.id });
@@ -85,6 +95,7 @@ export class ClientPayoutController {
    * mevcut payout create transaction mantığını çalıştırır (advisory lock + taze outstanding recheck).
    */
   @Post(':approvalRequestId/finalize')
+  @ClientFinanceScoped('case', 'caseId', 'body')
   @CaseViewScopedBy('body', 'caseId') // K-EK-09: gövdedeki dosya; onay talebinin KENDİ dosyası serviste denetlenir
   async finalize(
     @Request() req: AuthRequest,

@@ -11,11 +11,13 @@ import { AuditService } from '../audit/audit.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { PoaExpiryDeliveryService, type PoaExpiryDeliveryRunResult } from '../automation/poa-expiry-delivery.service';
 import { NotificationDispatcherService, type DispatchResult } from '../client-notification/notification-dispatcher.service';
-import { assertCaseStatusNotificationComplete, CASE_STATUS_FIELD_NOT_RECORDED } from '../client-notification/case-status-notification';
+import { assertCaseStatusNotificationComplete } from '../client-notification/case-status-notification';
+import { TEMPLATE_FIELDS_NOT_ALLOWED, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
 import { ClientNotificationHistoryAccessService } from '../client-notification/client-notification-history-access.service';
 import { buildClientFieldDiff, buildContactsDiff, buildClientRemoveSnapshot } from './client-audit.util';
 import { Prisma, type Client } from '@prisma/client';
 import { partyDb, runPartyWrite, type PartyWriteTxContext } from '../../common/party-write-tx';
+import { assertNewClientName } from './dto/create-client.dto';
 import { withSystemCreation, systemTransition, TASK_HISTORY_PRODUCER_CLIENT_CONTACT } from '../task/task-history';
 import {
   assertChangedIdentityChecksum,
@@ -40,10 +42,16 @@ import { activePoaWindow } from './client-poa-validity';
 import { effectiveClientIdentityNo } from './client-effective-identity';
 import { withClientCaseCounts } from './client-case-membership';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { searchSpellings } from '../case/case-list-search';
+import { financeClientIds, STATEMENT_ADDRESS_FINANCE_DENIED, withFinanceCases } from '../work-scope-permission/client-finance-scope';
+import { clientFinanceHiddenInTx } from '../work-scope-permission/second-finance-approver';
+import { clientEmailDestinationChanged } from '../client-notification/client-email-recipient';
+import { notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { clientUpdateBusinessPayload, requireClientUpdateVersion, clientVersionConflict } from './client-update-version';
 import { assertNoMaskedClientWrite } from './client-masked-write-guard';
 import { disableClientPortalAccessInTx } from './client-portal-access-state';
 import { presentPoaRead } from '../poa/poa.service';
+import { dayInput } from "../../common/calendar-day.validator";
 
 /** C0-a: audit actor — YALNIZ auth context'ten (req.user.id); body/data'dan ASLA türetilmez. */
 export interface AuditActor {
@@ -921,6 +929,8 @@ export class ClientService {
     if (!client) throw new NotFoundException('Client not found');
 
     const deliveryStaleBefore = new Date(Date.now() - CLIENT_INTAKE_DELIVERY_STALE_MS);
+    // Soru 17 (B): mali bildirimin varlığı da yalnız izinli müvekkilde görünür.
+    const financeIds = await financeClientIds(this.prisma, tenantId, actorUserId);
     const [poas, latestSubmission, latestLink, latestNotification, latestTemplateNotification, latestDocumentRequest, latestDeliveryIssue, openTasks] = await Promise.all([
       this.prisma.clientPowerOfAttorney.findMany({
         where: { clientId: id, isActive: true },
@@ -947,7 +957,7 @@ export class ClientService {
         select: { id: true, status: true, expiresAt: true, caseId: true, useCount: true, maxUses: true },
       }),
       this.prisma.clientNotification.findFirst({
-        where: { tenantId, clientId: id },
+        where: { tenantId, clientId: id, AND: [notificationFinanceWhere(financeIds)] },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: {
           id: true,
@@ -1089,7 +1099,7 @@ export class ClientService {
 
     const client = await this.prisma.client.findFirst({
       where: { id, tenantId, isActive: true },
-      select: { id: true, name: true, firstName: true, lastName: true, email: true },
+      select: { id: true },
     });
     if (!client) throw new NotFoundException('Client not found');
 
@@ -1100,29 +1110,25 @@ export class ClientService {
             tenantId,
             caseClients: { some: { clientId: client.id } },
           },
-          select: {
-            id: true,
-            fileNumber: true,
-            executionFileNumber: true,
-            executionOffice: { select: { name: true } },
-          },
+          select: { id: true },
         })
       : null;
     if (input.caseId && !relatedCase) throw new NotFoundException('Case not found');
 
-    const tokens = buildTemplateNotificationTokens(client, relatedCase);
     const dedupeKey = this.buildTemplateNotificationDedupeKey(client.id, input.templateCode, relatedCase?.id ?? null, normalizedKey);
     const dispatch = await this.notificationDispatcher.dispatch(tenantId, userId, {
       clientId: client.id,
       caseId: relatedCase?.id,
       templateCode: input.templateCode,
       type: templateNotificationType(input.templateCode),
-      tokens,
-      persistedTokens: tokens,
+      tokens: {}, // R06 / S29: bu iki bildirim kişi ya da dosya alanı taşımaz
       refType: 'ClientWorkspaceTemplateNotification',
       refId: [client.id, relatedCase?.id ?? 'client', normalizedKey].join(':'),
       dedupeKey,
     });
+    if (dispatch.failureCode === TEMPLATE_FIELDS_NOT_ALLOWED) {
+      throw new BadRequestException({ code: TEMPLATE_FIELDS_NOT_ALLOWED, message: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE });
+    }
 
     return buildTemplateNotificationCommandResult(client.id, relatedCase?.id ?? null, input.templateCode, dispatch);
   }
@@ -1472,7 +1478,8 @@ export class ClientService {
     tenantId: string, clientId: string, actorUserId: string | undefined, take: number, cursor: ClientTimelineCursor | null,
   ): Promise<DisclosureTimelineEvent[]> {
     if (f03.limited) return [];
-    const caseFilter = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId ?? '');
+    const caseFilter = await withFinanceCases(this.prisma, tenantId, actorUserId,
+      await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId ?? ''));
     const read = async (field: 'createdAt' | 'publishedAt' | 'reversedAt' | 'cancelledAt', status: DisclosureTimelineEvent['status']) => {
       const rows = await this.prisma.clientFinancialDisclosureVersion.findMany({
         where: {
@@ -1632,6 +1639,7 @@ export class ClientService {
     // DAR ATOMİKLİK (owner GO 2026-09-12): POST /cases satır içi müvekkili, dosya yazmalarıyla AYNI
     // transaction'a katılır. VERİLMEZSE davranış BİREBİR eskisi gibidir (kendi $transaction'ı).
     txCtx?: PartyWriteTxContext,
+    options: { requireName?: boolean } = {},
   ) {
     // Yazma yolundaki İLGİLİ okuma/yazmalar ortak transaction client'ından yapılır.
     const db = partyDb(this.prisma, txCtx);
@@ -1695,6 +1703,9 @@ export class ClientService {
       }
     }
 
+    // Dedup'tan SONRA: vekaletname taraması kayıtlı müvekkili adsız, yalnız kimlik numarasıyla arayabilir.
+    if (options.requireName) assertNewClientName(data);
+
     // Task A/Faz 1 (owner-locked 2026-06-30): GERÇEKTEN YENİ kayıt için TCKN/VKN mod-10/11 checksum zorunlu.
     // Dedup/reactivate'TEN SONRA → legacy (geçersiz-checksum) müvekkilin yeniden-eklenmesi/reactivate'i
     // KİLİTLENMEZ (eski veri dokunulmaz). Domain katmanı → tüm create yolları (modal·cases/new·Excel·seed)
@@ -1753,9 +1764,9 @@ export class ClientService {
         canRelease: data.canRelease ?? false,
         notes: data.notes,
         // Tebrik alanları
-        birthDate: data.birthDate ? new Date(data.birthDate) : undefined,
-        foundingDate: data.foundingDate ? new Date(data.foundingDate) : undefined,
-        poaStartDate: data.poaStartDate ? new Date(data.poaStartDate) : undefined,
+        birthDate: dayInput(data.birthDate, "Doğum tarihi") ?? undefined,
+        foundingDate: dayInput(data.foundingDate, "Kuruluş tarihi") ?? undefined,
+        poaStartDate: dayInput(data.poaStartDate, "Vekâlet başlangıç tarihi") ?? undefined,
         // C3-B01 (§13/5 K5.3): açık rıza faaliyeti — varsayılan FALSE; true talebi yukarıdaki
         // rıza kapısından geçemediyse buraya zaten ulaşamaz.
         sendBirthdayGreeting: data.sendBirthdayGreeting ?? false,
@@ -1982,11 +1993,19 @@ export class ClientService {
       data.firstName !== undefined ||
       data.lastName !== undefined;
     const effectiveType = data.type ?? existing.type;
-    const displayName = !identityTouched
+    let displayName = !identityTouched
       ? undefined
       : effectiveType === 'COMPANY' || effectiveType === 'PUBLIC'
         ? (data.companyName ?? existing.companyName)
         : `${data.firstName ?? existing.firstName ?? ''} ${data.lastName ?? existing.lastName ?? ''}`.trim();
+
+    // R06b S2: ad alanı gönderilmiş ve sonuç ad boşsa kayıt adsız kalırdı. Ad göndermeyen düzenleme reddedilmez, eldeki adı da silmez.
+    if (identityTouched && !displayName?.trim()) {
+      if (data.companyName !== undefined || data.firstName !== undefined || data.lastName !== undefined) {
+        throw new BadRequestException('Müvekkilin adı boş bırakılamaz');
+      }
+      displayName = undefined;
+    }
 
     // Birincil telefon ve email
     f03.checkChannels(data);
@@ -2012,6 +2031,10 @@ export class ClientService {
     let result: Awaited<ReturnType<ClientService['mutationResult']>>;
     try {
     result = await this.prisma.$transaction(async (tx) => {
+      // Soru 17 (B): ekstre müvekkilin kayıtlı e-postasına gider. E-posta alanı taşıyan istekte mali izin işlemin başında (izin uçlarıyla
+      // aynı kilit sırası) okunur; ret yalnız ekstrenin gideceği adres ya da kayıtlı adresler GERÇEKTEN değişince, yazımlardan sonra aşağıda verilir ve hepsi geri alınır.
+      const emailSent = data.email !== undefined || data.emails !== undefined || !!data.phones?.some((p: any) => p?.type === 'EMAIL');
+      const financeHidden = emailSent && (await clientFinanceHiddenInTx(tx, tenantId, actor?.userId, { clientIds: [id] }));
       const objectScope = await clientObjectScope(tx, tenantId, actor?.userId);
       await assertClientObjectScope(tx, tenantId, actor?.userId, id);
       // P0.5: tenant-scoped write — update() whereUnique tenantId taşıyamaz; updateMany {id,tenantId} guard.
@@ -2066,9 +2089,9 @@ export class ClientService {
         gender: data.gender,
         detsisNo: data.detsisNo,
         // Tebrik alanları
-        birthDate: data.birthDate ? new Date(data.birthDate) : undefined,
-        foundingDate: data.foundingDate ? new Date(data.foundingDate) : undefined,
-        poaStartDate: data.poaStartDate ? new Date(data.poaStartDate) : undefined,
+        birthDate: dayInput(data.birthDate, "Doğum tarihi") ?? undefined,
+        foundingDate: dayInput(data.foundingDate, "Kuruluş tarihi") ?? undefined,
+        poaStartDate: dayInput(data.poaStartDate, "Vekâlet başlangıç tarihi") ?? undefined,
         sendBirthdayGreeting: data.sendBirthdayGreeting,
         sendAnniversaryGreeting: data.sendAnniversaryGreeting,
         sendHolidayGreeting: data.sendHolidayGreeting,
@@ -2181,6 +2204,12 @@ export class ClientService {
       if (contacts.length > 0) {
         await tx.clientContact.createMany({ data: contacts });
       }
+    }
+
+    if (financeHidden) {
+      const stored = await tx.client.findFirst({ where: { id, tenantId }, select: { email: true, contacts: { select: { type: true, isPrimary: true, value: true } } } });
+      // `existing` sürüm koşuluyla yazılan satırın eski hâlidir (`version: expectedVersion`).
+      if (!stored || clientEmailDestinationChanged(existing, stored)) throw new ForbiddenException(STATEMENT_ADDRESS_FINANCE_DENIED);
     }
 
     // VER-02: data.addresses[] yalnız bu müvekkilin HENÜZ hiç ClientAddress satırı yoksa
@@ -2495,22 +2524,23 @@ export class ClientService {
 
   // Arama
   async search(tenantId: string, query: string, readScope?: Prisma.ClientWhereInput, actorUserId?: string) {
+    const matches = searchSpellings(query)?.flatMap((value): Prisma.ClientWhereInput[] => [
+      { name: { contains: value, mode: 'insensitive' } },
+      { displayName: { contains: value, mode: 'insensitive' } },
+      { firstName: { contains: value, mode: 'insensitive' } },
+      { lastName: { contains: value, mode: 'insensitive' } },
+      { companyName: { contains: value, mode: 'insensitive' } },
+      { tckn: { contains: value } },
+      { vkn: { contains: value } },
+      { identityNo: { contains: value } },
+      { email: { contains: value, mode: 'insensitive' } },
+    ]);
     const clients = await this.prisma.client.findMany({
       where: {
         tenantId,
         isActive: true,
         ...(readScope && { AND: [readScope] }),
-        OR: [
-          { name: { contains: query, mode: 'insensitive' } },
-          { displayName: { contains: query, mode: 'insensitive' } },
-          { firstName: { contains: query, mode: 'insensitive' } },
-          { lastName: { contains: query, mode: 'insensitive' } },
-          { companyName: { contains: query, mode: 'insensitive' } },
-          { tckn: { contains: query } },
-          { vkn: { contains: query } },
-          { identityNo: { contains: query } },
-          { email: { contains: query, mode: 'insensitive' } },
-        ],
+        ...(matches && { OR: matches }),
       },
       include: { contacts: true, powerOfAttorneys: { where: { isActive: true }, orderBy: { createdAt: 'desc' } } },
       orderBy: { name: 'asc' },
@@ -3016,23 +3046,6 @@ function buildDocumentRequestCommandResult(
     ...(notificationId ? { notificationId } : {}),
   };
 }
-function buildTemplateNotificationTokens(
-  client: { name?: string | null; firstName?: string | null; lastName?: string | null; email?: string | null },
-  relatedCase: { fileNumber?: string | null; executionFileNumber?: string | null; executionOffice?: { name?: string | null } | null } | null,
-): Record<string, string> {
-  const clientName = client.name || [client.firstName, client.lastName].filter(Boolean).join(' ') || 'M\u00fcvekkil';
-  return {
-    clientName,
-    caseFileNumber: relatedCase?.fileNumber ?? '',
-    executionFileNumber: relatedCase ? relatedCase.executionFileNumber?.trim() || CASE_STATUS_FIELD_NOT_RECORDED : '',
-    executionOfficeName: relatedCase ? relatedCase.executionOffice?.name?.trim() || CASE_STATUS_FIELD_NOT_RECORDED : '',
-    lawyerName: '',
-    officeName: '',
-    officePhone: '',
-    officeEmail: '',
-  };
-}
-
 function templateNotificationType(templateCode: ClientTemplateNotificationCode): string {
   if (templateCode === 'DOSYA_DURUMU') return 'DOSYA_DURUMU';
   return 'GENEL_BILGILENDIRME';

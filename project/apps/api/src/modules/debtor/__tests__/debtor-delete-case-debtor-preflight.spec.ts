@@ -70,6 +70,7 @@ describe("PR-D4 DebtorService.delete preflight expansion", () => {
     // Task D1A: delete() artık snapshot-audit + fiziksel-silme'yi $transaction'a sarıyor (C0-a
     // deseni). Mock tx = prisma'nın KENDİSİ → mevcut `prisma.debtor.delete` assertion'ları AYNEN
     // çalışır (tx.debtor.delete === prisma.debtor.delete, aynı jest.fn referansı).
+    prisma.$queryRaw = jest.fn().mockResolvedValue([]);
     prisma.$transaction = jest.fn().mockImplementation(async (cb: any) => cb(prisma));
 
     for (const delegate of dependencyDelegates) {

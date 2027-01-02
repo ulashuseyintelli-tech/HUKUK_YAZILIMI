@@ -300,6 +300,11 @@ model Tenant {
   // DEBTOR-CPE-TENANT-HARDENING-P1-I01 (DEBTOR-IDOR-02): CPE execution kayitlarinin
   // canonical tenant karsi iliskisi.
   cpeExecutionRecords CpeExecutionRecord[] @relation("CpeExecutionRecordTenant")
+  unownedExpenses UnownedExpense[] // soru 14-A
+  officeLosses OfficeLoss[] // S33-A
+  caseSecurityDeposits CaseSecurityDeposit[] // Soru 25-A
+  unownedExpenseTransfers UnownedExpenseTransfer[] // S33-A
+  documentTextApprovals DocumentTextApproval[]
 
   @@index([slug])
   @@index([accountType])
@@ -307,6 +312,7 @@ model Tenant {
   // eleme yapacak; index o yüklem içindir. Tablo bugün küçük olduğu için normal
   // CREATE INDEX yeterlidir (CONCURRENTLY migration transaction'ında çalışamaz).
   @@index([lifecycle])
+  ownerConfirmations OwnerConfirmation[]
 }
 
 enum AccountType {
@@ -1570,6 +1576,12 @@ model Case {
   // Döviz Alacağı Bilgileri
   exchangeDate     DateTime? // Kur tarihi (döviz alacağı için)
   exchangeRateType String? // "TAKIP_TARIHI" veya "ODEME_TARIHI"
+  // K-20: avukatın seçimi; boş = belirlenmedi. Geçerli değerler: modules/case/fx-claim/fx-claim.ts
+  fxClaimForm      String? // FIILI_ODEME_KURU | TAKIP_TARIHI_KURU | VADE_KURU | AYNEN_ODEME | TL_KARSILIGI
+  fxRateType       String? // EFEKTIF_SATIS | DOVIZ_SATIS
+  fxRate           Decimal?  @db.Decimal(18, 6)
+  fxRateSource     String?
+  fxTlEquivalent   Decimal?  @db.Decimal(18, 2) // Takip talebindeki Türk Lirası karşılığı; kur günü = exchangeDate
 
   // Nafaka Bilgileri
   nafakaStartDate     DateTime? // Nafaka başlangıç tarihi
@@ -1736,6 +1748,8 @@ model Case {
   expenseBlockReasons           ExpenseBlockReason[] // "Ödeme/onay yok → işlem yapılmadı" savunma kayıtları (PR-1)
   clientApprovalRequests        ClientApprovalRequest[] // Müvekkil onay defteri (PR-2)
   clientStatements              ClientStatement[] // Müvekkil ekstresi (PR-3)
+  unownedExpenses               UnownedExpense[] // soru 14-A
+  officeLosses                  OfficeLoss[] // S33-A
   clientPayoutAllocations       ClientPayoutAllocation[]
   clientPayoutManualReversals   ClientPayoutManualReversal[]
   clientIntelStatements         ClientIntelStatement[] // Müvekkil yumuşak-istihbarat beyanı (Faz 4.0)
@@ -1767,6 +1781,7 @@ model Case {
 
   // Interest Engine
   interestCalculationLogs InterestCalculationLog[]
+  interestCalculationRecords InterestCalculationRecord[]
 
   // Address Task System
   addressTasks     AddressTask[]
@@ -1786,6 +1801,8 @@ model Case {
 
   // CLIENT-P2-U03-TRACK-B-I01 (§35.5) — Financial Disclosure kökleri (additive).
   clientFinancialDisclosures ClientFinancialDisclosure[]
+  securityDeposits CaseSecurityDeposit[] // Soru 25-A
+  collectionFxConversions CollectionFxConversion[] // S7-A
 
   @@unique([id, tenantId])
   @@unique([tenantId, id])
@@ -2190,6 +2207,10 @@ model ThirdParty {
   ihbarname89_2_status String?
   ihbarname89_3_date   DateTime?
   ihbarname89_3_status String?
+  /// Muhataba tebliğ günü (takvim günü). Süre yalnız bundan sayılır (İİK m. 89); boşsa süre başlamamıştır.
+  ihbarname89_1_served_on DateTime? @db.Date
+  ihbarname89_2_served_on DateTime? @db.Date
+  ihbarname89_3_served_on DateTime? @db.Date
 
   // Cevap
   responseDate    DateTime?
@@ -2395,6 +2416,7 @@ model Task {
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
 
+  serviceDateWarnings TaskServiceDateWarning[]
   // K2: eskalasyon geçmişi (append-only). Task = canlı durum; EscalationEvent = iz.
   escalationEvents         EscalationEvent[]
   // D-G3a: dosya görevi eskalasyon izleri (operasyonel EscalationEvent'ten AYRI, K-D1)
@@ -2413,6 +2435,46 @@ model Task {
   @@index([addressId])
   @@index([nextFollowUpAt])
   @@index([tenantId, reviewStatus])
+}
+
+// S35-A: tebliğ günü düzeltilince açık ve vadeli göreve yazılan uyarı. Görevin vadesi değişmez; vade sonradan değişirse uyarı düşer.
+model TaskServiceDateWarning {
+  id           String    @id @default(cuid())
+  tenantId     String
+  taskId       String
+  tebligatId   String
+  previousDay  DateTime  @db.Date
+  newDay       DateTime? @db.Date // null: yeni gün belirlenemedi
+  taskDueDate  DateTime // uyarı anındaki vade
+  createdById  String
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+  resolution   String? // SEEN | REPLACED | REVERTED
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, taskId, resolvedAt])
+  @@index([taskId])
+  @@index([tenantId, tebligatId])
+}
+
+// S35-A / S36: tatil takvimi onayı ve hukukçu incelemesi. Salt eklenir; geçerli karar konunun son satırıdır ve içerik özeti değişince düşer.
+model OwnerConfirmation {
+  id          String   @id @default(cuid())
+  sequence    Int      @default(autoincrement())
+  tenantId    String
+  subject     String // CALENDAR:<yıl> | OFFICE_CALENDAR:<yıl> | ADDRESS_REGISTRY_ROW:<satır> | JUDGMENT_FIELDS:<tür>
+  contentHash String
+  content     Json
+  decision    String // CONFIRMED | REJECTED
+  note        String?
+  decidedById String
+  decidedAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, subject, sequence])
 }
 
 // 2b / KI-048: append-only manual cancellation facts; raw reason is domain data, not AuditLog metadata.
@@ -3051,7 +3113,9 @@ model Collection {
   clientPayoutAllocations     ClientPayoutAllocation[]
   clientPayoutManualReversals ClientPayoutManualReversal[]
   overpayment                 CollectionOverpayment?
+  securityDeposit             CaseSecurityDeposit? // Soru 25-A: alacaklıya ödenen teminatın kaynağı
   allocationHold              CollectionAllocationHold?
+  fxConversion                CollectionFxConversion? // S7-A: ödeme günü kuru
   legalApplicationBatches     LegalApplicationBatch[]
 
   // Açıklama ve Notlar
@@ -3067,6 +3131,17 @@ model Collection {
   forwardingOfficeName String?
   notes       String?
 
+  // S22-A (TBK 101): ödemenin sayılacağı asıl alacak; dayanağı DEBTOR_NOTICE | RECEIPT (CHECK migration'da)
+  designatedClaimItemId String?
+  designatedClaimItem   ClaimItem? @relation("CollectionDesignatedDebt", fields: [designatedClaimItemId], references: [id], onDelete: NoAction)
+  designationBasis      String?
+  designationNoticeDate DateTime?  @db.Date
+  // S32-A: iptal edilmiş tahsilatın gerekçeli yeniden kaydı; bir iptal yalnız bir kez yeniden kaydedilir
+  replacesCollectionId  String?
+  replacesCollection    Collection? @relation("CollectionReentry", fields: [tenantId, replacesCollectionId], references: [tenantId, id], onDelete: NoAction)
+  replacedBy            Collection? @relation("CollectionReentry")
+  reentryReason         String?
+
   // Durum
   status       CollectionStatus @default(CONFIRMED)
   confirmedAt  DateTime?
@@ -3079,9 +3154,11 @@ model Collection {
 
   @@unique([tenantId, id])
   @@unique([tenantId, idempotencyKey])
+  @@unique([tenantId, replacesCollectionId])
   @@index([tenantId])
   @@index([caseId])
   @@index([caseDebtorId])
+  @@index([designatedClaimItemId])
   @@index([date])
   @@index([status])
   @@index([type])
@@ -3180,6 +3257,37 @@ model CollectionAllocationHold {
   @@index([tenantId, status])
   @@index([releasedLedgerEntryId])
   @@index([releasedOnBehalfCaseDebtorId])
+}
+
+/// S7-A: dosyanın döviz alacağına Türk Lirasıyla yapılan ödemenin kur kaydı. Tahsilat gerçek (TL) tutarıyla, defter alacağın para
+/// birimiyle durur; ikisini bu satır bağlar. Satır değiştirilmez: yanlış kur, tahsilat iptal edilip yeniden kaydedilerek düzeltilir.
+model CollectionFxConversion {
+  id                 String      @id @default(cuid())
+  tenantId           String
+  caseId             String
+  case               Case        @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  collectionId       String      @unique
+  collection         Collection  @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  ledgerEntryId      String      @unique
+  ledgerEntry        LedgerEntry @relation(fields: [ledgerEntryId], references: [id], onDelete: Cascade)
+  paymentDate        DateTime    @db.Date // Ödemenin Türkiye takvimindeki günü
+  paymentAmount      Decimal     @db.Decimal(15, 2)
+  paymentCurrency    String
+  debtCurrency       String
+  debtAmount         Decimal     @db.Decimal(15, 2) // paymentAmount'un alacağın para birimindeki karşılığı
+  rateType           String // EFEKTIF_SATIS | DOVIZ_SATIS (CHECK migration'da)
+  rate               Decimal     @db.Decimal(18, 6) // Yabancı paranın bir biriminin TL karşılığı
+  rateDate           DateTime    @db.Date
+  rateSource         String
+  rateBasis          String? // S52-A: ödeme günü kurunun dayanağı; borç TL ise zorunlu (CHECK migration'da)
+  noRateOnPaymentDay Boolean     @default(false) // Ödeme günü kur yayımlanmadığı kullanıcı tarafından onaylandı
+  allocatedAmount    Decimal     @db.Decimal(15, 2) // Borca sayılan (debtCurrency)
+  remainderAmount    Decimal     @db.Decimal(15, 2) // Borçtan artan (paymentCurrency)
+  reversedAt         DateTime? // Tahsilat iptal edildi
+  createdById        String
+  createdAt          DateTime    @default(now())
+
+  @@index([tenantId, caseId])
 }
 
 enum AllocationHoldStatus {
@@ -5010,6 +5118,9 @@ model ExpenseRequest {
   // Yeni format - ayrı tablo
   requestItems ExpenseRequestItem[]
 
+  // S33-A: talep sahibi bekleyen giderden doğduysa aktarım kaydı
+  unownedExpenseTransfer UnownedExpenseTransfer?
+
   // YENİ: Ödeme kayıtları
   payments         ExpensePayment[]
   paymentReversals ExpensePaymentReversal[]
@@ -6460,10 +6571,27 @@ model ClaimItem {
   interestAccrualStatus       InterestAccrualStatus        @default(UNKNOWN)
   interestStartDateProvenance InterestStartDateProvenance?
 
+  // Kaynağı yazılı oran çizelgesi (akdi, sözleşmesel temerrüt, döviz için banka yazısı) ve farklı para birimindeki ödemenin
+  // kur kaydı. Biçim ve kural: interest-engine/calc-prep/claim-rate-records.ts. Yazım yalnız onaylı kalem değişikliğiyle.
+  interestRateSchedule Json?
+  paymentConversions   Json?
+  // TTK m.1530 faizinin koşul kaydı (tek nesne). Biçim ve kural: interest-engine/calc-prep/ttk1530-terms.ts. Aynı onaylı yol.
+  ttk1530Terms         Json?
+  // Avukatın iki faiz hesabı arasındaki gerekçeli seçimi (S23). Biçim ve kural: interest-engine/calc-prep/interest-choice.ts. Aynı onaylı yol.
+  interestChoice       Json?
+  // İlam vekâlet ücreti / yargılama giderine yasal faizden başka tür yazan hüküm fıkrası. Boşsa o türle hesap yapılmaz.
+  judgmentInterestSource String?
+
   // Vekâlet ücretinin hukuki kaynağı (owner K1, 13.11.2026). YALNIZ itemType=ATTORNEY_FEE kalemde dolu olabilir
   // (DB CHECK kısıtı). NULL = bilinmiyor: açıklama / etiket / belge türünden ÇIKARIM yapılmaz, eski kayıtlar
   // toplu dönüştürülmez; değer yalnız açık girdiyle (yüksek etkili alan → onay kapısı) yazılır.
   attorneyFeeBasis AttorneyFeeBasis?
+
+  // S25: komisyonun hukuki dayanağı (KAMBIYO_SENEDI | DIGER). Yalnız EXPENSE (DB CHECK); NULL = bilinmiyor.
+  commissionBasis String?
+
+  // S27: aylık nafaka kaleminin anahtarı (tür:etiket:YYYY-MM). Yalnız PRINCIPAL; iptal edilmemiş kalemlerde dosya başına tekil (DB kısmi dizini).
+  nafakaPeriodKey String?
 
   // NO_INTEREST manuel onayı için audit (yalnız PRINCIPAL kalem elle NO_INTEREST'e çevrilirse zorunlu;
   // itemType-bazlı otomatik NO_INTEREST varsayımında — COST/ANCILLARY/TAX/ATTORNEY_FEE — boş kalır,
@@ -6505,6 +6633,7 @@ model ClaimItem {
 
   // İlişkiler
   ledgerAllocations       LedgerAllocation[]
+  designatedByCollections Collection[] @relation("CollectionDesignatedDebt")
   applicationAttributions ApplicationAttribution[]
   formationSnapshots      ClaimFormationSnapshot[]
   liabilitySets           ClaimItemLiabilitySet[]
@@ -6858,6 +6987,7 @@ model LedgerEntry {
   allocations        LedgerAllocation[]
   sourceOverpayments CollectionOverpayment[]
   releasedAllocationHolds CollectionAllocationHold[]
+  fxConversion CollectionFxConversion? // S7-A
 
   // Durum
   status LedgerEntryStatus @default(CONFIRMED)
@@ -6883,8 +7013,10 @@ model LedgerAllocation {
   claimItemId   String
   claimItem     ClaimItem   @relation(fields: [claimItemId], references: [id], onDelete: Cascade)
 
-  // Dağıtılan Tutar
-  amount Decimal @db.Decimal(15, 2)
+  // Dağıtılan Tutar (kalemin para biriminde)
+  amount     Decimal  @db.Decimal(15, 2)
+  // S52-A: alacak Türk Lirasına çevrildiyse borçtan düşen TL; öteki dosyalarda boş (tutar `amount`tur)
+  debtAmount Decimal? @db.Decimal(15, 2)
 
   // Sıra (TBK 100 mahsup sırası)
   allocationOrder Int
@@ -7047,6 +7179,7 @@ model CaseInstrument {
   issueDate       DateTime // Keşide tarihi
   maturityDate    DateTime? // Vade tarihi (senet için)
   presentmentDate DateTime? // İbraz tarihi (çek için)
+  presentmentDateSource String? // İbraz gününün dayanağı (S41); boşsa gün faize esas alınmaz
 
   // Çek Bilgileri
   bankName   String? // Banka adı
@@ -7264,6 +7397,15 @@ model CaseCollateral {
   pledgorIdentity String? // Rehin veren TCKN/VKN
   isPledgorDebtor Boolean @default(true) // Rehin veren borçlu mu
 
+  // S45: belgede kullanılan rehin bilgileri; boş = belirtilmedi, belge çıkmaz (değerler: case-collateral/pledge-record.ts)
+  mortgageDeedNature       String? // İpotek akit tablosunun niteliği: İİK m. 149, 150/ı ya da 149/b
+  accountStatementServedAt DateTime? @db.Date // m. 150/ı: hesap özeti / ihtarın noterden tebliğ günü
+  ownerStatus              String? // Rehnedilenin maliki: borçlu ya da üçüncü kişi
+  ownerName                String? // Üçüncü kişi malikin adı
+  ownerAddress             String?
+  subsequentCreditor       String? // Sonra gelen rehin hakkı sahibi (m. 145)
+  subsequentAddress        String?
+
   // Tescil Bilgileri
   registrationDate   DateTime? // Tescil tarihi
   registrationNo     String? // Tescil numarası
@@ -7284,6 +7426,56 @@ model CaseCollateral {
   @@index([tenantId])
   @@index([caseId])
   @@index([collateralType])
+}
+
+/// Soru 25-A: teminatın hangi sebeple yatırıldığı
+enum SecurityDepositBasis {
+  STAY_OF_EXECUTION // İcranın geri bırakılması (tehiri icra)
+  PRECAUTIONARY_ATTACHMENT // İhtiyati haciz / tedbir
+  OBJECTION_OR_LAWSUIT // İtiraz, şikâyet ya da dava
+  OTHER // Diğer
+}
+
+enum SecurityDepositForm {
+  CASH // Nakit
+  BANK_GUARANTEE_LETTER // Teminat mektubu
+  OTHER // Diğer
+}
+
+enum SecurityDepositStatus {
+  HELD // Teminat duruyor
+  RETURNED // Yatırana iade edildi
+  PAID_TO_CREDITOR // Alacaklıya ödendi (ayrıca yazılan tahsilata bağlı)
+  CANCELLED // Kayıt yanlış açılmış
+}
+
+/// Soru 25-A: dosyaya yatırılan teminat. ÖDEME DEĞİLDİR: hesap motoru, defter, mahsup, belge ve raporlar bu tabloyu okumaz.
+model CaseSecurityDeposit {
+  id            String                @id @default(cuid())
+  tenantId      String
+  tenant        Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  caseId        String
+  case          Case                  @relation(fields: [caseId, tenantId], references: [id, tenantId], onDelete: NoAction)
+  basis         SecurityDepositBasis
+  form          SecurityDepositForm
+  amount        Decimal               @db.Decimal(15, 2)
+  currency      String
+  depositedAt   DateTime              @db.Date
+  depositorName String // Teminatı yatıran
+  heldBy        String // Yatırıldığı icra dairesi, mahkeme ya da banka
+  documentNo    String?
+  notes         String?
+  status        SecurityDepositStatus @default(HELD)
+  closedAt      DateTime?             @db.Date
+  closeReason   String?
+  closedById    String?
+  collectionId  String?               @unique
+  collection    Collection?           @relation(fields: [collectionId], references: [id], onDelete: NoAction)
+  createdById   String
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  @@index([tenantId, caseId])
 }
 
 enum CollateralType {
@@ -7913,7 +8105,8 @@ model BalanceLedger {
   expensePaymentReversalOriginals ExpensePaymentReversal[] @relation("ExpensePaymentReversalOriginalBalanceLedger")
   expensePaymentReversalResults   ExpensePaymentReversal[] @relation("ExpensePaymentReversalReversalBalanceLedger")
 
-  owners BalanceLedgerOwner[]
+  owners      BalanceLedgerOwner[]
+  offsetSplit AdvanceOffsetSplit?
 
   @@unique([id, tenantId])
   @@unique([tenantId, postingKey])
@@ -7945,6 +8138,105 @@ model BalanceLedgerOwner {
   @@unique([balanceLedgerId, version])
   @@index([tenantId])
   @@index([clientId])
+}
+
+/// Müvekkili kalmamış dosyanın sonradan bulunan gideri (owner kararı 27.12.2026, soru 14-A). Kimseye borç, avans ya da yevmiye yazmaz;
+/// değiştirilemez ve silinemez (tetikleyici). Yalnız büronun bütün müvekkillerine mali izni olan kişi görür.
+model UnownedExpense {
+  id       String @id @default(cuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  caseId   String
+  case     Case   @relation(fields: [caseId, tenantId], references: [id, tenantId], onDelete: NoAction)
+
+  amount      Decimal  @db.Decimal(15, 2)
+  currency    String
+  expenseDate DateTime @db.Date
+  description String
+  reason      String
+  documentRef String
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  transfer UnownedExpenseTransfer? // S33-A
+
+  @@unique([tenantId, caseId, documentRef, expenseDate, amount, currency], map: "UnownedExpense_same_receipt_key")
+  @@index([caseId])
+}
+
+/// Sahibi bekleyen giderin müvekkile ya da büroya aktarımı (owner kararı 31.12.2026, S33-A). Gider başına tek kayıt; değiştirilemez ve
+/// silinemez (tetikleyici). `target`: CLIENT (masraf talebi doğar) ya da OFFICE (büro gideri olarak kapanır).
+model UnownedExpenseTransfer {
+  id       String @id @default(cuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  unownedExpenseId String          @unique
+  unownedExpense   UnownedExpense  @relation(fields: [unownedExpenseId], references: [id], onDelete: NoAction)
+  target           String
+  expenseRequestId String?         @unique
+  expenseRequest   ExpenseRequest? @relation(fields: [expenseRequestId], references: [id], onDelete: NoAction)
+  reason           String
+  documentRef      String
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId])
+}
+
+/// Hareketlerle açıklanamayan avans eksiğinin büroca üstlenilen kısmı (owner kararı 31.12.2026, S33-A). Müvekkile hareket ve ekstre satırı
+/// yazılmaz; `amount` onay işleminde `CaseBalance.balance` tutarına bir kez eklenir. Değiştirilemez ve silinemez (tetikleyici).
+model OfficeLoss {
+  id       String @id @default(cuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  caseId   String
+  case     Case   @relation(fields: [caseId, tenantId], references: [id, tenantId], onDelete: NoAction)
+
+  amount           Decimal @db.Decimal(15, 2)
+  currency         String
+  differenceBefore Decimal @db.Decimal(15, 2)
+  reason           String
+  documentRef      String
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([caseId])
+}
+
+/// Dağıtımın avans mahsubunun belgeli ayrımı (owner kararı 27.12.2026, soru 12-A). Satır başına tek kayıt; değiştirilemez (tetikleyici).
+/// `freeAmount` onay işleminde `CaseBalance.balance` tutarına bir kez eklenir; defter satırı ve ekstre değişmez.
+model AdvanceOffsetSplit {
+  id              String        @id @default(cuid())
+  tenantId        String
+  balanceLedgerId String
+  balanceLedger   BalanceLedger @relation(fields: [balanceLedgerId, tenantId], references: [id, tenantId], onDelete: Cascade)
+
+  closedAmount Decimal @db.Decimal(15, 2) // borç kapattı: avansa girmez
+  freeAmount   Decimal @db.Decimal(15, 2) // serbest avans
+
+  reason                String
+  documentRef           String
+  clientNamedInDocument Boolean // false ise ikinci evrak zorunlu
+  supportingDocumentRef String?
+
+  approvalRequestId String   @unique // OfficeApprovalRequest.id (FK yok)
+  createdById       String
+  approvedById      String
+  createdAt         DateTime @default(now())
+
+  @@unique([balanceLedgerId, tenantId])
+  @@index([tenantId])
 }
 
 enum BalanceLedgerType {
@@ -9216,11 +9508,112 @@ model RateSchedule {
   createdAt    DateTime  @default(now())
   createdBy    String?
 
+  // Doğrulama bilgisi. Hesaba yalnız status = DOGRULANDI ve validTo dolu satır girer (rates/rate-selection.ts).
+  // null = bu alanlardan önce yazılmış satır: doğrulanmamış sayılır, hesaba girmez.
+  sourceUrl          String?
+  gazetteDate        DateTime?
+  gazetteNumber      String?
+  verifiedAt         DateTime?
+  verificationMethod String? // RateVerificationMethod
+  status             String? // DOGRULANDI | YERINE_GECILDI
+  supersededById     String? // Yerine geçen satır; eski satırın oranı ve dönemi değişmez
+
+  // S3-B, S29: satır yalnız onaylanmış adaydan yazılır. approvedById boşsa satır hesaba girmez (rates/rate-selection.ts).
+  // Onayla yazılan satırın değeri değiştirilemez, satır silinemez (veritabanı tetiği).
+  calculationMethod String? // RateCalculationMethod
+  sourceDocumentId  String? // RateSourceDocument.id
+  proposalId        String? // RateProposal.id
+  approvedById      String?
+  approvedAt        DateTime?
+  previousRateId    String? // Yerine geçtiği önceki sürüm
+  changeReason      String?
+
   tenant Office @relation(fields: [tenantId], references: [id])
 
+  // Migration ayrıca kısmi tekil dizin kurar: (tenantId, interestType, validFrom) WHERE status = 'DOGRULANDI'
   @@index([tenantId, interestType, validFrom])
   @@index([tenantId, interestType, validTo])
   @@map("rate_schedule")
+}
+
+// Oran satırı değişiklik geçmişi: yalnız EKLENİR (veritabanı tetiği güncelleme ve silmeyi reddeder).
+model RateScheduleHistory {
+  id                 String    @id @default(cuid())
+  tenantId           String // Office.id (rate_schedule ile aynı anahtar)
+  rateId             String
+  interestType       String
+  action             String // EKLENDI | YERINE_GECILDI
+  validFrom          DateTime
+  validTo            DateTime?
+  annualRate         Decimal   @db.Decimal(10, 6)
+  sourceRef          String?
+  sourceUrl          String?
+  verifiedAt         DateTime?
+  verificationMethod String?
+  versionHash        String
+  relatedRateId      String? // EKLENDI: düzeltmeyle yerine geçtiği, dönemi örtüşen ilk eski satır (yoksa boş); YERINE_GECILDI: yeni satır
+  reason             String?
+  actor              String // kullanıcı kimliği ya da işlem adı
+  createdAt          DateTime  @default(now())
+
+  @@index([tenantId, interestType, createdAt])
+  @@index([rateId])
+  @@map("rate_schedule_history")
+}
+
+// Resmî oranın kaynak belgesi; yalnız eklenir (veritabanı tetiği).
+model RateSourceDocument {
+  id        String   @id @default(cuid())
+  tenantId  String // Office.id
+  fileName  String
+  mimeType  String
+  sha256    String
+  sizeBytes Int
+  content   Bytes
+  sourceUrl String?
+  addedBy   String // kullanıcı kimliği ya da işlem adı
+  createdAt DateTime @default(now())
+
+  proposals RateProposal[]
+
+  @@unique([tenantId, sha256])
+  @@map("rate_source_document")
+}
+
+// Onay bekleyen ve karara bağlanmış resmî oran adayları. İçerik değişmez, satır silinmez (veritabanı tetiği).
+// Oran türlerinde onay rate_schedule'a yeni satır yazar; asgari giderimde onaylı adayın kendisi yürürlükteki sürümdür.
+model RateProposal {
+  id                 String    @id @default(cuid())
+  tenantId           String // Office.id
+  kind               String // InterestTypeCode ya da TTK_1530_ASGARI_GIDERIM
+  validFrom          DateTime
+  validTo            DateTime
+  annualRate         Decimal?  @db.Decimal(10, 6)
+  amount             Decimal?  @db.Decimal(18, 2) // TL; yalnız asgari giderim
+  source             String
+  sourceRef          String
+  sourceUrl          String
+  gazetteDate        DateTime?
+  gazetteNumber      String?
+  verifiedAt         DateTime
+  verificationMethod String
+  calculationMethod  String
+  sourceDocumentId   String?
+  previousVersionId  String? // Yerine geçeceği kayıt (oran satırı ya da onaylı tutar)
+  origin             String // ELLE | KAYITLI_TARIHCE | RESMI_KAYNAK_DENETIMI
+  preparedBy         String
+  preparedReason     String
+  createdAt          DateTime  @default(now())
+  status             String    @default("BEKLIYOR") // BEKLIYOR | ONAYLANDI | REDDEDILDI | GECERSIZ | YERINE_GECILDI
+  decidedById        String?
+  decidedAt          DateTime?
+  decisionReason     String?
+  supersededById     String?
+
+  sourceDocument RateSourceDocument? @relation(fields: [sourceDocumentId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, kind, status, validFrom])
+  @@map("rate_proposal")
 }
 
 // Faiz Hesaplama Logu
@@ -9247,6 +9640,47 @@ model InterestCalculationLog {
   @@index([tenantId, calculatedAt])
   @@index([tenantId, flaggedForReview])
   @@map("interest_calculation_log")
+}
+
+// Belge / rapor anındaki faiz hesabı (K-14): yalnız eklenir, veritabanı tetikleyicisi değiştirmeyi ve silmeyi reddeder
+model InterestCalculationRecord {
+  id               String   @id @default(cuid())
+  tenantId         String
+  caseId           String
+  calculationDate  DateTime @db.Date
+  purpose          String // kaydı isteyen iş (ör. TAKIP_TALEBI)
+  referenceId      String? // üretilen belgenin / raporun kimliği
+  status           String // HESAPLANDI | KISMEN | HESAPLANMADI
+  engineVersion    String?
+  ruleVersion      String?
+  rateTableVersion String?
+  input            Json
+  rateRows         Json
+  result           Json
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, caseId, createdAt])
+}
+
+// Belge metni onayı (yalnız eklenir): son olay ONAY ve sürüm + özet bugünkü metinle aynıysa metin onaylıdır
+model DocumentTextApproval {
+  id          String   @id @default(cuid())
+  tenantId    String
+  textKey     String
+  version     String
+  digest      String
+  decision    String // ONAY | GERI_ALMA
+  fullText    String // karar anında ekranda görülen metin
+  note        String?
+  decidedById String
+  createdAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, textKey, createdAt])
 }
 
 // Faiz Segment Logu
@@ -10582,6 +11016,22 @@ model PermissionGrant {
   @@index([tenantId, subjectUserId])
   @@index([tenantId, permissionKey])
   @@index([validUntil])
+}
+
+// S1–S2 (owner 31.12.2026): ikinci mali yetkilinin atanma / görevden alınma geçmişi. Yetkinin kendisi PermissionGrant satırıdır; bu tablo
+// yalnız eklenir, tetikleyici değiştirmeyi ve silmeyi reddeder. Gerekçe zorunludur (CHECK).
+model FinanceAuthorityChange {
+  id                String   @id @default(cuid())
+  tenantId          String
+  permissionKey     String
+  action            String // ASSIGNED | REMOVED
+  subjectUserId     String
+  actorUserId       String
+  reason            String
+  reopenedApprovals Int      @default(0) // geçersizleşip yeniden onaya dönen kayıt sayısı
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, createdAt])
 }
 
 // K7.3: PermissionGrant remains the permission/time source; this binding narrows only

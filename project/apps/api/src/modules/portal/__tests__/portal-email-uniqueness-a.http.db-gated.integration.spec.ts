@@ -28,6 +28,7 @@ import { EmailProviderService } from '../../notification/email-provider.service'
 import { PortalController } from '../portal.controller';
 import { PortalService } from '../portal.service';
 import { ClientFinancialDisclosurePortalService } from '../client-financial-disclosure-portal.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !URL) throw new Error('Portal email A requires disposable DB; SKIP is not acceptance.');
@@ -117,6 +118,7 @@ dbDescribe('Portal email A — real HTTP/JWT and disposable PostgreSQL', () => {
     const makeClient = async (tid: string) => (await db.client.create({ data: { tenantId: tid, type: 'PERSON', displayName: 'Synthetic client' } })).id;
     client = await makeClient(tenant); otherClient = await makeClient(tenant);
     thirdClient = await makeClient(tenant); foreignClient = await makeClient(foreignTenant);
+    await grantClientFinance(db, tenant, partner, client, otherClient, thirdClient); // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g Y1/Y2).
   });
   afterEach(async () => {
     const ids = [tenant, foreignTenant];
@@ -124,6 +126,7 @@ dbDescribe('Portal email A — real HTTP/JWT and disposable PostgreSQL', () => {
     await db.clientPortalUser.deleteMany({ where: { client: { tenantId: { in: ids } } } });
     await db.client.deleteMany({ where: { tenantId: { in: ids } } });
     await db.lawyer.deleteMany({ where: { tenantId: { in: ids } } });
+    await db.permissionGrant.deleteMany({ where: { tenantId: { in: ids } } });
     await db.user.deleteMany({ where: { tenantId: { in: ids } } });
     await db.office.deleteMany({ where: { tenantId: { in: ids } } });
     await db.tenant.deleteMany({ where: { id: { in: ids } } });

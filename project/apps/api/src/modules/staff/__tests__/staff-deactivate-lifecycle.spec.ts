@@ -40,13 +40,14 @@ const build = (
   const existing = opts.existing === undefined ? EXISTING : opts.existing;
 
   const prisma: any = {
+    $executeRaw: jest.fn(async () => 1), // mali yetki kilidi (runDeparture)
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) =>
       sql.join('?').includes('"StaffMember"') ? [existing] : [{ id: 'u-linked' }]),
     case: { findFirst: jest.fn().mockResolvedValue(null) },
     task: { findFirst: jest.fn().mockResolvedValue(null) },
     userInvite: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     passwordResetToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    permissionGrant: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    permissionGrant: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'audit-test' }) },
     staffMember: {

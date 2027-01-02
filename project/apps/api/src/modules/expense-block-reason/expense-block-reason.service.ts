@@ -48,17 +48,14 @@ export class ExpenseBlockReasonService {
       throw new NotFoundException('Takip bulunamadı');
     }
 
-    // FK guard: expenseRequest verildiyse aynı tenant + aynı case'e mi ait?
+    // Talep bu dosyada aranır: başka dosyanın talebi, olmayan taleple aynı yanıtı alır (varlığı söylenmez).
     if (dto.expenseRequestId) {
       const er = await this.prisma.expenseRequest.findFirst({
-        where: { id: dto.expenseRequestId, tenantId, ...(caseFilter ? { case: caseFilter } : {}) },
-        select: { id: true, caseId: true },
+        where: { id: dto.expenseRequestId, tenantId, caseId, ...(caseFilter ? { case: caseFilter } : {}) },
+        select: { id: true },
       });
       if (!er) {
         throw new NotFoundException('Masraf talebi bulunamadı');
-      }
-      if (er.caseId !== caseId) {
-        throw new BadRequestException('Masraf talebi bu takibe ait değil');
       }
     }
 

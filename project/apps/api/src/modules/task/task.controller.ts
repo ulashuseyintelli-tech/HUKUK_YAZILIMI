@@ -13,7 +13,7 @@ import {
 import { ConfirmationTokenService } from "../permission-diagnostics/guided-edge/confirmation-token.service";
 import { manualTaskWrite } from "./manual-leave-confirmation";
 import { TaskService } from "./task.service";
-import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ListTasksQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, UpdateTaskDto } from "./dto/task.dto";
+import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ListTasksQueryDto, ReviewTaskDto, SeeServiceDateWarningsDto, SetTaskReviewRequirementDto, UpdateTaskDto } from "./dto/task.dto";
 import { JwtAuthGuard, RetryJwtReadOnDisconnect } from "../auth/guards/jwt-auth.guard";
 import { ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -121,6 +121,17 @@ export class TaskController {
     @Body() dto: ReviewTaskDto,
   ) {
     return this.taskService.review(tenantId, id, userId, dto);
+  }
+
+  /** S35-A: tebliğ günü değişikliği uyarısı kontrol edildi; görevin vadesini değiştirmez. */
+  @Post(":id/service-date-warnings/seen")
+  serviceDateWarningsSeen(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") userId: string,
+    @Param("id") id: string,
+    @Body() dto: SeeServiceDateWarningsDto,
+  ) {
+    return this.taskService.markServiceDateWarningsSeen(tenantId, id, userId, dto.warningIds);
   }
 
   @Put(":id")

@@ -9,6 +9,8 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { ScopeWorld, buildScopeApp, createScopeWorld, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
+import { grantClientFinance, revokeClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
 import { CaseViewScopeService } from "../../case/case-view-scope.service";
@@ -38,6 +40,7 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
   let db: PrismaClient;
   let app: INestApplication;
   let w: ScopeWorld;
+  let clientA: string;
   const http = scopeHttp(() => app);
   const t = { c4Assigned: "", c6Created: "", c4Other: "", noCase: "", c3Other: "", b1: "", writeOff: "", writeOn: "" };
   let both = "";
@@ -51,6 +54,7 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
     await db.$connect();
     app = await buildScopeApp(() => db, [TaskModule]);
     w = await createScopeWorld(db, "task1");
+    clientA = (await bindScopeWorldClients(db, w, [])).A; // görev okuması mali izin istemez: kimseye izin yok
     both = (await db.user.create({ data: { tenantId: w.tA, email: `task1-both-${w.suffix}@example.test`, name: "both", surname: "P3", role: "USER" } })).id;
 
     const mk = async (key: string, tenantId: string, data: Record<string, unknown>) =>
@@ -101,8 +105,14 @@ describeDb("F02 P3 tarama S10 — tek görev okuması görev kapsamı + gömül�
         description: "kalan masraf talebinin (talep toplamı TEST) vadesi geçti",
         dedupeKey: key + ":" + w.suffix + (key === "EXPENSE_OVERDUE" ? ":1" : ""), status: "COMPLETED",
       } });
+      // Soru 17 (B): izinsiz kişiye görevin masrafa bağlı olduğu da söylenmez.
+      const hidden = await one(w.u.link, task.id);
+      await grantClientFinance(db, w.tA, w.u.link, clientA);
       const res = await one(w.u.link, task.id);
+      await revokeClientFinance(db, w.tA, w.u.link);
       await db.task.delete({ where: { tenantId: w.tA, id: task.id } });
+      expect([hidden.status, hidden.body.title, hidden.body.description, hidden.body.scopeRestricted]).toEqual([200, "Kapsamı sınırlı görev", null, true]);
+      expect(JSON.stringify(hidden.body)).not.toMatch(/masraf|dedupeKey/i);
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ title: "Masraf takibi", caseId: w.c.c4, description: null, scopeRestricted: true });
       expect(res.body).not.toHaveProperty("dedupeKey");

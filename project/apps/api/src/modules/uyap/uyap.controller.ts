@@ -1,5 +1,6 @@
-import { Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers, ServiceUnavailableException, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Body, Param, Query, UseGuards, Req, Res, Headers, ServiceUnavailableException, UseInterceptors } from '@nestjs/common';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { PathWarningInterceptor } from '../template-engine/path-warning.interceptor';
 import { Response } from 'express';
 import { UyapService } from './uyap.service';
 import { UYAP_SUBMISSION_IDENTITY, UyapXmlService } from './uyap-xml.service';
@@ -344,7 +345,7 @@ export class UyapController {
   /// - UyapController.generateXmlFromCase() → GET /uyap/xml/case/:caseId (case bazlı UYAP XML üretimi)
   /// </remarks>
   @CaseViewScoped() // K-EK-09
-  @UseInterceptors(AddressWarningInterceptor)
+  @UseInterceptors(AddressWarningInterceptor, PathWarningInterceptor)
   @Get('xml/case/:caseId')
   async generateXmlFromCase(
     @Param('caseId') caseId: string,
@@ -375,7 +376,7 @@ export class UyapController {
   /// - UyapController.downloadXmlFromCase() → GET /uyap/xml/case/:caseId/download (case bazlı UYAP XML indirme)
   /// </remarks>
   @CaseViewScoped() // K-EK-09
-  @UseInterceptors(AddressWarningInterceptor)
+  @UseInterceptors(AddressWarningInterceptor, PathWarningInterceptor)
   @Get('xml/case/:caseId/download')
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
@@ -400,7 +401,8 @@ export class UyapController {
    */
   @Post('xml/validate')
   @AllowViewerReadOnlyPost() // okuma: saf XML doğrulaması; yazma YAPMAZ (kaynaktan doğrulandı)
-  validateXml(@Body() body: { xml: string }) {
+  validateXml(@Body() body: { xml?: unknown }) {
+    if (typeof body?.xml !== 'string' || !body.xml.trim()) throw new BadRequestException('Doğrulanacak XML metni gönderilmedi');
     return this.uyapXmlService.validateXml(body.xml);
   }
 
@@ -418,7 +420,7 @@ export class UyapController {
   /// Mevcut aşama kısıtı KORUNUR (UYAP_SEND aşamaya bağlı); personel / avukat olmayan aktör reddedilir.
   /// </remarks>
   @CaseViewScoped() // K-EK-09
-  @UseInterceptors(AddressWarningInterceptor)
+  @UseInterceptors(AddressWarningInterceptor, PathWarningInterceptor)
   @Post('xml/submit/:caseId')
   @CpeRequired(ActionCode.UYAP_SEND)
   async submitXmlToUyap(

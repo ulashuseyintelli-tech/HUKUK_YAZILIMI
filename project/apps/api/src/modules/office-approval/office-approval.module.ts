@@ -13,16 +13,18 @@ import { PayoutApprovalPolicy } from './client-payout-approval.policy';
 import { ClientFinancialDisclosureApprovalPolicy } from './client-financial-disclosure-approval.policy';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { DomainEventIngestModule } from '../icrabot/domain-event-ingest';
-import { AccountingJournalWriterService } from '../accounting-journal';
+import { AccountingJournalWriterService } from '../accounting-journal/accounting-journal.writer';
 import { AuditModule } from '../audit/audit.module';
 import { OfficeF01AuthorizationGuard } from './office-f01-authorization.guard';
 import { OfficeApprovalDisplayContextService } from './office-approval-display-context.service';
+import { ErrorLogModule } from '../error-log/error-log.module';
+import { InterestEngineModule } from '../interest-engine/interest-engine.module';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
 
 @Module({
   // P4-2: OfficeApprovalShadowService (CHANGE_STATUS shadow; ConfigService global, PrismaModule import, AuditService @Global).
   // Onay Kutusu görünüm bağlamı: dosya görme kapsamı (F02 P3) yalnız okuma için içe aktarılır (CaseModule DEĞİL; döngü yok).
-  imports: [PrismaModule, DomainEventIngestModule, AuditModule, ConfigModule, CaseViewScopeModule],
+  imports: [PrismaModule, DomainEventIngestModule, AuditModule, ConfigModule, CaseViewScopeModule, InterestEngineModule, ErrorLogModule],
   controllers: [OfficeApprovalController, ApprovalDelegationController],
   providers: [
     ApprovalDelegationManagementService,

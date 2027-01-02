@@ -12,16 +12,19 @@ import {
   ChevronUp,
 } from "lucide-react";
 import {
+  AddressJustification,
   NotificationChainDTO,
   AddressTypeLabels,
   AddressTypeIcons,
   api,
 } from "@/lib/api";
 import { confirmAddressSelection, unusableReasons } from "./address-source";
+import { ForeignAddressReasonModal } from "./ForeignAddressReason";
 
 interface NotificationChainPanelProps {
   debtorId: string;
-  onAddressSelect?: (addressId: string) => void;
+  /** Borçluya ait sayılmayan adreste gerekçe ve dayanak da gelir */
+  onAddressSelect?: (addressId: string, justification?: AddressJustification) => void;
   readOnly?: boolean;
 }
 
@@ -34,6 +37,7 @@ export function NotificationChainPanel({
   const [isLoading, setIsLoading] = useState(false);
   const [isExpanded, setIsExpanded] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reasonAddress, setReasonAddress] = useState<NotificationChainDTO["addresses"][number]["address"] | null>(null);
 
   const fetchChain = async () => {
     setIsLoading(true);
@@ -103,6 +107,16 @@ export function NotificationChainPanel({
 
   return (
     <div className="border rounded-lg bg-white">
+      {reasonAddress && (
+        <ForeignAddressReasonModal
+          address={reasonAddress}
+          onClose={() => setReasonAddress(null)}
+          onConfirm={(justification) => {
+            setReasonAddress(null);
+            onAddressSelect?.(reasonAddress.id, justification);
+          }}
+        />
+      )}
       {/* Header */}
       <button
         onClick={() => setIsExpanded(!isExpanded)}
@@ -234,7 +248,10 @@ export function NotificationChainPanel({
                   onAddressSelect &&
                   !readOnly && (
                     <button
-                      onClick={() => confirmAddressSelection(item.address) && onAddressSelect(item.address.id)}
+                      onClick={() => {
+                        if (item.address.ownAddress === "OTHER_OR_UNCLEAR") setReasonAddress(item.address);
+                        else if (confirmAddressSelection(item.address)) onAddressSelect(item.address.id);
+                      }}
                       className="text-blue-600 hover:text-blue-800 px-1 hover:bg-blue-100 rounded"
                     >
                       Seç

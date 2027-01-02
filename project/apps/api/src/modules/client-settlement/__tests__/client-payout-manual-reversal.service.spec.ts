@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ClientPayoutManualReversalService } from '../client-payout-manual-reversal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const D = (n: number) => new Prisma.Decimal(n);
 const PARTNER = { lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
@@ -44,7 +45,10 @@ function buildDb(opts: {
     closureNote: 'refund handled externally',
     evidenceRef: 'ev-1',
   };
+  const user = { findUnique: jest.fn().mockResolvedValue(opts.user ?? PARTNER) };
   const tx: any = {
+    user, $queryRaw: jest.fn().mockResolvedValue([]), // rütbe, işlem içinde satırlar kilitlenip yeniden okunur
+    $executeRaw: jest.fn().mockResolvedValue(1),
     clientPayoutManualReversal: {
       findFirst: jest.fn().mockResolvedValue(opts.existing === undefined ? OPEN_ROW : opts.existing),
       updateMany: jest.fn().mockResolvedValue({ count: opts.updateCount ?? 1 }),
@@ -60,12 +64,16 @@ function buildDb(opts: {
     balanceLedger: { create: jest.fn() },
     ledgerEntry: { create: jest.fn(), update: jest.fn() },
     ledgerAllocation: { create: jest.fn(), createMany: jest.fn(), update: jest.fn() },
-    accountingJournalEntry: { findFirst: jest.fn(), create: jest.fn() },
+    caseClient: { findFirst: jest.fn().mockResolvedValue({ clientId: 'cl-1' }) },
+    caseDocument: { findMany: jest.fn(async ({ where }: any) => (where.id === 'ev-1' ? [{ id: 'ev-1', title: 'Sentetik iade dekontu', createdAt: new Date('2026-06-28'), metadata: null }] : [])) },
+    portalDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    accountingJournalEntry: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'journal-1', _count: { lines: 2 } }) },
     clientStatement: { update: jest.fn(), create: jest.fn() },
     clientOffset: { create: jest.fn(), findMany: jest.fn(), aggregate: jest.fn() },
   };
+  withFakeFinance(tx, { tenantId: 't1', views: { u1: ['cl-1'], 'manager-1': ['cl-1'] } }, [{ id: 'case-1', tenantId: 't1', clientId: 'cl-1' }]);
   const prisma: any = {
-    user: { findUnique: jest.fn().mockResolvedValue(opts.user ?? PARTNER) },
+    user,
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
   const audit: any = {
@@ -196,7 +204,7 @@ describe('ClientPayoutManualReversalService.close', () => {
     expect(db.audit.logInTransaction).toHaveBeenCalledWith(db.tx, expect.any(Object));
   });
 
-  it('does not mutate payout, allocation, collection, disposition marker, journal, legal ledger, or statement records', async () => {
+  it('REFUND yalnız iade fişini yazar; ödeme, pay, tahsilat, dağıtım, kanuni defter ve ekstre kaydı değişmez', async () => {
     const db = buildDb();
     await svc(db).close('t1', 'u1', 'mr-1', { closureMethod: 'REFUND', evidenceRef: 'ev-1' });
 
@@ -213,8 +221,13 @@ describe('ClientPayoutManualReversalService.close', () => {
     expect(db.tx.ledgerAllocation.create).not.toHaveBeenCalled();
     expect(db.tx.ledgerAllocation.createMany).not.toHaveBeenCalled();
     expect(db.tx.ledgerAllocation.update).not.toHaveBeenCalled();
-    expect(db.tx.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
-    expect(db.tx.accountingJournalEntry.create).not.toHaveBeenCalled();
+    expect(db.tx.accountingJournalEntry.create).toHaveBeenCalledTimes(1);
+    const { data } = db.tx.accountingJournalEntry.create.mock.calls[0][0];
+    expect(data).toMatchObject({ sourceType: 'CLIENT_PAYOUT', sourceAction: 'refunded', sourceId: 'mr-1' });
+    const lines = Array.isArray(data.lines.create) ? data.lines.create : data.lines.createMany.data;
+    expect(lines.map((line: any) => [line.accountCode, line.direction, String(line.amount), line.payoutId]).sort()).toEqual([
+      ['CASH_CLEARING', 'DEBIT', String(OPEN_ROW.amount), 'payout-1'], ['CLIENT_PAYABLE', 'CREDIT', String(OPEN_ROW.amount), 'payout-1'],
+    ]);
     expect(db.tx.clientStatement.update).not.toHaveBeenCalled();
     expect(db.tx.clientStatement.create).not.toHaveBeenCalled();
   });
@@ -226,6 +239,15 @@ describe('ClientPayoutManualReversalService.close', () => {
       svc(db).close('t1', 'lawyer-1', 'mr-1', { closureMethod: 'REFUND', evidenceRef: 'ev-1' }),
     ).rejects.toThrow(ForbiddenException);
     expect(db.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('REFUND dayanağı dosyanın evrakı değilse kapanmaz; hangi ödemenin iade edildiği kayıtlı değilse kapanmaz', async () => {
+    const db = buildDb();
+    await expect(svc(db).close('t1', 'u1', 'mr-1', { closureMethod: 'REFUND', evidenceRef: 'baska-evrak' })).rejects.toThrow(BadRequestException);
+    expect(db.tx.clientPayoutManualReversal.updateMany).not.toHaveBeenCalled();
+    await expect(svc(db).close('t1', 'u1', 'mr-1', { closureMethod: 'REFUND', closureNote: 'müvekkil iade etti' })).rejects.toThrow(/dayanak evrak/);
+    const unlinked = buildDb({ existing: { ...OPEN_ROW, clientPayoutId: null } });
+    await expect(svc(unlinked).close('t1', 'u1', 'mr-1', { closureMethod: 'REFUND', evidenceRef: 'ev-1' })).rejects.toThrow(ConflictException);
   });
 
   it('validates method-specific closure evidence', async () => {

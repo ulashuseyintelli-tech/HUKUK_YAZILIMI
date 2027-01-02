@@ -55,7 +55,6 @@ export interface PrincipalItem {
   startDate: string; // Interest start date
   interestType: DomainInterestTypeCode;
   dayCountBasis?: 365 | 360; // Default: 365
-  compounding?: boolean; // Default: false (simple interest)
   description?: string;
   // For çek cases
   ibrazTarihi?: string;

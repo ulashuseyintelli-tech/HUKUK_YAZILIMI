@@ -37,7 +37,7 @@ export type AccountingAccountCode =
 
 export type AccountingJournalDirection = 'DEBIT' | 'CREDIT';
 
-export type JournalSourceAction = 'posted' | 'recorded' | 'apply' | 'reversal' | 'cancel' | 'manual-adjustment';
+export type JournalSourceAction = 'posted' | 'recorded' | 'refunded' | 'apply' | 'reversal' | 'cancel' | 'manual-adjustment';
 
 export type JournalMetadataValue =
   | string
@@ -117,6 +117,8 @@ export type CollectionJournalSource = JournalSourceBase<
   CollectionJournalSourceAction,
   CollectionCashJournalSourcePayload
 >;
+export type DistributionDebitAccountCode = 'CASE_COLLECTION_CLEARING' | 'CASH_CLEARING';
+
 export interface CollectionDispositionLinePostedPayload {
   lineType:
     | 'CLIENT_PAYABLE'
@@ -132,6 +134,8 @@ export interface CollectionDispositionLinePostedPayload {
   clientId: string | null;
   collectionId: string;
   dispositionLineId: string;
+  /** Kaynak bacağı: tahsilat fişinin alacaklandırdığı ara hesap; tahsilat fişi hiç yoksa kasa (S16-A, 31.12.2026). */
+  debitAccountCode: DistributionDebitAccountCode;
   creditAccountCode: AccountingAccountCode;
   manualReversalRequiredAt: string | null;
 }
@@ -150,7 +154,8 @@ export interface ClientPayoutRecordedPayload {
   payoutId: string;
 }
 
-export type ClientPayoutJournalSource = JournalSourceBase<'CLIENT_PAYOUT', 'recorded', ClientPayoutRecordedPayload>;
+/** `refunded`: müvekkil ödemeyi iade etti; kaynak kimliği iade takip kaydıdır, `payoutId` iade edilen ödemedir. */
+export type ClientPayoutJournalSource = JournalSourceBase<'CLIENT_PAYOUT', 'recorded' | 'refunded', ClientPayoutRecordedPayload>;
 
 export type BalanceLedgerRecordedType = 'CREDIT' | 'DEBIT' | 'ADJUST' | 'REFUND';
 

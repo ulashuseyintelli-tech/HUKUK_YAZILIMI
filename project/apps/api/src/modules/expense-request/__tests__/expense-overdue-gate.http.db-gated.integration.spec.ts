@@ -17,7 +17,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, D, offsetDto, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, D, offsetDto, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-2 overdue gate requires disposable TEST_DATABASE_URL');
@@ -85,6 +85,7 @@ dbDescribe('F07 R03 PR-2 — OVERDUE masraf kapısı, dosya özeti ve vade kuyru
   beforeEach(async () => {
     delete process.env[GATE_FLAG];
     w = await createRemainingWorld(db, { status: 'OVERDUE' });
+    await grantWorldFinance(db, w, w.adminId);
   });
   afterEach(async () => {
     await cleanupRemainingWorld(db, w);

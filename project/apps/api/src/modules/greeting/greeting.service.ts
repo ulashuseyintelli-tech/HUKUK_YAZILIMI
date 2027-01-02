@@ -5,10 +5,12 @@ import { ClientNotificationService } from "../client-notification/client-notific
 import { CLIENT_INACTIVE, isClientInactiveError, PRE_SEND_CHECK_INCOMPLETE_MESSAGE, PRE_SEND_CHECK_INCOMPLETE_REASON } from "../client-notification/inactive-client";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { SCHEDULER_TIMEZONE } from "../../common/scheduler-timezone";
+import { turkeyCalendarDate, turkeyToday, turkeyClockTime } from "../../common/turkey-calendar";
 import { reportCronJobFailure } from "../../common/cron-failure-reporting";
 import { runWithOverlapGuard } from "../../common/scheduler-overlap-guard";
 import { IntegrationErrorReporter } from "../error-log/integration-error-reporter";
 import { ACTIVE_TENANT_WHERE } from "../tenant/tenant-lifecycle";
+import { assertFinanceTextLawyer, describesFinance } from "../work-scope-permission/notification-finance-scope";
 import { UpsertSpecialDayDto, validateSpecialDayInput } from "./dto/upsert-special-day.dto";
 
 /**
@@ -29,12 +31,8 @@ export function parseGreetingTime(
   return { hour, minute, fallbackUsed: false };
 }
 
-function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
+function isSameTurkeyDay(a: Date, b: Date): boolean {
+  return turkeyCalendarDate(a) === turkeyCalendarDate(b);
 }
 
 /**
@@ -43,7 +41,7 @@ function isSameLocalDay(a: Date, b: Date): boolean {
  * (tam-dakika eşleşmesi GEREKMEZ → sunucu kapalı kalsa bile açılınca aynı gün yakalar).
  *
  * true döner ⇔ enabled=true VE now >= bugünkü autoGreetingTime VE bugün henüz çalışılmadı
- * (lastRunAt bugün değil). Aynı-gün guard'ı son koşulla sağlanır.
+ * (lastRunAt bugün değil). Aynı-gün guard'ı son koşulla sağlanır. Saat ve gün Türkiye takvimindendir; süreç TZ=UTC çalışır.
  */
 export function shouldRunGreetingNow(
   now: Date,
@@ -53,10 +51,9 @@ export function shouldRunGreetingNow(
 ): boolean {
   if (!enabled) return false;
   const { hour, minute } = parseGreetingTime(autoGreetingTime);
-  const scheduled = new Date(now);
-  scheduled.setHours(hour, minute, 0, 0);
+  const scheduled = turkeyClockTime(now, hour, minute);
   if (now.getTime() < scheduled.getTime()) return false; // bugünkü saat henüz gelmedi
-  if (lastRunAt && isSameLocalDay(lastRunAt, now)) return false; // bugün zaten çalıştı (guard)
+  if (lastRunAt && isSameTurkeyDay(lastRunAt, now)) return false; // bugün zaten çalıştı (guard)
   return true;
 }
 
@@ -70,18 +67,13 @@ export class GreetingService {
     private errorReporter: IntegrationErrorReporter
   ) {}
 
-  // Varsayılan özel günleri oluştur
+  // Varsayılan özel günleri oluştur. Kayıtlı gün değişmez. Bayramın ilk günü önceden kayıtlıysa (tarihi yanlış ya da elle girilmiş olabilir)
+  // öteki günleri eklenmez: takvim yanlış satırla tamamlanmış görünüp "takvim eksik" uyarısı susmasın.
   async createDefaultSpecialDays(tenantId: string) {
-    for (const day of DEFAULT_SPECIAL_DAYS) {
-      const existing = await (this.prisma as any).specialDay.findFirst({
-        where: { tenantId, name: day.name },
-      });
-
-      if (!existing) {
-        await (this.prisma as any).specialDay.create({
-          data: { tenantId, ...day, isActive: true },
-        });
-      }
+    const present = new Set((await this.prisma.specialDay.findMany({ where: { tenantId }, select: { name: true } })).map((row) => row.name));
+    for (const { firstDay, ...day } of DEFAULT_SPECIAL_DAYS) {
+      if (present.has(day.name) || (firstDay && present.has(firstDay))) continue;
+      await this.prisma.specialDay.create({ data: { tenantId, ...day, isActive: true } });
     }
 
     return { message: "Varsayılan özel günler oluşturuldu" };
@@ -96,9 +88,10 @@ export class GreetingService {
   }
 
 
-  /** Caller: GreetingController.upsertSpecialDay. Global days remain read-only here. */
-  async upsertSpecialDay(tenantId: string, input: UpsertSpecialDayDto) {
+  /** Caller: GreetingController.upsertSpecialDay. Global days remain read-only here. S34 (A): mali metni yalnız avukat kaydeder. */
+  async upsertSpecialDay(tenantId: string, userId: string, input: UpsertSpecialDayDto) {
     const data = await validateSpecialDayInput(input);
+    await assertFinanceTextLawyer(this.prisma, tenantId, userId, data.name, data.greetingMessage, data.smsMessage);
     const fields = {
       name: data.name, type: data.type, month: data.month, day: data.day,
       isVariable: data.isVariable, year: data.year,
@@ -121,9 +114,9 @@ export class GreetingService {
 
   // Bugünkü tebrik edilecekleri bul
   async findTodayGreetings(tenantId: string) {
-    const today = new Date();
-    const month = today.getMonth() + 1;
-    const day = today.getDate();
+    // Gün ve ay Türkiye takvimindedir: süreç saati UTC iken 00:00–03:00 arası dünün kutlaması gönderilmez
+    const [, month, day] = turkeyToday().split("-").map(Number);
+    const isToday = (value: Date | string) => turkeyCalendarDate(new Date(value)).slice(5) === turkeyToday().slice(5);
 
     // Doğum günleri (şahıslar)
     const birthdays = await (this.prisma as any).client.findMany({
@@ -136,8 +129,7 @@ export class GreetingService {
     });
     const birthdayClients = birthdays.filter((c: any) => {
       if (!c.birthDate) return false;
-      const bd = new Date(c.birthDate);
-      return bd.getMonth() + 1 === month && bd.getDate() === day;
+      return isToday(c.birthDate);
     });
 
     // Kuruluş yıldönümleri (şirketler)
@@ -152,8 +144,7 @@ export class GreetingService {
     });
     const foundingClients = foundingAnniversaries.filter((c: any) => {
       if (!c.foundingDate) return false;
-      const fd = new Date(c.foundingDate);
-      return fd.getMonth() + 1 === month && fd.getDate() === day;
+      return isToday(c.foundingDate);
     });
 
     // Vekalet yıldönümleri
@@ -167,8 +158,7 @@ export class GreetingService {
     });
     const poaClients = poaAnniversaries.filter((c: any) => {
       if (!c.poaStartDate) return false;
-      const pd = new Date(c.poaStartDate);
-      return pd.getMonth() + 1 === month && pd.getDate() === day;
+      return isToday(c.poaStartDate);
     });
 
     // Bugünkü özel günler
@@ -206,12 +196,11 @@ export class GreetingService {
   // Tebrik mesajı oluştur
   private createGreetingMessage(type: string, client: any, specialDay?: any): { subject: string; message: string; smsMessage: string } {
     const clientName = client.displayName || client.companyName || `${client.firstName || ""} ${client.lastName || ""}`.trim();
-    const today = new Date();
-    const year = today.getFullYear();
+    const year = Number(turkeyToday().slice(0, 4));
 
     switch (type) {
       case "BIRTHDAY": {
-        const age = client.birthDate ? year - new Date(client.birthDate).getFullYear() : null;
+        const age = client.birthDate ? year - Number(turkeyCalendarDate(new Date(client.birthDate)).slice(0, 4)) : null;
         return {
           subject: `Doğum Gününüz Kutlu Olsun! 🎂`,
           message: `Sayın ${clientName},\n\nDoğum gününüzü en içten dileklerimizle kutlar, sağlık, mutluluk ve başarı dolu nice yıllar dileriz.\n\nSaygılarımızla`,
@@ -219,7 +208,7 @@ export class GreetingService {
         };
       }
       case "FOUNDING_ANNIVERSARY": {
-        const years = client.foundingDate ? year - new Date(client.foundingDate).getFullYear() : null;
+        const years = client.foundingDate ? year - Number(turkeyCalendarDate(new Date(client.foundingDate)).slice(0, 4)) : null;
         return {
           subject: `Kuruluş Yıldönümünüz Kutlu Olsun! 🎉`,
           message: `Sayın ${clientName},\n\n${years ? `${years}. ` : ""}kuruluş yıldönümünüzü en içten dileklerimizle kutlar, nice başarılı yıllar dileriz.\n\nSaygılarımızla`,
@@ -227,7 +216,7 @@ export class GreetingService {
         };
       }
       case "POA_ANNIVERSARY": {
-        const years = client.poaStartDate ? year - new Date(client.poaStartDate).getFullYear() : null;
+        const years = client.poaStartDate ? year - Number(turkeyCalendarDate(new Date(client.poaStartDate)).slice(0, 4)) : null;
         return {
           subject: `İşbirliğimizin ${years ? `${years}. ` : ""}Yıldönümü 🤝`,
           message: `Sayın ${clientName},\n\nİşbirliğimizin ${years ? `${years}. ` : ""}yıldönümünde, bize duyduğunuz güven için teşekkür eder, birlikte nice başarılı yıllar dileriz.\n\nSaygılarımızla`,
@@ -265,6 +254,8 @@ export class GreetingService {
     if (specialDayId) {
       specialDay = await this.prisma.specialDay.findFirst({ where: { id: specialDayId, OR: [{ tenantId }, { tenantId: null }] } });
       if (!specialDay) throw new NotFoundException('Özel gün bulunamadı');
+      // S34 (A): kuraldan önce kaydedilmiş metin de ölçülür. Kanal hakkı ayrılmadan önce; müvekkil adı ölçüye girmez.
+      await assertFinanceTextLawyer(this.prisma, tenantId, userId, specialDay.name, specialDay.greetingMessage, specialDay.smsMessage);
     }
 
     const { subject, message, smsMessage } = this.createGreetingMessage(type, client, specialDay);
@@ -399,8 +390,12 @@ export class GreetingService {
             await send(client.id, "POA_ANNIVERSARY", client.greetingChannel || "EMAIL");
           }
 
-          // Bayram/özel gün tebrikleri
+          // Bayram/özel gün tebrikleri. S34 (A): mali metin kendiliğinden gönderilmez; avukat elle gönderir. Atlanan gün ötekileri ve damgayı durdurmaz.
           for (const specialDay of greetings.specialDays) {
+            if (describesFinance(specialDay.name, specialDay.greetingMessage, specialDay.smsMessage)) {
+              this.logger.warn(`Tenant ${tenant.id}: özel gün ${specialDay.id} mali metin içeriyor; otomatik gönderilmedi`);
+              continue;
+            }
             for (const client of greetings.holidayClients) {
               const type = specialDay.type === "MEMORIAL" ? "MEMORIAL" : "HOLIDAY";
               await send(client.id, type, client.greetingChannel || "EMAIL", specialDay.id);

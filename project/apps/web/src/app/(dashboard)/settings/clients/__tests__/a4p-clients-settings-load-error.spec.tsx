@@ -181,4 +181,16 @@ describe('SendEmailModal — loadTemplates okuma hatası', () => {
     expect(await screen.findByText('Genel Bilgilendirme')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('R06 / S29: kişi / dosya alanı taşıyan şablon seçilemez ve nedeni yazılır', async () => {
+    routeApi({ templates: () => ({ data: [TEMPLATE, { ...TEMPLATE, id: 'tpl-2', name: 'Sentetik Alanlı', body: '{{caseFileNumber}}', unavailableReason: 'Sentetik neden' }] }) });
+    render(<ClientsSettingsPage />);
+    await screen.findByText('Ayşe Yılmaz');
+    await openEmailModal();
+
+    const blocked = await screen.findByRole('option', { name: /Sentetik Alanlı.*kullanılamaz/ });
+    expect(blocked).toBeDisabled();
+    expect(screen.getByRole('option', { name: 'Şablon seçin veya manuel yazın' })).toBeEnabled();
+    expect(screen.getByText(/Sentetik neden/)).toBeTruthy();
+  });
 });

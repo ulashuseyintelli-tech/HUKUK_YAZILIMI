@@ -31,8 +31,10 @@ import { ClientStatementService } from '../client-statement.service';
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
+import { runAndApprove } from './approved-monthly-run';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 // Only the external SMTP transport is substituted. HTTP, DB, both ledgers, actual
 // action/relationship policies, template rendering and the PDF renderer are real.
@@ -158,6 +160,7 @@ if (limited) {
 
   async function seed(options: { notification?: 'NONE' | 'FAILED' | 'PENDING' | 'SENT'; attempts?: number; status?: 'FAILED' | 'PENDING' | 'SENT'; old?: boolean } = {}) {
     const clientId = await createClient(db, tenant.tenantId, `retry-${suffix}-${++seq}`, `client-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `CLR07-${suffix}-${seq}`, currency: 'TRY' });
     await linkClient(db, caseId, clientId, tenant.userId); await db.caseLawyer.create({ data: { caseId, lawyerId } });
     const period = resolvePreviousMonthPeriod(options.old ? new Date('2026-04-15T12:00:00Z') : new Date());
@@ -252,9 +255,8 @@ if (limited) {
     const after = await state(f); expect(after.notifications).toHaveLength(1); expect(after.ledger?.status).toBe('SENT'); expect(after.ledger?.attempts).toBe(1);
   });
 
-  const runFor = async (clientId: string) => (await monthly.runMonthlyDelivery(new Date(), {
-    tenantId: tenant.tenantId, clientId,
-  })).targets[0];
+  /** S34 (A): koşu göndermez; onaya bıraktığı teslimi yetkili avukat onaylar. */
+  const runFor = async (clientId: string) => (await runAndApprove({ db, monthly, ...tenant }, clientId, new Date()))[0];
 
   it.each(['stale', 'absent', 'second-period', 'stamped', 'orphan-notification', 'wrong-key'])(
     'the monthly run cannot reclaim %s evidence', async kind => {
@@ -329,8 +331,8 @@ if (limited) {
   it('the existing monthly run reuses its snapshot and reclaims the exact FAILED notification', async () => {
     const f = await seed({ notification: 'FAILED' });
     const before = await db.clientStatement.count({ where: { tenantId: tenant.tenantId, clientId: f.clientId } });
-    const result = await monthly.runMonthlyDelivery(new Date(), { tenantId: tenant.tenantId, clientId: f.clientId });
-    expect(result.targets[0].outcome).toBe('DELIVERED'); expect(result.targets[0].statementSource).toBe('REUSED');
+    const target = await runFor(f.clientId);
+    expect(target.outcome).toBe('DELIVERED'); expect(target.statementSource).toBe('REUSED');
     expect(mail).toHaveBeenCalledTimes(1); expect((await state(f)).notifications[0].id).toBe(f.notification!.id);
     expect(await db.clientStatement.count({ where: { tenantId: tenant.tenantId, clientId: f.clientId } })).toBe(before);
   });
@@ -423,6 +425,8 @@ if (limited) {
     if (kind === 'admin-only' || kind === 'unrelated' || kind === 'foreign') {
       const t = kind === 'foreign' ? foreign : tenant;
       actorId = (await db.user.create({ data: { tenantId: t.tenantId, role: 'ADMIN', email: `actor-${suffix}-${++seq}@example.test`, name: 'CI', surname: 'Actor' } })).id;
+      // Ret yetkiden / dosya bağından gelir: kişi büronun bütün müvekkillerinde mali izinlidir (soru 17-B; kısmi izinli hâl reopen-k14 testindedir).
+      if (kind !== 'foreign') await grantClientFinance(db, tenant.tenantId, actorId, ...(await db.client.findMany({ where: { tenantId: tenant.tenantId }, select: { id: true } })).map((row) => row.id));
       if (kind !== 'admin-only') await db.lawyer.create({ data: { tenantId: t.tenantId, userId: actorId, name: 'CI', surname: 'Other', lawyerRank: 'PARTNER' } }); else expected = 403;
     }
     // B03-c: kartı pasif avukat onaycı sayılmaz; yetki reddi (403) kayda bakılmadan önce verilir.

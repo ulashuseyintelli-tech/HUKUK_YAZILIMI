@@ -11,6 +11,8 @@ import { TaskController } from "../task.controller";
 import { TaskService } from "../task.service";
 import * as scopeRules from "../task-view-scope";
 import type { WorkScopePermissionService } from "../../work-scope-permission/work-scope-permission.service";
+import { syntheticPeople } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { fakeFinanceGrants } from "../../../../test/finance-access";
 
 const create = { title: "Örnek", assigneeId: "next" };
 const update = { assigneeId: "next" };
@@ -29,10 +31,11 @@ function setup() {
   let inTransaction = false;
   const tx = {
     $queryRaw: jest.fn().mockResolvedValue([]),
+    permissionGrant: fakeFinanceGrants({ tenantId: "office" }), // izinli kişiye atama mali izin istemez: kimseye izin yok
     user: {
       findFirst: jest.fn(async ({ where }) => ({ id: where.id, role: "USER" })),
       findMany: jest.fn().mockResolvedValue([]),
-      findUnique: jest.fn().mockResolvedValue({ lawyer: null, staffMember: null }),
+      findUnique: jest.fn(syntheticPeople("office")),
     },
     task: {
       findFirst: jest.fn(async ({ where }) => ({ ...row, id: where.id })),

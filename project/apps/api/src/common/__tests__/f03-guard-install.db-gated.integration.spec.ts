@@ -121,6 +121,20 @@ describeDb('f03_guard kurulum dosyası, sürüm 1 (K-EK-13)', () => {
     await expect(startupCheck()).resolves.toBeUndefined();
   });
 
+  // R06b S26: rol portal hesabının parola / oturum sütunlarını okuyabiliyorsa kısıtlı profil açılmaz; tek sütun ya da bütün tablo fark etmez.
+  it.each(['passwordHash', 'tokenVersion', 'resetToken', 'resetTokenExp', 'twoFactorSecret', null])('rol portal hesabını okuyabiliyorsa açılmaz (%s)', async (column) => {
+    const right = column ? `SELECT ("${column}")` : 'SELECT';
+    await db.$executeRawUnsafe(`GRANT ${right} ON public."ClientPortalUser" TO ${column ? `"${f03.role}"` : 'PUBLIC'}`);
+    try {
+      const refusal = await startupCheck().then(() => '', (error: Error) => error.message);
+      expect(refusal).toMatch(/^F03_PORTAL_READABLE: Kısıtlı profil açılamaz\./);
+      expect(refusal).not.toContain(f03.role);
+    } finally {
+      await db.$executeRawUnsafe(`REVOKE ${right} ON public."ClientPortalUser" FROM ${column ? `"${f03.role}"` : 'PUBLIC'}`);
+    }
+    await expect(startupCheck()).resolves.toBeUndefined();
+  });
+
   it('ikinci çalıştırma kurulu tanıma dokunmaz', async () => {
     const oid = () => db.$queryRaw`SELECT 'f03_guard.clear_channels(text,text,text,integer,boolean,boolean)'::regprocedure::oid::text AS oid`;
     const before = await oid();

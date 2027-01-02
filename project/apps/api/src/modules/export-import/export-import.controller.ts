@@ -1,3 +1,4 @@
+import { turkeyToday } from '@/common/turkey-calendar';
 import {
   Controller,
   Get,
@@ -50,7 +51,7 @@ export class ExportImportController {
     @Res() res?: Response
   ) {
     const buffer = await this.exportImportService.exportClientsToExcel(tenantId, { type, search }, actorUserId);
-    const filename = `muvekkilller_${new Date().toISOString().split("T")[0]}.xlsx`;
+    const filename = `muvekkilller_${turkeyToday()}.xlsx`;
 
     res!.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
@@ -67,7 +68,7 @@ export class ExportImportController {
     @Res() res?: Response
   ) {
     const buffer = await this.exportImportService.exportClientsToPdf(tenantId, { type, search }, actorUserId);
-    const filename = `muvekkilller_${new Date().toISOString().split("T")[0]}.pdf`;
+    const filename = `muvekkilller_${turkeyToday()}.pdf`;
 
     res!.setHeader("Content-Type", "application/pdf");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
@@ -89,7 +90,7 @@ export class ExportImportController {
     @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
     const buffer = await this.exportImportService.exportDebtorsToExcel(tenantId, { search, type, riskLevel, city, sortBy, sortOrder }, actorUserId);
-    const filename = `borclular_${new Date().toISOString().split("T")[0]}.xlsx`;
+    const filename = `borclular_${turkeyToday()}.xlsx`;
     res!.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res!.send(buffer);
@@ -108,7 +109,7 @@ export class ExportImportController {
     @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
     const buffer = await this.exportImportService.exportDebtorsToPdf(tenantId, { search, type, riskLevel, city, sortBy, sortOrder }, actorUserId);
-    const filename = `borclular_${new Date().toISOString().split("T")[0]}.pdf`;
+    const filename = `borclular_${turkeyToday()}.pdf`;
     res!.setHeader("Content-Type", "application/pdf");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res!.send(buffer);
@@ -128,7 +129,7 @@ export class ExportImportController {
   ) {
     const idList = parseIdsParam(ids);
     const buffer = await this.exportImportService.exportCasesToExcel(tenantId, { status, clientId, ids: idList }, actorUserId);
-    const filename = `takipler_${new Date().toISOString().split("T")[0]}.xlsx`;
+    const filename = `takipler_${turkeyToday()}.xlsx`;
 
     res!.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
@@ -147,7 +148,7 @@ export class ExportImportController {
   ) {
     const idList = parseIdsParam(ids);
     const buffer = await this.exportImportService.exportCasesToPdf(tenantId, { status, clientId, ids: idList }, actorUserId);
-    const filename = `takipler_${new Date().toISOString().split("T")[0]}.pdf`;
+    const filename = `takipler_${turkeyToday()}.pdf`;
 
     res!.setHeader("Content-Type", "application/pdf");
     res!.setHeader("Content-Disposition", `attachment; filename="${filename}"`);

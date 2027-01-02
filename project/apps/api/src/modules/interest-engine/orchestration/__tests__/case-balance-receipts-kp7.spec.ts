@@ -5,7 +5,8 @@
  *        bilinmeyen (motor çalışmadı) yalnız uygulanan/bekleyen null — bilinen tahsilat görünür kalır.
  *  TK-5: totalPaidAmount / allocatedPaidAmount = borca FİİLEN uygulanan (önceden yüz değer).
  *  K3-L D1: mahsubu bekletilen tahsilat borçtan düşülmez; Dağıtım bekleyen içinde ayrı satırdır.
- *  KP-3 / TK-7: talep edilmiş işlemiş faiz görünür, hesaba DAHİL DEĞİL, hiçbir toplama eklenmez.
+ *  KP-3 / TK-7: takip SONRASI faiz kaydı görünür, hesaba DAHİL DEĞİL (motorun işlettiği faizin kendisidir). Takip öncesi
+ *        kayıt hesaba girer (K-22); hesabı durduran belirsizlikte yine ayrı görünür.
  * Gerçek motor + CaseBalanceService + display; prisma sahte, sabit oran (%36,5 → günlük tutarın binde biri).
  */
 
@@ -57,18 +58,25 @@ const allocationHold = (id: string, collectionId: string, amount: number) => ({
   id, collectionId, amount, currency: 'TRY', holdReason: 'CASE_DEBTOR_AMBIGUOUS', createdAt: d('2026-01-01'),
 });
 
+/** Soru 50-A: tahsilatın mahsup (defter) kaydı; kaydı olmayan onaylı tahsilat hesabı durdurur. */
+const mahsubu = (rows: readonly unknown[]) => (rows as { id: string; amount: number; currency: string; date: Date }[]).map((row) => ({
+  id: `defter-${row.id}`, entryType: 'PAYMENT', status: 'CONFIRMED', amount: row.amount, currency: row.currency,
+  entryDate: row.date, effectiveDate: null, sourceType: 'BANKA', reversesLedgerEntryId: null, collectionId: row.id,
+}));
+
 async function run(opts: {
   items: unknown[];
   collections?: unknown[];
   ledger?: unknown[];
   overpayments?: unknown[];
   holds?: unknown[];
+  caseDate?: string;
   asOf: string;
 }) {
   const prisma = {
-    case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: null }) },
+    case: { findFirst: async () => ({ interestType: null, interestStartDate: null, caseDate: opts.caseDate ? d(opts.caseDate) : null }) },
     claimItem: { findMany: async () => opts.items },
-    ledgerEntry: { findMany: async () => opts.ledger ?? [] },
+    ledgerEntry: { findMany: async () => opts.ledger ?? mahsubu(opts.collections ?? []) },
     collection: { findMany: async () => opts.collections ?? [] },
     collectionOverpayment: { findMany: async () => opts.overpayments ?? [] },
     collectionAllocationHold: { findMany: async () => opts.holds ?? [] },
@@ -102,7 +110,7 @@ describe('K3-L KP-7 / TK-5: Toplam tahsilat — Borca uygulanan — Dağıtım b
       unappliedPaymentAmount: 200,
       notAppliedAmount: 200,
       afterAsOfExcludedAmount: 0,
-      appliedScope: 'PRINCIPAL_AND_INTEREST_ONLY',
+      appliedScope: 'COSTS_INTEREST_AND_PRINCIPAL',
     });
     // TK-5: borca uygulanan (önceden yüz değer 1.200) · KP-7: Toplam tahsilat = dosyaya giren
     expect(display.totals).toMatchObject({ totalPaidAmount: 1000, allocatedPaidAmount: 1000, grossReceivedAmount: 1200 });
@@ -211,36 +219,48 @@ describe('K3-L KP-7 / TK-5: Toplam tahsilat — Borca uygulanan — Dağıtım b
     expect(display.receiptsUnavailableReason).toBe('MULTI_CURRENCY');
   });
 
-  it('masraf/fer\'i varken borca uygulanmayan ödeme → UNAPPLIED_MAY_BELONG_TO_COSTS uyarısı (TK-6 sınırı görünür)', async () => {
+  it('masraf mahsuba girer: 1.000 anapara + 100 masraf, 1.100 ödeme → tamamı borca uygulanır (K-05)', async () => {
     const { display } = await run({
-      items: [sabit('P1', 1000, '2026-01-01'), item('E1', 'EXPENSE', 100)],
+      items: [sabit('P1', 1000, '2026-01-01'), item('E1', 'EXPENSE', 100, { issueDate: new Date('2026-01-01T00:00:00.000Z') })],
+      collections: [col('c1', 1100, '2026-01-01')],
+      asOf: '2026-01-31',
+    });
+    expect(display.receipts).toMatchObject({ appliedToDebtAmount: 1100, unappliedPaymentAmount: 0 });
+    expect(display.totals.outstandingAmount).toBe(0);
+  });
+
+  it('ödeme gününde doğmamış masraf ödenmiş sayılmaz → uygulanmayan 100 kalır ve uyarı verilir', async () => {
+    const { display } = await run({
+      items: [sabit('P1', 1000, '2026-01-01'), item('E1', 'EXPENSE', 100, { issueDate: new Date('2026-01-20T00:00:00.000Z') })],
       collections: [col('c1', 1100, '2026-01-01')],
       asOf: '2026-01-31',
     });
     expect(display.receipts).toMatchObject({ appliedToDebtAmount: 1000, unappliedPaymentAmount: 100 });
+    expect(display.totals.outstandingAmount).toBe(100);
     expect(display.diagnostics).toContainEqual(expect.objectContaining({
       code: 'UNAPPLIED_MAY_BELONG_TO_COSTS', severity: 'WARNING',
     }));
   });
 });
 
-describe('K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz görünür, hesaba dahil değil', () => {
-  it('500 talep edilmiş faiz: ayrı blok + WARNING tanı; toplam borç DEĞİŞMEZ; tutarsız faiz ayar kalemi listelenmez', async () => {
+describe('K3-L KP-3 / TK-7: hesaba girmeyen faiz kaydı görünür', () => {
+  it('500 takip sonrası faiz kaydı: ayrı blok + WARNING tanı; toplam borç DEĞİŞMEZ; tutarsız faiz ayar kalemi listelenmez', async () => {
     const base = await run({ items: [sabit('P1', 10000, '2026-01-01')], asOf: '2026-03-31' });
     const { display } = await run({
       items: [
         sabit('P1', 10000, '2026-01-01'),
-        item('I1', 'PRE_INTEREST', 500),
+        item('I1', 'POST_INTEREST', 500),
         item('I0', 'INTEREST', 0),
         item('I9', 'INTEREST', 70, { status: 'CANCELLED' }),
       ],
+      caseDate: '2026-01-01',
       asOf: '2026-03-31',
     });
     expect(display.claimedInterest).toEqual({
       includedInCalculation: false,
       reasonCode: 'CLAIMED_INTEREST_EXCLUDED_FROM_CANONICAL',
       amountByCurrency: { TRY: 500 },
-      items: [{ claimItemId: 'I1', itemType: 'PRE_INTEREST', amount: 500, currency: 'TRY' }],
+      items: [{ claimItemId: 'I1', itemType: 'POST_INTEREST', amount: 500, currency: 'TRY' }],
     });
     expect(display.diagnostics).toContainEqual(expect.objectContaining({
       code: 'CLAIMED_INTEREST_NOT_INCLUDED',
@@ -251,6 +271,27 @@ describe('K3-L KP-3 / TK-7: talep edilmiş işlemiş faiz görünür, hesaba dah
     expect(display.totals.totalDebtAmount).toBe(base.display.totals.totalDebtAmount);
     expect(display.totals.outstandingAmount).toBe(base.display.totals.outstandingAmount);
     expect(display.currencies[0].interest).toBe(base.display.currencies[0].interest);
+  });
+
+  it('500 takip öncesi faiz kaydı faiz toplamına bir kez girer (K-22)', async () => {
+    const { display } = await run({
+      items: [sabit('P1', 10000, '2025-12-01'), item('I1', 'PRE_INTEREST', 500)],
+      caseDate: '2026-01-01',
+      asOf: '2026-01-31',
+    });
+    expect(display.recordedInterest).toEqual({
+      includedInCalculation: true, amountByCurrency: { TRY: 500 },
+      items: [{ claimItemId: 'I1', itemType: 'PRE_INTEREST', amount: 500, currency: 'TRY' }],
+    });
+    expect(display.claimedInterest).toBeUndefined();
+    expect(display.currencies[0].interest).toBe(800); // 500 kayıtlı + takipten sonra 30 gün × 10
+    expect(display.totals.outstandingAmount).toBe(10800);
+  });
+
+  it('takip günü yoksa takip öncesi kayıt varken hesap durur; kayıt yine görünür', async () => {
+    const { display } = await run({ items: [sabit('P1', 10000, '2026-01-01'), item('I1', 'PRE_INTEREST', 500)], asOf: '2026-01-31' });
+    expect(display.totals.outstandingAmount).toBeNull();
+    expect(display.claimedInterest).toMatchObject({ amountByCurrency: { TRY: 500 } });
   });
 
   it('talep edilmiş faiz kaydı yoksa blok ve tanı yazılmaz', async () => {

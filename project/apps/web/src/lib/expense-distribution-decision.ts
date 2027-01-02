@@ -18,6 +18,10 @@ export type DistributionApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJE
 export interface DistributionDecisionInfo {
   /** Kararı verebilecek bağımsız kişi sayısı; sunucu yalnız kararı bekleyen ve iptal edilmemiş talepte üretir. */
   independentApproverCount: number | null;
+  /** Talep edenin kişi kimliği kanıtsız: kartı tamamlanana dek kimse karar veremez (R06 / S34). */
+  requesterIdentityUnproven?: true;
+  /** İkinci mali yetkili belirlenmedi: kimse onaylayamaz (owner kararı 27.12.2026, soru 51). */
+  secondFinanceApproverMissing?: true;
   /** Sunucu "bu kullanıcı bu kararı verebilir" dedi. Alan yoksa / tanınmazsa `false`: düğme çizilmez (FINAL R03 D06-3). */
   canDecide: boolean;
   decidedByName: string | null;
@@ -42,6 +46,9 @@ export interface PendingDistributionItem {
   createdAt: string;
   canDecide?: boolean;
   independentApproverCount: number | null;
+  requesterIdentityUnproven?: true;
+  /** İkinci mali yetkili belirlenmedi: kimse onaylayamaz (owner kararı 27.12.2026, soru 51). */
+  secondFinanceApproverMissing?: true;
 }
 
 export interface PendingDistributionPage {
@@ -80,6 +87,8 @@ export function readDistributionDecisionInfo(row: unknown): DistributionDecision
   const decidedAt = text(d.decidedAt);
   return {
     independentApproverCount: typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null,
+    ...(d.requesterIdentityUnproven === true ? { requesterIdentityUnproven: true as const } : {}),
+    ...(d.secondFinanceApproverMissing === true ? { secondFinanceApproverMissing: true as const } : {}),
     canDecide: d.canDecide === true,
     decidedByName: text(d.decidedByName),
     decidedAt: decidedAt !== null && Number.isFinite(Date.parse(decidedAt)) ? decidedAt : null,
@@ -130,10 +139,26 @@ export function hasNoIndependentDistributionApprover(state: ExpenseDistributionS
   return isAwaitingDecision(state) && state.decision.independentApproverCount === 0;
 }
 
+/** Kararı bekleyen talep, talep edenin kişi kimliği kanıtsız olduğu için karara kapalı. */
+export function isDistributionRequesterUnproven(state: ExpenseDistributionState | undefined): boolean {
+  return isAwaitingDecision(state) && state.decision.requesterIdentityUnproven === true;
+}
+
+/** Kararı bekleyen talep, ikinci mali yetkili belirlenmediği için onaya kapalı. */
+export function isSecondFinanceApproverMissing(state: ExpenseDistributionState | undefined): boolean {
+  return isAwaitingDecision(state) && state.decision.secondFinanceApproverMissing === true;
+}
+
+export const DISTRIBUTION_SECOND_APPROVER_MISSING_TEXT =
+  'İkinci mali yetkili henüz belirlenmedi. Belirlenene kadar dağıtım kararı verilemez; talep bekliyor.';
+
+export const DISTRIBUTION_REQUESTER_UNPROVEN_TEXT =
+  'Karar verilemiyor: talebi oluşturanın kişi kartı ya da kartında geçerli TCKN yok. Büro yöneticisi kartı tamamlayınca karar verilebilir; talep bekliyor.';
+
 export const DISTRIBUTION_NO_APPROVER_TITLE = 'Uygun bağımsız onaycı yok';
 
 export const DISTRIBUTION_NO_APPROVER_EXPLANATION =
-  'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir. Aynı nedenle bu masraf mahsup edilemez. Çözüm: büroya başka bir büro ortağı eklenmesi ya da bir avukata onay yetkisi verilmesi; bu kişi talebi oluşturandan farklı olmalı ve dosyanın masraflarını görebilmelidir.';
+  'Büroda bu talep için dağıtım kararı verebilecek, talebi oluşturan kişiden bağımsız bir büro ortağı (PARTNER) ya da onay yetkisi verilmiş avukat bulunmuyor. Karar verilemediği sürece bu talebe bağlı masraf iadesi satırı dağıtımda kesinleşemez: iade satırı yalnız dağıtım onayı verilmiş talebe bağlanabilir. Aynı nedenle bu masraf mahsup edilemez. Çözüm: kararı yalnız büronun mali yetki sahibi ya da ikinci mali yetkilisi verebilir; bu kişi talebi oluşturandan farklı olmalı ve dosyanın masraflarını görebilmelidir.';
 
 /** Ret gerekçesi kayıtlı ama metni bu kullanıcıya gönderilmedi (FINAL R03 D06-2). */
 export const DISTRIBUTION_NOTE_RESTRICTED = 'kayıtlı; metni yalnız talebi oluşturan ve dağıtım kararı yetkisi olanlar görür.';

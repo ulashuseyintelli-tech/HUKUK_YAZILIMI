@@ -45,6 +45,13 @@ describe("CheckPenaltyInfo (K3-L)", () => {
     expect(screen.queryByTestId("check-penalty-estimate")).toBeNull();
   });
 
+  it("mahsup doğrulanamıyorsa kalan rakamla yazılmaz, nedeni okunur", () => {
+    const kalem = { claimItemId: "ci-1", tutar: 2000, tahsilEdilen: null, kalan: null, paraBirimi: "TRY", sorumluBorclular: [{ debtorId: "d-1", ad: "Keşideci Ali" }], sorumlulukBelirsiz: false };
+    render(<CheckPenaltyInfo summary={{ ...base, tutar: 2000, durum: "KALEM_VAR", mesaj: "Tazminatın kalanı gösterilmiyor.", kalemler: [kalem] }} />);
+    expect(screen.getByTestId("check-penalty-item").textContent).toBe("Tazminat 2.000,00 TL · kalan hesaplanamadı · sorumlu: Keşideci Ali");
+    expect(screen.getByTestId("check-penalty-status").textContent).toContain("gösterilmiyor");
+  });
+
   it("kalem yoksa durum mesajı + tahmin AYRI bilgi olarak (borca dahil değil) gösterilir", () => {
     render(
       <CheckPenaltyInfo

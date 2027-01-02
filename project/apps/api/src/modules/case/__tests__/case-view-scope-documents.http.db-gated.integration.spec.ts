@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { INTEREST_FREE } from "../../../../test/interest-claim-seeds";
 import { CanActivate, ExecutionContext, ForbiddenException, INestApplication, UnauthorizedException, ValidationPipe } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
@@ -24,6 +25,7 @@ import { PdfModule } from "../../pdf/pdf.module";
 import { TemplateEngineModule } from "../../template-engine/template-engine.module";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 import { CaseViewScopeService } from "../case-view-scope.service";
+import { sentetikOranSatirlari, sentetikOranSil } from '../../../../test/sentetik-oran-satirlari';
 
 /**
  * F02 P3-D2 (owner kararı 08.11.2026) — dosyaya bağlı belge OKUMA yolları D1 dosya kapsamını dolanamaz: gerçek HTTP
@@ -92,6 +94,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
     scope = app.get(CaseViewScopeService);
 
     for (const id of [tA, tB]) await db.tenant.create({ data: { id, name: id, slug: id } });
+    await sentetikOranSatirlari(db, tA); // belge, takip gününün doğrulanmış oranı olmadan üretilmez (soru 6-A)
     const mkUser = async (tenantId: string, label: string, role: "ADMIN" | "USER" = "USER") =>
       (await db.user.create({ data: { tenantId, email: `${label}-${suffix}@example.test`, name: label, surname: "DS", role } })).id;
     u.admin = await mkUser(tA, "admin", "ADMIN");
@@ -152,6 +155,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
       await db.case.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await db.staffMember.deleteMany({ where: { tenantId } }).catch(() => undefined);
       await db.lawyer.deleteMany({ where: { tenantId } }).catch(() => undefined);
+      await sentetikOranSil(db, [tenantId]);
       await db.tenant.deleteMany({ where: { id: tenantId } }).catch(() => undefined);
     }
     await db.$disconnect();
@@ -167,7 +171,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
     { name: "GET documents/case/:caseId/preview-data", call: (x, id) => get(x, `/documents/case/${id}/preview-data`) },
     { name: "GET documents/case/:caseId/payment-order", call: (x, id) => get(x, `/documents/case/${id}/payment-order`) },
     { name: "GET documents/case/:caseId/available-templates", call: (x, id) => get(x, `/documents/case/${id}/available-templates`) },
-    { name: "POST documents/case/:caseId/seizure-notice", call: (x, id) => post(x, `/documents/case/${id}/seizure-notice`, { targetType: "BANKA", targetDetails: {} }) },
+    { name: "POST documents/case/:caseId/seizure-notice", call: (x, id) => post(x, `/documents/case/${id}/seizure-notice`, { targetType: "BANK", targetDetails: { bankName: "Sentetik Banka" } }) },
     { name: "GET template-engine/takip-talebi/case/:caseId", call: (x, id) => get(x, `/template-engine/takip-talebi/case/${id}`) },
     { name: "GET template-engine/case/:caseId/pdf", call: (x, id) => get(x, `/template-engine/case/${id}/pdf?type=takip-talebi`) },
     { name: "GET template-engine/case/:caseId/udf/download", call: (x, id) => get(x, `/template-engine/case/${id}/udf/download?type=takip-talebi`) },
@@ -217,6 +221,21 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
       const mm = await get(u.nobody, `/template-engine/documents/${a.mismatch}/download`);
       expect([mm.status, mm.body, mm.headers["content-disposition"]]).toEqual([404, { message: "Doküman bulunamadı" }, undefined]);
       expect(JSON.stringify(mm.body)).not.toContain(SECRET.mismatch);
+    });
+
+    it("soru 56-A: diskteki eski belge uyarıyla iner; bütün kalemleri faiz işlemez kayıtlı dosyada uyarı yoktur", async () => {
+      const read = async () => [
+        (await get(u.nobody, `/template-engine/documents/${a.c6}/download`)).headers["x-faiz-uyari"],
+        (await get(u.nobody, `/template-engine/cases/${c.c6}/documents`)).body[0].interestUnverified,
+      ];
+      expect(await read()).toEqual(["DOGRULANMAMIS_FAIZ", true]);
+      const item = await db.claimItem.create({
+        data: { tenantId: tA, caseId: c.c6, itemType: "PRINCIPAL", originalAmount: 10, demandedAmount: 10, amount: 10, interestAccrualStatus: "UNKNOWN", createdById: u.admin } as never,
+      });
+      expect(await read()).toEqual(["DOGRULANMAMIS_FAIZ", true]);
+      await db.claimItem.update({ where: { id: item.id }, data: INTEREST_FREE });
+      expect(await read()).toEqual([undefined, false]);
+      await db.claimItem.delete({ where: { id: item.id } });
     });
 
     it("bayrak kapalıyken kapsam servisi DB'ye hiç sorgu atmaz (ek yük ve davranış farkı yok)", async () => {
@@ -313,7 +332,7 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
     it("mevcut işlem yetkisi korunur: kapsam kapısı VIEWER yazım reddinin YERİNE geçmez (önce 403 VIEWER)", async () => {
       const viewer = (await db.user.create({ data: { tenantId: tA, email: `viewer-${suffix}@example.test`, name: "viewer", surname: "DS", role: "VIEWER" } })).id;
       await db.permissionGrant.create({ data: { tenantId: tA, subjectUserId: viewer, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
-      const r = await post(viewer, `/documents/case/${c.c4}/seizure-notice`, { targetType: "BANKA", targetDetails: {} });
+      const r = await post(viewer, `/documents/case/${c.c4}/seizure-notice`, { targetType: "BANK", targetDetails: { bankName: "Sentetik Banka" } });
       expect(r.status).toBe(403);
       expect(JSON.stringify(r.body)).not.toContain("CASE_VIEW_SCOPE");
     });

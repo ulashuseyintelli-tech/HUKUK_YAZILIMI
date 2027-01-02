@@ -10,8 +10,16 @@ import {
   type ValidatedJournalEntryDraft,
   validateJournalDraft,
 } from "../accounting-journal";
-import { CancelCollectionDto, CollectionStatus } from "./dto/collection.dto";
+import { collectionCancelCaseClosed, isClosedForCancel, readCaseClosureUnderLock } from "./collection-case-status";
+import { CancelCollectionDto, CollectionSource, CollectionStatus } from "./dto/collection.dto";
+import { reprojectExternalCaseAfterCancelInTx } from "../debtor/external-case-receipts";
 import { AuditService } from "../audit/audit.service";
+import {
+  hasPostedDispositionLineJournals,
+  reversePostedDispositionLineJournals,
+  writeReimbursementReversals,
+} from "../client-settlement/disposition-reversal-entries";
+import { lockCancelledDistribution, reverseUnfundedOffsets } from "../client-settlement/cancelled-collection-offsets";
 import {
   COLLECTION_AUDIT_ACTION,
   createCollectionMutationTrace,
@@ -44,6 +52,12 @@ export interface ExecuteCollectionCancelInput {
   trace?: CollectionMutationTrace;
   approvalRequestId?: string;
 }
+
+/**
+ * İptalin dağıtım satırına yazdığı neden. Kuyruk işlenene kadar durur; `CollectionReversalService` onu görünce ödeme takibini (ve
+ * eksikse ters kayıtları) yazar, nedeni ve olay kimliğini kendi kaydıyla tamamlar.
+ */
+export const COLLECTION_CANCELLED_DISPOSITION_REASON = "Tahsilat iptal edildi; dağıtımın ödeme takibi olay kuyruğunda bekliyor.";
 
 const PAYMENT_REVERSED_EVENT_NAMESPACE = "PAYMENT_REVERSED:v1";
 const PAYMENT_RECEIVED_EVENT_NOT_FOUND = "PAYMENT_RECEIVED_EVENT_NOT_FOUND";
@@ -87,13 +101,17 @@ export async function executeCollectionCancelInTransaction(
   }
 
   // K3-L — iptal ↔ mahsup tamamlama yarışı: defter kaydını okumadan ÖNCE dosya kilidi (COL-LOCK-001) ve tahsilat
-  // satırı (FOR UPDATE). Tamamlama yolu ile AYNI sıra (dosya → satır) → kilitlenme yok; önce commit eden kazanır,
+  // satırı. Tamamlama yolu ile AYNI sıra (dosya → satır) → kilitlenme yok; önce commit eden kazanır,
   // diğeri güncel durumu görür (iptal edilmiş tahsilat tamamlanamaz; tamamlanmış tahsilatın defteri iptalde terslenir).
+  // `FOR NO KEY UPDATE`: müvekkile ödeme, ödeme kilidini tutarken tahsilata yabancı anahtar denetimi yapar (KEY SHARE). `FOR UPDATE` onu
+  // bekletir; ödeme → iptal → masraf mahsubu → ödeme döngüsü kurulurdu. Durum değişikliği yine bu kilitte sıraya girer.
   await tx.$executeRaw`
     /* COL-LOCK-001: canonical allocation lock */
     SELECT pg_advisory_xact_lock(hashtextextended(${collection.caseId}, 0))
   `;
-  const lockedRows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Collection" WHERE "id" = ${collection.id} FOR UPDATE`;
+  const file = await readCaseClosureUnderLock(tx, tenantId, collection.caseId);
+  if (isClosedForCancel(file)) throw new ConflictException(collectionCancelCaseClosed(file));
+  const lockedRows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "Collection" WHERE "id" = ${collection.id} FOR NO KEY UPDATE`;
   if (lockedRows[0]?.status !== CollectionStatus.CONFIRMED) {
     throw new ConflictException("Tahsilat eşzamanlı değişti; iptal uygulanmadı");
   }
@@ -160,6 +178,19 @@ export async function executeCollectionCancelInTransaction(
     },
   });
 
+  // Kesinleşmiş dağıtım iptalle AYNI işlemde işaretlenir: avans ayırma, harcama ve ekstre yalnız bu işarete bakar; işaret olay
+  // kuyruğuna bırakılsaydı arada iptal edilmiş tahsilat para sayılırdı. Kesinleştirme tahsilat satırını kilitlediğinden araya giremez.
+  const markedPosted = await tx.collectionDisposition.updateMany({
+    where: { tenantId, caseId: collection.caseId, collectionId: collection.id, status: "POSTED", manualReversalRequiredAt: null },
+    data: { manualReversalRequiredAt: cancelledAt, manualReversalReason: COLLECTION_CANCELLED_DISPOSITION_REASON },
+  });
+
+  if (collection.sourceType === CollectionSource.EXTERNAL_CASE && collection.sourceId) {
+    await reprojectExternalCaseAfterCancelInTx(tx, deps.auditService, {
+      tenantId, caseId: collection.caseId, collectionId: collection.id, sourceId: collection.sourceId, cancelledAt, actorUserId,
+    });
+  }
+
   const reversalLedgerEntryIds: string[] = [];
   let reversalAllocationCount = 0;
   if (originalLedger && !originalLedger.reversedByLedgerEntry) {
@@ -188,6 +219,7 @@ export async function executeCollectionCancelInTransaction(
           create: (originalLedger.allocations || []).map((allocation: any) => ({
             claimItemId: allocation.claimItemId,
             amount: -Number(allocation.amount),
+            ...(allocation.debtAmount == null ? {} : { debtAmount: -Number(allocation.debtAmount) }),
             allocationOrder: allocation.allocationOrder,
           })),
         },
@@ -259,6 +291,11 @@ export async function executeCollectionCancelInTransaction(
     reversedAt: cancelledAt,
   });
 
+  // S7-A: kur kaydı silinmez; tersi yazılan defter kaydıyla birlikte geçersiz sayılır
+  if (originalLedger && originalLedger.currency !== (collection.currency || 'TRY')) {
+    await tx.collectionFxConversion.updateMany({ where: { tenantId, collectionId: collection.id, reversedAt: null }, data: { reversedAt: cancelledAt } });
+  }
+
   const cancelJournalEntryId = await writeCollectionCancelJournal(
     tx,
     deps.journalWriter,
@@ -269,6 +306,22 @@ export async function executeCollectionCancelInTransaction(
     originalRecordedSourceVersion,
     trace,
   );
+
+  // Dağıtım fişinin tersi ve masraf iadesinin geri alınması da iptalle AYNI işlemdedir: kuyruk beklenirken masraf "karşılandı"
+  // görünmez, işlem kapısı açılmaz, Muhasebe Defteri müvekkile borç göstermez. Kilit sırası kesinleştirmeyle aynıdır (tahsilat satırı →
+  // masraf kalanı). Fiş kanıtı olmayan eski dağıtım iptali engellemez; fişini kuyruk bugünkü gibi görünür hatayla bildirir.
+  const posted = markedPosted.count > 0
+    ? await tx.collectionDisposition.findUnique({ where: { collectionId: collection.id }, select: { id: true } })
+    : null;
+  if (posted) {
+    const target = { id: posted.id, tenantId, caseId: collection.caseId, collectionId: collection.id };
+    const locked = await lockCancelledDistribution(tx, target);
+    if (await hasPostedDispositionLineJournals(tx, target)) {
+      await reversePostedDispositionLineJournals(tx, deps.journalWriter, target, { userId: actorUserId, ref: trace.correlationId ?? null });
+    }
+    await writeReimbursementReversals(tx, deps.journalWriter, target, actorUserId);
+    await reverseUnfundedOffsets(tx, { journalWriter: deps.journalWriter, audit: deps.auditService }, target, locked, actorUserId);
+  }
 
   const reversedEventId = paymentReversedEventId(tenantId, collection.id);
   await deps.domainEventIngestService.appendInTransaction(tx, {

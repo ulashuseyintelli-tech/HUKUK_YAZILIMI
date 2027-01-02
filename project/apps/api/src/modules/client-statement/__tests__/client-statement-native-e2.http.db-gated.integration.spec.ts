@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import * as nodemailer from 'nodemailer';
@@ -14,6 +14,7 @@ import { OfficeApprovalService } from '../../office-approval/office-approval.ser
 import { ClientNotificationService } from '../../client-notification/client-notification.service';
 import { NotificationDispatcherService } from '../../client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '../../message-template/message-template.service';
+import * as interestRate from '../../template-engine/verified-interest-rate';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
 import { InterestEngineService } from '../../interest-engine/interest-engine.service';
 import { PolicyGateV2Service } from '../../interest-engine/policy-gate/policy-gate-v2.service';
@@ -32,6 +33,7 @@ import { ClientStatementController } from '../client-statement.controller';
 import { ClientStatementNativeController } from '../client-statement-native.controller';
 import { ClientStatementNativeService } from '../client-statement-native.service';
 import { ClientStatementNativeMonthlyService } from '../client-statement-native-monthly.service';
+import { approveAwaiting, runAndApprove } from './approved-monthly-run';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT, CLIENT_STATEMENT_DELIVERY_PORT } from '../client-statement-monthly-delivery.service';
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
 import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-notification-delivery.adapter';
@@ -39,6 +41,7 @@ import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { buildMonthlyStatementSkipTask } from '../client-statement-monthly-skip-trace';
 import { nativeMonthlyDedupeKey } from '../client-statement-native.contract';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 // Only SMTP is substituted. Real HTTP/DTO guards, source queries, canonical engine,
 // PDF renderer, template, both paired ledgers and transaction/audit rollback run against disposable PostgreSQL.
@@ -123,6 +126,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     artifacts: await db.clientStatementNativeArtifact.count({ where: { tenantId: tenant.tenantId } }), audit: await db.auditLog.count({ where: { tenantId: tenant.tenantId, entityType: 'ClientStatementNativeSet' } }), notifications: await db.clientNotification.count({ where: { tenantId: tenant.tenantId } }) });
   async function seed(options: { linked?: boolean; amounts?: boolean } = {}) {
     const clientId = await createClient(db, tenant.tenantId, `e2-${suffix}-${++seq}`, `client-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(db, { tenantId: tenant.tenantId, clientId, userId: tenant.userId, fileNumber: `E2-${suffix}-${seq}`, currency: 'TRY' });
     const caseClientId = await linkClient(db, caseId, clientId, tenant.userId);
     if (options.linked !== false) await db.caseLawyer.create({ data: { caseId, lawyerId } });
@@ -133,6 +137,11 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     }
     return f;
   }
+  /** S34 (A): koşu göndermez; onaya bıraktığı teslimi yetkili avukat onaylar. */
+  const approver = () => ({ db, monthly, native: nativeMonthly, ...tenant });
+  const runApproved = (clientId: string, at: Date) => runAndApprove(approver(), clientId, at);
+  const processApproved = async (clientId: string, month: typeof period, at: Date) =>
+    approveAwaiting(approver(), await nativeMonthly.process(tenant.tenantId, clientId, month, at), clientId, RUN_AT, at);
   const create = (f: { clientId: string }, userId = tenant.userId) => post(`/client-statement-sets/client/${f.clientId}`, body, userId);
 
   it('5000 TRY + 100 USD are two immutable documents with separate opening/closing amounts and real PDFs', async () => {
@@ -189,6 +198,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   it('VIEWER and wrong tenant cannot generate or read the set', async () => {
     const f = await seed(); const viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
+    await grantClientFinance(db, tenant.tenantId, viewer.id, f.clientId);
     const old = await counts(); expect((await create(f, viewer.id)).status).toBe(403); expect((await create(f, foreign.userId)).status).toBe(404); expect(await counts()).toEqual(old);
     const made = await create(f); expect(made.status).toBe(201);
     expect((await get(`/client-statement-sets/${made.body.id}`, foreign.userId)).status).toBe(404);
@@ -226,7 +236,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     const r = await create(f); expect(r.status).toBe(201); expect(r.body.artifactOutcome).toBe('FAILED');
     expect(await db.clientStatementNativeArtifact.count({ where: { document: { setId: r.body.id } } })).toBe(0);
     process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
-    const result = await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT);
+    const result = await processApproved(f.clientId, period, RUN_AT);
     expect(result.outcome).toBe('FAILED'); expect(await db.clientStatementNativeDelivery.count({ where: { clientId: f.clientId } })).toBe(0); expect(mail).not.toHaveBeenCalled();
   });
 
@@ -274,19 +284,19 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
   });
 
   it('default-off keeps E1 skip behavior and creates no native delivery', async () => {
-    const f = await seed(); const result = await monthly.runMonthlyDelivery(RUN_AT, { tenantId: tenant.tenantId, clientId: f.clientId });
+    const f = await seed(); const result = { targets: await runApproved(f.clientId, RUN_AT) };
     expect(result.targets[0].outcome).toBe('SKIPPED_UNSUPPORTED_CURRENCY'); expect(await db.clientStatementNativeSet.count({ where: { clientId: f.clientId } })).toBe(0); expect(mail).not.toHaveBeenCalled();
   });
 
   it('enabled H6 fallback sends all native PDFs in one dispatcher message and repeat runs do not resend', async () => {
     const f = await seed(); process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
-    const result = await monthly.runMonthlyDelivery(RUN_AT, { tenantId: tenant.tenantId, clientId: f.clientId });
+    const result = { targets: await runApproved(f.clientId, RUN_AT) };
     expect(result.targets[0].outcome).toBe('DELIVERED'); expect(mail).toHaveBeenCalledTimes(1);
     const message = mail.mock.calls[0][0]; expect(message.attachments).toHaveLength(2);
     expect(message.attachments.map((a: any) => a.filename).sort()).toEqual([expect.stringContaining('-TRY.pdf'), expect.stringContaining('-USD.pdf')]);
     const set = await db.clientStatementNativeSet.findFirstOrThrow({ where: { clientId: f.clientId } });
     expect((await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { setId: set.id } })).status).toBe('SENT');
-    const again = await monthly.runMonthlyDelivery(RUN_AT, { tenantId: tenant.tenantId, clientId: f.clientId }); expect(again.targets[0].outcome).toBe('RECONCILED'); expect(mail).toHaveBeenCalledTimes(1);
+    const again = { targets: await runApproved(f.clientId, RUN_AT) }; expect(again.targets[0].outcome).toBe('RECONCILED'); expect(mail).toHaveBeenCalledTimes(1);
     process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'false';
     const disabled = await monthly.runMonthlyDelivery(RUN_AT, { tenantId: tenant.tenantId, clientId: f.clientId }); expect(disabled.targets[0].outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).toHaveBeenCalledTimes(1);
   });
@@ -296,13 +306,13 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     await db.clientStatementDeliveryLedger.create({ data: { tenantId: tenant.tenantId, clientId: f.clientId, statementId: legacy.id, periodKey: period.periodKey,
       recipientEmail: `client-${seq}@example.test`, dedupeKey: buildMonthlyStatementDedupeKey(legacy.id, period.periodKey), status: status as any, sentAt: status === 'SENT' ? new Date() : null } });
     process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
-    const result = await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT); expect(result.outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).not.toHaveBeenCalled();
+    const result = await processApproved(f.clientId, period, RUN_AT); expect(result.outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).not.toHaveBeenCalled();
   });
 
   it('FAILED pair retries the identical complete set; PENDING evidence and changed recipient cannot resend', async () => {
     const f = await seed(); process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
     mail.mockRejectedValueOnce(Object.assign(new Error('test-smtp-definite-rejection'), { responseCode: 550 }));
-    const fail = await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT); expect(fail.outcome).toBe('FAILED');
+    const fail = await processApproved(f.clientId, period, RUN_AT); expect(fail.outcome).toBe('FAILED');
     const row = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } });
     const retry = await post(`/client-statement-sets/${row.setId}/monthly-delivery/retry`); expect(retry.status).toBe(201); expect(retry.body.target.outcome).toBe('DELIVERED'); expect(mail).toHaveBeenCalledTimes(2);
     expect((await db.clientStatementNativeDelivery.findUniqueOrThrow({ where: { id: row.id } })).setId).toBe(row.setId);
@@ -312,13 +322,13 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     const pending = await seed(); const set = await create(pending); expect(set.status).toBe(201);
     const key = nativeMonthlyDedupeKey(tenant.tenantId, pending.clientId, period.periodKey);
     await db.clientNotification.create({ data: { tenantId: tenant.tenantId, clientId: pending.clientId, channel: 'EMAIL', type: 'STATEMENT_READY', status: 'PENDING', body: 'in flight', sentById: tenant.userId, dedupeKey: key } });
-    expect((await nativeMonthly.process(tenant.tenantId, pending.clientId, period, new Date(RUN_AT.getTime() + 86_400_000))).outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).toHaveBeenCalledTimes(2);
+    expect((await processApproved(pending.clientId, period, new Date(RUN_AT.getTime() + 86_400_000))).outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).toHaveBeenCalledTimes(2);
   });
 
   it('an SMTP exception without definite non-delivery leaves PENDING and cannot be retried as FAILED', async () => {
     const f = await seed(); process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
     mail.mockRejectedValueOnce(new Error('test-unknown-smtp-outcome'));
-    const uncertain = await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT); expect(uncertain.outcome).toBe('RECONCILIATION_REQUIRED');
+    const uncertain = await processApproved(f.clientId, period, RUN_AT); expect(uncertain.outcome).toBe('RECONCILIATION_REQUIRED');
     const row = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } }); expect(row.status).toBe('PENDING');
     const again = await post(`/client-statement-sets/${row.setId}/monthly-delivery/retry`); expect(again.status).toBe(201); expect(again.body.target.outcome).toBe('RECONCILIATION_REQUIRED'); expect(mail).toHaveBeenCalledTimes(1);
   });
@@ -335,11 +345,24 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect((await get(`/client-statement-sets/${first.body.id}`)).body.memberHash).toBe(first.body.memberHash);
   });
 
+  // Döviz alacağında oran yalnız kaynağı yazılı çizelgeden hesaplanır
+  const writtenRate = (currency: string, annualRatePercent = 10) => [{ kind: 'AKDI', currency, validFrom: '2026-10-01', validTo: null, annualRatePercent, sourceReference: 'Sentetik sözleşme m.1' }];
+
+  /** seed() tahsilatları kendi para birimindeki faizsiz alacağa sayılır; başka para birimine kursuz sayılmaz. */
+  const interestFreePrincipals = async (caseId: string) => {
+    // Ödenen döviz alacağında talep biçimi yazılıdır; motor kur gününü kendiliğinden seçmez
+    await db.case.update({ where: { id: caseId }, data: { fxClaimForm: 'FIILI_ODEME_KURU' } });
+    for (const [currency, amount] of [['TRY', 5000], ['USD', 100]] as const) await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId, itemType: 'PRINCIPAL',
+      originalAmount: amount, demandedAmount: amount, amount, currency, interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: tenant.userId, noInterestConfirmedAt: new Date(), createdById: tenant.userId } });
+  };
+
   it('canonical engine accrued interest stays informational in its own currency, never an added balance', async () => {
+    jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true); // kapalı durum: aşağıdaki soru 56-A testleri
     const f = await seed({ amounts: false });
     for (const currency of ['TRY', 'USD']) await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
       originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency, interestTypeCode: 'CONTRACTUAL', interestRate: 10,
-      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      ...(currency === 'TRY' ? {} : { interestRateSchedule: writtenRate(currency) }),
+      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
     const r = await create(f); expect(r.status).toBe(201); expect(r.body.documents.map((d: any) => d.currency)).toEqual(['TRY', 'USD']);
     const balance = await app.get(CaseBalanceService).computeCaseBalance(tenant.tenantId, f.caseId, period.periodEnd.toISOString().slice(0, 10));
     for (const doc of r.body.documents) {
@@ -348,15 +371,17 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect(line).toMatchObject({ isInformational: true, debit: '0', credit: '0' });
       expect(Number(line.informationalAmount)).toBeGreaterThan(0);
       const result = balance.currencyResults.find(c => c.currency === doc.currency)!.result!;
-      expect(Number(line.informationalAmount)).toBeCloseTo(result.finalDebtStates.reduce((n, d) => n + d.accruedInterest, 0), 2);
+      expect(Number(line.informationalAmount)).toBeCloseTo((result.finalDebtStates ?? []).reduce((n, d) => n + d.accruedInterest, 0), 2);
     }
   });
 
   it('FINAL R04 K1-B / K3-A: ortak dosyada toplam faiz ve yalnız faizden doğan para birimi belgesi yok; eski set listelenir, tek tek yenilenince düşer', async () => {
+    jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true); // konu ortak dosya kuralı
     const f = await seed();
+    await interestFreePrincipals(f.caseId);
     await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
-      originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10,
-      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestRateSchedule: writtenRate('EUR'),
+      interestStartDate: new Date('2026-10-01T00:00:00Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
     const informational = (set: any) => set.documents.flatMap((d: any) => d.render.lines.filter((l: any) => l.isInformational).map(() => d.currency));
     const affected = async () => {
       const r = await get(`/client-statements/review/affected?clientId=${f.clientId}`); expect(r.status).toBe(200);
@@ -367,6 +392,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(await affected()).toEqual([]);
 
     const other = await createClient(db, tenant.tenantId, `e2-ortak-${suffix}-${seq}`, `ortak-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, other);
     await linkClient(db, f.caseId, other, tenant.userId);
     expect(await affected()).toEqual([[old.id, 'CURRENCY_SET', ['CASE_TOTAL_INTEREST']]]);
     const renewed = await post(`/client-statement-sets/${old.id}/supersede`);
@@ -376,6 +402,57 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     expect(await affected()).toEqual([]);
     const kept = await db.clientStatementNativeSet.findUniqueOrThrow({ where: { id: old.id }, include: { documents: true } });
     expect([kept.status, informational(kept)]).toEqual(['SUPERSEDED', ['EUR']]); // geçmiş belge aynen durur
+  });
+
+  describe('soru 56-A: doğrulanmamış oranla hesaplanan faiz tutarı', () => {
+    const withInterest = async () => {
+      const f = await seed();
+      await interestFreePrincipals(f.caseId);
+      await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL',
+        originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: 'EUR', interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestRateSchedule: writtenRate('EUR'),
+        interestStartDate: new Date('2026-10-01T00:00:00Z'), interestStartDateProvenance: 'CONTRACTUAL_DUE_DATE', interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+      return f;
+    };
+    /** Kuraldan önce üretilmiş, faiz tutarı yazan set. */
+    const oldRule = async <T>(work: () => Promise<T>) => {
+      const spy = jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true);
+      try { return await work(); } finally { spy.mockRestore(); }
+    };
+    const amounts = (set: any) => set.documents.flatMap((d: any) => d.render.lines.map((l: any) => l.informationalAmount).filter(Boolean));
+
+    it('yeni sete yazılmaz; bakiye değişmez ve indirilen belge uyarı taşımaz', async () => {
+      const f = await withInterest();
+      const made = await create(f);
+      expect([made.status, amounts(made.body)]).toEqual([201, []]);
+      expect(made.body.documents.map((d: any) => [d.currency, d.render.closingBalance])).toEqual([['EUR', '0'], ['TRY', '5000'], ['USD', '100']]);
+      const download = await get(`/client-statement-sets/${made.body.id}/pdf/EUR`);
+      expect([download.status, download.headers['x-faiz-uyari']]).toEqual([200, undefined]);
+    });
+
+    it('eski set uyarıyla iner (yalnız tutarı taşıyan belge), yenilenecekler listesine düşer ve gönderilmeden önce yenilenir', async () => {
+      const f = await withInterest();
+      const old = (await oldRule(() => create(f))).body;
+      expect(amounts(old)).toHaveLength(1);
+      const downloads = await Promise.all(['EUR', 'USD'].map((currency) => get(`/client-statement-sets/${old.id}/pdf/${currency}`)));
+      expect(downloads.map((r) => [r.status, r.headers['x-faiz-uyari']])).toEqual([[200, 'DOGRULANMAMIS_FAIZ'], [200, undefined]]);
+      const listed = await get(`/client-statements/review/affected?clientId=${f.clientId}`);
+      expect(listed.body.items.map((i: any) => [i.id, i.reasons])).toEqual([[old.id, ['UNVERIFIED_INTEREST']]]);
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      expect((await processApproved(f.clientId, period, RUN_AT)).outcome).toBe('DELIVERED');
+      const sets = await db.clientStatementNativeSet.findMany({ where: { clientId: f.clientId }, include: { documents: true }, orderBy: { createdAt: 'asc' } });
+      expect(sets.map((s) => [s.status, amounts(s).length])).toEqual([['SUPERSEDED', 1], ['ACTIVE', 0]]);
+    });
+
+    it('gönderimi denenmiş eski set yeniden gönderilmez', async () => {
+      const f = await withInterest();
+      process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
+      mail.mockRejectedValueOnce(Object.assign(new Error('test-smtp-definite-rejection'), { responseCode: 550 }));
+      expect((await oldRule(() => processApproved(f.clientId, period, RUN_AT))).outcome).toBe('FAILED');
+      const row = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } });
+      const retry = await post(`/client-statement-sets/${row.setId}/monthly-delivery/retry`);
+      expect([retry.body.target.outcome, retry.body.target.reason]).toEqual(['RECONCILIATION_REQUIRED', 'statement-renewal-required']);
+      expect(mail).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('unproven canonical interest is a visible whole-set refusal, never a silently omitted currency', async () => {
@@ -390,7 +467,8 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     const options = { tenantId: tenant.tenantId, interestType: 'LEGAL_3095' as any, startDate: '2026-01-01', endDate: '2026-10-31', currency: 'TRY' };
     expect(await rates.getRatesForPeriod(options)).toEqual([]); // primes the legacy cache
     const context = { office: { findUnique: jest.fn().mockResolvedValue({ id: 'office-test' }) }, rateSchedule: { findMany: jest.fn().mockResolvedValue([
-      { id: 'rate-test', interestType: 'LEGAL_3095', annualRate: { toNumber: () => 0.24 }, validFrom: new Date('2026-01-01'), validTo: null, versionHash: 'test', source: 'test', createdAt: new Date('2026-01-01') },
+      { id: 'rate-test', interestType: 'LEGAL_3095', annualRate: new Prisma.Decimal('0.24'), validFrom: new Date('2026-01-01'), validTo: new Date('2026-12-31'), versionHash: 'test', source: 'test', createdAt: new Date('2026-01-01'),
+        status: 'DOGRULANDI', verifiedAt: new Date('2026-01-01'), sourceUrl: 'https://example.test/oran', approvedById: 'sentetik' },
     ]) } };
     const result = await rates.getRatesForPeriodInTransaction(options, context as any);
     expect(rootDb.office.findUnique).toHaveBeenCalledTimes(1); expect(context.office.findUnique).toHaveBeenCalledTimes(1); expect(context.rateSchedule.findMany).toHaveBeenCalledTimes(1);
@@ -404,9 +482,10 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       if ((event.metadata as any)?.outcome === 'CLAIMED') throw new Error('claim-audit-test');
       return real(tx, event);
     });
-    const result = await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT); expect(result.outcome).toBe('FAILED');
+    await expect(processApproved(f.clientId, period, RUN_AT)).rejects.toThrow('claim-audit-test');
     expect(spy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ metadata: expect.objectContaining({ outcome: 'CLAIMED' }) }));
-    expect(await db.clientStatementNativeDelivery.count({ where: { clientId: f.clientId } })).toBe(0); expect(mail).not.toHaveBeenCalled();
+    // S34 (A): koşunun onaya bıraktığı satır aynen kalır; rezervasyon geri alınmıştır.
+    expect(await db.clientStatementNativeDelivery.findMany({ where: { clientId: f.clientId } })).toMatchObject([{ status: 'FAILED', attempts: 0, lastError: 'AWAITING_LAWYER_APPROVAL' }]); expect(mail).not.toHaveBeenCalled();
   });
 
   it('SENT audit failure leaves paired evidence for reconciliation, never a second SMTP call', async () => {
@@ -416,7 +495,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       if ((event.metadata as any)?.outcome === 'SENT') throw new Error('finish-audit-test');
       return real(tx, event);
     });
-    const first = await nativeMonthly.process(tenant.tenantId, f.clientId, period, RUN_AT); expect(first.outcome).toBe('RECONCILIATION_REQUIRED');
+    const first = await processApproved(f.clientId, period, RUN_AT); expect(first.outcome).toBe('RECONCILIATION_REQUIRED');
     expect(spy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ metadata: expect.objectContaining({ outcome: 'SENT' }) }));
     const row = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } }); expect(row.status).toBe('PENDING');
     expect(await db.clientNotification.count({ where: { tenantId: tenant.tenantId, dedupeKey: row.dedupeKey, status: 'SENT' } })).toBe(1);
@@ -425,10 +504,13 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   it('collected USD interest is split from the same POSTED payable credit without changing its total or TRY', async () => {
     const f = await seed({ amounts: false });
+    // Takipten sonra işleyen faiz POST_INTEREST kalemidir: takip öncesi kayıtlı faiz (INTEREST) motorun faizine ayrıca eklenirdi
+    await db.case.update({ where: { id: f.caseId }, data: { caseDate: new Date('2026-10-01') } });
     await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'PRINCIPAL', originalAmount: 10000, demandedAmount: 10000, amount: 10000,
-      currency: 'USD', interestTypeCode: 'CONTRACTUAL', interestRate: 10, interestStartDate: new Date('2026-10-01'), interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
-    const interest = await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'INTEREST', originalAmount: 50, demandedAmount: 50, amount: 50, currency: 'USD', createdById: tenant.userId } });
-    await addPostedPayable(db, { ...f, amount: 1000, currency: 'USD', postedAt: inside, key: `e2-collected-${suffix}-${seq}` });
+      currency: 'USD', interestTypeCode: 'CONTRACTUAL', interestRate: 36.5, interestRateSchedule: writtenRate('USD', 36.5), interestStartDate: new Date('2026-10-06'), // günde 10,00: ödeme gününe (11 Ekim) kadar tam 50,00 (YR-4b)
+      interestAccrualStatus: 'ACCRUES', createdById: tenant.userId } });
+    const interest = await db.claimItem.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, itemType: 'POST_INTEREST', originalAmount: 50, demandedAmount: 50, amount: 50, currency: 'USD', createdById: tenant.userId } });
+    await addPostedPayable(db, { ...f, amount: 1000, currency: 'USD', postedAt: inside, key: `e2-collected-${suffix}-${seq}`, ownClaimItems: true });
     await addExpenseRequest(db, { ...f, amount: 1, currency: 'TRY', createdAt: inside });
     const collection = await db.collection.findFirstOrThrow({ where: { tenantId: tenant.tenantId, caseId: f.caseId } });
     await db.ledgerEntry.create({ data: { tenantId: tenant.tenantId, caseId: f.caseId, collectionId: collection.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 1000, currency: 'USD',
@@ -442,6 +524,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   it('trusted monthly generation rejects a cross-tenant CaseClient edge before projecting any currency', async () => {
     const f = await seed(); const foreignClient = await createClient(db, foreign.tenantId, `foreign-${suffix}-${++seq}`);
+    await grantClientFinance(db, foreign.tenantId, foreign.userId, foreignClient); // öteki büronun kişisi kendi müvekkilinde izinlidir
     const foreignCase = await createCase(db, { tenantId: foreign.tenantId, clientId: foreignClient, userId: foreign.userId, fileNumber: `E2-foreign-${suffix}-${seq}`, currency: 'USD' });
     await linkClient(db, foreignCase, f.clientId, tenant.userId);
     const old = await counts();
@@ -453,7 +536,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
     const f = await seed({ amounts: false }); await addExpenseRequest(db, { ...f, amount: 20, currency: 'TRY', createdAt: inside });
     const made = await create(f); expect(made.status).toBe(201); expect(made.body.documents.map((d: any) => d.currency)).toEqual(['TRY']);
     expect(mail).not.toHaveBeenCalled(); expect(nativeMonthly.isEnabled()).toBe(false);
-    const result = await monthly.runMonthlyDelivery(RUN_AT, { tenantId: tenant.tenantId, clientId: f.clientId }); expect(result.targets[0].outcome).toBe('DELIVERED');
+    const result = { targets: await runApproved(f.clientId, RUN_AT) }; expect(result.targets[0].outcome).toBe('DELIVERED');
     expect(await db.clientStatementNativeDelivery.count({ where: { clientId: f.clientId } })).toBe(0);
     expect(await db.clientStatementDeliveryLedger.count({ where: { clientId: f.clientId, status: 'SENT' } })).toBe(1); expect(mail).toHaveBeenCalledTimes(1);
   });
@@ -472,8 +555,8 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
 
   describe('F07 K14 — kapanan dövizli aylık teslimi yetkili yeniden açar', () => {
     const later = (hours: number) => new Date(RUN_AT.getTime() + hours * 3_600_000);
-    const run = (clientId: string, at: Date) => nativeMonthly.process(tenant.tenantId, clientId, period, at);
-    const recover = (action: 'retry' | 'reopen', setId: string, userId = tenant.userId, data: object = {}) => post(`/client-statement-sets/${setId}/monthly-delivery/${action}`, data, userId);
+    const run = (clientId: string, at: Date) => processApproved(clientId, period, at);
+    const recover = (action: 'retry' | 'reopen', setId: string, userId = tenant.userId, data: object = {}) => post(`/client-statement-sets/${setId}/monthly-delivery/${action}`, { confirmed: true, ...data }, userId);
     const rejectOnce = () => mail.mockRejectedValueOnce(Object.assign(new Error('kesin ret'), { responseCode: 550 }));
     const changeEmail = (clientId: string, email: string | null) => db.client.update({ where: { id: clientId }, data: { email } });
     async function state(clientId: string) {
@@ -524,7 +607,7 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect(JSON.stringify(after.audits)).not.toContain(f.email); expect(JSON.stringify(after.audits)).not.toContain(`k14-${seq}@example.test`);
     });
 
-    it('gönderim anahtarı kapalıyken hak düşmez; açılınca bekleyen dönem sonraki aylık koşuda bir kez gider (Z1-21)', async () => {
+    it('gönderim anahtarı kapalıyken hak düşmez; açılınca bekleyen dönem avukat onayıyla bir kez gider; koşular göndermez (Z1-21, S34-A)', async () => {
       const f = await seed(); process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true';
       const waitingRow = () => db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId, periodKey: period.periodKey } });
       process.env.OUTBOUND_MESSAGING_DISABLED = '1';
@@ -536,8 +619,11 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       } finally { delete process.env.OUTBOUND_MESSAGING_DISABLED; }
       const nextRun = new Date(period.periodEnd.getTime() + 45 * 86_400_000);
       for (let i = 0; i < 2; i++) await monthly.runMonthlyDelivery(nextRun, { tenantId: tenant.tenantId, clientId: f.clientId });
+      expect(mail).not.toHaveBeenCalled(); expect(await waitingRow()).toMatchObject({ attempts: 0 });
+      expect((await recover('retry', (await waitingRow()).setId)).body.target.outcome).toBe('DELIVERED');
+      for (let i = 0; i < 2; i++) await runApproved(f.clientId, nextRun);
       expect(await waitingRow()).toMatchObject({ status: 'SENT', attempts: 1 });
-      // Aynı koşu kendi döneminin ekstresini de gönderir: iki koşuda dönem başına tam bir ileti.
+      // Sonraki dönemin ekstresi de kendi onayıyla gider: dönem başına tam bir ileti.
       expect((await state(f.clientId)).deliveries.map(d => [d.periodKey, d.status, d.attempts]).sort())
         .toEqual([[period.periodKey, 'SENT', 1], [resolvePreviousMonthPeriod(nextRun).periodKey, 'SENT', 1]]);
       expect(mail).toHaveBeenCalledTimes(2); expect(mail.mock.calls.every(([message]) => message.attachments.length === 2)).toBe(true);
@@ -549,7 +635,6 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       try { expect((await run(f.clientId, RUN_AT)).outcome).toBe('SKIPPED_OUTBOUND_DISABLED'); }
       finally { delete process.env.OUTBOUND_MESSAGING_DISABLED; }
       const { setId } = await db.clientStatementNativeDelivery.findFirstOrThrow({ where: { clientId: f.clientId } });
-      expect((await recover('reopen', setId)).body.target.reason).toBe('delivery-not-closed');
       await changeEmail(f.clientId, `held-${seq}@example.test`);
       expect((await recover('retry', setId)).body.target.reason).toBe('native-reservation-scope-changed'); expect(mail).not.toHaveBeenCalled();
       expect((await recover('reopen', setId)).body.target.outcome).toBe('DELIVERED');
@@ -560,14 +645,11 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       const f = await failed(3), viewer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-viewer-${suffix}@example.test`, name: 'CI', surname: 'Viewer', role: 'VIEWER' } });
       const lawyer = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-lawyer-${suffix}@example.test`, name: 'CI', surname: 'Avukat', role: 'ADMIN' } });
       await db.caseLawyer.create({ data: { caseId: f.caseId, lawyerId: (await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: lawyer.id, name: 'CI', surname: 'Avukat', lawyerRank: 'LAWYER' } })).id } });
-      const unrelated = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-partner-${suffix}@example.test`, name: 'CI', surname: 'Bağsız', role: 'ADMIN' } });
-      await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: unrelated.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
+      for (const user of [viewer, lawyer]) await grantClientFinance(db, tenant.tenantId, user.id, f.clientId); // ret rolden / rütbeden gelir
       const old = await state(f.clientId); mail.mockClear();
       expect((await recover('reopen', f.setId, viewer.id)).status).toBe(403); expect((await recover('reopen', f.setId, lawyer.id)).status).toBe(403);
-      for (const userId of [unrelated.id, foreign.userId]) {
-        const hidden = await recover('reopen', f.setId, userId), missing = await recover('reopen', 'yok-boyle-set', userId);
-        expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
-      }
+      const hidden = await recover('reopen', f.setId, foreign.userId), missing = await recover('reopen', 'yok-boyle-set', foreign.userId);
+      expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
       process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'false'; expect((await recover('reopen', f.setId)).body).toEqual({ enabled: false, target: null });
       process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY = 'true'; await changeEmail(f.clientId, null);
       expect((await recover('reopen', f.setId)).body.target.outcome).toBe('SKIPPED_NO_RECIPIENT'); expect(await state(f.clientId)).toEqual(old);
@@ -578,6 +660,32 @@ describeDb('E2 complete native-currency statements (real HTTP / disposable DB)',
       expect((await recover('reopen', waiting.setId)).body.target).toMatchObject({ outcome: 'SKIPPED_LEDGER_CLAIM_LOST', reason: 'delivery-not-closed' });
       expect((await recover('reopen', uncertain.setId)).body.target.outcome).toBe('RECONCILIATION_REQUIRED');
       expect([await state(waiting.clientId), await state(uncertain.clientId)]).toEqual(before); expect(mail).not.toHaveBeenCalled();
+    });
+
+    it('dosyaya bağlı olmayan ortak kapsam dışı set ile var olmayan sette aynı yanıtı alır; satır yazılmaz', async () => {
+      const f = await failed(3), old = await state(f.clientId);
+      const unrelated = await db.user.create({ data: { tenantId: tenant.tenantId, email: `k14-partner-${suffix}@example.test`, name: 'CI', surname: 'Bağsız', role: 'ADMIN' } });
+      await db.lawyer.create({ data: { tenantId: tenant.tenantId, userId: unrelated.id, name: 'CI', surname: 'Bağsız', lawyerRank: 'PARTNER' } });
+      await grantClientFinance(db, tenant.tenantId, unrelated.id, f.clientId); // soru 17-B: müvekkilde mali izinli, dosyaya bağlı değil
+      /** Kimlikle açılan bütün uçlar: var olan (kapsam dışı) ve var olmayan setin yanıtları. */
+      const answers = async (setId: string) => {
+        const list = [
+          await get(`/client-statement-sets/${setId}`, unrelated.id), await get(`/client-statement-sets/${setId}/pdf/USD`, unrelated.id),
+          await post(`/client-statement-sets/${setId}/supersede`, {}, unrelated.id), await post(`/client-statement-sets/${setId}/void`, { note: 'sentetik' }, unrelated.id),
+          await recover('retry', setId, unrelated.id), await recover('reopen', setId, unrelated.id),
+        ];
+        return list.map((res) => [res.status, res.body]);
+      };
+      // Yalnız bu müvekkilde izinli kişi: olmayan sette izin reddi alır; kapsam dışı set de aynı yanıtı verir (varlık sızıntısı yok).
+      const partial = await answers(f.setId);
+      expect(partial).toEqual(await answers('yok-boyle-set'));
+      expect(partial.map(([status, body]) => [status, body.code])).toEqual(partial.map(() => [403, 'CLIENT_FINANCE_SCOPE_DENIED']));
+      const others = await db.client.findMany({ where: { tenantId: tenant.tenantId, id: { not: f.clientId } }, select: { id: true } });
+      await grantClientFinance(db, tenant.tenantId, unrelated.id, ...others.map((row) => row.id)); // büronun bütün müvekkilleri
+      const hidden = await answers(f.setId);
+      expect(hidden).toEqual(await answers('yok-boyle-set'));
+      expect(hidden.map(([status]) => status)).toEqual(hidden.map(() => 404));
+      expect(await state(f.clientId)).toEqual(old);
     });
 
     it('yeniden açma denetimi yazılamazsa teslim kapalı kalır ve gönderim başlamaz', async () => {

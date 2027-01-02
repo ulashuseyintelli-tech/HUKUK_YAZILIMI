@@ -53,6 +53,14 @@ function renderModal(onSuccess = vi.fn(), onClose = vi.fn()) {
   return { onSuccess, onClose };
 }
 
+describe("Soru 17 — dağıtım bilgisi gizli tahsilat", () => {
+  it("dağıtılmamış gibi görünmez: nedeni yazılır", () => {
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()}
+      collection={{ id: "k1", amount: 1, currency: "TRY", type: "ODEME", status: "CONFIRMED", accountingDispositionHidden: true } as never} />);
+    expect(screen.getByText(/dağıtım durumu gösterilmiyor/)).toBeTruthy();
+  });
+});
+
 async function fillAndSubmit() {
   const amount = screen.getByPlaceholderText("0.00");
   fireEvent.change(amount, { target: { value: "1.00" } });

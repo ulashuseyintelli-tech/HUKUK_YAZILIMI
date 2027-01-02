@@ -1,14 +1,19 @@
+import { turkeyDayStart } from '@/common/turkey-calendar';
 import { withSystemCreation } from '../task/task-history';
+import { UYAP_ATTEMPTED } from '../uyap/uyap-query-unavailable';
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
 import { writeCaseInOrder } from '@/common/case-task-order';
+import { recordObjectionReview } from '../automation/objection-review';
 import { runBatched } from './scheduler-batch.helper';
 import { SchedulerMetricsService } from './scheduler-metrics.service';
 import { TebligatService } from '../tebligat/tebligat.service'; // PR-S2: tebligat sonuç senkronu ortak kapı
-import { DueType } from '@prisma/client';
+import { DueType, type TaskStatus } from '@prisma/client';
 import { IntegrationErrorReporter } from '../error-log/integration-error-reporter'; // PR-3
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service'; // P1-I13 (R02-B): NO-NEW-WORK-FOR-PASSIVE
+import { noticeName, previousNoticeBlock, servedLongEnough } from '../debtor/garnishment-notice-period'; // 89 süresi tebliğ gününden
+import { externalCaseTaskSource, newTaskKey, noticeTaskLead, noticeTaskTitle, thirdPartyTaskSource } from '../task/reminder-source';
 import { SCHEDULER_TIMEZONE } from '../../common/scheduler-timezone';
 // C15 PR-4A: cross-tenant taramalar QUERY-LEVEL olarak ACTIVE tenant'a daraltılır;
 // "önce hepsini çek sonra ele" YAPILMAZ. Yalnız SEÇİM engellenir — backfill/catch-up
@@ -88,7 +93,7 @@ export class SchedulerService {
 
   /**
    * Her gün saat 09:00'da çalışır
-   * Ödeme emri süresi dolan dosyaları kontrol eder
+   * Ödeme emri süresi dolan dosyalarda itiraz denetimi uyarısı bırakır (aşama değiştirmez)
    */
   @Cron(CronExpression.EVERY_DAY_AT_9AM, { name: 'SchedulerService.checkPaymentOrderDeadlines', timeZone: SCHEDULER_TIMEZONE })
   async checkPaymentOrderDeadlines(scope?: SchedulerScope): Promise<OverlapGuardResult> {
@@ -129,47 +134,16 @@ export class SchedulerService {
   }
 
   /**
-   * Süresi dolan ödeme emri için haciz aşamasına geç
+   * Süresi dolan ödeme emri: aşama DEĞİŞMEZ (YR-3); dosyaya itiraz denetimi uyarısı bir kez yazılır.
    */
   private async processExpiredPaymentOrder(caseData: any) {
-    this.logger.log(`🔄 Dosya işleniyor: ${caseData.fileNumber}`);
-
-    // Workflow stage'i güncelle
-    await writeCaseInOrder(this.prisma, [caseData.id], this.db.case.update({
-      where: { id: caseData.id },
-      data: {
-        workflowStage: 'ENFORCEMENT',
-        nextAutoAction: 'HACIZ_TALEBI',
-        nextActionAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 gün sonra
-      },
-    }));
-
-    // DecisionLog'a kaydet
-    await this.db.decisionLog.create({
-      data: {
-        caseId: caseData.id,
-        decisionType: 'NEXT_ACTION',
-        decision: 'Ödeme emri süresi doldu - Haciz aşamasına geçildi',
-        reasoning: 'Ödeme emri tebliğinden itibaren 10 gün geçti, itiraz yapılmadı',
-        isAutomatic: true,
-        executedAt: new Date(),
-      },
+    const written = await recordObjectionReview(this.db, {
+      caseId: caseData.id,
+      since: caseData.nextActionAt,
+      trigger: 'Ödeme emri süresi doldu.',
     });
-
-    // Lifecycle event
-    await this.db.caseLifecycle.create({
-      data: {
-        caseId: caseData.id,
-        stage: 'ENFORCEMENT',
-        action: 'AUTO_STAGE_CHANGE',
-        description: 'Ödeme emri süresi doldu, haciz aşamasına geçildi',
-        triggeredBy: 'AUTO',
-      },
-    });
-
-    this.logger.log(`✅ ${caseData.fileNumber} haciz aşamasına geçti`);
+    if (written) this.logger.log(`Dosya ${caseData.id}: itiraz denetimi uyarısı yazıldı, aşama değiştirilmedi`);
   }
-
 
   /**
    * Her ayın 1'inde saat 08:00'da çalışır
@@ -186,7 +160,7 @@ export class SchedulerService {
       this.logger.log('⏰ Nafaka dönem kontrolü başladı...');
 
       try {
-        const currentMonth = new Date().toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+        const currentMonth = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul', month: 'long', year: 'numeric' });
 
         const result = await runBatched(
           (args) =>
@@ -200,6 +174,7 @@ export class SchedulerService {
               },
               include: {
                 dues: true,
+                claimItems: { where: { nafakaPeriodKey: { not: null }, status: { not: 'CANCELLED' } }, select: { nafakaPeriodKey: true } },
               },
               ...args,
             }),
@@ -228,6 +203,12 @@ export class SchedulerService {
   /// </remarks>
   private async addNafakaPeriod(caseData: any, period: string) {
     const description = `${period} Nafaka`;
+    // S27: ay alacak kalemi olarak kayıtlıysa takvim satırı yazılmaz; aynı ay iki kez istenmez
+    const month = new Date().toLocaleDateString('en-CA', { timeZone: SCHEDULER_TIMEZONE }).slice(0, 7);
+    if (caseData.claimItems?.some((item: any) => item.nafakaPeriodKey?.endsWith(`:${month}`))) {
+      this.logger.log(`⏭️ ${caseData.fileNumber} - ${period} nafakası alacak kalemi olarak kayıtlı`);
+      return;
+    }
     const existingPeriodDue = caseData.dues?.find((d: any) => d.description === description);
     if (existingPeriodDue) {
       this.logger.log(
@@ -417,8 +398,8 @@ export class SchedulerService {
       this.logger.log('⏰ Günlük istatistik hesaplama başladı...');
 
       try {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        // Görev Türkiye gece yarısında çalışır: sayılan, biten gündür
+        const today = turkeyDayStart(new Date(Date.now() - 3_600_000));
 
         const stats = await this.db.case.groupBy({
           by: ['caseStatus'],
@@ -566,19 +547,15 @@ export class SchedulerService {
       this.logger.log('⏰ 89 İhbarname süre kontrolü başladı...');
 
       try {
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-        // 89/1 süresi dolan (89/2 gönderilmemiş)
+        // 89/1 süresi dolan (89/2 gönderilmemiş). Süre tebliğ gününden sayılır; tebliğ günü olmayan kayıt seçilmez (İİK m. 89)
         const result89_1 = await runBatched(
           (args) =>
             this.db.thirdParty.findMany({
               where: {
                 // ThirdParty'de tenant İLİŞKİSİ yok (yalnız skaler); yol: caseDebtor.case.tenant
                 caseDebtor: { case: { tenant: ACTIVE_TENANT_WHERE } },
-                ihbarname89_1_date: { lte: sevenDaysAgo },
-                ihbarname89_2_date: null,
-                responseDate: null,
+                ihbarname89_1_served_on: servedLongEnough('89_1'),
+                ihbarname89_2_date: null, // cevaplı kayıt da okunur: geç cevap engel değildir, kararı previousNoticeBlock() verir
               },
               include: {
                 caseDebtor: {
@@ -590,7 +567,7 @@ export class SchedulerService {
               },
               ...args,
             }),
-          (tp) => this.createIhbarnameReminderTask(tp, '89/2'),
+          (tp) => this.createIhbarnameReminderTask(tp, '89_2'),
         );
 
         // 89/2 süresi dolan (89/3 gönderilmemiş)
@@ -599,9 +576,8 @@ export class SchedulerService {
             this.db.thirdParty.findMany({
               where: {
                 caseDebtor: { case: { tenant: ACTIVE_TENANT_WHERE } },
-                ihbarname89_2_date: { lte: sevenDaysAgo },
+                ihbarname89_2_served_on: servedLongEnough('89_2'),
                 ihbarname89_3_date: null,
-                responseDate: null,
               },
               include: {
                 caseDebtor: {
@@ -613,7 +589,7 @@ export class SchedulerService {
               },
               ...args,
             }),
-          (tp) => this.createIhbarnameReminderTask(tp, '89/3'),
+          (tp) => this.createIhbarnameReminderTask(tp, '89_3'),
         );
 
         // Toplam sonuçları birleştir ve raporla
@@ -638,11 +614,14 @@ export class SchedulerService {
   }
 
   /**
-   * İhbarname hatırlatma task'ı oluştur
+   * İhbarname hatırlatma task'ı oluştur. Önceki ihbarnamenin tebliğ günü yoksa ya da süresi (tatil uzaması dahil) dolmadıysa görev açılmaz.
+   *
+   * <remarks>Çağrıldığı yerler: checkIhbarnameDeadlines().</remarks>
    */
-  private async createIhbarnameReminderTask(thirdParty: any, nextIhbarname: string) {
+  private async createIhbarnameReminderTask(thirdParty: any, stage: '89_2' | '89_3') {
     const caseData = thirdParty.caseDebtor?.case;
-    if (!caseData) return;
+    if (!caseData || previousNoticeBlock(thirdParty, stage)) return;
+    const nextIhbarname = noticeName(stage);
 
     // P1-I13 (R02-B, owner "NO-NEW-WORK-FOR-PASSIVE"): passive CaseDebtor için yeni
     // hatırlatma task'ı üretilmez — canlı guard kontrolü (ACT-08 boolean, throw etmeyen;
@@ -658,16 +637,10 @@ export class SchedulerService {
       return;
     }
 
-    // Aynı task zaten var mı kontrol et
-    const existingTask = await this.db.task.findFirst({
-      where: {
-        caseId: caseData.id,
-        title: { contains: `${nextIhbarname} - ${thirdParty.name}` },
-        status: 'PENDING',
-      },
-    });
-
-    if (existingTask) return;
+    const title = noticeTaskTitle(nextIhbarname, thirdParty.name);
+    const lead = noticeTaskLead(caseData.fileNumber, thirdParty.caseDebtor?.debtor?.name, thirdParty.name);
+    const source = `${thirdPartyTaskSource(thirdParty.id)}${stage}:`;
+    if (await this.hasOpenReminder(caseData.id, source, title, lead)) return;
 
     // Yeni task oluştur
     await this.db.task.create({
@@ -675,8 +648,9 @@ export class SchedulerService {
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
-        title: `${nextIhbarname} İhbarname Gönder - ${thirdParty.name}`,
-        description: `${caseData.fileNumber} dosyasında ${thirdParty.caseDebtor?.debtor?.name || 'borçlu'} için ${thirdParty.name}'a ${nextIhbarname} haciz ihbarnamesi gönderilmeli. Önceki ihbarname süresi doldu.`,
+        title,
+        dedupeKey: newTaskKey(source),
+        description: `${lead}${nextIhbarname} haciz ihbarnamesi gönderilmeli. Önceki ihbarname süresi doldu.`,
         status: 'PENDING',
         priority: 'HIGH',
         dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), // 2 gün içinde
@@ -684,6 +658,25 @@ export class SchedulerService {
     });
 
     this.logger.log(`✅ Task oluşturuldu: ${nextIhbarname} - ${thirdParty.name} (${caseData.fileNumber})`);
+  }
+
+  /**
+   * Bu kaynağın bekleyen ya da üzerinde çalışılan görevi var mı. Eski sürümün kaynağı yazılmamış görevi başlığı ve açıklamasının başıyla
+   * tanınır ve kaynağı yazılır: aynı adlı ikinci kayıt onu kendi görevi saymaz.
+   *
+   * <remarks>Çağrıldığı yerler: createIhbarnameReminderTask(), createExternalCaseFollowupTask().</remarks>
+   */
+  private async hasOpenReminder(caseId: string, source: string, title: string, descriptionLead: string): Promise<boolean> {
+    const open = { caseId, status: { in: ['PENDING', 'IN_PROGRESS'] as TaskStatus[] } };
+    if (await this.db.task.findFirst({ where: { ...open, dedupeKey: { startsWith: source } }, select: { id: true } })) return true;
+    const legacy = await this.db.task.findFirst({
+      where: { ...open, dedupeKey: null, createdById: null, title, description: { startsWith: descriptionLead } },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!legacy) return false;
+    await this.db.task.update({ where: { id: legacy.id }, data: { dedupeKey: newTaskKey(source) } });
+    return true;
   }
 
   /**
@@ -750,16 +743,10 @@ export class SchedulerService {
       return;
     }
 
-    // Aynı task zaten var mı kontrol et
-    const existingTask = await this.db.task.findFirst({
-      where: {
-        caseId: caseData.id,
-        title: { contains: `Alacak Haczi Takip - ${externalCase.externalCaseNo}` },
-        status: 'PENDING',
-      },
-    });
-
-    if (existingTask) return;
+    const title = `Alacak Haczi Takip - ${externalCase.externalCaseNo}`;
+    const lead = `${caseData.fileNumber} dosyasında ${externalCase.externalOffice} ${externalCase.externalCaseNo} nolu dış dosyaya konulan haciz 30 günü aştı. Durum sorgulanmalı.`;
+    const source = externalCaseTaskSource(externalCase.id);
+    if (await this.hasOpenReminder(caseData.id, source, title, lead)) return;
 
     // Yeni task oluştur
     await this.db.task.create({
@@ -767,8 +754,9 @@ export class SchedulerService {
         tenantId: caseData.tenantId,
         caseId: caseData.id,
         // G4a (A5 reversal): otomatik görev ATANMAMIŞ doğar (Dosya Sorumlusu DOER değil; assignee=doer sonradan manuel atanır).
-        title: `Alacak Haczi Takip - ${externalCase.externalCaseNo}`,
-        description: `${caseData.fileNumber} dosyasında ${externalCase.externalOffice} ${externalCase.externalCaseNo} nolu dış dosyaya konulan haciz 30 günü aştı. Durum sorgulanmalı.`,
+        title,
+        dedupeKey: newTaskKey(source),
+        description: `${lead} Borçlu: ${externalCase.caseDebtor?.debtor?.name || 'adı kayıtlı değil'}.`,
         status: 'PENDING',
         priority: 'MEDIUM',
         dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 gün içinde
@@ -804,7 +792,10 @@ export class SchedulerService {
         where: { tenantId, isMtsCase: true, caseStatus: { in: ['DERDEST', 'ISLEMDE'] } },
       }),
       this.db.uyapRequestLog.count({
-        where: { tenantId, status: 'FAILED', retryCount: { lt: 3 } },
+        where: {
+          tenantId, status: 'FAILED', retryCount: { lt: 3 },
+          ...UYAP_ATTEMPTED,
+        },
       }),
       this.db.task.count({
         where: {
@@ -814,15 +805,17 @@ export class SchedulerService {
         },
       }),
       // 89 ihbarname süresi dolanlar
-      this.db.thirdParty.count({
+      this.db.thirdParty.findMany({
         where: {
           tenantId,
+          ihbarname89_3_date: null,
           OR: [
-            { ihbarname89_1_date: { lte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }, ihbarname89_2_date: null, responseDate: null },
-            { ihbarname89_2_date: { lte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }, ihbarname89_3_date: null, responseDate: null },
+            { ihbarname89_1_served_on: servedLongEnough('89_1'), ihbarname89_2_date: null },
+            { ihbarname89_2_served_on: servedLongEnough('89_2') },
           ],
         },
-      }),
+        select: { ihbarname89_1_date: true, ihbarname89_1_served_on: true, ihbarname89_2_date: true, ihbarname89_2_served_on: true, responseDate: true },
+      }).then((rows) => rows.filter((row) => !previousNoticeBlock(row, row.ihbarname89_2_date ? '89_3' : '89_2')).length),
       // Bekleyen dış dosyalar
       this.db.externalCase.count({
         where: {

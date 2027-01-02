@@ -40,6 +40,13 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
     expect(posts()).toEqual([]);
   });
 
+  it('tahsilat ayrımı doğrulanamayan ekstrenin nedeni sade Türkçe yazar', async () => {
+    list.items = [item('ayrim', 'CLIENT', { reasons: ['COLLECTION_SPLIT_UNVERIFIED'] })];
+    show();
+    expect(await rowOf('ayrim')).toHaveTextContent('Bir tahsilatın anapara ve faiz ayrımı doğrulanamadı');
+    expect(await rowOf('ayrim')).not.toHaveTextContent(/COLLECTION|_/);
+  });
+
   it('pasif müvekkilin seti listede kalır; çalışmayan düğme yerine neden yazar', async () => {
     list.items = [item('pasif', 'CURRENCY_SET', { clientInactive: true }), item('etkin', 'CURRENCY_SET')];
     show();
@@ -110,7 +117,7 @@ describe('Yenilenmesi gerekebilecek ekstreler', () => {
   it('eksik liste ve okuma hatası "sorun yok" diye sunulmaz', async () => {
     list = { items: [], incomplete: true };
     const view = show();
-    expect(await screen.findByRole('note')).toHaveTextContent('liste eksik');
+    expect(await screen.findByRole('note')).toHaveTextContent('liste eksik olabilir');
     expect(screen.queryByText('Yenilenmesi gereken ekstre bulunmadı.')).toBeNull();
     view.unmount();
     request.mockRejectedValue(Object.assign(new Error('Forbidden'), { status: 403, body: { message: 'Forbidden' } }));

@@ -2,7 +2,9 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from '@nes
 import { AddressSource } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AddressNotice, inResponseTransaction, recordInstitutionAddress, UNKNOWN_CITY } from '../debtor/institution-address';
-import { letterResponseSubject } from './address-response-subject';
+import { letterResponseSubject, responseSubjectNotice } from './address-response-subject';
+import { confirmedRegistryRows } from '../owner-confirmation/legal-review';
+import { applyRegistryEvidence, letterRegistryRow, readRegistryEvidence, registryEvidenceNotice, registryEvidenceText } from './registry-evidence';
 import { CaseDebtorLifecycleGuardService } from '../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
 import {
   CreateInstitutionLetterDto,
@@ -139,7 +141,8 @@ export class InstitutionLetterService {
   async markAsResponded(
     tenantId: string,
     letterId: string,
-    dto: MarkLetterAsRespondedDto
+    dto: MarkLetterAsRespondedDto,
+    userId?: string,
   ) {
     const letter = await this.prisma.institutionLetter.findFirst({
       where: { id: letterId, tenantId },
@@ -159,6 +162,9 @@ export class InstitutionLetterService {
     const debtor = letter.caseDebtor.debtor;
     const addressSource = this.getAddressSourceFromInstitution(letter.institution as InstitutionType);
     const subject = letterResponseSubject(letter.institution, letter.letterType, debtor.type);
+    // Kaynak sistem ve sorgu tarihi yalnız nüfus adres yanıtında anlam taşır (soru 24-B); yanıt notuna yazılır.
+    const row = letterRegistryRow(letter.institution, letter.letterType, debtor.type);
+    const evidence = row && readRegistryEvidence(dto);
 
     // Durum ve adresler tek işlemdir; yalnız hâlâ yanıt bekleyen yazı sonuçlanır (R03D-10).
     return inResponseTransaction(this.prisma, debtor.id, async (tx) => {
@@ -168,31 +174,35 @@ export class InstitutionLetterService {
         data: {
           status: 'RESPONDED',
           respondedAt,
-          responseNotes: dto.responseNotes,
+          responseNotes: evidence ? [dto.responseNotes, registryEvidenceText(evidence)].filter(Boolean).join('\n') : dto.responseNotes,
           addressesFound: dto.addressesFound || dto.addresses?.length || 0,
         },
       });
       if (!count) throw new BadRequestException('Sadece gönderilmiş yazılara yanıt kaydedilebilir');
 
       const addressNotices: AddressNotice[] = []; // doğrulanmamış kalan her adresin nedeni
+      const reported: { addressId: string; street: string; city: string; district?: string }[] = [];
       for (const addr of dto.addresses ?? []) {
+        const text = { street: addr.fullAddress.substring(0, 200), city: addr.city || UNKNOWN_CITY, district: addr.district };
         // Idempotent: aynı metinli satır varsa yenisi açılmaz. Yalnız borçlunun kendi adresini bildiren yanıt doğrular.
-        const { notice } = await recordInstitutionAddress(tx, {
+        const { address, notice } = await recordInstitutionAddress(tx, {
           tenantId,
           debtorId: debtor.id,
           fullText: addr.fullAddress,
-          city: addr.city || UNKNOWN_CITY,
-          district: addr.district,
-          street: addr.fullAddress.substring(0, 200),
+          ...text,
           source: addressSource,
           verifiedSource: `Kurum Yazısı - ${letterId}`,
           notDebtorAddress: subject.kind === 'DEBTOR' ? undefined : subject.about,
         }, respondedAt);
         if (notice) addressNotices.push(notice);
+        reported.push({ addressId: address.id, ...text });
       }
+      const registryDecision = row && reported.length
+        ? await applyRegistryEvidence(tx, { row, evidence, requestedAt: letter.sentAt, addresses: reported, tenantId, actorUserId: userId })
+        : undefined;
 
       const responded = await tx.institutionLetter.findUniqueOrThrow({ where: { id: letterId } });
-      return { ...responded, addressNotices };
+      return { ...responded, addressNotices, ...(registryDecision && { registryDecision }) };
     });
   }
 
@@ -225,15 +235,18 @@ export class InstitutionLetterService {
     const letters = await this.prisma.institutionLetter.findMany({
       where: { tenantId, caseDebtorId },
       include: {
-        caseDebtor: { select: { lifecycleStatus: true } },
+        caseDebtor: { select: { lifecycleStatus: true, debtor: { select: { type: true } } } },
       },
       orderBy: { createdAt: 'desc' },
     });
 
+    const confirmed = await confirmedRegistryRows(this.prisma, tenantId);
     return letters.map((letter: any) => ({
       ...letter,
       caseDebtorLifecycleStatus: letter.caseDebtor?.lifecycleStatus,
       caseDebtorLifecycleLabel: letter.caseDebtor?.lifecycleStatus,
+      addressNotice: responseSubjectNotice(letterResponseSubject(letter.institution, letter.letterType, letter.caseDebtor?.debtor?.type)),
+      registryEvidence: registryEvidenceNotice(confirmed, letterRegistryRow(letter.institution, letter.letterType, letter.caseDebtor?.debtor?.type)),
     }));
   }
 

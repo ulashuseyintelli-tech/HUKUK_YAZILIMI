@@ -11,11 +11,14 @@ jest.mock('pdf-poppler', () => ({
 }));
 
 import * as AdmZip from 'adm-zip';
+import { setFlagsFromString } from 'node:v8';
 import { ZIP_CONTENT_LIMIT_BYTES } from '../zip-entry.util';
 import { OcrService } from '../ocr.service';
 
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+/** Boşluk, sekme ve satır sonu karışık 24 milyon karakter. */
+const BLANK = ' \t\n'.repeat(8_000_000);
 const CENTRAL_HEADER = Buffer.from('504b0102', 'hex');
 
 function zip(files: Record<string, string>): Buffer {
@@ -78,9 +81,38 @@ describe('OcrService — bozuk belge', () => {
     await expect(service.extractTextFromDocx(archive.toBuffer())).rejects.toThrow('çok büyük');
   }, 60_000);
 
+  // Süreçte çok düzenli ifade derlendiğinde V8 iyileştirmeyi kapatır; `\s+` o hâlde uzun boşlukta yığını doldurur.
+  // Yukarıdaki sınır testinin ara sıra "Maximum call stack size exceeded" ile düşmesinin nedeni budur.
+  it.each([
+    ['DOCX', () => service.extractTextFromDocx(zip({ 'word/document.xml': `<w:p>baş${BLANK}son</w:p>` }))],
+    ['UDF', async () => (await service.extractTextFromUdf(zip({ 'content.xml': `<![CDATA[baş${BLANK}son]]>` }))).text],
+    ['RTF', async () => (await service.extractText(Buffer.from(`{\\rtf1}baş${BLANK}son`), 'application/rtf', 'a.rtf')).text],
+  ])('%s: çok uzun boşluk, düzenli ifade iyileştirmesi kapalıyken de tek boşluğa iner', async (_ad, read) => {
+    setFlagsFromString('--no-regexp-optimization');
+    try {
+      expect(await read()).toBe('baş son');
+    } finally {
+      setFlagsFromString('--regexp-optimization');
+    }
+  }, 60_000);
+
   it('boyutu sıfır beyan edilen dolu dosya açılmadan reddedilir', async () => {
     const full = zip({ 'content.xml': 'A'.repeat(200_000) });
     await expect(service.extractTextFromUdf(declareSize(full, 0))).rejects.toThrow('bildirilen boyutu');
+  });
+
+  /** Aynı adı iki kez taşıyan arşiv: adm-zip böyle arşiv YAZMAZ; aynı uzunluktaki ikinci ad baytta değiştirilir. */
+  const twice = (name: string, first: string, second: string) => {
+    const other = `${name.slice(0, -1)}z`;
+    const archive = zip({ [name]: first, [other]: second }).toString('latin1');
+    return Buffer.from(archive.split(other).join(name), 'latin1');
+  };
+
+  it('aynı adı iki kez taşıyan arşiv okunur: UDF son dosyayı, DOCX ilk dosyayı alır', async () => {
+    const udfOf = (text: string) => `<template><content><![CDATA[${text}]]></content></template>`;
+    const wordOf = (text: string) => `<w:document ${W}><w:t>${text}</w:t></w:document>`;
+    expect((await service.extractTextFromUdf(twice('content.xml', udfOf('birinci metin'), udfOf('ikinci metin')))).text).toBe('ikinci metin');
+    expect(await service.extractTextFromDocx(twice('word/document.xml', wordOf('birinci metin'), wordOf('ikinci metin')))).toBe('birinci metin');
   });
 
   it('.doc: stil türü Object.prototype üzerine yazamaz', async () => {

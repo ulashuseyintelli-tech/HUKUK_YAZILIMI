@@ -155,6 +155,17 @@ describe('NotificationService — tenant boundary', () => {
     });
   });
 
+  it.each([
+    ['SMS', (svc: NotificationService) => svc.sendSMS('tenant-A', 'case-A', '5550000000', 'mesaj')],
+    ['e-posta', (svc: NotificationService) => svc.sendEmail('tenant-A', 'case-A', 'a@example.test', 'konu', 'icerik')],
+  ])('%s: yalnız kuyruk kaydı açılır; yanıt gönderilmediğini söyler', async (_name, send) => {
+    const prisma = makePrisma();
+    prisma.case.findFirst.mockResolvedValue({ id: 'case-A' });
+    prisma.notificationQueue.create.mockImplementation(async ({ data }: any) => ({ id: 'n1', ...data }));
+    const result = await send(new NotificationService(prisma));
+    expect(result).toMatchObject({ id: 'n1', caseId: 'case-A', status: 'PENDING', dispatched: false, message: expect.stringContaining('gönderilmedi') });
+  });
+
   describe('findByCaseId / getPaymentDeadline', () => {
     it('findByCaseId: case ilişkisi üzerinden tenant filtresi uygulanır', async () => {
       const prisma = makePrisma();

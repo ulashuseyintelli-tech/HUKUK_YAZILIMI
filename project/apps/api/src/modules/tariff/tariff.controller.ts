@@ -1,9 +1,15 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Post, Put, Delete, Body, Param, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { TariffService, TariffData, TariffSummary } from './tariff.service';
+import { TariffChangeService } from './tariff-change.service';
 import { GazetteWatcherService, GazetteNotification } from './gazette-watcher.service';
+import { turkeyToday } from '../../common/turkey-calendar';
 import type { Tariff as SharedTariff } from '@shared/types';
+
+/** Kayıtlı olmayan tarife başarı koduyla dönmez. <remarks>Çağrıldığı yerler: TariffController.getActiveTariff() / getTariff() / exportTariff()</remarks> */
+const tariffNotFound = (year: string): NotFoundException =>
+  new NotFoundException({ code: 'TARIFF_NOT_FOUND', message: `${year} yılı harç ve masraf tarifesi kayıtlı değil.` });
 
 // F02-D-2 dilim 2 (owner "Burada başla" 30.10.2026): VIEWER tarife oluşturamaz / güncelleyemez / silemez / içe aktaramaz (dosya yazma),
 // Resmî Gazete bildirimini okundu işaretleyemez, manuel kontrol tetikleyemez (durum yazma + dış RSS çekimi). Ölçülen boşluk: yalnız JWT;
@@ -15,6 +21,7 @@ export class TariffController {
   constructor(
     private readonly tariffService: TariffService,
     private readonly gazetteWatcher: GazetteWatcherService,
+    private readonly changes: TariffChangeService,
   ) {}
 
   // Tum tarifeleri listele
@@ -25,63 +32,78 @@ export class TariffController {
 
   // Aktif tarifeyi getir
   @Get('active')
-  getActiveTariff(): SharedTariff | null | { error: string } {
+  getActiveTariff(): SharedTariff {
     const tariff = this.tariffService.getActiveTariff();
     if (!tariff) {
-      return { error: 'Aktif tarife bulunamadi' };
+      throw tariffNotFound(turkeyToday().slice(0, 4));
     }
     return tariff;
   }
 
   // Belirli yilin tarifesini getir
   @Get(':year')
-  getTariff(@Param('year') year: string): SharedTariff | null | { error: string } {
+  getTariff(@Param('year') year: string): SharedTariff {
     const tariff = this.tariffService.getTariff(parseInt(year));
     if (!tariff) {
-      return { error: `${year} yili tarifesi bulunamadi` };
+      throw tariffNotFound(year);
     }
     return tariff;
   }
 
+  // R06b S27 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): dört yazma da yetki, dayanak (`basis`) ve denetim iziyle
+  // TariffChangeService'ten geçer; ret 400 / 403 / 409'dur.
   // Yeni tarife olustur (onceki yildan kopyala)
   @Post(':year/create')
-  createTariff(@Param('year') year: string): { success: boolean; message: string; tariff?: TariffData } {
-    const yearNum = parseInt(year);
-    const emptyTariff = this.tariffService.createEmptyTariff(yearNum);
-    const result = this.tariffService.saveTariff(yearNum, emptyTariff);
-    return { ...result, tariff: result.success ? emptyTariff : undefined };
+  async createTariff(
+    @Param('year') year: string,
+    @Body() body: { basis?: unknown },
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string; tariff: TariffData }> {
+    const tariff = await this.changes.create(req.user, Number(year), body?.basis);
+    return { success: true, message: `${year} yili tarifesi kaydedildi`, tariff };
   }
 
   // Tarifeyi guncelle
   @Put(':year')
-  updateTariff(
+  async updateTariff(
     @Param('year') year: string,
-    @Body() data: TariffData,
-  ): { success: boolean; message: string } {
-    return this.tariffService.saveTariff(parseInt(year), data);
+    @Body() body: TariffData & { basis?: unknown },
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string }> {
+    const { basis, ...data } = body ?? ({} as TariffData & { basis?: unknown });
+    await this.changes.update(req.user, Number(year), data, basis);
+    return { success: true, message: `${year} yili tarifesi kaydedildi` };
   }
 
-  // Tarifeyi sil
+  // Tarifeyi geri cek (metin saklanir)
   @Delete(':year')
-  deleteTariff(@Param('year') year: string): { success: boolean; message: string } {
-    return this.tariffService.deleteTariff(parseInt(year));
+  async deleteTariff(
+    @Param('year') year: string,
+    @Body() body: { basis?: unknown },
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string }> {
+    await this.changes.retire(req.user, Number(year), body?.basis);
+    return { success: true, message: `${year} yili tarifesi geri cekildi` };
   }
 
   // JSON'dan import et
   @Post(':year/import')
-  importTariff(
+  async importTariff(
     @Param('year') year: string,
-    @Body() jsonData: any,
-  ): { success: boolean; message: string } {
-    return this.tariffService.importFromJSON(parseInt(year), jsonData);
+    @Body() body: any,
+    @Request() req: any,
+  ): Promise<{ success: boolean; message: string }> {
+    const { basis, ...jsonData } = body ?? {};
+    await this.changes.import(req.user, Number(year), jsonData, basis);
+    return { success: true, message: `${year} yili tarifesi kaydedildi` };
   }
 
   // JSON olarak export et
   @Get(':year/export')
-  exportTariff(@Param('year') year: string): TariffData | null | { error: string } {
+  exportTariff(@Param('year') year: string): TariffData {
     const tariff = this.tariffService.getTariffData(parseInt(year));
     if (!tariff) {
-      return { error: `${year} yili tarifesi bulunamadi` };
+      throw tariffNotFound(year);
     }
     return tariff;
   }

@@ -13,12 +13,15 @@
  */
 import { ConflictException } from '@nestjs/common';
 import { CaseService } from '../case.service';
-import { withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
+import { financialMovementCounts } from './no-financial-movement.mock';
+import { withCaseFinance, withCaseOrderTransaction } from '../../../common/__tests__/case-order-prisma.mock';
 
 type Counts = {
   collection?: number; offset?: number; payout?: number; manualReversal?: number;
   ledgerEntry?: number; claimItem?: number; due?: number; tebligat?: number;
   expenseRequest?: number; task?: number; decisionLog?: number; timelineEntry?: number; caseDocument?: number;
+  unownedExpense?: number; movement?: string;
+  calculationRecord?: number;
 };
 
 function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
@@ -40,24 +43,31 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     decisionLog: mkCount(counts.decisionLog),
     icrabotTimelineEntry: mkCount(counts.timelineEntry),
     caseDocument: mkCount(counts.caseDocument),
+    unownedExpense: mkCount(counts.unownedExpense),
+    interestCalculationRecord: mkCount(counts.calculationRecord),
   };
+  // Soru 68: hareket denetiminin öteki sayaçları (avans defteri, yevmiye, banka eşleşmesi …).
+  const movement = financialMovementCounts(counts.movement);
 
   const caseDelete = opts.deleteError
     ? jest.fn(async () => { throw opts.deleteError; })
     : jest.fn(async () => ({ id: 'case-1' }));
   const auditLogInTx = jest.fn(async () => undefined);
   // İşlem içinde, dosya kilidi altında yinelenen denetim aynı sayaçları okur.
-  const footprint = Object.fromEntries(Object.entries(counters).map(([model, count]) => [model, { count }]));
-  const txMock = withCaseOrderTransaction({ ...footprint, case: { delete: caseDelete },
+  const footprint = { ...movement, ...Object.fromEntries(Object.entries(counters).map(([model, count]) => [model, { count }])) };
+  // Soru 68-B: kalıcı silme büronun bütün müvekkillerine mali izin ister; izinli tek kişi user-1.
+  const finance = { tenantId: 'tenant-1', viewers: ['user-1'] };
+  const txMock = withCaseFinance(withCaseOrderTransaction({ ...footprint, case: { delete: caseDelete },
     clientSpecialCategoryGrantScope: { findMany: jest.fn().mockResolvedValue([]) },
     caseLawyer: { findMany: jest.fn().mockResolvedValue([]) },
     caseStaff: { findMany: jest.fn().mockResolvedValue([]) },
-  });
+  }), finance);
   const transaction = jest.fn(async (cb: any) => cb(txMock));
 
   (service as any).findOne = jest.fn(async () => ({ id: 'case-1', tenantId: 'tenant-1', fileNumber: 'F-1' }));
   (service as any).auditService = { log: jest.fn(async () => undefined), logInTransaction: auditLogInTx };
-  (service as any).prisma = {
+  (service as any).prisma = withCaseFinance({
+    ...movement,
     collection: { count: counters.collection },
     clientOffset: { count: counters.clientOffset },
     clientPayout: { count: counters.clientPayout },
@@ -71,8 +81,10 @@ function setup(counts: Counts = {}, opts: { deleteError?: any } = {}) {
     decisionLog: { count: counters.decisionLog },
     icrabotTimelineEntry: { count: counters.icrabotTimelineEntry },
     caseDocument: { count: counters.caseDocument },
+    unownedExpense: { count: counters.unownedExpense },
+    interestCalculationRecord: { count: counters.interestCalculationRecord },
     $transaction: transaction,
-  };
+  }, finance);
 
   return { service, counters, caseDelete, auditLogInTx, transaction, txMock };
 }
@@ -91,6 +103,13 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     expect(input).toMatchObject({ action: 'DELETE', entityType: 'CASE', entityId: 'case-1', userId: 'user-1' });
   });
 
+  it.each([['kayıt yokken', {}], ['tahsilat varken', { collection: 1 }]] as [string, Counts][])('soru 68-B: mali izni olmayan kişi %s aynı 403\'ü alır, sayım ve silme yok', async (_label, counts) => {
+    const { service, counters, transaction } = setup(counts);
+    await expect(service.delete('tenant-1', 'case-1', 'user-2')).rejects.toMatchObject({ status: 403, response: { code: 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED' } });
+    expect(counters.collection).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   // CBND-4 orijinal 4 finansal sayaç — davranış AYNEN korunur.
   it.each([
     ['Collection', { collection: 3 }],
@@ -107,23 +126,34 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
 
   // CS2 footprint matrisi — her yeni sayaç tek başına silmeyi bloklar.
   it.each([
-    ['LedgerEntry', { ledgerEntry: 1 }],
-    ['ClaimItem', { claimItem: 2 }],
-    ['Due', { due: 1 }],
-    ['Tebligat', { tebligat: 1 }],
-    ['ExpenseRequest', { expenseRequest: 1 }],
-    ['Task', { task: 4 }],
-    ['DecisionLog', { decisionLog: 1 }],
-    ['IcrabotTimelineEntry', { timelineEntry: 7 }],
-    ['CaseDocument', { caseDocument: 1 }],
+    ['1 defter kaydı', { ledgerEntry: 1 }],
+    ['2 alacak kalemi', { claimItem: 2 }],
+    ['1 vade kaydı', { due: 1 }],
+    ['1 tebligat', { tebligat: 1 }],
+    ['1 masraf talebi', { expenseRequest: 1 }],
+    ['4 görev', { task: 4 }],
+    ['1 karar kaydı', { decisionLog: 1 }],
+    ['7 olay kaydı', { timelineEntry: 7 }],
+    ['1 belge', { caseDocument: 1 }],
+    ['1 sahibi bekleyen gider', { unownedExpense: 1 }], // soru 14 (A)
+    ['1 hesap kaydı', { calculationRecord: 1 }],
   ] as [string, Counts][])('CS2: %s var → ConflictException CASE_DELETE_FINANCIAL_ACTIVITY, transaction açılmaz', async (label, counts) => {
     const { service, transaction } = setup(counts);
 
     await expect(service.delete('tenant-1', 'case-1', 'user-1')).rejects.toMatchObject({
       response: expect.objectContaining({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: expect.stringContaining(label),
+        message: expect.stringMatching(new RegExp(`geçmişi var \\(${label}[,)]`)),
       }),
+    });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['balanceLedger', 'caseBalance', 'expensePayment', 'collectionDisposition', 'accountingJournalEntry', 'bankTransaction', 'clientStatementLine',
+    'precautionaryCost', 'precautionaryOrder', 'officeLoss', 'caseSecurityDeposit'])('soru 68: yalnız %s kaydı da silmeyi durdurur', async (movement) => {
+    const { service, transaction } = setup({ movement });
+    await expect(service.delete('tenant-1', 'case-1', 'user-1')).rejects.toMatchObject({
+      response: { code: 'CASE_DELETE_FINANCIAL_ACTIVITY', message: expect.stringContaining('mali hareket') },
     });
     expect(transaction).not.toHaveBeenCalled();
   });
@@ -153,6 +183,7 @@ describe('CBND-4 (H7) + CS2 CaseService.delete() — footprint guard', () => {
     expect(counters.tebligat).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
     expect(counters.expenseRequest).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
     expect(counters.task).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
+    expect(counters.unownedExpense).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1', caseId: 'case-1' } });
     // tenantId alanı olmayan/nullable modeller: yalnız caseId (Case zaten tenant-scoped findOne'dan geçti).
     expect(counters.due).toHaveBeenCalledWith({ where: { caseId: 'case-1' } });
     expect(counters.decisionLog).toHaveBeenCalledWith({ where: { caseId: 'case-1' } });

@@ -7,6 +7,7 @@ import { AuditService } from '../../audit/audit.service';
 import { K73_KEYS } from '../../client/client-special-category-access';
 import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 import { revokePersonAccessInTx } from '../revoke-person-access';
+import { clientFinanceKey } from '../../work-scope-permission/client-finance-scope';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F04 revoke-person-access requires TEST_DATABASE_URL.');
@@ -52,6 +53,7 @@ if (process.env.CI && !url) throw new Error('F04 revoke-person-access requires T
       await grant(id, { permissionKey: K73_KEYS.CREATE, validFrom: future, validUntil: later }),
       await grant(id, { scope: 'TEAM', permissionKey: 'client.example', validFrom: future, validUntil: later }),
       await grant(id, { scope: 'DIRECT_REPORTS', validFrom: future }),
+      await grant(id, { permissionKey: clientFinanceKey('sentetik-muvekkil') }),
     ];
     const keep = [
       await grant(id, { effect: 'DENY' }),
@@ -65,7 +67,7 @@ if (process.env.CI && !url) throw new Error('F04 revoke-person-access requires T
     const invite = await db.userInvite.create({ data: { ...token(id), email } });
     const accepted = await db.userInvite.create({ data: { ...token(id), email, consumedAt: past } });
     expect(await revoke(id)).toEqual({
-      expiredAllowCount: 4, revokedK73Count: 0, revokedInviteCount: 1, revokedResetTokenCount: 1,
+      expiredAllowCount: 5, revokedK73Count: 0, revokedInviteCount: 1, revokedResetTokenCount: 1,
       pendingInviteAccount: false, sessionsInvalidated: true,
     });
     for (const g of expired) {
@@ -81,7 +83,7 @@ if (process.env.CI && !url) throw new Error('F04 revoke-person-access requires T
     expect(await db.userInvite.findUniqueOrThrow({ where: { id: invite.id } })).toMatchObject({ revokedAt: expect.any(Date) });
     expect(await db.userInvite.findUniqueOrThrow({ where: { id: accepted.id } })).toEqual(accepted);
     const log = await db.auditLog.findFirstOrThrow({ where: { tenantId, entityId: id, userId: actorUserId, action: 'PERSON_ACCESS_REVOKED' } });
-    expect(log.metadata).toMatchObject({ source: 'LAWYER_REACTIVATE', expiredAllowCount: 4 });
+    expect(log.metadata).toMatchObject({ source: 'LAWYER_REACTIVATE', expiredAllowCount: 5 });
     for (const secret of [email, passwordHash!, reset.tokenHash, invite.tokenHash]) expect(JSON.stringify(log)).not.toContain(secret);
   });
 

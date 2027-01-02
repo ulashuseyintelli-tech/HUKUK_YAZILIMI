@@ -223,11 +223,16 @@ async function expectCode(promise: Promise<unknown>, code: string) {
   );
 }
 
-describe('ExpenseRequestService.reversePayment', () => {
+/** Ters kaydı yazan tek gövde (caller: applyApprovedPaymentCorrection); işlem ve onay bilgisi dışarıdan verilir. */
+const CORRECTION = { officeApprovalRequestId: 'approval-1', approvedById: 'user-2', documentId: 'EV-1', advanceBefore: null, advanceAfter: null, openAmount: null, fileNegative: false };
+const reverse = (service: ExpenseRequestService, tx: unknown, input: Record<string, unknown>, correction: unknown = CORRECTION) =>
+  (service as any).reversePaymentInTransaction(tx, 'tenant-1', 'expense-payment-1', { correction, ...input }, 'user-1');
+
+describe('ExpenseRequestService.reversePaymentInTransaction', () => {
   it('creates payment reversal journal, optional BalanceLedger debit, parent recompute and audit in one transaction', async () => {
     const { service, tx, caseBalanceService, journalWriter } = buildHarness();
 
-    const result = await service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON, evidenceRef: 'EV-1' }, 'user-1');
+    const result = await reverse(service, tx, { reason: REASON });
 
     expect(result).toEqual(expect.objectContaining({
       status: 'CREATED',
@@ -287,12 +292,11 @@ describe('ExpenseRequestService.reversePayment', () => {
 
   it('returns existing ExpensePaymentReversal as idempotent replay without another financial effect', async () => {
     const existingReversal = completedReversal();
-    const { service, prisma, tx, caseBalanceService, journalWriter } = buildHarness({ existingReversal });
+    const { service, tx, caseBalanceService, journalWriter } = buildHarness({ existingReversal });
 
-    const result = await service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON }, 'user-1');
+    const result = await reverse(service, tx, { reason: REASON });
 
     expect(result).toEqual(expect.objectContaining({ status: 'REPLAYED', reversalJournalEntryId: 'journal-reversal-1' }));
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(tx.expensePayment.findFirst).not.toHaveBeenCalled();
     expect(tx.expensePaymentReversal.create).not.toHaveBeenCalled();
     expect(tx.expenseRequest.update).not.toHaveBeenCalled();
@@ -303,7 +307,7 @@ describe('ExpenseRequestService.reversePayment', () => {
   it('blocks reversal when the original ExpensePayment recorded journal is missing', async () => {
     const { service, tx, journalWriter } = buildHarness({ originalJournal: null });
 
-    await expectCode(service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON }, 'user-1'), 'EXPENSE_PAYMENT_REVERSAL_ORIGINAL_JOURNAL_MISSING');
+    await expectCode(reverse(service, tx, { reason: REASON }), 'EXPENSE_PAYMENT_REVERSAL_ORIGINAL_JOURNAL_MISSING');
 
     expect(tx.expensePaymentReversal.create).not.toHaveBeenCalled();
     expect(journalWriter.write).not.toHaveBeenCalled();
@@ -313,7 +317,7 @@ describe('ExpenseRequestService.reversePayment', () => {
     const underpaidParent = parentRequest({ paidTotal: D('100.00') });
     const { service, tx, journalWriter } = buildHarness({ payment: payment({ expenseRequest: underpaidParent }) });
 
-    await expectCode(service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON }, 'user-1'), 'EXPENSE_PAYMENT_REVERSAL_PARENT_PAID_TOTAL_UNDERFLOW');
+    await expectCode(reverse(service, tx, { reason: REASON }), 'EXPENSE_PAYMENT_REVERSAL_PARENT_PAID_TOTAL_UNDERFLOW');
 
     expect(tx.expensePaymentReversal.create).not.toHaveBeenCalled();
     expect(journalWriter.write).not.toHaveBeenCalled();
@@ -322,7 +326,7 @@ describe('ExpenseRequestService.reversePayment', () => {
   it('allows reversal when the original BalanceLedger bridge row is absent', async () => {
     const { service, tx, caseBalanceService } = buildHarness({ originalLedger: null });
 
-    const result = await service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON }, 'user-1');
+    const result = await reverse(service, tx, { reason: REASON });
 
     expect(result).toEqual(expect.objectContaining({ status: 'CREATED', reversalBalanceLedgerId: null }));
     expect(caseBalanceService.reverseExpensePaymentCreditInTransaction).not.toHaveBeenCalled();
@@ -332,18 +336,34 @@ describe('ExpenseRequestService.reversePayment', () => {
   });
 
   it('keeps REFUND as a policy blocker outside the runtime reversal path', async () => {
-    const { service, prisma } = buildHarness();
+    const { service, tx } = buildHarness();
 
-    await expectCode(service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON, kind: 'REFUND' }, 'user-1'), 'EXPENSE_PAYMENT_REFUND_POLICY_MISSING');
+    await expectCode(reverse(service, tx, { reason: REASON, kind: 'REFUND' }), 'EXPENSE_PAYMENT_REFUND_POLICY_MISSING');
 
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.expensePaymentReversal.create).not.toHaveBeenCalled();
+  });
+
+  // Owner kararı 27.12.2026 (soru 80): belge ve ikinci kişinin onayı olmadan ters kayıt yazan hiçbir giriş yoktur.
+  it.each([
+    ['onay bilgisi yok', undefined],
+    ['onay kaydı yok', { ...CORRECTION, officeApprovalRequestId: '' }],
+    ['belge yok', { ...CORRECTION, documentId: '' }],
+    ['onaycı yok', { ...CORRECTION, approvedById: null }],
+    ['onaycı talep edenin kendisi', { ...CORRECTION, approvedById: 'user-1' }],
+  ])('refuses to write when %s', async (_name, correction) => {
+    const { service, tx, journalWriter } = buildHarness();
+
+    await expectCode(reverse(service, tx, { reason: REASON, correction }), 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED');
+
+    expect(tx.expensePaymentReversal.create).not.toHaveBeenCalled();
+    expect(journalWriter.write).not.toHaveBeenCalled();
   });
 
   it('blocks reversal when parent ExpenseRequest is CANCELLED', async () => {
     const cancelledParent = parentRequest({ status: 'CANCELLED' });
     const { service, tx, journalWriter } = buildHarness({ payment: payment({ expenseRequest: cancelledParent }) });
 
-    await expectCode(service.reversePayment('tenant-1', 'expense-payment-1', { reason: REASON }, 'user-1'), 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED');
+    await expectCode(reverse(service, tx, { reason: REASON }), 'EXPENSE_PAYMENT_PARENT_CANCELLED_BLOCKED');
 
     expect(tx.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(tx.expensePaymentReversal.create).not.toHaveBeenCalled();

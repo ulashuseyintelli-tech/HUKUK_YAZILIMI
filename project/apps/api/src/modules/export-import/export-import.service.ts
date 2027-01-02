@@ -1,3 +1,4 @@
+import { turkeyDateText } from '@/common/turkey-calendar';
 import { ConflictException, Injectable, Optional } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
 // RFA-017: Excel client import guard'lı ClientService.create'e devredilir (duplicate bypass kapatma).
@@ -5,14 +6,16 @@ import { ClientService, type ClientMutationActorContext } from "../client/client
 import { resolveClientAddress, type ClientAddressResolverRow } from "../client/client-address-resolver";
 import * as ExcelJS from "exceljs";
 import * as PDFDocument from "pdfkit";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
+import { refuseClosedSection } from "@/common/f03-read.guard";
 import { computeDebtorMissingFields } from "../debtor/debtor.service"; // PR-D5-e: eksik bilgi sayısı
 import { defaultDebtorAddress } from "../debtor/address-verification-basis";
-import { writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
+import { debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { AuditService } from "../audit/audit.service";
 import { genericExportCaseScope, genericExportClientNames } from './generic-export-access';
 import { generalClientExportFilterSubtitle, presentGeneralClientExport } from './client-export.presenter';
+import { dayInput } from "../../common/calendar-day.validator";
 
 // PR-D5-e borçlu export etiketleri.
 const DEBTOR_TYPE_LABELS: Record<string, string> = {
@@ -28,7 +31,7 @@ const DEBTOR_RISK_LABELS: Record<string, string> = {
   COK_YUKSEK: "Kritik",
 };
 /** Belge ve UYAP çıktısının varsayılan adresi: başkasına ait ya da elverişsiz adresin şehri borçlunun şehri diye yazılmaz (FINAL R04 ADR-3). */
-const debtorCity = (d: any): string => defaultDebtorAddress<any>(d.debtorAddresses)?.city || "-";
+const debtorCity = (d: any): string => limited ? "Kapalı" : defaultDebtorAddress<any>(d.debtorAddresses)?.city || "-";
 
 export interface DebtorExportFilters {
   search?: string;
@@ -60,9 +63,7 @@ export function formatDateTR(value?: Date | string | null): string {
   if (!value) return "-";
   const d = value instanceof Date ? value : new Date(value);
   if (isNaN(d.getTime())) return "-";
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  return `${dd}.${mm}.${d.getFullYear()}`;
+  return turkeyDateText(d);
 }
 
 export function buildShortAddress(
@@ -376,10 +377,10 @@ export class ExportImportService {
       return String(val).trim() || null;
     };
     
-    const parseDate = (val: string | null): Date | null => {
-      if (!val) return null;
-      const date = new Date(val);
-      return isNaN(date.getTime()) ? null : date;
+    // Tarih hücresi Date gelir; metin YYYY-AA-GG olmalıdır (bilgi sayfasında yazar), değilse satır hata olarak bildirilir.
+    const parseDate = (row: ExcelJS.Row, col: number, label: string): Date | null => {
+      const val = row.getCell(col).value;
+      return dayInput(val instanceof Date ? val : getCellValue(row, col), label) ?? null;
     };
     
     const parseBoolean = (val: string | null, defaultVal: boolean = false): boolean => {
@@ -402,7 +403,7 @@ export class ExportImportService {
           lastName: getCellValue(row, 3),
           tckn: getCellValue(row, 4),
           gender: getCellValue(row, 5),
-          birthDate: parseDate(getCellValue(row, 6)),
+          birthDate: parseDate(row, 6, "Doğum tarihi"),
           isForeigner: parseBoolean(getCellValue(row, 7)),
           nationality: getCellValue(row, 8),
           // Kurum bilgileri
@@ -412,7 +413,7 @@ export class ExportImportService {
           companyType: getCellValue(row, 12),
           mersisNo: getCellValue(row, 13),
           ticaretSicilNo: getCellValue(row, 14),
-          foundingDate: parseDate(getCellValue(row, 15)),
+          foundingDate: parseDate(row, 15, "Kuruluş tarihi"),
           // İletişim
           phone: getCellValue(row, 16),
           email: getCellValue(row, 17),
@@ -554,7 +555,7 @@ export class ExportImportService {
    */
   private async getDebtorsForExport(tenantId: string, filters: DebtorExportFilters | undefined, actorUserId: string | undefined, format: "XLSX" | "PDF") {
     const visibleCase = await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    const where: any = { tenantId, ...(visibleCase ? { AND: [writableDebtorWhere(tenantId, visibleCase)] } : {}) };
+    const where: any = { tenantId, ...(visibleCase ? { AND: [await debtorScopeWhere(this.prisma, tenantId, actorUserId, visibleCase)] } : {}) };
     const search = filters?.search?.trim();
     if (search) {
       where.OR = [
@@ -570,6 +571,7 @@ export class ExportImportService {
     if (filters?.type && filters.type !== "ALL") where.type = filters.type;
     if (filters?.riskLevel && filters.riskLevel !== "ALL") where.riskLevel = filters.riskLevel;
     const city = filters?.city?.trim();
+    if (city) refuseClosedSection(); // R06b S26
     if (city) where.debtorAddresses = { some: { city: { contains: city, mode: "insensitive" } } };
 
     const SORT_ALLOWLIST = ["name", "identityNo", "type", "createdAt", "updatedAt"];
@@ -579,8 +581,8 @@ export class ExportImportService {
 
     const rows = await this.prisma.debtor.findMany({
       where,
-      include: { debtorAddresses: addressRows(true), estateHeirs: true },
-      orderBy: { [sortField]: direction },
+      include: { debtorAddresses: limited ? { select: { id: true } } : addressRows(true), estateHeirs: true }, // R06b S26: kısıtlı profilde yalnız adres sayısı
+      orderBy: [{ [sortField]: direction }, { id: "asc" }],
     });
     await this.audit?.logInTransaction(this.prisma, {
       tenantId, action: "DEBTOR_EXPORT", entityType: "DEBTOR", userId: actorUserId,

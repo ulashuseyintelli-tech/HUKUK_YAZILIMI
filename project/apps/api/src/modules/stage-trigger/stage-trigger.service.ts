@@ -1,8 +1,13 @@
-import { Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
+import { DueCanonicalViewUnsafeError } from '@/modules/case/due-canonical-overlay';
+import { ConflictException, Injectable, NotFoundException, BadRequestException, Logger, Inject, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { advanceLimits, sharedAdvanceCeiling } from '../case-balance/advance-sufficiency';
+import { clientSelectionRequired } from '../case-balance/balance-ledger-owner';
+import { readCaseAdvance } from '../case-balance/case-advance-reader';
 import { formatTrAmount } from '../client-statement/client-statement-pdf.document';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CostPackageService } from '@/modules/cost-package/cost-package.service';
-import { CaseBalanceService } from '@/modules/case-balance/case-balance.service';
+import { COST_PACKAGE_PRINCIPAL_BASIS_UNDECIDED, COST_PACKAGE_PRINCIPAL_CONFLICT, COST_PACKAGE_PRINCIPAL_MISSING, COST_PACKAGE_TARIFF_MISSING } from '@/modules/cost-package/cost-package-basis';
 import { ExpenseGateService } from '@/modules/expense-request/expense-gate.service';
 import type { OpeningExpenseNotDetermined, OpeningExpenseRequirement } from '@/modules/expense-request/opening-expense-requirement';
 import { CasePolicyEngine } from '@/modules/policy-engine/case-policy-engine.service';
@@ -40,6 +45,15 @@ export interface TriggerStageResult {
 
 /** UYAP gönderim hazırlığı olayı: açılış masrafı şartına bağlı tek olay (paket UYAP_PRE). */
 const UYAP_SEND_PREPARE_EVENT = 'EVT_UYAP_SEND_CLICKED';
+
+/** Hazırlık yalnız masrafı denetler: gönderim yapmaz, gönderim yetkisi bildirmez. */
+const PREPARED_TITLE = 'Masraf kontrolü tamamlandı';
+const PREPARE_SCOPE_NOTE = 'Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.';
+const SHARED_CASE_PAYER_NOTICE =
+  'Dosyada birden çok müvekkil var; bu masrafı hangi müvekkilin ödeyeceği belirlenmediği için masraf avansı yeterli sayılmadı. ' +
+  'Müvekkillerin kullanılabilir avansını dosyanın avans hareketlerinden kontrol edin.';
+const NO_CLIENT_PAYER_NOTICE =
+  'Bu dosyaya bağlı müvekkil bulunmuyor; masrafı kimin ödeyeceği belirlenemediği için masraf avansı yeterli sayılmadı. Önce dosyanın müvekkilini belirleyin.';
 
 /** Politika motorunun dosya kapalı / arşivde kapıları (masraf kapısından ÖNCE değerlendirilir; gerekçeleri açılış masrafı gerekçesiyle değiştirilmez). */
 const CLOSED_OR_ARCHIVED_GATES: ReadonlySet<string> = new Set(['CASE_CLOSED', 'CASE_ARCHIVED']);
@@ -88,7 +102,6 @@ export class StageTriggerService {
   constructor(
     private prisma: PrismaService,
     private costPackageService: CostPackageService,
-    private caseBalanceService: CaseBalanceService,
     private expenseGateService: ExpenseGateService,
     @Optional() @Inject(CasePolicyEngine) private casePolicyEngine?: CasePolicyEngine,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
@@ -218,7 +231,7 @@ export class StageTriggerService {
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
       include: {
-        debtors: true,
+        debtors: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         client: true,
       },
     });
@@ -313,6 +326,10 @@ export class StageTriggerService {
     };
   }
 
+  private notReady(title: string, reason: string): TriggerStageResult {
+    return { action: 'BLOCKED', blockReason: reason, suggestion: { title, description: reason } };
+  }
+
   /**
    * UYAP'a gönderim hazırlığı
    */
@@ -348,50 +365,96 @@ export class StageTriggerService {
       };
     }
 
-    // Dövizli / karma dosyada paket toplamı HESAPLANAMAZ (peşin harç oranı TL matraha uygulanır): bakiye bu toplamla
+    // Bakiye ile sahiplik tek görüntüden (M-1): arada yazılan avans ya da ödeme yanlış "yetersiz" / "yeterli" kararı doğurmaz.
+    const { account, ownership } = await readCaseAdvance(this.prisma, { tenantId, caseId });
+    // A3 (talimat tercihi 26.12.2026): "hazır" yalnız masrafı ödeyecek TEK müvekkil belli ise denir. Birden çok ödeyenin payını veren
+    // kayıt yoktur; dosya toplamının ya da bir müvekkilin avansının yetmesi ötekinin payını karşılamaz.
+    const [payer] = ownership?.linkedClientIds ?? [];
+    const shared = !!ownership && clientSelectionRequired(ownership);
+    const payerNotice = shared ? SHARED_CASE_PAYER_NOTICE : payer === undefined ? NO_CLIENT_PAYER_NOTICE : null;
+    const payerUnknown = () => this.notReady('Masrafı ödeyecek müvekkil belirsiz', payerNotice!);
+
+    // Dövizli / karma dosyada ve peşin harç matrahı belirlenmemiş borçta paket toplamı HESAPLANAMAZ: bakiye bu toplamla
     // karşılaştırılmaz. Peşin harç bir talepte tutarıyla kayıtlıysa şart mevcut masraf kapısıdır — talep karşılanmış olmalı.
     if (openingRequirement?.status === 'RATE_ITEMS_RECORDED') {
+      if (payerNotice) return payerUnknown();
       return {
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
         suggestion: {
-          title: 'UYAP\'a gönderime hazır',
-          description: 'Kayıtlı açılış masrafı karşılandı. Gönderim yapabilirsiniz.',
+          title: PREPARED_TITLE,
+          description: `Kayıtlı açılış masrafı karşılandı. ${PREPARE_SCOPE_NOTE}`,
           packageCode,
         },
       };
     }
 
-    // Bakiyeyi kontrol et
-    const balance = await this.caseBalanceService.getBalance(tenantId, caseId);
-    
-    // Masraf hesapla
+    // Masraf hesapla. Yılın tarifesi eksikse gerekli avans bilinmez: eksik toplamla karşılaştırılmaz, hazır denmez.
     const computed = await this.costPackageService.computeExpenseRequest(tenantId, {
       caseId,
       packageCode,
       debtorCount: eventParams?.debtorCount || caseData.debtors?.length || 1,
       tebligatCount: eventParams?.tebligatCount || caseData.debtors?.length || 1,
+    }).catch((error: unknown) => {
+      const body = error instanceof ConflictException ? (error.getResponse() as { code?: string; message?: string; tariffReason?: string }) : null;
+      if (body?.code === COST_PACKAGE_PRINCIPAL_MISSING) return { principalMissing: true as const };
+      if (body?.code === COST_PACKAGE_PRINCIPAL_BASIS_UNDECIDED || body?.code === COST_PACKAGE_PRINCIPAL_CONFLICT) return { principalGap: String(body.message) };
+      if (error instanceof DueCanonicalViewUnsafeError) return { unsafeRecords: String(body?.message) };
+      if (body?.code !== COST_PACKAGE_TARIFF_MISSING) throw error;
+      return { tariffReason: body.tariffReason };
     });
+    if ('principalMissing' in computed) {
+      return this.notReady(
+        'Asıl alacak tutarı eksik',
+        "UYAP'a gönderim hazırlığı yapılamaz: dosyada asıl alacak tutarı kayıtlı değil. Peşin harç hesaplanamadığı için avans yeterli sayılmadı. Önce asıl alacak tutarını kaydedin.",
+      );
+    }
+    if ('principalGap' in computed) {
+      return this.notReady(
+        'Peşin harç matrahı belirlenmedi',
+        `UYAP'a gönderim hazırlığı yapılamaz: ${computed.principalGap} Avans yeterli sayılmadı; "Peşin Harç" kalemini içeren talep elle girilerek oluşturulup karşılandığında (ödeme alındı ya da avukat karşıladı) bu engel kalkar.`,
+      );
+    }
+    if ('unsafeRecords' in computed) {
+      return this.notReady('Alacak kayıtları uyuşmuyor', `UYAP'a gönderim hazırlığı yapılamaz: ${computed.unsafeRecords} Peşin harç hesaplanamadığı için avans yeterli sayılmadı.`);
+    }
+    if ('tariffReason' in computed) {
+      return this.notReady(
+        'Masraf tarifesi eksik',
+        `UYAP'a gönderim hazırlığı yapılamaz: ${computed.tariffReason}. Gerekli masraf hesaplanamadığı için avans yeterli sayılmadı. Büronun mali yetkilisi yılın tarifesini onaylamalıdır.`,
+      );
+    }
 
     // Avans kaydı yoksa (okuma artık satır oluşturmaz) kullanılabilir avans yoktur → karşılaştırma ve mesaj bugünkü sıfır bakiyeyle aynı.
-    const availableAdvance = balance.exists ? String(balance.balance) : '0';
+    const required = new Prisma.Decimal(computed.totalSuggested);
+    if (account && account.currency !== 'TRY' && required.gt(0)) {
+      return this.notReady('Avansın para birimi farklı', `Masraf avansı hesabı ${account.currency}; TL masrafla karşılaştırılamadığı için avans yeterli sayılmadı.`);
+    }
+    // Gider yazımıyla aynı hesap (soru 11-B). Ortak dosyada toplam yalnız "hiçbiri mi yetmiyor" sorusunu yanıtlar; hesaplanamıyorsa
+    // "yetmiyor" da denmez, ödeyen belirsiz kalır.
+    const ceiling = account && shared ? sharedAdvanceCeiling(ownership, account) ?? required : null;
+    const limits = account && !payerNotice ? advanceLimits(ownership, payer, account) : null;
+    const availableAdvance = ceiling ?? limits?.available ?? new Prisma.Decimal(account?.balance ?? 0);
     // MESAJ yokluğu "0 TL" diye (gerçek sıfır bakiye gibi) YAZMAZ — owner kararı 5: yokluk sahte sıfır kaydı gibi üretilmez.
-    const availableAdvanceText = balance.exists ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
+    const availableAdvanceText = account ? `${formatTrAmount(availableAdvance)} TL` : 'avans kaydı yok';
 
     const hidden = await totalsHidden();
+    // Ortak dosyada "yetmiyor" da öteki müvekkillerin avansını anlatır: tamamını göremeyen kişi her tutarda aynı nedeni alır (soru 11-B, 17-B).
+    if (hidden && shared && required.gt(0)) return payerUnknown();
 
     // Bakiye yeterliyse hazır
-    if (Number(availableAdvance) >= computed.totalSuggested) {
+    if (availableAdvance.gte(required)) {
+      if (payerNotice && required.gt(0)) return payerUnknown();
       return {
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
         suggestion: {
-          title: 'UYAP\'a gönderime hazır',
+          title: PREPARED_TITLE,
           description: hidden
-            ? `Masraf avansı yönünden engel yok. Gönderim yapabilirsiniz. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
-            : balance.exists
-              ? `Bakiyeniz yeterli (${availableAdvanceText}). Gönderim yapabilirsiniz.`
-              : 'Gerekli avans tutarı yok. Gönderim yapabilirsiniz.',
+            ? `Masraf avansı yönünden engel yok. ${PREPARE_SCOPE_NOTE} ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
+            : required.lte(0)
+              ? `Gerekli avans tutarı yok. ${PREPARE_SCOPE_NOTE}`
+              : `Masraf avansı yeterli (${availableAdvanceText}). ${PREPARE_SCOPE_NOTE}`,
           packageCode,
         },
       };
@@ -402,7 +465,7 @@ export class StageTriggerService {
       action: 'OPEN_EXPENSE_MODAL',
       blockReason: hidden
         ? `Yetersiz bakiye. ${CASE_EXPENSE_TOTALS_HIDDEN_NOTICE}`
-        : `Yetersiz bakiye. Gerekli: ${formatTrAmount(computed.totalSuggested)} TL, Mevcut: ${availableAdvanceText}`,
+        : `Yetersiz bakiye. Gerekli: ${formatTrAmount(computed.totalSuggested)} TL${shared ? '. Dosyada birden çok müvekkil olduğu için dosya toplamı gösterilmiyor.' : `, Mevcut: ${availableAdvanceText}`}`,
       suggestion: {
         title: `${computed.packageName} için masraf gerekiyor`,
         description: `Toplam: ${formatTrAmount(computed.totalSuggested)} TL`,

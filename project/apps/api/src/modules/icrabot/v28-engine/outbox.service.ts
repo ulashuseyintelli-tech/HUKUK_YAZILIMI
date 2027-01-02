@@ -13,8 +13,12 @@
  * - notify_client: Müvekkile bildirim
  */
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { AggregateVersionAllocator } from '../domain-event-ingest';
 import { OutboxScope, outboxScopeWhere } from './outbox-scope';
+import { outboxActorWhere } from './recovery-scope';
+import type { PredefinedOutboxSkip } from './outbox-predefined-skips';
 import {
   getIcrabotOutboxMaxAttempts,
   getIcrabotOutboxRetryBaseMs,
@@ -35,6 +39,19 @@ export interface OutboxStaleRecoveryResult {
   deadCount: number;
   cutoff: Date;
 }
+
+export interface CompletePredefinedSkipParams {
+  actionId: string;
+  caseId: string;
+  tenantId: string;
+  runId: string | null;
+  actionType: string;
+  /** Satırın kaynak olay kimliği (payload.eventId). */
+  eventId: unknown;
+  skip: PredefinedOutboxSkip;
+}
+
+export type PredefinedSkipOutcome = 'COMPLETED' | 'SOURCE_EVENT_NOT_FOUND' | 'CLAIM_LOST';
 
 export interface CreateOutboxActionParams {
   caseId: string;
@@ -71,6 +88,7 @@ export class OutboxService {
   private readonly maxAttempts = getIcrabotOutboxMaxAttempts();
   private readonly retryBaseMs = getIcrabotOutboxRetryBaseMs();
   private readonly staleClaimMs = getIcrabotOutboxStaleClaimMs();
+  private readonly versionAllocator = new AggregateVersionAllocator();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -134,7 +152,7 @@ export class OutboxService {
   async getPendingActions(scope: OutboxScope, limit = 100): Promise<any[]> {
     return (this.prisma as any).icrabotOutboxAction.findMany({
       where: {
-        ...outboxScopeWhere(scope),
+        ...(await outboxActorWhere(this.prisma, scope)),
         status: 'pending',
         OR: [
           { nextRetryAt: null },
@@ -156,7 +174,7 @@ export class OutboxService {
   async getRetryableActions(scope: OutboxScope, limit = 100): Promise<any[]> {
     return (this.prisma as any).icrabotOutboxAction.findMany({
       where: {
-        ...outboxScopeWhere(scope),
+        ...(await outboxActorWhere(this.prisma, scope)),
         status: 'failed',
         nextRetryAt: { lte: new Date() },
         attemptCount: { lt: this.maxAttempts },
@@ -261,6 +279,74 @@ export class OutboxService {
     });
   }
   /**
+   * S40: önceden tanımlı atlamayı gerekçesiyle çizelgeye yazar ve satırı kapatır — ikisi TEK işlemde.
+   *
+   * - Kaynak olay aynı dosyada aynı türle kayıtlı değilse etki kanıtsızdır; hiçbir şey yazılmaz.
+   * - Dosya kilidi altında aynı satırın atlama kaydı aranır; varsa ikincisi yazılmaz (yineleme çoğaltmaz).
+   * - Satır artık işlemde değilse (status `sent` değil) hiçbir şey yazılmaz: CLAIM_LOST.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * /// - ActionHandlerService.dispatch() → işleyicisi olmayan ama kapalı atlama listesinde bulunan olay
+   * /// </remarks>
+   */
+  async completePredefinedSkip(params: CompletePredefinedSkipParams): Promise<PredefinedSkipOutcome> {
+    const { eventId } = params;
+    if (typeof eventId !== 'string' || eventId.length === 0) return 'SOURCE_EVENT_NOT_FOUND';
+    const eventType = params.actionType.slice('EVENT_PUBLISHED:'.length);
+
+    return this.prisma.$transaction(async (tx): Promise<PredefinedSkipOutcome> => {
+      const aggregateVersion = await this.versionAllocator.next(tx, params.caseId);
+      const source = await tx.icrabotTimelineEntry.findFirst({
+        where: { caseId: params.caseId, type: eventType, body: { path: ['header', 'eventId'], equals: eventId } },
+        select: { id: true },
+      });
+      if (!source) return 'SOURCE_EVENT_NOT_FOUND';
+
+      const closed = await tx.icrabotOutboxAction.updateMany({
+        where: { id: params.actionId, status: 'sent' },
+        data: { status: 'done', attemptCount: { increment: 1 }, lastError: Prisma.DbNull, nextRetryAt: null },
+      });
+      if (closed.count !== 1) return 'CLAIM_LOST';
+
+      const existing = await tx.icrabotTimelineEntry.findFirst({
+        where: {
+          caseId: params.caseId,
+          type: 'OUTCOME',
+          AND: [
+            { body: { path: ['action_id'], equals: params.actionId } },
+            { body: { path: ['status'], equals: 'skipped' } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!existing) {
+        await tx.icrabotTimelineEntry.create({
+          data: {
+            caseId: params.caseId,
+            tenantId: params.tenantId,
+            type: 'OUTCOME',
+            title: 'Olay için ayrı işlem gerekmedi',
+            severity: 'info',
+            body: {
+              action_id: params.actionId,
+              action_type: params.actionType,
+              status: 'skipped',
+              event_id: eventId,
+              reason: params.skip.reason,
+              effect_completed_at: params.skip.effectCompletedAt,
+            },
+            runId: params.runId,
+            source: 'system',
+            aggregateVersion,
+          },
+        });
+      }
+      return 'COMPLETED';
+    });
+  }
+
+  /**
    * Action'ı başarısız olarak işaretle (retry için).
    *
    * /// <remarks>
@@ -273,30 +359,46 @@ export class OutboxService {
     error: string,
     retryDelayMs = this.retryBaseMs,
   ): Promise<OutboxFailureMarkResult> {
+    const failure = await this.nextFailureState(actionId, retryDelayMs);
+    await (this.prisma as any).icrabotOutboxAction.update({
+      where: { id: actionId },
+      data: { ...failure, lastError: { error, timestamp: new Date().toISOString() } },
+    });
+    return failure;
+  }
+
+  /**
+   * S40: `markFailed` ile aynı deneme sayımı; yalnız satır hâlâ işlemdeyse (`sent`) yazar. Satır bu arada başka
+   * işçi tarafından kapatılmış ya da geri alınmışsa dokunmaz ve `null` döner.
+   *
+   * /// <remarks>
+   * /// Çağrıldığı yerler:
+   * /// - ActionHandlerService.failPredefinedSkip() → kapalı atlama listesindeki olayın hata yolu
+   * /// </remarks>
+   */
+  async markFailedIfProcessing(
+    actionId: string,
+    error: string,
+    retryDelayMs = this.retryBaseMs,
+  ): Promise<OutboxFailureMarkResult | null> {
+    const failure = await this.nextFailureState(actionId, retryDelayMs);
+    const written = await this.prisma.icrabotOutboxAction.updateMany({
+      where: { id: actionId, status: 'sent', attemptCount: failure.attemptCount - 1 },
+      data: { ...failure, lastError: { error, timestamp: new Date().toISOString() } },
+    });
+    return written.count === 1 ? failure : null;
+  }
+
+  private async nextFailureState(actionId: string, retryDelayMs: number): Promise<OutboxFailureMarkResult> {
     const action = await (this.prisma as any).icrabotOutboxAction.findUnique({
       where: { id: actionId },
     });
-
-    const newAttemptCount = (action?.attemptCount || 0) + 1;
-    const isDead = newAttemptCount >= this.maxAttempts;
-    const nextRetryAt = isDead
-      ? null
-      : new Date(Date.now() + retryDelayMs * Math.pow(2, newAttemptCount - 1));
-
-    await (this.prisma as any).icrabotOutboxAction.update({
-      where: { id: actionId },
-      data: {
-        status: isDead ? 'dead' : 'failed',
-        attemptCount: newAttemptCount,
-        lastError: { error, timestamp: new Date().toISOString() },
-        nextRetryAt,
-      },
-    });
-
+    const attemptCount = (action?.attemptCount || 0) + 1;
+    const isDead = attemptCount >= this.maxAttempts;
     return {
       status: isDead ? 'dead' : 'failed',
-      attemptCount: newAttemptCount,
-      nextRetryAt,
+      attemptCount,
+      nextRetryAt: isDead ? null : new Date(Date.now() + retryDelayMs * Math.pow(2, attemptCount - 1)),
     };
   }
 
@@ -362,7 +464,7 @@ export class OutboxService {
       limit?: number;
     },
   ): Promise<any[]> {
-    const where: any = { ...outboxScopeWhere(scope), caseId };
+    const where: any = { ...(await outboxActorWhere(this.prisma, scope)), caseId };
     if (options?.status) where.status = options.status;
     if (options?.actionType) where.actionType = options.actionType;
 
@@ -385,7 +487,7 @@ export class OutboxService {
   async getStats(scope: OutboxScope): Promise<Record<OutboxStatus, number>> {
     const stats = await (this.prisma as any).icrabotOutboxAction.groupBy({
       by: ['status'],
-      where: outboxScopeWhere(scope),
+      where: await outboxActorWhere(this.prisma, scope),
       _count: true,
     });
 
@@ -409,7 +511,7 @@ export class OutboxService {
    */
   async getDeadLetterQueue(scope: OutboxScope, limit = 100): Promise<any[]> {
     return (this.prisma as any).icrabotOutboxAction.findMany({
-      where: { ...outboxScopeWhere(scope), status: 'dead' },
+      where: { ...(await outboxActorWhere(this.prisma, scope)), status: 'dead' },
       orderBy: { updatedAt: 'desc' },
       take: limit,
     });
@@ -431,7 +533,7 @@ export class OutboxService {
   async retryDeadAction(scope: OutboxScope, actionId: string): Promise<void> {
     const result = await (this.prisma as any).icrabotOutboxAction.updateMany({
       where: {
-        ...outboxScopeWhere(scope),
+        ...(await outboxActorWhere(this.prisma, scope)),
         id: actionId,
         status: 'dead',
       },
@@ -459,7 +561,7 @@ export class OutboxService {
    */
   async getAction(scope: OutboxScope, actionId: string): Promise<OutboxActionResponse | null> {
     const action = await (this.prisma as any).icrabotOutboxAction.findFirst({
-      where: { ...outboxScopeWhere(scope), id: actionId },
+      where: { ...(await outboxActorWhere(this.prisma, scope)), id: actionId },
     });
     return action ? this.toApiFormat(action) : null;
   }

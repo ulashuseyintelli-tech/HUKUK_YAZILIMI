@@ -67,6 +67,7 @@ async function main() {
       issueDate: maturityDate,
       maturityDate: maturityDate,
       presentmentDate: presentmentDate,
+      presentmentDateSource: 'Test kaydı',
       isBounced: true,
       bounceDate: presentmentDate,
       bankName: 'Test Bankası',

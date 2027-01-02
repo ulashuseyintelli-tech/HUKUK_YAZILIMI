@@ -15,6 +15,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiClient } from '@/lib/api/client';
 import { turkeyToday } from "@/lib/turkey-calendar";
+import type { MotorHesabi } from "@/components/finance/MotorHesabiPanel";
 
 // ============================================
 // TYPES
@@ -47,8 +48,9 @@ export interface CheckPenaltySummary {
   kalemler: Array<{
     claimItemId: string;
     tutar: number;
-    tahsilEdilen: number;
-    kalan: number;
+    /** Tahsilatın mahsubu doğrulanamıyorsa ikisi de null; nedeni `mesaj` yazar. */
+    tahsilEdilen: number | null;
+    kalan: number | null;
     paraBirimi: string;
     sorumluBorclular: Array<{ debtorId: string; ad: string }>;
     sorumlulukBelirsiz: boolean;
@@ -57,6 +59,10 @@ export interface CheckPenaltySummary {
 }
 
 export interface CaseCalculationResult {
+  /** Faiz motorunun hesabı; faiz ve borç toplamı buradan gösterilir. Eski sunucu yanıtında bulunmaz. */
+  motorHesabi?: MotorHesabi;
+  /** Bütün faiz dönemleri doğrulanmış oran satırına dayanıyor. Bilgi gelmediyse doğrulanmamış sayılır. */
+  faizOranlariDogrulandi?: boolean;
   // Temel bilgiler
   caseId: string;
   hesapTarihi: string;
@@ -78,29 +84,33 @@ export interface CaseCalculationResult {
   /** K3-L: kalem bazlı sorumlular + durum + ayrı (bakiyeye dahil olmayan) bilgi tahmini. */
   tazminatDurumu?: CheckPenaltySummary;
   komisyon: number;
-  takipOncesiFaiz: number;
-  takipTutari: number;
+  /** null: hesap motoru durdu ya da tek para biriminde gösterilemez (0 değildir); neden `hesaplanamamaNedeni`nde. */
+  takipOncesiFaiz: number | null;
+  takipTutari: number | null;
   
-  // Masraflar
-  basvurmaHarci: number;
-  vekaletHarci: number;
-  pesinHarc: number;
-  dosyaGideri: number;
-  tebligatGideri: number;
-  vekaletPulu: number;
-  icraMasraflari: number;
-  
-  // Harçlar
-  pesinHarcDahilTahsilHarci: number;
-  pesinHarcHaricTahsilHarci: number;
-  
-  // Vekalet ve faiz
-  vekaletUcreti: number;
-  takipSonrasiFaiz: number;
+  // Harç, masraf ve takip vekâlet ücreti (tarifeden). null: hesaplanamadı; neden `tarifeDurumu.nedenler`de.
+  basvurmaHarci: number | null;
+  vekaletHarci: number | null;
+  pesinHarc: number | null;
+  dosyaGideri: number | null;
+  tebligatGideri: number | null;
+  vekaletPulu: number | null;
+  icraMasraflari: number | null;
+  pesinHarcDahilTahsilHarci: number | null;
+  pesinHarcHaricTahsilHarci: number | null;
+  vekaletUcreti: number | null;
+  /** Eski sunucu yanıtında bulunmaz. */
+  tarifeDurumu?: {
+    nedenler: string[];
+    vekaletUcreti: { aciklama: string; kaynak: string; odemeSuresindeTutar: number } | null;
+  };
+
+  takipSonrasiFaiz: number | null;
   
   // Toplamlar
-  toplamBorc: number;
-  sonBorc: number;
+  toplamBorc: number | null;
+  sonBorc: number | null;
+  hesaplanamamaNedeni?: string | null;
   toplamTahsilat: number;
   /** K3-L KP-7: toplamTahsilat (tarih süzgeçsiz) içindeki hesap tarihinden SONRA tarihli kısım — sunucu hesabı, bilgi */
   hesapTarihindenSonrakiTahsilat?: number;
@@ -126,8 +136,10 @@ export interface CaseCalculationResult {
    * hesap tarihi kapsamlı. Legacy yanıtta YOK (legacy panel "Tahsilat Düşümü" satırını gösterir).
    */
   tahsilatGosterimi?: TahsilatGosterimi;
-  kalanBorc: number;
-  kalanAnapara: number;
+  /** false: tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç ve kalan anapara null gelir (soru 19-A). */
+  tahsilatAyrimiDogrulandi?: boolean;
+  kalanBorc: number | null;
+  kalanAnapara: number | null;
   
   // Detaylar
   mahsupDetaylari: MahsupDetay[];
@@ -140,7 +152,7 @@ export interface CaseCalculationResult {
   tahsilOranlari: Array<{
     oran: number;
     label: string;
-    tutar: number;
+    tutar: number | null;
   }>;
 }
 

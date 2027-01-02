@@ -23,6 +23,7 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { StageTriggerModule } from '../../stage-trigger/stage-trigger.module';
 import { ExpenseRequestService } from '../expense-request.service';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F02-B dilim 2 — masraf talebi LİSTE (GET /expense-requests) görünüm kapsamı (istatistik ucu FINAL R03 F07 EK-6 ile kaldırıldı).
@@ -113,6 +114,7 @@ describeWithDisposableDb('F02-B dilim 2 — masraf liste/istatistik görünüm k
     for (const k of ['lawyer', 'staff', 'staffNoView', 'creator', 'approver', 'allow', 'allowDeny', 'nobody'] as const) u[k] = await mkUser(k);
 
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'EVS müvekkil', displayName: 'EVS müvekkil' } })).id;
+    for (const actor of Object.values(u)) await grantClientFinance(prisma, tenantId, actor, clientId); // Soru 17 (B): ölçülen süzgeç yalnız masraf görünüm kapsamıdır
     for (const k of ['c1', 'c2', 'c3'] as const) {
       c[k] = (await prisma.case.create({ data: { tenantId, fileNumber: `CI-EVS-${k}-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
     }
@@ -174,9 +176,9 @@ describeWithDisposableDb('F02-B dilim 2 — masraf liste/istatistik görünüm k
       expect(await list(u.nobody)).toEqual(ALL());
     });
 
-    it('izin servisi/aktör olmadan da bayrak kapalıyken servis büro genelini döner (mevcut çağıranlar kırılmaz)', async () => {
+    it('bayrak kapalıyken de aktörsüz servis çağrısı talep dönmez: mali izin aktör ister (owner kararı 27.12.2026, soru 17-B)', async () => {
       const rows = await service.findAll(tenantId, {});
-      expect(rows.map((r) => r.id).sort()).toEqual(ALL());
+      expect(rows).toEqual([]);
     });
   });
 

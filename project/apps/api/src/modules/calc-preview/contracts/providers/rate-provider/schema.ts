@@ -7,7 +7,7 @@
  * @see contracts/README.md
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 
 // ============================================================================
 // RATE ENTRY SCHEMA

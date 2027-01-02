@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { KAPI } from './uyap-ic-veri';
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
@@ -68,12 +69,13 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
     client.b1 = (await db.client.create({ data: { tenantId: w.tB, type: "COMPANY", companyName: partyName("b1"), displayName: partyName("b1") } as never })).id;
     await db.caseClient.create({ data: { caseId: w.c.b1, clientId: client.b1 } });
 
-    // XML üretimi aktif borçlu + faizsiz alacak kalemi ister: iki dosya da AYNI kurulumla (gizli dosya da üretilebilir durumda).
+    // XML üretimi aktif borçlu + alacak kalemi ister; faiz istenmeyen masraf kalemi S19 farkına takılmaz: iki dosya da AYNI kurulumla (gizli dosya da üretilebilir durumda).
     for (const k of ["c4", "c6"] as const) {
       const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: "COMPANY", name: `UYAP-BORCLU-${k}-${w.suffix}` } as never });
       debtorRow[k] = (await db.caseDebtor.create({ data: { caseId: w.c[k], debtorId: debtor.id, role: "ASIL_BORCLU" } as never })).id;
+      await db.case.update({ where: { id: w.c[k] }, data: { startDate: new Date("2026-01-05") } });
       await db.claimItem.create({
-        data: { tenantId: w.tA, caseId: w.c[k], itemType: "PRINCIPAL", originalAmount: 100, demandedAmount: 100, amount: 100, currency: "TRY", interestAccrualStatus: "NO_INTEREST" } as never,
+        data: { tenantId: w.tA, caseId: w.c[k], itemType: "EXPENSE", originalAmount: 100, demandedAmount: 100, amount: 100, currency: "TRY", interestAccrualStatus: "NO_INTEREST" } as never,
       });
     }
     const mkTebligat = async (k: "c4" | "c6" | "b1") => {
@@ -159,16 +161,18 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
     audits: await db.auditLog.count({ where: { entityId: caseId } }),
   });
   const statsOf = async (tenantId: string, where: object) => {
-    const count = (status?: string) => db.uyapRequestLog.count({ where: { tenantId, ...where, ...(status ? { status } : {}) } as never });
-    return { total: await count(), pending: await count("PENDING"), success: await count("SUCCESS"), failed: await count("FAILED") };
+    // Yerel simülasyon başarı, yapılmamış sorgu başarısızlık sayılmaz; kural satırlardan bağımsız yeniden hesaplanır.
+    const rows = await db.uyapRequestLog.findMany({ where: { tenantId, ...where }, select: { status: true, errorMessage: true, responseData: true } });
+    const count = (status: string) => rows.filter((r) => r.status === status && !(r.responseData as any)?.data?.simulated && !r.errorMessage?.includes("UYAP bağlantısı kurulu değil")).length;
+    return { total: rows.length, pending: count("PENDING"), success: count("SUCCESS"), failed: count("FAILED") };
   };
 
   describe("bayrak KAPALI (varsayılan) — bugünkü davranış (karakterizasyon)", () => {
     beforeAll(() => flag.off());
 
-    it("ilişkisiz kişi C6'nın XML'ini, durumunu ve vekâlet özetini okur (kapı yok)", async () => {
+    it("ilişkisiz kişi C6'nın XML ucuna, durumuna ve vekâlet özetine ulaşır (kapsam kapısı yok)", async () => {
       const xml = await http.get(w.u.nobody, `/uyap/xml/case/${w.c.c6}`);
-      expect([xml.status, String(xml.body.xml).includes(partyName("c6"))]).toEqual([200, true]);
+      expect([xml.status, xml.body.code]).toEqual([400, KAPI]); // kapsam 404'ü değil; UYAP dosyası kimseye verilmez
       expect((await http.get(w.u.nobody, `/uyap/case/${w.c.c6}/status`)).body.data.localStatus).not.toBe("UNKNOWN");
       expect((await http.get(w.u.nobody, `/uyap/poa/validate/case/${w.c.c6}`)).status).toBe(200);
       expect((await http.get(w.u.nobody, `/uyap/poa/validate?clientId=${client.c6}&lawyerId=${w.lawyer.link}`)).body.isValid).toBe(true);
@@ -213,11 +217,11 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
       expect(await db.uyapRequestLog.count({ where: { caseId: "test-case" } })).toBe(0);
     });
 
-    it("okuma: görünen dosyanın XML'i, indirmesi ve durumu bugünkü içerikle gelir", async () => {
+    it("okuma: görünen dosyada kapsam geçer; XML ve indirme UYAP dosyası verilmediğini söyler, durum gelir", async () => {
       const xml = await http.get(w.u.link, `/uyap/xml/case/${w.c.c4}`);
-      expect([xml.status, String(xml.body.xml).includes(partyName("c4"))]).toEqual([200, true]);
+      expect([xml.status, xml.body.code]).toEqual([400, KAPI]);
       const file = await http.get(w.u.link, `/uyap/xml/case/${w.c.c4}/download`);
-      expect([file.status, String(file.headers["content-disposition"]).startsWith("attachment")]).toEqual([200, true]);
+      expect([file.status, file.body.code, file.headers["content-disposition"]]).toEqual([400, KAPI, undefined]);
       expect((await http.get(w.u.link, `/uyap/case/${w.c.c4}/status`)).body.data.localStatus).not.toBe("UNKNOWN");
     });
 
@@ -244,7 +248,7 @@ describeDb("K-EK-09 — UYAP uçları dosya görünüm kapsamı (gerçek HTTP + 
         for (const id of [w.c.c4, w.c.c6, w.missing]) {
           const res = await call.run(w.u.viewer, id);
           if (call.viewerWrite) expect([call.name, res.status, res.body.code]).toEqual([call.name, 403, "VIEWER_WRITE_DENIED"]);
-          else if (id === w.c.c4) expect([call.name, res.status < 300]).toEqual([call.name, true]);
+          else if (id === w.c.c4) expect([call.name, call.name.startsWith("GET xml/") ? res.body.code === KAPI : res.status < 300]).toEqual([call.name, true]);
           else expectHiddenResponse(res, CASE_NOT_FOUND, [w.c.c6]);
         }
       }

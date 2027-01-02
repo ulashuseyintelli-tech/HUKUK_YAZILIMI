@@ -195,7 +195,7 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
               accent="text-slate-800"
               label="Masraf/Avans Bakiyesi"
               value={hasNoAdvanceAccount(s.caseScopedContext) ? '—' : M(s.caseScopedContext.advanceBalance)}
-              note={hasNoAdvanceAccount(s.caseScopedContext) ? noAdvanceAccountText(cur) : undefined}
+              note={hasNoAdvanceAccount(s.caseScopedContext) ? noAdvanceAccountText(cur) : s.caseScopedContext.advanceNote}
             />
           </div>
           {s.needsReview && (
@@ -232,7 +232,8 @@ export function ClientCariView({ clientId, currency = 'TRY', nativeSummary = fal
           footer={
             <p className="text-[11px] text-gray-400">
               Soldaki sütunlar (Müv. Borç/Ödenen/Masraf) müvekkile özgüdür; sağdaki (Borçlu Tahsilatı/Dağıtım
-              Bekleyen/Masraf-Avans) dosya genelidir ve çoklu alacaklıda müvekkile atfedilmez.
+              Bekleyen/Masraf-Avans) dosya genelidir ve çoklu alacaklıda müvekkile atfedilmez. Ortak dosyada
+              Masraf-Avans sütunu yalnız bu müvekkilin avansını gösterir.
             </p>
           }
         >

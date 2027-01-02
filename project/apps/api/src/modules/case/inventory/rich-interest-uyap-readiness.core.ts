@@ -126,7 +126,6 @@ export const ACTIVE_UYAP_EXPORTER_MODELS = [
     ],
     ambiguousLegacyMappings: [
       'TEMERRUT -> LEGAL_3095',
-      'TICARI -> TTK_1530',
       'BANKA_MEVDUAT/KAMU_BANKASI -> currency-and-term-specific rich code unknown',
     ],
     silentFallbackCode: 'FAIZT00003',
@@ -210,7 +209,7 @@ const NUMERIC_LEGACY_MAPPING: Record<string, { code: string; semantic: string }>
 
 const FAIZT_LEGACY_MAPPING: Record<string, { code: string; semantic: string }> = {
   YASAL: { code: 'FAIZT00002', semantic: 'LEGAL_3095' },
-  TICARI: { code: 'FAIZT00017', semantic: 'TTK_1530' },
+  TICARI: { code: 'FAIZT00007', semantic: 'COMMERCIAL_AVANS_3095_2_2' },
   AVANS: { code: 'FAIZT00007', semantic: 'COMMERCIAL_AVANS_3095_2_2' },
   TEMERRUT: { code: 'FAIZT00002', semantic: 'LEGAL_3095' },
   BANKA_MEVDUAT: { code: 'FAIZT00011', semantic: 'MEVDUAT_TL_BANKALARCA_SHORT' },
@@ -219,6 +218,7 @@ const FAIZT_LEGACY_MAPPING: Record<string, { code: string; semantic: string }> =
   KREDI_KARTI_GECIKME: { code: 'FAIZT00021', semantic: 'CREDIT_CARD_DEFAULT_TRY' },
   REESKONT: { code: 'FAIZT00001', semantic: 'REESKONT' },
   OZEL: { code: 'FAIZT00003', semantic: 'OTHER' },
+  TTK_1530: { code: 'FAIZT00017', semantic: 'TTK_1530' },
 };
 
 function emptyCounts<T extends string>(values: readonly T[]): Record<T, number> {

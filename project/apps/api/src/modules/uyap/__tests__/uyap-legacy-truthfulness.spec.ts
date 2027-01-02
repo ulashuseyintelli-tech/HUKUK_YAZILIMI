@@ -1,14 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { UyapController } from '../uyap.controller';
-import { UyapXmlService, UYAP_ROL_TURLERI } from '../uyap-xml.service';
+import { UyapXmlService } from '../uyap-xml.service';
 import type { PrismaService } from '../../../prisma/prisma.service';
 
 /**
  * DBP-P2-UYAP-CONTRACT-A-P01 — LEGACY SURFACE TRUTHFULNESS CONTAINMENT (F1–F5).
  *
- * Bu suite, legacy Contract A yüzeyinin (üretilen XML DEĞİŞMEDEN) resmî UYAP uyumluluğu ve
+ * Bu suite, legacy Contract A yüzeyinin resmî UYAP uyumluluğu ve
  * gerçek iletim konusunda yanlış güvence ÜRETMEDİĞİNİ kilitler. Kapsam: yalnız response
  * metadata / validation semantics / STUB response / label / yorum / dead-code temizliği.
  */
@@ -146,9 +146,10 @@ describe('P01 F4 — yanlış-authority yorum/iddiaları kaldırıldı', () => {
 });
 
 describe('P01 F5 — duplicate role-table export guard', () => {
-  it('uyap-codes.ts artık UYAP_ROL_TURLERI export ETMEZ (tek runtime tablo: uyap-xml.service.ts)', () => {
-    const c = readSvc('uyap-codes.ts');
-    expect(c).not.toContain('export const UYAP_ROL_TURLERI');
+  it('eski rol / mahiyet / faiz tabloları kaldırıldı; kod listesi tek dosyadadır (karar 27.12.2026)', () => {
+    expect(existsSync(resolve(SVC_DIR, 'uyap-codes.ts'))).toBe(false);
+    for (const file of ['uyap-faiz-turleri.ts', 'uyap-mahiyet-kodlari.ts']) expect(existsSync(resolve(SVC_DIR, '../../config', file))).toBe(false);
+    for (const table of ['UYAP_ROL_TURLERI', 'UYAP_MAHIYET_KODLARI', 'UYAP_PARA_BIRIMLERI', "'1007'"]) expect(readSvc('uyap-xml.service.ts')).not.toContain(table);
   });
 });
 
@@ -169,52 +170,14 @@ describe('P01 F7 — frontend truthful-label regression', () => {
   });
 });
 
-describe('P01 F9 — generated legacy XML shape/role-code regression equality', () => {
-  const service = new UyapXmlService({} as unknown as PrismaService);
-
-  it('aktif rol tablosu 10-kod (1..10) DEĞİŞMEDİ; resmî 21-71 kodları eklenmedi', () => {
-    expect(UYAP_ROL_TURLERI.ALACAKLI.kod).toBe('1');
-    expect(UYAP_ROL_TURLERI.BORCLU.kod).toBe('2');
-    expect(UYAP_ROL_TURLERI.MIRASCI.kod).toBe('5');
-    expect(UYAP_ROL_TURLERI.LEHTAR.kod).toBe('9');
-    expect(UYAP_ROL_TURLERI.MUHATAP.kod).toBe('10');
-    const kodlar = Object.values(UYAP_ROL_TURLERI).map((r) => r.kod);
-    expect(kodlar).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
-  });
-
-  it('generateExchangeXml çıktısının şekli DEĞİŞMEDİ (DOCTYPE + rolTur attribute + kod korunur)', () => {
-    const xml = service.generateExchangeXml({
-      dosyaTipi: '1',
-      takipTuru: '1',
-      takipYolu: '1',
-      takipSekli: '1',
-      mahiyetKodu: '1007',
-      birimKodu: '1',
-      takipTarihi: '2026-01-01',
-      paraBirimi: 'TL',
-      taraflar: [
-        {
-          rolTur: UYAP_ROL_TURLERI.BORCLU.kod,
-          kisiKurumTipi: '1',
-          kisi: { ad: 'AD', soyad: 'SOYAD' },
-        },
-      ],
-      alacakKalemleri: [
-        { siraNo: 1, aciklama: 'Asıl Alacak', tutar: 1000, paraBirimi: 'TL' },
-      ],
-    });
-
-    // Shape invariants (builder'a dokunulmadı):
-    expect(xml).toContain('<!DOCTYPE exchangeData SYSTEM "exchange.dtd">');
-    expect(xml).toContain('<exchangeData>');
-    // rolTur hâlâ taraf ATTRIBUTE'u ve kod hâlâ 10-kodlu ('2' = BORCLU)
-    expect(xml).toContain('rolTur="2"');
-    expect(xml).toContain('<alacakKalemi');
+describe('P01 F9 — eski biçimli XML üretilmez', () => {
+  it('servis eski yerel zarfı ve 1..10 rol kodlarını yazan yöntemleri taşımaz', () => {
+    for (const method of ['generateExchangeXml', 'generateXml', 'mapDebtorRoleToUyapKod']) expect(method in UyapXmlService.prototype).toBe(false);
   });
 });
 
 describe('P01 F10 — no schema/migration/official-builder assertion', () => {
-  it('uyap-xml.service.ts hâlâ legacy builder (official builder / resmî rolID 21-71 eklenmedi)', () => {
+  it('uyap-xml.service.ts official builder içermez (official builder / resmî rolID 21-71 eklenmedi)', () => {
     const s = readSvc('uyap-xml.service.ts');
     expect(s).not.toContain('OfficialExchangeBuilder');
     expect(s).not.toContain("rolID");

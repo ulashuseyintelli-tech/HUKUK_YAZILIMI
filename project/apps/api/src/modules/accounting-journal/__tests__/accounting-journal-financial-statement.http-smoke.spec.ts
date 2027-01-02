@@ -6,6 +6,8 @@ import { PassportModule } from '@nestjs/passport';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseViewScopeGuard } from '../../case/case-view-scope.guard';
@@ -45,6 +47,22 @@ const users: Record<string, TestUser> = {
     email: 'user@example.test',
     role: 'USER',
     isActive: true,
+  },
+};
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-auth', views: { admin: ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
+/** Öteki büronun kullanıcısı yalnız kendi bürosunda izinlidir; istek hangi büroyla yapılırsa o büronun satırları okunur. */
+const userGrants = fakeFinanceGrants({ tenantId: 'tenant-user', views: { 'non-admin': ['client-1'] } });
+const prisma = {
+  ...financeDb,
+  permissionGrant: {
+    findMany: async (args: { where: Record<string, unknown> }) => [...(await financeDb.permissionGrant.findMany(args)), ...(await userGrants.findMany(args))],
   },
 };
 
@@ -164,6 +182,7 @@ describe('AccountingJournalFinancialStatementController HTTP smoke', () => {
           },
         },
         { provide: AccountingJournalFinancialStatementProjectionService, useValue: service },
+        { provide: PrismaService, useValue: prisma },
       ],
     }).compile();
 

@@ -1,9 +1,10 @@
-import { ForbiddenException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { ForbiddenException, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
-import { EXPENSE_VIEW_ALL_KEY, expenseViewWhereFor, isExpenseViewScopeEnabled } from "../expense-request/expense-view-scope";
+import { EXPENSE_VIEW_SCOPE_UNRESOLVED, expenseFlagScopeWhere, resolveExpenseViewWhere } from "../expense-request/expense-view-scope";
+import { assertClientFinanceVisible } from "../work-scope-permission/client-finance-scope";
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
-import { CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
+import { assertCaseInViewScope, CASE_VIEW_ALL_KEY, caseViewWhereFor, isCaseViewScopeEnabled } from "./case-view-scope";
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -47,14 +48,15 @@ export class CaseViewScopeService {
   /**
    * Y-4 — dosya satırına GÖMÜLEN masraf bilgisinin (son talep, durum, toplamlar) talep süzgeci. Dosyayı görebilmek masraf
    * taleplerini görme izni ÜRETMEZ: kural, bayrak ve anahtar masraf listesinin aynısıdır (`expense-view-scope.ts`), dosya
-   * görünüm bayrağından bağımsızdır. Bayrak kapalı → null (ek sorgu yok); açık → ALLOW için null (büro geneli), DENY / NONE
-   * için varsayılan masraf kapsamı; aktör / kiracı / izin servisi yoksa 403 (fail-closed).
+   * görünüm bayrağından bağımsızdır; müvekkil bazında mali izin (soru 17) süzgeci de buradan gelir.
    */
-  async expenseScopeWhere(tenantId: string, actorUserId?: string | null): Promise<Prisma.ExpenseRequestWhereInput | null> {
-    if (!isExpenseViewScopeEnabled()) return null;
-    if (!tenantId || !actorUserId || !this.workScope) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
-    const resolution = await this.workScope.resolve(this.prisma, tenantId, actorUserId, EXPENSE_VIEW_ALL_KEY);
-    return expenseViewWhereFor(resolution, tenantId, actorUserId);
+  async expenseScopeWhere(tenantId: string, actorUserId?: string | null, db: Db = this.prisma): Promise<Prisma.ExpenseRequestWhereInput | null> {
+    return resolveExpenseViewWhere(db, this.workScope as never, tenantId, actorUserId);
+  }
+
+  /** Yalnız masraf görünüm bayrağının süzgeci; müvekkil mali iznini ayrıca arayan okuma için (`expense-visibility.ts`). */
+  async expenseFlagScope(tenantId: string, actorUserId?: string | null, db: Db = this.prisma): Promise<Prisma.ExpenseRequestWhereInput | null> {
+    return expenseFlagScopeWhere(db, this.workScope as never, tenantId, actorUserId);
   }
 
   /**
@@ -73,14 +75,7 @@ export class CaseViewScopeService {
    * (kapsam dışı ya da yok) 404 — dosya içeriği, önizleme ya da indirme üretilmeden ÖNCE.
    */
   async assertCaseVisible(tenantId: string, actorUserId: string | null | undefined, caseId: unknown): Promise<void> {
-    if (!isCaseViewScopeEnabled()) return;
-    const scope = await this.scopeWhere(tenantId, actorUserId);
-    if (typeof caseId !== "string" || !caseId) throw new NotFoundException("Dosya bulunamadı");
-    const found = await this.prisma.case.findFirst({
-      where: { id: caseId, tenantId, ...(scope ? { AND: [scope] } : {}) },
-      select: { id: true },
-    });
-    if (!found) throw new NotFoundException("Dosya bulunamadı");
+    await assertCaseInViewScope(this.prisma, this.workScope as never, tenantId, actorUserId, caseId);
   }
 
   /**
@@ -88,12 +83,17 @@ export class CaseViewScopeService {
    * aktör müvekkilin (kiracıdaki) dosyalarından birini bile göremiyorsa 403. Kısmi toplam dönmez; hangi dosyanın gizli olduğu
    * ya da kaç dosya olduğu söylenmez. Bayrak kapalı / büro geneli izin → geçer. Müvekkil yoksa ya da başka kiracıdaysa dosyası
    * da yoktur → geçer; handler kendi "bulunamadı" yanıtını verir. Bu kapı mevcut mali işlem yetkilerinin YERİNE GEÇMEZ.
+   * Müvekkil mali izni (soru 17-B) dosyalardan ve istek gövdesinden ÖNCE sorulur: izinsiz kişi var olan, başka bürodaki ve olmayan
+   * müvekkilde aynı reddi alır; toplam reddi yalnız izinli kişiye döner.
+   *
+   * <remarks>Çağrıldığı yerler: ClientTotalViewScopeGuard; ClientAccountingController.movements; ClientStatementController.assertStatementVisible; assertJournalReportFilterScope</remarks>
    */
   async assertAllClientCasesVisible(tenantId: string, actorUserId: string | null | undefined, clientId: unknown): Promise<void> {
     if (!isCaseViewScopeEnabled()) return;
     const scope = await this.scopeWhere(tenantId, actorUserId);
     if (!scope) return;
     if (typeof clientId !== "string" || !clientId) throw new ForbiddenException(CLIENT_TOTAL_SCOPE_DENIED);
+    await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { clientIds: [clientId] });
     const hidden = await this.prisma.case.findFirst({
       where: { tenantId, caseClients: { some: { clientId } }, NOT: scope },
       select: { id: true },
@@ -174,6 +174,11 @@ export class CaseViewScopeService {
     const distinct = [...new Set(caseIds as string[])];
     const visible = await this.prisma.case.count({ where: { id: { in: distinct }, tenantId, ...(scope ? { AND: [scope] } : {}) } });
     return visible === distinct.length;
+  }
+
+  /** Soru 17 (B): büronun bütün müvekkillerinin mali izni yoksa 403. Caller: CaseObjectViewScopeGuard (mali uçta bulunamayan kayıt). */
+  assertOfficeFinanceVisible(tenantId: string, actorUserId: string | null | undefined): Promise<void> {
+    return assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { office: true });
   }
 
   private async offsetCaseIds(tenantId: string, id: string): Promise<Array<string | null>> {
@@ -270,12 +275,6 @@ export const CLIENT_TOTAL_SCOPE_DENIED = {
   message: "Bu müvekkilin tüm dosyalarını görme yetkiniz olmadığı için müvekkil düzeyi mali belge gösterilemiyor",
 } as const;
 
-/** Y-4: masraf listesinin fail-closed gövdesiyle aynı. */
-const EXPENSE_VIEW_SCOPE_UNRESOLVED = {
-  code: "EXPENSE_VIEW_SCOPE_UNRESOLVED",
-  message: "Masraf görünüm kapsamı çözümlenemedi",
-} as const;
-
 /** P3-D3b-2: kendi kimliğiyle okunan, dosyaya bağlı nesne türleri (yeni kural değildir; dosya bu satırlardan çözülür). */
 export type CaseScopedObjectKind =
   | "caseCollateral"
@@ -317,15 +316,15 @@ export function requireCaseViewScope(service: CaseViewScopeService | undefined):
 }
 
 /**
- * Y-4 — `requireCaseViewScope`'un masraf karşılığı: masraf bayrağı kapalı → null (ek sorgu yok); bayrak açık + kapsam servisi
+ * Y-4 — `requireCaseViewScope`'un masraf karşılığı: müvekkil mali izni her zaman aranır; kapsam servisi
  * enjekte edilmemiş → 403. Dosya satırı döndüren iki okuma (GET /cases, GET /clients/:clientId/cases) aynı süzgeci bununla alır.
  */
 export async function embeddedExpenseScope(
   service: CaseViewScopeService | undefined,
   tenantId: string,
   actorUserId: string | null | undefined,
+  db?: Db,
 ): Promise<Prisma.ExpenseRequestWhereInput | null> {
-  if (!isExpenseViewScopeEnabled()) return null;
   if (!service) throw new ForbiddenException(EXPENSE_VIEW_SCOPE_UNRESOLVED);
-  return service.expenseScopeWhere(tenantId, actorUserId);
+  return service.expenseScopeWhere(tenantId, actorUserId, db);
 }

@@ -5,6 +5,9 @@ import { lockWork } from "../office-lifecycle/lifecycle-locks";
 import { assertCardOfficeInTx, lockManagerScopeInTx, assertManagerContinuityInTx } from '../person-availability/manager-continuity';
 import { Injectable, Optional, NotFoundException, ConflictException, ForbiddenException, BadRequestException } from "@nestjs/common";
 import { randomUUID } from 'node:crypto';
+import {
+  assertApprovalIdentityManageable, assertFinanceAccountManageable, recordApprovalIdentityReplacedInTx, LAWYER_AUTHORITY_FIELDS,
+} from '../work-scope-permission/finance-authority-protection';
 import { revokePersonAccessInTx } from '../person-availability/revoke-person-access';
 import { runDeparture } from '../office-lifecycle/departure-transaction';
 import { assertLegacyWorkClearedInTx } from '../office-lifecycle/legacy-deactivation';
@@ -606,8 +609,15 @@ export class LawyerService {
       }
       throw error;
     });
-    const lawyer = needsPrivilegeAudit || tcknChanged || barChanged || revokeFor
+    // S39 (owner 31.12.2026): mali yetkilinin yetki alanlarını yalnız mali yetki sahibi değiştirir; değişmeyen alan ret nedeni değildir.
+    const written = writeData as Record<string, unknown>;
+    const stored = existing as Record<string, unknown>;
+    const authorityChanged = !!existing.userId && LAWYER_AUTHORITY_FIELDS.some((key) =>
+      written[key] !== undefined && canonicalJson(data[key] || null) !== canonicalJson(stored[key] || null));
+    const lawyer = needsPrivilegeAudit || tcknChanged || barChanged || revokeFor || authorityChanged
       ? await this.prisma.$transaction(async (tx) => {
+          if (authorityChanged) await assertFinanceAccountManageable(tx, tenantId, actor?.userId, existing.userId);
+          if (tcknChanged) await assertApprovalIdentityManageable(tx, tenantId, actor?.userId, existing.userId, existing.tckn, mergedTckn);
           const demoting = existing.lawyerRank === "PARTNER" && privilegedChangedFields.includes("lawyerRank");
           if (demoting) await lockManagerScopeInTx(tx, tenantId);
           if (tcknChanged || barChanged || revokeFor) {
@@ -649,6 +659,14 @@ export class LawyerService {
               AND "revokedAt" IS NULL AND ("delegateUserId" = ${revokeFor} OR "delegatorUserId" = ${revokeFor})
               ORDER BY "id" FOR UPDATE`;
             await revokeApprovalDelegationsInTx(tx, tenantId, revokeFor, actor.userId);
+          }
+          if (tcknChanged) await recordApprovalIdentityReplacedInTx(this.audit, tx, tenantId, actor?.userId, existing.userId, existing.tckn, mergedTckn);
+          // Kart kimliğinin her gerçek değişikliği iz bırakır; eski ve yeni değer ize yazılmaz. İz yazılamazsa kart da değişmez.
+          if (tcknChanged && (mergedTckn || null) !== (existing.tckn || null)) {
+            await this.audit.logInTransaction(tx, {
+              tenantId, action: "LAWYER_IDENTITY_CHANGED", entityType: "LAWYER", entityId: id, userId: actor?.userId, actorType: "USER",
+              metadata: { changedFields: ["tckn"] },
+            });
           }
           // K1-4b: delegation kaydi MEVCUT eylem ve MEVCUT metadata bicimiyle, TEK kez yazilir (ham PII yok, from/to bool).
           if (delegationChange) {

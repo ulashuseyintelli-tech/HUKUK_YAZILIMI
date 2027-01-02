@@ -22,6 +22,10 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { CostPackageModule } from '../cost-package.module';
 import { CostPackageService } from '../cost-package.service';
+import { TariffService } from '../../tariff/tariff.service';
+import { useTariff2026 } from '../../tariff/__tests__/tariff-2026.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
 
 /**
  * Masraf paketi önerisi (POST /cost-packages/compute) — dövizli dosyada oranlı kalem. GERÇEK HTTP + disposable PostgreSQL.
@@ -38,6 +42,7 @@ import { CostPackageService } from '../cost-package.service';
  *
  * KAPSAM DIŞI (owner kararı): dövizli takipte oranlı kalemin hangi tutar ve kur üzerinden hesaplanacağı.
  */
+useTariff2026();
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) {
   throw new Error('COST-PACKAGE-COMPUTE-FX-BASIS DB gate blocked: CI requires an approved TEST_DATABASE_URL.');
@@ -66,22 +71,28 @@ const REASON = 'COST_PACKAGE_FX_BASIS_POLICY_MISSING';
 const OPENING_PACKAGE_NAME = 'UYAP Öncesi / Takip Açılış Masrafları';
 const PESIN_HARC_MISSING = { itemCode: 'PESIN_HARC', label: 'Peşin Harç', isEditable: true, sortOrder: 3 };
 
+/** Resmî kalem yılın tarifesindendir (KAYNAK-2027 A1); pakette kayıtlı 2025 tutarları (615,40 / 87,50 / 15 / 138) önerilmez. */
+const FROM_TARIFF = { source: 'YIL_TARIFESI' };
+
 /** Matrahtan bağımsız (sabit / adet bazlı) açılış paketi kalemleri — her para biriminde AYNI. */
 const fixedOpeningItems = (debtorCount = 1) => [
-  { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4, isEditable: false, sortOrder: 1 },
-  { itemCode: 'VEKALET_HARCI', label: 'Vekalet Harcı', suggestedAmount: 87.5, finalAmount: 87.5, isEditable: false, sortOrder: 2 },
+  { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 732, finalAmount: 732, isEditable: false, calcParams: FROM_TARIFF, sortOrder: 1 },
+  { itemCode: 'VEKALET_HARCI', label: 'Vekalet Harcı', suggestedAmount: 104, finalAmount: 104, isEditable: false, calcParams: FROM_TARIFF, sortOrder: 2 },
   { itemCode: 'DOSYA_GIDERI', label: 'Dosya Gideri', suggestedAmount: 2, finalAmount: 2, isEditable: false, sortOrder: 4 },
   {
     itemCode: 'TEBLIGAT_GIDERI',
     label: 'Tebligat Gideri',
-    suggestedAmount: 15 * debtorCount,
-    finalAmount: 15 * debtorCount,
+    suggestedAmount: 300 * debtorCount,
+    finalAmount: 300 * debtorCount,
     isEditable: true,
-    calcParams: { unitAmount: 15, multiplier: 'debtorCount', multiplierValue: debtorCount },
+    calcParams: FROM_TARIFF,
     sortOrder: 5,
   },
-  { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 138, finalAmount: 138, isEditable: false, sortOrder: 6 },
+  { itemCode: 'VEKALET_PULU', label: 'Vekalet Pulu', suggestedAmount: 164, finalAmount: 164, isEditable: false, calcParams: FROM_TARIFF, sortOrder: 6 },
 ];
+
+/** Pakette kayıtlı büro tahmini yıl tarifesinden gelmez: hangi yıla ait olduğu bilinmediği söylenir. */
+const DOSYA_GIDERI_NOTICES = { notices: [{ code: 'AMOUNT_YEAR_UNKNOWN', itemCodes: ['DOSYA_GIDERI'], message: 'Dosya Gideri: tutar yılın tarifesinden değil, paketteki kayıttan gelir; hangi yıla ait olduğu bilinmiyor. Kaydetmeden önce denetleyin.' }] };
 
 const pesinHarcItem = (baseValue: number, amount: number) => ({
   itemCode: 'PESIN_HARC',
@@ -89,7 +100,7 @@ const pesinHarcItem = (baseValue: number, amount: number) => ({
   suggestedAmount: amount,
   finalAmount: amount,
   isEditable: true,
-  calcParams: { rate: 0.005, base: 'principalAmount', baseValue },
+  calcParams: { ...FROM_TARIFF, base: 'principalAmount', baseValue },
   sortOrder: 3,
 });
 
@@ -106,7 +117,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
   const suffix = randomUUID().slice(0, 8);
   // Kodlar koşuya özeldir: paket koda göre aranır (sistem paketi + büro paketi); ortak veritabanında ad çakışmasın
   // Regresyon: tutar olmayan kod iki eski regex eslesmesini de tasir; kosuya ozgu ek korunur.
-  const OPENING = `CPFX_UYAP_PRE_5000_5857_${suffix}`;
+  const OPENING = `CPFX_UYAP_PRE_5000_6302_${suffix}`;
   const RE_NOTIFICATION = `CPFX_RE_TEBLIGAT_${suffix}`;
   const SEIZURE = `CPFX_HACIZ_${suffix}`;
   const SALE = `CPFX_SATIS_${suffix}`;
@@ -117,8 +128,9 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     packageCode: OPENING,
     packageName: OPENING_PACKAGE_NAME,
     items: bySortOrder([...fixedOpeningItems(debtorCount), pesinHarcItem(pesinBase, pesinAmount)]),
-    totalSuggested: Math.round((842.9 + 15 * debtorCount + pesinAmount) * 100) / 100,
+    totalSuggested: Math.round((1002 + 300 * debtorCount + pesinAmount) * 100) / 100,
     messageTemplateCode: 'TPL_UYAP_PRE',
+    ...DOSYA_GIDERI_NOTICES,
   });
 
   const incompleteOf = (caseCurrency: string, basisCurrencies: string[]) => ({
@@ -136,9 +148,10 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     packageCode: OPENING,
     packageName: OPENING_PACKAGE_NAME,
     items: fixedOpeningItems(debtorCount),
-    totalSuggested: Math.round((842.9 + 15 * debtorCount) * 100) / 100,
+    totalSuggested: Math.round((1002 + 300 * debtorCount) * 100) / 100,
     messageTemplateCode: 'TPL_UYAP_PRE',
     incompleteSuggestion: incompleteOf(caseCurrency, basisCurrencies),
+    ...DOSYA_GIDERI_NOTICES,
   });
 
   beforeAll(async () => {
@@ -161,7 +174,13 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     tenantId = `test-ci-cpfx-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI CPFX', slug: tenantId } });
     adminId = (await prisma.user.create({ data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'CPFX', role: 'ADMIN' } })).id;
+    await prisma.lawyer.create({ data: { tenantId, userId: adminId, name: 'admin', surname: 'CPFX', lawyerRank: 'PARTNER' } }); // 'avukat karşıladı' yetkisi: ret yalnız paketten doğsun
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'CPFX müvekkil', displayName: 'CPFX müvekkil' } })).id;
+    // Soru 17 (B): dosyayı açan müvekkili görür. Soru 51 (B): karma dosya fikstürünün alacak kalemini ikinci kişi onaylar.
+    const approverId = await ensureDueApprover(prisma, tenantId, adminId);
+    for (const actor of [adminId, approverId]) await grantClientFinance(prisma, tenantId, actor, clientId);
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, approverId);
 
     // Depodaki sistem paketi tanımlarıyla (prisma/seed-cost-packages.ts) AYNI kalemler; büroya özel satır
     const packages: Array<{ code: string; name: string; messageTemplateCode?: string; items: Array<Record<string, unknown>> }> = [
@@ -284,7 +303,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       caseId = await openCase('try', { ...inCurrency('TRY'), dues: [principal(1_000_000)] });
     });
 
-    it('açılış paketi: peşin harç anaparanın binde beşi, toplam 5.857,90 — eksik öneri alanı YOK (beyanlı ve beyansız istek aynı)', async () => {
+    it('açılış paketi: peşin harç anaparanın binde beşi, toplam 6.302,00 — eksik öneri alanı YOK (beyanlı ve beyansız istek aynı)', async () => {
       for (const send of [compute, computeLegacy]) {
         const res = await send(caseId, OPENING);
         expect(res.status).toBe(201);
@@ -297,10 +316,15 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect((await computeLegacy(caseId, OPENING, { debtorCount: 3 })).body).toEqual(tlOpeningResponse(1_000_000, 5_000, 3));
     });
 
-    it('anaparasız TL dosya: oranlı kalem bugünkü gibi alt sınırı alır', async () => {
+    it('anaparasız TL dosya: peşin harç 0 ya da pakette kayıtlı 100 TL alt sınır yazılmaz; öneri eksik sayılır, beyansız istek reddedilir', async () => {
       const noPrincipal = await openCase('try-anaparasiz', { ...inCurrency('TRY') });
 
-      expect((await computeLegacy(noPrincipal, OPENING)).body).toEqual(tlOpeningResponse(0, 100));
+      expect((await compute(noPrincipal, OPENING)).body).toEqual({
+        ...incompleteOpeningResponse('TRY', ['TRY']),
+        incompleteSuggestion: { ...incompleteOf('TRY', ['TRY']), reasonCode: 'COST_PACKAGE_PRINCIPAL_MISSING', requiredInfo: ['Asıl alacak tutarı (TL)'] },
+      });
+      const legacy = await computeLegacy(noPrincipal, OPENING);
+      expect({ status: legacy.status, code: legacy.body.code }).toEqual({ status: 409, code: 'COST_PACKAGE_PRINCIPAL_MISSING' });
     });
 
     it('anapara DIŞI kalemin para birimi matrahı etkilemez: dövizli masraf kalemi eklenen TL dosyada yanıt aynen', async () => {
@@ -321,11 +345,12 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect((await computeLegacy(withFxExpense, OPENING)).body).toEqual(tlOpeningResponse());
     });
 
-    it('anapara kalemi (Due) varsa matrah ondan okunur; alacak kalemindeki farklı para birimi dikkate alınmaz (açılış setiyle aynı kural)', async () => {
+    it('bağlı alacak kaleminin para birimi anapara kaleminden (Due) farklıysa uyuşmazlık söylenir, öneri hesaplanmaz (açılış setiyle aynı kural)', async () => {
       const caseId = await openCase('try-due-oncelikli', { ...inCurrency('TRY'), dues: [principal(1_000_000)] });
       expect(await prisma.claimItem.updateMany({ where: { caseId, itemType: 'PRINCIPAL' }, data: { currency: 'USD' } })).toEqual({ count: 1 });
 
-      expect((await computeLegacy(caseId, OPENING)).body).toEqual(tlOpeningResponse());
+      const res = await computeLegacy(caseId, OPENING);
+      expect({ status: res.status, code: res.body.code }).toEqual({ status: 409, code: 'DUE_CANONICAL_CURRENCY_MISMATCH' });
     });
 
     it('kural sınıfları: üst sınır, adet tabanı, bilinmeyen taban ve bilinmeyen kural türü bugünkü tutarları verir', async () => {
@@ -357,17 +382,17 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect(res.status).toBe(201);
       expect(res.body).toEqual(incompleteOpeningResponse(currency, [currency]));
       expect(res.body.incompleteSuggestion.message).toContain(`paketinin önerisi eksik: dosya para birimi ${currency}.`);
-      // Peşin harç ne kalem listesinde ne de herhangi bir tutar alanında: yanlış öneri (5.000) ve yanlış toplam (5.857,90) yok
+      // Peşin harç ne kalem listesinde ne de herhangi bir tutar alanında: yanlış öneri (5.000) ve yanlış toplam (6.302,00) yok
       expect(res.body.items.map((item: any) => item.itemCode)).not.toContain('PESIN_HARC');
       expect(res.body.items.flatMap((item: any) => [item.suggestedAmount, item.finalAmount])).not.toContain(5_000);
-      expect(res.body.totalSuggested).not.toBe(5_857.9);
+      expect(res.body.totalSuggested).not.toBe(6_302);
       expect(Object.keys(res.body.incompleteSuggestion.notCalculableItems[0]).sort()).toEqual(['isEditable', 'itemCode', 'label', 'sortOrder']);
     });
 
     it.each([
       ['suggestedAmount', 5_000],
       ['finalAmount', 5_000],
-      ['totalSuggested', 5_857.9],
+      ['totalSuggested', 6_302],
     ] as const)('NEGATIF KONTROL: yanlis %s tutari mevcut yanit sozlesmesinden gecmez', async (field, amount) => {
       const res = await compute(caseId, OPENING);
       expect(res.status).toBe(201);
@@ -389,7 +414,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect(fx.items).toEqual(tl.items.filter((item: any) => item.itemCode !== 'PESIN_HARC'));
       expect(fx.items).toEqual(fixedOpeningItems(3));
       // Toplam yalnız listelenen kalemlerin toplamıdır (paket toplamı DEĞİL)
-      expect(fx.totalSuggested).toBe(887.9);
+      expect(fx.totalSuggested).toBe(1902);
       expect(fx.totalSuggested).toBe(Math.round(fx.items.reduce((sum: number, item: any) => sum + item.suggestedAmount, 0) * 100) / 100);
     });
 
@@ -508,7 +533,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       description: item.label,
       amount: item.finalAmount,
     }));
-    await prisma.expenseRequest.create({ data: { tenantId, caseId: usd, clientId, items: legacyItems, totalAmount: 5857.9, status: 'PENDING', createdById: adminId } });
+    await prisma.expenseRequest.create({ data: { tenantId, caseId: usd, clientId, items: legacyItems, totalAmount: 6302, status: 'PENDING', createdById: adminId } });
     const savedTl = await post('/expense-requests/from-package', {
       idempotencyKey: randomUUID(),
       caseId: tl,
@@ -516,7 +541,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       packageCode: OPENING,
       items: legacyItems.map((item) => ({ itemCode: item.type, label: item.description, suggestedAmount: item.amount, finalAmount: item.amount })),
     });
-    expect({ status: savedTl.status, totalAmount: Number(savedTl.body?.totalAmount) }).toEqual({ status: 201, totalAmount: 5857.9 });
+    expect({ status: savedTl.status, totalAmount: Number(savedTl.body?.totalAmount) }).toEqual({ status: 201, totalAmount: 6302 });
     const before = { usd: await footprintOf(usd), tl: await footprintOf(tl) };
     expect(before.usd.requests).toHaveLength(1);
     expect(before.usd.journalEntries).toBe(0);
@@ -542,7 +567,7 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
 
       const computed = await service.computeExpenseRequest(tenantId, { caseId, packageCode: OPENING, debtorCount: 1, tebligatCount: 1 });
 
-      expect(computed.totalSuggested).toBe(5857.9);
+      expect(computed.totalSuggested).toBe(6302);
       expect(computed).not.toHaveProperty('incompleteSuggestion');
     });
 
@@ -590,19 +615,35 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
         const res = await fromPackage(caseId, items, extra);
         expect({ title, status: res.status, code: res.body?.code }).toEqual({ title, status: 409, code: REASON });
         expect(res.body.requiredInfo).toEqual(['Peşin Harç tutarı (TL)']);
-        expect(JSON.stringify(res.body)).not.toMatch(/items"|totalSuggested|suggestedAmount|finalAmount|5857/);
+        expect(JSON.stringify(res.body)).not.toMatch(/items"|totalSuggested|suggestedAmount|finalAmount|6302/);
       }
       expect(await stripFootprint(caseId)).toEqual(NOTHING_WRITTEN);
     });
 
-    it('TL dosya (kontrol): bugünkü gibi 201; altı kalem toplamı 5.857,90 kaydolur', async () => {
+    it('TL dosya (kontrol): bugünkü gibi 201; altı kalem toplamı 6.302,00 kaydolur', async () => {
       const caseId = await openCase('fp-try', { ...inCurrency('TRY'), dues: [principal(1_000_000)] });
       await prisma.case.update({ where: { id: caseId }, data: { clientId } });
       await prisma.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } });
 
       const res = await fromPackage(caseId, packageItems(true));
 
-      expect({ status: res.status, requestStatus: res.body?.status, totalAmount: Number(res.body?.totalAmount) }).toEqual({ status: 201, requestStatus: 'PENDING', totalAmount: 5857.9 });
+      expect({ status: res.status, requestStatus: res.body?.status, totalAmount: Number(res.body?.totalAmount) }).toEqual({ status: 201, requestStatus: 'PENDING', totalAmount: 6302 });
+    });
+
+    it('yılın tarifesi yoksa TL dosyada da eski öneri kaydedilmez: 409, hiçbir kayıt yok; öneri ucu tutar yazmaz (KAYNAK-2027 A1)', async () => {
+      const caseId = await openCase('fp-tarifesiz', { ...inCurrency('TRY'), ...withClient(), dues: [principal(1_000_000)] });
+      const tariff = jest.spyOn(app.get(TariffService, { strict: false }).constructor.prototype, 'getActiveSharedTariff').mockReturnValue(null as never);
+      try {
+        const res = await fromPackage(caseId, packageItems(true));
+        expect({ status: res.status, code: res.body?.code }).toEqual({ status: 409, code: 'COST_PACKAGE_TARIFF_MISSING' });
+        const suggestion = await compute(caseId, OPENING);
+        expect(suggestion.body.items.map((item: any) => [item.itemCode, item.suggestedAmount])).toEqual([['DOSYA_GIDERI', 2]]);
+        expect(suggestion.body.incompleteSuggestion).toMatchObject({ reasonCode: 'COST_PACKAGE_TARIFF_MISSING', tariffReason: expect.stringMatching(/yılı harç ve masraf tarifesi kayıtlı değil$/) });
+        expect((await computeLegacy(caseId, OPENING)).status).toBe(409);
+      } finally {
+        tariff.mockRestore();
+      }
+      expect(await stripFootprint(caseId)).toEqual(NOTHING_WRITTEN);
     });
 
     it('PASİF paket kodu doğrudan gönderilse de denetlenir (kapalı-hata): dövizli dosyada 409, kayıt yok', async () => {
@@ -624,12 +665,13 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
       expect(await stripFootprint(caseId)).toEqual(NOTHING_WRITTEN);
     });
 
-    it('paket kodu tanınmıyorsa eksik-öneri denetimi yapılamaz: bugünkü davranış (kayıt) DEĞİŞMEDİ — elle girişle aynı sonuç', async () => {
+    it('paket kodu tanınmıyorsa tarifeden denetlenemeyen kalem öneri diye kaydedilmez', async () => {
       const caseId = await openCase('fp-bilinmeyen', { ...inCurrency('USD'), ...withClient(), dues: [principal(1_000_000)] });
 
       const res = await fromPackage(caseId, packageItems(false), {}, `CPFX_YOK_${suffix}`);
 
-      expect(res.status).toBe(201);
+      expect({ status: res.status, code: res.body?.code }).toEqual({ status: 409, code: 'COST_PACKAGE_ITEM_NOT_IN_PACKAGE' });
+      expect(await stripFootprint(caseId)).toEqual(NOTHING_WRITTEN);
     });
 
     describe('boş / eksik tutar (TL dosyada da): 400, hiçbir kayıt yazılmaz', () => {
@@ -661,8 +703,8 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
 
       it('AÇIKÇA girilmiş 0 bugünkü kuralla işlenir: kalem 0 yazılır, toplam diğer kalemlerindir', async () => {
         const res = await fromPackage(caseId, [
-          { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 615.4, finalAmount: 615.4 },
-          { itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 0, finalAmount: 0 },
+          { itemCode: 'BASVURMA_HARCI', label: 'Başvurma Harcı', suggestedAmount: 732, finalAmount: 615.4 },
+          { itemCode: 'PESIN_HARC', label: 'Peşin Harç', suggestedAmount: 50, finalAmount: 0 },
         ]);
 
         expect({ status: res.status, totalAmount: Number(res.body?.totalAmount) }).toEqual({ status: 201, totalAmount: 615.4 });
@@ -683,7 +725,9 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
 
     const asRole = async (role: 'USER' | 'VIEWER') => {
       const roleSuffix = `${role.toLowerCase()}-${suffix}`;
-      return (await prisma.user.create({ data: { tenantId, email: `${roleSuffix}@example.test`, name: role, surname: 'CPFX', role } })).id;
+      const { id } = await prisma.user.create({ data: { tenantId, email: `${roleSuffix}@example.test`, name: role, surname: 'CPFX', role } });
+      await grantClientFinance(prisma, tenantId, id, clientId); // ret yalnız roldendir
+      return id;
     };
 
     it('pencerenin kaynağı olan katalog PESIN_HARC kalemini sunar', async () => {

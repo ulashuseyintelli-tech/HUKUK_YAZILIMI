@@ -44,7 +44,7 @@ export class AddDebtorToCaseDto {
   @IsString()
   debtorId: string;
 
-  /** Yalnız borçlu kullanıcının görünüm kapsamında değilse gerekir: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası (FINAL R04 8-A). */
+  /** Yalnız kimlik başvurusunda (`kimlik-ref:…`) okunur: borçlunun TCKN / VKN / DETSİS / muris TCKN numarası. Görünmeyen borçluyu bağlatmaz (R06b S25). */
   @IsString()
   @IsOptional()
   identityNo?: string;
@@ -86,6 +86,15 @@ export class AddDebtorToCaseDto {
   @IsIn(["USER"])
   @IsOptional()
   selectedAddressSource?: "USER";
+
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
 
   @IsBoolean()
   @IsOptional()
@@ -145,6 +154,15 @@ export class UpdateCaseDebtorDto {
   @IsIn(["USER"])
   @IsOptional()
   selectedAddressSource?: "USER";
+
+  /** Borçluya ait sayılmayan adreste zorunlu gerekçe ve dayanak (R06b S21 K6). */
+  @IsString()
+  @IsOptional()
+  addressReason?: string;
+
+  @IsString()
+  @IsOptional()
+  addressBasis?: string;
 
   @IsBoolean()
   @IsOptional()

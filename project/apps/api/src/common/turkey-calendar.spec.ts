@@ -8,6 +8,8 @@ import {
   turkeyCalendarDate,
   turkeyToday,
   turkeyTodayAsUtcMidnight,
+  turkeyDaysUntil,
+  turkeyDayStart,
 } from './turkey-calendar';
 
 describe('K3-L KP-11: Türkiye takvimi günü', () => {
@@ -50,10 +52,28 @@ describe('K3-L KP-11: Türkiye takvimi günü', () => {
     expect(toTurkeyCalendarDay('2028-02-29')).toBe('2028-02-29');
     expect(toTurkeyCalendarDay('2026-02-30')).toBeNull();
     expect(toTurkeyCalendarDay('dün')).toBeNull();
+    // `new Date` bunları kabul eder; gün eksik, yıl dört haneli değil ya da gün / ay sırası belirsizdir.
+    for (const value of ['+012026-01-01', '-000001-01-01', '12026-01-01', '1', '2026', '2026-01', '0000-01-01', '01.02.2026', '9999-12-31T23:00:00Z']) {
+      expect([value, toTurkeyCalendarDay(value)]).toEqual([value, null]);
+    }
   });
 
   it('UTC gece yarısı temsili tarih alanlarının mevcut biçimiyle aynı', () => {
     expect(turkeyTodayAsUtcMidnight(new Date('2026-09-30T23:30:00.000Z')).toISOString()).toBe('2026-10-01T00:00:00.000Z');
+  });
+
+  it('kalan gün takvim günüyle sayılır; saat farkı günü artırmaz', () => {
+    const due = new Date('2026-05-09T00:00:00.000Z');
+    // Gece sayacı 01.00 TSİ'de çalışır: 08.05 günü bir gün, 09.05 günü sıfır gün kalmıştır
+    expect(turkeyDaysUntil(due, new Date('2026-05-07T22:00:00.000Z'))).toBe(1);
+    expect(turkeyDaysUntil(due, new Date('2026-05-08T20:59:00.000Z'))).toBe(1);
+    expect(turkeyDaysUntil(due, new Date('2026-05-08T22:00:00.000Z'))).toBe(0);
+    expect(turkeyDaysUntil(due, new Date('2026-05-10T09:00:00.000Z'))).toBe(-1);
+  });
+
+  it('Türkiye gününün başlangıcı UTC gece yarısından üç saat öncedir', () => {
+    expect(turkeyDayStart(new Date('2026-12-31T09:00:00.000Z')).toISOString()).toBe('2026-12-30T21:00:00.000Z');
+    expect(turkeyDayStart(new Date('2026-12-30T22:00:00.000Z')).toISOString()).toBe('2026-12-30T21:00:00.000Z');
   });
 
   it('geçersiz an sessizce bugüne düşmez → RangeError', () => {

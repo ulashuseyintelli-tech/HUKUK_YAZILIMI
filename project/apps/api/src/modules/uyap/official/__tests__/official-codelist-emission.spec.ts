@@ -96,11 +96,11 @@ describe('CL-01 — official bundle provenance', () => {
   it('artefakt kimliği sabittir ve etiket kaybı AÇIKÇA kayıtlıdır', () => {
     expect(UYAP_OFFICIAL_CODELIST_VERSION).toBe('UYAP-OFFICIAL-CODELIST/v1');
     expect(OFFICIAL_CODELIST_PROVENANCE.sha256).toBe(
-      'f95925714428b66eec9b0b29be761e4982fd0a207ae90bff34bbffeaf979ec7c',
+      '8dbda33ce01de2214d4ac94a332985bf3db519afe3806aa41c68a726c24126a4',
     );
-    expect(OFFICIAL_CODELIST_PROVENANCE.byteLength).toBe(134717);
+    expect(OFFICIAL_CODELIST_PROVENANCE.byteLength).toBe(139222);
     expect(OFFICIAL_CODELIST_PROVENANCE.labelsLossyAtSource).toBe(true);
-    expect(OFFICIAL_CODELIST_PROVENANCE.bundleDriftDetected).toBe(false);
+    expect(OFFICIAL_CODELIST_PROVENANCE.packageDate).toBe('2026-12-11');
   });
 
   it('resmî rol kümesi 17 rol / rolID 21-71', () => {
@@ -111,14 +111,13 @@ describe('CL-01 — official bundle provenance', () => {
     expect(new Set(ids).size).toBe(17);
   });
 
-  it('mahiyetKodu: codelist 18, DTD 17, emit edilebilir KESİŞİM 17', () => {
-    // P02B-R2 ölçümü: iki resmî artefakt aynı fikirde DEĞİL. `5045` codelist'te var,
-    // DTD `ATTLIST dosya` enumerasyonunda yok → fail-closed olarak kesişim alınır.
-    expect(OFFICIAL_CODELIST_MAHIYET_KODU_SET.size).toBe(18);
-    expect(OFFICIAL_DTD_MAHIYET_KODU_SET.size).toBe(17);
+  it('mahiyetKodu: güncel liste ve DTD 26, emit edilebilir 17', () => {
+    // 11.12.2026 paketi: liste ve DTD aynı 26 kodu taşır; yönetişim tablosunda değerlendirilmeyen 9 kod (5045 dahil) kapalıdır.
+    expect(OFFICIAL_CODELIST_MAHIYET_KODU_SET.size).toBe(26);
+    expect(OFFICIAL_DTD_MAHIYET_KODU_SET.size).toBe(26);
     expect(OFFICIAL_MAHIYET_KODU_SET.size).toBe(17);
     expect(OFFICIAL_CODELIST_MAHIYET_KODU_SET.has('5045')).toBe(true);
-    expect(OFFICIAL_DTD_MAHIYET_KODU_SET.has('5045')).toBe(false);
+    expect(OFFICIAL_DTD_MAHIYET_KODU_SET.has('5045')).toBe(true);
     expect(OFFICIAL_MAHIYET_KODU_SET.has('5045')).toBe(false);
   });
 
@@ -366,13 +365,13 @@ describe('CL-17/18/19/20/21/25 — emisyon bütünlüğü', () => {
 // ============================================================================
 
 describe('CL-22/23 — legacy yüzeyler', () => {
-  it('CL-22: legacy canlı serializer davranışı DEĞİŞMEDİ (kod 1-10 tablosu yerinde)', () => {
+  it('CL-22: legacy servis kod 1-10 tablosunu taşımaz (karar 27.12.2026)', () => {
     const legacy = fs.readFileSync(
       path.join(API_ROOT, 'src/modules/uyap/uyap-xml.service.ts'),
       'utf8',
     );
-    expect(legacy).toContain('UYAP_ROL_TURLERI');
-    expect(legacy).toMatch(/BORCLU:\s*\{\s*kod:\s*'2'/);
+    expect(legacy).not.toContain('UYAP_ROL_TURLERI');
+    expect(legacy).not.toMatch(/BORCLU:\s*\{\s*kod:\s*'2'/);
   });
 
   it('CL-23: resmî serializer hattı legacy mapper a BAĞLI DEĞİL', () => {

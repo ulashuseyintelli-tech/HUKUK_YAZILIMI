@@ -195,6 +195,7 @@ describe('AccountingLedgerDryRunService', () => {
     const forbiddenRead = jest.fn();
     const prisma: any = {
       collectionDispositionLine: { findMany: jest.fn().mockResolvedValue([dispositionLine()]) },
+      clientPayoutManualReversal: { findMany: jest.fn().mockResolvedValue([]) },
       clientPayout: { findMany: jest.fn().mockResolvedValue([]) },
       clientOffset: { findMany: jest.fn().mockResolvedValue([]) },
       balanceLedger: { findMany: jest.fn().mockResolvedValue([]) },
@@ -530,6 +531,17 @@ describe('buildAccountingLedgerDryRunReport', () => {
     });
   });
 
+  it('S16-A: kasayı borçlandırmış eski dağıtım fişi fark sayılmaz; yeni fişin beklenen borç bacağı ara hesaptır', () => {
+    const sources = { tenantId: 'tenant-1', dispositionLines: [dispositionLine({ id: 'dl-old', amount: D(777.43) })], clientPayouts: [], clientOffsets: [], balanceLedgerRows: [] };
+    const [expected] = buildAccountingLedgerDryRunReport(sources).entries;
+    expect(expected.lines.map((line) => line.accountCode)).toEqual(['CASE_COLLECTION_CLEARING', 'CLIENT_PAYABLE']);
+    const legacy = persistedJournalEntryFromDryRun(expected, {
+      lines: expected.lines.map((line, index) => ({ ...line, lineNo: index + 1, amount: new Prisma.Decimal(line.amount), accountCode: index === 0 ? 'CASH_CLEARING' : line.accountCode })),
+    });
+    const report = buildAccountingLedgerDryRunReport({ ...sources, persistedJournalEntries: [legacy] });
+    expect(report.journalComparison).toEqual(expect.objectContaining({ matchedEntryCount: 1, mismatches: [] }));
+  });
+
   it('persisted journal comparison: eksik, fazla ve line-shape farklarini auto-fix yapmadan raporlar', () => {
     const sources = {
       tenantId: 'tenant-1',
@@ -714,7 +726,7 @@ describe('buildAccountingLedgerDryRunReport', () => {
     );
     expect(report.entries.some((entry) => entry.idempotencyKey === 'acct-journal:v1:tenant-1:BALANCE_LEDGER:bl-offset:posted:2026-06-29T12:00:00.000Z:bl-offset')).toBe(false);
     expect(report.entries[0].lines).toEqual([
-      expect.objectContaining({ accountCode: 'CASH_CLEARING', direction: 'DEBIT', amount: '30', dispositionLineId: 'dl-offset' }),
+      expect.objectContaining({ accountCode: 'CASE_COLLECTION_CLEARING', direction: 'DEBIT', amount: '30', dispositionLineId: 'dl-offset' }),
       expect.objectContaining({ accountCode: 'CLIENT_ADVANCE_BALANCE', direction: 'CREDIT', amount: '30', dispositionLineId: 'dl-offset' }),
     ]);
     expect(report.offsetDoubleCountCandidates).toEqual([

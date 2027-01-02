@@ -26,7 +26,7 @@ const mockSummary = {
   },
 };
 
-const LOCK_NOTE = "Tutar ve kalem tipi, bakiye cutover tamamlanana kadar düzenlenemez.";
+const LOCK_NOTE = "Tutar ve kalem türü bu pencereden değiştirilemez.";
 
 function primeApi() {
   get.mockImplementation((url: string) =>
@@ -66,7 +66,8 @@ describe("ClaimItemPanel — PR-5a readOnly surfacing", () => {
   it("readOnly=false (varsayılan): mutation butonları görünür (regresyon)", async () => {
     render(<ClaimItemPanel caseId="c1" />);
     await waitFor(() => expect(screen.getByText("Ana Para Ekle")).toBeTruthy());
-    expect(screen.getByText("Faizleri Yeniden Hesapla")).toBeTruthy();
+    // K-08: sunucuda kaldırılmış uca giden düğme yazılabilir ekranda da yoktur
+    expect(screen.queryByText("Faizleri Yeniden Hesapla")).toBeNull();
   });
 
   it("PR-A3 rich-only ClaimItem faiz türünü legacy veya YASAL tahmini olmadan gösterir", async () => {
@@ -159,6 +160,21 @@ describe("ClaimItemPanel — PR-5c metadata-only edit", () => {
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
     expect(put.mock.calls[0][1]).toMatchObject({ dueDate: "2026-02-01" });
     expect(alertSpy).toHaveBeenCalledWith("Yüksek etkili alacak kalemi değişikliği onaya gönderildi.");
+  });
+
+  it("boşaltılan vade sessizce yok sayılmaz: açık null olarak onaya gider", async () => {
+    vi.spyOn(window, "alert").mockImplementation(() => {});
+    get.mockImplementation((url: string) => Promise.resolve({ data: { data: url.endsWith("/summary") ? null : [{ id: "i9", itemType: "PRINCIPAL", amount: 777.43, currency: "TRY", description: "Sentetik", status: "ACTIVE", dueDate: "2026-01-05T00:00:00.000Z" }] } }));
+    put.mockResolvedValueOnce({ data: { data: { approvalRequired: true, approvalRequestId: "appr-2" } } });
+    const { container } = render(<ClaimItemPanel caseId="c1" readOnly metadataEdit />);
+    await waitFor(() => expect(screen.getByText("Düzenle")).toBeTruthy());
+    fireEvent.click(screen.getByText("Düzenle"));
+    const dueDate = container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect(dueDate.value).toBe("2026-01-05");
+    fireEvent.change(dueDate, { target: { value: "" } });
+    fireEvent.click(screen.getByText("Onaya Gönder"));
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(put.mock.calls[0]).toEqual(["/claim-items/i9", expect.objectContaining({ dueDate: null })]);
   });
 
   it("delete aksiyonu silindi mesajı yerine approval request sonucunu gösterir", async () => {

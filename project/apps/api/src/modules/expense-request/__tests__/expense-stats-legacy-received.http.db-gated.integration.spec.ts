@@ -16,6 +16,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 EK-6 expense stats removal requires disposable TEST_DATABASE_URL');
@@ -43,6 +44,7 @@ dbDescribe('FINAL R03 F07 EK-6 — masraf istatistik ucu kaldırıldı; eski REC
     userId = (await db.user.create({ data: { tenantId, email: `stats-${suffix}@example.test`, name: 'stats', surname: 'f07p9', role: 'USER' } })).id;
     outsiderId = (await db.user.create({ data: { tenantId, email: `stats-out-${suffix}@example.test`, name: 'outsider', surname: 'f07p9', role: 'USER' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Synthetic client' } })).id;
+    for (const actor of [userId, outsiderId]) await grantClientFinance(db, tenantId, actor, clientId); // Soru 17 (B): ikisi de müvekkili görür
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p9s-a-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     otherCaseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p9s-b-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     const make = (targetCaseId: string, totalAmount: number, over: Record<string, unknown>) => db.expenseRequest.create({ data: {
