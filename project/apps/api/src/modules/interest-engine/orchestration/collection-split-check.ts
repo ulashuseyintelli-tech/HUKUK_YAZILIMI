@@ -19,6 +19,8 @@ export interface CollectionSplit {
   readonly matches: boolean;
   /** Tahsilatın en son mahsup kaydının yazıldığı an; kayıt yoksa null. */
   readonly recordedAt: Date | null;
+  /** Ödemenin borca sayılan toplamı motorla defterde aynı mı? Yalnız kalan borcu gösteren çıktılar bakar. */
+  readonly debtMatches?: boolean;
 }
 
 /** Ödeme günü; aynı günde mahsup kaydının yazıldığı an. Tahsilatın kayıt anı kullanılmaz: bekletilen ödeme sonradan mahsup edilebilir. */
@@ -28,7 +30,7 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
 /**
  * Tek tahsilat. Ölçülen faiz payı: ödeme gününe kadar işlemiş faizden önceki ödemelerin karşıladığı düşülür; ödemenin masraf ve
  * fer'iden artan kısmıyla sınırlıdır. Alacak başına anapara da motorla karşılaştırılır: motor ödemeyi başka kaleme sayarsa ödenmiş
- * anaparaya faiz işlerdi. Ödemenin borca sayılan toplamı her dosyada karşılaştırılır: ödenmiş kalem sonradan iptal ya da feragat edilirse
+ * anaparaya faiz işlerdi. Ödemenin borca sayılan toplamı da karşılaştırılır (`debtMatches`): ödenmiş kalem sonradan iptal ya da feragat edilirse
  * motor o parayı başka alacağa, başka borçlunun borcuna bile sayardı; nereye sayılacağına avukat karar verir.
  *
  * <remarks>
@@ -78,15 +80,16 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
   if (await limitsAreStale(db, { tenantId, caseId: collection.caseId }, own)) return { matches: false, recordedAt };
   const steps = await compareEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own);
-  if (steps && !steps.total) return { matches: false, recordedAt };
-  if (principals > 1 && interest.interestBearing) return { matches: steps?.items === true, recordedAt };
+  // Kalan borcu ilgilendirir, ekstredeki anapara / faiz ayrımını değil: yalnız caseAllocationVerified() bakar
+  const debtMatches = steps?.total !== false;
+  if (principals > 1 && interest.interestBearing) return { matches: steps?.items === true, recordedAt, debtMatches };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
   const available = toCents(Number(paid.amount)) - beforeInterest;
   if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt };
   // Anaparaya sayılmış ödemede motor da aynı tutarı anaparadan düşmüş olmalı. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
   const paysPrincipal = own.some((entry) => entry.allocations.some((row) => classifyClaimItemType(row.claimItem.itemType).category === 'PRINCIPAL'));
   // Faizsiz dosyada motor defterin dağılımını izler (followLedger); sıra farkı kalan toplamı da değiştirmez.
-  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || steps?.items !== false, recordedAt };
+  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || steps?.items !== false, recordedAt, debtMatches };
 }
 
 type OwnEntry = { id: string; createdAt: Date; metadata: Prisma.JsonValue; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string; status: string } }> };
@@ -166,7 +169,10 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }, until?: string): Promise<boolean> {
   const collections = await countedCollections(db, scope, until);
-  for (const { id } of collections) if (!(await measureCollectionSplit(db, balances, scope.tenantId, id)).matches) return false;
+  for (const { id } of collections) {
+    const split = await measureCollectionSplit(db, balances, scope.tenantId, id);
+    if (!split.matches || split.debtMatches === false) return false;
+  }
   return true;
 }
 
