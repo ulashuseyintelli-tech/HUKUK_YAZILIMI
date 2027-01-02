@@ -1,6 +1,7 @@
 /** Çok uzun adres alanı nodemailer'ın adres çözümleyicisine VERİLMEZ (GHSA-v53p-9fqp-m79j: 99 KB girdi 10 sn). */
 import * as fs from 'fs';
 import * as path from 'path';
+import * as nodemailer from 'nodemailer';
 import { SmtpDelivery, withBoundedAddresses } from '../smtp-delivery';
 
 describe('withBoundedAddresses', () => {
@@ -43,5 +44,22 @@ describe('withBoundedAddresses', () => {
       .filter((file) => file.endsWith('.ts') && !file.includes('__tests__'))
       .filter((file) => /\.sendMail\((?!withBoundedAddresses\(|bounded\))/.test(fs.readFileSync(path.join(root, file), 'utf8')));
     expect(direct).toEqual([]);
+  });
+});
+
+describe('nodemailer alıcı çözümlemesi', () => {
+  const recipients = async (to: string) =>
+    (await nodemailer.createTransport({ streamTransport: true }).sendMail({ from: 'buro@example.test', to, text: 't' })).envelope.to;
+
+  it.each([
+    ['a@example.test(x)baska.test', 'a@example.test'],
+    ['Alıcı (x(y) <sizan@baska.test>) <a@example.test>', 'a@example.test'],
+    ['G: (a; <sizan@baska.test>) <a@example.test>;', 'a@example.test'],
+  ])('açıklama içindeki metin alıcı olmaz: %s', async (to, expected) => {
+    expect(await recipients(to)).toEqual([expected]);
+  });
+
+  it('Türkçe adlı ve çok alıcılı olağan adresler değişmez', async () => {
+    expect(await recipients('"Çığ, Şükrü" <a@example.test>, b@örnek.test; c@example.test')).toEqual(['a@example.test', 'b@xn--rnek-4qa.test', 'c@example.test']);
   });
 });

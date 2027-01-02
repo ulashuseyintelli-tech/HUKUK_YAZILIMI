@@ -9,7 +9,7 @@
  * @see .kiro/specs/self-serve-diagnostics/design.md
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 
 // ============================================================================
 // RESPONSE SCHEMAS

@@ -5,7 +5,7 @@
  * sourceId, versionHash, effectiveDate, annualRate
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { InterestTypeCode } from '../types/domain.types';
 
 // ═══════════════════════════════════════════════════════════════════════════

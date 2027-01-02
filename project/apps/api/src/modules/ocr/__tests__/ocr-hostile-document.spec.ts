@@ -83,6 +83,20 @@ describe('OcrService — bozuk belge', () => {
     await expect(service.extractTextFromUdf(declareSize(full, 0))).rejects.toThrow('bildirilen boyutu');
   });
 
+  /** Aynı adı iki kez taşıyan arşiv: adm-zip böyle arşiv YAZMAZ; aynı uzunluktaki ikinci ad baytta değiştirilir. */
+  const twice = (name: string, first: string, second: string) => {
+    const other = `${name.slice(0, -1)}z`;
+    const archive = zip({ [name]: first, [other]: second }).toString('latin1');
+    return Buffer.from(archive.split(other).join(name), 'latin1');
+  };
+
+  it('aynı adı iki kez taşıyan arşiv okunur: UDF son dosyayı, DOCX ilk dosyayı alır', async () => {
+    const udfOf = (text: string) => `<template><content><![CDATA[${text}]]></content></template>`;
+    const wordOf = (text: string) => `<w:document ${W}><w:t>${text}</w:t></w:document>`;
+    expect((await service.extractTextFromUdf(twice('content.xml', udfOf('birinci metin'), udfOf('ikinci metin')))).text).toBe('ikinci metin');
+    expect(await service.extractTextFromDocx(twice('word/document.xml', wordOf('birinci metin'), wordOf('ikinci metin')))).toBe('birinci metin');
+  });
+
   it('.doc: stil türü Object.prototype üzerine yazamaz', async () => {
     const files = new AdmZip(word('<w:p><w:r><w:t>metin</w:t></w:r></w:p>'));
     files.addFile('word/styles.xml', Buffer.from(`${XML}<w:styles ${W}><w:style w:type="__proto__" w:styleId="kirletildi"><w:name w:val="x"/></w:style></w:styles>`));
