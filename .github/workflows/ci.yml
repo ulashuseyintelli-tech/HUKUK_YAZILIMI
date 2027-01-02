@@ -27,15 +27,17 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     # This existing required check must fail, including when a dependency is skipped/cancelled.
-    needs: [test-suite, windows-poppler]
+    needs: [test-suite, db-core-lifecycle, db-domain-integration, windows-poppler]
     if: ${{ always() }}
     steps:
       - name: Require real integration jobs
         working-directory: ${{ github.workspace }}
         env:
           LINUX_RESULT: ${{ needs.test-suite.result }}
+          DB_CORE_RESULT: ${{ needs.db-core-lifecycle.result }}
+          DB_DOMAIN_RESULT: ${{ needs.db-domain-integration.result }}
           WINDOWS_RESULT: ${{ needs.windows-poppler.result }}
-        run: test "$LINUX_RESULT" = success && test "$WINDOWS_RESULT" = success
+        run: test "$LINUX_RESULT" = success && test "$DB_CORE_RESULT" = success && test "$DB_DOMAIN_RESULT" = success && test "$WINDOWS_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -213,20 +215,6 @@ jobs:
         if: ${{ always() }}
         timeout-minutes: 1
         run: docker logout ghcr.io
-      # Spec listesi: project/apps/api/ci-manifests/db/core-lifecycle.txt
-      # (ci.yml control-plane; manifest dosyasi degil — spec eklemek binding istemez)
-      - name: db/core-lifecycle
-        env:
-          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
-        run: bash apps/api/scripts/run-ci-manifest.sh db/core-lifecycle
-        working-directory: project
-      # Spec listesi: project/apps/api/ci-manifests/db/domain-integration.txt
-      # (ci.yml control-plane; manifest dosyasi degil — spec eklemek binding istemez)
-      - name: db/domain-integration
-        env:
-          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
-        run: bash apps/api/scripts/run-ci-manifest.sh db/domain-integration
-        working-directory: project
       # Spec listesi: project/apps/api/ci-manifests/pure/architecture-guards.txt
       # (ci.yml control-plane; manifest dosyasi degil — spec eklemek binding istemez)
       - name: pure/architecture-guards
@@ -487,6 +475,111 @@ jobs:
             echo "FORBIDDEN P05C-P04: raw Idempotency-Key log/persist edilemez"; exit 1
           fi
         working-directory: project/apps/api
+  # CI-2: db/* listeleri Test Suite'ten ayri, paralel job'larda kosar; her job'in kendi tek
+  # kullanimlik PostgreSQL'i vardir. Liste icinde sira, --runInBand ve spec listesi degismez.
+  # Architectural Guardrails (zorunlu denetim) ikisini de bekler ve sonucunu dogrular.
+  db-core-lifecycle:
+    permissions:
+      contents: read
+    name: DB Tests (core-lifecycle)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hukuk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          version: 8.15.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: project/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+        working-directory: project
+      - name: Prisma generate
+        run: pnpm --filter @hukuk/api exec prisma generate
+        working-directory: project
+      - name: Prisma migrate deploy
+        run: pnpm --filter @hukuk/api exec prisma migrate deploy
+        working-directory: project
+      # Spec listesi: project/apps/api/ci-manifests/db/core-lifecycle.txt
+      # (ci.yml control-plane; manifest dosyasi degil — spec eklemek binding istemez)
+      - name: db/core-lifecycle
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
+        run: bash apps/api/scripts/run-ci-manifest.sh db/core-lifecycle
+        working-directory: project
+
+  db-domain-integration:
+    permissions:
+      contents: read
+    name: DB Tests (domain-integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hukuk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          version: 8.15.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: project/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+        working-directory: project
+      - name: Prisma generate
+        run: pnpm --filter @hukuk/api exec prisma generate
+        working-directory: project
+      - name: Prisma migrate deploy
+        run: pnpm --filter @hukuk/api exec prisma migrate deploy
+        working-directory: project
+      # Spec listesi: project/apps/api/ci-manifests/db/domain-integration.txt
+      # (ci.yml control-plane; manifest dosyasi degil — spec eklemek binding istemez)
+      - name: db/domain-integration
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hukuk_test
+        run: bash apps/api/scripts/run-ci-manifest.sh db/domain-integration
+        working-directory: project
+
   windows-poppler:
     name: Windows Poppler Integration
     runs-on: windows-latest
