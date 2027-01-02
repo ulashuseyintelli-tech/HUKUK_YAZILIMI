@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { toCents } from '../allocation/minor-unit';
 import { debtOrderHold, orderDebtShares, type OrderedDebt } from '../allocation/tbk102-debt-order';
+import type { ClaimBucket, Payment } from '../types/domain.types';
 import type { CaseBalanceReader } from './accrued-interest-coverage';
 
 /**
@@ -46,6 +47,30 @@ export function readAllocationDirective(metadata: unknown): AllocationDirective 
     throw new Error('ALLOCATION_DIRECTIVE_INVALID');
   }
   return value;
+}
+
+/**
+ * Motorun ödemeyi defterle aynı kalemlere sayması. Günü ödemeden sonra olan masrafa yazılmış artan para her dosyada aktarılır. Hiçbir
+ * kaleme faiz işlemeyen dosyada sıra toplamı değiştirmez; o dosyada bütün dağılım defterden okunur ki rapordaki kalem dökümü ve borçluya
+ * özel tutar defterle aynı olsun. Faiz işleyen dosyada dağılımı motor kendi kuralıyla kurar, farkı measureCollectionSplit() yakalar.
+ *
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
+ */
+export function followLedger(payments: readonly Payment[], buckets: readonly ClaimBucket[], sharesByPayment: ReadonlyMap<string, ReadonlyMap<string, number>>): Payment[] {
+  const interestFree = buckets.every((bucket) => bucket.nonAccruing && bucket.nonAccruing !== 'STARTS_AFTER_AS_OF');
+  const isPrincipal = (bucket: ClaimBucket) => (bucket.component ?? 'PRINCIPAL') === 'PRINCIPAL';
+  const fees = buckets.filter((bucket) => bucket.component === 'COST' || bucket.component === 'ANCILLARY');
+  return payments.map((payment) => {
+    const shares = sharesByPayment.get(payment.id);
+    if (!shares || shares.size === 0) return payment;
+    const of = (rows: readonly ClaimBucket[]) => Object.fromEntries(rows.map((bucket) => [bucket.id, shares.get(bucket.id) ?? 0]));
+    const later = fees.filter((bucket) => bucket.bornOn && bucket.bornOn > payment.date && (shares.get(bucket.id) ?? 0) > 0);
+    const followed: Payment = later.length > 0 ? { ...payment, laterFees: of(later) } : payment;
+    if (!interestFree) return followed;
+    const { firstDebt: _sira, ...rest } = followed;
+    const principals = buckets.filter((bucket) => isPrincipal(bucket) && (shares.get(bucket.id) ?? 0) > 0);
+    return { ...rest, appliesTo: { claimIds: principals.map(({ id }) => id), principalLimits: of(principals), feeLimits: of(fees) } };
+  });
 }
 
 /**

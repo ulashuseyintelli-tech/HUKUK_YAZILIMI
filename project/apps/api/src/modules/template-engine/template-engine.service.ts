@@ -3814,17 +3814,26 @@ NETİCE VE İSTEM : Yukarıda izah olunan ve re'sen dikkate alınacak nedenlerle
   }
 
   /**
-   * Dilekçede yazılan alacak: seçilen borçlulardan en az birinin sorumlu olduğu kalemlerin talebi. Bütün borçlular seçildiyse ya da kalemler
-   * hepsinden isteniyorsa dosyanın talebidir; payı ya da tavanı olan kalemde seçilenin borcu bilinmez, dilekçe durur.
+   * Dilekçede yazılan alacak: seçilen borçlulardan (seçim yoksa etkin borçlulardan) en az birinin sorumlu olduğu kalemlerin talebi; yalnız
+   * pasif borçludan istenen kalem yazılmaz. Paylı ya da tavanlı kalem ancak bütün borçlular seçiliyse ve tavanların toplamı kalemi
+   * karşılıyorsa tamamıyla yazılır; öteki hâlde dilekçe durur.
    */
-  /// <remarks>Çağrıldığı yerler: üç dilekçenin üreticisi.</remarks>
+  /// <remarks>Çağrıldığı yerler: üç dilekçenin üreticisi; borçlu seçimi petitionDebtorsOf() ile denetlendikten sonra.</remarks>
   private async petitionClaimTotal(caseId: string, tenantId: string | undefined, total: number, caseDebtorIds?: readonly string[]): Promise<number> {
-    if (!caseDebtorIds?.length) return total;
-    const debtors = await this.prisma.caseDebtor.findMany({ where: { caseId, case: { tenantId }, lifecycleStatus: 'ACTIVE' }, select: { id: true, debtorId: true } });
-    const chosen = debtors.filter(({ id }) => caseDebtorIds.includes(id));
-    if (chosen.length === debtors.length) return total;
-    const items = await this.prisma.claimItem.findMany({ where: { caseId, tenantId } });
-    const own = claimItemsOfDebtors(items, chosen.map(({ debtorId }) => debtorId));
+    const debtors = await this.prisma.caseDebtor.findMany({ where: { caseId, case: { tenantId } }, select: { id: true, debtorId: true, lifecycleStatus: true } });
+    const chosen = debtors.filter((row) => (caseDebtorIds?.length ? caseDebtorIds.includes(row.id) : row.lifecycleStatus === 'ACTIVE'));
+    if (chosen.length === 0) return total;
+    const items = await this.prisma.claimItem.findMany({
+      where: { caseId, tenantId },
+      include: { liabilitySets: { where: { status: 'ACTIVE', mode: 'CAPPED' }, select: { parties: { select: { limitAmount: true, unlimited: true } } } } },
+    });
+    const everyone = chosen.length === debtors.length;
+    const own = claimItemsOfDebtors(items.map((item) => {
+      const shared = !item.isAllDebtorsLiable && item.liableDebtorIds.length === 0;
+      const covered = item.liabilitySets.every(({ parties }) => parties.some((party) => party.unlimited) ||
+        parties.reduce((sum, party) => sum + Number(party.limitAmount ?? 0), 0) >= Number(item.demandedAmount ?? item.amount ?? 0));
+      return everyone && shared && covered ? { ...item, isAllDebtorsLiable: true } : item;
+    }), chosen.map(({ debtorId }) => debtorId));
     if (own instanceof BadRequestException) throw own;
     return own ? filingClaimsOf({ claimItems: own, currency: 'TRY' }).totals.total : total;
   }
@@ -3914,8 +3923,8 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const template = this.getItirazinIptaliTemplate();
     const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
-    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const davalilar = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
+    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const vekil = caseData.lawyers[0];
     
     const content = template
@@ -4031,8 +4040,8 @@ karar verilmesini saygılarımızla arz ve talep ederiz. {{TARIH}}
     const template = this.getTasarrufunIptaliTemplate();
     const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
-    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const borclular = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
+    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const vekil = caseData.lawyers[0];
     
     const content = template
@@ -4142,8 +4151,8 @@ saygılarımızla arz ve talep ederiz. {{TARIH}}
     const template = this.getDolandiricilikSucDuyurusuTemplate();
     const today = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' });
     
-    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const supheliler = (await this.petitionDebtorsOf(caseId, tenantId, caseData.debtors, caseDebtorIds)).map((debtor) => ({ name: debtor.name, address: fullAddressLine(debtor) }));
+    const claimTotal = await this.petitionClaimTotal(caseId, tenantId, caseData.totals.total, caseDebtorIds);
     const vekil = caseData.lawyers[0];
     
     const content = template

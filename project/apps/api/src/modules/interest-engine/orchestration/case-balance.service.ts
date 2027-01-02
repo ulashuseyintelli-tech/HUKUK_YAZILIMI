@@ -30,7 +30,8 @@ import { assembleClaimBuckets } from '../assembler/claim-bucket-assembler';
 import type { AssemblerDiagnostic, ClaimBucketAssemblyResult, ClaimItemInput, PrincipalCarryItem } from '../assembler/claim-bucket-assembler';
 import { unsupportedInterestReason } from '../supported-types/interest-type-catalog';
 import { legalDueOf } from '../allocation/claim-priority.service';
-import { readAllocationDirective } from './ledger-debt-shares';
+import { followLedger, readAllocationDirective } from './ledger-debt-shares';
+import { debtShareOf } from './converted-debt';
 import { readsPaymentRates } from '../../../common/f03-read-fields';
 import { findActiveCollectionAllocationHolds, isPaymentRatePending, PAYMENT_RATE_PENDING_REASON } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
@@ -576,6 +577,7 @@ export class CaseBalanceService {
           collectionId: true,
           createdAt: true,
           metadata: true,
+          allocations: { select: { claimItemId: true, amount: true, debtAmount: true } },
           // Kur kaydını okuyamayan rolde tutar yine defterdedir, yalnız kurun dayanağı gösterilmez
           ...(!withRates ? {} : { fxConversion: { select: { paymentAmount: true, paymentCurrency: true, rate: true, rateDate: true, rateSource: true } } }),
         },
@@ -896,6 +898,10 @@ export class CaseBalanceService {
     const buckets = [...split.principals, ...componentBuckets].map((bucket): ClaimBucket =>
       !bucket.nonAccruing && (bucket.ibrazTarihi || bucket.startDate) > asOfDate ? { ...bucket, nonAccruing: 'STARTS_AFTER_AS_OF' } : bucket);
     const grouped = groupByCurrency(buckets, paymentsInScope);
+    // Ödeme günü kuru alacak kaleminde yazılı eski ödemede defter satırı başka para birimindedir; motor onu kendi kuralıyla dağıtır
+    const ledgerShares = new Map(ledgerRows.filter(({ id }) => !conversion.converted.has(id)).map((row) =>
+      [row.id, new Map((row.allocations ?? []).map((share) => [share.claimItemId, debtShareOf(share)]))] as const));
+    for (const group of grouped.groups) group.payments = followLedger(group.payments, group.buckets, ledgerShares);
 
     // K3-L D2-b1: kovası üretilemeyen anapara (faizi çözülemeyen) para birimi bazında taşınır. O para
     // biriminde motor ÇALIŞTIRILMAZ (kısmi totalDue ya da "sıfır faiz" varsayımı yok); satır + fatal + tanı üretilir.

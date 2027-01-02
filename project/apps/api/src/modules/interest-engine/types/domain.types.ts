@@ -180,6 +180,8 @@ export const PaymentSchema = z.object({
     /** Masraf ve fer'i kaleminden bu ödemeyle en çok ne kadarı kapanabilir; ödeyenin sorumlu olmadığı kalemde 0. */
     feeLimits: z.record(z.number().nonnegative()).optional(),
   }).optional(),
+  /** Bu ödemeden artan paranın defterde yazıldığı, günü ödemeden sonra olan masraf ve fer'iler. */
+  laterFees: z.record(z.number().nonnegative()).optional(),
 });
 
 export const AllocationCategorySchema = z.object({

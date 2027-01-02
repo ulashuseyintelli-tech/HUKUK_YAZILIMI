@@ -23,7 +23,7 @@ import {
   generateInputHash,
   DEFAULT_INTERPRETATION_PROFILE_ID,
 } from './types/calculation.types';
-import { ClaimBucket, Segment, AllocationStep, InterestTypeCode, AncillaryType } from './types/domain.types';
+import { ClaimBucket, Payment, Segment, AllocationStep, InterestTypeCode, AncillaryType } from './types/domain.types';
 // E-G2a: fixedRate zorunluluk predicate'i + % → 0-1 dönüştürücü (TEK kaynak, packages/types).
 import { requiresFixedRate, percentToRate } from '@shared/types';
 import { CalculationMode, RoundingMode, RoundingScope } from './types/common.types';
@@ -370,6 +370,7 @@ export class InterestEngineService {
         claimDebtStates.filter((state) => !state.claim.bornOn || state.claim.bornOn <= payment.date),
         allocationOptions,
       ));
+      allSteps.push(...this.allocateToLaterFees(payment, allSteps, claimDebtStates, allocationOptions));
     }
     accrueUpTo(request.asOfDate);
 
@@ -377,6 +378,18 @@ export class InterestEngineService {
       segmentResults: this.buildSegmentResultsFromClaimStates(claimDebtStates, effectiveOptions),
       allocationResult: { steps: allSteps, finalDebtStates: claimDebtStates },
     };
+  }
+
+  /** O gün açık bütün borçlardan artan para, defter onu günü sonraki bir masrafa yazdıysa o masraftan düşülür; yazmadıysa düşülmez. */
+  private allocateToLaterFees(payment: Payment, steps: readonly AllocationStep[], states: ClaimDebtState[], options: AllocationOptions): AllocationStep[] {
+    const fees = payment.laterFees ?? {};
+    const later = states.filter((state) => state.claim.bornOn && state.claim.bornOn > payment.date && fees[state.claimId] > 0);
+    if (later.length === 0) return [];
+    const spent = steps.filter((step) => step.paymentId === payment.id).reduce((sum, step) => sum + step.allocations.reduce((part, row) => part + toCents(row.amountAllocated), 0n), 0n);
+    const left = toCents(payment.amount) - spent;
+    if (left <= 0n) return [];
+    return this.allocationEngine.allocateSinglePayment({ ...payment, amount: fromCents(left), appliesTo: { claimIds: [], feeLimits: fees } }, later, options)
+      .map((step) => ({ ...step, paymentAmount: payment.amount }));
   }
 
   private createInitialClaimDebtStates(request: CalculationRequest): ClaimDebtState[] {

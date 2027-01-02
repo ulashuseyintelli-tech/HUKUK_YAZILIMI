@@ -23,7 +23,7 @@ import { turkeyCalendarDate, turkeyToday } from '../../common/turkey-calendar';
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
 import { ClaimItemService } from '../claim-item/claim-item.service';
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON, type ReportOtherCurrency } from '../report/report-interest';
-import { PayerLiabilityScopeError, scopeItemsToPayer } from '../claim-item/payer-liability-scope';
+import { isItemLiableForDebtor, PayerLiabilityScopeError, scopeItemsToPayer } from '../claim-item/payer-liability-scope';
 import { buildCapacityViewItems, fromKurus, toKurus } from '../claim-liability/claim-liability.domain';
 import {
   assertLiabilityReconciledAfterWriteInTx,
@@ -1097,7 +1097,7 @@ export class SummaryEngineService implements OnModuleInit {
       const ordered = await this.orderByDebt(db, { tenantId, caseId }, items, payerScopedItems, amount, allocations, options);
       if (typeof ordered === 'string') orderHold = ordered;
       else if (ordered) ({ allocations, directive } = ordered);
-      if (!orderHold) directive = this.withFeeLimits(directive, items, payerScopedItems);
+      if (!orderHold) directive = this.withFeeLimits(directive, items, payerScopedItems, liabilityScope ? await this.debtorOfCaseDebtor(db, caseId, options.onBehalfCaseDebtorId) : options.onBehalfDebtorId);
     } else {
       // Legacy fallback (deprecated)
       this.logger.warn('⚠️ Using legacy allocation order. Inject TBK100AllocatorService for correct TBK 100.');
@@ -1121,7 +1121,8 @@ export class SummaryEngineService implements OnModuleInit {
    */
   private allocateBornFeesFirst(items: any[], amount: number, paymentDay: string): LedgerAllocationComputation {
     const isLater = (item: any): boolean => {
-      if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType) || String(item.itemType).startsWith('TAX_')) return false;
+      if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) return false;
+      if (String(item.itemType).startsWith('TAX_') && !['COST', 'ANCILLARY'].includes(item.metadata?.taxParentCategory)) return false;
       const day = item.issueDate ?? item.dueDate;
       return day instanceof Date && turkeyCalendarDate(day) > paymentDay;
     };
@@ -1138,13 +1139,17 @@ export class SummaryEngineService implements OnModuleInit {
     };
   }
 
+  private async debtorOfCaseDebtor(db: Prisma.TransactionClient, caseId: string, caseDebtorId?: string | null): Promise<string | null> {
+    return caseDebtorId ? (await db.caseDebtor.findFirst({ where: { id: caseDebtorId, caseId }, select: { debtorId: true } }))?.debtorId ?? null : null;
+  }
+
   /**
    * Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) masraf ve fer'i kalemlerini yönergeye yazar: motor aynı ödemeyi o kalemlere
    * sayarsa ödenmiş asıl alacağa faiz işletirdi. Sınır yoksa yönerge değişmez.
    *
    * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
    */
-  private withFeeLimits(directive: AllocationDirective | null, allItems: readonly any[], scopedItems: readonly any[]): AllocationDirective | null {
+  private withFeeLimits(directive: AllocationDirective | null, allItems: readonly any[], scopedItems: readonly any[], payerDebtorId?: string | null): AllocationDirective | null {
     const remainingOf = (item: any): bigint => {
       const left = toKurus(this.amountOrLegacy(item.demandedAmount, item.amount)) - toKurus(this.toNumber(item.collectedAmount) || 0);
       return left > 0n ? left : 0n;
@@ -1154,8 +1159,10 @@ export class SummaryEngineService implements OnModuleInit {
     for (const item of allItems) {
       if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) continue;
       const room = scoped.get(item.id) ?? 0n;
-      // Kalanı o an sıfır olan kalem de yazılır: önceki ödeme iptal edilirse motor bu parayı ona saymamalı
-      if (!scoped.has(item.id) || room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
+      // Ödeyenin hiç sorumlu olmadığı kalem, kalanı o an sıfır olsa da yazılır: önceki ödeme iptal edilirse motor bu parayı ona saymamalı.
+      // Sorumlu olduğu kapanmış kaleme sınır yazılmaz; iptalden sonra ayrım tutmaz ve hesap durur.
+      const notLiable = item.isAllDebtorsLiable === false && item.liableDebtorIds?.length > 0 && !!payerDebtorId && !isItemLiableForDebtor(item, payerDebtorId);
+      if (notLiable || room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
     }
     if (Object.keys(feeLimits).length === 0) return directive;
     const claimIds = directive?.appliesTo?.claimIds ?? scopedItems.filter((item) => item.itemType === 'PRINCIPAL').map((item) => String(item.id));

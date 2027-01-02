@@ -6,6 +6,7 @@ import { classifyClaimItemType } from '../classification/claim-item-classifier';
 import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
 import type { CaseBalanceResult } from './case-balance.service';
 import { debtShareOf } from './converted-debt';
+import { readAllocationDirective } from './ledger-debt-shares';
 
 /** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
 export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
@@ -27,7 +28,8 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
 /**
  * Tek tahsilat. Ölçülen faiz payı: ödeme gününe kadar işlemiş faizden önceki ödemelerin karşıladığı düşülür; ödemenin masraf ve
  * fer'iden artan kısmıyla sınırlıdır. Alacak başına anapara da motorla karşılaştırılır: motor ödemeyi başka kaleme sayarsa ödenmiş
- * anaparaya faiz işlerdi.
+ * anaparaya faiz işlerdi. Ödemenin borca sayılan toplamı her dosyada karşılaştırılır: ödenmiş kalem sonradan iptal ya da feragat edilirse
+ * motor o parayı başka alacağa, başka borçlunun borcuna bile sayardı; nereye sayılacağına avukat karar verir.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -41,8 +43,8 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   const entries = await db.ledgerEntry.findMany({
     where: { tenantId, caseId: collection.caseId, ...LIVE_LEDGER_PAYMENT },
     select: {
-      id: true, collectionId: true, createdAt: true, entryDate: true, effectiveDate: true, collection: { select: { date: true } },
-      allocations: { select: { amount: true, debtAmount: true, claimItemId: true, claimItem: { select: { itemType: true, metadata: true } } } },
+      id: true, collectionId: true, createdAt: true, entryDate: true, metadata: true, effectiveDate: true, collection: { select: { date: true } },
+      allocations: { select: { amount: true, debtAmount: true, claimItemId: true, claimItem: { select: { itemType: true, status: true, metadata: true } } } },
     },
   });
   // S7-A, S52-A: kurla sayılan ödeme borca, borcun para birimindeki tutarıyla sayılmıştır
@@ -74,21 +76,44 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   if (!interest.resolved) return { matches: false, recordedAt };
   const own = rows.filter((row) => row.own);
   const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
-  const steps = () => matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own);
-  if (principals > 1 && interest.interestBearing) return { matches: (await steps()) === true, recordedAt };
+  if (await limitsAreStale(db, { tenantId, caseId: collection.caseId }, own)) return { matches: false, recordedAt };
+  const steps = await compareEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own);
+  if (steps && !steps.total) return { matches: false, recordedAt };
+  if (principals > 1 && interest.interestBearing) return { matches: steps?.items === true, recordedAt };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
   const available = toCents(Number(paid.amount)) - beforeInterest;
   if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt };
   // Anaparaya sayılmış ödemede motor da aynı tutarı anaparadan düşmüş olmalı. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
   const paysPrincipal = own.some((entry) => entry.allocations.some((row) => classifyClaimItemType(row.claimItem.itemType).category === 'PRINCIPAL'));
-  // Faizsiz dosyada sıra farkı kalan toplamı değiştirmez; borçluya özel tutarı readCaseDocumentAmounts() ayrıca denetler.
-  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || (await steps()) !== false, recordedAt };
+  // Faizsiz dosyada motor defterin dağılımını izler (followLedger); sıra farkı kalan toplamı da değiştirmez.
+  return { matches: principals !== 1 || !interest.interestBearing || !paysPrincipal || steps?.items !== false, recordedAt };
 }
 
-type OwnEntry = { id: string; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string } }> };
+type OwnEntry = { id: string; createdAt: Date; metadata: Prisma.JsonValue; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string; status: string } }> };
 
-/** S22-A: defterdeki faiz ve alacak başına anapara, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? Motor sonuç vermediyse null. */
-async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<boolean | null> {
+/**
+ * Borçlunun payı ya da tavanı, o gün daha önce ödediği kadar eksik yazılmıştır. Önceki ödeme sonradan iptal edildiyse yazılı sınır eskidir ve
+ * ödeme yanlış kaleme sayılmış olur. Caller: measureCollectionSplit().
+ */
+async function limitsAreStale(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, own: readonly OwnEntry[]): Promise<boolean> {
+  for (const entry of own) {
+    const limits = readAllocationDirective(entry.metadata)?.appliesTo;
+    const partial = Object.entries({ ...limits?.principalLimits, ...limits?.feeLimits }).filter(([, limit]) => limit > 0).map(([id]) => id);
+    if (partial.length === 0) continue;
+    const voided = await db.ledgerAllocation.findFirst({
+      where: { claimItemId: { in: partial }, amount: { gt: 0 }, ledgerEntry: { ...scope, entryType: 'PAYMENT', createdAt: { lt: entry.createdAt }, reversedByLedgerEntry: { is: { status: 'CONFIRMED' } } } },
+      select: { id: true },
+    });
+    if (voided) return true;
+  }
+  return false;
+}
+
+/**
+ * S22-A: defterdeki kayıt, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? `items`: faiz ve alacak başına anapara. `total`: borca
+ * sayılan toplam; iptal ya da feragat edilmiş kaleme yazılan para borca sayılmış değildir. Motor sonuç vermediyse null.
+ */
+async function compareEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<{ items: boolean; total: boolean } | null> {
   const balance = await balances?.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db);
   // Dosyaya sonradan başka para biriminde alacak eklenmiş olabilir; ödeme kendi para birimindeki borçlara sayılmıştır
   const lines = balance?.currencyResults ?? [];
@@ -97,18 +122,21 @@ async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBa
   const ids = new Set(own.map((entry) => entry.id));
   const sums = new Map<string, bigint>();
   const add = (key: string, cents: bigint) => sums.set(key, (sums.get(key) ?? 0n) + cents);
+  let total = 0n;
   for (const step of (result.allocations ?? []).filter((candidate) => ids.has(candidate.paymentId))) {
     for (const part of step.allocations) {
+      total += toCents(part.amountAllocated);
       if (part.category === 'INTEREST') add('INTEREST', toCents(part.amountAllocated));
       if (part.category === 'PRINCIPAL') add(step.claimBucketId, toCents(part.amountAllocated));
     }
   }
   for (const row of own.flatMap((entry) => entry.allocations)) {
     const { category } = classifyClaimItemType(row.claimItem.itemType);
+    if (!['CANCELLED', 'WAIVED'].includes(row.claimItem.status)) total -= toCents(debtShareOf(row));
     if (category === 'INTEREST') add('INTEREST', -toCents(debtShareOf(row)));
     if (category === 'PRINCIPAL') add(row.claimItemId, -toCents(debtShareOf(row)));
   }
-  return [...sums.values()].every((difference) => difference === 0n);
+  return { items: [...sums.values()].every((difference) => difference === 0n), total: total === 0n };
 }
 
 /**
