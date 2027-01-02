@@ -310,6 +310,12 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Mutation invariant ve immutable snapshot girdisi.',
   },
   {
+    path: 'src/modules/collection/collection-case-status.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Soru 49-A: kapalı dosyada kaleme ödeme sayılmış mı sorusu; defter dağılımıyla birlikte salt OKUR, sonucu yalnız reddi açar. Yazma YOK.',
+  },
+  {
     path: 'src/modules/collection/collection-cancel-executor.ts',
     classification: 'RECONCILED_CACHE',
     access: 'WRITE',
