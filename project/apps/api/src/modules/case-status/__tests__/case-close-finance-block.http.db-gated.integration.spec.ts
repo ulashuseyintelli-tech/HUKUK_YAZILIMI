@@ -111,11 +111,20 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
       await db.claimItem.update({ where: { id }, data: { collectedAmount: 333.21 } });
     }],
     ['sonucu belli olmayan fazla ödeme', /borçtan fazla tahsil edilmiş/, async () => { await item('PRINCIPAL', 500, INTEREST_FREE); await collect(); expect(await heldSurplus()).toEqual([277.43]); }],
-    ['hesaba alınamayan kalem yüzünden açıkta kalan tahsilat artığı', /hiçbir alacak kalemine/, async () => {
+    ['ayrı yazılmış vergi kalemi varken girilen tahsilat', /mahsubu bekleyen tahsilat/, async () => {
       await item('PRINCIPAL', 500, INTEREST_FREE);
-      await item('TAX_KDV', 300, INTEREST_FREE); // üst kalemi yazılmamış vergi: mahsup dışı kalır
+      await item('TAX_KDV', 300, INTEREST_FREE); // borç hesabı durur; tahsilat eksik borca sayılmaz, bekler
       await collect();
+      expect(await db.ledgerAllocation.count({ where: { ledgerEntry: { caseId: w.c.c1 } } })).toBe(0);
+    }],
+    ['önceki sürümden kalan, hiçbir kaleme yazılmamış tahsilat artığı', /hiçbir alacak kalemine/, async () => {
+      const id = await item('PRINCIPAL', 500, INTEREST_FREE);
+      const tahsilat = await collect();
+      // Önceki sürüm vergi kalemi varken artanı fazla ödeme kaydı açmadan bırakıyordu
+      await db.collectionOverpayment.deleteMany({ where: { caseId: w.c.c1 } });
+      await item('TAX_KDV', 300, INTEREST_FREE);
       expect(await heldSurplus()).toEqual([]);
+      expect((await db.ledgerAllocation.findMany({ where: { ledgerEntry: { collectionId: tahsilat } } })).map((line) => [line.claimItemId, Number(line.amount)])).toEqual([[id, 500]]);
     }],
     ['sayıldığı kalem sonradan iptal edilen tahsilat', /sonradan iptal edilmiş.*iptal edip yeniden girin/, () => endedAfterCollection('CANCELLED')],
     ['sayıldığı kalemden sonradan feragat edilen tahsilat', FERAGAT_NEDENI, () => endedAfterCollection('WAIVED')],

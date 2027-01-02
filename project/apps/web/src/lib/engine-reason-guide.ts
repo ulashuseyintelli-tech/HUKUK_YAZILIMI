@@ -137,6 +137,7 @@ const BY_TEXT: ReadonlyArray<[RegExp, ReasonGuide]> = [
   [/mahsup kaydı olmayan eski tahsilat/, ESKI_TAHSILAT],
   [/ödeme günü kuru/, ODEME_KURU],
   [/(yan alacağın|kalemin) günü yazılmamış/, KALEM_GUNU],
+  [/ayrı yazılmış vergi kalemi/, VERGI_KALEMI],
   [/çekin ibraz günü kayıtlı değil/, IBRAZ_GUNU],
   [/komisyon binde üçü|çek tazminatı yüzde onu/, KALEM_TUTARI],
   [/döviz talep biçimi|Türk Lirası karşılığının|alacağı Türk Lirasına çevirecek kur|kur günü seçilen|kayıtlı kur başka|hesap günü kur gününden|Türk Lirasına uygulanacak faiz türü|döviz olarak kayıtlı işlemiş faiz|alacak Türk Lirasına çevrilirken|takip kuru seçili|vade kuru seçili/, DOVIZ_TALEBI],
