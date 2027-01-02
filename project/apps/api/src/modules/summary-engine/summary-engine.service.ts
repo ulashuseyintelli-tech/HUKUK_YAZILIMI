@@ -1042,7 +1042,7 @@ export class SummaryEngineService implements OnModuleInit {
       include: {
         claimItems: {
           where: { status: 'ACTIVE' },
-          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+          orderBy: { sortOrder: 'asc' },
         },
       },
     });
@@ -1061,6 +1061,8 @@ export class SummaryEngineService implements OnModuleInit {
         orderHold: 'DEBT_ORDER_NOT_COMPUTABLE', directive: null,
       };
     }
+    // Aynı sıradaki kalemler kimliğe göre dizilir: motor kayıtlı faizleri aynı sırayla kapatır
+    caseRecord.claimItems.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const items = debt ? await viewItemsInDebt(db, { tenantId, caseId }, debt, caseRecord.claimItems) : caseRecord.claimItems;
     const converted = debt ? { debt, items: caseRecord.claimItems, viewed: items } : null;
 

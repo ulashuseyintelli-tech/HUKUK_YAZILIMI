@@ -3,7 +3,7 @@ import { debtSideAmount, DEBT_SIDE_LEDGER } from '../../../common/collection-con
 import { turkeyCalendarDate } from '../../../common/turkey-calendar';
 import { toCents } from '../allocation/minor-unit';
 import { classifyClaimItemType } from '../classification/claim-item-classifier';
-import { LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
+import { hasOpenDebt, LIVE_LEDGER_PAYMENT, readAccruedInterest, type CaseBalanceReader } from './accrued-interest-coverage';
 import type { CaseBalanceResult } from './case-balance.service';
 import { resolveAttributedCaseDebtorId } from '../../claim-liability/claim-liability.domain';
 import { amountInDebt, debtShareOf, readConvertedDebt } from './converted-debt';
@@ -189,12 +189,6 @@ async function recordedInterestBeyondPayer(db: Prisma.TransactionClient, scope: 
     const beyond = toCents(debt ? amountInDebt(debt, amount, item.currency) : amount) - (paidBefore.get(item.id) ?? 0n) - toCents(limit);
     return beyond > 0n ? sum + beyond : sum;
   }, 0n);
-}
-
-/** Dosyada tamamı kapanmamış kalem var mı? Caller: measureCollectionSplit(). */
-async function hasOpenDebt(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }): Promise<boolean> {
-  const items = await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { amount: true, demandedAmount: true, collectedAmount: true } });
-  return items.some((item) => toCents(Number(item.demandedAmount ?? item.amount)) > toCents(Number(item.collectedAmount ?? 0)));
 }
 
 /**
