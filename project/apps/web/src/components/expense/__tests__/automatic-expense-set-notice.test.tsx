@@ -51,6 +51,15 @@ describe("AutomaticExpenseSetNotice", () => {
     expect(await screen.findByTestId("otomatik-masraf-seti-okunamadi")).toBeInTheDocument();
   });
 
+  it("E6 — sunucu izin yokluğundan reddederse nedeni yazılır; arıza gibi 'okunamadı' denmez", async () => {
+    const message = "Müvekkil mali bilgisini görme izniniz yok.";
+    apiGet.mockRejectedValue(Object.assign(new Error(message), { status: 403, body: { statusCode: 403, code: "CLIENT_FINANCE_SCOPE_DENIED", message } }));
+    render(<AutomaticExpenseSetNotice caseId="case-1" />);
+    const notice = await screen.findByTestId("otomatik-masraf-seti-okunamadi");
+    expect(notice).toHaveTextContent(`Otomatik masraf setlerinin durumu gösterilmiyor. ${message}`);
+    expect(notice).not.toHaveTextContent("okunamadı");
+  });
+
   it.each([
     ["EXPENSE_TARGET_MISSING", "Alacaklı ilişkisi eksik"],
     ["STAGE_EXPENSE_FX_BASIS_POLICY_MISSING", "Dövizli matrah"],

@@ -146,4 +146,25 @@ describe('CaseService.create Due faiz alanlari', () => {
       }),
     });
   });
+
+  describe('nafaka satırında "faiz işlemez" beyanı', () => {
+    const ac = async (over: Record<string, unknown>) => {
+      const { service, dueCreate } = setup();
+      await service.create('tenant-1', { type: 'GENERAL_EXECUTION', dues: [{ type: DueType.NAFAKA, amount: 777.43, dueDate: '2026-01-01', ...over }] } as any, 'user-1');
+      return dueCreate.mock.calls[0][0].data;
+    };
+    const BEYAN = { interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' };
+
+    it('satıra yazılır; faiz türü seçilirse ya da beyan yoksa satır faizli kalır', async () => {
+      expect(await ac(BEYAN)).toMatchObject({ accruesInterest: false, interestType: null, interestTypeCode: null, interestRate: null });
+      expect(await ac({ interestType: InterestType.YASAL })).toMatchObject({ accruesInterest: true });
+      expect(await ac({})).not.toHaveProperty('accruesInterest');
+      expect(await ac({ ...BEYAN, type: DueType.PRINCIPAL })).not.toHaveProperty('accruesInterest'); // kalemi olan satırda beyan kalemdedir
+    });
+
+    it('gerekçesiz ya da faiz günüyle çelişen beyan reddedilir', async () => {
+      await expect(ac({ interestAccrualStatus: 'NO_INTEREST' })).rejects.toThrow('noInterestReason zorunludur');
+      await expect(ac({ ...BEYAN, interestStartDate: '2026-01-02' })).rejects.toThrow('faiz tarihi yazılamaz');
+    });
+  });
 });

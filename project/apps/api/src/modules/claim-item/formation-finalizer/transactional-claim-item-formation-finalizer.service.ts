@@ -66,6 +66,7 @@ import {
   type FinalizeApprovedClaimItemFormationBatchInput,
   type FinalizeClaimItemFormationInput,
 } from './claim-item-formation-finalizer.contract';
+import { assertFinanceExecutionInTx, lockFinanceAuthorityInTx } from '../../work-scope-permission/second-finance-approver';
 
 const SNAPSHOT_CONTRACT_VERSION = 'ClaimFormationSnapshotV1';
 const SNAPSHOT_VERSION = 1;
@@ -112,6 +113,7 @@ export class TransactionalClaimItemFormationFinalizerService {
 
     return this.prisma.$transaction(
       async (tx) => {
+        await lockFinanceAuthorityInTx(tx, input.tenantId, 'USE');
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`claim-formation-finalizer:${input.tenantId}:${input.formationIntentId}`}, 0))`;
 
         const intent = (await tx.claimItemFormationIntent.findFirst({
@@ -131,6 +133,8 @@ export class TransactionalClaimItemFormationFinalizerService {
         if (intent.formationSnapshot) {
           return this.reconcileCompleted(tx, intent, approval);
         }
+        // Soru 51 (B): toplu yol karar işleminin içindedir, orada denetlenmiştir; tekli yol onaydan sonra ayrı işlemde yürür.
+        await assertFinanceExecutionInTx(tx, input.tenantId, [approval.approverUserId]);
 
         const { claimItemId, snapshotId } = await this.formIntentInTransaction(
           tx,

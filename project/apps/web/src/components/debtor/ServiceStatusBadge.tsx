@@ -1,6 +1,7 @@
 "use client";
 
-import { ServiceStatus } from "@/lib/api";
+import type { ServiceStatus, ServiceTermDTO } from "@/lib/api";
+import { lastDayLabel, showDay } from "../tebligat/service-days";
 import {
   AlertTriangle,
   FileText,
@@ -20,21 +21,9 @@ interface ServiceStatusBadgeProps {
   /** Pre-computed label with date from backend, e.g. "Tebliğ Edildi — 12.01.2026" */
   serviceLabel?: string;
   size?: "sm" | "md";
-  /**
-   * ⚠️ LEGACY COMPATIBILITY ALANI — değiştirilmez. GERÇEK bir kesinleşme olgusu DEĞİLDİR
-   * (yalnız tebliğ + sabit 7 gün tahmini). Owner kararı (2026-07-14, "PR-4 final scope"):
-   * `finalizationEligibilitySource` CANONICAL ise (flag açık) bu alan "FINALIZED"/"Kesinleşti"
-   * geçişini TETİKLEMEZ — yalnız LEGACY (flag kapalı, backward-compat) durumunda mevcut
-   * gösterim için kullanılır.
-   */
-  finalizationDate?: string;
-  /**
-   * MPB-028(a) PR-4: kanonik süre motorundan gelen READ-ONLY PROJECTION tarihi — GERÇEK bir
-   * kesinleşme olgusu DEĞİLDİR, `finalizationDate` İLE KARIŞTIRILMAZ. Bu prop yalnızca
-   * tooltip'e ek, nötr bir bilgi eklemek için kullanılır; ASLA "Kesinleşti"/"FINALIZED"
-   * durumuna geçiş TETİKLEMEZ (owner: "yalnız eligibility hesabına dayanarak 'Kesinleşti'
-   * gösterme").
-   */
+  /** Evraktan gelen süre; son gün ipucunda yazar */
+  serviceTerm?: ServiceTermDTO;
+  /** Süre hesabıdır, kesinleşme olgusu değildir; rozet hiçbir dosyaya kendiliğinden "Kesinleşti" demez (karar 10-C) */
   finalizationRequestEligibleDate?: string;
   finalizationEligibilitySource?: "LEGACY" | "CANONICAL" | "UNRESOLVED";
 }
@@ -72,38 +61,15 @@ export function ServiceStatusBadge({
   status,
   serviceLabel,
   size = "sm",
-  finalizationDate,
+  serviceTerm,
   finalizationRequestEligibleDate,
   finalizationEligibilitySource,
 }: ServiceStatusBadgeProps) {
-  // MPB-028(a) PR-4 (owner kararı, 2026-07-14): "Kesinleşti" hükmü YALNIZ flag kapalıyken
-  // (LEGACY, backward-compat) `finalizationDate`'e dayanarak üretilir. Flag açıkken
-  // (finalizationEligibilitySource CANONICAL/UNRESOLVED), itiraz/durdurucu-etki fact'i henüz
-  // kanonik olarak modellenmediği için `finalizationDate` (eski bir tahmin) ARTIK "Kesinleşti"
-  // hükmü üretmek için KULLANILMAZ — sistem bunu bilerek UNRESOLVED/nötr bırakır.
-  const isFlagOn = finalizationEligibilitySource !== undefined && finalizationEligibilitySource !== "LEGACY";
-
-  let effectiveStatus = status;
-  let effectiveLabel = serviceLabel;
-
-  if (
-    !isFlagOn &&
-    (status === "DELIVERED" || status === "MUHTAR" || status === "ANNOUNCEMENT") &&
-    finalizationDate
-  ) {
-    const finDate = new Date(finalizationDate);
-    const now = new Date();
-    if (finDate <= now) {
-      effectiveStatus = "FINALIZED" as ServiceStatus;
-      effectiveLabel = `Kesinleşti — ${finDate.toLocaleDateString("tr-TR", { day: "2-digit", month: "short", year: "numeric" })}`;
-    }
-  }
-
-  const config = statusConfig[effectiveStatus] || statusConfig.UNKNOWN;
+  const config = statusConfig[status] || statusConfig.UNKNOWN;
   const Icon = config.icon;
 
   // Use serviceLabel if provided (includes date), otherwise use default
-  const label = effectiveLabel || config.defaultLabel;
+  const label = serviceLabel || config.defaultLabel;
 
   const sizeClasses = size === "sm"
     ? "px-2 py-0.5 text-[10px] gap-1"
@@ -111,18 +77,8 @@ export function ServiceStatusBadge({
 
   const iconSize = size === "sm" ? "w-3 h-3" : "w-3.5 h-3.5";
 
-  // Tooltip: flag kapalıyken (LEGACY) mevcut davranış; flag açıkken (CANONICAL/UNRESOLVED)
-  // ASLA "Kesinleşti" ifadesi kullanılmaz, yalnız nötr bir projeksiyon tarihi bağlamı
-  // gösterilir.
-  let tooltip = label;
-  if (!isFlagOn && status === "DELIVERED" && finalizationDate) {
-    const finDate = new Date(finalizationDate);
-    const now = new Date();
-    const daysLeft = Math.ceil((finDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-    if (daysLeft > 0) {
-      tooltip = `${label}\nKesinleşme: ${finDate.toLocaleDateString("tr-TR")}\nKalan: ${daysLeft} gün`;
-    }
-  } else if (
+  let tooltip = serviceTerm?.lastDay ? `${label}\n${lastDayLabel(serviceTerm)}: ${showDay(serviceTerm.lastDay)}` : label;
+  if (
     status === "DELIVERED" &&
     finalizationEligibilitySource === "CANONICAL" &&
     finalizationRequestEligibleDate
@@ -132,10 +88,9 @@ export function ServiceStatusBadge({
     const daysLeft = Math.ceil((eligibleDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
     tooltip =
       daysLeft > 0
-        ? `${label}\nKesinleştirme talebine ${daysLeft} gün`
-        : `${label}\nKesinleştirme talebi için uygun tarih: ${eligibleDate.toLocaleDateString("tr-TR")}`;
+        ? `${tooltip}\nKesinleştirme talebine ${daysLeft} gün`
+        : `${tooltip}\nKesinleştirme talebi için uygun tarih: ${eligibleDate.toLocaleDateString("tr-TR")}`;
   } else if (status === "DELIVERED" && finalizationEligibilitySource === "UNRESOLVED") {
-    // MPB-028(a) PR-4: fail-closed — tahmini bir tarih göstermek yerine durumu şeffaf belirt.
     tooltip = `${label}\nKesinleştirme talebi için uygunluk hesaplanamadı`;
   }
 

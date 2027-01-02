@@ -8,6 +8,8 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { createApprovedDue } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -123,7 +125,8 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   const MASRAF = { type: 'EXPENSE', amount: 500, dueDate: '2025-07-01', description: 'Sentetik masraf' };
   const NAFAKA = { type: 'NAFAKA', amount: 700, dueDate: '2025-07-05', description: 'Sentetik nafaka taksiti' };
 
-  async function fixture(label: string) {
+  /** `faizTuru: false`: günü yazılmamış faizli satır UYAP dosyasını durdurur (27.12.2026); çıktı ölçen tabanlarda tür yazılmaz. */
+  async function fixture(label: string, faizTuru = true) {
     const suffix = randomUUID().slice(0, 8);
     const tenantId = `test-due-out-${label}-${suffix}`;
     tenantIds.add(tenantId);
@@ -153,6 +156,9 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
     const onayci = await mkLawyer('Onayci', 'ADMIN', 'PARTNER');
 
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik müvekkil', displayName: 'Sentetik müvekkil' } as never });
+    // Talep eden görür; onaylayan büronun mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, yetkili.userId, client.id);
+    await appointFinanceApprovers(prisma, tenantId, onayci.userId, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: 'Sentetik borçlu' } as never });
     // Dosyadaki eski "asıl alacak tutarı" yedeği bilerek FARKLI: çıktıların ona düşmediği görülebilsin.
     const legalCase = await prisma.case.create({
@@ -172,7 +178,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
         db: prisma, approvals, post: (path, body) => post(path, yetkili.userId, body),
         caseId: legalCase.id, due, requesterUserId: yetkili.userId, approverUserId: onayci.userId,
       });
-    const asil = await add(ASIL_ALACAK);
+    const asil = await add(faizTuru ? ASIL_ALACAK : { ...ASIL_ALACAK, interestType: undefined });
     const masraf = await add(MASRAF);
     const nafaka = await add(NAFAKA);
     const claims = await prisma.claimItem.findMany({ where: { caseId: legalCase.id } });
@@ -238,7 +244,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   const dueRow = (id: string) => prisma.due.findUniqueOrThrow({ where: { id } });
 
   it('A. onaylı değişiklik yokken çıktılar bugünkü değerleri verir (taban)', async () => {
-    const f = await fixture('taban');
+    const f = await fixture('taban', false);
     const out = await outputs(f);
 
     expect(out.asilAlacak).toBe(30000);
@@ -290,7 +296,7 @@ describeWithDisposableDb('Due\'dan okuyan çıktılar onaylı kanonik değeri ve
   });
 
   it('C. kalemi onayla iptal edilen Due çıktılara girmez; kanonik kalemi olmayan Due aynen kalır', async () => {
-    const f = await fixture('iptal');
+    const f = await fixture('iptal', false);
     await approveClaimChange(f, await del(`/claim-items/${f.masrafClaimId}`, f.yetkili.userId));
 
     expect((await prisma.claimItem.findUniqueOrThrow({ where: { id: f.masrafClaimId } })).status).toBe('CANCELLED');

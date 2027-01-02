@@ -2,10 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { CASE_TASK_DECK_TYPE } from "@/lib/case-task-deck";
+import { CASE_TASK_CREATE_DENIED } from "@/lib/case-task-create-permission";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import { collectionFinanceTotalCurrencies, splitCollectionFinanceTotals } from "@/lib/collection-allocation-hold";
 import { resolveFinanceSourceView, type FinanceSourceStatus } from "@/lib/operation-deck-finance-sources";
 import { recordCurrencySuffix } from "@/lib/record-currency-display";
+import { resolveMoneyInput } from "@/lib/money-input";
 import { FinanceSourceListNotice, FinanceSourceRefreshNote } from "./FinanceSourceNotice";
 import { ExpenseDistributionDecisionRow, useExpenseDistributionDecisions } from "@/components/expense/ExpenseDistributionDecision";
 import { AutomaticExpenseSetNotice } from "@/components/expense/AutomaticExpenseSetNotice";
@@ -311,6 +314,8 @@ interface OperationDeckProps {
   onAddClientRequest?: (type: ClientRequest['type']) => void;
   onCompleteRequest?: (requestId: string) => void;
   caseTasksUnavailable?: boolean;
+  /** Sunucu "dosyaya bağlı görev açma iznin yok" dedi: düğmelerin yerine nedeni yazılır. */
+  caseTaskCreateDenied?: boolean;
   onAddTask?: () => void;
   onOpenChat?: () => void;
   onTaskAction?: (taskId: string, action: "complete" | "cancel") => void;
@@ -356,7 +361,8 @@ const formatCollectionAmount = (n: number, currency?: string | null) =>
 const MIXED_COLLECTION_CURRENCY_REASON =
   "Tahsilatlar birden fazla para biriminde; tutarlar çevrilmez ve tek toplamda birleştirilmez.";
 // Kaynağı READY olmayan alanın metni: sayı ya da "kayıt yok" beyanı DEĞİLDİR.
-const UNAVAILABLE_CARD_TEXT: Record<UnavailableSourceStatus, string> = {
+const UNAVAILABLE_CARD_TEXT: Record<UnavailableSourceStatus | "DENIED", string> = {
+  DENIED: "Mali bilgi görme izniniz yok; gösterilmiyor",
   NOT_CONNECTED: "Bu bilgi henüz bu ekrana bağlanmadı",
   LOADING: "Yükleniyor…",
   ERROR: "Bu bilgi okunamadı",
@@ -403,6 +409,7 @@ const isClientAttributedDistributionType = (type: DispositionPostingLineType) =>
 const isExpenseReimbursementDistributionType = (type: DispositionPostingLineType) =>
   type === "CLIENT_EXPENSE_REIMBURSEMENT" || type === "FIRM_EXPENSE_REIMBURSEMENT";
 
+/** Sunucudan gelen tutarı kuruşa çevirir. Kullanıcının yazdığı tutar için KULLANILMAZ (bkz. enteredAmountCents). */
 const parseAmountCents = (value: string | number | null | undefined) => {
   if (value === null || value === undefined || value === "") return 0;
   const numericValue = typeof value === "number" ? value : Number(String(value).replace(",", "."));
@@ -411,6 +418,13 @@ const parseAmountCents = (value: string | number | null | undefined) => {
 };
 
 const formatAmountInput = (cents: number) => (cents / 100).toFixed(2);
+
+/** Kullanıcının yazdığı tutarın kuruşu: boş = 0, okunamayan (belirsiz ayraç dahil) = NaN; tahmin edilmez. */
+const enteredAmountCents = (value: string) => {
+  if (value.trim() === "") return 0;
+  const resolved = resolveMoneyInput(value, { allowZero: true });
+  return resolved.ok ? Number(resolved.amount.replace(".", "")) : Number.NaN;
+};
 
 const formatCents = (cents: number, currency = "TRY") =>
   (cents / 100).toLocaleString("tr-TR", {
@@ -517,6 +531,7 @@ export function OperationDeck({
   onAddClientRequest,
   onCompleteRequest,
   caseTasksUnavailable,
+  caseTaskCreateDenied,
   onAddTask,
   onOpenChat,
   onTaskAction,
@@ -611,7 +626,7 @@ export function OperationDeck({
     setFeeAgreementFormFor(caseClientId);
     setFeeAgreementEditingId(agreement.id);
     setFeeAgreementFeeType(agreement.feeType);
-    setFeeAgreementAmountInput(agreement.flatAmount ?? "");
+    setFeeAgreementAmountInput(agreement.flatAmount != null ? formatAmountInput(parseAmountCents(agreement.flatAmount)) : "");
     setFeeAgreementPercentInput(
       agreement.percentageBps != null ? (agreement.percentageBps / 100).toString() : "",
     );
@@ -624,12 +639,12 @@ export function OperationDeck({
 
     const input: CaseFeeAgreementInput = { feeType: feeAgreementFeeType, note: feeAgreementNoteInput.trim() || undefined };
     if (feeAgreementFeeType === "FLAT_AMOUNT") {
-      const amt = parseAmountCents(feeAgreementAmountInput);
-      if (!Number.isFinite(amt) || amt <= 0) {
-        setFeeAgreementValidationError("Geçerli bir pozitif tutar girin.");
+      const resolved = resolveMoneyInput(feeAgreementAmountInput);
+      if (!resolved.ok) {
+        setFeeAgreementValidationError(resolved.message);
         return;
       }
-      input.flatAmount = formatAmountInput(amt);
+      input.flatAmount = resolved.amount;
     } else {
       // Kullanıcı yüzde (%) girer; basis-points'e ÇEVRİLİR (hesaplama DEĞİL — birim dönüşümü, backend faithful-int bekler).
       const pct = Number(feeAgreementPercentInput.trim().replace(",", "."));
@@ -769,7 +784,7 @@ export function OperationDeck({
 
   const addDistributionLine = () => {
     const targetCents = getDispositionTotalCents(distributionModalRecord);
-    const currentTotalCents = distributionLines.reduce((sum, line) => sum + parseAmountCents(line.amount), 0);
+    const currentTotalCents = distributionLines.reduce((sum, line) => sum + enteredAmountCents(line.amount), 0);
     const remainingCents = targetCents - currentTotalCents;
 
     setDistributionLines((lines) => [
@@ -810,10 +825,8 @@ export function OperationDeck({
     const requiresClientSelection = hasMultipleCreditors();
 
     for (const line of distributionLines) {
-      const lineAmountCents = parseAmountCents(line.amount);
-      if (!Number.isFinite(lineAmountCents) || lineAmountCents <= 0) {
-        return "Tüm dağıtım satırlarında geçerli tutar olmalı.";
-      }
+      const resolvedAmount = resolveMoneyInput(line.amount);
+      if (!resolvedAmount.ok) return `Dağıtım satırı: ${resolvedAmount.message}`;
       if (requiresClientSelection && isClientAttributedDistributionType(line.type) && !line.caseClientId) {
         return "Müvekkil payı ve müvekkil masraf iadesi için alacaklı seçimi zorunlu.";
       }
@@ -833,14 +846,14 @@ export function OperationDeck({
     for (const line of reimbursementLines) {
       const requestedCents = reimbursementLines
         .filter((other) => other.expenseRequestId === line.expenseRequestId)
-        .reduce((sum, other) => sum + parseAmountCents(other.amount), 0);
+        .reduce((sum, other) => sum + enteredAmountCents(other.amount), 0);
       const remainingCents = parseAmountCents(line.expenseRemaining);
       if (!Number.isFinite(remainingCents) || requestedCents > remainingCents) {
         return "Masraf iadesi tutarı seçilen masraf talebinin kalanını aşamaz.";
       }
     }
 
-    const totalCents = distributionLines.reduce((sum, line) => sum + parseAmountCents(line.amount), 0);
+    const totalCents = distributionLines.reduce((sum, line) => sum + enteredAmountCents(line.amount), 0);
     if (totalCents !== targetCents) return "Dağıtım toplamı tahsilat tutarıyla birebir eşit olmalı.";
 
     return null;
@@ -859,7 +872,7 @@ export function OperationDeck({
     const payloadLines: DispositionPostingLineInput[] = distributionLines.map((line) => {
       const payloadLine: DispositionPostingLineInput = {
         type: line.type,
-        amount: formatAmountInput(parseAmountCents(line.amount)),
+        amount: formatAmountInput(enteredAmountCents(line.amount)),
       };
       if (lineCarriesCreditor(line.type) && line.caseClientId) {
         payloadLine.caseClientId = line.caseClientId;
@@ -888,12 +901,17 @@ export function OperationDeck({
     const disposition = distributionModalRecord?.disposition;
     if (!disposition?.id || !onPrepareDistributionRecommendation) return;
     setRecommendationError(null);
+    const input: DistributionRecommendationInput = {};
+    if (distributionFeeInput.trim()) {
+      const resolvedFee = resolveMoneyInput(distributionFeeInput, { allowZero: true });
+      if (!resolvedFee.ok) {
+        setRecommendationError(`Avukatlık ücreti: ${resolvedFee.message}`);
+        return;
+      }
+      input.attorneyFee = { mode: "AMOUNT", amount: resolvedFee.amount };
+    }
     setRecommendationLoading(true);
     try {
-      const feeRaw = distributionFeeInput.trim();
-      const input: DistributionRecommendationInput = feeRaw
-        ? { attorneyFee: { mode: "AMOUNT", amount: formatAmountInput(parseAmountCents(feeRaw)) } }
-        : {};
       const rec = await onPrepareDistributionRecommendation(disposition.id, input);
       if (rec.suggestedLines.length > 0) {
         setDistributionLines(
@@ -994,8 +1012,11 @@ export function OperationDeck({
   const activeDistributionDisposition = distributionModalRecord?.disposition ?? null;
   const activeDistributionCurrency = activeDistributionDisposition?.currency || "TRY";
   const activeDistributionTargetCents = getDispositionTotalCents(distributionModalRecord);
-  const activeDistributionLineTotalCents = distributionLines.reduce((sum, line) => sum + parseAmountCents(line.amount), 0);
+  const activeDistributionLineTotalCents = distributionLines.reduce((sum, line) => sum + enteredAmountCents(line.amount), 0);
   const activeDistributionDifferenceCents = activeDistributionTargetCents - activeDistributionLineTotalCents;
+  /** Okunamayan satır varken toplam ve fark uydurulmaz. */
+  const formatEnteredTotal = (cents: number) =>
+    Number.isFinite(cents) ? formatCents(cents, activeDistributionCurrency) : "Hesaplanamadı";
   const distributionValidationMessage = distributionModalRecord ? getDistributionValidationMessage() : null;
   const distributionFeedbackMessage = distributionSubmitError || distributionValidationMessage;
   const isDistributionSubmitting = Boolean(
@@ -1274,6 +1295,8 @@ export function OperationDeck({
                 </div>
               )}
 
+              {caseTaskCreateDenied && <p role="note" className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">{CASE_TASK_CREATE_DENIED}</p>}
+
               {/* Görev Ekle */}
               {onAddTask && (
                 <button
@@ -1443,6 +1466,7 @@ export function OperationDeck({
                   <p className="text-xs font-semibold text-slate-600 uppercase tracking-wide mb-2">Masraf Talepleri</p>
                   {/* F02-B görünürlük: masraf listesine UYGULANAN kapsam (GET /office/view-scope); başlığın KARDEŞİ — bölüm DOM yapısı değişmez */}
                   <ViewScopeBadge area="expenses" className="mb-2" />
+                  <ClientFinanceScopeNote className="mb-2" />
                   {expenseRequestItems.length > 0 && (
                   <div className="space-y-2 max-h-[360px] overflow-y-auto">
                     {expenseRequestItems.map(item => {
@@ -1884,9 +1908,8 @@ export function OperationDeck({
                                   Tutar (₺)
                                   <input
                                     aria-label="Ücret tutarı"
-                                    type="number"
-                                    min="0"
-                                    step="0.01"
+                                    type="text"
+                                    inputMode="decimal"
                                     value={feeAgreementAmountInput}
                                     onChange={(e) => setFeeAgreementAmountInput(e.target.value)}
                                     placeholder="0.00"
@@ -2087,12 +2110,12 @@ export function OperationDeck({
                 </div>
                 <div>
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-teal-600">Dağıtılan</p>
-                  <p className="mt-1 font-semibold">{formatCents(activeDistributionLineTotalCents, activeDistributionCurrency)}</p>
+                  <p className="mt-1 font-semibold">{formatEnteredTotal(activeDistributionLineTotalCents)}</p>
                 </div>
                 <div>
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-teal-600">Kalan fark</p>
                   <p className={`mt-1 font-semibold ${activeDistributionDifferenceCents === 0 ? "text-teal-700" : "text-amber-700"}`}>
-                    {formatCents(activeDistributionDifferenceCents, activeDistributionCurrency)}
+                    {formatEnteredTotal(activeDistributionDifferenceCents)}
                   </p>
                 </div>
               </div>
@@ -2104,9 +2127,8 @@ export function OperationDeck({
                       Avukatlık ücreti (opsiyonel)
                       <input
                         aria-label="Avukatlık ücreti"
-                        type="number"
-                        min="0"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={distributionFeeInput}
                         onChange={(event) => setDistributionFeeInput(event.target.value)}
                         placeholder="0.00"
@@ -2210,9 +2232,8 @@ export function OperationDeck({
                           Tutar
                           <input
                             aria-label="Dağıtım tutarı"
-                            type="number"
-                            min="0"
-                            step="0.01"
+                            type="text"
+                            inputMode="decimal"
                             value={line.amount}
                             onChange={(event) => updateDistributionLine(line.id, { amount: event.target.value })}
                             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-sm text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-1 focus:ring-teal-500"

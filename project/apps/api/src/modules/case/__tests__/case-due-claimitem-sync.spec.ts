@@ -6,6 +6,8 @@
  * için heuristic çalışmaz.
  */
 
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
+import { financialMovementCounts } from './no-financial-movement.mock';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ClaimItemType } from '@prisma/client';
 import { readFileSync } from 'node:fs';
@@ -208,6 +210,7 @@ function makeClaim(overrides: Record<string, any> = {}) {
 
 function makeTx(overrides: Record<string, any> = {}) {
   const tx = {
+    ...financialMovementCounts(),
     // Yetki ve satır kilidi sorguları (FOR SHARE / FOR UPDATE): birim testte satır dönmesi gerekmez.
     $queryRaw: jest.fn(async () => []),
     // Dosya kilidi (COL-LOCK-001; pg_advisory_xact_lock).
@@ -234,6 +237,8 @@ function makeTx(overrides: Record<string, any> = {}) {
     },
     ...overrides,
   };
+  // Tutarı düzenlemek tahsilat bilgisini açar (soru 61-A): yalnız talep sahibi izinlidir.
+  withCaseFinance(tx, { tenantId: 'tenant-1', viewers: ['requester-1'] });
   return tx;
 }
 

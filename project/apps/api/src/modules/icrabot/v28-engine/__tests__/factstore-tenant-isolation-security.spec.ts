@@ -22,6 +22,8 @@ import { OutboxScope } from '../outbox-scope';
 import { FactStoreController } from '../v28-engine.controller';
 
 const T1: OutboxScope = { kind: 'tenant', tenantId: 't1' };
+/** HTTP isteğinin kapsamı: kiracı + isteği yapan kişi (tahsilat bilgisi kişinin mali iznine göre gizlenir, soru 61-A). */
+const T1_USER: OutboxScope = { ...T1, actorUserId: 'u1' };
 const T2: OutboxScope = { kind: 'tenant', tenantId: 't2' };
 const PLATFORM: OutboxScope = { kind: 'platform' };
 
@@ -283,7 +285,7 @@ describe('I01 — HTTP sinirinda kapsam authority (guard-bypass regresyonu)', ()
 
   it('SENARYO 14: kapsam JWT tenant\'indan uretilir', async () => {
     await request(app.getHttpServer()).get('/icrabot/v28/facts/case-1').expect(200);
-    expect(factStore.getSnapshot).toHaveBeenCalledWith('case-1', T1);
+    expect(factStore.getSnapshot).toHaveBeenCalledWith('case-1', T1_USER);
   });
 
   it('SENARYO 15: body/query\'deki sahte tenantId kapsami DEGISTIREMEZ', async () => {
@@ -292,7 +294,7 @@ describe('I01 — HTTP sinirinda kapsam authority (guard-bypass regresyonu)', ()
       .send({ value: 1, meta: { tenantId: 't2' } });
 
     const call = factStore.setFacts.mock.calls[0];
-    expect(call[3]).toEqual(T1); // scope daima dogrulanmis JWT tenant'i
+    expect(call[3]).toEqual(T1_USER); // scope daima dogrulanmis JWT tenant'i
   });
 
   it('SENARYO 16: JWT tenant\'i yoksa FAIL-CLOSED (servis cagrilmaz)', async () => {
@@ -306,12 +308,12 @@ describe('I01 — HTTP sinirinda kapsam authority (guard-bypass regresyonu)', ()
 
   it('SENARYO 17: enumeration uclari da kapsam tasir', async () => {
     await request(app.getHttpServer()).get('/icrabot/v28/facts/by-flag/HIGH_RISK').expect(200);
-    expect(factStore.getCasesWithFlag).toHaveBeenCalledWith('HIGH_RISK', true, T1);
+    expect(factStore.getCasesWithFlag).toHaveBeenCalledWith('HIGH_RISK', true, T1_USER);
 
     await request(app.getHttpServer())
       .post('/icrabot/v28/facts/bulk-snapshot')
       .send({ caseIds: ['case-1'] })
       .expect(200);
-    expect(factStore.getBulkSnapshots).toHaveBeenCalledWith(['case-1'], T1);
+    expect(factStore.getBulkSnapshots).toHaveBeenCalledWith(['case-1'], T1_USER);
   });
 });

@@ -16,8 +16,8 @@ import { DebtorModule } from "../debtor.module";
 
 /**
  * FINAL R04 8-A — aynı büroda aynı kimlik numarasıyla ikinci borçlu doğmaz: tereke (muris TCKN'si) dahil, eşzamanlı istekte de.
- * Mevcut verideki mükerrer kayıtlar bozulmaz (veritabanına benzersiz kısıt eklenmedi). Görünmeyen kaydın ret yanıtı id / ad / dosya
- * taşımaz; kullanıcı kimlik numarasıyla başvurarak kayıtlı borçluya bağlanır. Gerçek HTTP + tek kullanımlık PostgreSQL; veri sentetiktir.
+ * Mevcut verideki mükerrer kayıtlar bozulmaz (veritabanına benzersiz kısıt eklenmedi). R06b S25: görünmeyen kaydın varlığı ret yanıtında
+ * söylenmez ve kayıt, kimlik numarası bilinse de bağlanmaz. Gerçek HTTP + tek kullanımlık PostgreSQL; veri sentetiktir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("Debtor identity uniqueness requires TEST_DATABASE_URL in CI.");
@@ -89,18 +89,18 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
   describe("tereke: muris TCKN'si kesin kimliktir", () => {
     const count = (no: string) => db.debtor.count({ where: { tenantId: w.tA, deceasedTckn: no } });
 
-    it("görünmeyen tereke için ikinci kayıt açılmaz (zorlanınca da); yanıt id, ad ve dosya taşımaz", async () => {
+    it("görünmeyen tereke için ikinci kayıt açılmaz (zorlanınca da); yanıt kaydın varlığını söylemez", async () => {
       const no = tckn(nextSeed());
       const first = await add(w.u.allow, estate(no, `Muris ${w.suffix}`));
       expect(first.status).toBe(201);
       await link(first.body.id, "c6");
       for (const extra of [{}, { forceCreate: true }]) {
         const res = await add(w.u.link, estate(no, `Muris ${w.suffix}`, extra));
-        expect([res.status, res.body.code, res.body.outsideViewScope]).toEqual([409, "DUPLICATE_IDENTITY", true]);
+        expect([res.status, res.body.code, "outsideViewScope" in res.body, "existingDebtor" in res.body]).toEqual([409, "DEBTOR_REVIEW_REQUIRED", false, false]);
         for (const leak of [first.body.id, `Muris ${w.suffix}`, no, w.c.c6, w.fileNo("c6")]) expect(JSON.stringify(res.body)).not.toContain(leak);
       }
       const check = await http.post(w.u.link, "/debtors/check-duplicate", { type: "ESTATE", deceasedTckn: no });
-      expect(check.body).toEqual({ isDuplicate: true, existingDebtor: null, outsideViewScope: true });
+      expect(check.body).toEqual({ isDuplicate: false, existingDebtor: null });
       expect(await count(no)).toBe(1);
     });
 
@@ -121,7 +121,7 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
       await link(hidden.body.id, "c6");
       const own = await add(w.u.link, estate(tckn(nextSeed()), `Kendi ${w.suffix}`));
       const res = await put(w.u.link, `/debtors/${own.body.id}`, { deceasedTckn: no });
-      expect([res.status, res.body.code]).toEqual([409, "DUPLICATE_IDENTITY"]);
+      expect([res.status, res.body.code]).toEqual([409, "DEBTOR_REVIEW_REQUIRED"]);
       expect(JSON.stringify(res.body)).not.toContain(hidden.body.id);
       expect(await count(no)).toBe(1);
     });
@@ -130,6 +130,7 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
       const no = tckn(nextSeed());
       const old = (name: string) => db.debtor.create({ data: { tenantId: w.tA, type: "ESTATE", name: `${name} Mirasçıları`, deceasedName: name, deceasedTckn: no, identityNo: no } as never });
       const [a] = [await old(`Eski Bir ${w.suffix}`), await old(`Eski İki ${w.suffix}`)];
+      await link(a.id, "c4");
       const res = await put(w.u.link, `/debtors/${a.id}`, { deceasedTckn: no, phone: "03120000000" });
       expect([res.status, res.body.phone]).toEqual([200, "03120000000"]);
       expect(await count(no)).toBe(2);
@@ -198,19 +199,96 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
     });
   });
 
+  describe("eşzamanlı ekleme — kimlik numarası yok (R05 karar 47)", () => {
+    const nameless = (lastName: string, extra: object = {}) => ({ type: "INDIVIDUAL", firstName: "Sentetik", lastName, ...extra });
+    const letters = (n: number) => String(n).replace(/\d/g, (d) => "abcdefghij"[+d]);
+    const both = (calls: Array<[string, object]>) => Promise.all(calls.map(([actor, body]) => add(actor, body)));
+    const rows = (lastName: string) => db.debtor.count({ where: { tenantId: w.tA, lastName } });
+    const total = () => db.debtor.count({ where: { tenantId: w.tA } });
+
+    it("aynı ad (yazım farkıyla da) tek kayıt olur; ötekiler mevcut adayla 409 SIMILAR_NAME_REVIEW alır", async () => {
+      for (let round = 0; round < 8; round++) {
+        const [lastName, before] = [`Adsiz${letters(nextSeed())}`, await total()];
+        const res = await both([[w.u.allow, nameless(lastName)], [w.u.allow, nameless(lastName)], [w.u.allow, nameless(` ${lastName.toUpperCase().replace(/I/g, "İ")} `)]]);
+        const made = res.filter((r) => r.status === 201);
+        const review = res.filter((r) => r.status === 409);
+        expect([made.length, review.length]).toEqual([1, 2]);
+        for (const r of review) expect([r.body.code, r.body.candidates.map((c: { id: string }) => c.id)]).toEqual(["SIMILAR_NAME_REVIEW", [made[0].body.id]]);
+        expect((await total()) - before).toBe(1);
+      }
+    });
+
+    it("onaylı 'yine de ekle' (forceCreate) ikinci kaydı açar; eşzamanlı onaylı istekler de engellenmez", async () => {
+      const lastName = `Onayli${letters(nextSeed())}`;
+      expect((await add(w.u.allow, nameless(lastName))).status).toBe(201);
+      expect((await add(w.u.allow, nameless(lastName))).body.code).toBe("SIMILAR_NAME_REVIEW");
+      const forced = nameless(lastName, { forceCreate: true });
+      expect((await both([[w.u.allow, forced], [w.u.allow, forced]])).map((r) => r.status)).toEqual([201, 201]);
+      expect(await rows(lastName)).toBe(3);
+    });
+
+    it("farklı adlar ve farklı bürolardaki aynı ad birbirini engellemez", async () => {
+      const [a, b] = [`Birinci${letters(nextSeed())}`, `Ikinci${letters(nextSeed())}`];
+      expect((await both([[w.u.allow, nameless(a)], [w.u.allow, nameless(b)], [w.v.allow, nameless(a)]])).map((r) => r.status)).toEqual([201, 201, 201]);
+    });
+
+    it("dosya açılışının satır içi borçlusu inceleme beklemez: ters sıralı aynı iki adla eşzamanlı iki dosya da açılır", async () => {
+      for (let round = 0; round < 3; round++) {
+        const inline = [`Acilis${letters(nextSeed())}`, `Acilis${letters(nextSeed())}`].map((lastName) => ({ type: "INDIVIDUAL", name: `Sentetik ${lastName}` }));
+        const res = await Promise.all([
+          http.post(w.u.link, "/cases", opening(`N${round}`, { debtors: inline })),
+          http.post(w.u.link, "/cases", opening(`M${round}`, { debtors: [...inline].reverse() })),
+        ]);
+        expect(res.map((r) => r.status)).toEqual([201, 201]);
+      }
+    });
+  });
+
+  describe("aynı borçluyu aynı dosyaya eşzamanlı ekleme (R05 karar 47)", () => {
+    const bind = (actor: string, body: object) => http.post(actor, `/cases/${w.c.c4}/debtors`, body);
+
+    it("biri 201, öteki ardışık istekteki aynı 409; tek satır oluşur", async () => {
+      for (let round = 0; round < 8; round++) {
+        const debtorId = (await add(w.u.allow, person(tckn(nextSeed()), `Bag${round}`))).body.id as string;
+        const res = (await Promise.all([bind(w.u.allow, { debtorId }), bind(w.u.allow, { debtorId })])).sort((a, b) => a.status - b.status);
+        const next = await bind(w.u.allow, { debtorId });
+        expect([next.status, next.body.message]).toEqual([409, "Bu borçlu zaten bu takipte aynı rolle mevcut"]);
+        expect([res[0].status, res[1].status, res[1].body]).toEqual([201, 409, next.body]);
+        expect(await db.caseDebtor.count({ where: { caseId: w.c.c4, debtorId } })).toBe(1);
+      }
+    });
+
+    it("kapsam dışı borçlu kimlik numarasıyla eşzamanlı istekte de bağlanmaz", async () => {
+      const no = tckn(nextSeed());
+      const id = (await add(w.u.allow, person(no, "GizliBag"))).body.id as string;
+      await link(id, "c6");
+      const body = { debtorId: "kimlik-ref:1", identityNo: no, debtorType: "INDIVIDUAL" };
+      const res = (await Promise.all([bind(w.u.link, body), bind(w.u.link, body)])).map((r) => r.status).sort();
+      expect(res).toEqual([404, 404]);
+      expect(await db.caseDebtor.count({ where: { debtorId: id } })).toBe(1);
+    });
+
+    it("aynı borçlu farklı rolle eşzamanlı eklenebilir", async () => {
+      const debtorId = (await add(w.u.allow, person(tckn(nextSeed()), "IkiRol"))).body.id as string;
+      expect((await Promise.all([bind(w.u.allow, { debtorId }), bind(w.u.allow, { debtorId, role: "ADI_KEFIL" })])).map((r) => r.status)).toEqual([201, 201]);
+    });
+  });
+
   describe("kimlik numarasıyla başvuru (kaydın id'si bilinmeden bağlama)", () => {
     const ref = (n: number) => `kimlik-ref:${n}`;
-    async function hidden(body: object): Promise<string> {
+    async function linked(body: object, k: "c4" | "c6"): Promise<string> {
       const id = (await add(w.u.allow, body)).body.id as string;
-      await link(id, "c6");
+      await link(id, k);
       return id;
     }
+    const hidden = (body: object) => linked(body, "c6");
+    const visible = (body: object) => linked(body, "c4");
 
-    it("dosya açılışı: başvuru kayıtlı borçluya çözülür, 'lehine aval' başvurusu da; bağlama denetim izine yazılır", async () => {
+    it("dosya açılışı: başvuru aktörün gördüğü borçluya çözülür, 'lehine aval' başvurusu da", async () => {
       const [no, eno] = [tckn(nextSeed()), tckn(nextSeed())];
       // Aynı numaralı gerçek kişi kaydı da var: tür, başvurunun hangi kayda gideceğini belirler.
-      await hidden(person(eno, "AyniNumara"));
-      const [p, e] = [await hidden(person(no)), await hidden(estate(eno, `Bas ${w.suffix}`))];
+      await visible(person(eno, "AyniNumara"));
+      const [p, e] = [await visible(person(no)), await visible(estate(eno, `Bas ${w.suffix}`))];
       const res = await http.post(w.u.link, "/cases", opening("BASVURU", { caseDebtors: [
         { debtorId: ref(1), identityNo: no, debtorType: "INDIVIDUAL", role: "KESIDECI" },
         { debtorId: ref(2), identityNo: eno, debtorType: "ESTATE", role: "AVAL", avalForDebtorId: ref(1) },
@@ -218,11 +296,9 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
       expect([res.status, res.body.message]).toEqual([201, undefined]);
       const rows = await db.caseDebtor.findMany({ where: { caseId: res.body.id }, select: { debtorId: true, role: true, avalForDebtorId: true }, orderBy: { role: "asc" } });
       expect(rows.sort((a, b) => a.role.localeCompare(b.role))).toEqual([{ debtorId: e, role: "AVAL", avalForDebtorId: p }, { debtorId: p, role: "KESIDECI", avalForDebtorId: null }]);
-      const audit = await db.auditLog.findFirstOrThrow({ where: { tenantId: w.tA, action: "CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE", entityId: res.body.id } });
-      expect((audit.metadata as { debtorIds: string[] }).debtorIds.sort()).toEqual([e, p].sort());
     });
 
-    it("eşleşmeyen, numarasız, türü eksik ya da başka büronun numarası: var olmayan borçluyla aynı 404, dosya açılmaz", async () => {
+    it("görünmeyen kaydın, eşleşmeyen, numarasız, türü eksik ya da başka büronun numarası: var olmayan borçluyla aynı 404, dosya açılmaz", async () => {
       const no = tckn(nextSeed());
       await hidden(person(no));
       const foreign = tckn(nextSeed());
@@ -230,6 +306,7 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
       const before = await db.case.count({ where: { tenantId: w.tA } });
       const missing = await http.post(w.u.link, "/cases", opening("YOK2", { caseDebtors: [{ debtorId: w.missing }] }));
       for (const row of [
+        { identityNo: no, debtorType: "INDIVIDUAL" }, // R06b S25: kayıt var, aktöre görünmüyor
         { identityNo: tckn(nextSeed()), debtorType: "INDIVIDUAL" }, { debtorType: "INDIVIDUAL" }, { identityNo: no },
         { identityNo: no, debtorType: "ESTATE" }, { identityNo: foreign, debtorType: "INDIVIDUAL" },
       ]) {
@@ -243,8 +320,8 @@ describeDb("FINAL R04 8-A — borçlu kimliği büroda tektir (gerçek HTTP + Po
 
     it("var olan dosyaya ekleme aynı başvuruyu kabul eder", async () => {
       const no = vkn(nextSeed());
-      const id = await hidden({ type: "COMPANY", companyName: "Sentetik Gizli A.Ş.", vkn: no });
-      const res = await http.post(w.u.link, `/cases/${w.c.c4}/debtors`, { debtorId: ref(1), identityNo: no, debtorType: "COMPANY" });
+      const id = await visible({ type: "COMPANY", companyName: "Sentetik Görünen A.Ş.", vkn: no });
+      const res = await http.post(w.u.link, `/cases/${w.c.c4}/debtors`, { debtorId: ref(1), identityNo: no, debtorType: "COMPANY", role: "ADI_KEFIL" });
       expect([res.status, res.body.debtorId]).toEqual([201, id]);
     });
   });

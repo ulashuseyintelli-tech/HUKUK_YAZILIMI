@@ -22,6 +22,8 @@ import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { CostPackageModule } from '../cost-package.module';
 import { CostPackageService } from '../cost-package.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
 
 /**
  * Masraf paketi önerisi (POST /cost-packages/compute) — dövizli dosyada oranlı kalem. GERÇEK HTTP + disposable PostgreSQL.
@@ -162,6 +164,11 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI CPFX', slug: tenantId } });
     adminId = (await prisma.user.create({ data: { tenantId, email: `admin-${suffix}@example.test`, name: 'admin', surname: 'CPFX', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'CPFX müvekkil', displayName: 'CPFX müvekkil' } })).id;
+    // Soru 17 (B): dosyayı açan müvekkili görür. Soru 51 (B): karma dosya fikstürünün alacak kalemini ikinci kişi onaylar.
+    const approverId = await ensureDueApprover(prisma, tenantId, adminId);
+    for (const actor of [adminId, approverId]) await grantClientFinance(prisma, tenantId, actor, clientId);
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, approverId);
 
     // Depodaki sistem paketi tanımlarıyla (prisma/seed-cost-packages.ts) AYNI kalemler; büroya özel satır
     const packages: Array<{ code: string; name: string; messageTemplateCode?: string; items: Array<Record<string, unknown>> }> = [
@@ -683,7 +690,9 @@ describeWithDisposableDb('Masraf paketi önerisi — dövizli dosyada oranlı ka
 
     const asRole = async (role: 'USER' | 'VIEWER') => {
       const roleSuffix = `${role.toLowerCase()}-${suffix}`;
-      return (await prisma.user.create({ data: { tenantId, email: `${roleSuffix}@example.test`, name: role, surname: 'CPFX', role } })).id;
+      const { id } = await prisma.user.create({ data: { tenantId, email: `${roleSuffix}@example.test`, name: role, surname: 'CPFX', role } });
+      await grantClientFinance(prisma, tenantId, id, clientId); // ret yalnız roldendir
+      return id;
     };
 
     it('pencerenin kaynağı olan katalog PESIN_HARC kalemini sunar', async () => {

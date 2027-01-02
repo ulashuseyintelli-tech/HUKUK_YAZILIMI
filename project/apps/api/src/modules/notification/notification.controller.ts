@@ -9,6 +9,7 @@ import {
   ParseEnumPipe,
   UseGuards,
   Optional,
+  GoneException,
 } from "@nestjs/common";
 import { NotificationService } from "./notification.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
@@ -47,15 +48,15 @@ export class NotificationController {
     return this.notificationService.findByCaseId(tenantId, caseId);
   }
 
-  // Ödeme emri tebligatı oluştur
+  // S32 / 45-b: kapalı uç. Dosyanın aşamasına bakmadan "ödeme emri" yazıyordu; ekranda çağıranı yoktur. Rota korunur, erişim
+  // denetimleri çalışır, sonra 410 döner. Talimat tercihi (26.12.2026), kesin onay ayrıca alınacak.
   @Post("case/:caseId/payment-order")
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok aynı 404)
-  async createPaymentOrder(
-    @CurrentUser("tenantId") tenantId: string,
-    @Param("caseId") caseId: string,
-    @Body() body: { tcNo: string; name: string; address?: string }
-  ) {
-    return this.notificationService.createPaymentOrderNotification(tenantId, caseId, body);
+  createPaymentOrder(@Param("caseId") _caseId: string): never {
+    throw new GoneException({
+      code: "NOTIFICATION_PAYMENT_ORDER_CLOSED",
+      message: "Bu yoldan ödeme emri tebligatı oluşturulamaz. Tebligatı dosyanın tebligat bölümünden kaydedin.",
+    });
   }
 
   // Tebligat durumunu güncelle

@@ -10,6 +10,7 @@ import { GuidedOpenObserveService } from "../../permission-diagnostics/guided-op
 import { GuidedEdgeGateService } from "../../permission-diagnostics/guided-edge/guided-edge-gate.service";
 import { OfficeApprovalShadowService } from "../../office-approval/office-approval-shadow.service";
 import { ActionCode } from "../../policy-engine/types/action-code.enum";
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 import { FinancialCaseCloseApprovalService } from "../financial-case-close-approval.service";
 
 // P3-2C: gate mock — VARSAYILAN OFF davranışı (her zaman PROCEED → mevcut hardening testleri AYNEN geçer).
@@ -22,7 +23,7 @@ const mkStatusService = () => ({
   assertNoPendingFinancialClose: jest.fn().mockResolvedValue(undefined),
 });
 const mkFinancialBypass = () => ({
-  isFinancialCloseStatus: jest.fn().mockReturnValue(false),
+  closeNeedsApproval: jest.fn().mockResolvedValue(false),
   requestApproval: jest.fn(),
 });
 
@@ -49,6 +50,8 @@ const mkPrisma = (caseRow: unknown, historyRows: unknown[] = []) => {
     caseStatusHistory: { findMany: jest.fn().mockResolvedValue(historyRows) },
     $transaction: jest.fn(async (cb: (t: ReturnType<typeof mkTx>) => unknown) => cb(tx)),
   };
+  // Statü değişikliği mali izin istemez; kimseye izin verilmez, yanıtta yalnız risk puanı kapanır (soru 61-A).
+  withCaseFinance(prisma, { tenantId: "t1" });
   return { tx, prisma: prisma as unknown as ConstructorParameters<typeof CaseStatusService>[0] };
 };
 
@@ -317,7 +320,7 @@ describe("P3-2C — CaseStatusController ↔ guarded-edge gate entegrasyonu", ()
 });
 
 describe("OWN-29-C — financial case close approval routing", () => {
-  const mk = (financial: { isFinancialCloseStatus: jest.Mock; requestApproval: jest.Mock }) => {
+  const mk = (financial: { closeNeedsApproval: jest.Mock; requestApproval: jest.Mock }) => {
     const service = mkStatusService();
     const observe = { observe: jest.fn().mockResolvedValue(undefined) };
     const gate = mkGateProceed();
@@ -341,7 +344,7 @@ describe("OWN-29-C — financial case close approval routing", () => {
       approval: { requestId: "req-1", status: "PENDING_APPROVAL" },
     };
     const financial = {
-      isFinancialCloseStatus: jest.fn().mockReturnValue(true),
+      closeNeedsApproval: jest.fn().mockResolvedValue(true),
       requestApproval: jest.fn().mockResolvedValue(envelope),
     };
     const { controller, service, gate, shadow } = mk(financial);
@@ -361,9 +364,9 @@ describe("OWN-29-C — financial case close approval routing", () => {
     expect(res).toBe(envelope);
   });
 
-  it("AZIL financial-close değildir → mevcut generic CHANGE_STATUS akışı korunur", async () => {
+  it("işlemiş faizi yazılmış dosyada AZIL onay istemez → mevcut generic CHANGE_STATUS akışı korunur", async () => {
     const financial = {
-      isFinancialCloseStatus: jest.fn().mockReturnValue(false),
+      closeNeedsApproval: jest.fn().mockResolvedValue(false),
       requestApproval: jest.fn(),
     };
     const { controller, service, gate, shadow } = mk(financial);

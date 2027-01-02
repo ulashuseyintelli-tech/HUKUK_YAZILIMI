@@ -38,6 +38,7 @@ interface XmlResponse {
   cutoverStatus?: string;
   generatedAt: string;
   addressWarnings?: string[];
+  pathWarnings?: string[];
 }
 
 export function UyapXmlPanel({ caseId, fileNumber, hasUyapCode }: UyapXmlPanelProps) {
@@ -159,7 +160,7 @@ export function UyapXmlPanel({ caseId, fileNumber, hasUyapCode }: UyapXmlPanelPr
         </button>
       </div>
 
-      <AddressWarningList warnings={submitResult?.addressWarnings ?? xmlData?.addressWarnings} />
+      <AddressWarningList warnings={[...(submitResult?.pathWarnings ?? xmlData?.pathWarnings ?? []), ...(submitResult?.addressWarnings ?? xmlData?.addressWarnings ?? [])]} />
 
       {/* Hata Mesajı */}
       {error && (

@@ -6,11 +6,14 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { lockExecutionActorRows } from '../office-approval/office-approval-execution-authority';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { type HiddenJournalReferences, hiddenJournalReferences } from './accounting-journal-case-scope';
+import { assertJournalFinanceVisible, type HiddenJournalReferences, hiddenJournalReferences, journalFinanceSubject } from './accounting-journal-case-scope';
+import { assertClientFinanceVisibleInTx } from '../work-scope-permission/second-finance-approver';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -91,8 +94,12 @@ export class AccountingJournalManualAdjustmentService {
     const scope = requireCaseViewScope(this.caseViewScope);
     const hidden = await hiddenJournalReferences(this.prisma, scope, normalized.tenantId, normalized.actorUserId, normalized.lines);
     await this.assertLineReferencesInTenant(normalized.tenantId, normalized.lines, hidden);
+    await assertJournalFinanceVisible(this.prisma, normalized.tenantId, normalized.actorUserId, normalized.lines);
 
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, normalized.tenantId, normalized.actorUserId, journalFinanceSubject(normalized.lines)); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      await lockExecutionActorRows(tx, normalized.actorUserId);
+      await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId, tx); // rütbe, kapıdan sonra düşürüldüyse burada görülür
       const source = buildManualAdjustmentSource(normalized);
       const draft = validateBuiltDraft(buildAccountingJournal(source));
       const writeResult = await this.journalWriter.write({ draft }, tx);
@@ -133,8 +140,8 @@ export class AccountingJournalManualAdjustmentService {
     });
   }
 
-  private async assertOfficeAdmin(tenantId: string, actorUserId: string): Promise<void> {
-    const user = await this.prisma.user.findFirst({
+  private async assertOfficeAdmin(tenantId: string, actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    const user = await db.user.findFirst({
       where: { id: actorUserId, tenantId, isActive: true },
       select: {
         id: true,

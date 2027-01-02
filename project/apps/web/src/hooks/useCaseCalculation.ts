@@ -126,8 +126,10 @@ export interface CaseCalculationResult {
    * hesap tarihi kapsamlı. Legacy yanıtta YOK (legacy panel "Tahsilat Düşümü" satırını gösterir).
    */
   tahsilatGosterimi?: TahsilatGosterimi;
-  kalanBorc: number;
-  kalanAnapara: number;
+  /** false: tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç ve kalan anapara null gelir (soru 19-A). */
+  tahsilatAyrimiDogrulandi?: boolean;
+  kalanBorc: number | null;
+  kalanAnapara: number | null;
   
   // Detaylar
   mahsupDetaylari: MahsupDetay[];

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { CaseViewScopeModule } from '../case/case-view-scope.module';
 import { ClaimItemModule } from '../claim-item/claim-item.module';
+import { InterestEngineModule } from '../interest-engine/interest-engine.module';
 import { OfficeApprovalModule } from '../office-approval/office-approval.module';
 import { ClaimLiabilityController } from './claim-liability.controller';
 import { ClaimLiabilitySelectionService } from './claim-liability-selection.service';
@@ -13,7 +14,7 @@ import { ClaimLiabilitySelectionService } from './claim-liability-selection.serv
  * ve mahsup motoru onları doğrudan içe aktarır (paralel motor ya da muhasebe sistemi YOKTUR).
  */
 @Module({
-  imports: [PrismaModule, CaseViewScopeModule, OfficeApprovalModule, ClaimItemModule],
+  imports: [PrismaModule, CaseViewScopeModule, OfficeApprovalModule, ClaimItemModule, InterestEngineModule],
   controllers: [ClaimLiabilityController],
   providers: [ClaimLiabilitySelectionService],
   exports: [ClaimLiabilitySelectionService],

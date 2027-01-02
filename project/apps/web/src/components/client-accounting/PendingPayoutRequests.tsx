@@ -6,8 +6,8 @@
  * Onay kutusu ve bu talep-sahibi kartı aynı PayoutFinalizeAction bileşenini kullanır.
  * Güncel aktör uygunluğu, 168 saat ve kayıtlı ödeme tekrarı bilgisi sunucudan gelir.
  * officeApprovalApi.getMine() ile kendi CLIENT_PAYOUT_POST taleplerini (tüm dosyalar) çeker, bu
- * case/caseClient'a ait olanları savedIntent üzerinden filtreler, PENDING_APPROVAL olanlar için DBIND §5
- * self-approval "Onayla" aksiyonu ve talep sahibinin kendi bekleyen talebi için "Geri Çek" (cancel) aksiyonu, APPROVED olanlar için
+ * case/caseClient'a ait olanları savedIntent üzerinden filtreler, PENDING_APPROVAL olanlar için
+ * başka bir yetkilinin onaylaması gerektiğini yazar (R06 / S34: talep eden kendi talebini onaylayamaz) ve "Geri Çek" (cancel) aksiyonu, APPROVED olanlar için
  * "Kesinleştir" (finalize) aksiyonu sunar. "Değiştirerek onay" ödeme talebinde YOKTUR (sunucu 400 döner).
  * Kesinleşmiş talep (APPROVED + yürütme işareti SUCCEEDED) listelenmez (bkz. isFinalized); reddedilen / geri
  * çekilen / revizyon istenen / değiştirerek onaylanan talepler düğmesiz listelenmeye devam eder.
@@ -94,18 +94,6 @@ export function PendingPayoutRequests({ caseId, caseClientId }: PendingPayoutReq
       );
   }, [detailsQ.data, payoutRequestIds, caseId, caseClientId]);
 
-  const approveMutation = useMutation({
-    mutationFn: (approvalRequestId: string) => officeApprovalApi.approve(approvalRequestId),
-    onSuccess: () => {
-      setPayoutActionError(null);
-      queryClient.invalidateQueries({ queryKey: ['client-payout-approval-requests'] });
-      queryClient.invalidateQueries({ queryKey: ['client-payout-approval-request-details'] });
-    },
-    onError: (e: unknown) => {
-      setPayoutActionError((e as Error)?.message || 'Onaylama başarısız oldu.');
-    },
-  });
-
   // Talep sahibi kendi BEKLEYEN talebini geri çeker (POST /office-approvals/:id/cancel). Kural sunucudadır: yalnız talep
   // sahibi ve yalnız PENDING_APPROVAL; başka durumda / başka kullanıcıda sunucunun reddi aynen gösterilir.
   const cancelMutation = useMutation({
@@ -146,14 +134,16 @@ export function PendingPayoutRequests({ caseId, caseClientId }: PendingPayoutReq
 
       <div className="space-y-2">
         {scoped.map(({ detail, intent }) => {
-          const isApprovingThis = approveMutation.isPending && approveMutation.variables === detail.id;
           const isCancellingThis = cancelMutation.isPending && cancelMutation.variables === detail.id;
-          const anyPending = approveMutation.isPending || cancelMutation.isPending;
+          const anyPending = cancelMutation.isPending;
           return (
             <div key={detail.id} className="flex items-center justify-between border rounded-lg p-3 text-sm">
               <div>
                 <div className="font-medium">{formatMoneyString(intent.amount, intent.currency)}</div>
                 <ApproverAvailability request={detail} />
+                {detail.status === 'PENDING_APPROVAL' && (
+                  <div className="text-xs text-gray-600">Bu talebi siz onaylayamazsınız; başka bir yetkili onay kutusundan onaylar.</div>
+                )}
                 {intent.note && <div className="text-xs text-gray-500 mt-0.5">{intent.note}</div>}
               </div>
               <div className="flex items-center gap-2">
@@ -189,18 +179,6 @@ export function PendingPayoutRequests({ caseId, caseClientId }: PendingPayoutReq
                       Vazgeç
                     </Button>
                   </>
-                )}
-                {detail.status === 'PENDING_APPROVAL' && (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setPayoutActionError(null);
-                      approveMutation.mutate(detail.id);
-                    }}
-                    disabled={anyPending}
-                  >
-                    {isApprovingThis ? <Spinner className="w-4 h-4" /> : 'Onayla'}
-                  </Button>
                 )}
                 {detail.status === 'APPROVED' && <PayoutFinalizeAction
                   detail={detail}

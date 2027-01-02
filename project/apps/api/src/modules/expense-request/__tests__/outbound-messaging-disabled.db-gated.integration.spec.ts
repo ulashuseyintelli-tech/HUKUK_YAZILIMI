@@ -40,7 +40,7 @@ dbDescribe('K-EK-23 — gönderim kapalıyken masraf e-postası (PostgreSQL + ye
   });
 
   it('gönderilmez, "gönderildi" sayılmaz, neden görünür; anahtar açılınca aynı onayla TEK e-posta gider', async () => {
-    const office = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
+    const office = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
     const id = await world.createExpense(office);
     await world.requestAndApprove(office, id);
     const connections = world.smtp.connections();

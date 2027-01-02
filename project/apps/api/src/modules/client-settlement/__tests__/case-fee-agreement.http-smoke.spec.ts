@@ -5,6 +5,8 @@ import { PassportModule } from '@nestjs/passport';
 import { Test, TestingModule } from '@nestjs/testing';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
@@ -27,6 +29,13 @@ interface TestUser {
 
 const users: Record<string, TestUser> = {
   admin: { id: 'admin', tenantId: 'tenant-admin', email: 'admin@example.test', role: 'ADMIN', isActive: true },
+};
+
+/** Taklit büro: cc-1 tarafının müvekkili client-1; yöneticinin mali izni yalnız onadır (soru 17-B). */
+const prisma = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-admin', views: { admin: ['client-1'] } }),
+  caseFeeAgreement: { findFirst: jest.fn(async ({ where }: any) => (where.id === 'cfa-1' && where.tenantId === 'tenant-admin' ? { caseClientId: 'cc-1' } : null)) },
+  caseClient: { findFirst: jest.fn(async ({ where }: any) => (where.id === 'cc-1' && where.case.tenantId === 'tenant-admin' ? { clientId: 'client-1' } : null)) },
 };
 
 function signToken(user: TestUser): string {
@@ -75,6 +84,7 @@ describe('CaseFeeAgreementController HTTP smoke (S8-B FAZ-2)', () => {
           },
         },
         { provide: CaseFeeAgreementService, useValue: service },
+        { provide: PrismaService, useValue: prisma },
       ],
     }).compile();
 

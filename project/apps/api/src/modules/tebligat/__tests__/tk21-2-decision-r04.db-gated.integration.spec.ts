@@ -1,3 +1,4 @@
+import { ConflictException } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "crypto";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
@@ -8,15 +9,17 @@ import { CrossFileService } from "../../address-discovery/cross-file.service";
 import { deleteDebtorAddress, recordAddressHistory } from "../../debtor/address-edit";
 import { AddressService } from "../../debtor/address.service";
 import { DebtorService } from "../../debtor/debtor.service";
-import { TEBLIGAT_SYNC_NOTE } from "../../debtor/service-status-history";
+import { lockServiceStatus, TEBLIGAT_SYNC_NOTE } from "../../debtor/service-status-history";
 import { AggregateVersionAllocator } from "../../icrabot/domain-event-ingest/aggregate-version-allocator";
 import { DomainEventIngestService } from "../../icrabot/domain-event-ingest/domain-event-ingest.service";
+import { ActingLawyerResolverService } from "../../lawyer/acting-lawyer-resolver.service";
 import { ServiceOccurrenceService } from "../service-occurrence/service-occurrence.service";
 import { TebligatService } from "../tebligat.service";
 
 /**
  * FINAL R04 ADR-3 ikinci tur — adres için kayıtlı "TK 21/2 uygulanamaz" kararı varken posta sonucu bu rejimle ve tarihle sessizce
- * yazılmaz, insan incelemesine düşer. Karar YOKKEN davranış K7 owner kararıdır ve değişmez. Bütün veri sentetiktir.
+ * yazılmaz, insan incelemesine düşer. R06b S21 K7: karar yokken de yazılmaz; rejim ve tarih yalnız "uygulanabilir" kararıyla yazılır.
+ * Bütün veri sentetiktir.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error("TK 21/2 decision (R04) requires TEST_DATABASE_URL in CI.");
@@ -27,6 +30,8 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
   let db: PrismaClient;
   const REFUSED = { tk21_2Eligibility: "NOT_APPLICABLE", eligibilityBasis: "Sentetik gerekçe", eligibilityDecidedAt: new Date("2026-07-01") };
   const TEXT = "Sentetik Tebliğ Sk. 7, Ankara";
+  /** "Sentetik Öteki Sk. 9" adresine çıkarılan evrakın metni: karar yalnız kendi metni için geçerlidir (R06d). */
+  const OTHER_TEXT = "Sentetik Öteki Sk. 9, Ankara";
 
   beforeAll(async () => {
     db = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
@@ -45,8 +50,9 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     });
     const debtor = await db.debtor.create({ data: { tenantId, type: "INDIVIDUAL", name: "Sentetik Borçlu" } });
     const caseDebtor = await db.caseDebtor.create({ data: { caseId: file.id, debtorId: debtor.id } });
+    /** Kesin 21/2 yazımı "uygulanabilir" kararı istediği için adres bu kararla açılır; kararsız vaka alanı açıkça boşaltır. */
     const address = (extra: object = {}) =>
-      db.debtorAddress.create({ data: { debtorId: debtor.id, street: "Sentetik Tebliğ Sk. 7", city: "Ankara", type: "MERNIS", source: "MERNIS", canApply21_2: true, ...extra } as never });
+      db.debtorAddress.create({ data: { debtorId: debtor.id, street: "Sentetik Tebliğ Sk. 7", city: "Ankara", type: "MERNIS", source: "MERNIS", canApply21_2: true, tk21_2Eligibility: "APPLICABLE", ...extra } as never });
     const send = (extra: object = {}) =>
       db.tebligat.create({
         data: { tenantId, caseId: file.id, caseDebtorId: caseDebtor.id, tebligatType: "ODEME_EMRI", addressType: "MERNIS", addressText: TEXT, recipientName: "Sentetik Borçlu", channel: "PTT", ...tebligat, ...extra } as never,
@@ -60,7 +66,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       new ServiceOccurrenceService(db as any), new DomainEventIngestService(new AggregateVersionAllocator()),
     );
     const left = (id: string, extra: object = {}) =>
-      service.recordPttResult(tenantId, id, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: "2026-07-20", ilanDate: "2026-07-20", ...extra } as any, "actor-1") as Promise<any>;
+      service.recordPttResult(tenantId, id, { pttResult: "MUHTARLIGA_BIRAKILDI", pttResultDate: "2026-07-20", ilanDate: "2026-07-20", pttResultNote: "Sentetik gerekçe", ...extra } as any, "actor-1") as Promise<any>;
     const state = async (id: string) => ({
       tebligat: await db.tebligat.findUniqueOrThrow({ where: { id } }),
       occurrence: await db.serviceOccurrence.findFirstOrThrow({ where: { sourceTebligatId: id } }),
@@ -75,9 +81,25 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     Object.assign(debtorService, { prisma: db, caseDebtorLifecycleGuard: { assertActiveByCaseDebtorId: jest.fn() } });
     jest.spyOn(debtorService, "getCaseDebtorDetail").mockResolvedValue({} as any);
     const manual = (data: object) => debtorService.updateServiceStatus(tenantId, file.id, caseDebtor.id, "actor-1", { directEntry: true, ...data } as any);
+    /** Kart evrakı izlemeden önce karttan elle yazılmış tebliğ kaydı (R06g soru 71): uç artık yazmaz, eski kayıtlar durur. */
+    const oldManual = (data: { status: "DELIVERED" | "MUHTAR"; sentAt?: string; deliveredAt?: string }) =>
+      db.$transaction(async (tx) => {
+        const fromStatus = await lockServiceStatus(tx, caseDebtor.id);
+        const deliveredAt = data.deliveredAt ? new Date(data.deliveredAt) : undefined;
+        await tx.caseDebtor.update({ where: { id: caseDebtor.id }, data: { serviceStatus: data.status, sentAt: data.sentAt && new Date(data.sentAt), deliveredAt } });
+        await tx.serviceHistory.create({ data: { caseDebtorId: caseDebtor.id, fromStatus, toStatus: data.status, actionDate: deliveredAt ?? new Date(), createdBy: "actor-1" } });
+      });
     const retry = () => debtorService.startNewServiceAttempt(tenantId, file.id, caseDebtor.id, "actor-1");
+    /** Dosya sorumlusu avukatın kullanıcısı; ilk çağrıda açılır. */
+    const lawyerUser = async (): Promise<string> => {
+      const { responsibleLawyer } = await db.case.findUniqueOrThrow({ where: { id: file.id }, include: { responsibleLawyer: true } });
+      if (responsibleLawyer?.userId) return responsibleLawyer.userId;
+      const user = await db.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: "Sentetik", surname: "Avukat" } });
+      await db.case.update({ where: { id: file.id }, data: { responsibleLawyer: { create: { tenantId, userId: user.id, name: "Sentetik", surname: "Avukat" } } } });
+      return user.id;
+    };
     const history = () => db.serviceHistory.findMany({ where: { caseDebtorId: caseDebtor.id }, orderBy: { createdAt: "asc" } });
-    return { tenantId, address, send, left, state, service, debtorService, listed, owned, manual, retry, history, caseDebtorId: caseDebtor.id, debtorId: debtor.id, caseId: file.id, clientId: client.id };
+    return { tenantId, address, send, left, state, service, debtorService, listed, owned, manual, oldManual, retry, history, lawyerUser, caseDebtorId: caseDebtor.id, debtorId: debtor.id, caseId: file.id, clientId: client.id };
   };
   type W = Awaited<ReturnType<typeof world>>;
 
@@ -92,6 +114,29 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     expect((await w.service.checkTk212Deadlines(w.tenantId)).map((row: any) => row.id)).not.toContain(id);
     expect((await w.listed(id)).tk21_2ReviewRequired).toBe(true); // ekran sonucu yeniden girdirmeyi buna göre açar
   };
+
+  describe("R06b S21 K8 — tereke ve kamu borçlusunda posta sonucu ayrı incelemeye düşer", () => {
+    const LEAD = { ESTATE: "tereke borçlusunun", PUBLIC_INSTITUTION: "kamu kurumu borçlunun" } as const;
+    it.each([["ESTATE", true], ["PUBLIC_INSTITUTION", true], ["ESTATE", false], ["PUBLIC_INSTITUTION", false]] as const)(
+      "%s (borçlu bağı: %s): 'uygulanabilir' kararı bulunsa da TK 21/2 ve tarih yazılmaz", async (type, linked) => {
+        const w = await world();
+        await db.debtor.update({ where: { id: w.debtorId }, data: { type } });
+        await w.address({ ...REFUSED, tk21_2Eligibility: "APPLICABLE" });
+        const { id } = await w.send(linked ? {} : { caseDebtorId: null });
+        const response = await w.left(id);
+        await expectReview(w, id, response);
+        expect(response.message).toContain(`${LEAD[type]} tebligatı ayrı inceleme gerektirir`);
+      });
+
+    it("iade sonucu yazılır ama MERNİS / ilan önerilmez", async () => {
+      const w = await world({ addressType: "BILINEN" });
+      await db.debtor.update({ where: { id: w.debtorId }, data: { type: "PUBLIC_INSTITUTION" } });
+      const { id } = await w.send();
+      const response = await w.left(id, { pttResult: "TASINMIS", ilanDate: undefined });
+      expect((await w.state(id)).tebligat.status).toBe("IADE_GELDI");
+      expect(response.message).toBe("Sonuç kaydedildi. Kamu kurumu borçlunun tebligatı ayrı inceleme gerektirir; sonraki adımı görevli avukat belirlesin.");
+    });
+  });
 
   it("tebligat adrese bağlıysa o adresin kararı geçerlidir", async () => {
     const w = await world();
@@ -124,18 +169,18 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     const NEW = { street: "Sentetik Yeni Sk. 5" };
     const addresses = new AddressService(db as any, {} as any, {} as any, {} as any);
     beforeAll(() => {
-      Object.assign(addresses, { prisma: db, audit: { log: jest.fn(), logInTransaction: jest.fn() }, crossCaseNotification: { notifyFieldGroupChanges: jest.fn() } });
+      Object.assign(addresses, { prisma: db, actingLawyer: new ActingLawyerResolverService(db as any), audit: { log: jest.fn(), logInTransaction: jest.fn() }, crossCaseNotification: { notifyFieldGroupChanges: jest.fn() } });
     });
     /** Gerçek düzenleme ve karar yolları; karar satırdan düşer, geçmişte kalır. */
     const edit = (w: W, id: string, dto: object) => addresses.update(w.tenantId, id, dto as any, { userId: "actor-1" } as any);
     const decide = async (w: W, id: string, tk21_2Eligibility: string) => {
       const { updatedAt } = await db.debtorAddress.findUniqueOrThrow({ where: { id } });
-      return addresses.decideEligibility(w.tenantId, id, { tk21_2Eligibility, basis: "Sentetik gerekçe", expectedUpdatedAt: updatedAt.toISOString() } as any, "actor-1");
+      return addresses.decideEligibility(w.tenantId, id, { tk21_2Eligibility, basis: "Sentetik gerekçe", expectedUpdatedAt: updatedAt.toISOString() } as any, await w.lawyerUser());
     };
     const LINKS = [["adrese bağlı", true], ["adrese bağlı değil", false]] as const;
     const sent = async (linked: boolean) => {
       const w = await world();
-      const address = await w.address();
+      const address = await w.address({ tk21_2Eligibility: null });
       return { w, address, id: (await w.send(linked ? { addressId: address.id } : {})).id };
     };
     const expectWritten = async (w: W, id: string) => {
@@ -161,6 +206,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
 
     it.each(LINKS)("%s: çelişki işareti adres düzenlenince kaybolmaz", async (_label, linked) => {
       const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "APPLICABLE");
       await w.left(id);
       await decide(w, address.id, "NOT_APPLICABLE");
       expect((await w.listed(id)).tk21_2ReviewRequired).toBe(true);
@@ -168,13 +214,15 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       expect((await w.listed(id)).tk21_2ReviewRequired).toBe(true);
     });
 
-    it.each(LINKS)("%s: kullanıcının açıkça kaldırdığı karar düzenlemeden önce de sonra da karar sayılmaz", async (_label, linked) => {
+    it.each(LINKS)("%s: kullanıcının açıkça kaldırdığı karar düzenlemeden önce de sonra da karar sayılmaz, sonuç incelemede kalır", async (_label, linked) => {
       const { w, address, id } = await sent(linked);
-      await decide(w, address.id, "NOT_APPLICABLE");
+      await decide(w, address.id, "APPLICABLE");
       await decide(w, address.id, "UNDETERMINED");
-      await expectWritten(w, id);
+      await expectReview(w, id, await w.left(id));
       await edit(w, address.id, NEW);
-      await expectWritten(w, id);
+      const response = await w.left(id);
+      await expectReview(w, id, response);
+      expect(response.message).toContain("TK 21/2 kararı yok.");
     });
 
     it.each(LINKS)("%s: aynı metnin en son kararı geçerlidir", async (_label, linked) => {
@@ -188,9 +236,41 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       await expectWritten(w, id);
     });
 
-    it.each(LINKS)("%s: karar yokken düzenleme davranışı değiştirmez (K7)", async (_label, linked) => {
+    it.each(LINKS)("%s: karar yokken düzenleme sonucu değiştirmez, sonuç incelemede kalır (K7)", async (_label, linked) => {
       const { w, address, id } = await sent(linked);
       await edit(w, address.id, NEW);
+      await expectReview(w, id, await w.left(id));
+    });
+
+    it.each(LINKS)("%s: düzenlemeden sonra yeni metin için verilen 'uygulanabilir' kararı eski metne çıkan evrakta yetmez (K7)", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await edit(w, address.id, NEW);
+      await decide(w, address.id, "APPLICABLE");
+      const response = await w.left(id);
+      await expectReview(w, id, response);
+      expect(response.message).toContain("TK 21/2 uygulanabilir kararı tebligattaki adres metni için verilmemiş.");
+      await edit(w, address.id, { street: address.street });
+      await decide(w, address.id, "APPLICABLE");
+      await expectWritten(w, id);
+    });
+
+    it.each(LINKS)("%s: adres eski metnine dönünce önceki 'uygulanabilir' kararı canlanmaz; sonuç yeniden değerlendirme ister (R06b S22)", async (_label, linked) => {
+      const { w, address, id } = await sent(linked);
+      await decide(w, address.id, "APPLICABLE");
+      await edit(w, address.id, NEW);
+      await edit(w, address.id, { street: address.street });
+      const response = await w.left(id);
+      await expectReview(w, id, response);
+      expect(response.message).toContain("TK 21/2 kararı yok. Bu adres metninin önceki kararı kendiliğinden geçerli olmaz; gerekçesi adres kartındadır.");
+      await decide(w, address.id, "APPLICABLE");
+      await expectWritten(w, id);
+    });
+
+    it("adres karar verilmeden silinmişse aynı metinle yeniden eklenen adresin kararı geçerlidir (K7)", async () => {
+      const { w, address, id } = await sent(true);
+      await deleteDebtorAddress(db as any, w.tenantId, address.id, "actor-1");
+      await expectReview(w, id, await w.left(id));
+      await w.address();
       await expectWritten(w, id);
     });
 
@@ -199,6 +279,14 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       await edit(w, address.id, NEW);
       await decide(w, address.id, "NOT_APPLICABLE");
       await expectReview(w, id, await w.left(id));
+    });
+
+    it("metni elle farklı yazılmış tebligatta bağlı adresin 'uygulanabilir' kararı yetmez: karar o metin için verilmemiştir (R06d)", async () => {
+      const w = await world();
+      const { id } = await w.send({ addressId: (await w.address()).id, addressText: "Sentetik Tebliğ Sokağı No: 7 Ankara" });
+      const response = await w.left(id);
+      await expectReview(w, id, response);
+      expect(response.message).toContain("tebligattaki adres metni için verilmemiş");
     });
 
     it("tebligatın metni hiçbir kayıtla eşleşmiyorsa bağlı adresin kararı geçerli kalır", async () => {
@@ -247,7 +335,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       const address = await w.address();
       const { id } = await w.send({ addressId: address.id });
       await w.left(id);
-      await w.left(id, { pttResultDate: "2026-07-22", ilanDate: "2026-07-22" });
+      await w.left(id, { pttResultDate: "2026-07-22" });
       await decide(address.id, REFUSED);
       await w.left(id);
       expect(await w.owned()).toEqual(["NOT_STARTED", null]);
@@ -256,7 +344,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
     it("başka tebligatın sonucuna dokunulmaz: sonradan gelen kalır, önceki geri gelir", async () => {
       const w = await world();
       const [refusedAddress, own] = [await w.address(), await w.address({ street: "Sentetik Öteki Sk. 9" })];
-      const [later, first] = [await w.send({ addressId: own.id }), await w.send({ addressId: refusedAddress.id })];
+      const [later, first] = [await w.send({ addressId: own.id, addressText: OTHER_TEXT }), await w.send({ addressId: refusedAddress.id })];
       await w.left(first.id);
       await w.left(later.id, { pttResultDate: "2026-07-25", ilanDate: "2026-07-25" });
       await decide(refusedAddress.id, REFUSED);
@@ -265,7 +353,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
 
       const v = await world();
       const [vRefused, vOwn] = [await v.address(), await v.address({ street: "Sentetik Öteki Sk. 9" })];
-      const [before, last] = [await v.send({ addressId: vOwn.id }), await v.send({ addressId: vRefused.id })];
+      const [before, last] = [await v.send({ addressId: vOwn.id, addressText: OTHER_TEXT }), await v.send({ addressId: vRefused.id })];
       await v.left(before.id, { pttResultDate: "2026-07-10", ilanDate: "2026-07-10" });
       await v.left(last.id);
       await decide(vRefused.id, REFUSED);
@@ -287,7 +375,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       const w = await world();
       const first = await w.address();
       const second = sameAddress ? first : await w.address({ street: "Sentetik Öteki Sk. 9" });
-      const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id })).id];
+      const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id, ...(!sameAddress && { addressText: OTHER_TEXT }) })).id];
       await w.left(a, on("2026-07-10"));
       await w.left(b);
       return { w, first, second, ids: { a, b } };
@@ -442,7 +530,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         await w.left(b);
         await w.left(b, on("2026-07-22", { tk21Type: "TK_20", tk20CompletionMode: "NOTICE_POSTED", tk20CompletionDate: "2026-07-22" }));
         const article20 = (await w.state(b)).tebligat;
-        expect([article20.tk21Type, article20.tebligSayilmaDate, await w.owned()]).toEqual(["TK_20", new Date("2026-08-06"), ["MUHTAR", "2026-07-22"]]);
+        expect([article20.tk21Type, article20.tebligSayilmaDate, await w.owned()]).toEqual(["TK_20", new Date("2026-08-06"), ["MUHTAR", "2026-08-06"]]);
       });
 
       it("başka tebligatın teslim tarihi korunur", async () => {
@@ -475,7 +563,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         for (let round = 0; round < 10; round++) {
           const w = await world();
           const adr = { "2026-07-10": await w.address(), "2026-07-20": await w.address({ street: "Sentetik Öteki Sk. 9" }) };
-          const sent = { "2026-07-10": (await w.send({ addressId: adr["2026-07-10"].id })).id, "2026-07-20": (await w.send({ addressId: adr["2026-07-20"].id })).id };
+          const sent = { "2026-07-10": (await w.send({ addressId: adr["2026-07-10"].id })).id, "2026-07-20": (await w.send({ addressId: adr["2026-07-20"].id, addressText: OTHER_TEXT })).id };
           const dates = ["2026-07-10", "2026-07-20"] as const;
           await Promise.all(dates.map((date) => w.left(sent[date], on(date))));
           await expectChain(w);
@@ -490,7 +578,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         for (let round = 0; round < 10; round++) {
           const w = await world();
           const [a, b] = [(await w.send({ addressId: (await w.address()).id })).id, (await w.send()).id];
-          await Promise.all([w.left(a, on("2026-07-10")), w.manual({ status: "DELIVERED", deliveredAt: "2026-07-15" }), w.left(b, returned("2026-07-25"))]);
+          await Promise.all([w.left(a, on("2026-07-10")), w.oldManual({ status: "DELIVERED", deliveredAt: "2026-07-15" }), w.left(b, returned("2026-07-25"))]);
           await expectChain(w);
         }
       });
@@ -570,7 +658,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       it("borçlu iade durumuna döndüğünde geri alma satırı araştırmadaki başarısız tebligat sayısını artırmaz", async () => {
         const w = await world();
         const [first, second] = [await w.address(), await w.address({ street: "Sentetik Öteki Sk. 9" })];
-        const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id })).id];
+        const [a, b] = [(await w.send({ addressId: first.id })).id, (await w.send({ addressId: second.id, addressText: OTHER_TEXT })).id];
         await w.left(a, returned("2026-07-10"));
         await w.left(b);
         await decide(second.id);
@@ -587,7 +675,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         const address = await w.address();
         const { id } = await w.send({ addressId: address.id });
         await w.left(id);
-        await w.manual({ status: "MUHTAR", deliveredAt: "2026-07-22" });
+        await w.oldManual({ status: "MUHTAR", deliveredAt: "2026-07-22" });
         await decide(address.id);
         const { message } = await w.left(id, returned("2026-07-25"));
         expect([await w.owned(), message]).toEqual([["RETURNED", "2026-07-22"], expect.stringMatching(/geri alındı\. Borçluda bu tebligata bağlı olmayan tebliğ tarihi duruyor: 22 Tem 2026\./)]);
@@ -679,7 +767,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         const w = await world();
         const address = await w.address();
         const { id } = await w.send({ addressId: address.id });
-        await w.left(id, { pttResultDate: "2026-07-10" });
+        await w.left(id, on("2026-07-10"));
         await db.caseDebtor.update({ where: { id: w.caseDebtorId }, data: { deliveredAt: new Date("2026-07-20") } }); // satırı yok
         await decide(address.id);
         const { message } = await w.left(id);
@@ -697,7 +785,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         const w = await world();
         const address = await w.address();
         const { id } = await w.send({ addressId: address.id });
-        await w.manual({ status: "DELIVERED", ...dates });
+        await w.oldManual({ status: "DELIVERED", ...dates });
         expect(await w.owned()).toEqual(["DELIVERED", null]);
         await w.left(id);
         await decide(address.id);
@@ -723,7 +811,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
           const w = await world();
           const address = await w.address();
           const { id } = await w.send({ addressId: address.id });
-          await w.manual({ status: "DELIVERED", ...dates });
+          await w.oldManual({ status: "DELIVERED", ...dates });
           await w.left(id);
           await decide(address.id);
           await w.left(id);
@@ -736,7 +824,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
         const address = await w.address();
         const { id } = await w.send({ addressId: address.id });
         await w.left(id);
-        await w.manual({ status: "DELIVERED" });
+        await w.oldManual({ status: "DELIVERED" });
         expect(await w.owned()).toEqual(["DELIVERED", "2026-07-20"]);
         await decide(address.id);
         await w.left(id);
@@ -773,7 +861,7 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
       const { w, id, remove } = await removed({ channel: "UETS", barcodeNo: "SENTETIK-1" });
       await remove();
       expect(await w.service.recordElectronicResult(w.tenantId, id)).toMatchObject({ synced: true });
-      expect(await w.owned()).toEqual(["DELIVERED", "2026-07-20"]);
+      expect(await w.owned()).toEqual(["DELIVERED", "2026-07-25"]); // ulaşma gününü izleyen beşinci gün (TK 7/a, R06g)
       expect(await w.history()).toMatchObject([{ toStatus: "DELIVERED", channel: "UETS", addressId: null, addressText: TEXT }]);
     });
 
@@ -798,7 +886,8 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
           remove(),
           w.left(id, { pttResult: "TESLIM_EDILDI", pttResultDate: "2026-07-23", ilanDate: undefined }),
         ]);
-        settled.forEach((result, index) => result.status === "rejected" && failures.push(`${index}: ${result.reason.code ?? result.reason.message}`));
+        // Tebliğ edilmiş evrakı olan kart elle iadeye çevrilmez (409, R06g soru 71); aranan hata silinen adresin yazımı düşürmesidir.
+        settled.forEach((result, index) => result.status === "rejected" && !(result.reason instanceof ConflictException) && failures.push(`${index}: ${result.reason.code ?? result.reason.message}`));
         expect((await w.history()).filter((row) => row.addressId === own.id)).toEqual([]);
       }
       expect(failures).toEqual([]);
@@ -806,12 +895,48 @@ describeDb("FINAL R04 ADR-3 — TK 21/2 'uygulanamaz' kararı ile posta sonucu (
   });
 
   it.each([
-    ["karar yok", undefined],
-    ["karar 'uygulanabilir'", { tk21_2Eligibility: "APPLICABLE" }],
-    ["yalnız elverişsizlik kararı var, TK 21/2 kararı yok", { serviceEligibility: "NOT_ELIGIBLE" }],
-  ])("%s → bugünkü davranış aynen sürer (K7)", async (_label, decision) => {
+    ["karar yok", { tk21_2Eligibility: null }],
+    ["yalnız elverişsizlik kararı var, TK 21/2 kararı yok", { tk21_2Eligibility: null, serviceEligibility: "NOT_ELIGIBLE" }],
+  ])("%s → rejim ve tarih yazılmaz, olgular saklanır (K7)", async (_label, decision) => {
     const w = await world();
     const { id } = await w.send({ addressId: (await w.address(decision)).id });
+    const response = await w.left(id, { muhtarlikDate: "2026-07-21" });
+    await expectReview(w, id, response);
+    expect(response.message).toContain("TK 21/2 kararı yok.");
+    expect((await w.state(id)).tebligat).toMatchObject({ pttResultDate: new Date("2026-07-20"), muhtarlikDate: new Date("2026-07-21"), ilanDate: new Date("2026-07-20") });
+    expect(w.debtorService.syncServiceStatusInTx).not.toHaveBeenCalled();
+  });
+
+  it("borçluda hiç adres kaydı yoksa da yazılmaz (K7)", async () => {
+    const w = await world();
+    const { id } = await w.send();
+    await expectReview(w, id, await w.left(id));
+  });
+
+  it("karar 'uygulanabilir' ama ihbar tarihi yoksa bugünün tarihi yazılmaz; tarih girilince yazılır (K7)", async () => {
+    const w = await world();
+    const { id } = await w.send({ addressId: (await w.address()).id });
+    const response = await w.left(id, { ilanDate: undefined });
+    await expectReview(w, id, response);
+    expect(response.message).toContain("kapıya yapıştırıldığı gün girilmemiş");
+    await w.left(id);
+    expect((await w.state(id)).tebligat).toMatchObject({ tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20") });
+    await w.left(id, { ilanDate: undefined }); // ihbar tarihi önceki girişte kayıtlı
+    expect((await w.state(id)).tebligat).toMatchObject({ tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20") });
+  });
+
+  it("önceden kararsız yazılmış 21/2 satırı kendiliğinden değişmez ve inceleme istemez (K7)", async () => {
+    const w = await world();
+    const old = await w.send({
+      addressId: (await w.address({ tk21_2Eligibility: null })).id, status: "MUHTARLIGA_BIRAKILDI", pttResult: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-01"),
+    });
+    expect((await w.listed(old.id)).tk21_2ReviewRequired).toBe(false);
+    expect(await db.tebligat.findUniqueOrThrow({ where: { id: old.id } })).toEqual(old);
+  });
+
+  it("karar 'uygulanabilir' → rejim, tarih ve borçlu durumu yazılır", async () => {
+    const w = await world();
+    const { id } = await w.send({ addressId: (await w.address()).id });
     const response = await w.left(id);
     const { tebligat, occurrence } = await w.state(id);
     expect(tebligat).toMatchObject({ status: "MUHTARLIGA_BIRAKILDI", tk21Type: "TK_21_2", tebligSayilmaDate: new Date("2026-07-20"), nextAction: "BEKLE" });

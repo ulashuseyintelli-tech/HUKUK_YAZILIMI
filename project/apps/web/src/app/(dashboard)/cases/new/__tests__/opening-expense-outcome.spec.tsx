@@ -104,7 +104,7 @@ function routeApi() {
 const DRAFT_KEY = 'case_wizard_draft:t1:u1';
 
 /** Gönderime hazır müvekkilli taslak (son adım): avukat, müvekkil, borçlu, dosya sorumlusu ve bir fatura kalemi. */
-const seedReadyDraft = (currency: string) =>
+const seedReadyDraft = (currency: string, limitationChecked = true) =>
   window.localStorage.setItem(
     DRAFT_KEY,
     JSON.stringify({
@@ -132,6 +132,7 @@ const seedReadyDraft = (currency: string) =>
             bakiyeTutar: 10000,
             currency,
             vadeTarihi: '2026-02-01',
+            ...(limitationChecked ? { limitationCheckedKey: 'ILAMSIZ||2026-02-01' } : {}),
             takipOncesiFaiz: 'YOK',
             takipSonrasiFaiz: 'YOK',
             faizsizGerekce: 'test',
@@ -227,6 +228,23 @@ describe('Sihirbaz — açılış yanıtındaki masraf talebi sonucu', () => {
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/cases/case-tl?tab=documents'));
     expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it('zamanaşımı denetlenmemiş kalem listede işaretlidir; dosya açılınca "denetlenemedi" olarak bir kez gönderilir ve söylenir', async () => {
+    routeApi();
+    seedReadyDraft('TRY', false);
+    mocked.createCase.mockResolvedValue({ id: 'case-z' });
+    render(<NewCasePage />);
+    expect((await screen.findByTestId('claim-item-limitation-unchecked')).textContent).toBe('Zamanaşımı denetlenemedi');
+    fireEvent.click(screen.getByRole('button', { name: 'Düzenle' })); // formda açık duran kopya ikinci kayıt açmaz
+
+    await submit('Oluştur ve Masraf Gönderim Onayı İste');
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/cases/case-z?tab=documents'));
+    expect(mocked.post.mock.calls.filter(([path]) => String(path).endsWith('/warnings'))).toEqual([
+      ['/limitation-engine/cases/case-z/warnings', { warningIds: [], unchecked: [{ warningId: expect.any(String), caseType: 'ILAMSIZ', startDate: '2026-02-01' }] }],
+    ]);
+    expect(alertSpy.mock.calls).toEqual([[expect.stringContaining('zamanaşımı denetlenemedi')]]);
   });
 });
 

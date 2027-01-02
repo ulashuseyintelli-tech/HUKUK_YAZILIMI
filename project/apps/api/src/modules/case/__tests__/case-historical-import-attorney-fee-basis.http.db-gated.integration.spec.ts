@@ -12,6 +12,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
@@ -104,6 +105,7 @@ describeWithDisposableDb('attorneyFeeBasis — POST /cases/historical-import + h
     const admin = (await prisma.user.create({ data: { tenantId, role: 'ADMIN', email: `afbi-admin-${suffix}@example.test`, name: 'Sentetik', surname: 'Admin' } })).id;
     const client = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `AFBI Sentetik Şirket ${suffix}` } })).id;
     const lawyer = (await prisma.lawyer.create({ data: { tenantId, name: 'Eşlenen', surname: 'Avukat', lawyerRank: 'PARTNER' } })).id;
+    await grantClientFinance(prisma, tenantId, admin, client); // hesap özeti müvekkilin mali iznini ister (soru 61-A)
     return { tenantId, admin, client, lawyer, suffix };
   }
   type Fixture = Awaited<ReturnType<typeof fixture>>;

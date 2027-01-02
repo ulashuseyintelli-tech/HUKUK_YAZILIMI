@@ -32,6 +32,13 @@ describe('clientAccountingApi.getCaseBalance', () => {
     expect(await clientAccountingApi.getCaseBalance('c1')).toEqual({ exists: true, balance: '600', currency: 'TRY' });
   });
 
+  it('S41: müvekkil seçilince istek onu taşır; ortak dosyada tutar yerine müvekkilin kendi avansı döner', async () => {
+    const advanceShared = { registered: '1000.00', available: null, reason: 'Sentetik neden.' };
+    get.mockResolvedValue({ data: { exists: true, balance: null, currency: 'TRY', balanceNotice: 'Sentetik.', advanceShared } });
+    expect(await clientAccountingApi.getCaseBalance('c1', 'm 1')).toEqual({ exists: true, balance: null, currency: 'TRY', advanceShared });
+    expect(get).toHaveBeenCalledWith('/cases/c1/balance?clientId=m%201');
+  });
+
   it('sayı olarak gelen tutar dizeye çevrilir; gerçek sıfır bakiye ("0") KORUNUR', async () => {
     get.mockResolvedValue({ data: { exists: true, balance: 0, currency: 'TRY' } });
     expect(await clientAccountingApi.getCaseBalance('c1')).toEqual({ exists: true, balance: '0', currency: 'TRY' });

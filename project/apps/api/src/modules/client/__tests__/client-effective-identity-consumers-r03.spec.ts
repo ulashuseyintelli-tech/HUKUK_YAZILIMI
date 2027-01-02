@@ -30,15 +30,18 @@ const person = { ...names, type: 'PERSON', tckn: TCKN, vkn: null, identityNo: TC
 
 function prismaFor(client: Record<string, unknown>) {
   const row = {
-    id: 'case-1', tenantId: 't1', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001', principalAmount: 100, interestRate: 0,
+    id: 'case-1', tenantId: 't1', type: 'GENERAL_EXECUTION', subType: null, caseInstruments: [], proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/1', uyapBirimKodu: 'SENTETIK-001', principalAmount: 0, interestRate: 0,
     createdAt: new Date('2026-01-01'), startDate: new Date('2026-01-01'), client, caseClients: [{ client }],
     debtors: [{ debtor: { id: 'd1', type: 'COMPANY', name: 'Sentetik Borçlu', companyName: 'Sentetik Borçlu', identityNo: null, addresses: null, debtorAddresses: [] } }],
-    lawyers: [], formType: null, executionOffice: null, collections: [], dues: [], claims: [], notes: null,
+    lawyers: [], formType: null, executionOffice: null, collections: [], claims: [],
+    dues: [{ id: 'due-1', type: 'EXPENSE', amount: 777.43, currency: 'TRY', accruesInterest: false }], // 69-A: alacaksız dosyadan belge çıkmaz
+    claimItems: [{ id: 'ci-1', itemType: 'EXPENSE', amount: 777.43, demandedAmount: 777.43, currency: 'TRY', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST' }],
+    notes: null,
   };
   const none = { findFirst: jest.fn(async () => null) };
   const prisma = {
     case: { findFirst: jest.fn(async () => row) }, claimItem: { findMany: jest.fn(async () => []) },
-    caseInstrument: none, caseLease: none, caseJudgment: none, caseCollateral: none,
+    caseInstrument: none, caseLease: none, caseJudgment: { ...none, findMany: async () => [] }, caseCollateral: none,
     user: { findFirst: jest.fn(async () => ({ id: ACTOR, role: 'USER', isActive: true })) },
     client: { findFirst: jest.fn(async () => ({ id: 'client-1' })) }, auditLog: { create: jest.fn(async () => ({})) },
     $transaction: jest.fn(async (work: any) => work(prisma)),
@@ -54,7 +57,9 @@ const exportIdentity = (client: any) =>
   (new UyapCaseMapperService({} as any) as any).mapClientToTaraf(client, 'ALACAKLI').kisi.kimlikNo;
 const exportWarnings = async (client: any) =>
   (await new UyapExportService(prismaFor(client), {} as any, {} as any, {} as any).validateCaseForExport('case-1', 't1')).warnings.filter(w => w.startsWith('Müvekkil'));
-const legacyXml = (client: any) => new UyapXmlService(prismaFor(client)).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
+// S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
+const noInterest = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }), settleTakipUyap: async () => ({ farklar: [], engel: null }) } as any;
+const legacyXml = (client: any) => new UyapXmlService(prismaFor(client), undefined, noInterest).generateFromCase('case-1', 't1', { actorUserId: ACTOR });
 const gateAccepts = async (client: any) => {
   const gate = new ValidationGateService(prismaFor(client)) as any;
   const field = { path: 'case.clients[0].identity', rule: 'identity_valid', severity: 'ERROR', message: '' };

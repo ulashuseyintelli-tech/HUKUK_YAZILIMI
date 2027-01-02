@@ -32,7 +32,9 @@ jest.mock('pdf-poppler', () => ({
 
 import { randomUUID } from 'crypto';
 import { Test, TestingModule } from '@nestjs/testing';
+import { seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { Adr014ShadowEvidenceRunnerModule } from '../../../scripts/adr014-shadow-evidence-runner.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { BalanceDisplayShadowDiffService } from '../balance-display-shadow-diff.service';
@@ -116,6 +118,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       },
     });
     const client = await prisma.client.create({ data: { tenantId, displayName: 'ADR014 Muvekkil', type: 'INDIVIDUAL' } });
+    await grantClientFinance(prisma, tenantId, user.id, client.id);
     const debtor = await prisma.debtor.create({ data: { tenantId, name: 'ADR014 Borclu', type: 'INDIVIDUAL' } });
     return { tenantId, userId: user.id, clientId: client.id, debtorId: debtor.id, suffix };
   }
@@ -164,6 +167,11 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       t.userId,
     );
 
+    // YR-4: işlemiş faiz kalemlerce karşılanmıyorsa mahsup bekletilir; ödeme gününe kadar işleyen faiz talep edilmiştir.
+    if (scenario === 'SINGLE_PAYMENT') {
+      await seedClaimItem(prisma, { tenantId: t.tenantId, caseId }, 'INTEREST', simple(PRINCIPAL, START, PAYMENT_DATE), { sortOrder: 1 });
+    }
+
     if (scenario !== 'NO_PAYMENT') {
       const caseDebtor = await prisma.caseDebtor.findFirstOrThrow({ where: { caseId } });
       const collection = await moduleRef.get(CollectionService, { strict: false }).create(
@@ -209,7 +217,7 @@ describeWithDisposableDb('ADR-014 temsili fikstürler — legacy ve canonical ay
       // (1) AYNI iş olayı: tek Due ve onun G1 köprüsüyle üretilmiş tek PRINCIPAL ClaimItem'ı.
       const dues = await prisma.due.findMany({ where: { caseId: s.caseId } });
       expect(dues).toHaveLength(1);
-      const claimItems = await prisma.claimItem.findMany({ where: { tenantId: s.tenantId, caseId: s.caseId } });
+      const claimItems = await prisma.claimItem.findMany({ where: { tenantId: s.tenantId, caseId: s.caseId, itemType: 'PRINCIPAL' } });
       expect(claimItems).toHaveLength(1);
       expect(claimItems[0].itemType).toBe('PRINCIPAL');
       expect(Number(claimItems[0].amount)).toBe(PRINCIPAL);

@@ -58,7 +58,7 @@ describe('kapanış bilgisi — tek kural', () => {
 
 describe('dosya ekranı satırı', () => {
   const item = (extra: Partial<ExpenseRequestRowItem> = {}): ExpenseRequestRowItem => ({
-    id: 'r1', amount: 1000, date: '2031-01-05', description: 'Sentetik talep', currency: 'TRY', paidAmount: 500, remaining: '0.00', remainingNeedsReview: false, ...extra,
+    id: 'r1', amount: 1000, date: '2025-01-05', description: 'Sentetik talep', currency: 'TRY', paidAmount: 500, remaining: '0.00', remainingNeedsReview: false, ...extra,
   });
   const note = () => screen.queryByTestId('expense-row-settlement');
 
@@ -109,7 +109,7 @@ describe('ödeme ekranı', () => {
     expect(norm(screen.getByTestId('expense-payment-settlement').textContent))
       .toBe('Kalan yok — 500,00 TRY ödendi, 500,00 TRY mahsup / iade ile kapandı. Yeni ödeme kaydedilemez.');
     fireEvent.change(screen.getByLabelText('Masraf ödeme tutarı'), { target: { value: '1' } });
-    fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2031-02-01' } });
+    fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2025-02-01' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydını onayla' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Ödeme tutarı kalan tutarı aşıyor');
   });

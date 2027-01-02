@@ -187,7 +187,7 @@ export interface EstateHeir {
 export interface CaseDebtor {
   id?: string;
   debtorId: string;
-  /** Yalnız görünüm kapsamı dışındaki kayıtlı borçluda (`debtorId` = `kimlik-ref:…`): sunucunun kaydı bulduğu kimlik numarası (FINAL R04 8-A). */
+  /** Yalnız eski taslaktaki kimlik başvurusunda (`debtorId` = `kimlik-ref:…`): borçlunun kimlik numarası. */
   identityNo?: string;
   debtor?: Debtor;
   role: DebtorRole;
@@ -204,6 +204,9 @@ export interface CaseDebtor {
   selectedAddressId?: string;
   /** Kullanıcı seçtiyse "USER"; kaynağı bilinmeyen eski taslak seçiminde boş */
   selectedAddressSource?: "USER";
+  /** Borçluya ait sayılmayan adres seçildiyse gerekçe ve dayanak */
+  addressReason?: string;
+  addressBasis?: string;
   selectedAddress?: DebtorAddress;
   prepareNotification: boolean;
   ilanenJustification?: string;

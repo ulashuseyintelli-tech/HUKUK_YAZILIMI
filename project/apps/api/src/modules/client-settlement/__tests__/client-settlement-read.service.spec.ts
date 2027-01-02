@@ -15,6 +15,9 @@
 import { Prisma } from '@prisma/client';
 import { ClientSettlementReadService } from '../client-settlement-read.service';
 
+/** Bu dosyadaki sahte dosyalar tek müvekkillidir; ortak dosya client-accounting-shared-advance.http testindedir (S41). */
+jest.mock('../shared-case-advance', () => ({ readSharedCaseAdvance: async () => null }));
+
 const D = (n: number) => new Prisma.Decimal(n);
 
 function buildPrisma(
@@ -836,6 +839,7 @@ function buildMovPrisma(
     expensePaymentReversal: { findMany: jest.fn().mockResolvedValue([]), aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }) },
     collection: { findMany: jest.fn().mockResolvedValue(o.colls ?? []) },
     balanceLedger: { findMany: jest.fn().mockResolvedValue(o.ledger ?? []) },
+    caseBalance: { findMany: jest.fn().mockResolvedValue([]) },
   } as any;
 }
 

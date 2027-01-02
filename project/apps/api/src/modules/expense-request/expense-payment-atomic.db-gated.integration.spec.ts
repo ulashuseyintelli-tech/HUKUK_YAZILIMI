@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import { allowCaseTaskCreate } from '../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountingJournalWriterService } from '../accounting-journal';
@@ -16,10 +17,13 @@ import { ExpenseRequestController } from './expense-request.controller';
 import { ExpenseGateService } from './expense-gate.service';
 import { ExpenseViewService } from './expense-view.service';
 import { ExpenseCalculatorService } from './expense-calculator.service';
+import { AuditService } from '../audit/audit.service';
+import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import { ExpenseNotificationService } from './expense-notification.service';
 import { CpeRequiredGuard } from '../policy-engine/decorators/cpe-required.guard';
 import { CasePolicyEngine } from '../policy-engine/case-policy-engine.service';
 import { approvedExpenseSendFixture } from './__tests__/approved-expense-send.fixture';
+import { grantClientFinance } from '../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('Expense payment acceptance requires disposable TEST_DATABASE_URL');
@@ -62,7 +66,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     const module = await Test.createTestingModule({ controllers: [ExpenseRequestController], providers: [
       CpeRequiredGuard, { provide: CasePolicyEngine, useValue: cpe }, { provide: PrismaService, useValue: a },
       { provide: ExpenseRequestService, useValue: commands },
-      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(a, {} as never, {} as never, {} as never) },
+      { provide: ExpenseNotificationService, useValue: new ExpenseNotificationService(a, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(a, new AuditService(a))) },
       ...[ExpenseGateService, ExpenseViewService, ExpenseCalculatorService].map(provide => ({ provide, useValue: {} })),
     ] }).overrideGuard(AuthGuard('jwt')).useValue(new Identity()).compile();
     app = module.createNestApplication(); await app.init(); await app.listen(0, '127.0.0.1');
@@ -71,9 +75,11 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     tenantId = `payment-test-${randomUUID()}`;
     await a.tenant.create({ data: { id: tenantId, slug: tenantId, name: 'Synthetic payment' } });
     userId = (await a.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'ADMIN' } })).id;
+    await allowCaseTaskCreate(a, tenantId, userId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // F07 K12 / K5: iptal ve avukatın karşıladığı talep ortak / yönetici yetkisi ister.
     await a.lawyer.create({ data: { tenantId, userId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } });
     clientId = (await a.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
+    for (const actor of [userId, 'other-actor']) await grantClientFinance(a, tenantId, actor, clientId); // Soru 17 (B): başka aktör reddi anahtar çakışmasındandır
     caseId = (await a.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await a.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
     requestId = (await a.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: userId, totalAmount: 100, currency: 'TRY' } })).id;
@@ -91,6 +97,7 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
     await a.caseBalance.deleteMany({ where: { tenantId } });
     await a.taskHistoryEvent.deleteMany({ where: { tenantId } });
     await a.task.deleteMany({ where: { tenantId } });
+    await a.permissionGrant.deleteMany({ where: { tenantId } });
     await a.case.deleteMany({ where: { tenantId } });
     await a.client.deleteMany({ where: { tenantId } });
     await a.lawyer.deleteMany({ where: { tenantId } });
@@ -283,11 +290,12 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       data: { title: 'Synthetic edited title', description: 'Synthetic financial information', caseId: null },
     });
     const [card] = await projectTaskCards(a, tenantId, userId, [detached]);
-    expect(card).toMatchObject({ title: 'Masraf takibi', description: null, reviewApplicable: false, scopeRestricted: true });
+    // Soru 17 (B): dosya bağı silinmiş görevde mali izin aranamaz; görevin masraf için açıldığı da yazılmaz.
+    expect(card).toMatchObject({ title: 'Kapsamı sınırlı görev', description: null, reviewApplicable: false, scopeRestricted: true });
   });
 
   it('manual overdue task records the caller and the payment closes it as a system action', async () => {
-    const notifications = new ExpenseNotificationService(a, {} as never, {} as never, {} as never);
+    const notifications = new ExpenseNotificationService(a, {} as never, {} as never, {} as never, undefined, new WorkScopePermissionService(a, new AuditService(a)));
     await sentAndOverdue();
     const task = await notifications.createOverdueTask(tenantId, requestId, userId);
     const events = () => a.taskHistoryEvent.findMany({ where: { tenantId, taskId: task.id }, orderBy: { createdAt: 'asc' } });
@@ -380,7 +388,10 @@ dbDescribe('Expense payment command — atomicity and durable identity (disposab
       const value = (target as any)[key]; return typeof value === 'function' ? value.bind(target) : value;
     } });
     const paying = pay(payingService, input({ idempotencyKey: 'second-command', amount: 40 })); await locked;
-    const reversing = service(observed).reversePayment(tenantId, original.id, { reason: 'Synthetic duplicate payment correction' }, userId);
+    const reversing = observed.$transaction((tx: Prisma.TransactionClient) => (service(observed) as any).reversePaymentInTransaction(tx, tenantId, original.id, {
+      reason: 'Synthetic duplicate payment correction',
+      correction: { officeApprovalRequestId: 'synthetic-approval', approvedById: 'synthetic-second-person', documentId: 'synthetic-document' },
+    }, userId)) as Promise<{ paidTotal: string }>;
     try { await readBeforeCommit; } finally { release(); }
     await paying; expect((await reversing).paidTotal).toBe('40.00');
     const s = await snapshot(); expect(s.requests[0].paidTotal.toString()).toBe('40'); expect(s.requests[0].status).toBe('PARTIAL');

@@ -1,3 +1,5 @@
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
+import { financialMovementCounts } from '../../case/__tests__/no-financial-movement.mock';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -6,6 +8,9 @@ import { PrecautionaryOrderService } from '../precautionary-order.service';
 describe('RCV-P2-WS01-P03 precautionary cost ClaimItem routing', () => {
   function setup(denied = false) {
     const tx: any = {
+      ...financialMovementCounts(),
+      $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       precautionaryCost: {
         count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockResolvedValue({ id: 'cost-1', amount: 100 }),
@@ -36,6 +41,7 @@ describe('RCV-P2-WS01-P03 precautionary cost ClaimItem routing', () => {
         create: jest.fn(),
       },
     };
+    withCaseFinance(tx, { tenantId: 'tenant-1', viewers: ['requester-1'] }); // kalıcı silme büronun bütün müvekkillerine izin ister (soru 68-B)
     const prisma: any = {
       precautionaryOrder: {
         findFirst: jest.fn().mockResolvedValue({
@@ -243,6 +249,13 @@ describe('RCV-P2-WS01-P03 precautionary cost ClaimItem routing', () => {
     expect(mappingSource).not.toMatch(/DIGER\s*:\s*['"]OTHER['"]/);
     expect(mappingSource).not.toMatch(/(?:\|\||\?\?)\s*['"]OTHER['"]/);
     expect(mappingSource).not.toMatch(/default[\s\S]*?['"](?:OTHER|PRINCIPAL)['"]/);
+  });
+
+  it('soru 68-B: mali izni olmayan kişi gideri kalıcı silemez; hiçbir yazım yapılmaz', async () => {
+    const { service, tx, writerRouter } = setup();
+    await expect(service.deleteCost('tenant-1', 'cost-1', 'izinsiz-1')).rejects.toMatchObject({ response: { code: 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED' } });
+    expect(writerRouter.cancelSystemClaimItem).not.toHaveBeenCalled();
+    expect(tx.precautionaryCost.delete).not.toHaveBeenCalled();
   });
 
   it('delete, ClaimItem hard-delete yerine aynı tx içinde retained-tombstone cancel uygular', async () => {

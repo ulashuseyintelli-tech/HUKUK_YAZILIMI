@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { writeCaseInOrder } from '@/common/case-task-order';
+import { lockCaseOrderForChange, writeCaseInOrder } from '@/common/case-task-order';
+import { assertCaseRecordRemovable } from '../case/case-permanent-delete';
 import { ClaimItemWriterRouterService } from '../claim-item/claim-item-writer-router.service';
 
 export interface CreatePrecautionaryOrderDto {
@@ -218,32 +219,26 @@ export class PrecautionaryOrderService {
   /**
    * İhtiyati haciz kararını sil
    */
-  async delete(tenantId: string, id: string) {
-    const order = await this.findOne(tenantId, id);
-
-    // Masrafları sil
-    await (this.prisma as any).precautionaryCost.deleteMany({
-      where: { precautionaryOrderId: id },
+  async delete(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return this.prisma.$transaction(async (tx) => {
+      await lockCaseOrderForChange(tx, [caseId]);
+      await assertCaseRecordRemovable(tx, { tenantId, actorUserId, caseId, instead: 'Karar geçersizse "kaldırıldı" olarak işaretleyin ve nedenini yazın.' });
+      // Takipte istenen masrafın alacak kalemi sessizce sahipsiz kalmaz: önce masraf kalemi kaldırılır, o yol alacak kalemini iptal eder.
+      if (await tx.precautionaryCost.count({ where: { tenantId, precautionaryOrderId: id, claimItemId: { not: null } } })) {
+        throw new ConflictException({
+          code: 'PRECAUTIONARY_ORDER_HAS_CLAIMED_COST',
+          message: 'Bu kararın takipte istenen masraf kalemi var. Önce masraf kalemini kaldırın ya da kararı "kaldırıldı" olarak işaretleyin.',
+        });
+      }
+      await tx.precautionaryCost.deleteMany({ where: { tenantId, precautionaryOrderId: id } });
+      if (!(await tx.precautionaryOrder.deleteMany({ where: { id, tenantId } })).count) throw new NotFoundException('İhtiyati haciz kararı bulunamadı');
+      // Dosyada başka ihtiyati haciz kalmadıysa işareti kaldır (dosya kilidi yukarıda alındı).
+      if (!(await tx.precautionaryOrder.count({ where: { caseId, tenantId } }))) {
+        await tx.case.updateMany({ where: { id: caseId, tenantId }, data: { hasPrecautionaryOrder: false } });
+      }
+      return { success: true };
     });
-
-    // Kararı sil
-    await (this.prisma as any).precautionaryOrder.delete({
-      where: { id },
-    });
-
-    // Case'de başka ihtiyati haciz var mı kontrol et
-    const remainingOrders = await (this.prisma as any).precautionaryOrder.count({
-      where: { caseId: order.caseId, tenantId },
-    });
-
-    if (remainingOrders === 0) {
-      await writeCaseInOrder(this.prisma, [order.caseId], this.prisma.case.update({
-        where: { id: order.caseId },
-        data: { hasPrecautionaryOrder: false } as any,
-      }));
-    }
-
-    return { success: true };
   }
 
   // ==================== MASRAF KALEMLERİ ====================
@@ -340,6 +335,10 @@ export class PrecautionaryOrderService {
       if (!cost) {
         throw new NotFoundException('Masraf kalemi bulunamadı');
       }
+
+      await assertCaseRecordRemovable(tx, {
+        tenantId, actorUserId, caseId: cost.precautionaryOrder.caseId, instead: 'Masraf yanlış yazıldıysa kalemi düzeltin; takipte istenmeyecekse talep işaretini kaldırın.',
+      });
 
       // ClaimItem bir retained lifecycle tombstone olarak kalır. Silme hatası
       // yutulmaz; cancel audit/event veya cost delete başarısızsa bütün tx rollback olur.

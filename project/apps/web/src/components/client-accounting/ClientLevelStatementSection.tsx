@@ -20,6 +20,7 @@ import { turkeyDayStartIso, turkeyDayEndIso } from '@/lib/financial-statement-pe
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Badge, Spinner, Button } from '@hukuk/ui';
 import { FileText, Plus, AlertCircle, X, Info, ChevronDown, ChevronUp } from 'lucide-react';
+import { InternalInterest } from './InternalInterest';
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { readRefusalText } from './read-refusal';
 import {
@@ -245,7 +246,10 @@ function StatementDetail({ statement, currency, caseNo }: { statement: ClientSta
             {lines.map((l) => (
               <tr key={l.id}>
                 <td className="py-1 pr-2 whitespace-nowrap">{new Date(l.lineDate).toLocaleDateString('tr-TR')}</td>
-                <td className="py-1 pr-2">{clientStatementLineLabel(l)}</td>
+                <td className="py-1 pr-2">
+                  {clientStatementLineLabel(l)}
+                  {l.lineType === 'INFORMATIONAL_ACCRUED_INTEREST' && <InternalInterest amount={l.interestAmount} currency={cur} />}
+                </td>
                 <td className="py-1 pr-2 whitespace-nowrap">{l.caseId ? (caseNo.get(l.caseId) ?? '—') : '—'}</td>
                 <td className="py-1 pr-2 text-right">{Number(l.debit) ? formatMoneyString(l.debit, cur) : '—'}</td>
                 <td className="py-1 pr-2 text-right">{Number(l.credit) ? formatMoneyString(l.credit, cur) : '—'}</td>

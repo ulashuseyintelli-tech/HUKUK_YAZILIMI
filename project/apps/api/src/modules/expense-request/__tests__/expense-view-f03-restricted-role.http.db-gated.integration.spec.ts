@@ -16,8 +16,9 @@ import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { f03TestRole } from '../../../common/__tests__/f03-test-role';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
-import { EXPENSE_VIEW_SCOPE_FLAG } from '../expense-view-scope';
+import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { closeExpenseTasksInTx, expenseSentFollowupTaskKey } from '../expense-task-link';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('Y-38 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
@@ -71,6 +72,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Müvekkil', displayName: 'Sentetik Müvekkil' } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     const user = await db.user.create({ data: { tenantId, email, name: 'Sentetik', surname: 'Yönetici', role: 'ADMIN', passwordHash: await bcrypt.hash(password, 4) } });
+    await grantClientFinance(db, tenantId, user.id, clientId); // Soru 17 (B): yönetici rolü izin yerine geçmez
     const lawyer = await db.lawyer.create({ data: { tenantId, officeId, userId: user.id, name: 'Sentetik', surname: 'Yönetici', lawyerRank: 'PARTNER', email } });
     await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
 
@@ -138,6 +140,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
    * `sourceId`) bu role kapalıdır. Mahsup yoksa panel açıktır; masrafı gizli mahsup varsa kapının kendi 403'ü döner (rol reddi değil).
    */
   it('GET /accounting-journal/financial-statements: masraf görünüm bayrağı açıkken de rol reddi almaz', async () => {
+    const { EXPENSE_VIEW_SCOPE_FLAG } = await import('../expense-view-scope'); // yukarıda içe aktarılsa kısıtlı profil ortamdan önce okunurdu
     const before = process.env[EXPENSE_VIEW_SCOPE_FLAG];
     const path = `/accounting-journal/financial-statements?statementType=CLIENT_CASE_STATEMENT&dateBasis=postedAt&from=2026-01-01&to=2026-12-31&currency=TRY&caseId=${caseId}&clientId=${clientId}`;
     const caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } })).id;
@@ -179,6 +182,7 @@ describeDb('FINAL R03 Y-38 — kısıtlı rolle masraf görünümü', () => {
     await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, role: 'ASIL_BORCLU' } });
     await db.client.update({ where: { id: clientId }, data: { tckn: '10000000146' } });
     await db.case.update({ where: { id: caseId }, data: { clientId } });
+    await seedClaimItem(db, { tenantId, caseId }, 'EXPENSE', 777.43, INTEREST_FREE); // alacaksız dosyadan UYAP dosyası çıkmaz (69-A)
     const response = await get(`/documents/case/${caseId}/uyap-xml`);
     expect({ status: response.status, code: response.body.code, full: (response.text || String(response.body)).includes('10000000146') }).toEqual({ status: 200, code: undefined, full: true });
     expect(await db.auditLog.count({ where: { tenantId, action: 'CASE_DOCUMENT_CLIENT_IDENTITY_ACCESS', decisionResult: 'ALLOW' } })).toBe(1);

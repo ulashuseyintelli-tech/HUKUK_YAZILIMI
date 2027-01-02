@@ -60,13 +60,13 @@ describe('ödeme ekranı — ortak kalan', () => {
 describe('ödeme ekranı — ters çevrilmiş ödeme satırı ayrı görünür', () => {
   it('ters çevrilmiş satır işaretlenir; "liste ters kaydı ayrı göstermez" uyarısı yazılmaz', async () => {
     serve({ remaining: '900.00', payments: [
-      { id: 'p1', amount: 400, date: '2031-02-01T12:00:00.000Z', method: 'CASH', reversedAt: '2031-02-02T10:00:00.000Z', idempotencyKeyDigest: null },
-      { id: 'p2', amount: 100, date: '2031-02-03T12:00:00.000Z', method: 'CASH', reversedAt: null, idempotencyKeyDigest: null },
+      { id: 'p1', amount: 400, date: '2025-02-01T12:00:00.000Z', method: 'CASH', reversedAt: '2025-02-02T10:00:00.000Z', idempotencyKeyDigest: null },
+      { id: 'p2', amount: 100, date: '2025-02-03T12:00:00.000Z', method: 'CASH', reversedAt: null, idempotencyKeyDigest: null },
     ] });
     render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="PARTIAL" />);
     await open();
     const rows = within(await screen.findByRole('list', { name: 'Önceki ödemeler' })).getAllByRole('listitem');
-    expect(rows[0].textContent).toContain('ters çevrildi (02.02.2031)');
+    expect(rows[0].textContent).toContain('ters çevrildi (02.02.2025)');
     expect(rows[0].getAttribute('data-reversed')).toBe('true');
     expect(rows[1].textContent).not.toContain('ters çevrildi');
     expect(screen.queryByText(/bu liste ters kaydı ayrı göstermez/)).toBeNull();
@@ -78,7 +78,7 @@ describe('ödeme ekranı — yenilemeden sonra işlem anahtarı özetiyle kesin 
     const scope = { tenantId: 'tenant', userId: 'actor', caseId: 'case-a', expenseId: 'expense' };
     const storageKey = expensePaymentStorageKey(scope)!;
     const attempt: StoredExpensePaymentAttempt = {
-      v: 1, scopeDigest: storageKey.split('.').pop()!, idempotencyKey, contentDigest: 'b'.repeat(64), baselinePaymentIds: null, startedAt: '2031-03-09T10:00:00.000Z',
+      v: 1, scopeDigest: storageKey.split('.').pop()!, idempotencyKey, contentDigest: 'b'.repeat(64), baselinePaymentIds: null, startedAt: '2025-03-09T10:00:00.000Z',
     };
     sessionStorage.setItem(storageKey, JSON.stringify(attempt));
   };
@@ -86,7 +86,7 @@ describe('ödeme ekranı — yenilemeden sonra işlem anahtarı özetiyle kesin 
   it('deneme öncesi liste bilinmese de anahtar özeti eşleşen ödeme "kaydedildi" diye yazılır', async () => {
     storeAttempt('synthetic-key-lost');
     serve({ remaining: '650.00', paidAmount: 350, payments: [
-      { id: 'p9', amount: 250, date: '2031-03-09T12:00:00.000Z', method: 'BANK_TRANSFER', reversedAt: null, idempotencyKeyDigest: sha256Hex('synthetic-key-lost') },
+      { id: 'p9', amount: 250, date: '2025-03-09T12:00:00.000Z', method: 'BANK_TRANSFER', reversedAt: null, idempotencyKeyDigest: sha256Hex('synthetic-key-lost') },
     ] });
     render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="PARTIAL" />);
     await open();
@@ -99,7 +99,7 @@ describe('ödeme ekranı — yenilemeden sonra işlem anahtarı özetiyle kesin 
   it('özet eşleşmiyorsa eski metin (ayırt edilemiyor) kalır', async () => {
     storeAttempt('synthetic-key-lost');
     serve({ remaining: '650.00', paidAmount: 350, payments: [
-      { id: 'p9', amount: 250, date: '2031-03-09T12:00:00.000Z', method: 'BANK_TRANSFER', reversedAt: null, idempotencyKeyDigest: sha256Hex('synthetic-key-other') },
+      { id: 'p9', amount: 250, date: '2025-03-09T12:00:00.000Z', method: 'BANK_TRANSFER', reversedAt: null, idempotencyKeyDigest: sha256Hex('synthetic-key-other') },
     ] });
     render(<ExpensePaymentAction expenseId="expense" caseId="case-a" status="PARTIAL" />);
     await open();

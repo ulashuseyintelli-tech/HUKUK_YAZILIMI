@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { toActionErrorMessage } from "@/lib/action-error";
-import { DISTRIBUTION_NO_APPROVER_TITLE, type PendingDistributionItem, type PendingDistributionPage } from "@/lib/expense-distribution-decision";
+import { ClientFinanceScopeNote } from "@/components/scope/ClientFinanceScopeNote";
+import { DISTRIBUTION_NO_APPROVER_TITLE, DISTRIBUTION_REQUESTER_UNPROVEN_TEXT, DISTRIBUTION_SECOND_APPROVER_MISSING_TEXT, type PendingDistributionItem, type PendingDistributionPage } from "@/lib/expense-distribution-decision";
 import { relativeTime } from "@/lib/relative-time";
 
 const money = (item: PendingDistributionItem) =>
@@ -13,6 +14,8 @@ const money = (item: PendingDistributionItem) =>
 /** Yetki ve bağımsızlık sunucunun `canDecide` alanındadır; ekran rol ya da kimlik karşılaştırmaz. Alan yoksa bir şey söylenmez. */
 function decisionText(item: PendingDistributionItem): string | null {
   if (item.canDecide === true) return "Kararınızı bekliyor";
+  if (item.secondFinanceApproverMissing === true) return DISTRIBUTION_SECOND_APPROVER_MISSING_TEXT;
+  if (item.requesterIdentityUnproven === true) return DISTRIBUTION_REQUESTER_UNPROVEN_TEXT;
   if (item.independentApproverCount === 0) return DISTRIBUTION_NO_APPROVER_TITLE;
   return item.canDecide === false ? "Başka bir onaycının kararını bekliyor" : null;
 }
@@ -52,7 +55,8 @@ export function PendingDistributionDecisions({ refresh = 0 }: { refresh?: number
       <h2 id="pending-distribution-title" className="text-lg font-semibold">
         Masraf dağıtım kararı bekleyenler{data ? ` (${data.total})` : ""}
       </h2>
-      <p className="mb-3 text-sm text-gray-600">Görebildiğiniz dosyalardaki masraflar. Karar masrafın dosyasında verilir.</p>
+      <p className="text-sm text-gray-600">Görebildiğiniz dosyalardaki masraflar. Karar masrafın dosyasında verilir.</p>
+      <ClientFinanceScopeNote className="mb-3" />
       <div className="bg-white rounded-lg border">
         {error ? (
           <div className="p-6 text-center">

@@ -11,14 +11,18 @@ export const addressSourceLabel = (source: string): string => AddressSourceLabel
 
 /**
  * Tebligata elverişlilik ve TK 21/2 durumu (FINAL R04 ADR-3). Doğrulama rozeti bunları söylemez: ikisi de yalnız kayıtlı kararla
- * belirlenir, karar yoksa "belirlenmedi", okunamıyorsa bunu yazar. TK 21/2 satırı yalnız aday türde ya da karar varken görünür.
+ * belirlenir, karar yoksa "belirlenmedi", okunamıyorsa bunu yazar. TK 21/2 satırı yalnız aday türde ya da karar varken görünür; geçerliliği
+ * kalkmış eski karar "belirlenmedi" diye görünür (soru 25/B).
  */
-export function legalStatusLabels({ serviceEligibility, tk21_2Eligibility, tk21_2Candidate }: { [K in keyof AddressLegalStatusDTO]: AddressLegalStatusDTO[K] | null }): string[] {
+export function legalStatusLabels({ serviceEligibility, tk21_2Eligibility, tk21_2Candidate, tk21_2Superseded }: { [K in keyof AddressLegalStatusDTO]: AddressLegalStatusDTO[K] | null }): string[] {
   const service = { ELIGIBLE: "Tebligata elverişli (karar)", NOT_ELIGIBLE: "Tebligata elverişsiz (karar)", UNDETERMINED: "Tebligata elverişlilik belirlenmedi", UNAVAILABLE: "Tebligata elverişlilik kararı bu profilde okunamıyor" };
   const tk21_2 = { APPLICABLE: "TK 21/2 uygulanabilir (karar)", NOT_APPLICABLE: "TK 21/2 uygulanamaz (karar)", UNDETERMINED: "TK 21/2 belirlenmedi", UNAVAILABLE: "TK 21/2 kararı bu profilde okunamıyor" };
   const decided = tk21_2Eligibility === "APPLICABLE" || tk21_2Eligibility === "NOT_APPLICABLE";
-  return [service[serviceEligibility ?? "UNDETERMINED"], ...(tk21_2Candidate || decided ? [tk21_2[tk21_2Eligibility ?? "UNDETERMINED"]] : [])];
+  return [service[serviceEligibility ?? "UNDETERMINED"], ...(tk21_2Candidate || decided || tk21_2Superseded ? [tk21_2[tk21_2Eligibility ?? "UNDETERMINED"]] : [])];
 }
+
+/** Özel hukuk tüzel kişisinde iade sonrası yol (soru 25/B); sunucudaki COMPANY_NEXT_STEP ile aynı metin. */
+export const COMPANY_NEXT_STEP = "Önce elektronik tebligat değerlendirilsin; yapılamıyorsa TK 35 incelemesini görevli avukat yapsın.";
 
 type AddressOwnership = Pick<AddressLegalStatusDTO, "ownAddress" | "serviceEligibility"> & { responseOrigin?: string };
 
@@ -38,7 +42,7 @@ export function confirmAddressSelection(address?: AddressOwnership): boolean {
   return !reasons.length || confirm(`Bu adres ${reasons.join("; ")}. Yine de seçilsin mi?`);
 }
 
-/** Posta sonucu "TK 21/2 uygulanamaz" kararıyla çelişen tebligatın satırındaki açıklama. */
+/** İnceleme bekleyen tebligat satırının açıklaması: sunucu olası son günü ve nedeni göndermezse kullanılır. */
 export const TK21_2_REVIEW_TEXT =
   "Bu adres için TK 21/2 uygulanamaz kararı var: sonucu inceleyin. Karar değişecekse adres kartında değiştirin, sonra PTT sonucunu yeniden girin.";
 

@@ -1,3 +1,4 @@
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
 import { Prisma } from '@prisma/client';
 import { genericExportCaseScope, genericExportClientNames } from '../export-import/generic-export-access';
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
@@ -221,7 +222,8 @@ export class ReportService {
   }
 
   // 3. Risk Yönetimi Raporu
-  async getRiskReport(tenantId: string, riskId?: string, caseFilter?: Prisma.CaseWhereInput) {
+  /** `byScore` false: puanın bir kısmı görüntüleyene kapalıdır (soru 61); sıra puanı ele vermesin diye dosya numarasıdır. */
+  async getRiskReport(tenantId: string, riskId?: string, caseFilter?: Prisma.CaseWhereInput, byScore = true) {
     const where: any = caseWhere(tenantId, caseFilter);
     if (riskId) where.riskId = riskId;
 
@@ -237,7 +239,7 @@ export class ReportService {
         asama: { select: { name: true } },
         durumEtiketi: { select: { name: true, color: true } },
       },
-      orderBy: { riskScore: 'desc' },
+      orderBy: byScore ? { riskScore: 'desc' } : [{ fileNumber: 'asc' }, { id: 'asc' }],
       take: 100,
     });
 
@@ -658,6 +660,8 @@ export class ReportService {
     // Mahsup dağılımı
     // G3b: mahsup dağılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation;
     // per-case tek kaynak, çift-sayım yok). Sıfır kovalar atlanır (eski şekle yakın).
+    // YR-4: ayrım doğrulanamıyorsa kırılım ve kalan tutarlar kesin değer olarak dönmez.
+    const allocationVerified = await this.collectionService.allocationVerified(tenantId, caseId);
     const breakdown = await this.collectionService.getCollectedBreakdown(tenantId, caseId);
     const allocatedByType: Record<string, number> = {};
     for (const [type, amount] of Object.entries(breakdown)) {
@@ -697,6 +701,7 @@ export class ReportService {
         principalAmount,
         currency: caseData.currency || 'TRY',
         interestAmount: Math.round(interestAmount * 100) / 100,
+        interestVerified: interestAmount === 0 || interestAmountsVerified(),
         interestRate: interestRate || undefined,
         interestType: caseData.interestType || undefined,
         interestStartDate: caseData.interestStartDate?.toISOString(),
@@ -710,14 +715,17 @@ export class ReportService {
       collectionDetails: {
         totalCollected: Math.round(totalCollected * 100) / 100,
         collectionCount: allocatedCollections.length,
-        byType: allocatedByType,
+        allocationVerified,
+        byType: allocationVerified ? allocatedByType : null,
         allocationHeldAmount: allocationHold.amount,
         allocationHeldCount: allocationHold.count,
         lastCollectionDate: allocatedCollections.length > 0 
           ? [...allocatedCollections].sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime())[0]?.date?.toISOString()
           : undefined,
       },
-      balance: {
+      balance: !allocationVerified ? {
+        remainingDebt: null, remainingPrincipal: null, remainingInterest: null, remainingExpense: null, remainingFee: null, remainingAttorneyFee: null,
+      } : {
         remainingDebt: Math.round(remainingDebt * 100) / 100,
         remainingPrincipal: Math.max(0, principalAmount - (allocatedByType['PRINCIPAL'] || 0)),
         remainingInterest: Math.max(0, interestAmount - (allocatedByType['INTEREST'] || 0)),
@@ -796,6 +804,7 @@ export class ReportService {
         endDate: interestEndDate.toISOString(),
         days: totalDays,
         calculatedAmount: Math.round(totalInterest * 100) / 100,
+        interestVerified: totalInterest === 0 || interestAmountsVerified(),
       },
       dailyBreakdown,
       summary: {

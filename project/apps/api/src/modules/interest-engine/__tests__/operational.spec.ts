@@ -6,6 +6,8 @@
  * - API integration
  */
 
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { InterestEngineMetricsService } from '../metrics/interest-engine-metrics.service';
 import { InterestEngineController, CalculateRequestDto } from '../interest-engine.controller';
 import { InterestEngineService } from '../interest-engine.service';
@@ -91,6 +93,27 @@ describe('Task 17.3: Metrics Service', () => {
   });
 });
 
+const H6_REQUEST: CalculationRequest = {
+  caseId: '2025/TEST/H6',
+  claimBuckets: [{ id: 'c1', amount: 100000, currency: 'TRY', startDate: '2025-01-15', interestType: InterestTypeCode.LEGAL_3095, dayCountBasis: 365 }],
+  asOfDate: '2025-03-15',
+  mode: CalculationMode.PREVIEW,
+  options: {
+    dayCountBasis: 365, sameDayPaymentRule: SameDayPaymentRule.END_OF_DAY, roundingMode: RoundingMode.HALF_UP, roundingScope: RoundingScope.PER_SEGMENT,
+    gapPolicy: GapPolicy.BLOCK, claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST,
+  },
+};
+/** Hesap kaydı ödemeleri taşır (soru 61-A): yalnız adı yazılan kişi, yalnız adı yazılan büroda mali izinlidir. */
+const VIEWERS: Record<string, string> = { 'real-tenant': 'real-user', 'attacker-tenant': 'attacker-user', default: 'user-1', 'tenant-1': 'user-1', 'tenant-B': 'user-1', 'tenant-X': 'user-1', 'tenant-Y': 'user-1' };
+const financeDb = () => Object.assign(withCaseFinance({}, { tenantId: '-' }), {
+  permissionGrant: {
+    findMany: (args: { where: { tenantId: string } }) => {
+      const viewer = VIEWERS[args.where.tenantId];
+      return fakeFinanceGrants({ tenantId: args.where.tenantId, views: viewer ? { [viewer]: ['cli-mali'] } : {} }).findMany(args);
+    },
+  },
+});
+
 describe('Task 17.4-17.5: Controller and API Tests', () => {
   let controller: InterestEngineController;
   let interestEngine: InterestEngineService;
@@ -138,6 +161,8 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       traceExporter,
       metrics,
       {} as never, // G4c-2: CaseBalanceService (bu operational testlerde kullanılmaz)
+      undefined,
+      financeDb() as never,
     );
 
     auditWriter.clearAll();
@@ -333,12 +358,12 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       const calcResponse = await controller.calculate('tenant-1', 'user-1', dto);
       const recordId = calcResponse.result!.auditLogId;
 
-      const record = await controller.getRecord('tenant-1', recordId);
+      const record = await controller.getRecord('tenant-1', recordId, 'user-1');
       expect(record).toBeDefined();
     });
 
     it('should throw 404 for non-existent record', async () => {
-      await expect(controller.getRecord('tenant-1', 'non-existent-id')).rejects.toThrow('not found');
+      await expect(controller.getRecord('tenant-1', 'non-existent-id', 'user-1')).rejects.toThrow('not found');
     });
 
     it('H6: başka tenant\'ın kaydı aynı 404 ile döner (existence-oracle yok)', async () => {
@@ -367,7 +392,7 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       const calcResponse = await controller.calculate('tenant-A', 'user-1', { request, rates });
       const recordId = calcResponse.result!.auditLogId;
 
-      await expect(controller.getRecord('tenant-B', recordId)).rejects.toThrow('not found');
+      await expect(controller.getRecord('tenant-B', recordId, 'user-1')).rejects.toThrow('not found');
     });
   });
 
@@ -429,9 +454,9 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       const recordId = response.result!.auditLogId;
 
       // Kayıt gerçek (CurrentUser) tenant'a yazılmış olmalı — spoofed 'attacker-tenant'a DEĞİL.
-      const record = await controller.getRecord('real-tenant', recordId);
+      const record = await controller.getRecord('real-tenant', recordId, 'real-user');
       expect(record).toBeDefined();
-      await expect(controller.getRecord('attacker-tenant', recordId)).rejects.toThrow('not found');
+      await expect(controller.getRecord('attacker-tenant', recordId, 'attacker-user')).rejects.toThrow('not found');
     });
 
     it('records: caseId sorgusu YALNIZ CurrentUser tenantId ile filtreler (önceki hardcoded \'default\' KALDIRILDI)', async () => {
@@ -460,9 +485,9 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       await controller.calculate('tenant-X', 'user-1', { request, rates });
       await controller.calculate('tenant-Y', 'user-1', { request, rates });
 
-      const forX = await controller.queryRecords('tenant-X', { caseId: '2025/TEST/H6B' });
-      const forY = await controller.queryRecords('tenant-Y', { caseId: '2025/TEST/H6B' });
-      const forDefault = await controller.queryRecords('default', { caseId: '2025/TEST/H6B' });
+      const forX = await controller.queryRecords('tenant-X', { caseId: '2025/TEST/H6B' }, 'user-1');
+      const forY = await controller.queryRecords('tenant-Y', { caseId: '2025/TEST/H6B' }, 'user-1');
+      const forDefault = await controller.queryRecords('default', { caseId: '2025/TEST/H6B' }, 'user-1');
 
       expect(forX.length).toBe(1);
       expect(forY.length).toBe(1);
@@ -495,9 +520,19 @@ describe('Task 17.4-17.5: Controller and API Tests', () => {
       const calcResponse = await controller.calculate('tenant-X', 'user-1', { request, rates });
       const recordId = calcResponse.result!.auditLogId;
 
-      const ownTrace = await controller.getTrace('tenant-X', recordId);
+      const ownTrace = await controller.getTrace('tenant-X', recordId, 'user-1');
       expect(ownTrace).toBeDefined();
-      await expect(controller.getTrace('tenant-Y', recordId)).rejects.toThrow('not found');
+      await expect(controller.getTrace('tenant-Y', recordId, 'user-1')).rejects.toThrow('not found');
+    });
+
+    it('soru 61-A: mali izni olmayan kişi hesap kaydını ve izini "bulunamadı", listeyi izin nedeni olarak görür', async () => {
+      const calcResponse = await controller.calculate('tenant-X', 'user-1', { request: { ...H6_REQUEST, caseId: '2025/TEST/H6D' }, rates });
+      const recordId = calcResponse.result!.auditLogId;
+      for (const actor of ['izinsiz-1', undefined]) {
+        await expect(controller.getRecord('tenant-X', recordId, actor)).rejects.toThrow('not found');
+        await expect(controller.getTrace('tenant-X', recordId, actor)).rejects.toThrow('not found');
+        await expect(controller.queryRecords('tenant-X', { caseId: '2025/TEST/H6D' }, actor)).rejects.toMatchObject({ response: { code: 'CLIENT_FINANCE_SCOPE_DENIED' } });
+      }
     });
 
     it('metrics: yalnız CurrentUser tenantId kullanılır (query param yok, guard zaten kimliksiz erişimi engeller)', async () => {
@@ -553,6 +588,8 @@ describe('Integration: Full Calculation Flow', () => {
       traceExporter,
       metrics,
       {} as never, // G4c-2: CaseBalanceService (bu operational testlerde kullanılmaz)
+      undefined,
+      financeDb() as never,
     );
 
     auditWriter.clearAll();
@@ -595,7 +632,7 @@ describe('Integration: Full Calculation Flow', () => {
 
     // 2. Verify audit record
     const recordId = calcResponse.result!.auditLogId;
-    const record = await controller.getRecord('tenant-1', recordId);
+    const record = await controller.getRecord('tenant-1', recordId, 'user-1');
     expect(record).toBeDefined();
 
     // 3. Verify metrics
@@ -649,7 +686,7 @@ describe('Integration: Full Calculation Flow', () => {
     expect(response2.result!.totalInterest).toBeGreaterThan(0);
 
     // Both should be recorded
-    const records = await controller.queryRecords('tenant-1', { caseId: '2025/MULTI/001' });
+    const records = await controller.queryRecords('tenant-1', { caseId: '2025/MULTI/001' }, 'user-1');
     expect(records.length).toBeGreaterThanOrEqual(0); // Records may or may not be persisted depending on implementation
   });
 });

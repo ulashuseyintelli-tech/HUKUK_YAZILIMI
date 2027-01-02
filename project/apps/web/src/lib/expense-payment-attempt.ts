@@ -25,6 +25,8 @@
  * </remarks>
  */
 
+import { resolveMoneyInput } from './money-input';
+
 export interface ExpensePaymentScope {
   readonly tenantId: string;
   readonly userId: string;
@@ -133,14 +135,10 @@ export function expensePaymentStorageKey(scope: Partial<ExpensePaymentScope> | n
   return digest ? `${STORAGE_PREFIX}${digest}` : null;
 }
 
-/** Form tutarını kayan nokta kullanmadan iki ondalıklı kanonik metne çevirir; geçersiz ya da sıfır tutarda `null`. */
+/** Form tutarının ortak çözücüyle (`money-input`) iki ondalıklı kanonik metni; geçersiz, belirsiz ya da sıfır tutarda `null`. */
 export function canonicalPaymentAmount(input: string): string | null {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(input.trim());
-  if (!match) return null;
-  const whole = match[1].replace(/^0+(?=\d)/, '');
-  const fraction = (match[2] ?? '').padEnd(2, '0');
-  if (/^0+$/.test(whole) && fraction === '00') return null;
-  return `${whole}.${fraction}`;
+  const resolved = resolveMoneyInput(input);
+  return resolved.ok ? resolved.amount : null;
 }
 
 /** Form alanlarından kanonik içerik; tutar ya da tarih geçersizse `null`. */

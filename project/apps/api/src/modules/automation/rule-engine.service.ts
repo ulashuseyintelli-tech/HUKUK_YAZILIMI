@@ -22,6 +22,8 @@ export interface RuleContext {
   tenantId: string;
   currentStage: WorkflowStage;
   daysSinceLastAction: number;
+  /** Son dosya hareketi; hareket yoksa dosyanın açılışı. */
+  lastActionAt: Date;
   hasPayment: boolean;
   hasObjection: boolean;
   totalDebt: number;
@@ -42,6 +44,8 @@ export interface RuleResult {
   enforcementType?: EnforcementType;
   reason: string;
   priority: number;
+  /** YR-3: itiraz denetlenmeden aşama değişmez; motor yalnız dosyaya uyarı yazar. */
+  requiresObjectionReview?: boolean;
   /**
    * Kuralı tetikleyen OLAY (ör. süresi dolan tebligat). Verilirse motor (büro, olay, eylem) başına tek sonuç yazar
    * (owner kararı 11); verilmezse kural aşama / durum koşullarıyla çalışmaya devam eder.
@@ -83,7 +87,7 @@ export class RuleEngine {
   async evaluateRules(context: RuleContext): Promise<RuleResult[]> {
     const results: RuleResult[] = [];
 
-    // Kural 1: Ödeme emri sonrası 10 gün geçti, itiraz yok → Haciz talebi
+    // Kural 1: Ödeme emri sonrası 10 gün geçti, kayıtlı itiraz yok → itiraz denetimi uyarısı (aşama değişmez)
     if (
       context.currentStage === WorkflowStage.WAITING_RESPONSE &&
       context.daysSinceLastAction >= 10 &&
@@ -93,8 +97,8 @@ export class RuleEngine {
       results.push({
         shouldTrigger: true,
         action: "REQUEST_ENFORCEMENT",
-        nextStage: WorkflowStage.ENFORCEMENT,
-        reason: "Ödeme emri tebliğinden 10 gün geçti, itiraz veya ödeme yok",
+        requiresObjectionReview: true,
+        reason: "Ödeme emri tebliğinden 10 gün geçti.",
         priority: 1,
       });
     }
@@ -186,8 +190,8 @@ export class RuleEngine {
       return {
         shouldTrigger: true,
         action: NOTIFICATION_EXPIRED_ACTION,
-        nextStage: WorkflowStage.ENFORCEMENT,
-        reason: "Ödeme emri süresi doldu",
+        requiresObjectionReview: true,
+        reason: "Ödeme emri süresi doldu.",
         priority: 1,
         eventRef: { type: "NOTIFICATION_EXPIRY", id: notification.id },
       };
@@ -209,8 +213,8 @@ export class RuleEngine {
       results.push({
         shouldTrigger: true,
         action: "REQUEST_ENFORCEMENT",
-        nextStage: WorkflowStage.ENFORCEMENT,
-        reason: "Kambiyo takibinde 5 gün geçti, haciz aşamasına geçilebilir",
+        requiresObjectionReview: true,
+        reason: "Kambiyo takibinde 5 gün geçti.",
         priority: 1,
       });
     }

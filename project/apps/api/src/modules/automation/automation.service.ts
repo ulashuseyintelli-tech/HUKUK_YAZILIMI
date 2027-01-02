@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable, InternalServerErrorException, Logger, N
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PrismaService } from "../../prisma/prisma.service";
 import { writeCaseInOrder } from "@/common/case-task-order";
+import { OBJECTION_REVIEW_REQUIRED, recordObjectionReview } from "./objection-review";
 import { WorkflowEngine } from "./workflow-engine.service";
 import { PoaExpiryDeliveryService } from "./poa-expiry-delivery.service";
 import { DebtorCrossCaseNotificationService } from "../debtor/debtor-cross-case-notification.service";
@@ -21,6 +22,9 @@ const AUTOMATION_ENABLED_STATUSES: LegalCaseStatus[] = [
   'DERKENAR',
 ];
 
+/** Bir otomasyon turunda işlenen en çok dosya. */
+const CASES_PER_CYCLE = 50;
+
 /** POA expiry bildirim cron'u default-OFF; owner explicit ON kararı bekler (migration deploy'dan bağımsız). */
 export function isPoaExpiryNotificationEnabled(): boolean {
   return process.env.POA_EXPIRY_NOTIFICATION_ENABLED?.toLowerCase() === 'true';
@@ -39,6 +43,8 @@ export class AutomationService {
   ) {}
 
   // Her 5 dakikada bir çalışan ana kontrol döngüsü (C.20)
+  // İtiraz denetimi bekleyen dosya aşama değiştirmediği için (YR-3) süresi hep geçmişte kalır. Uyarısı yazılmış bu dosyalar
+  // turun başını tutmaz: önce öteki dosyalar, kalan yer olursa en uzun süredir bakılmayan bekleyenler işlenir.
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'AutomationService.processPendingCases', timeZone: SCHEDULER_TIMEZONE })
   async processPendingCases(): Promise<void> {
     const result = await runWithOverlapGuard('AutomationService.processPendingCases', async () => {
@@ -46,21 +52,35 @@ export class AutomationService {
 
       try {
         // Otomatik modda olan ve işlem zamanı gelen dosyaları bul (C.19-20)
+        const now = new Date();
+        const dueCases = {
+          isAutoMode: true,
+          isAutomationEnabled: true, // Yeni flag kontrolü
+          status: CaseStatus.ACTIVE,
+          caseStatus: { in: AUTOMATION_ENABLED_STATUSES }, // Statü kontrolü
+          OR: [{ nextActionAt: { lte: now } }, { nextActionAt: null }],
+        } satisfies Prisma.CaseWhereInput;
         const casesToProcess = await this.prisma.case.findMany({
           where: {
             tenant: ACTIVE_TENANT_WHERE,
-            isAutoMode: true,
-            isAutomationEnabled: true, // Yeni flag kontrolü
-            status: CaseStatus.ACTIVE,
-            caseStatus: { in: AUTOMATION_ENABLED_STATUSES }, // Statü kontrolü
-            OR: [
-              { nextActionAt: { lte: new Date() } },
-              { nextActionAt: null },
-            ],
+            ...dueCases,
+            AND: { OR: [{ workflowStage: { not: WorkflowStage.WAITING_RESPONSE } }, { lifecycleEvents: { none: { action: OBJECTION_REVIEW_REQUIRED } } }] },
           },
-          take: 50,
+          take: CASES_PER_CYCLE,
           orderBy: { nextActionAt: "asc" },
         });
+        if (casesToProcess.length < CASES_PER_CYCLE) {
+          casesToProcess.push(...(await this.prisma.case.findMany({
+            where: {
+              tenant: ACTIVE_TENANT_WHERE,
+              ...dueCases,
+              workflowStage: WorkflowStage.WAITING_RESPONSE,
+              lifecycleEvents: { some: { action: OBJECTION_REVIEW_REQUIRED } },
+            },
+            take: CASES_PER_CYCLE - casesToProcess.length,
+            orderBy: { updatedAt: "asc" }, // aşağıdaki tarih yazımı dosyayı sıranın sonuna alır
+          })));
+        }
 
         this.logger.log(`Found ${casesToProcess.length} cases to process`);
 
@@ -89,11 +109,18 @@ export class AutomationService {
             await this.workflowEngine.processCase(caseData.id, caseData.tenantId);
 
             const nextActionAt = await this.workflowEngine.calculateNextActionTime(caseData.id, caseData.tenantId);
-            if (nextActionAt) {
+            const waiting = caseData.workflowStage === WorkflowStage.WAITING_RESPONSE;
+            if (nextActionAt || waiting) {
               await writeCaseInOrder(this.prisma, [caseData.id], this.prisma.case.update({
                 where: { id: caseData.id },
-                data: { nextActionAt },
+                // Süre hesaplanamasa da bekleyen dosya kendi sırasının sonuna geçer
+                data: nextActionAt ? { nextActionAt } : { updatedAt: new Date() },
               }));
+            }
+            // Kuralın uyarmadığı bekleyen dosya da (ör. itiraz kaydı olan) süresi dolunca bir kez uyarılır
+            const deadline = nextActionAt ?? caseData.nextActionAt;
+            if (waiting && deadline && deadline <= now) {
+              await recordObjectionReview(this.prisma, { caseId: caseData.id, since: deadline, trigger: 'Ödeme emri süresi doldu.' });
             }
           } catch (error) {
             this.logger.error(`Error processing case ${caseData.id}:`, error);

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -6,15 +7,17 @@ import {
   Body,
   Res,
   UseGuards,
+  UseInterceptors,
   Header,
   Query,
 } from "@nestjs/common";
 import { Response } from "express";
 import { DocumentService } from "./document.service";
-import { DocumentTemplateService } from "./document-template.service";
+import { DocumentTemplateService, isCaseProceedingTemplate } from "./document-template.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { PathWarningInterceptor } from "../template-engine/path-warning.interceptor";
 import { CaseViewScopeGuard } from "../case/case-view-scope.guard";
 
 @Controller("documents")
@@ -38,6 +41,7 @@ export class DocumentController {
   /// - DocumentController.getPaymentOrder() → GET /documents/case/:caseId/payment-order (ödeme emri PDF üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get("case/:caseId/payment-order")
   @Header("Content-Type", "application/pdf")
   async getPaymentOrder(
@@ -113,6 +117,7 @@ export class DocumentController {
   /// - DocumentController.getUyapXml() → GET /documents/case/:caseId/uyap-xml (UYAP XML üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get("case/:caseId/uyap-xml")
   @Header("Content-Type", "application/xml")
   async getUyapXml(
@@ -210,8 +215,10 @@ export class DocumentController {
     );
     const template =
       await this.documentTemplateService.findByCode(templateCode);
+    const pathWarning = await this.documentTemplateService.findPathWarning(caseId, tenantId, template);
 
     return {
+      ...(pathWarning ? { pathWarnings: [pathWarning] } : {}),
       templateCode,
       templateName: template.name,
       title: template.title,
@@ -221,6 +228,7 @@ export class DocumentController {
   }
 
   // Şablon önizleme (değişkenlerle) — yalnız render (findByCode + renderTemplate), yazma yok → VIEWER'a açık.
+  // Takip talebi / ödeme emri / icra emri bu yoldan üretilmez: serbest değişkenlerde ilam, kira ve elle yazılan numara denetlenmez (S24).
   @Post("templates/:code/preview")
   @AllowViewerReadOnlyPost()
   async previewTemplate(
@@ -228,6 +236,12 @@ export class DocumentController {
     @Body() variables: Record<string, any>,
   ) {
     const template = await this.documentTemplateService.findByCode(code);
+    if (isCaseProceedingTemplate(template)) {
+      throw new BadRequestException({
+        code: "TEMPLATE_PREVIEW_CASE_DOCUMENT",
+        message: "Takip talebi, ödeme emri ve icra emri şablon önizlemesiyle üretilmez. Belgeyi dosya sayfasından alın.",
+      });
+    }
     const content = this.documentTemplateService.renderTemplate(
       template.templateContent,
       variables,
@@ -341,6 +355,7 @@ export class DocumentController {
       externalCaseNo: string;
       counterpartyName: string;
       claimAmount: number;
+      claimCurrency?: string;
     },
     @CurrentUser("tenantId") tenantId: string,
     @Res() res: Response

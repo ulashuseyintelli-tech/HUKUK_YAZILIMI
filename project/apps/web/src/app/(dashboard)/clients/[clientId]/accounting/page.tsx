@@ -29,9 +29,12 @@ import {
   ROLE_LABELS,
   type ClientAccountingCase,
 } from '@/lib/api/client-accounting';
+import { sharedAdvanceText } from '@/components/client-accounting/AdvanceAmount';
 import { PayoutCreateModal } from '@/components/client-accounting/PayoutCreateModal';
 import { PendingPayoutRequests } from '@/components/client-accounting/PendingPayoutRequests';
 import { AdvanceMovementsSection } from '@/components/client-accounting/AdvanceMovementsSection';
+import { CaseReceiptsSection } from '@/components/client-accounting/CaseReceiptsSection';
+import { HeldClientMessagesSection } from '@/components/client-accounting/HeldClientMessagesSection';
 import { StatementSection } from '@/components/client-accounting/StatementSection';
 import { ClientCariView } from '@/components/client-accounting/ClientCariView';
 import { AccountingTable } from '@/components/client-accounting/AccountingTable';
@@ -84,6 +87,11 @@ export default function ClientAccountingPage() {
     enabled: !!caseId && !!caseClientId,
   });
 
+  // Ödeme talebi ile bu okuma aynı izin kapısındadır (owner kararı 27.12.2026, soru 17-B): okuma reddedildiyse talep de reddedilir.
+  // Soru 51 (B): tutarı görebilen herkes ödeme talebi açamaz; nedeni sunucu yazar.
+  const payoutRequestDenied = outstandingQ.data?.payoutRequestDenied;
+  const payoutDenied = !!payoutRequestDenied || (outstandingQ.error as { status?: unknown } | null)?.status === 403;
+
   // Kart 2/3 — Seçili müvekkilin masraf özeti (ExpenseRequest, clientId filtreli)
   const expenseQ = useQuery({
     queryKey: ['client-accounting-expense', caseId, clientId, EXPENSE_CURRENCY],
@@ -91,12 +99,14 @@ export default function ClientAccountingPage() {
     enabled: !!caseId && !!clientId,
   });
 
-  // Kart 4 — Masraf/Avans bakiyesi (CaseBalance, dosya-level)
+  // Kart 4 — Masraf/Avans bakiyesi (dosya-level). S41: ortak dosyada sunucu dosya toplamı yerine bu müvekkilin avansını verir. Yalnız
+  // dosyanın kapılarına bağlıdır; müvekkilin bütün dosyalarını isteyen cari özetine sorulmaz (yalnız kendi dosyasını gören kişi de okur).
   const balanceQ = useQuery({
-    queryKey: ['client-accounting-balance', caseId],
-    queryFn: () => clientAccountingApi.getCaseBalance(caseId!),
-    enabled: !!caseId,
+    queryKey: ['client-accounting-balance', caseId, clientId],
+    queryFn: () => clientAccountingApi.getCaseBalance(caseId!, clientId),
+    enabled: !!caseId && !!clientId,
   });
+  const advance = balanceQ.data && balanceQ.data.exists !== false ? balanceQ.data : undefined;
 
   // Kart 5 — Borçlu tahsilatı (calculation-summary.toplamTahsilat, dosya-level)
   const collectionQ = useQuery({
@@ -154,7 +164,8 @@ export default function ClientAccountingPage() {
         <PageHeader />
         <Card className="p-8 mt-4 flex flex-col items-center gap-2 text-gray-500">
           <FolderOpen className="w-8 h-8" />
-          <span className="text-sm">Bu müvekkilin alacaklı olduğu (muhasebeye konu) dosya bulunmuyor.</span>
+          {/* Sunucu, dosyası olmayan müvekkil ile kişinin göremediği dosyada aynı boş listeyi verir; metin ikisinde de aynı ve doğrudur. */}
+          <span className="text-center text-sm">Bu müvekkilin muhasebesi için görebildiğiniz dosya yok. Dosyası varsa görmek için o dosyada görevli olmanız gerekir.</span>
         </Card>
       </div>
     );
@@ -166,9 +177,10 @@ export default function ClientAccountingPage() {
     // B-2.2: Genel Cari (scope=client) = fixed-viewport dashboard (>=xl: overflow-hidden, panel iç scroll).
     // Case-scope DOKUNULMADI: klasik sayfa scroll'u korunur (overflow-auto). Yükseklik dashboard
     // layout'tan gelir (main = flex-1 overflow-auto); burada 100dvh calc YOK.
+    // pb-24 (dosya görünümü): en alttaki içerik, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir.
     <div
       className={`h-full min-h-0 flex flex-col p-4 gap-4 ${
-        scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto'
+        scope === 'client' ? 'overflow-auto xl:overflow-hidden' : 'overflow-auto pb-24'
       }`}
     >
       <PageHeader />
@@ -214,15 +226,18 @@ export default function ClientAccountingPage() {
           title="Müvekkile Borç (Net)"
           loading={outstandingQ.isLoading}
           error={outstandingQ.isError}
+          errorText={readRefusalText(outstandingQ.error, 'Yüklenemedi.')}
+          errorId="payout-denied-reason"
           fetching={outstandingQ.isFetching}
           value={outstandingQ.data ? formatMoneyString(outstandingQ.data.outstanding, currency) : null}
           note={
             <>
               Tahsilatlardan müvekkile ödenecek tutar. Masraf talepleri bu tutara <strong>dâhil değildir</strong>.
+              {payoutRequestDenied && <span id="payout-denied-reason" className="mt-1 block">{payoutRequestDenied}</span>}
             </>
           }
           action={
-            <Button size="sm" onClick={() => setShowPayoutModal(true)} disabled={!caseId || !caseClientId}>
+            <Button size="sm" onClick={() => setShowPayoutModal(true)} disabled={!caseId || !caseClientId || outstandingQ.isLoading || payoutDenied} aria-describedby={payoutDenied ? 'payout-denied-reason' : undefined}>
               <Plus className="w-4 h-4 mr-1" /> Ödeme Talebi Oluştur
             </Button>
           }
@@ -236,6 +251,7 @@ export default function ClientAccountingPage() {
           title="Müvekkilden Talep Edilen Masraf"
           loading={expenseQ.isLoading}
           error={expenseQ.isError}
+          errorText={readRefusalText(expenseQ.error, 'Yüklenemedi.')}
           fetching={expenseQ.isFetching}
           value={expenseQ.data ? formatMoneyString(String(expenseQ.data.totalRequested), EXPENSE_CURRENCY) : null}
           sub={expenseQ.data
@@ -254,6 +270,7 @@ export default function ClientAccountingPage() {
           title="Müvekkilden Tahsil Edilen Masraf"
           loading={expenseQ.isLoading}
           error={expenseQ.isError}
+          errorText={readRefusalText(expenseQ.error, 'Yüklenemedi.')}
           fetching={expenseQ.isFetching}
           value={expenseQ.data ? formatMoneyString(String(expenseQ.data.totalPaid), EXPENSE_CURRENCY) : null}
           note="Müvekkilin ödediği masraf/avans tutarı."
@@ -271,12 +288,19 @@ export default function ClientAccountingPage() {
           fetching={balanceQ.isFetching}
           value={
             balanceQ.data
-              ? balanceQ.data.exists === false
+              ? !advance
                 ? NO_ADVANCE_RECORD
-                : formatMoneyString(balanceQ.data.balance, balanceQ.data.currency)
+                : !advance.advanceShared
+                  ? formatMoneyString(advance.balance, advance.currency)
+                  : advance.advanceShared.registered === null ? '—' : formatMoneyString(advance.advanceShared.registered, advance.currency)
               : null
           }
-          note="Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz."
+          sub={advance?.advanceShared ? sharedAdvanceText(advance.advanceShared, advance.currency) : undefined}
+          note={advance?.advanceShared
+            ? advance.advanceShared.registered === null
+              ? 'Müvekkilin masraf avansı hesaplanamadı. Dosya toplamı gösterilmez.' // neden sunucudan gelir; ortaklık varsayılmaz
+              : 'Dosyada birden çok müvekkil var; bu müvekkilin kayıtlı masraf avansıdır. Dosya toplamı gösterilmez.'
+            : 'Seçili dosyanın masraf avansı bakiyesi. Müvekkile yapılan ödemeler burada yer almaz.'}
         />
 
         {/* 5 — Borçlu Tahsilatı */}
@@ -287,6 +311,7 @@ export default function ClientAccountingPage() {
           title="Borçlu Tahsilatı"
           loading={collectionQ.isLoading}
           error={collectionQ.isError}
+          errorText={readRefusalText(collectionQ.error, 'Yüklenemedi.')}
           fetching={collectionQ.isFetching}
           value={collectionQ.data != null ? formatMoneyString(String(collectionQ.data), currency) : null}
           note="Borçludan dosyaya gelen tahsilatlar. Otomatik olarak müvekkile borç anlamına gelmez."
@@ -312,7 +337,7 @@ export default function ClientAccountingPage() {
         {payoutsQ.isError ? (
           <div className="flex items-center gap-2 text-red-600 text-sm py-4">
             <AlertCircle className="w-4 h-4" />
-            <span>Ödemeler yüklenemedi.</span>
+            <span>{readRefusalText(payoutsQ.error, 'Ödemeler yüklenemedi.')}</span>
           </div>
         ) : !payoutsQ.data || payoutsQ.data.items.length === 0 ? (
           <div className="text-sm text-gray-500 py-6 text-center">
@@ -372,7 +397,13 @@ export default function ClientAccountingPage() {
       </Card>
 
       {/* Masraf avansı hareketleri — elle yazım ve hareketin müvekkili (FINAL R04 K2-A) */}
-      {caseId && <AdvanceMovementsSection key={caseId} caseId={caseId} caseCurrency={currency} account={balanceQ.data} accountFailed={balanceQ.isError} />}
+      {caseId && <AdvanceMovementsSection key={`${caseId}:${clientId}`} caseId={caseId} clientId={clientId} caseCurrency={currency} account={balanceQ.data} accountFailed={balanceQ.isError} />}
+
+      {/* Ortak dosyada bekletilen mali iletiler (owner kararı 27.12.2026, soru 15-A): önizleme + açık onay, tek tek. */}
+      {caseId && <HeldClientMessagesSection key={`ileti:${caseId}:${clientId}`} caseId={caseId} clientId={clientId} />}
+
+      {/* Dosyaya dekont yükleme (owner kararı 27.12.2026, soru 8-A): düzeltmelerin dayanağı; para kaydı oluşturmaz. */}
+      {caseId && <CaseReceiptsSection key={`dekont:${caseId}:${clientId}`} caseId={caseId} clientId={clientId} />}
 
       {/* Müvekkil Ekstresi — Faz 7-E: liste + Oluştur/Yenile (immutable snapshot, period-scoped) */}
       {caseId && (
@@ -434,6 +465,7 @@ function SummaryCard({
   loading,
   error,
   errorText = 'Yüklenemedi.',
+  errorId,
   fetching,
   action,
 }: {
@@ -448,6 +480,8 @@ function SummaryCard({
   error?: boolean;
   /** Hata metni; sunucunun yazdığı neden varsa o. */
   errorText?: string;
+  /** Pasif düğmenin nedeni olarak bağlanan hata metninin kimliği. */
+  errorId?: string;
   fetching?: boolean;
   action?: ReactNode;
 }) {
@@ -469,7 +503,7 @@ function SummaryCard({
         {error ? (
           <div className="flex items-center gap-2 text-red-600 text-sm">
             <AlertCircle className="w-4 h-4" />
-            <span>{errorText}</span>
+            <span id={errorId}>{errorText}</span>
           </div>
         ) : loading || value === null ? (
           <Spinner className="w-5 h-5" />

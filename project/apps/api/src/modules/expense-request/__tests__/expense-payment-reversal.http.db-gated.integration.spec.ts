@@ -17,6 +17,8 @@ import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 import { ExpenseNotificationService } from '../expense-notification.service';
+import { correctExpensePayment, prepareApprovedCorrection } from './expense-correction.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('3c full reversal requires disposable TEST_DATABASE_URL');
@@ -53,6 +55,10 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   }
   const post = (body: unknown = { reason }, actor = actorId, parent = requestId, payment = paymentId) => http(app.getHttpServer())
     .post(`/expense-requests/${parent}/payments/${payment}/reverse`).set('x-test-user-id', actor).send(body as any);
+  /** Belgeli ve onaylı düzeltme (owner kararı 27.12.2026, soru 80); uç tek başına ters kayıt yazmaz. */
+  const target = (parent = requestId, payment = paymentId) => ({ tenantId, requestId: parent, paymentId: payment, actorId, reason });
+  const correct = () => correctExpensePayment(db, active, target());
+  const APPROVAL_REQUIRED = 'EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED';
   const options = (actor = actorId, parent = requestId) => http(app.getHttpServer())
     .get(`/expense-requests/${parent}/payments/reversal-options`).set('x-test-user-id', actor);
 
@@ -83,6 +89,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     actorId = (await db.user.create({ data: { tenantId, email: `${tenantId}@example.test`, name: 'Synthetic', surname: 'Actor', role: 'USER' } })).id;
     lawyerId = (await db.lawyer.create({ data: { tenantId, userId: actorId, name: 'Synthetic', surname: 'Partner', lawyerRank: 'PARTNER' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
+    await grantClientFinance(db, tenantId, actorId, clientId); // Soru 17 (B): ters kaydı isteyen kişi müvekkilin mali bilgisini görür
     caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } });
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
@@ -95,6 +102,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   });
   afterEach(async () => {
     jest.restoreAllMocks();
+    await db.permissionGrant.deleteMany({ where: { tenantId: { in: [tenantId, foreignTenant] } } });
     await db.expensePaymentReversal.deleteMany({ where: { tenantId } });
     await db.accountingJournalLine.deleteMany({ where: { tenantId } });
     await db.accountingJournalEntry.deleteMany({ where: { tenantId } });
@@ -144,7 +152,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   it('scoped reader is side-effect-free and exposes no internal journal/ledger identifiers', async () => {
     const before = await snapshot(), response = await options(); expect(response.status).toBe(200);
     expect(response.body).toEqual({ expenseRequestId: requestId, caseId, payments: [{ expensePaymentId: paymentId,
-      originalAmount: '600.00', currency: 'TRY', paymentDate: '2026-10-01T10:00:00.000Z', eligible: true, completedAt: null, blockedReason: null }] });
+      originalAmount: '600.00', currency: 'TRY', paymentDate: '2026-10-01T10:00:00.000Z', eligible: false, completedAt: null, blockedReason: APPROVAL_REQUIRED,
+      correction: expect.objectContaining({ note: expect.any(String) }) }], documents: [] });
     expect(await snapshot()).toEqual(before); expect(policy.canPerformAction).not.toHaveBeenCalled();
   });
   it.each(['TRY', 'USD'])('fully corrects the source amount in %s, retains history and unrelated financial facts', async currency => {
@@ -153,8 +162,11 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     await db.balanceLedger.updateMany({ where: { tenantId }, data: { currency } });
     await db.accountingJournalEntry.updateMany({ where: { tenantId }, data: { currency } });
     await db.accountingJournalLine.updateMany({ where: { tenantId }, data: { currency } });
-    const before = await snapshot(), response = await post(); expect(response.status).toBe(201);
-    expect(response.body).toMatchObject({ status: 'CREATED', expenseRequestId: requestId, expensePaymentId: paymentId, originalAmount: '600.00', currency });
+    // Avans (800) ödemeyi (600) karşılasa da belgesiz, tek kişilik istek hiçbir şey yazmaz.
+    expect((await unchangedReject(409)).body.code).toBe(APPROVAL_REQUIRED);
+    const before = await snapshot(); await correct();
+    const response = await post(); expect(response.status).toBe(201);
+    expect(response.body).toMatchObject({ status: 'REPLAYED', expenseRequestId: requestId, expensePaymentId: paymentId, originalAmount: '600.00', currency });
     expect(Object.keys(response.body).sort()).toEqual(['status', 'expensePaymentReversalId', 'expensePaymentId', 'expenseRequestId', 'originalAmount', 'currency', 'completedAt'].sort());
     const after = await snapshot(); expect(after.payments).toEqual(before.payments); expect(after.requests[0].paidTotal.toFixed(2)).toBe('0.00');
     expect(after.requests[0].totalAmount.minus(after.requests[0].paidTotal).toFixed(2)).toBe('1000.00');
@@ -188,11 +200,12 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     if (kind === 'inactive-account') await db.user.update({ where: { id: actorId }, data: { isActive: false } });
     if (kind === 'staff') { await db.lawyer.delete({ where: { id: lawyerId } }); await db.staffMember.create({ data: { tenantId, userId: actorId, firstName: 'Synthetic', lastName: 'Staff', staffType: 'OFIS_KATIBI' } }); }
     const actor = kind === 'foreign' ? (await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}@example.test`, name: 'Foreign', surname: 'Actor' } })).id : kind === 'missing' ? '' : actorId;
+    if (kind === 'foreign') await grantClientFinance(db, foreignTenant, actor, clientId);
     // K-EK-08: başka büronun kullanıcısı için talep var olmayan kayıttır → rol denetiminden önce 404.
     await unchangedReject(['missing', 'inactive-account'].includes(kind) ? 401 : kind === 'foreign' ? 404 : 403, { reason }, actor);
   });
   it('admits the existing MANAGER subject capability with the canonical case relationship', async () => {
-    await db.lawyer.update({ where: { id: lawyerId }, data: { lawyerRank: 'MANAGER' } }); expect((await post()).status).toBe(201);
+    await db.lawyer.update({ where: { id: lawyerId }, data: { lawyerRank: 'MANAGER' } }); expect((await correct()).status).toBe('COMPLETED');
   });
   it.each(['unrelated', 'legacy-only', 'wrong-parent'] as const)('rejects %s object even with view_all ALLOW', async kind => {
     resolution = 'ALLOW';
@@ -208,12 +221,13 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
   it('an otherwise capable foreign-tenant PARTNER cannot read or reverse this real parent', async () => {
     const user = await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}-partner@example.test`, name: 'Foreign', surname: 'Partner' } });
     await db.lawyer.create({ data: { tenantId: foreignTenant, userId: user.id, name: 'Foreign', surname: 'Partner', lawyerRank: 'PARTNER' } });
+    await grantClientFinance(db, foreignTenant, user.id, clientId); // ret yalnız büro sınırından doğar
     await unchangedReject(404, { reason }, user.id); expect((await options(user.id)).status).toBe(404);
   });
   it('actorless and foreign-tenant direct service entries cannot bypass the gate', async () => {
     const before = await snapshot();
     const contexts: Array<[string, string | undefined]> = [[tenantId, undefined], [foreignTenant, actorId]];
-    for (const [tenant, actor] of contexts) await expect(active.reversePaymentForActor(tenant, requestId, paymentId, reason, actor as any)).rejects.toMatchObject({ status: 403 });
+    for (const [tenant, actor] of contexts) await expect(active.reversePaymentForActor(tenant, requestId, paymentId, reason, actor as any)).rejects.toMatchObject({ status: 404, message: 'Masraf talebi bulunamadı' }); // var olmayan taleple aynı yanıt
     expect(await snapshot()).toEqual(before);
   });
   it.each(['credit-missing', 'credit-amount', 'credit-currency', 'account-currency', 'journal-missing', 'journal-currency', 'journal-line-client', 'journal-line-amount', 'blank-currency', 'cancelled'] as const)('rejects inconsistent %s without writes', async kind => {
@@ -231,15 +245,18 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     if (kind === 'cancelled') await db.expenseRequest.update({ where: { id: requestId }, data: { status: 'CANCELLED' } });
     await unchangedReject(409);
   });
-  it('concurrent identical requests complete once; authorized replay adds no financial or audit record', async () => {
-    const results = await Promise.all([post(), post()]); expect(results.map(row => row.status)).toEqual([201, 201]);
-    expect(results.map(row => row.body.status).sort()).toEqual(['CREATED', 'REPLAYED']);
+  it('concurrent direct requests write nothing; the approved correction applies once; authorized replay adds no financial or audit record', async () => {
+    const untouched = await snapshot(); const direct = await Promise.all([post(), post()]);
+    expect(direct.map(row => [row.status, row.body.code])).toEqual([[409, APPROVAL_REQUIRED], [409, APPROVAL_REQUIRED]]); expect(await snapshot()).toEqual(untouched);
+    const apply = await prepareApprovedCorrection(db, active, target()); const results = await Promise.allSettled([apply(), apply()]);
+    expect(results.map(row => row.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(results.find(row => row.status === 'rejected')).toMatchObject({ reason: { status: 409, response: { code: 'OFFICE_APPROVAL_REQUEST_STALE' } } });
     const before = await snapshot(); expect((await post()).body.status).toBe('REPLAYED'); expect(await snapshot()).toEqual(before);
     expect(before.reversals).toHaveLength(1); expect(before.audits.filter(row => row.action === 'PAYMENT_REVERSED')).toHaveLength(1);
     await db.lawyer.update({ where: { id: lawyerId }, data: { isActive: false } }); await unchangedReject(403);
   });
   it.each(['FAILED', 'PENDING'] as const)('does not report an incomplete %s row as replay success', async status => {
-    expect((await post()).status).toBe(201); await db.expensePaymentReversal.updateMany({ where: { tenantId }, data: { status } }); await unchangedReject(409);
+    await correct(); await db.expensePaymentReversal.updateMany({ where: { tenantId }, data: { status } }); await unchangedReject(409);
   });
   it('a standalone journal reversal cannot masquerade as a complete expense correction', async () => {
     const journal = await db.accountingJournalEntry.findFirstOrThrow({ where: { tenantId, entryType: 'EXPENSE_PAYMENT_RECORDED' } });
@@ -257,7 +274,7 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     await db.balanceLedger.updateMany({ where: { tenantId, type: 'CREDIT' }, data: { caseBalanceId: balance.id } }); await unchangedReject(409);
   });
   it.each(['missing', 'wrong-link'])('a completed row with %s success audit is not replay success', async kind => {
-    expect((await post()).status).toBe(201);
+    await correct();
     if (kind === 'missing') await db.expenseAuditLog.deleteMany({ where: { expenseRequestId: requestId, action: 'PAYMENT_REVERSED' } });
     else {
       const audit = await db.expenseAuditLog.findFirstOrThrow({ where: { expenseRequestId: requestId, action: 'PAYMENT_REVERSED' } });
@@ -266,12 +283,14 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     await unchangedReject(409);
   });
   it.each(['accountingJournalEntry', 'balanceLedger', 'expenseRequest', 'expenseAuditLog'])('failure after real %s write rolls the entire transaction back', async model => {
-    active = service(db, model);
+    const apply = await prepareApprovedCorrection(db, active, target()); const before = await snapshot();
     // The existing journal writer translates persistence failure to ConflictException; other injected failures propagate.
-    await unchangedReject(model === 'accountingJournalEntry' ? 409 : 500);
+    await expect(apply(service(db, model))).rejects.toMatchObject(model === 'accountingJournalEntry' ? { status: 409 } : { message: `injected-after-${model}` });
+    expect(await snapshot()).toEqual(before);
     expect(injectedWrite).toBe(model);
   });
   it('a balance changed while waiting on its real row lock is re-read and rejected', async () => {
+    const apply = await prepareApprovedCorrection(db, active, target());
     let release!: () => void, ready!: (pid: number) => void;
     const signal = new Promise<number>(resolve => { ready = resolve; }), hold = new Promise<void>(resolve => { release = resolve; });
     const locker = other.$transaction(async tx => {
@@ -279,9 +298,9 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
       await tx.caseBalance.update({ where: { id: balanceId }, data: { balance: 300 } });
       const rows = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`; ready(rows[0].pid); await hold;
     }, { timeout: 10000 });
-    const pid = await signal; const pending = post().then(response => response);
+    const pid = await signal; const pending = apply().then(() => 201, (error) => error.status);
     try { await blockedOn(pid); } finally { release(); }
-    await locker; expect((await pending).status).toBe(409);
+    await locker; expect(await pending).toBe(409);
     expect(await db.expensePaymentReversal.count({ where: { tenantId } })).toBe(0);
     expect((await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toFixed(2)).toBe('300.00');
   });
@@ -290,8 +309,9 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     await active.recordPayment(tenantId, second.id, { idempotencyKey: 'second', amount: 600, method: 'CASH', paymentDate: new Date() }, actorId);
     const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: second.id } });
     await db.caseBalance.update({ where: { id: balanceId }, data: { balance: 900 } }); dispatch.mockClear();
-    const replies = await Promise.all([post(), post({ reason }, actorId, second.id, payment.id)]);
-    expect(replies.map(row => row.status).sort()).toEqual([201, 409]);
+    const applies = [await prepareApprovedCorrection(db, active, target()), await prepareApprovedCorrection(db, active, target(second.id, payment.id))];
+    const replies = await Promise.all(applies.map(apply => apply().then(() => 201, (error) => error.status)));
+    expect(replies.sort()).toEqual([201, 409]);
     expect((await db.caseBalance.findUniqueOrThrow({ where: { id: balanceId } })).balance.toFixed(2)).toBe('300.00');
     expect(await db.expensePaymentReversal.count({ where: { tenantId } })).toBe(1);
   });
@@ -354,7 +374,8 @@ dbDescribe('3c source-bound full reversal (real HTTP + disposable PostgreSQL)', 
     const actualRows = (postingKey?: string) => db.balanceLedger.findMany({ where: { tenantId, entryKind: 'EXPENSE_ACTUAL', ...(postingKey ? { postingKey } : {}) } });
     const ledgerJournals = () => db.accountingJournalEntry.count({ where: { tenantId, sourceType: 'BALANCE_LEDGER' } });
     const intents = () => db.clientNotification.findMany({ where: { tenantId } });
-    beforeEach(() => {
+    beforeEach(async () => {
+      await db.client.updateMany({ where: { tenantId }, data: { email: 'client@example.test' } }); // adressiz müvekkile bildirim hazırlanmaz (S12)
       dispatchQueuedIntent = jest.fn(async () => ({ status: 'sent' }));
       notifications = new ClientNotificationService(db as any, {} as any);
       posting = new CaseBalanceService(db, new AccountingJournalWriterService(db), notifications, { dispatchQueuedIntent } as any);

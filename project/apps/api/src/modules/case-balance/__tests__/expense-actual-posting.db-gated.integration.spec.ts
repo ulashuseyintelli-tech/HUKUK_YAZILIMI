@@ -24,6 +24,7 @@ import { ClientNotificationService } from '@/modules/client-notification/client-
 import { NotificationDispatcherService } from '@/modules/client-notification/notification-dispatcher.service';
 import { MessageTemplateService } from '@/modules/message-template/message-template.service';
 import { ClientStatementService } from '@/modules/client-statement/client-statement.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const SINK_SMTP = {
   smtpHost: 'smtp.local.test', smtpPort: 587, smtpSecure: false,
@@ -79,6 +80,8 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
       },
     });
     ambiguousCaseId = ambiguous.id;
+    // Mali izin açıkça verilir (owner kararı 27.12.2026, soru 51-B; R06g H1).
+    for (const who of [actorId, 'user-b05b']) await grantClientFinance(prisma, tenantId, who, clientId, clientB.id);
     await prisma.caseClient.create({ data: { caseId: ambiguousCaseId, clientId } });
     await prisma.caseClient.create({ data: { caseId: ambiguousCaseId, clientId: clientB.id } });
     // Avans bakiyesi (iki dosyaya da yüklü kredi)
@@ -119,7 +122,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     sendMail.mockResolvedValue({ messageId: 'sink-1' });
   });
 
-  it('E2E: posting → typed ledger + intent + journal AYNI commit; dispatch → SENT; içerik tr-TR + marka + raw ID YOK', async () => {
+  it('E2E: posting → typed ledger + intent + journal AYNI commit; dispatch → SENT; içerikte büro adı var, tutar / dosya no / raw ID YOK', async () => {
     const pk = `e2e-${suffix}`;
     const result = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 1250, postingKey: pk, description: 'Bilirkişi ücreti' }, 'user-b05b');
 
@@ -142,15 +145,15 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     const journal = await prisma.accountingJournalEntry.findFirst({ where: { tenantId, sourceId: ledger!.id } });
     expect(journal).toBeTruthy();
 
-    // İçerik kabulü (local sink): tr-TR tutar, Office markası, insan-okur dosya no; {{token}} ve raw ID YOK
+    // İçerik kabulü (local sink): büronun kayıtlı adı var; tutar, dosya no, açıklama (soru 15-A), {{token}} ve raw ID YOK
     expect(sendMail).toHaveBeenCalledTimes(1);
     const mail = sendMail.mock.calls[0][0];
     expect(mail.to).toBe('muvekkil@local.test');
     const content = `${mail.subject} ${mail.html}`;
-    expect(content).toContain('1.250,00');
+    expect(content).not.toMatch(/1\.?250/);
     expect(content).toContain('Deneme Hukuk Bürosu');
-    expect(content).toContain(`B05B-${suffix}`);
-    expect(content).toContain('Bilirkişi ücreti');
+    expect(content).not.toContain(`B05B-${suffix}`);
+    expect(content).not.toContain('Bilirkişi');
     expect(content).not.toContain('{{');
     expect(content).not.toContain(ledger!.id);
     expect(content).not.toContain(caseId);
@@ -249,13 +252,13 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     expect(reclaim.kind).toBe('RECLAIMED');
   });
 
-  it('alıcı belirsiz (2 creditor CaseClient) → posting POSTED ama intent/mail YOK (broadcast yasak)', async () => {
+  it('S12: ortak dosya (2 creditor CaseClient) → yalnız seçilen müvekkile hazırlanır, mail YOK (broadcast yasak)', async () => {
     const pk = `amb-${suffix}`;
     const result = await service.postExpenseActual(tenantId, ambiguousCaseId, { currency: 'TRY', amount: 400, postingKey: pk, clientId }, 'user-b05b');
     expect(result.success).toBe(true);
-    expect(result.notification).toEqual({ outcome: 'RECIPIENT_SCOPE_AMBIGUOUS' });
+    expect(result.notification).toEqual({ outcome: 'PREPARED_NOT_SENT', notificationId: expect.any(String) });
     expect(await prisma.balanceLedger.count({ where: { tenantId, postingKey: pk } })).toBe(1); // finansal kayıt POSTED
-    expect(await prisma.clientNotification.count({ where: { tenantId, caseId: ambiguousCaseId } })).toBe(0);
+    expect(await prisma.clientNotification.findMany({ where: { tenantId, caseId: ambiguousCaseId }, select: { clientId: true, status: true } })).toEqual([{ clientId, status: 'QUEUED' }]);
     expect(sendMail).not.toHaveBeenCalled();
   });
 
@@ -290,6 +293,7 @@ describeDb('C1-B05-B typed EXPENSE_ACTUAL posting (gerçek PostgreSQL + local ma
     const caseB = await prisma.case.create({
       data: { tenantId: tenantBId, clientId: clientB.id, fileNumber: `T2-${suffix}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST', status: 'ACTIVE', currency: 'TRY', interestType: 'YASAL' },
     });
+    for (const who of [otherActorId, 'user-t2']) await grantClientFinance(prisma, tenantBId, who, clientB.id);
     await service.credit(tenantBId, caseB.id, { currency: 'TRY', amount: 5000, source: 'manual' }, otherActorId, undefined, 'seed-other');
 
     const r1 = await service.postExpenseActual(tenantId, caseId, { currency: 'TRY', amount: 60, postingKey: pk }, 'user-b05b');

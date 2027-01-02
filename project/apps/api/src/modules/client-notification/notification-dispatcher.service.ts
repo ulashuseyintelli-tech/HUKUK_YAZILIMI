@@ -1,4 +1,7 @@
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { isFinanceNotification } from '../work-scope-permission/notification-finance-scope';
 import { assertCaseStatusNotificationComplete } from './case-status-notification';
+import { TEMPLATE_FIELDS_NOT_ALLOWED, fieldFreeTemplate, financeSafeTemplate } from '../message-template/message-template-defaults';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, Optional, ForbiddenException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -44,7 +47,7 @@ export interface DispatchResult {
    * F07 R03 PR-7: yalnız `failed` sonuçta ve yalnız özgün şablonda karşılığı olmayan alan varsa
    * dolar (eksik şablon ve taşıyıcı hatası bu kodu ALMAZ). Gönderim / claim oluşmamıştır.
    */
-  failureCode?: 'TEMPLATE_FIELD_UNRESOLVED';
+  failureCode?: 'TEMPLATE_FIELD_UNRESOLVED' | typeof TEMPLATE_FIELDS_NOT_ALLOWED; // ikincisi R06 / S29
   /** Yalnız alan ADLARI (değer / kişisel veri taşımaz); `failureCode` ile birlikte dolar. */
   unresolvedTokens?: string[];
 }
@@ -99,7 +102,10 @@ export class NotificationDispatcherService {
       //    şablon için orphan claim oluşmasın.
       const template = await this.messageTemplate.findByCode(tenantId, input.templateCode);
       isExpense ||= ['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(template.category);
-      const source = { subject: template.subject, body: template.body };
+      const original = fieldFreeTemplate(input.templateCode, { subject: template.subject, body: template.body });
+      const source = financeSafeTemplate(input.templateCode, template.category, original); // soru 15-A
+      // Büro şablonundaki bilinmeyen alan, metin değiştirilse de gönderimi durdurur (düzeltilmesi gereken hata gizlenmez).
+      if (source !== original) this.messageTemplate.renderTemplate(original, input.tokens);
       const { subject, body } = this.messageTemplate.renderTemplate(
         input.amountCurrency ? withAmountCurrency(source, input.amountCurrency) : source,
         input.tokens,
@@ -110,7 +116,7 @@ export class NotificationDispatcherService {
         clientId: input.clientId,
         caseId: input.caseId,
         type: input.type,
-        subject: subject || template.subject || '',
+        subject: subject || source.subject || '',
         body,
         persistedSubject: persisted?.subject,
         persistedBody: persisted?.body,
@@ -199,6 +205,9 @@ export class NotificationDispatcherService {
           unresolvedTokens: Array.isArray(error.tokenNames) ? [...error.tokenNames] : [],
         };
       }
+      if (error?.response?.code === TEMPLATE_FIELDS_NOT_ALLOWED) {
+        return { status: 'failed', dedupeKey, error: error.message, failureCode: TEMPLATE_FIELDS_NOT_ALLOWED };
+      }
       return { status: 'failed', dedupeKey, error: error.message };
     }
   }
@@ -227,6 +236,10 @@ export class NotificationDispatcherService {
       throw new ForbiddenException({ code: 'STATEMENT_SEND_DOMAIN_REQUIRED' });
     }
     await assertClientObjectScope(this.prisma, tenantId, userId, input.clientId, input.caseId ?? undefined);
+    // Soru 17 (B): yanıt (gönderilmiş / bekliyor) mali bildirimin varlığını açar.
+    if (isFinanceNotification(input.type, input.templateCode)) {
+      await assertClientFinanceVisible(this.prisma, tenantId, userId, { clientIds: [input.clientId] });
+    }
     assertCaseStatusNotificationComplete(input.templateCode, input.caseId, input.tokens as Record<string, unknown>);
     // Etiketleri nötr ama kategorisi ekstre olan özel kodlu şablon da aynı kapıdadır. Kapsam
     // denetiminden SONRA okunur (kapsam dışı aktöre şablon bilgisi sızmaz). Şablon yoksa ret
@@ -293,8 +306,9 @@ export class NotificationDispatcherService {
         if (['EXPENSE_REQUEST', 'EXPENSE_REMINDER'].includes(t.category)) {
           return { status: 'failed', notificationId: row.id, dedupeKey, error: 'expense-send-domain-required' };
         }
-        template = { id: t.id, subject: t.subject };
-        rendered = this.messageTemplate.renderTemplate({ subject: t.subject, body: t.body }, meta.tokens);
+        const source = financeSafeTemplate(meta.templateCode, t.category, fieldFreeTemplate(meta.templateCode, { subject: t.subject, body: t.body }));
+        template = { id: t.id, subject: source.subject };
+        rendered = this.messageTemplate.renderTemplate(source, meta.tokens);
       } catch (renderError: any) {
         const reason =
           renderError?.name === 'UnresolvedTemplateTokenError'
@@ -336,7 +350,9 @@ export class NotificationDispatcherService {
 
   /**
    * C1-B05-B — crash kurtarma: commit sonrası claim öncesi düşen QUEUED intent'ler güvenle
-   * yeniden işlenir (yalnız QUEUED; PENDING/SENT/FAILED bu taramada DOKUNULMAZ).
+   * yeniden işlenir (yalnız QUEUED; PENDING/SENT/FAILED bu taramada DOKUNULMAZ). Ortak dosyada hazırlanıp bekletilen bildirim
+   * (`metadata.manualSendOnly`, S12) atlanır ve sınırı doldurmaz; işaret bu yüzden veritabanı süzgecinde değil burada okunur
+   * (JSON alanında "değil" süzgeci işaretsiz satırı da düşürür).
    *
    * <remarks>
    * Çağrıldığı yerler:
@@ -349,14 +365,21 @@ export class NotificationDispatcherService {
     limit = 10,
   ): Promise<{ processed: number; sent: number; failed: number; skipped: number }> {
     const take = Math.min(Math.max(1, Math.floor(limit)), 50);
-    const rows = await this.prisma.clientNotification.findMany({
-      where: { tenantId, status: 'QUEUED' },
-      orderBy: { createdAt: 'asc' },
-      take,
-      select: { id: true },
-    });
+    const rows: { id: string }[] = [];
+    for (let after: string | undefined; ; ) {
+      const page = await this.prisma.clientNotification.findMany({
+        where: { tenantId, status: 'QUEUED' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take,
+        ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+        select: { id: true, metadata: true },
+      });
+      rows.push(...page.filter((row) => (row.metadata as { manualSendOnly?: boolean } | null)?.manualSendOnly !== true));
+      if (page.length < take || rows.length >= take) break;
+      after = page[page.length - 1].id;
+    }
     const summary = { processed: 0, sent: 0, failed: 0, skipped: 0 };
-    for (const r of rows) {
+    for (const r of rows.slice(0, take)) {
       const result = await this.dispatchQueuedIntent(tenantId, userId, r.id);
       summary.processed += 1;
       summary[result.status] += 1;

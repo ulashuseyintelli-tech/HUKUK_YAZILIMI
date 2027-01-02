@@ -4,6 +4,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { caseCreditorClientIds } from '../case/case-creditor-clients';
 import { loadCaseExpenseSummaries, type CaseExpenseSummary } from '../case/case-expense-summary';
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from '../case/case-view-scope.service';
+import { RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from '../work-scope-permission/case-recovery-scope';
+import { financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
 import { IIK78_STATUTORY_INACTIVITY_DAYS } from '../case/iik78-inactivity';
 import { EXCLUDE_ALLOCATION_HELD_COLLECTIONS } from '../collection/collection-allocation-hold';
 import { assertClientObjectScope, clientCaseObjectScope } from './client-object-scope';
@@ -38,7 +40,9 @@ export interface ClientCaseRow extends CaseExpenseSummary {
   lastActionDate: string | null;
   daysUntilPassive: number | null;
   totalClaim: number;
-  totalCollected: number;
+  /** Müvekkil mali izni yoksa null; `recoveryHidden` nedeni ekrana taşır (soru 61). */
+  totalCollected: number | null;
+  recoveryHidden?: true;
   /** Bu müvekkilin dosyadaki rolü (yalnız `Case.clientId` ile bağlıysa ALACAKLI). */
   clientRole: ClientCaseMembershipRole;
   /**
@@ -143,13 +147,14 @@ export class ClientCasesReadService {
 
     // Finansal özet ve son işlem: `CaseService.findAll` ile aynı tanımlar, sayfa için toplu (groupBy) okunur.
     const caseIds = rows.map((row) => row.id);
+    const financeVisible = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, caseIds);
     const [collections, expenseSummaryOf, claims, lastActions] = await Promise.all([
       this.prisma.collection.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds }, status: 'CONFIRMED', ...EXCLUDE_ALLOCATION_HELD_COLLECTIONS },
         _sum: { amount: true },
       }),
-      loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope),
+      loadCaseExpenseSummaries(this.prisma, tenantId, rows, expenseScope, financeVisible),
       this.prisma.claimItem.groupBy({
         by: ['caseId'],
         where: { tenantId, caseId: { in: caseIds } },
@@ -158,7 +163,11 @@ export class ClientCasesReadService {
       }),
       this.prisma.caseLifecycle.groupBy({
         by: ['caseId'],
-        where: { caseId: { in: caseIds }, case: { tenantId }, action: { in: LAST_ACTION_LIFECYCLE_ACTIONS } },
+        where: {
+          caseId: { in: caseIds }, case: { tenantId }, action: { in: LAST_ACTION_LIFECYCLE_ACTIONS },
+          // Soru 61 (A): izinsiz dosyada son işlem günü tahsilat gününü söylemez.
+          OR: [{ action: { notIn: RECOVERY_LIFECYCLE_ACTIONS } }, { caseId: { in: [...financeVisible] } }],
+        },
         _max: { createdAt: true },
       }),
     ]);
@@ -190,6 +199,7 @@ export class ClientCasesReadService {
         // Toplam alacak: alacak kalemi varsa talep tutarları toplamı, yoksa asıl alacak (dosya listesiyle aynı).
         totalClaim: claim && claim._count._all > 0 ? Number(claim._sum.demandedAmount ?? 0) : Number(principalAmount ?? 0),
         totalCollected: collectedBy.get(row.id) ?? 0,
+        ...(financeVisible.has(row.id) ? {} : { totalCollected: null, ...RECOVERY_HIDDEN }),
         ...expenseSummaryOf(row),
         clientRole,
         hasMultipleCreditors: clientRole === 'ORTAK_ALACAKLI' || caseCreditorClientIds(row).length > 1,

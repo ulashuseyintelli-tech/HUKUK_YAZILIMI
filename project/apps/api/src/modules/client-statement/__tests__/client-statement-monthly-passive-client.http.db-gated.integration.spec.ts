@@ -26,6 +26,7 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPrismaDeliveryLedgerAdapter } from '../client-statement-prisma-delivery-ledger.adapter';
 import { ClientStatementMonthlyDeliveryService, CLIENT_STATEMENT_DELIVERY_PORT, CLIENT_STATEMENT_DELIVERY_LEDGER_PORT } from '../client-statement-monthly-delivery.service';
 import { resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F10 S120 #14 / owner kararı 3 — ilişkisi sona ermiş (pasif) müvekkile mali bildirim gitmez: İLK aylık ekstre.
@@ -120,6 +121,7 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
   async function seed(isActive = true, usd = false): Promise<Fixture> {
     const n = ++seq, email = `pasif-${suffix}-${n}@example.test`;
     const clientId = await createClient(db, tenant.tenantId, `pasif-${suffix}-${n}`, email);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(db, { ...tenant, clientId, fileNumber: `PSF-${suffix}-${n}`, currency: 'TRY' });
     const caseClientId = await linkClient(db, caseId, clientId, tenant.userId);
     await db.caseLawyer.create({ data: { caseId, lawyerId } });
@@ -150,6 +152,13 @@ describeDb('Pasif müvekkilin ilk aylık ekstresi (gerçek HTTP / atılabilir ve
     };
   }
   const NOTHING = { statements: [], sets: [], ledgers: [], nativeDeliveries: [], notifications: [], tasks: 0, audits: 0 };
+
+  it('soru 17-B: büroda hiç kimsenin mali görme izni yokken de aylık koşu durmaz; ekstre üretilir ve müvekkiline gider', async () => {
+    const f = await seed();
+    await db.permissionGrant.deleteMany({ where: { tenantId: tenant.tenantId } });
+    expect(await run(f)).toMatchObject([{ outcome: 'DELIVERED' }]);
+    expect(mailsTo(f)).toBe(1);
+  });
 
   describe('ilk aylık koşu: baştan pasif ile aktif karşı örnek', () => {
     it.each([['elle başlatılan', 'http'], ['zamanlanmış', 'cron']])('%s koşu: aktif müvekkilin ekstresi bir kez gider; pasif müvekkil için hiçbir satır ve ileti oluşmaz', async (_ad, entry) => {

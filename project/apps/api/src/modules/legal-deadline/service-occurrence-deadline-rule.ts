@@ -34,7 +34,22 @@ export interface OccurrenceLegalServiceDateResult {
   deadlineReasonCode: string;
 }
 
+/** Usulsüz tebliğ (TK 32) olgusunun kaynak kodları; şemada rejim kodu yoktur. Beyan günü olmayan olgudan süre hesaplanmaz. */
+export const TK_32_DECLARED = "TK_32_BEYAN";
+export const TK_32_UNDECLARED = "TK_32_BEYAN_YOK";
+/** KEP adresine ulaşma olgusu; tebliğ günü doğrulanmış bir kurala bağlı olmadığı için rejimi yazılmaz, süre hesaplanmaz. */
+export const KEP_ARRIVED = "KEP_ADRESINE_ULASTI";
+
+/** İlan olgusunun kaynak kodu; merciin belirlediği uzun süre kodda durur (TK 31), şemada ayrı alanı yoktur. */
+const PUBLISHED = "ILAN_YAPILDI";
+export const publishedCode = (days?: number) => (days ? `${PUBLISHED}_${days}_GUN` : PUBLISHED);
+const publicationDaysOf = (sourceCode?: string) => {
+  const days = sourceCode?.match(/^ILAN_YAPILDI_(\d+)_GUN$/)?.[1];
+  return days ? Number(days) : undefined;
+};
+
 export interface OccurrenceDeadlineFacts {
+  sourceCode?: string;
   serviceRegimeCode: ServiceOccurrenceRegimeCode | null;
   serviceCompletionMode: ServiceCompletionMode | null;
   substituteRecipientBasis: SubstituteRecipientBasis | null;
@@ -56,6 +71,9 @@ export function determineOccurrenceLegalServiceDate(
   if (!facts.addressTypeAtOccurrence) {
     throw new DeadlineInputIncompleteError("addressTypeAtOccurrence is missing");
   }
+  if (facts.sourceCode === TK_32_DECLARED && !facts.serviceRegimeCode) {
+    return { legalServiceDate: facts.occurredOn, calculationRule: "TK_32_DECLARED_DAY", deadlineReasonCode: "TK_32" };
+  }
   if (!facts.serviceRegimeCode) {
     throw new DeadlineInputIncompleteError(
       "serviceRegimeCode is null (no delivery/deposit mechanism occurred for this occurrence)",
@@ -67,6 +85,7 @@ export function determineOccurrenceLegalServiceDate(
       serviceRegimeCode: facts.serviceRegimeCode,
       serviceCompletionMode: facts.serviceCompletionMode,
       substituteRecipientBasis: facts.substituteRecipientBasis,
+      publicationDays: publicationDaysOf(facts.sourceCode),
       baseDate: facts.occurredOn,
     });
   } catch (error) {

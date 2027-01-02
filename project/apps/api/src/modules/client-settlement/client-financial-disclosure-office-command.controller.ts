@@ -3,6 +3,8 @@ import { Controller, Optional, Param, Post, Request, UseGuards } from '@nestjs/c
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { withFinanceCases } from '../work-scope-permission/client-finance-scope';
+import { PrismaService } from '../../prisma/prisma.service';
 import { ClientFinancialDisclosureOfficeService } from '../client-financial-disclosure/client-financial-disclosure-office-service';
 import { ClientFinancialDisclosureCommandService } from './client-financial-disclosure-command.service';
 
@@ -40,11 +42,13 @@ export class ClientFinancialDisclosureOfficeCommandController {
     private readonly office: ClientFinancialDisclosureOfficeService,
     private readonly command: ClientFinancialDisclosureCommandService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   /** F09 K10: hazırlama komutunun dosya süzgeci (bayrak kapalı → undefined; bayrak açık + servis yok → 403). */
   private async caseFilter(tenantId: string, actorUserId: string) {
-    return requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
+    // Soru 17: mali bildirim dosyanın dağıtım toplamını taşır; bütün müvekkillerinin mali izni olmayan dosya da kapsam dışıdır.
+    return withFinanceCases(this.prisma, tenantId, actorUserId, await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId));
   }
 
   /**

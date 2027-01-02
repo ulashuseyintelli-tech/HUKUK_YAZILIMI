@@ -356,7 +356,7 @@ export class ReportingLineService {
         staffMember: { select: { id: true } },
         lawyer: { select: { id: true } },
       },
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }], // aynı adlılarda sıra sabit: başka kayıtların yazılması yanıtı değiştirmez
     });
     const eligible = users.map((u) => ({
       userId: u.id,

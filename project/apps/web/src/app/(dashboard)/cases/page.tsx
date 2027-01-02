@@ -56,8 +56,12 @@ interface CaseItem {
   notificationStatus?: string;
   automationStatus?: string;
   lastCollectionDate?: string;
+  /** Soru 61: tahsilat bilgisi görüntüleyene kapalı; tarihin boş olması "tahsilat yok" demek değildir. */
+  recoveryHidden?: boolean;
   // Masraf talebi alanları
   expenseRequestStatus?: string;
+  /** `null`: dosyanın masrafı var ya da olabilir, ama kişinin görme izni yok. */
+  expenseTotals?: unknown[] | null;
   latestExpenseRequest?: {
     id: string;
     status: string;
@@ -1439,6 +1443,7 @@ export default function CasesPage() {
           break;
         }
         case "no-collection-90d": {
+          if (caseAny.recoveryHidden) return false;
           if (caseAny.lastCollectionDate) {
             const collDate = new Date(caseAny.lastCollectionDate);
             if (collDate >= day90Ago) return false;
@@ -1585,12 +1590,21 @@ export default function CasesPage() {
     if (selectedCases.length === 0) return;
     try {
       setProcessingIds(selectedCases);
+      // Sunucu bir dosyayı reddedebilir (ör. işlemiş faizi yazılmamış dosya, soru 19-A): ötekiler yine arşivlenir, ret nedeniyle yazılır.
+      const failures: string[] = [];
+      const refusedIds: string[] = [];
       for (const caseId of selectedCases) {
-        await api.patch(`/cases/${caseId}`, { isArchived: true });
+        try {
+          await api.patch(`/cases/${caseId}`, { isArchived: true });
+        } catch (error: any) {
+          refusedIds.push(caseId);
+          failures.push(`${cases.find(c => c.id === caseId)?.fileNumber ?? caseId}: ${error.message || 'Arşivleme başarısız'}`);
+        }
       }
       fetchCases();
-      setSelectedCases([]);
+      setSelectedCases(refusedIds);
       setShowBulkActionConfirm(null);
+      if (failures.length > 0) alert(`Arşivlenemeyen dosyalar:\n${failures.join('\n')}`);
     } catch (error: any) {
       alert(error.message || 'Toplu arşivleme başarısız');
     } finally {
@@ -1821,7 +1835,8 @@ export default function CasesPage() {
 
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    // Dar ekranda süzgeçler ekranı doldurur, tabloya yer kalmaz; orada sayfanın tamamı kayar. Alçak pencerede de tablo ezilmez, sayfa kayar.
+    <div className="flex flex-col lg:h-full lg:overflow-x-clip">
       {casesLoadError && cases.length > 0 && (
         /* WSMR-A4o: liste ZATEN yukluyken bir YENILEME basarisiz olursa mevcut
            veri SILINMEZ — yalnizca bu gorunur uyari belirir (tablo govdesindeki
@@ -2128,6 +2143,19 @@ export default function CasesPage() {
       {expenseBuckets.failed && (
         <p data-testid="expense-buckets-fallback-notice" className="mb-3 text-xs text-amber-700">
           Masraf talepleri okunamadı; masraf süzgeçleri ve sayaçları dosyanın yalnız son talebine göre hesaplandı, vadeye bakılmadı.
+        </p>
+      )}
+
+      {/* Soru 17: gizli masraf "masraf talebi yok" gibi okunmasın. */}
+      {cases.some((c) => c.expenseTotals === null) && (
+        <p data-testid="expense-hidden-notice" className="mb-3 text-xs text-amber-700">
+          Bazı dosyaların masraf bilgisi, görme izniniz olmadığı için gösterilmiyor; bu dosyalar masraf süzgeçlerine ve sayaçlarına eksik yansır.
+        </p>
+      )}
+
+      {cases.some((c) => c.recoveryHidden) && (
+        <p data-testid="recovery-hidden-notice" className="mb-3 text-xs text-amber-700">
+          Bazı dosyaların tahsilat bilgisi, müvekkilin mali bilgisini görme izniniz olmadığı için gösterilmiyor; bu dosyalar tahsilat süzgeçlerine ve sayaçlarına girmez.
         </p>
       )}
 
@@ -2557,8 +2585,8 @@ export default function CasesPage() {
         </div>
       )}
 
-      {/* Tablo */}
-      <div className="flex-1 overflow-auto border rounded-lg">
+      {/* Tablo. pb-24: son satır, kayan "Hızlı İşlemler" düğmesinin üstüne kadar kaydırılabilir; klavyeyle gelince de orada durur. */}
+      <div className="overflow-auto border rounded-lg pb-24 scroll-pb-24 lg:flex-1 lg:min-h-80">
         <table className="w-full text-sm">
           <thead className="bg-muted sticky top-0 z-10 shadow-sm">
             <tr className="border-b">

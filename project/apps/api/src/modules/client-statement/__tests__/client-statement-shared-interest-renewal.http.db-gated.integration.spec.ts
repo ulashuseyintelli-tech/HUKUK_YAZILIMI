@@ -27,7 +27,9 @@ import { ClientStatementNotificationDeliveryAdapter } from '../client-statement-
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { buildMonthlyStatementDedupeKey, resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { nativeMonthlyDedupeKey, nativeMonthlyLockKey } from '../client-statement-native.contract';
+import * as interestRate from '../../template-engine/verified-interest-rate';
 import * as sharedInterest from '../client-statement-shared-interest';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R04 K1-B / K3-A (2. tur) — ortak dosyanın toplam faizini taşıyan ekstre: etkilenen ekstre listesi dosyayı numarayla değil
@@ -110,7 +112,10 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
       data: { tenantId: tenant.tenantId, code: 'STATEMENT_READY', name: 'R04 CI', channel: 'EMAIL', category: 'STATEMENT_READY', subject: '{{clientName}}', body: '{{closingBalanceLine}} · {{lineCount}}' },
     });
   });
+  let verified: jest.SpyInstance;
   beforeEach(() => {
+    // Bu dosyanın konusu ORTAK dosya kuralıdır: faiz tutarı doğrulanmış sayılır. Kapalı durum: sondaki soru 56-A testi ve E2 spec'i.
+    verified = jest.spyOn(interestRate, 'interestAmountsVerified').mockReturnValue(true);
     process.env.CLIENT_STATEMENT_MONTHLY_DELIVERY = 'true';
     delete process.env.CLIENT_STATEMENT_NATIVE_CURRENCY_DELIVERY;
     delete process.env.OUTBOUND_MESSAGING_DISABLED;
@@ -143,6 +148,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   /** Bugün tek müvekkilli, dönem içinde (`postedAt` verilirse o tarihte) 5.000 TL alacağı ve 321,45 TL tahakkuk faizi olan dosya. */
   const seed = async (postedAt = inPeriod) => {
     const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await newCase(clientId, 321.45);
     const caseClientId = (await db.caseClient.findFirstOrThrow({ where: { caseId, clientId } })).id;
     await addPostedPayable(db, { tenantId: tenant.tenantId, clientId, caseId, caseClientId, userId: tenant.userId, amount: 5000, currency: 'TRY', postedAt, key: `r04-${suffix}-${seq}` } as never);
@@ -150,6 +156,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   };
   const share = async (caseId: string) => {
     const other = await createClient(db, tenant.tenantId, `r04-ortak-${suffix}-${++seq}`);
+    await grantClientFinance(db, tenant.tenantId, tenant.userId, other);
     await linkClient(db, caseId, other, tenant.userId, 'ORTAK_ALACAKLI');
   };
   const makeSet = async (clientId: string): Promise<string> => {
@@ -259,6 +266,20 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
   };
   const tasks = (clientId: string) => db.task.findMany({ where: { tenantId: tenant.tenantId, clientId }, select: { dedupeKey: true, title: true, description: true, status: true } });
   const interestLines = (lines: { lineType: string }[]) => lines.filter((line) => line.lineType === 'INFORMATIONAL_ACCRUED_INTEREST').length;
+
+  it('soru 56-A: tek müvekkilli dosyada doğrulanmamış faiz tutarı müvekkile giden belgede yok; kayıtlı ekstre satırında durur', async () => {
+    verified.mockRestore();
+    const f = await seed();
+    const render = jest.spyOn(app.get(ClientStatementPdfService), 'render');
+    expect((await run(f.clientId))[0].outcome).toBe('DELIVERED');
+    const [printed] = render.mock.calls[0];
+    render.mockRestore();
+    expect(JSON.stringify(printed)).not.toContain('321.45');
+    expect(printed.lines.map((line) => line.informationalAmount)).toEqual([null]);
+    expect([printed.closingBalance, mail.mock.calls.length]).toEqual(['5000', 1]);
+    const [stored] = await db.clientStatement.findMany({ where: { clientId: f.clientId }, include: { lines: true } });
+    expect(stored.lines.filter((line) => line.interestAmount !== null).map((line) => line.interestAmount!.toFixed(2))).toEqual(['321.45']);
+  });
 
   describe('aylık teslim — genel (TL) ekstre', () => {
     const statements = (clientId: string) => db.clientStatement.findMany({ where: { tenantId: tenant.tenantId, clientId }, include: { lines: { orderBy: { id: 'asc' } } }, orderBy: { createdAt: 'asc' } });
@@ -476,6 +497,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
     /** Müvekkilin dönemde hareketi ve devri yok: seti yalnız sonradan ortak olan dosyanın toplam faizi açmıştır. */
     const interestOnlySet = async () => {
       const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+      await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
       const caseId = await newCase(clientId, 321.45);
       const id = await makeSet(clientId);
       await share(caseId);
@@ -539,6 +561,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
 
     it('hareketi, devri ve faizi olmayan dönemde yeni set isteği nedeni yazar; geçersiz kılınacak bir set varmış gibi konuşmaz', async () => {
       const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`);
+      await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
       const caseId = await newCase(clientId, 0);
       await share(caseId);
       const res = await post(`/client-statement-sets/client/${clientId}`, body);
@@ -620,6 +643,7 @@ describeDb('FINAL R04 — ortak dosya toplam faizini taşıyan ekstre: liste ve 
 
       it('yenilenemeyen bekletilmiş sette görevin gösterdiği çıkış (geçersiz kılma) çalışır', async () => {
         const clientId = await createClient(db, tenant.tenantId, `r04-${suffix}-${++seq}`, `r04-${suffix}-${seq}@example.test`);
+        await grantClientFinance(db, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
         const caseId = await newCase(clientId, 321.45);
         const id = await makeSet(clientId);
         await hold(clientId);

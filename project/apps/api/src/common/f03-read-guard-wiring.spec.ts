@@ -13,7 +13,10 @@ import { CaseController } from '../modules/case/case.controller';
 import { ClientIntakePromotionController } from '../modules/client-intake-promotion/client-intake-promotion.controller';
 import { ClientController } from '../modules/client/client.controller';
 import { ExpenseRequestController } from '../modules/expense-request/expense-request.controller';
-import { F03ReadGuard } from './f03-read.guard';
+import { PortalController } from '../modules/portal/portal.controller';
+import { AddressController } from '../modules/debtor/address.controller';
+import { AddressDiscoveryController } from '../modules/address-discovery/address-discovery.controller';
+import { F03ClosedSectionGuard, F03ReadGuard } from './f03-read.guard';
 
 /**
  * FINAL-R01 K-1 / K-2 / K-3 — kısıtlı profilde salt okunur ilişkilere yazan uçlar 403 F03_READ_ONLY döner.
@@ -57,6 +60,24 @@ describe('F03 kısıtlı profil — yazma uçlarının koruma bağı', () => {
     expect(names(rows, 'IZINLI')).toEqual([...previews]);
     expect(names(rows, 'F03_READ_ONLY').length).toBeGreaterThan(0);
     expect(rows).toHaveLength(names(rows, 'IZINLI').length + names(rows, 'F03_READ_ONLY').length);
+  });
+
+  it('portal bütünüyle ve borçlu adres listeleri kapalıdır (R06b S26); öteki adres uçları bu kapıyı taşımaz', () => {
+    const closed = (controller: Type<unknown>) => {
+      const own: unknown[] = Reflect.getMetadata(GUARDS_METADATA, controller) ?? [];
+      return Object.getOwnPropertyNames(controller.prototype).filter((name) => {
+        const handler = controller.prototype[name];
+        return typeof handler === 'function' && Reflect.getMetadata(METHOD_METADATA, handler) !== undefined
+          && [...own, ...(Reflect.getMetadata(GUARDS_METADATA, handler) ?? [])].includes(F03ClosedSectionGuard);
+      }).sort();
+    };
+    const portal = Object.getOwnPropertyNames(PortalController.prototype)
+      .filter((name) => name !== 'constructor' && Reflect.getMetadata(METHOD_METADATA, (PortalController.prototype as any)[name]) !== undefined).sort();
+    expect(portal.length).toBeGreaterThan(20);
+    expect(closed(PortalController)).toEqual(portal);
+    expect(closed(AddressController)).toEqual(['getAddresses', 'getAddressesSorted', 'getDeletedAddresses', 'getNotificationChain']);
+    expect(closed(AddressDiscoveryController)).toEqual(['getCrossFileAddresses']);
+    expect(() => new F03ClosedSectionGuard().canActivate()).toThrow('Bu profilde bu bölüm kapalı.');
   });
 
   it('ClientController: çalışma alanı gönderim / bağlantı / vekâlet dosyası uçları ve silme kapalı; müvekkil kartı yazımları açık kalır', () => {

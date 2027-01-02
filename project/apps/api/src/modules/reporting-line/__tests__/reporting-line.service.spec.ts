@@ -286,9 +286,11 @@ const projectSelect = (row: any, select: any): any => {
   return out;
 };
 
-/** Tek alanlı `orderBy` (string/Date) uygular. */
+/** `orderBy` (string/Date) uygular; dizi verilirse ilk alan önceliklidir. */
 const applyOrderBy = (rows: any[], orderBy: any): any[] => {
   if (!orderBy) return rows;
+  if (Array.isArray(orderBy))
+    return [...orderBy].reverse().reduce(applyOrderBy, rows);
   const key = Object.keys(orderBy)[0];
   const dir = orderBy[key];
   return [...rows].sort((x, y) => {
@@ -543,8 +545,29 @@ describe("ReportingLineService — listEligible (characterization)", () => {
         staffMember: { select: { id: true } },
         lawyer: { select: { id: true } },
       },
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     });
+  });
+
+  it("aynı adlı kişilerin sırası kimlikle sabittir: satırların yazılış sırası yanıtı değiştirmez", async () => {
+    const row = (id: string) => ({
+      id,
+      tenantId: TENANT,
+      isActive: true,
+      name: "Sentetik",
+      email: `${id}@example.test`,
+      staffMember: null,
+      lawyer: { id: `l-${id}`, isActive: true },
+    });
+    const findMany = jest.fn(async ({ orderBy }: any) =>
+      applyOrderBy([row("u2"), row("u1")], orderBy),
+    );
+    const svc = new ReportingLineService(
+      { user: { findMany } } as any,
+      buildAudit(),
+    );
+    const { eligible } = await svc.listEligible(TENANT);
+    expect(eligible.map((e) => e.userId)).toEqual(["u1", "u2"]);
   });
 
   it("tenant scope korunur: başka tenant'ın aktif personeli dönmez", async () => {

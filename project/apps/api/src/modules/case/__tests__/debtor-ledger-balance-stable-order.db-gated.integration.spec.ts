@@ -31,7 +31,7 @@ describeWithDisposableDb('Borçlu bakiyesi okumaları borçluları kararlı sır
     prisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
     await prisma.$connect();
     // Bu iki okuma yalnız veritabanı istemcisini kullanır (kardeş emsal: claim-liability-collection … heldView).
-    caseService = Object.assign(Object.create(CaseService.prototype), { prisma }) as CaseService;
+    caseService = Object.assign(Object.create(CaseService.prototype), { prisma, collectionService: { allocationVerified: async () => true } }) as CaseService;
   });
 
   afterAll(async () => {

@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { APPROVAL_IDENTITY_UNPROVEN, approvalIdentityUnprovenMessage, findUnresolvedApprovalParties, isSameApprovalIdentity } from '../../common/approval-identity';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { type ClientMutationActor } from './client-mutation-policy';
 import {
@@ -168,7 +169,8 @@ export class ClientLegalHoldService {
 
   /**
    * Kaldırma ONAYI (checker, K8.4): yükseltilmiş yetki + talep edenden FARKLI kişi.
-   * Aynı kişi kendi talebini onaylayamaz — maker-checker fail-closed.
+   * Aynı kişi kendi talebini onaylayamaz — maker-checker fail-closed. R06 / S34: karşılaştırma kişi düzeyindedir (aynı
+   * kişinin ikinci hesabı da sayılır) ve iki tarafın kişi kimliği kanıtlı olmalıdır; kanıtsızsa saklama sürer.
    */
   async approveRelease(params: { tenantId: string; holdId: string; actor: ClientMutationActor }) {
     const { tenantId, holdId, actor } = params;
@@ -191,8 +193,17 @@ export class ClientLegalHoldService {
       if (current.status !== 'RELEASE_REQUESTED') {
         throw new ConflictException('Onaylanacak bekleyen kaldırma talebi yok');
       }
-      if (current.releaseRequestedByUserId && current.releaseRequestedByUserId === actor.userId) {
+      const checkerId = actor.userId as string; // assertElevated kimliksiz aktörü reddeder
+      const makerId: string | null = current.releaseRequestedByUserId ?? null;
+      if (makerId && await isSameApprovalIdentity(tx, makerId, checkerId, tenantId)) {
         throw new ForbiddenException({ code: 'LEGAL_HOLD_MAKER_CHECKER_VIOLATION', message: 'Kaldırma onayı, talebi yapan yetkiliden FARKLI ikinci bir yetkili ister (K8.4)' });
+      }
+      const unproven = [
+        ...(makerId ? await findUnresolvedApprovalParties(tx, tenantId, [{ party: 'REQUESTER', userId: makerId }]) : ['REQUESTER' as const]),
+        ...await findUnresolvedApprovalParties(tx, tenantId, [{ party: 'APPROVER', userId: checkerId }]),
+      ];
+      if (unproven.length > 0) {
+        throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN, unproven, message: approvalIdentityUnprovenMessage(unproven) });
       }
       const updated = await this.delegate(tx).update({
         where: { id: holdId },

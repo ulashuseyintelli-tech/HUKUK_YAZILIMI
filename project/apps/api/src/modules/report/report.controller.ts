@@ -5,6 +5,10 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { WarnOnlyAuditService } from '../permission-diagnostics/warn-only-audit.service';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { PrismaService } from '../../prisma/prisma.service';
+import { RECOVERY_HIDDEN, recoveryReportScope, recoveryTotalHidden } from '../work-scope-permission/case-recovery-scope';
+import { financeVisibleCaseIds } from '../work-scope-permission/client-finance-scope';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 @Controller('reports')
@@ -14,6 +18,8 @@ export class ReportController {
     private readonly service: ReportService,
     private readonly warnOnlyAudit: WarnOnlyAuditService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   /**
@@ -31,7 +37,10 @@ export class ReportController {
     @CurrentUser('tenantId') tenantId: string,
     @CurrentUser('id') userId: string,
   ) {
-    const data = await this.service.getDashboardStats(tenantId, ...(await this.caseFilter(tenantId, userId)));
+    const scope = await this.caseFilter(tenantId, userId);
+    const stats = await this.service.getDashboardStats(tenantId, ...scope);
+    // Soru 61 (A): tek toplamın ayrılamayan parçası izinsizse toplam gösterilmez (sıfır da yazılmaz).
+    const data = (await recoveryTotalHidden(this.prisma, tenantId, userId, scope[0])) ? { ...stats, totalCollection: null, ...RECOVERY_HIDDEN } : stats;
     // WP-4d-2: Phase 2 warn-only — response AYNEN döner; ek olarak diagnostic audit (best-effort, block YOK).
     await this.warnOnlyAudit.recordWouldDeny('reports.dashboard', {
       tenantId,
@@ -121,7 +130,12 @@ export class ReportController {
     @CurrentUser('id') actorId: string,
     @Query('riskId') riskId?: string,
   ) {
-    const data = await this.service.getRiskReport(tenantId, riskId, ...(await this.caseFilter(tenantId, actorId)));
+    const scope = await this.caseFilter(tenantId, actorId);
+    // Soru 61 (A): risk puanı tahsilat oranından hesaplanır; izinsiz dosyanın puanı da, puana göre sırası da gösterilmez.
+    const hidden = await recoveryTotalHidden(this.prisma, tenantId, actorId, scope[0]);
+    const report = await this.service.getRiskReport(tenantId, riskId, scope[0], !hidden);
+    const visible = hidden ? await financeVisibleCaseIds(this.prisma, tenantId, actorId, report.cases.map((row) => row.id)) : null;
+    const data = visible ? { ...report, cases: report.cases.map((row) => (visible.has(row.id) ? row : { ...row, riskScore: null, ...RECOVERY_HIDDEN })), ...RECOVERY_HIDDEN } : report;
     return { success: true, data };
   }
 
@@ -132,7 +146,11 @@ export class ReportController {
     @CurrentUser('id') actorId: string,
     @Param('groupId') groupId: string,
   ) {
-    const data = await this.service.getGroupReport(tenantId, groupId, ...(await this.caseFilter(tenantId, actorId)));
+    const scope = await this.caseFilter(tenantId, actorId);
+    const report = await this.service.getGroupReport(tenantId, groupId, ...scope);
+    const groupCases: Prisma.CaseWhereInput = { AND: [scope[0] ?? {}, { groups: { some: { groupId } } }] };
+    const data = report && (await recoveryTotalHidden(this.prisma, tenantId, actorId, groupCases))
+      ? { ...report, totalCollection: null, collectionRate: null, ...RECOVERY_HIDDEN } : report;
     return { success: true, data };
   }
 
@@ -220,6 +238,7 @@ export class ReportController {
 
   // Dosya Borç Raporu (Kapak Hesabı)
   @Get('case-debt/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // K-EK-09: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getCaseDebtReport(
     @CurrentUser('tenantId') tenantId: string,
@@ -255,14 +274,18 @@ export class ReportController {
     @Query('statuses') statuses?: string,
     @Query('currency') currency?: string,
   ) {
-    const data = await this.service.getCollectionHistoryReport(tenantId, {
+    const [viewScope] = await this.caseFilter(tenantId, actorId);
+    // Dosya verilmişse o dosyanın izni aranır; verilmemişse yalnız izinli dosyaların tahsilatı listelenir ve ekrana söylenir.
+    const scope = await recoveryReportScope(this.prisma, tenantId, actorId, caseId ? { AND: [viewScope ?? {}, { id: caseId }] } : viewScope);
+    const report = await this.service.getCollectionHistoryReport(tenantId, {
       caseId,
       startDate,
       endDate,
       channels: channels ? channels.split(',') : undefined,
       statuses: statuses ? statuses.split(',') : undefined,
       ...(currency !== undefined ? { currency } : {}),
-    }, ...(await this.caseFilter(tenantId, actorId)));
+    }, ...(scope.filter ? [scope.filter] : []));
+    const data = scope.hidden ? { ...report, ...RECOVERY_HIDDEN } : report;
     return { success: true, data };
   }
 
@@ -274,7 +297,9 @@ export class ReportController {
     @Query('period') period?: 'week' | 'month' | 'year',
     @Query('currency') currency?: string,
   ) {
-    const data = await this.service.getCollectionSummary(tenantId, period, currency, ...(await this.caseFilter(tenantId, actorId)));
+    const scope = await recoveryReportScope(this.prisma, tenantId, actorId, (await this.caseFilter(tenantId, actorId))[0]);
+    const report = await this.service.getCollectionSummary(tenantId, period, currency, ...(scope.filter ? [scope.filter] : []));
+    const data = scope.hidden ? { ...report, ...RECOVERY_HIDDEN } : report;
     return { success: true, data };
   }
 }

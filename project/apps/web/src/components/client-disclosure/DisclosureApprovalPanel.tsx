@@ -7,7 +7,7 @@ import { disclosureSamePersonApprovalText } from './disclosure-same-person-appro
 import { useAuth } from '@/lib/auth-context';
 import { Button, Card, Spinner } from '@hukuk/ui';
 import { CheckCircle2 } from 'lucide-react';
-import { APPROVAL_BLOCKED_TEXT } from '@/components/office-approval/approval-blocked-reason';
+import { APPROVAL_BLOCKED_TEXT, approvalBlockedText } from '@/components/office-approval/approval-blocked-reason';
 import {
   clientFinancialDisclosureApi,
   type DisclosureApprovalTransitionResult,
@@ -139,12 +139,14 @@ export function DisclosureApprovalPanel({
             ? _result.independentApproverCount : null;
           const belowThreshold = count !== null && count < INDEPENDENT_APPROVER_THRESHOLD;
           const hiddenReason = hiddenApproverReason(_result);
+          // Soru 51 (B): mali yetkili eksikse çözüm "ortak ekleyin" değildir; sunucunun nedeni yazılır.
+          const blocked = approvalBlockedText((_result as Partial<DisclosureApprovalTransitionResult> | null | undefined)?.blockedReason);
           setNotice({
             contextKey: action.contextKey,
             text: !belowThreshold ? successMessage[action.kind] : count === 0 ? (
               <>
                 {successMessage[action.kind]}{' '}
-                <span className="font-medium text-amber-800">Uygun bağımsız onaycı yok. {hiddenReason ?? APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution}</span>
+                <span className="font-medium text-amber-800">{blocked ? `${blocked.title}. ${blocked.solution}` : `Uygun bağımsız onaycı yok. ${hiddenReason ?? APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution}`}</span>
                 {action.kind === 'request-office' ? <>{' '}<a className="underline" href="/office-approvals?view=mine">Taleplerim</a></> : null}
               </>
             ) : (

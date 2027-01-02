@@ -14,6 +14,9 @@ export const FINANCIAL_CASE_CLOSE_STATUSES: ReadonlySet<string> = new Set([
   'TEMLIK',
 ]);
 
+/** Soru 19-A: dosyayı kapatan ama olağan hâlde onay istemeyen statüler; işlemiş faizi yazılmamış dosyada bunlar da onaya gider. */
+export const INTEREST_GATED_CLOSE_STATUSES: ReadonlySet<string> = new Set(['SULH', 'FERAGAT', 'AZIL']);
+
 export interface FinancialCaseCloseSavedIntent {
   version: typeof FINANCIAL_CASE_CLOSE_INTENT_VERSION;
   caseId: string;

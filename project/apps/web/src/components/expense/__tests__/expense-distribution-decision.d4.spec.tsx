@@ -13,6 +13,7 @@ import {
   DISTRIBUTION_NO_APPROVER_TITLE,
   DISTRIBUTION_NOTE_RESTRICTED,
   DISTRIBUTION_REJECT_EXPLANATION,
+  DISTRIBUTION_REQUESTER_UNPROVEN_TEXT,
   DISTRIBUTION_STATUS_LABEL,
   UNKNOWN_DISTRIBUTION_DECISION_INFO,
   classifyDistributionDecisionFailure,
@@ -566,6 +567,24 @@ describe("PR-5 — karar görünürlüğü (distributionDecision)", () => {
   const onayciYok = (id: string) => screen.queryByTestId(`expense-distribution-no-approver-${id}`);
   const kararSatiri = (id: string) => screen.queryByTestId(`expense-distribution-decided-${id}`);
   const gerekceSatiri = (id: string) => screen.queryByTestId(`expense-distribution-rejection-note-${id}`);
+
+  it("R06 / S34 — talep edenin kişi kimliği kanıtsız: neden yazılır, 'onaycı yok' denmez, karar düğmesi çıkmaz", async () => {
+    db = { e1: satir("e1", { distributionDecision: karar({ canDecide: false, requesterIdentityUnproven: true }) }) };
+    render(<Harness ids={["e1"]} />);
+    await bekleyenGorunsun("e1");
+    expect(satirEl("e1").getByRole("note")).toHaveTextContent(DISTRIBUTION_REQUESTER_UNPROVEN_TEXT);
+    expect(onayciYok("e1")).toBeNull();
+    expect(satirEl("e1").queryAllByRole("button", { name: /onayla|reddet/i })).toEqual([]);
+  });
+
+  it("Soru 51 (B) — ikinci mali yetkili yok: neden yazılır, 'onaycı yok' denmez, karar düğmesi çıkmaz", async () => {
+    db = { e1: satir("e1", { distributionDecision: karar({ canDecide: false, independentApproverCount: 0, secondFinanceApproverMissing: true }) }) };
+    render(<Harness ids={["e1"]} />);
+    await bekleyenGorunsun("e1");
+    expect(satirEl("e1").getByRole("note")).toHaveTextContent("İkinci mali yetkili henüz belirlenmedi");
+    expect(onayciYok("e1")).toBeNull();
+    expect(satirEl("e1").queryAllByRole("button", { name: /onayla|reddet/i })).toEqual([]);
+  });
 
   it("kararı bekleyen talepte bağımsız onaycı sayısı SIFIR: 'Uygun bağımsız onaycı yok' ve iade satırının kesinleşemeyeceği aynı yerde yazılır", async () => {
     db = { e1: satir("e1", { distributionDecision: karar({ independentApproverCount: 0 }) }) };

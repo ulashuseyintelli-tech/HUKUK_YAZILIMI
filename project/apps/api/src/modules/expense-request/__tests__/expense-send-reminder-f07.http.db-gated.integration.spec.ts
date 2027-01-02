@@ -24,7 +24,7 @@ import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
 import { ClientSettlementReadService } from '../../client-settlement/client-settlement-read.service';
-import { numberTrace } from './expense-remaining-world.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-3 send / reminder result requires disposable TEST_DATABASE_URL');
@@ -132,6 +132,11 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
     await account('ADMIN', 'ADMIN');
     await account('FOREIGN', 'USER', '40000000082', 'PARTNER', otherTenantId);
     clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', displayName: 'Synthetic client', email: 'recipient@example.test' } })).id;
+    // Soru 17 (B): hesaplar müvekkili görür; ret yalnız dosya bağı, rol ya da büro kuralındandır. Soru 51 (B): onayı APPROVER verir.
+    for (const key of ['REQUESTER', 'APPROVER', 'UNRELATED', 'ADMIN']) await grantClientFinance(db, tenantId, ids[key], clientId);
+    await grantClientFinance(db, otherTenantId, ids.FOREIGN, clientId);
+    await appointFinanceManager(db, tenantId, ids.APPROVER);
+    await appointSecondFinanceApprover(db, tenantId, ids.REQUESTER);
     caseId = (await db.case.create({ data: { tenantId, fileNumber: `f07p3-${suffix}`, type: 'GENERAL_EXECUTION', clientId } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     for (const key of ['REQUESTER', 'APPROVER']) {
@@ -323,7 +328,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect([attempts, await approvals(id)]).toEqual([before, approvalsBefore]);
     });
 
-    it('kısmi ödemede kalan tutar ve talebin para birimi yazılır; durum PARTIAL kalır, sayaç bir kez artar; tekrar "Yeniden gönderilmedi"', async () => {
+    it('kısmi ödemede hatırlatma tutar yazmadan gider; durum PARTIAL kalır, sayaç bir kez artar; tekrar "Yeniden gönderilmedi"', async () => {
       const id = await makeExpense(); await firstSend(id);
       await db.expenseRequest.update({ where: { id }, data: { paidTotal: 400, status: 'PARTIAL' } });
       const before = attempts, tasksBefore = await tasks();
@@ -334,8 +339,8 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(attempts - before).toBe(1);
       const [notification] = await reminderRows(id);
       expect(notification.status).toBe('SENT');
-      expect(notification.body).toContain('600,00 TL');
-      expect(notification.body).not.toContain('1.000,00');
+      expect(notification.body).toContain('Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+      expect(notification.body).not.toMatch(/600,00|1\.000,00/);
       const after = await row(id);
       expect([after.status, after.reminderCount, after.paidTotal.toFixed(2)]).toEqual(['PARTIAL', 1, '400.00']);
       expect(after.lastReminderAt).toBeInstanceOf(Date);
@@ -352,13 +357,12 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(await tasks()).toBe(tasksBefore);
     });
 
-    it('dövizli talepte hatırlatma talebin para birimini yazar ("TL" yazmaz); ödenmemiş talepte durum REMINDED olur', async () => {
+    it('dövizli talepte de hatırlatmada tutar ve para birimi yazmaz; ödenmemiş talepte durum REMINDED olur', async () => {
       const id = await makeExpense({ currency: 'USD' }); await firstSend(id);
       await approveReminder(id);
       expect((await remind(id)).body).toMatchObject({ success: true, newlySent: true });
       const [notification] = await reminderRows(id);
-      expect(notification.body).toContain('1.000,00 USD');
-      expect(notification.body).not.toMatch(/\d TL\b/);
+      expect(notification.body).not.toMatch(/1\.000,00|USD|\bTL\b/);
       const after = await row(id);
       expect([after.status, after.reminderCount]).toEqual(['REMINDED', 1]);
     });
@@ -424,7 +428,7 @@ dbDescribe('F07 R03 PR-3 — gönderim ve hatırlatma sonucu (HTTP + PostgreSQL 
       expect(await audits(id, 'REMINDER_SENT')).toHaveLength(0);
       const failures = await audits(id, 'REMINDER_FAILED');
       expect(failures.map(a => (a.details as { reason?: string }).reason)).toEqual(['DELIVERY_REJECTED']);
-      expect(JSON.stringify(failures[0].details)).not.toMatch(numberTrace('550'));
+      expect(JSON.stringify(failures[0].details)).not.toMatch(/isolated test|SMTP|550[ :)]/); // sunucunun ham yanıtı kayda geçmez
       smtpMode = 'accept';
       expect((await remind(id)).body).toMatchObject({ success: true, newlySent: true });
       expect(attempts - before).toBe(1);

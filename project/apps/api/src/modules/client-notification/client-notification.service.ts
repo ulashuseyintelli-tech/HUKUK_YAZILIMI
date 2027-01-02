@@ -1,10 +1,11 @@
+import { assertFieldFreeUpdate, fieldFreeTemplate, financeSafeTemplate, isFieldFreeTemplate, TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE } from '../message-template/message-template-defaults';
 import { limited } from '../../common/f03-boundary';
 import { buildMonthlyStatementDedupeKey, identifyMonthlyStatementPeriod } from '../client-statement/client-statement-monthly-period';
 import { assertClientObjectScope } from '../client/client-object-scope';
 import { Injectable, Logger, BadRequestException, NotFoundException, ForbiddenException, Optional, ServiceUnavailableException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { looseCaseIdWhere } from "../case/case-view-scope.service";
-import { DEBTOR_RECORD_NOT_FOUND, writableDebtorWhere } from "../debtor/debtor-case-view-scope.guard";
+import { DEBTOR_RECORD_NOT_FOUND, debtorScopeWhere } from "../debtor/debtor-case-view-scope.guard";
 import { PrismaService } from "../../prisma/prisma.service";
 import { OfficeService } from "../office/office.service";
 import { fetchWithTimeout } from "../../common/fetch-with-timeout.util";
@@ -17,6 +18,8 @@ import { assertClientStillActive, CLIENT_INACTIVE, CLIENT_INACTIVE_REASON, isCli
 import { ExpenseSendApprovalService, type ExpenseSendContext } from './expense-send-approval.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { isClientObjectInScope } from '../client/client-object-scope';
+import { CLIENT_FINANCE_HIDDEN_NOTICE, financeClientIds, isOfficeFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { isNotificationTextVisible, notificationFinanceWhere } from '../work-scope-permission/notification-finance-scope';
 import { CLIENT_STATEMENT_DELIVERY_MAX_ATTEMPTS, CLIENT_STATEMENT_DELIVERY_LOCK_TIMEOUT_MINUTES, hasOtherPeriodDelivery, type StatementDeliveryGuard } from '../client-statement/client-statement-delivery-ledger.contract';
 
 const BULK_CLIENT_STATE_UNREADABLE_MESSAGE =
@@ -195,6 +198,8 @@ export interface EnqueueEmailIntentParams {
   templateCode: string;
   /** Render CLAIM anında yapılır (posting tx'i şablona bağımlı DEĞİL); token'lar intent'te taşınır. */
   tokens: Record<string, string>;
+  /** Hazırlanır ama kendiliğinden gönderilmez (ortak dosya, S12): toplu kuyruk kurtarma bu satırı atlar. */
+  manualSendOnly?: boolean;
 }
 
 export type QueuedNotificationClaimResult =
@@ -279,6 +284,10 @@ export function parseIletiMerkeziBalance(
   return { ok: false, error: "Doğrulanamadı (beklenmeyen yanıt)", definite: false };
 }
 
+/** Sayaçları mali izin süzgecinden geçen kişiye; gizli bildirimin olup olmadığını söylemez. */
+const NOTIFICATION_COUNT_PARTIAL_NOTICE =
+  'Bütün müvekkillerin mali bilgilerini görme izniniz olmadığından bu sayfadaki liste ve sayılar mali bildirimleri yalnız izinli olduğunuz müvekkiller için içerir.';
+
 @Injectable()
 export class ClientNotificationService {
   private readonly logger = new Logger(ClientNotificationService.name);
@@ -316,6 +325,9 @@ export class ClientNotificationService {
       const filter = looseCaseIdWhere(await caseVisibility(candidates.map((row) => row.caseId)));
       if (filter) recentWhere = { tenantId, AND: [filter] };
     }
+    // Soru 17 (B) ve 61 (A): mali bildirim ve ekstre teslimi yalnız izinli müvekkilde listelenir ve sayılır; sayı farkı gizli kaydı ele verirdi.
+    const financeIds = await financeClientIds(this.prisma, tenantId, actorUserId);
+    recentWhere = { AND: [recentWhere, notificationFinanceWhere(financeIds)] };
     const now = new Date();
     const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const since7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -333,7 +345,7 @@ export class ClientNotificationService {
       // Son 24 saat: gerçek müvekkil/tebrik gönderimleri, status bazında
       this.prisma.clientNotification.groupBy({
         by: ["status"],
-        where: { tenantId, createdAt: { gte: since24h } },
+        where: { tenantId, createdAt: { gte: since24h }, AND: [notificationFinanceWhere(financeIds)] },
         _count: { _all: true },
       }),
       // Son 24 saat: eskalasyon bildirim sonuçları (ClientNotification'dan AYRI kaynak)
@@ -359,6 +371,7 @@ export class ClientNotificationService {
           status: true,
           subject: true,
           errorMessage: true,
+          clientId: true,
           client: {
             select: { displayName: true, firstName: true, lastName: true, companyName: true },
           },
@@ -366,7 +379,7 @@ export class ClientNotificationService {
       }),
       // "Neden gitmedi?" — son 7 günün başarısızları (hata mesajına göre gruplanır)
       this.prisma.clientNotification.findMany({
-        where: { tenantId, status: "FAILED", createdAt: { gte: since7d } },
+        where: { tenantId, status: "FAILED", createdAt: { gte: since7d }, AND: [notificationFinanceWhere(financeIds)] },
         orderBy: { createdAt: "desc" },
         take: 200,
         select: { errorMessage: true, channel: true, createdAt: true },
@@ -479,9 +492,10 @@ export class ClientNotificationService {
       channel: r.channel,
       type: r.type,
       status: r.status,
-      subject: r.subject,
+      ...(isNotificationTextVisible(financeIds, r)
+        ? { subject: r.subject, errorMessage: r.errorMessage }
+        : { subject: CLIENT_FINANCE_HIDDEN_NOTICE, errorMessage: null }),
       recipientName: displayNameOf((r as any).client),
-      errorMessage: r.errorMessage,
     }));
 
     const poaRecentDeliveries = (poaRecentRows as PoaRecentDeliveryOverviewRow[]).map((r) => ({
@@ -563,9 +577,11 @@ export class ClientNotificationService {
       const select = { statementId: true, clientId: true, periodKey: true, dedupeKey: true, status: true, attempts: true, nextRetryAt: true, reservedAt: true, updatedAt: true,
         sentAt: true, recipientEmail: true, statement: { select: { tenantId: true, clientId: true, periodStart: true, periodEnd: true, status: true, caseId: true } },
         client: { select: { isActive: true, email: true, contacts: true, displayName: true, firstName: true, lastName: true, companyName: true } } } satisfies Prisma.ClientStatementDeliveryLedgerSelect;
-      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId }, orderBy: { updatedAt: 'desc' }, take: 20, select });
+      // Soru 17 (B): iki sorgu da aynı büro ve müvekkil süzgecinden geçer.
+      const visible = { tenantId, clientId: { in: financeIds } };
+      const recent = await this.prisma.clientStatementDeliveryLedger.findMany({ where: visible, orderBy: { updatedAt: 'desc' }, take: 20, select });
       // F07 K14: yeni gönderilenler listeyi doldurunca, elle yeniden açılabilecek başarısız teslim ekrandan düşmez.
-      const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { tenantId, status: 'FAILED', statement: { status: 'ACTIVE' },
+      const rows = [...recent, ...await this.prisma.clientStatementDeliveryLedger.findMany({ where: { ...visible, status: 'FAILED', statement: { status: 'ACTIVE' },
         statementId: { notIn: recent.map(row => row.statementId) } }, orderBy: { updatedAt: 'desc' }, take: 50, select })];
       const eligible = !!actorUserId && !!this.officeApproval && await this.officeApproval.isApproverEligible(actorUserId, tenantId);
       for (const row of rows) {
@@ -619,6 +635,8 @@ export class ClientNotificationService {
       },
       channels,
       engines,
+      // İzinden gelir, gizli bildirimin varlığından değil.
+      financeNotice: (await isOfficeFinanceHidden(this.prisma, tenantId, actorUserId)) ? NOTIFICATION_COUNT_PARTIAL_NOTICE : null,
       stats: {
         last24hSent,
         last24hFailed,
@@ -637,12 +655,38 @@ export class ClientNotificationService {
   /** @remarks Called by ClientNotificationController.sendEmail after its action gate; raw transport stays internal. */
   async sendEmailForActor(tenantId: string, userId: string, dto: SendEmailDto) {
     await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, dto.caseId ?? undefined);
-    return this.sendEmail(tenantId, userId, dto);
+    return this.sendEmail(tenantId, userId, await this.fieldFreeEmail(tenantId, dto));
+  }
+
+  /**
+   * R06 / S29 — ekrandan gönderim de iki genel bildirimin kuralına uyar: bu iki şablondan biri seçiliyse yalnız sunucunun
+   * alansız metni gider (farklı metin reddedilir); türü genel bildirim olan e-postada doldurulmamış alan bulunamaz.
+   * Şablonsuz elle yazılan metnin içeriği denetlenmez.
+   */
+  private async fieldFreeEmail(tenantId: string, dto: SendEmailDto): Promise<SendEmailDto> {
+    if (dto.templateId) {
+      const template = await this.prisma.messageTemplate.findFirst({
+        where: { id: dto.templateId, tenantId }, select: { code: true, subject: true, body: true },
+      });
+      if (template && isFieldFreeTemplate(template.code)) {
+        const text = fieldFreeTemplate(template.code, template);
+        const same = (a?: string | null, b?: string | null) => (a ?? "").replace(/\r\n/g, "\n").trim() === (b ?? "").replace(/\r\n/g, "\n").trim();
+        if (!same(dto.subject, text.subject) || !same(dto.body, text.body)) {
+          throw new BadRequestException({
+            code: "TEMPLATE_TEXT_CHANGED",
+            message: "Bu şablonun metni değiştirilerek gönderilemez. Şablonu yeniden seçin ya da şablon seçmeden kendi metninizi yazın.",
+          });
+        }
+        return { ...dto, subject: text.subject ?? dto.subject, body: text.body };
+      }
+    }
+    return { ...dto, ...fieldFreeTemplate(dto.type, { subject: dto.subject, body: dto.body }) };
   }
 
   /** @remarks Called by ClientNotificationController.sendSms after its action gate; raw transport stays internal. */
   async sendSmsForActor(tenantId: string, userId: string, dto: SendSmsDto) {
     await assertClientObjectScope(this.prisma, tenantId, userId, dto.clientId, dto.caseId ?? undefined);
+    fieldFreeTemplate(dto.type, dto); // R06 / S29: genel bildirimde doldurulmamış alan gönderilmez
     return this.sendSms(tenantId, userId, dto);
   }
 
@@ -666,7 +710,7 @@ export class ClientNotificationService {
       // K-EK-09: borçlu alıcı, borçlu ana kaydına yazmayla aynı kapsamı ister. Bir alıcı bile kapsam dışıysa kısmî gönderim olmaz;
       // yalnız görünmeyen dosyalara bağlı borçlu var olmayan borçluyla aynı 404'ü alır. Bayrak kapalıyken verilmez (ek sorgu yok).
       const recipients = [...new Set(data.recipients)];
-      const writable = await this.prisma.debtor.count({ where: { id: { in: recipients }, ...writableDebtorWhere(tenantId, await visibleCase()) } });
+      const writable = await this.prisma.debtor.count({ where: { id: { in: recipients }, ...(await debtorScopeWhere(this.prisma, tenantId, userId, await visibleCase())) } });
       if (writable !== recipients.length) throw new NotFoundException(DEBTOR_RECORD_NOT_FOUND.debtor);
     }
     return this.sendBulkEmail(tenantId, userId, data);
@@ -1175,7 +1219,7 @@ export class ClientNotificationService {
         body: "Gerçekleşen masraf bildirimi kuyruğa alındı (henüz gönderilmedi).",
         status: "QUEUED",
         sentById: userId,
-        metadata: { intent: "EMAIL_TEMPLATE", templateCode: params.templateCode, tokens: params.tokens },
+        metadata: { intent: "EMAIL_TEMPLATE", templateCode: params.templateCode, tokens: params.tokens, ...(params.manualSendOnly ? { manualSendOnly: true } : {}) },
         dedupeKey: params.dedupeKey,
       },
       select: { id: true },
@@ -1544,15 +1588,23 @@ export class ClientNotificationService {
     }
   }
 
-  // E-posta şablonlarını getir
+  // E-posta şablonlarını getir. R06 / S29: iki genel bildirimin metni gönderilecek hâliyle döner; kişi / dosya alanı taşıyan
+  // büro şablonu `unavailableReason` ile işaretlenir ve ekranda seçilemez. Kayıt değişmez.
   async getEmailTemplates(tenantId: string, category?: string) {
-    return this.prisma.messageTemplate.findMany({
+    const templates = await this.prisma.messageTemplate.findMany({
       where: {
         tenantId,
         isActive: true,
         ...(category ? { category: category as any } : {}),
       },
       orderBy: { name: "asc" },
+    });
+    return templates.map((template) => {
+      try {
+        return financeSafeTemplate(template.code, template.category, fieldFreeTemplate(template.code, template));
+      } catch {
+        return { ...template, unavailableReason: TEMPLATE_FIELDS_NOT_ALLOWED_MESSAGE };
+      }
     });
   }
 
@@ -1568,6 +1620,7 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
+    fieldFreeTemplate(data.code, data);
     return this.prisma.messageTemplate.create({
       data: {
         tenantId,
@@ -1606,6 +1659,15 @@ export class ClientNotificationService {
       isDefault?: boolean;
     }
   ) {
+    // R06 / S29: metin değişiyorsa büro kapsamlı satırla birleşen sonuç denetlenir. Satır bu büroda yoksa aşağıdaki koşullu
+    // güncellemeler 0 satır bulur ve var olmayanla aynı 404 döner.
+    if (data.subject !== undefined || data.body !== undefined) {
+      const existing = await this.prisma.messageTemplate.findFirst({
+        where: { id: templateId, tenantId },
+        select: { code: true, subject: true, body: true },
+      });
+      if (existing) assertFieldFreeUpdate(existing, data);
+    }
     let result = await this.prisma.messageTemplate.updateMany({
       where: { id: templateId, tenantId, isSystem: false },
       data: {

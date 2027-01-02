@@ -64,7 +64,7 @@ export class AccountingJournalFinancialStatementController {
     const report = await this.projection.getClientCaseStatement(request);
     // Y-84: bu ekstreye masraf tutarı yalnız mahsupla girer; giren mahsuplardan birinin masrafı bile gizliyse 403 (satır düşürülmez).
     // Okumadan SONRA sorulur: arada yazılan mahsubun tutarı yanıta girmez.
-    await assertStatementOffsetExpensesVisible(this.prisma, this.caseViewScope, tenantId, actorUserId, () => this.projection.expenseRequestIdsOf(request));
+    await assertStatementOffsetExpensesVisible(this.prisma, this.caseViewScope, tenantId, actorUserId, request.scope, () => this.projection.expenseRequestIdsOf(request));
     return report;
   }
 }

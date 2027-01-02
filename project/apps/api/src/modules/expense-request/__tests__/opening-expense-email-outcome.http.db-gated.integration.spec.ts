@@ -24,6 +24,7 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { OPENING_EXPENSE_EMAIL_WAIT_MS } from '../opening-expense-email-outcome';
 import { ExpenseSendApprovalService } from '../../client-notification/expense-send-approval.service';
 import { approvedExpenseSendFixture } from './approved-expense-send.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Açılış masraf talebi — istenen masraf e-postası GÖNDERİLEMEDİĞİNDE sonuç. GERÇEK HTTP + disposable PostgreSQL + süreç
@@ -66,6 +67,11 @@ class DbUserIdentityGuard implements CanActivate {
   }
 }
 
+/** Türkçe harfli konu satırı kodlanmış gelir (RFC 2047). */
+const decodeSubject = (value: string) => value.replace(/\?=\s+=\?/g, '?==?').replace(/=\?utf-8\?([qb])\?(.*?)\?=/gi, (_all, kind: string, text: string) =>
+  kind.toLowerCase() === 'b' ? Buffer.from(text, 'base64').toString('utf8')
+    : Buffer.from(text.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (_hex, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1').toString('utf8'));
+
 interface SinkMessage {
   to: string[];
   subject: string | null;
@@ -102,7 +108,7 @@ function startSmtpServer(mode: 'accept' | 'slow') {
           buffer = buffer.slice(end + 5);
           inData = false;
           const subject = raw.replace(/\r\n[ \t]+/g, ' ').match(/^Subject:\s*(.*)$/im);
-          messages.push({ to: rcpt, subject: subject ? subject[1].trim() : null });
+          messages.push({ to: rcpt, subject: subject ? decodeSubject(subject[1].trim()) : null });
           rcpt = [];
           send('250 2.0.0 accepted');
           continue;
@@ -273,6 +279,7 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     const client = await prisma.client.create({
       data: { tenantId, type: 'COMPANY', companyName: 'OEML müvekkil', displayName: 'OEML müvekkil', ...(setup.clientEmail ? { email: setup.clientEmail } : {}) },
     });
+    await grantClientFinance(prisma, tenantId, admin.id, client.id); // Soru 17 (B): yönetici rolü izin yerine geçmez
     return { tenantId, adminId: admin.id, clientId: client.id, label };
   };
   type Office = Awaited<ReturnType<typeof setupOffice>>;
@@ -384,8 +391,8 @@ describeWithDisposableDb('Açılış masraf talebi — masraf e-postası gönder
     });
 
     it('TAŞIMA: e-posta sahte alıcıya ulaştı', () => {
-      expect(sink.messages.filter((message) => message.subject === `${run.fileNumber} - Masraf Talebi`)).toEqual([
-        { to: ['<muvekkil@olcum.example.test>'], subject: `${run.fileNumber} - Masraf Talebi` },
+      expect(sink.messages.filter((message) => message.subject === 'Masraf Avansı Talebi')).toEqual([
+        { to: ['<muvekkil@olcum.example.test>'], subject: 'Masraf Avansı Talebi' }, // soru 15-A: konuda dosya numarası yazmaz
       ]);
     });
 

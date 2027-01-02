@@ -6,6 +6,8 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -114,8 +116,14 @@ describeWithDisposableDb('Kalem faiz durumu / dayanağı ve dosya ekibinden çı
     const outsider = await mkLawyer('Disarida', 'USER', 'AUTHORIZED');
     const noFinance = await mkLawyer('Izinsiz', 'USER', 'AUTHORIZED');
     const viewer = await mkLawyer('Izleyici', 'VIEWER', 'LAWYER');
+    // Kalemin mali bilgisi: talep eden görür, onaylayan mali yetki sahibidir (soru 17-B, 51-B, 61-A).
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
+    await grantClientFinance(prisma, tenantId, requester.userId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, approver.userId, clientId);
+    // Reddi dosya bağı ve mali düzenleme yetkisi yokluğundan gelen iki kişi de görme iznini taşır.
+    for (const { userId } of [outsider, noFinance]) await grantClientFinance(prisma, tenantId, userId, clientId);
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-ISD-${label}-${suffix}`, type: 'GENERAL_EXECUTION', currency: 'TRY' } as never,
+      data: { tenantId, fileNumber: `CI-ISD-${label}-${suffix}`, type: 'GENERAL_EXECUTION', clientId, currency: 'TRY' } as never,
     });
     const responsible = await prisma.caseLawyer.create({
       data: { caseId: legalCase.id, lawyerId: approver.lawyerId, role: 'RESPONSIBLE', isResponsible: true },

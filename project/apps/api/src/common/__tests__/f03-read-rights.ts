@@ -148,6 +148,40 @@ const COLUMNS: Record<string, string[]> = {
 /** Tablo → okunan sütunlar; `true` = tablo düzeyinde hak. */
 export const F03_DB_READ_RIGHTS: Readonly<Record<string, true | readonly string[]>> = { ...Object.fromEntries(WHOLE.map((table) => [table, true as const])), ...COLUMNS };
 
+/**
+ * R06b EK-M8 — talimat tercihi (26.12.2026), kesin onay ayrıca alınacak: test rolüne sekiz tabloda toplu okuma verilmez. Politika kaydı
+ * yukarıda aynen durur; test rolü ondan DARDIR. Burada yalnız testlerin çalıştırdığı ürün sorgusunun istediği alanlar vardır.
+ *
+ * Sekizden altısı hiç verilmez: PortalDocument ve PortalMessage (portal bu profilde kapalıdır), ClaimItemLiabilityParty, ExpenseAuditLog ve
+ * rate_schedule (kısıtlı rol testlerinin hiçbiri onlarsız düşmez), DebtorCommunication (borçlu kartı ileti okumaz; owner kararı 27.12.2026,
+ * soru 35/a). Kalan iki tabloyu borçlu ekranının sorgusu satır olarak seçer (`GET /debtors/:id`: assets, estateHeirs); bu yüzden her alan ayrı ayrı zorunludur. Alanın kendi gerekçesi yanındadır ve
+ * tek tek kapatılarak `f03-restricted-role` testinde ölçülür. Testteki satırlar sentetiktir.
+ */
+export const F03_TEST_REASONED_READS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  Asset: {
+    id: 'satır kimliği', debtorId: 'borçluya bağ; ilişki bu alanla kurulur ve sayılır', type: 'varlık türü', description: 'varlık açıklaması',
+    value: 'kayıtlı değer', details: 'türe özgü ek bilgi', status: 'kaydın durumu', createdAt: 'kayıt zamanı', updatedAt: 'son değişiklik zamanı',
+  },
+  ClaimItemLiabilityParty: {},
+  DebtorCommunication: {},
+  EstateHeir: {
+    id: 'satır kimliği; mirasçı eksikliği uyarısı satırın varlığına bakar', debtorId: 'terekeye bağ; ilişki bu alanla kurulur', name: 'mirasçının adı',
+    tckn: 'mirasçı kimlik numarası; borçlu listesi ve ayrıntısı satırla birlikte seçer', address: 'mirasçının adresi', city: 'mirasçının ili', district: 'mirasçının ilçesi',
+    shareRatio: 'miras payı', phone: 'mirasçının telefonu', email: 'mirasçının e-postası', sortOrder: 'mirasçıların sırası', createdAt: 'kayıt zamanı',
+    updatedAt: 'son değişiklik zamanı',
+  },
+  ExpenseAuditLog: {},
+  PortalDocument: {},
+  PortalMessage: {},
+  rate_schedule: {},
+};
+
+/** Test rolüne gerçekten verilen okuma hakları: politika, sekiz tabloda yalnız gerekçesi yazılı alanlarla. */
+export const F03_TEST_ROLE_READS: Readonly<Record<string, true | readonly string[]>> = Object.fromEntries(
+  Object.entries({ ...F03_DB_READ_RIGHTS, ...Object.fromEntries(Object.entries(F03_TEST_REASONED_READS).map(([table, fields]) => [table, Object.keys(fields)])) })
+    .filter(([, columns]) => columns === true || columns.length > 0),
+);
+
 /** Okunan tablolarda politikanın bilerek ya da henüz vermediği model sütunları. Bu tabloları `select`siz okuyan yol 403 alır. */
 export const F03_CLOSED_READ_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   AccountingJournalEntry: [

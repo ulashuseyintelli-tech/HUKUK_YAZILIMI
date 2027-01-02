@@ -25,6 +25,9 @@ import {
   ReceiptObjectScopeAuthorizationService,
 } from "./receipt-object-scope-authorization.service";
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from "../case/case-view-scope.guard";
+import { PrismaService } from "../../prisma/prisma.service";
+import { RECOVERY_HIDDEN, recoveryReportScope } from "../work-scope-permission/case-recovery-scope";
+import { ClientFinanceScoped } from "../work-scope-permission/client-finance-scope.guard";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 
 @Controller("collections")
@@ -34,6 +37,8 @@ export class CollectionController {
     private collectionService: CollectionService,
     private receiptAuthorization: ReceiptObjectScopeAuthorizationService,
     @Optional() private caseViewScope?: CaseViewScopeService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   // ==================== CRUD ====================
@@ -43,6 +48,7 @@ export class CollectionController {
    * POST /collections
    */
   @Post()
+  @ClientFinanceScoped("case", "caseId", "body") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedBy("body") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async create(
     @CurrentUser("tenantId") tenantId: string,
@@ -73,6 +79,7 @@ export class CollectionController {
    * GET /collections/:id
    */
   @Get(":id")
+  @ClientFinanceScoped("collection", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("collection", "id") // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   findById(
     @CurrentUser("tenantId") tenantId: string,
@@ -86,6 +93,7 @@ export class CollectionController {
    * GET /collections/case/:caseId
    */
   @Get("case/:caseId")
+  @ClientFinanceScoped("case", "caseId") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   findByCaseId(
     @CurrentUser("tenantId") tenantId: string,
@@ -99,6 +107,7 @@ export class CollectionController {
    * PUT /collections/:id
    */
   @Put(":id")
+  @ClientFinanceScoped("collection", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("collection", "id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   update(
     @CurrentUser("tenantId") tenantId: string,
@@ -117,6 +126,7 @@ export class CollectionController {
    * POST /collections/:id/cancel
    */
   @Post(":id/cancel")
+  @ClientFinanceScoped("collection", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject("collection", "id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   cancel(
     @CurrentUser("tenantId") tenantId: string,
@@ -142,6 +152,7 @@ export class CollectionController {
    * GET /collections/cover/:caseId
    */
   @Get("cover/:caseId")
+  @ClientFinanceScoped("case", "caseId") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   calculateCover(
     @CurrentUser("tenantId") tenantId: string,
@@ -169,7 +180,9 @@ export class CollectionController {
     // S1: dosya süzgeçsiz çağrıda toplam yalnız aktörün görebildiği dosyaların tahsilatlarından oluşur (dosya listesiyle aynı
     // kapsam). Dosya kimliği verilmişse kapı (dekoratör) doğrular.
     const caseFilter = caseId ? undefined : await requireCaseViewScope(this.caseViewScope)?.caseRowFilter(tenantId, actorUserId);
-    return this.collectionService.getSummary(tenantId, caseId, currency, caseFilter);
+    const scope = await recoveryReportScope(this.prisma, tenantId, actorUserId, caseId ? { id: caseId } : caseFilter);
+    const summary = await this.collectionService.getSummary(tenantId, caseId, currency, scope.filter);
+    return scope.hidden ? { ...summary, ...RECOVERY_HIDDEN } : summary;
   }
 
   /**
@@ -177,6 +190,7 @@ export class CollectionController {
    * GET /collections/check-completion/:caseId
    */
   @Get("check-completion/:caseId")
+  @ClientFinanceScoped("case", "caseId") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   checkCaseCompletion(
     @CurrentUser("tenantId") tenantId: string,

@@ -30,6 +30,7 @@ import { ClientStatementMonthlyDeliveryService } from '../client-statement-month
 import { ClientStatementPdfService } from '../client-statement-pdf.service';
 import { resolvePreviousMonthPeriod } from '../client-statement-monthly-period';
 import { buildMonthlyStatementSkipTask, resolveMonthlyStatementSkipTasks } from '../client-statement-monthly-skip-trace';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * E1 — müvekkil ekstresi KAYNAK PARA BİRİMİ sınırı: GERÇEK HTTP + disposable PostgreSQL kabulü.
@@ -138,6 +139,7 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
     tenant: TenantFixture = t1,
   ): Promise<{ tenant: TenantFixture; clientId: string; caseId: string; caseClientId: string }> {
     const clientId = await createClient(prisma, tenant.tenantId, `${label}-${next()}`);
+    await grantClientFinance(prisma, tenant.tenantId, tenant.userId, clientId); // soru 17-B: ekstreyi yöneten kişi bu müvekkilde mali izinlidir
     const caseId = await createCase(prisma, {
       tenantId: tenant.tenantId,
       clientId,
@@ -378,6 +380,7 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
       }
       await addPayout(prisma, { ...base, amount: 200, currency: 'TRY', paidAt: BEFORE_PERIOD, key: next() });
       const stranger = await createClient(prisma, t1.tenantId, next());
+      await grantClientFinance(prisma, t1.tenantId, t1.userId, stranger);
       const otherCc = await linkClient(prisma, f.caseId, stranger, t1.userId);
       await addPostedPayable(prisma, { ...base, caseClientId: otherCc, amount: 900, currency: 'USD', postedAt: BEFORE_PERIOD, key: next() });
       const result = await caseStatement(f);
@@ -820,6 +823,7 @@ describeWithDisposableDb('Ekstre kaynak para birimi sınırı (HTTP + disposable
       const a = await setup('ortak-a');
       await seedTryRows(a);
       const clientB = await createClient(prisma, t1.tenantId, `ortak-b-${next()}`);
+      await grantClientFinance(prisma, t1.tenantId, t1.userId, clientB);
       const ccB = await linkClient(prisma, a.caseId, clientB, t1.userId, 'ORTAK_ALACAKLI');
       // Y-77 / 18-A: fikstürün defter satırları müvekkil bağı taşımaz; ortak alacaklılı dosyada ekstre sahibi belirsiz hareketle
       // durur. Bu testin konusu ödeme kapsamı olduğundan satırlar A'nın talebine bağlanır (sistem yazımı biçimi, aynı tutarlar).

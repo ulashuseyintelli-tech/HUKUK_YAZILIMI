@@ -28,6 +28,9 @@ function financeColumnsWrittenByClient(): string[] {
  * Y-52 — aynı rol personelin üç mali sütununa ekleme yapamaz. Eski ya da başka şemadan üretilmiş bir Prisma istemcisi bu sütunları
  * her eklemeye katar ve personel ekleme ilk istekte 42501 ile düşer. Uyumsuz istemciyle de açılmaz; başka istemciye geçilmez.
  *
+ * R06b S26 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak) — portal bu profilde kapalıdır ve rol portal hesaplarının parola, oturum
+ * ve sıfırlama sütunlarını okuyamaz. Bunlardan biri okunabiliyorsa rol belgeli sınırdan geniştir; uygulama açılmaz.
+ *
  * <remarks>
  * Çağrıldığı yerler:
  * - Nest açılışı (F03ProfileModule → AppModule), port dinlenmeden önce
@@ -46,8 +49,12 @@ export class F03StartupCheck implements OnModuleInit {
         + 'yeniden kurulmalı, ardından API yeniden başlatılmalıdır.');
     }
     // Katalogdan okunur: şemayı kullanma hakkı yokken de hata yerine `false` gelir.
-    const [guard] = await this.prisma.$queryRaw<{ callable: boolean }[]>`
-      SELECT has_schema_privilege(n.oid, 'USAGE') AND has_function_privilege(p.oid, 'EXECUTE') AS callable
+    const [guard] = await this.prisma.$queryRaw<{ callable: boolean; portalReadable: boolean }[]>`
+      SELECT has_schema_privilege(n.oid, 'USAGE') AND has_function_privilege(p.oid, 'EXECUTE') AS callable,
+        EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relname = 'ClientPortalUser' AND NOT a.attisdropped
+            AND a.attname IN ('passwordHash', 'tokenVersion', 'resetToken', 'resetTokenExp', 'twoFactorSecret')
+            AND has_column_privilege(c.oid, a.attnum, 'SELECT')) AS "portalReadable"
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname = 'f03_guard' AND p.proname = 'clear_channels'
         AND pg_catalog.oidvectortypes(p.proargtypes) = 'text, text, text, integer, boolean, boolean'`;
@@ -56,6 +63,11 @@ export class F03StartupCheck implements OnModuleInit {
     }
     if (!guard.callable) {
       throw new Error(`F03_GUARD_DENIED: Kısıtlı profil açılamaz. API'nin veritabanı rolü f03_guard.clear_channels işlevini çalıştıramıyor. ${GRANT}`);
+    }
+    if (guard.portalReadable) {
+      throw new Error('F03_PORTAL_READABLE: Kısıtlı profil açılamaz. API\'nin veritabanı rolü müvekkil portalı hesaplarının parola ve oturum '
+        + 'sütunlarını okuyabiliyor; bu profilde portal kapalıdır ve rol bu sütunları okumamalıdır. Önce API\'nin sınırlı rolle bağlandığını '
+        + 'denetleyin; rol doğruysa veritabanı yöneticisi fazla okuma hakkını kaldırmalı, ardından API yeniden başlatılmalıdır.');
     }
   }
 }

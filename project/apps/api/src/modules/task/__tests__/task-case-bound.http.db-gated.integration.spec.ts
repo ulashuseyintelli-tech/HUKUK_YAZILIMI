@@ -8,6 +8,7 @@ jest.mock("pdf-poppler", () => ({
 import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { ScopeWorld, buildScopeApp, createScopeWorld, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_SCOPE_FLAG } from "../../case/case-view-scope";
@@ -49,6 +50,7 @@ describeDb("F03-B2 — dosyaya bağlı görev: oluşturma kapsamı + dosya süzg
     await db.$connect();
     app = await buildScopeApp(() => db, [TaskModule]);
     w = await createScopeWorld(db, "f03b2");
+    await allowCaseTaskCreate(db, w.tA, ...Object.values(w.u)); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     const mk = async (key: string, tenantId: string, data: Record<string, unknown>) =>
       (await db.task.create({ data: { tenantId, title: title(key), ...data } as never })).id;
     seeded.c4a = await mk("c4a", w.tA, { caseId: w.c.c4, status: "PENDING", createdById: w.u.link });

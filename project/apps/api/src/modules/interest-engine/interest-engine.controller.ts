@@ -39,6 +39,10 @@ import { InterestTypeCode } from './types/domain.types';
 import { requiresFixedRate, percentToRate } from '@shared/types';
 import { turkeyToday } from '../../common/turkey-calendar';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { PrismaService } from '../../prisma/prisma.service';
+import { caseRecoveryHidden } from '../work-scope-permission/case-recovery-scope';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -120,6 +124,8 @@ export class InterestEngineController {
     private readonly metrics: InterestEngineMetricsService,
     private readonly caseBalance: CaseBalanceService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   /**
@@ -141,6 +147,7 @@ export class InterestEngineController {
    * <remarks>Çağrıldığı yerler: HTTP GET /interest-engine/case/:caseId/balance (frontend/araç gözlemi).</remarks>
    */
   @Get('case/:caseId/balance')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @UseGuards(JwtAuthGuard)
   async getCaseBalance(
@@ -164,6 +171,7 @@ export class InterestEngineController {
    * <remarks>Çağrıldığı yerler: HTTP GET /interest-engine/case/:caseId/balance/display (cutover panel kaynağı, flag arkası).</remarks>
    */
   @Get('case/:caseId/balance/display')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   @UseGuards(JwtAuthGuard)
   async getCaseBalanceDisplay(
@@ -422,7 +430,8 @@ export class InterestEngineController {
     const record = await this.auditWriter.getRecord(id);
 
     // S1: kapsam dışı dosyanın kaydı = var olmayan kayıt (aynı 404)
-    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) {
+    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId)) ||
+      (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, record.caseId ?? ''))) { // soru 61 (A): hesap kaydı ödemeleri taşır
       throw new NotFoundException(`Record ${id} not found`);
     }
 
@@ -446,6 +455,7 @@ export class InterestEngineController {
     if (query.caseId) {
       // S1: kapsam dışı dosya = kaydı olmayan / var olmayan dosya (aynı boş liste)
       if (!(await this.recordCaseVisible(tenantId, actorUserId, query.caseId))) return [];
+      await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { cases: { id: query.caseId } }); // soru 61 (A): boş liste değil, izin nedeni
       return this.auditWriter.getRecordsForCase(query.caseId, tenantId);
     }
 
@@ -465,7 +475,8 @@ export class InterestEngineController {
   async getTrace(@CurrentUser('tenantId') tenantId: string, @Param('recordId') recordId: string, @CurrentUser('id') actorUserId?: string): Promise<unknown> {
     const record = await this.auditWriter.getRecord(recordId);
     // S1: kapsam dışı dosyanın izi = var olmayan iz (aynı 404)
-    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId))) {
+    if (!record || record.tenantId !== tenantId || !(await this.recordCaseVisible(tenantId, actorUserId, record.caseId)) ||
+      (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, record.caseId ?? ''))) { // soru 61 (A): hesap kaydı ödemeleri taşır
       throw new NotFoundException(`Trace for record ${recordId} not found`);
     }
 

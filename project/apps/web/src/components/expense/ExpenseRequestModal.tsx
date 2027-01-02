@@ -7,6 +7,7 @@ import { notCalculableLabels, type CostPackageIncompleteSuggestion } from "@/lib
 import { expenseSendRequestFailed, interpretExpenseSendResponse, type ExpenseSendUiState } from "@/lib/expense-send-result";
 import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { toActionError } from "@/lib/action-error";
+import { resolveMoneyInput } from "@/lib/money-input";
 
 interface ExpenseRequestModalProps {
   isOpen: boolean;
@@ -42,7 +43,24 @@ interface ComputedItem {
   finalAmount: number;
   isEditable: boolean;
   wasOverridden?: boolean;
+  /** Kullanıcının yazdığı ham metin; dokunulmamış kalemde yoktur (sunucunun önerdiği tutar aynen geçerlidir). */
+  amountText?: string;
 }
+
+/** Elle giriş kalemi: `amountText` ekranda görünen ham metindir; `amount` yalnız çözülebilen metinden doldurulur. */
+type ManualItem = ExpenseItem & { amountText: string };
+
+/** Satırın altında gösterilecek ret nedeni. Elle girişte henüz yazılmamış alan uyarı vermez; gönderimde ayrıca denetlenir. */
+const manualAmountError = (item: ManualItem): string | null => {
+  const resolved = resolveMoneyInput(item.amountText);
+  return resolved.ok || resolved.reason === "EMPTY" ? null : resolved.message;
+};
+/** Paket kaleminde 0 yalnız açıkça yazılırsa geçerlidir; boşaltılan alan 0 sayılmaz. */
+const packageAmountError = (item: ComputedItem): string | null => {
+  if (item.amountText === undefined) return null;
+  const resolved = resolveMoneyInput(item.amountText, { allowZero: true });
+  return resolved.ok ? null : resolved.message;
+};
 
 // W4 D1: masraf türleri API-authoritative kanonik katalogtan yüklenir (tek kaynak);
 // web İKİNCİ bağımsız sabit liste TAŞIMAZ. Katalog yüklenemezse manuel ekleme fail-closed kapanır.
@@ -85,8 +103,8 @@ export function ExpenseRequestModal({
   const [computingItems, setComputingItems] = useState(false);
 
   // Manuel mod için eski state
-  const [items, setItems] = useState<ExpenseItem[]>([
-    { type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0 },
+  const [items, setItems] = useState<ManualItem[]>([
+    { type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0, amountText: "" },
   ]);
   // W4 D1: kanonik katalog (API'den)
   const [expenseTypes, setExpenseTypes] = useState<ExpenseCatalogEntry[]>([]);
@@ -175,19 +193,24 @@ export function ExpenseRequestModal({
     }
   };
 
-  const updateComputedItem = (index: number, newAmount: number) => {
+  const updateComputedItem = (index: number, amountText: string) => {
     const newItems = [...computedItems];
     const item = newItems[index];
     if (item.isEditable) {
-      item.finalAmount = newAmount;
-      item.wasOverridden = newAmount !== item.suggestedAmount;
+      item.amountText = amountText;
+      const resolved = resolveMoneyInput(amountText, { allowZero: true });
+      // Okunamayan metin tutarı DEĞİŞTİRMEZ ve 0 yapmaz: neden satırda yazılır, toplam gösterilmez, kayıt kapanır.
+      if (resolved.ok) {
+        item.finalAmount = Number(resolved.amount);
+        item.wasOverridden = item.finalAmount !== item.suggestedAmount;
+      }
     }
     setComputedItems(newItems);
   };
 
   // Manuel mod fonksiyonları
   const addItem = () => {
-    setItems([...items, { type: "DIGER", description: "", amount: 0 }]);
+    setItems([...items, { type: "DIGER", description: "", amount: 0, amountText: "" }]);
   };
 
   const removeItem = (index: number) => {
@@ -203,7 +226,9 @@ export function ExpenseRequestModal({
       const typeLabel = expenseTypes.find((t) => t.value === value)?.label || "";
       newItems[index].description = typeLabel;
     } else if (field === "amount") {
-      newItems[index].amount = Number(value) || 0;
+      const resolved = resolveMoneyInput(String(value));
+      newItems[index].amountText = String(value);
+      newItems[index].amount = resolved.ok ? Number(resolved.amount) : 0; // okunamayan tutarla kayıt kapalıdır (invalidAmount)
     } else {
       newItems[index].description = value as string;
     }
@@ -215,6 +240,11 @@ export function ExpenseRequestModal({
     ? computedItems.reduce((sum, item) => sum + item.finalAmount, 0)
     : items.reduce((sum, item) => sum + item.amount, 0);
 
+  // Okunamayan tutar varken toplam gösterilmez ve talep oluşturulmaz (geçersiz giriş 0 sayılmaz).
+  const invalidAmount = mode === "package"
+    ? computedItems.some((item) => packageAmountError(item) !== null)
+    : items.some((item) => manualAmountError(item) !== null);
+
   const totalSuggested = mode === "package"
     ? computedItems.reduce((sum, item) => sum + item.suggestedAmount, 0)
     : 0;
@@ -223,9 +253,9 @@ export function ExpenseRequestModal({
   // gösterilmez ve bu paketten talep oluşturulmaz (eksik tutar 0 sayılmaz, kalem sessizce atlanmaz).
   const packageIncomplete = mode === "package" && incompleteSuggestion !== null;
 
-  // E-posta gönderimi iki kipte de talep oluştuktan sonra gerçek gönderim ucuyla yapılır (paket talebi de kalem satırı yazar;
-  // FINAL R03 F06R03-S9-169).
-  const willSend = !paidByLawyer && sendAfterCreate;
+  // E-posta gönderimi yalnız ELLE kipte yapılır. Owner kararı 27.12.2026, soru 4 (satır 31): hazır paketle açılan talebin müvekkile
+  // e-postayla gönderilmesi onaylanmadı; kutu paket kipinde kapalı ve nedeni yazılıdır. Sunucu da aynı talebi göndermez.
+  const willSend = mode === "manual" && !paidByLawyer && sendAfterCreate;
 
   // İSTEK ANAHTARI (F06 R03 PR-1): oluşturma isteği kullanıcı işlemi başına TEK anahtar taşır. Anahtar form açılışında
   // üretilir; yanıt kaybında / yeniden denemede AYNI anahtar gider (sunucu tek talep döndürür). Form içeriği değişince ya da
@@ -235,8 +265,8 @@ export function ExpenseRequestModal({
   const createSignature = JSON.stringify([
     caseId, mode, selectedClientId, dueDate, notes, paidByLawyer,
     mode === "package"
-      ? [selectedPackage, computedItems.map((item) => [item.itemCode, item.label, item.suggestedAmount, item.finalAmount])]
-      : items.map((item) => [item.type, item.description, item.amount]),
+      ? [selectedPackage, computedItems.map((item) => [item.itemCode, item.label, item.suggestedAmount, item.finalAmount, packageAmountError(item) && item.amountText])]
+      : items.map((item) => [item.type, item.description, item.amount, manualAmountError(item) && item.amountText]),
   ]);
   // Anahtar İÇERİĞE bağlıdır, pencerenin açık olmasına değil: yanıtı kaybolan istekten sonra pencere kapatılıp aynı içerikle
   // yeniden açılırsa AYNI anahtar gider (sunucu mevcut talebi döndürür). Yeni anahtar yalnız içerik değişince ya da talep
@@ -250,7 +280,7 @@ export function ExpenseRequestModal({
   }, [createSignature]);
 
   const resetForm = () => {
-    setItems([{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0 }]);
+    setItems([{ type: "TEBLIGAT_GIDERI", description: "Tebligat gönderim gideri", amount: 0, amountText: "" }]);
     setComputedItems([]);
     setIncompleteSuggestion(null);
     setSelectedPackage("");
@@ -290,6 +320,7 @@ export function ExpenseRequestModal({
         alert('Masraf talebi için dosyaya bağlı uygun hedef müvekkili seçin.');
         return;
       }
+      if (invalidAmount) return; // neden ilgili satırda yazılıdır
       if (mode === "manual" && items.some((item) => !item.description || item.amount <= 0)) {
         alert("Lütfen tüm kalemleri doldurun");
         return;
@@ -339,7 +370,7 @@ export function ExpenseRequestModal({
           request = await api.createExpenseRequest({
             caseId,
             clientId: selectedClientId,
-            items,
+            items: items.map(({ type, description, amount }) => ({ type, description, amount })),
             dueDate: dueDate || undefined,
             notes: paidByLawyer 
               ? `${notes ? notes + '\n' : ''}[Avukat tarafından karşılandı - Müvekkilden tahsil edilecek]`
@@ -486,7 +517,7 @@ export function ExpenseRequestModal({
                   <label className="block text-sm font-medium text-gray-700 mb-2">Masraf Kalemleri</label>
                   <div className="space-y-2">
                     {computedItems.map((item, index) => (
-                      <div key={item.itemCode} className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg">
+                      <div key={item.itemCode} className="flex flex-wrap items-center gap-2 p-2 bg-gray-50 rounded-lg">
                         <div className="flex-1">
                           <div className="text-sm font-medium text-gray-800">{item.label}</div>
                           {item.wasOverridden && (
@@ -498,10 +529,12 @@ export function ExpenseRequestModal({
                         </div>
                         <div className="relative">
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="decimal"
                             aria-label={`${item.label} tutarı`}
-                            value={item.finalAmount || ""}
-                            onChange={(e) => updateComputedItem(index, Number(e.target.value) || 0)}
+                            aria-invalid={packageAmountError(item) !== null}
+                            value={item.amountText ?? String(item.finalAmount)}
+                            onChange={(e) => updateComputedItem(index, e.target.value)}
                             disabled={!item.isEditable}
                             className={`w-28 border rounded-lg px-3 py-1.5 text-sm text-right focus:ring-2 focus:ring-amber-200 focus:border-amber-400 ${
                               !item.isEditable ? "bg-gray-100 text-gray-500" : ""
@@ -512,6 +545,7 @@ export function ExpenseRequestModal({
                         {item.wasOverridden && (
                           <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">MANUEL</span>
                         )}
+                        {packageAmountError(item) && <p role="alert" className="w-full text-xs text-red-600">{packageAmountError(item)}</p>}
                       </div>
                     ))}
                     {/* Önerisi hesaplanamayan kalemler: tutar alanı YOK (0 yazılmaz); karar ve metin sunucudandır */}
@@ -572,7 +606,7 @@ export function ExpenseRequestModal({
               </div>
               <div className="space-y-2">
                 {items.map((item, index) => (
-                  <div key={index} className="flex gap-2 items-start">
+                  <div key={index} className="flex flex-wrap gap-2 items-start">
                     <select
                       aria-label={`${index + 1}. kalem türü`}
                       value={item.type}
@@ -596,13 +630,15 @@ export function ExpenseRequestModal({
                       value={item.description}
                       onChange={(e) => updateItem(index, "description", e.target.value)}
                       placeholder="Açıklama"
-                      className="flex-1 border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-200 focus:border-blue-400"
+                      className="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-200 focus:border-blue-400"
                     />
                     <div className="relative">
                       <input
-                        type="number"
+                        type="text"
+                        inputMode="decimal"
                         aria-label={`${index + 1}. kalem tutarı`}
-                        value={item.amount || ""}
+                        aria-invalid={manualAmountError(item) !== null}
+                        value={item.amountText}
                         onChange={(e) => updateItem(index, "amount", e.target.value)}
                         placeholder="0"
                         className="w-24 border rounded-lg px-3 py-2 text-sm text-right focus:ring-2 focus:ring-blue-200 focus:border-blue-400"
@@ -619,6 +655,7 @@ export function ExpenseRequestModal({
                         <Trash2 className="h-4 w-4" />
                       </button>
                     )}
+                    {manualAmountError(item) && <p role="alert" className="w-full text-xs text-red-600">{manualAmountError(item)}</p>}
                   </div>
                 ))}
               </div>
@@ -629,19 +666,19 @@ export function ExpenseRequestModal({
           <div className="flex items-center justify-between py-3 px-4 bg-amber-50 rounded-lg border border-amber-200">
             <div>
               <span className="font-medium text-amber-800">Toplam Tutar</span>
-              {mode === "package" && !packageIncomplete && totalSuggested !== totalAmount && (
+              {mode === "package" && !packageIncomplete && !invalidAmount && totalSuggested !== totalAmount && (
                 <div className="text-xs text-amber-600">
                   Öneri: {totalSuggested.toLocaleString("tr-TR")} ₺
                 </div>
               )}
-              {packageIncomplete && (
+              {packageIncomplete && !invalidAmount && (
                 <div data-testid="masraf-toplam-belirli-kalemler" className="text-xs text-amber-700">
                   Tutarı belirli kalemler: {totalAmount.toLocaleString("tr-TR")} ₺ ({notCalculableLabels(incompleteSuggestion)} dahil değil)
                 </div>
               )}
             </div>
             <span className="text-lg font-bold text-amber-900">
-              {packageIncomplete ? (
+              {packageIncomplete || invalidAmount ? (
                 <span data-testid="masraf-toplam-gosterilemez">gösterilemez</span>
               ) : (
                 <>{totalAmount.toLocaleString("tr-TR")} ₺</>
@@ -699,11 +736,15 @@ export function ExpenseRequestModal({
                 <input
                   type="checkbox"
                   checked={willSend}
+                  disabled={mode === "package"}
                   onChange={(e) => setSendAfterCreate(e.target.checked)}
                   className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-sm text-gray-700">
                   Oluşturduktan sonra e-posta gönderim onayı iste
+                  {mode === "package" && (
+                    <span className="text-gray-500 text-xs block">Paket kipinde e-posta gönderimi bu pencerede henüz yapılamıyor; talep oluşturulur, e-posta gönderilmez.</span>
+                  )}
                 </span>
               </label>
             )}
@@ -781,7 +822,7 @@ export function ExpenseRequestModal({
           {(createdRequestId === null || (sendState !== null && sendState.kind !== "accepted" && (sendState.retryable || sendState.kind === 'approval')) || loading) && (
           <button
             onClick={handleSubmit}
-            disabled={loading || totalAmount <= 0 || packageIncomplete || (createdRequestId === null && !target) || (closedCaseReasonNeeded && !closedCaseReason.trim())}
+            disabled={loading || totalAmount <= 0 || packageIncomplete || invalidAmount || (createdRequestId === null && !target) || (closedCaseReasonNeeded && !closedCaseReason.trim())}
             className="px-4 py-2 text-sm bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
           >
             {loading ? (

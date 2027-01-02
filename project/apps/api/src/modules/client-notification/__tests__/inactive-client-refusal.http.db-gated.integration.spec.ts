@@ -21,6 +21,7 @@ import { ClientNotificationController } from '../client-notification.controller'
 import { ClientNotificationService } from '../client-notification.service';
 import { NotificationDispatchController } from '../notification-dispatch.controller';
 import { NotificationDispatcherService } from '../notification-dispatcher.service';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 K20 — pasif müvekkile elle ve toplu gönderim yapılmaz: ret nedeniyle görünür ve sayılır, aktif alıcı etkilenmez.
@@ -82,6 +83,8 @@ dbDescribe('F09 K20 — pasif müvekkile gönderim reddi (HTTP + PostgreSQL + ye
     passiveId = await makeClient({ displayName: 'Pasif Müvekkil', email: PASSIVE_EMAIL, isActive: false });
     passiveWithoutEmailId = await makeClient({ displayName: 'E-postasız Pasif', isActive: false });
     outsidePassiveId = await makeClient({ displayName: 'Kapsam Dışı Pasif', email: `disi-${suffix}@test.invalid`, isActive: false }, false);
+    // Soru 17-B: şablonla gönderimde kişi, müvekkilin mali izniyle davranır; ölçülen ret pasiflikten gelir.
+    await grantClientFinance(db, tenantId, actorId, activeId, passiveId);
     await db.messageTemplate.create({ data: { tenantId, code: 'K20_GENEL', name: 'Genel', category: 'CLIENT_INFO', subject: 'Konu', body: 'Metin' } });
 
     const prisma = db as unknown as PrismaService;

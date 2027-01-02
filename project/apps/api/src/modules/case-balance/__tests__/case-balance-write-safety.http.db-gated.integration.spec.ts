@@ -14,7 +14,9 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
@@ -71,11 +73,15 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
   let viewerId: string;
   let otherAdminId: string;
 
-  const newCase = async (label: string, tenant = tenantId, currency: 'TRY' | 'USD' = 'TRY') =>
+  /** Gider yalnız müvekkili bağlı dosyada yazılır (R06b A4); büronun tek sentetik müvekkili. */
+  const clientOf: Record<string, string> = {};
+
+  const newCase = async (label: string, tenant = tenantId, currency: 'TRY' | 'USD' = 'TRY', linked = true) =>
     (
       await prisma.case.create({
         data: {
           tenantId: tenant,
+          ...(linked ? { clientId: clientOf[tenant] } : {}),
           fileNumber: `CBWS-${suffix}-${label}`,
           type: 'GENERAL_EXECUTION',
           caseStatus: 'DERDEST',
@@ -119,13 +125,19 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
     // supertest sunucuyu sahiplenmez ve kapatmaz. İstekler eşzamanlı kalır; kapanış afterAll'daki app.close() ile olur.
     await app.listen(0, '127.0.0.1');
 
-    for (const t of [tenantId, otherTenantId]) await prisma.tenant.create({ data: { id: t, name: `CI CBWS ${t}`, slug: t } });
+    for (const t of [tenantId, otherTenantId]) {
+      await prisma.tenant.create({ data: { id: t, name: `CI CBWS ${t}`, slug: t } });
+      clientOf[t] = await createClient(prisma, t, `cbws-${t}`);
+    }
     const mk = async (tenant: string, role: 'ADMIN' | 'USER' | 'VIEWER', tag: string) =>
       (await prisma.user.create({ data: { tenantId: tenant, email: `${tag}-${suffix}@example.test`, name: tag, surname: 'CBWS', role } })).id;
     adminId = await mk(tenantId, 'ADMIN', 'admin');
     memberId = await mk(tenantId, 'USER', 'member');
     viewerId = await mk(tenantId, 'VIEWER', 'viewer');
     otherAdminId = await mk(otherTenantId, 'ADMIN', 'otheradmin');
+    // Soru 17-B: her kişi kendi bürosunun müvekkilinde mali izinlidir; ölçülen retler rol, kapasite ve büro sınırınındır.
+    for (const userId of [adminId, memberId, viewerId]) await grantClientFinance(prisma, tenantId, userId, clientOf[tenantId]);
+    await grantClientFinance(prisma, otherTenantId, otherAdminId, clientOf[otherTenantId]);
     // CL-R13: positive currency/read fixtures now carry the ratified capacity; ADMIN alone is not authority.
     for(const [userId,tenant,lawyerRank] of [[adminId,tenantId,'PARTNER'],[memberId,tenantId,'MANAGER'],[otherAdminId,otherTenantId,'PARTNER']] as const) await prisma.lawyer.create({data:{tenantId:tenant,userId,name:'Synthetic',surname:'Capacity',lawyerRank}});
   });
@@ -137,6 +149,8 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
       await prisma.balanceLedger.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
       await prisma.caseBalance.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
       await prisma.case.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
+      await prisma.client.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
+      await prisma.permissionGrant.deleteMany({ where: { tenantId: t } });
       await prisma.lawyer.deleteMany({where:{tenantId:t}});
       await prisma.staffMember.deleteMany({where:{tenantId:t}});
       await prisma.user.deleteMany({ where: { tenantId: t } }).catch(() => undefined);
@@ -148,10 +162,15 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
 
   describe('(1) VIEWER avans yazamaz', () => {
     it('H07: direct disposition writer reaches the real transaction/account guard and rejects USD into TRY without financial mutation', async () => {
-      const caseId = await newCase('h07-disposition');
-      await request(app.getHttpServer()).post(`/cases/${caseId}/balance/credit`).set(as(adminId)).send({ amount: 5000, currency: 'TRY', source: 'manual' }).expect(201);
+      const caseId = await newCase('h07-disposition', tenantId, 'TRY', false); // müvekkili aşağıda bağlanır
       const clientId = await createClient(prisma, tenantId, `h07-disp-${suffix}`);
       const caseClientId = await linkClient(prisma, caseId, clientId, adminId);
+      // Soru 17-B: müvekkilsiz dosyaya avans yazılamaz, müvekkil önce bağlanır. Soru 51-B: kayıtlı onayı veren mali yetki sahibidir.
+      await grantClientFinance(prisma, tenantId, adminId, clientId);
+      await proveTestIdentities(prisma, tenantId, [adminId, memberId]);
+      await appointFinanceManager(prisma, tenantId, adminId);
+      await appointSecondFinanceApprover(prisma, tenantId, memberId);
+      await request(app.getHttpServer()).post(`/cases/${caseId}/balance/credit`).set(as(adminId)).send({ amount: 5000, currency: 'TRY', source: 'manual' }).expect(201);
       const key = `h07-disp-${suffix}`;
       await addPostedPayable(prisma, { tenantId, caseId, caseClientId, userId: adminId, amount: 100, currency: 'USD', postedAt: new Date(), key });
       const collection = await prisma.collection.findFirstOrThrow({ where: { tenantId, idempotencyKey: `test:ccy:${key}` } });
@@ -161,7 +180,7 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
       // posting, authoritative Collection lock, account reads and transaction are real PostgreSQL.
       const approval = { isApproverEligible: jest.fn().mockResolvedValue(true), assertApproverExecutionAuthorityInTx: jest.fn().mockResolvedValue(undefined), markExecutionSucceeded: jest.fn() };
       const db = new Proxy(prisma, { get(target, key) {
-        if (key === 'officeApprovalRequest') return { findFirst: async () => ({ status: 'APPROVED' }) };
+        if (key === 'officeApprovalRequest') return { findFirst: async () => ({ status: 'APPROVED', approverUserId: adminId }) };
         if (key === 'collectionAllocationHold') return { findFirst: async () => null };
         const value = (target as any)[key]; return typeof value === 'function' ? value.bind(target) : value;
       } });
@@ -182,8 +201,8 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
         await prisma.collectionDispositionLine.deleteMany({ where: { dispositionId: disp.id } });
         await prisma.collectionDisposition.delete({ where: { id: disp.id } });
         await prisma.collection.delete({ where: { id: collection.id } });
-        await prisma.caseClient.delete({ where: { id: caseClientId } });
-        await prisma.client.delete({ where: { id: clientId } });
+        await prisma.permissionGrant.deleteMany({ where: { tenantId, permissionKey: { in: ['office.client_finance.manage', 'office.finance.second_approver'] } } });
+        // Avansın sahibi artık bu müvekkildir; müvekkil ve bağı ortak temizlikte silinir.
       }
     });
     it('H07: 5000 TRY avansa 100 USD kredi, debit ve typed masraf 409; kayıtlar ve bildirimler aynen kalır', async () => {
@@ -273,8 +292,8 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
         if (method === undefined || method === RequestMethod.GET) continue;
         writeRoutes.push({ method, path: Reflect.getMetadata(PATH_METADATA, handler) as string });
       }
-      // Dört POST var (kredi, düşüm, gerçekleşen masraf, FINAL R04 K2-A belgeli müvekkil ataması); tahsis / PUT / PATCH / DELETE ucu YOK.
-      expect(writeRoutes.map((r) => `${RequestMethod[r.method]} ${r.path}`).sort()).toEqual(['POST credit', 'POST debit', 'POST expense-actual', 'POST ledger/:ledgerId/owner']);
+      // Altı POST var (kredi, düşüm, gerçekleşen masraf, FINAL R04 K2-A belgeli müvekkil ataması, soru 64-A bakiye farkı ve soru 12-A mahsup ayrımı talebi); tahsis / PUT / PATCH / DELETE ucu YOK.
+      expect(writeRoutes.map((r) => `${RequestMethod[r.method]} ${r.path}`).sort()).toEqual(['POST credit', 'POST debit', 'POST difference', 'POST expense-actual', 'POST ledger/:ledgerId/offset-split', 'POST ledger/:ledgerId/owner']);
       const caseId = await newCase('v-enum');
       for (const route of writeRoutes) {
         const res = await request(app.getHttpServer())
@@ -392,6 +411,7 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
     const actor=async (role:'USER'|'ADMIN',rank?:'PARTNER'|'MANAGER'|'LAWYER',active=true)=>{
       const user=await prisma.user.create({data:{tenantId,email:randomUUID()+'@example.test',name:'Synthetic',surname:'CL-R13',role}});
       if(rank) await prisma.lawyer.create({data:{tenantId,userId:user.id,name:'Synthetic',surname:'CL-R13',lawyerRank:rank,isActive:active}});
+      await grantClientFinance(prisma,tenantId,user.id,clientOf[tenantId]);
       return user.id;
     };
     it.each([['USER',undefined,true],['ADMIN',undefined,true],['USER','LAWYER',true],['USER','PARTNER',false]] as const)('denies non-capacity/inactive actor %s/%s/%s with no financial effect',async(role,rank,active)=>{
@@ -490,9 +510,11 @@ describeWithDisposableDb('Masraf/avans bakiyesi — VIEWER yazma sınırı ve ok
         const c=await funded('conflict'),other=await funded('other'),key=randomUUID();
         await debit(c,key).expect(201);
         for(const attempt of [debit(c,key,{...command,amount:31}),debit(c,key,{...command,amount:30.01}),debit(c,key,{...command,amount:30,source:'different'}),
-          debit(c,key,{...command,amount:30,sourceId:'s-1'}),debit(c,key,{...command,amount:30,description:'farklı açıklama'}),debit(other,key),debit(c,key,undefined,memberId)]){
+          debit(c,key,{...command,amount:30,description:'farklı açıklama'}),debit(other,key),debit(c,key,undefined,memberId)]){
           const res=await attempt;expect(res.status).toBe(409);expect(res.body.code).toBe('ADVANCE_DEBIT_KEY_CONFLICT');
         }
+        // Elle kayıt numarası ekstreyi durdurur; anahtar karşılaştırmasından önce reddedilir (S10).
+        const claimed=await debit(c,key,{...command,amount:30,sourceId:'s-1'});expect([claimed.status,claimed.body.code]).toEqual([400,'ADVANCE_SOURCE_ID_UNSUPPORTED']);
         expect(await rows(c)).toEqual({balances:1,ledger:2});expect(await balanceOf(c)).toBe('70');
         expect(await rows(other)).toEqual({balances:1,ledger:1});expect(await balanceOf(other)).toBe('100');
       });

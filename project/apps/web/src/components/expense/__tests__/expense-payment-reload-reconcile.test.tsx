@@ -47,7 +47,7 @@ function fakeServer(total = 1000) {
 }
 
 const open = async () => { fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydet' })); await screen.findByLabelText('Masraf ödeme tutarı'); };
-const fill = (amount: string, date = '2031-03-09', reference = 'SENTETIK-REF-Q') => {
+const fill = (amount: string, date = '2025-03-09', reference = 'SENTETIK-REF-Q') => {
   fireEvent.change(screen.getByLabelText('Masraf ödeme tutarı'), { target: { value: amount } });
   fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: date } });
   fireEvent.change(screen.getByLabelText('Masraf ödeme referansı'), { target: { value: reference } });
@@ -177,7 +177,7 @@ describe('Ödeme ekranı — yanıt kaybı, yenileme ve işlem anahtarı', () =>
   it('deneme POST\'tan ÖNCE saklanır ve kayıtta ham tutar, tarih, referans ya da erişim bilgisi bulunmaz', async () => {
     const server = fakeServer(); server.loseNext = true; server.recordWhenLost = false;
     sessionStorage.setItem('token', 'sentetik-oturum-belirteci');
-    mount(); await open(); fill('731.45', '2031-03-09', 'SENTETIK-REF-Q'); confirm();
+    mount(); await open(); fill('731.45', '2025-03-09', 'SENTETIK-REF-Q'); confirm();
     await screen.findByRole('alert');
     // POST çağrıldığı anda kayıt zaten yazılmıştı.
     expect(server.storageAtPost).toHaveLength(1);
@@ -190,7 +190,7 @@ describe('Ödeme ekranı — yanıt kaybı, yenileme ve işlem anahtarı', () =>
     expect(stored.contentDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(stored.scopeDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(stored.baselinePaymentIds).toEqual([]);
-    for (const forbidden of ['731.45', '731,45', '73145', '2031-03-09', 'SENTETIK-REF-Q', 'BANK_TRANSFER', 'sentetik-oturum-belirteci', 'expense', 'case-a', 'actor', 'tenant']) {
+    for (const forbidden of ['731.45', '731,45', '73145', '2025-03-09', 'SENTETIK-REF-Q', 'BANK_TRANSFER', 'sentetik-oturum-belirteci', 'expense', 'case-a', 'actor', 'tenant']) {
       expect([forbidden, `${storageKey.slice('hy.expensePayment.v1.'.length)}${raw}`.includes(forbidden)]).toEqual([forbidden, false]);
     }
   });

@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CpeRequired } from '../policy-engine/decorators/cpe-required.decorator';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { AccountingJournalReversalService, AccountingJournalReversalResult } from './accounting-journal-reversal.service';
 import { ReverseAccountingJournalEntryDto } from './dto/reverse-accounting-journal-entry.dto';
 
@@ -22,6 +23,7 @@ export class AccountingJournalReversalController {
   /// - AccountingJournalReversalService.reverseEntry() -> tenant-scoped generic AccountingJournalEntry reversal writer + audit transaction.
   /// </remarks>
   @Post('entries/:entryId/reverse')
+  @ClientFinanceScoped('accountingJournalEntry', 'entryId')
   @CpeRequired(ActionCode.ACCOUNTING_JOURNAL_REVERSE)
   async reverseEntry(
     @CurrentUser('tenantId') tenantId: string,

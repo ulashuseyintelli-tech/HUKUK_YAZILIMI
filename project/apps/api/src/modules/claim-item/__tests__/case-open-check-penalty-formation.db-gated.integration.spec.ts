@@ -4,6 +4,8 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalExecutionStatus, OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { AuditService } from '../../audit/audit.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -117,8 +119,9 @@ describeWithDisposableDb('K3-L dosya açılışında çek tazminatı K3 bağlant
     tenantIds.add(tenantId);
     await prisma.tenant.create({ data: { id: tenantId, name: `CI K3L 2b ${label}`, slug: tenantId } });
     const office = await prisma.office.create({ data: { tenantId, name: `CI K3L 2b ofis ${label}` } });
+    const clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik müvekkil ${suffix}` } })).id;
     const legalCase = await prisma.case.create({
-      data: { tenantId, fileNumber: `CI-K3L-2B-${label}-${suffix}`, type: 'CHECK' },
+      data: { tenantId, fileNumber: `CI-K3L-2B-${label}-${suffix}`, clientId, type: 'CHECK' },
     });
     // B03-b: onaya giden taraflar kimliği kanıtlı kişi olmalı (kartta geçerli TCKN); numaralar üretilmiştir.
     let kisi = 0;
@@ -143,6 +146,9 @@ describeWithDisposableDb('K3-L dosya açılışında çek tazminatı K3 bağlant
       opts.openerCasePermissions === undefined ? { canEditFinance: true } : opts.openerCasePermissions,
     );
     const approver = await actor('approver', 'PARTNER', undefined);
+    // Dosyayı açan görür; onaylayan mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, opener.userId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, approver.userId, clientId);
     const kesideci = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `2b kesideci ${label}` } as never });
     const ciranta = await prisma.debtor.create({ data: { tenantId, type: 'COMPANY', name: `2b ciranta ${label}` } as never });
     const caseDebtors = [

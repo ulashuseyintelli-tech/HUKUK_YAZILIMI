@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, ConflictException, BadRequestException, 
 import { lockPeople } from "../office-lifecycle/lifecycle-locks";
 import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/client-special-category-access';
 import { PrismaService } from "@/prisma/prisma.service";
-import { addressRows } from "@/common/f03-read-fields";
+import { addressRows, limited } from "@/common/f03-read-fields";
 import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
 import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
@@ -18,6 +18,7 @@ import { describeCheckPenaltyFormationRejection } from "./check-penalty-formatio
 import {
   DEBTOR_LEDGER_BALANCE_ITEM_STATUSES,
   buildDebtorLedgerBalances,
+  withholdUnverifiedAllocation,
   type DebtorLedgerItemRow,
 } from "./debtor-ledger-balance";
 import { OfficeApprovalService } from "../office-approval/office-approval.service";
@@ -100,6 +101,7 @@ import { InterestEngineService } from "../interest-engine/interest-engine.servic
 import { CaseBalanceService } from "../interest-engine/orchestration/case-balance.service";
 import type { CaseBalanceResult } from "../interest-engine/orchestration/case-balance.service";
 import { initialAddressSelection, withCaseDebtorAddressFields } from "../debtor/address-verification-basis";
+import { ADDRESS_ORIGIN_SELECT, AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "../debtor/foreign-address-selection";
 import { toCaseBalanceDisplay } from "../interest-engine/orchestration/case-balance-display";
 import { claimedInterestAmount } from "../interest-engine/assembler/claim-bucket-assembler";
 import { INTEREST_CLAIM_ITEM_TYPES } from "../interest-engine/classification/claim-item-classifier";
@@ -119,8 +121,12 @@ import { isTaskViewScopeEnabled, TASK_VIEW_ALL_KEY, taskViewWhereFor } from "../
 import { WorkScopePermissionService } from "../work-scope-permission/work-scope-permission.service";
 import { isCaseViewScopeEnabled } from "./case-view-scope";
 import { CaseViewScopeService, embeddedExpenseScope, requireCaseViewScope } from "./case-view-scope.service";
-import { caseExpenseTotalsHidden } from "../client-settlement/expense-visibility";
+import { caseRecoveryHidden, hideCaseRecovery, isDemandedClaim, RECOVERY_HIDDEN, RECOVERY_LIFECYCLE_ACTIONS } from "../work-scope-permission/case-recovery-scope";
+import { assertClientFinanceVisible, financeVisibleCaseIds, isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
+import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-finance-approver";
+import { assertCaseRecordRemovable, assertPermanentDeleteAllowedFor, CASE_DELETE_RESTRICTED_RELATION, caseHasFinancialMovement } from "./case-permanent-delete";
 import { assertNoPendingFinancialClose, auditPendingFinancialCloseRefusal, lockCaseStatus } from "../case-status/pending-financial-close";
+import { assertLegacyCloseAllowed } from "../case-status/case-close-interest-gate";
 import { ExpenseRequestService } from "../expense-request/expense-request.service";
 import { loadExpenseTargetStatus, EXPENSE_TARGET_MISSING, EXPENSE_TARGET_REQUIRED } from '../expense-request/expense-target';
 import type { ExpenseSendApprovalOutcome } from '../client-notification/expense-send-approval.service';
@@ -146,7 +152,7 @@ import {
 } from "../collection/collection-allocation-hold";
 import type { ReceiptAuthorizationBasis } from "../collection/receipt-object-scope-authorization.service";
 import { loadCaseLiabilityContext } from "../claim-liability/claim-liability.reader";
-import { buildClaimLiabilityState } from "../claim-liability/claim-liability.read-model";
+import { buildClaimLiabilityState, withholdUnverifiedClaimLiability } from "../claim-liability/claim-liability.read-model";
 import { isClaimLiabilitySelectionEnabled } from "../claim-liability/claim-liability.flag";
 import { CaseOpeningClaimRequestsService, type OpeningClaimRequestsOutcome } from "./case-opening-claim-requests.service";
 import { rebindOpeningClaimPlan, type OpeningClaimPlan } from "./opening-claim-requests";
@@ -171,7 +177,7 @@ import { buildClientMutationActor, ClientService, type ClientMutationActorContex
 import { LawyerService } from "../lawyer/lawyer.service";
 import { assertOfficeWriteRole } from "../office-approval/office-write-role.policy";
 import { DebtorService } from "../debtor/debtor.service";
-import { assertHiddenDebtorsIdentified, CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, debtorIdsOutsideViewScope, resolveIdentityReferences } from "../debtor/debtor-case-binding";
+import { assertDebtorsInViewScope, DEBTOR_REVIEW_REQUIRED, debtorIdsOutsideViewScope, debtorReviewRequired, resolveIdentityReferences } from "../debtor/debtor-case-binding";
 import { lockDebtorIdentitiesInTx } from "../debtor/debtor-identity";
 import { DebtorType } from "@prisma/client";
 import { ClaimItemWriterRouterService } from "../claim-item/claim-item-writer-router.service";
@@ -230,7 +236,8 @@ type CalculationSummaryCanonicalShadowMatchStatus =
 
 type CalculationSummaryCanonicalShadowErrorCode =
   | "CASE_BALANCE_SERVICE_UNAVAILABLE"
-  | "CANONICAL_SHADOW_COMPUTE_FAILED";
+  | "CANONICAL_SHADOW_COMPUTE_FAILED"
+  | "COLLECTION_SPLIT_UNVERIFIED";
 
 type CalculationSummaryCanonicalShadowAlignmentStatus =
   | "SCOPE_MISMATCH"
@@ -287,7 +294,7 @@ type CalculationSummaryCanonicalShadowPaymentSourceParityReason =
 type CalculationSummaryCanonicalShadowScopeComparison = {
   legacyField: CalculationSummaryCanonicalShadowLegacyField;
   canonicalScope: CalculationSummaryCanonicalShadowCanonicalScope;
-  legacyValue: number;
+  legacyValue: number | null;
   canonicalValue: number | null;
   delta: number | null;
   deltaPercent: number | null;
@@ -317,7 +324,7 @@ type CalculationSummaryCanonicalShadow = {
   legacyToplamBorc: number;
   legacySonBorc: number;
   legacyToplamTahsilat: number;
-  legacyKalanBorc: number;
+  legacyKalanBorc: number | null;
   legacyTahsilHarci: number;
   legacyIcraMasraflari: number;
   legacyVekaletUcreti: number;
@@ -357,7 +364,7 @@ type CalculationSummaryCanonicalShadow = {
 
 type CalculationSummaryCanonicalBalanceResolution =
   | { status: "OK"; balance: CaseBalanceResult }
-  | { status: "UNAVAILABLE"; errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE" }
+  | { status: "UNAVAILABLE"; errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE" | "COLLECTION_SPLIT_UNVERIFIED" }
   | { status: "ERROR"; errorCode: "CANONICAL_SHADOW_COMPUTE_FAILED" };
 
 const CANONICAL_SHADOW_MATCH_EPSILON = 0.01;
@@ -422,7 +429,7 @@ function buildCanonicalShadowScopeComparisonMatrix(
   legacy: {
     legacyToplamBorc: number;
     legacySonBorc: number;
-    legacyKalanBorc: number;
+    legacyKalanBorc: number | null;
   },
   canonical: {
     canonicalClaimOnlyTotal: number | null;
@@ -432,7 +439,7 @@ function buildCanonicalShadowScopeComparisonMatrix(
 ): CalculationSummaryCanonicalShadowScopeComparison[] {
   const legacyFields: Array<{
     legacyField: CalculationSummaryCanonicalShadowLegacyField;
-    legacyValue: number;
+    legacyValue: number | null;
   }> = [
     { legacyField: "toplamBorc", legacyValue: legacy.legacyToplamBorc },
     { legacyField: "sonBorc", legacyValue: legacy.legacySonBorc },
@@ -453,9 +460,9 @@ function buildCanonicalShadowScopeComparisonMatrix(
 
   return legacyFields.flatMap(({ legacyField, legacyValue }) =>
     canonicalScopes.map(({ canonicalScope, canonicalValue }) => {
-      const delta = canonicalValue != null ? round2(canonicalValue - legacyValue) : null;
+      const delta = canonicalValue != null && legacyValue != null ? round2(canonicalValue - legacyValue) : null;
       const deltaPercent =
-        delta != null && legacyValue !== 0 ? round2((delta / legacyValue) * 100) : null;
+        delta != null && legacyValue ? round2((delta / legacyValue) * 100) : null;
 
       return {
         legacyField,
@@ -674,6 +681,9 @@ function buildDosyaFaizTuru(interestType: unknown, metadata: unknown): {
       : null,
   };
 }
+
+/** Mali hareketi olan dosyada kalem silmenin yerine geçen yol (soru 68). */
+const DUE_DELETE_INSTEAD = "Kalem yanlışsa düzeltin; istenmeyecekse alacak kalemini iptal edin.";
 
 @Injectable()
 export class CaseService {
@@ -1135,7 +1145,11 @@ export class CaseService {
     // DEĞİLDİR — bu yol kullanıcı tarafından dolaylı tetiklenir. Actor bağlamı zorunlu.
     clientMutationActor: ClientMutationActorContext,
     txCtx?: PartyWriteTxContext,
+    visibleCase?: Prisma.CaseWhereInput,
   ): Promise<void> {
+    // R06b S2: adsız alacaklı ilk yazmadan önce reddedilir. Tek kelimelik ad geçerlidir (POST /clients'taki ad ve soyad şartı burada yok).
+    if (dto.creditors?.some((creditor) => !creditor.id && !creditor.name?.trim())) throw new BadRequestException("Alacaklının adı zorunludur");
+
     // 0) AK-1a + AK-2 (owner GO 2026-09-10): avukat tarafının YETKİ reddi İLK kalıcı yazmadan ÖNCE verilir
     //    (fail-fast); önceden müvekkil yazılıp sonraki adımda avukat 403'ü dönebiliyordu.
     //    Transaction refactor'ı DEĞİLDİR: yalnız yetki kararı öne alınır, create kendi kontrollerini yine uygular.
@@ -1218,6 +1232,7 @@ export class CaseService {
       // Aynı kimlikleri ters sırayla taşıyan iki açılış birbirini beklemesin: kimlik kilitleri baştan, sabit sırayla alınır.
       const inlineIdentities = dto.debtors.filter((d) => !d.id && d.name && d.identityNo).map((d) => d.identityNo);
       if (txCtx && inlineIdentities.length) await lockDebtorIdentitiesInTx(txCtx.tx, tenantId, inlineIdentities);
+      const resolvedHere = new Set<string>(); // bu istekte çözülen borçlular: ikinci kez çıkan satır yinelemedir, görünmeyen kayıt değil
       for (const d of dto.debtors) {
         if (d.id || !d.name) continue;
         const isCompany = d.type === "COMPANY";
@@ -1240,7 +1255,17 @@ export class CaseService {
         } catch (e: any) {
           const body = e?.response ?? e;
           if (body?.code === "DUPLICATE_IDENTITY" && body?.existingDebtor?.id) {
-            d.id = body.existingDebtor.id; // kimlik eşleşmesi → mevcut reuse
+            const existingId: string = body.existingDebtor.id;
+            if (resolvedHere.has(existingId)) throw new ConflictException("Aynı borçlu listede birden çok kez yer alıyor; dosya açılmadı.");
+            const actorUserId = clientMutationActor?.userId || undefined;
+            // R06b S25: aktöre görünmeyen kayıt kimlik numarasıyla bağlanmaz; nötr ret, ayrıntı yalnız denetim izinde.
+            if ((await debtorIdsOutsideViewScope(txCtx?.tx ?? this.prisma, tenantId, actorUserId, [existingId], visibleCase)).length) {
+              await this.auditService.log({
+                tenantId, action: DEBTOR_REVIEW_REQUIRED, entityType: "DEBTOR", entityId: existingId, userId: actorUserId, metadata: { operation: "CASE_OPENING" },
+              });
+              throw debtorReviewRequired();
+            }
+            d.id = existingId; // kimlik eşleşmesi → mevcut reuse
           } else if (body?.code === "SIMILAR_NAME_REVIEW") {
             const forced: any = await this.debtorService.create(tenantId, { ...mapped, forceCreate: true }, undefined, txCtx);
             d.id = forced.id;
@@ -1248,6 +1273,7 @@ export class CaseService {
             throw e;
           }
         }
+        if (d.id) resolvedHere.add(d.id);
       }
     }
   }
@@ -1285,14 +1311,15 @@ export class CaseService {
   /// - CaseService.create() → POST /cases (transaction öncesi mevcut borçlu/adres ownership guard)
   /// </remarks>
   private async validateDebtorOwnershipBeforeCreate(
-    tenantId: string, dto: CreateCaseDto, visibleCase?: Prisma.CaseWhereInput,
+    tenantId: string, dto: CreateCaseDto, visibleCase?: Prisma.CaseWhereInput, actorUserId?: string,
   ): Promise<void> {
     const caseDebtorLinks = (dto.caseDebtors || [])
       .filter((caseDebtor) => !!caseDebtor.debtorId)
       .map((caseDebtor) => ({
         debtorId: caseDebtor.debtorId,
-        identityNo: caseDebtor.identityNo,
         selectedAddressId: caseDebtor.selectedAddressId,
+        addressReason: caseDebtor.addressReason,
+        addressBasis: caseDebtor.addressBasis,
       }));
 
     const legacyDebtorLinks = !dto.caseDebtors?.length
@@ -1300,7 +1327,6 @@ export class CaseService {
           .filter((debtor) => !!debtor.id)
           .map((debtor) => ({
             debtorId: debtor.id!,
-            identityNo: debtor.identityNo,
             selectedAddressId: undefined,
           }))
       : [];
@@ -1319,7 +1345,7 @@ export class CaseService {
     if (missingDebtorId) {
       throw new NotFoundException("Borçlu bulunamadı");
     }
-    await assertHiddenDebtorsIdentified(this.prisma, tenantId, debtorLinks, visibleCase); // FINAL R04 8-A
+    await assertDebtorsInViewScope(this.prisma, tenantId, actorUserId, debtorIds, visibleCase); // R06b S25
 
     const addressLinks = debtorLinks.filter((link) => !!link.selectedAddressId);
     if (addressLinks.length === 0) return;
@@ -1327,14 +1353,16 @@ export class CaseService {
     const selectedAddressIds = Array.from(new Set(addressLinks.map((link) => link.selectedAddressId!)));
     const addresses = await this.prisma.debtorAddress.findMany({
       where: { id: { in: selectedAddressIds } },
-      select: { id: true, debtorId: true },
+      select: { id: true, debtorId: true, ...ADDRESS_ORIGIN_SELECT },
     });
-    const addressOwnerById = new Map(addresses.map((address) => [address.id, address.debtorId]));
+    const addressById = new Map(addresses.map((address) => [address.id, address]));
 
     for (const link of addressLinks) {
-      if (addressOwnerById.get(link.selectedAddressId!) !== link.debtorId) {
+      const address = addressById.get(link.selectedAddressId!);
+      if (address?.debtorId !== link.debtorId) {
         throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
       }
+      justifyForeignAddress(address, link as AddressJustificationInput); // R06b S21 K6: hiçbir kayıt yazılmadan reddedilir; işlemde yeniden denetlenip kayda geçer
     }
   }
 
@@ -1730,11 +1758,11 @@ export class CaseService {
                   identityNo: true,
                   phone: true,
                   email: true,
-                  addresses: true,
+                  addresses: !limited, // R06b S26: kısıtlı profilde dosya listesi adres taşımaz
                 } 
               },
               selectedAddress: {
-                select: { id: true, street: true, city: true }
+                select: { id: true, street: !limited, city: !limited }
               }
             },
           },
@@ -1750,7 +1778,7 @@ export class CaseService {
             where: { action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'TAHSILAT', 'STATUS_CHANGE'] } },
             orderBy: { createdAt: 'desc' },
             take: 1,
-            select: { createdAt: true },
+            select: { createdAt: true, action: true },
           },
           collections: {
             orderBy: { date: 'desc' },
@@ -1776,12 +1804,20 @@ export class CaseService {
     const now = new Date();
     // FINAL R01 D05-4: vekâlet durumu bütün alacaklı müvekkillerden, liste için tek sorguyla okunur.
     const hasValidPoa = await loadCasePoaCoverage(this.prisma, tenantId, cases, now);
+    // Soru 61 (A): tahsil edilen tutar, son tahsilat günü ve tahsilat oranından hesaplanan risk puanı müvekkil mali izni ister.
+    const financeVisible = await financeVisibleCaseIds(this.prisma, tenantId, actorUserId, cases.map((c) => c.id));
     // B02-EK-5: masraf ölçüsü müvekkilin dosyalarıyla ortaktır (iptal hariç; tahsil edilen = kayıtlı ödemeler).
-    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope);
+    const expenseSummaryOf = await loadCaseExpenseSummaries(this.prisma, tenantId, cases, expenseScope, financeVisible);
     const casesWithExtras = await Promise.all(
       cases.map(async (c) => {
-        // Son işlem tarihi
-        const lastActionDate = c.lifecycleEvents?.[0]?.createdAt || null;
+        const recoveryHidden = !financeVisible.has(c.id);
+        // Son işlem tarihi (izinsiz dosyada son işlem tahsilatsa ondan önceki işlem)
+        const lastEvent = recoveryHidden && RECOVERY_LIFECYCLE_ACTIONS.includes(c.lifecycleEvents?.[0]?.action)
+          ? await this.prisma.caseLifecycle.findFirst({
+              where: { caseId: c.id, action: { in: ['ICRA_ISLEMI', 'TEBLIGAT', 'HACIZ', 'STATUS_CHANGE'] } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true },
+            })
+          : c.lifecycleEvents?.[0];
+        const lastActionDate = lastEvent?.createdAt || null;
         
         // Son tahsilat tarihi
         const lastCollectionDate = c.collections?.[0]?.date || null;
@@ -1836,6 +1872,7 @@ export class CaseService {
           // Finansal özet
           totalClaim,
           totalCollected,
+          ...(recoveryHidden ? { totalCollected: null, lastCollectionDate: null, riskScore: null, ...RECOVERY_HIDDEN } : {}),
           // totalExpense, expenseCollected, expenseTotals (null → bkz. CaseExpenseSummary)
           ...expenseSummaryOf(c),
           // Masraf talebi durumu (kapsamdaki son talep)
@@ -1900,8 +1937,10 @@ export class CaseService {
       const resolvedAddress = addressByClient.get(client.id);
       return resolvedAddress ? { ...presentInternalClient(client, "CONTACT_DETAIL"), resolvedAddress } : { resolvedAddress: { line: null, source: "none" as const } };
     };
+    const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, id);
     return {
       ...caseItem,
+      ...(recoveryHidden ? hideCaseRecovery(caseItem) : {}),
       // F09 K16: "Müvekkile göster / gizle" düğmesi yalnız bu değer true iken görünür; yazma ucu yetkiyi yeniden denetler.
       canChangeClientVisibility: await canChangeCaseClientVisibility(this.prisma, tenantId, id, actorUserId),
       clientId: caseItem.clientId && addressByClient.has(caseItem.clientId) ? caseItem.clientId : null,
@@ -2934,14 +2973,14 @@ export class CaseService {
       // resolve SONRASI doğrulama yapmanın güvenlik katkısı yoktur. Guard'ı ÖNE almak ayrıca eski
       // sıradaki orphan'ı da kapatır: cross-tenant borçlu 404'ü artık taraf satırları yaratılmadan verilir.
       const visibleCase = await requireCaseViewScope(this.caseViewScopeService)?.caseRowFilter(tenantId, userId);
-      // FINAL R04 8-A: görünmeyen kayıtlı borçluya kimlik numarasıyla yapılan başvurular burada borçlu kimliğine çevrilir. Önizleme özetleri
+      // FINAL R04 8-A: kimlik numarasıyla yapılan başvurular burada, aktörün gördüğü borçlunun kimliğine çevrilir. Önizleme özetleri
       // yukarıda, kullanıcıya gösterilen girdiyle (başvurularla) doğrulandı; çek önizlemesi için ters eşleme saklanır.
-      const debtorIdByRef = await resolveIdentityReferences(this.prisma, tenantId, dto.caseDebtors ?? [], visibleCase);
+      const debtorIdByRef = await resolveIdentityReferences(this.prisma, tenantId, userId, dto.caseDebtors ?? [], visibleCase);
       if (debtorIdByRef.size > 0) {
         dto = this.bindIdentityReferences(dto, debtorIdByRef);
         openingClaimPlan = openingClaimPlan && rebindOpeningClaimPlan(openingClaimPlan, debtorIdByRef);
       }
-      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto, visibleCase);
+      await this.validateDebtorOwnershipBeforeCreate(tenantId, dto, visibleCase, userId);
 
       // K3-L Faz 2b: lehine aval bilgisi tutarlılığı — hiçbir yazmadan ÖNCE hızlı red
       assertAvalBeneficiariesConsistent(dto.caseDebtors ?? []);
@@ -2959,7 +2998,7 @@ export class CaseService {
         // tx içinde duplicate guard bypass'lı tx.client/lawyer/debtor.create kalmaz.
         // ADIM 0 (AK-1a VIEWER + AK-2 ayrıcalık) yetki reddi İLK kalıcı yazmadan ÖNCE verilir ve
         // transaction'ın en başında olduğu için hiçbir satır yazılmaz (403 → boş rollback).
-        await this.resolveInlinePartiesInTx(tenantId, dto, clientMutationActor, partyTxCtx);
+        await this.resolveInlinePartiesInTx(tenantId, dto, clientMutationActor, partyTxCtx, visibleCase);
 
         // Satır içinde eşleşen avukat da artık kimliğiyle biliniyor. Case yazılmadan önce
         // seçili ve varsayılan adayları birlikte sabitle. Sonradan eklenen varsayılan kilitli değildir.
@@ -3173,24 +3212,16 @@ export class CaseService {
           }
         }
 
-        // FINAL R04 8-A: kapsam dışındaki kayıtlı borçlu (kimlik numarası bilinerek) bu dosyaya bağlanıyorsa iz kalır; bağ yazılmadan
-        // ÖNCE ölçülür, çünkü bağdan sonra borçlu bu dosya üzerinden görünür olur.
-        const boundOutsideScope = await debtorIdsOutsideViewScope(tx, tenantId, [...new Set(
-          (dto.caseDebtors?.length ? dto.caseDebtors.map((d) => d.debtorId) : (dto.debtors ?? []).map((d) => d.id)).filter((id): id is string => !!id),
-        )], visibleCase);
-        if (boundOutsideScope.length) {
-          await this.auditService.logInTransaction(tx, {
-            tenantId, action: CASE_DEBTOR_BOUND_OUTSIDE_VIEW_SCOPE, entityType: 'CASE', entityId: newCase.id, userId,
-            metadata: { debtorIds: boundOutsideScope },
-          });
-        }
+        // R06b S25: işlem öncesi denetimden sonra görünürlük değişmiş olabilir; bağ yazılmadan ÖNCE yinelenir (bağdan sonra borçlu bu
+        // dosya üzerinden görünür olur). Satır içi borçluda aynı denetim resolveInlinePartiesInTx'tedir.
+        if (dto.caseDebtors?.length) await assertDebtorsInViewScope(tx, tenantId, userId, dto.caseDebtors.map((d) => d.debtorId), visibleCase);
 
         // 5. Borçluları - Yeni CaseDebtor formatı (öncelikli)
         if (dto.caseDebtors && dto.caseDebtors.length > 0) {
           for (const caseDebtorDto of dto.caseDebtors) {
             // Adres seçilmediyse sunucu seçer; başkasının ya da elverişsiz adres varsayılan olmaz (ADR-3)
             const addresses = caseDebtorDto.selectedAddressId ? [] : await tx.debtorAddress.findMany({ where: { debtorId: caseDebtorDto.debtorId } });
-            await tx.caseDebtor.create({
+            const createdCaseDebtor = await tx.caseDebtor.create({
               data: {
                 caseId: newCase.id,
                 debtorId: caseDebtorDto.debtorId,
@@ -3206,6 +3237,11 @@ export class CaseService {
                 caseNote: caseDebtorDto.caseNote,
               } as any,
             });
+            if (caseDebtorDto.selectedAddressId) {
+              const address = await tx.debtorAddress.findUnique({ where: { id: caseDebtorDto.selectedAddressId }, select: { id: true, ...ADDRESS_ORIGIN_SELECT } });
+              const foreign = justifyForeignAddress(address, caseDebtorDto);
+              if (foreign) await this.auditService.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", createdCaseDebtor.id, userId, foreign));
+            }
           }
         }
         // Eski format (geriye uyumluluk) - sadece caseDebtors yoksa kullan
@@ -3794,8 +3830,10 @@ export class CaseService {
     const updated = await (statusChanges
       ? auditPendingFinancialCloseRefusal(this.auditService, { tenantId, caseId: id, actorUserId: userId, refusedStatus: data.status }, () =>
           this.prisma.$transaction(async (tx) => {
-            await lockCaseStatus(tx, tenantId, id);
+            const locked = await lockCaseStatus(tx, tenantId, id);
             await assertNoPendingFinancialClose(tx, tenantId, id);
+            // Soru 19-A: işlemiş faizi yazılmamış dosya bu eski alandan onaysız kapatılmaz.
+            await assertLegacyCloseAllowed(tx, this.canonicalCaseBalance, { tenantId, caseId: id, actorUserId: userId, status: data.status, currentCaseStatus: locked.caseStatus });
             return write(tx);
           }),
         )
@@ -3820,7 +3858,12 @@ export class CaseService {
       description: `Takip güncellendi: ${updated?.fileNumber}`,
     });
 
-    return updated;
+    return this.withoutRiskScore(tenantId, userId, updated);
+  }
+
+  /** Soru 61 (A): risk puanı tahsilat oranından hesaplanır; dosyayı güncelleyen izinsiz kişiye yanıtta dönmez. */
+  private async withoutRiskScore<T extends { id: string } | null>(tenantId: string, actorUserId: string | undefined, row: T): Promise<T> {
+    return row && (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, row.id)) ? { ...row, riskScore: null, ...RECOVERY_HIDDEN } : row;
   }
 
   /**
@@ -3832,10 +3875,13 @@ export class CaseService {
    * Mevcut 4 finansal sayaç (CBND-4) AYNEN korunur; hata kodu geriye-uyumluluk için değişmedi.
    */
   private async assertNoCaseFootprint(db: Prisma.TransactionClient, tenantId: string, caseId: string, actorUserId: string): Promise<void> {
+    // Soru 68 (B): izin HER ŞEYDEN önce; eksikse ret hareketten bağımsız ve aynıdır (kayıt sayılmaz).
+    // Masraf görünüm kapsamı (Y-78) da aynı kapıdadır. Dönen `view`, hangi mali kaydın adının ve adedinin yazılabileceğidir.
+    const view = await assertPermanentDeleteAllowedFor(db, tenantId, actorUserId, caseId);
     const [
       collectionCount, offsetCount, payoutCount, manualReversalCount,
       ledgerEntryCount, claimItemCount, dueCount, tebligatCount, expenseRequestCount,
-      taskCount, decisionLogCount, timelineEntryCount, documentCount,
+      taskCount, decisionLogCount, timelineEntryCount, documentCount, unownedExpenseCount, hasMovement,
     ] = await Promise.all([
       db.collection.count({ where: { tenantId, caseId } }),
       db.clientOffset.count({ where: { tenantId, OR: [{ payableCaseId: caseId }, { expenseCaseId: caseId }] } }),
@@ -3852,36 +3898,42 @@ export class CaseService {
       db.decisionLog.count({ where: { caseId } }),
       db.icrabotTimelineEntry.count({ where: { caseId } }),
       db.caseDocument.count({ where: { caseId } }),
+      // Sahibi bekleyen gider (soru 14-A). Kısıtlı rol bu tabloyu okuyamaz; orada silmeyi veritabanı bağı durdurur.
+      limited ? 0 : db.unownedExpense.count({ where: { tenantId, caseId } }),
+      // Yukarıdaki sayaçlarda olmayan hareketler: avans defteri, yevmiye, eşleşmiş banka hareketi, ekstre satırı, haciz masrafı ödemesi.
+      caseHasFinancialMovement(db, tenantId, caseId),
     ]);
 
     const blockers: string[] = [];
-    if (collectionCount > 0) blockers.push(`${collectionCount} tahsilat (Collection)`);
-    if (offsetCount > 0) blockers.push(`${offsetCount} mahsup (ClientOffset)`);
-    if (payoutCount > 0) blockers.push(`${payoutCount} müvekkil ödemesi (ClientPayout)`);
-    if (manualReversalCount > 0) blockers.push(`${manualReversalCount} manuel reversal kaydı (ClientPayoutManualReversal)`);
-    if (ledgerEntryCount > 0) blockers.push(`${ledgerEntryCount} defter kaydı (LedgerEntry)`);
-    if (claimItemCount > 0) blockers.push(`${claimItemCount} alacak kalemi (ClaimItem)`);
-    if (dueCount > 0) blockers.push(`${dueCount} vade kaydı (Due)`);
-    if (tebligatCount > 0) blockers.push(`${tebligatCount} tebligat (Tebligat)`);
-    if (expenseRequestCount > 0) {
-      // Y-78: ret aynı; bütün masrafları göremeyen kişiye adet yazılmaz.
-      blockers.push(
-        (await caseExpenseTotalsHidden(this.prisma, this.caseViewScopeService, tenantId, actorUserId, caseId))
-          ? 'masraf talebi (ExpenseRequest; adedi masraf görme yetkiniz olmadığı için gösterilmiyor)'
-          : `${expenseRequestCount} masraf talebi (ExpenseRequest)`,
-      );
+    const add = (visible: boolean, count: number, label: string) => { if (visible && count > 0) blockers.push(`${count} ${label}`); };
+    const financeSeen = view !== 'NONE';
+    add(financeSeen, collectionCount, 'tahsilat');
+    add(financeSeen, offsetCount, 'mahsup');
+    add(financeSeen, payoutCount, 'müvekkile ödeme');
+    add(financeSeen, manualReversalCount, 'elle yapılmış ters kayıt');
+    add(financeSeen, ledgerEntryCount, 'defter kaydı');
+    add(true, claimItemCount, 'alacak kalemi');
+    add(true, dueCount, 'vade kaydı');
+    add(true, tebligatCount, 'tebligat');
+    add(financeSeen, expenseRequestCount, 'masraf talebi');
+    add(view === 'OFFICE', unownedExpenseCount, 'sahibi bekleyen gider'); // soru 14-A
+    add(true, taskCount, 'görev');
+    add(true, decisionLogCount, 'karar kaydı');
+    add(true, timelineEntryCount, 'olay kaydı');
+    add(true, documentCount, 'belge');
+    if (financeSeen && hasMovement && !collectionCount && !offsetCount && !payoutCount && !manualReversalCount && !ledgerEntryCount
+      && (view === 'OFFICE' ? !unownedExpenseCount : await caseHasFinancialMovement(db, tenantId, caseId, 'UNOWNED'))) {
+      blockers.push('mali hareket (avans, ödeme, yevmiye ya da banka eşleşmesi)');
     }
-    if (taskCount > 0) blockers.push(`${taskCount} görev (Task)`);
-    if (decisionLogCount > 0) blockers.push(`${decisionLogCount} karar kaydı (DecisionLog)`);
-    if (timelineEntryCount > 0) blockers.push(`${timelineEntryCount} olay kaydı (IcrabotTimelineEntry)`);
-    if (documentCount > 0) blockers.push(`${documentCount} belge (CaseDocument)`);
 
     if (blockers.length > 0) {
       throw new ConflictException({
         code: 'CASE_DELETE_FINANCIAL_ACTIVITY',
-        message: `Dosya silinemez: hukuki/finansal geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.`,
+        message: `Dosya silinemez: hukuki ya da mali geçmişi var (${blockers.join(', ')}). İz taşıyan dosyalar kalıcı silinemez; dosyayı kapatın ya da arşivleyin; hatalı mali kaydı geçersiz işaretleyin ya da ters kayıtla düzeltin.`,
       });
     }
+    // Tek engel kişinin göremediği mali kayıtsa ret onu söylemez: mali olmayan korumalı bağın yanıtıyla aynıdır.
+    if (hasMovement || (!financeSeen && expenseRequestCount > 0)) throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
   }
 
   async delete(tenantId: string, id: string, userId: string) {
@@ -3921,11 +3973,7 @@ export class CaseService {
       // ClientApprovalRequest, intake modelleri vb.) ham Prisma P2003 olarak patlıyordu —
       // kontrollü 409'a çevrilir (davranış yalnız güvenli yönde daralır, silme zaten olmuyordu).
       if (error?.code === 'P2003') {
-        throw new ConflictException({
-          code: 'CASE_DELETE_RESTRICTED_RELATION',
-          message:
-            'Dosya silinemez: dosyaya bağlı korumalı kayıtlar var (ör. müvekkil ekstresi/onay talebi/intake kaydı). İz taşıyan dosyalar kalıcı silinemez; kapatma veya arşivleme kullanın.',
-        });
+        throw new ConflictException(CASE_DELETE_RESTRICTED_RELATION);
       }
       throw error;
     }
@@ -4063,6 +4111,7 @@ export class CaseService {
       // F08 K13: bu dal da HTTP yanıtıdır; müvekkil kimliği ve IBAN dosya ayrıntısındaki kuralla maskelenir.
       return {
         ...existing,
+        ...((await caseRecoveryHidden(this.prisma, tenantId, actor?.userId, id)) ? hideCaseRecovery(existing) : {}),
         client: existing.client ? presentInternalClient(existing.client, "CONTACT_DETAIL") : existing.client,
         caseClients: existing.caseClients?.map((row) => ({ ...row, client: presentInternalClient(row.client, "CONTACT_DETAIL") })),
       };
@@ -4078,7 +4127,12 @@ export class CaseService {
       Object.assign(data, await this.executionOfficeUyapFields(tenantId, data.executionOfficeId));
     }
 
-    if (data.showToClient !== undefined) return this.patchClientVisibility(tenantId, id, data, actor?.userId);
+    // Soru 19-A: arşive kaldırma da dosyayı kapalı sayar; işlemiş faizi yazılmamış dosya önce onaylı kapanıştan geçer.
+    if (data.isArchived === true && !(existing as any).isArchived) {
+      await assertLegacyCloseAllowed(this.prisma, this.canonicalCaseBalance, { tenantId, caseId: id, actorUserId: actor?.userId, status: "ARCHIVED", currentCaseStatus: String((existing as any).caseStatus) });
+    }
+
+    if (data.showToClient !== undefined) return this.withoutRiskScore(tenantId, actor?.userId, await this.patchClientVisibility(tenantId, id, data, actor?.userId));
 
     const updated = await writeCaseInOrder(this.prisma, [id], this.prisma.case.update({
       where: { id },
@@ -4101,7 +4155,7 @@ export class CaseService {
       newValues: data,
     });
 
-    return updated;
+    return this.withoutRiskScore(tenantId, actor?.userId, updated);
   }
 
   /**
@@ -4397,15 +4451,17 @@ export class CaseService {
 
   // ==================== DOSYA ZAMAN ÇİZELGESİ ====================
 
-  async getTimeline(tenantId: string, caseId: string) {
+  async getTimeline(tenantId: string, caseId: string, actorUserId?: string) {
     // Dosyanın bu tenant'a ait olduğunu kontrol et
     const caseExists = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
     });
     if (!caseExists) throw new NotFoundException("Dosya bulunamadı");
 
+    // Soru 61 (A): tahsilat hareketi izinsiz kişinin zaman çizelgesinde yer almaz.
+    const recoveryHidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
     const events = await this.prisma.caseLifecycle.findMany({
-      where: { caseId },
+      where: { caseId, ...(recoveryHidden ? { action: { notIn: RECOVERY_LIFECYCLE_ACTIONS } } : {}) },
       orderBy: { createdAt: "desc" },
     });
 
@@ -5488,6 +5544,10 @@ export class CaseService {
         normalizedInterest: normalizedInterest.persisted,
       });
       const claimItemTouched = claimItem !== null && Object.keys(plan.claimItemPatch).length > 0;
+      // Soru 61 (A): kaleme ulaşan değişiklik "tahsil edildi" kalemde reddedilir; ret farkı tahsilatı ele vermesin diye izin önce aranır.
+      if (!approved && claimItem && isDemandedClaim(claimItem.status) && (plan.highImpactFields.length > 0 || claimItemTouched)) {
+        await assertClientFinanceVisible(tx, tenantId, actorUserId, { cases: { id: caseId } });
+      }
       if (claimItem && claimItem.status !== "ACTIVE" && (plan.highImpactFields.length > 0 || claimItemTouched)) {
         // Kapalı (iptal / feragat / tahsil) kalem kalem ucundan da değiştirilemez: "onaya gönder" yönlendirmesi
         // yanıltıcı olurdu. Kaleme ulaşacak her Due değişikliği (yüksek ya da düşük etkili) yazımdan önce reddedilir.
@@ -5525,8 +5585,8 @@ export class CaseService {
           dueDate: data.dueDate ? new Date(data.dueDate) : undefined,
           currency: data.currency,
           ...normalizedInterest.persisted,
-          interestStartDate: data.interestStartDate ? new Date(data.interestStartDate) : undefined,
-          interestEndDate: data.interestEndDate ? new Date(data.interestEndDate) : undefined,
+          interestStartDate: normalizedInterest.clearsInterestDates ? null : data.interestStartDate ? new Date(data.interestStartDate) : undefined,
+          interestEndDate: normalizedInterest.clearsInterestDates ? null : data.interestEndDate ? new Date(data.interestEndDate) : undefined,
           sourceDocumentNo: data.sourceDocumentNo,
           hasKdv: data.hasKdv,
           kdvRate: data.kdvRate,
@@ -5659,6 +5719,7 @@ export class CaseService {
   private async applyApprovedDueDeleteInTx(tx: Prisma.TransactionClient, req: ApprovedDueChangeRequest): Promise<void> {
     const intent = readCaseDueDeleteIntent(req);
     await this.lockApprovedDueChangeCaseInTx(tx, req.tenantId, intent.caseId);
+    await assertCaseRecordRemovable(tx, { tenantId: req.tenantId, actorUserId: req.approverUserId, caseId: intent.caseId, instead: DUE_DELETE_INSTEAD });
     await tx.$queryRaw`SELECT "id" FROM "Due" WHERE "id" = ${intent.dueId} AND "caseId" = ${intent.caseId} FOR UPDATE`;
     const due = await tx.due.findFirst({ where: { id: intent.dueId, caseId: intent.caseId } });
     if (!due || caseDueStateDigest(due) !== intent.stateDigest) throw new DueChangeStaleException(intent.dueId);
@@ -5687,7 +5748,10 @@ export class CaseService {
       interestTypeCode?: InterestTypeCode | null;
       interestType?: PrismaInterestType | null;
       interestRate?: number | null;
+      accruesInterest?: boolean;
     };
+    /** Nafaka satırı faizsiz kaydedilirken satırdaki faiz günleri de kalkar. */
+    clearsInterestDates?: boolean;
     bridge: Partial<DueForClaimItemSync>;
   } {
     const hasInterestWrite = [
@@ -5727,7 +5791,15 @@ export class CaseService {
       noInterestReason: input.noInterestReason,
     });
 
-    if (normalized.mode === 'OMITTED') return { persisted: {}, bridge: {} };
+    // Nafaka satırının alacak kalemi yoktur: "faiz işlemez" beyanı satırın kendisinde tutulur (faiz istenip istenmediği düşmesin)
+    const ownsInterestStatus = (input.type ?? current?.type) === DueType.NAFAKA;
+    if (normalized.mode === 'OMITTED') {
+      return { persisted: ownsInterestStatus && input.interestAccrualStatus === InterestAccrualStatus.UNKNOWN ? { accruesInterest: true } : {}, bridge: {} };
+    }
+    const declined = normalized.mode === 'NO_INTEREST';
+    if (ownsInterestStatus && declined && (input.interestStartDate || input.interestEndDate)) {
+      throw new BadRequestException('Faiz istenmeyen nafaka satırına faiz tarihi yazılamaz.');
+    }
 
     if (normalized.mode === 'NO_INTEREST' && !actorUserId) {
       throw new BadRequestException('NO_INTEREST aktörü authenticated server context üzerinden zorunludur.');
@@ -5752,7 +5824,9 @@ export class CaseService {
         interestTypeCode: normalizedData.interestTypeCode,
         interestType: normalizedData.interestType as PrismaInterestType | null,
         interestRate: normalizedData.interestRate,
+        ...(ownsInterestStatus ? { accruesInterest: !declined } : {}),
       },
+      clearsInterestDates: ownsInterestStatus && declined,
       bridge,
     };
   }
@@ -5779,6 +5853,7 @@ export class CaseService {
         where: { id: dueId, caseId },
       });
       if (!due) throw new NotFoundException("Alacak kalemi bulunamadı");
+      await assertCaseRecordRemovable(tx, { tenantId, actorUserId, caseId, instead: DUE_DELETE_INSTEAD });
 
       const claimItem = await this.findLockedDueSyncClaimItem(tx, tenantId, caseId, dueId);
       if (!claimItem && mapDueTypeToClaimItemType(due.type as DueType) !== null) {
@@ -5835,7 +5910,7 @@ export class CaseService {
   /// Çağrıldığı yerler:
   /// - CaseController.getCaseCollections() → GET /cases/:id/collections (dosya detayından tahsilat listesi ve muhasebe/disposition görünürlüğü)
   /// </remarks>
-  async getCaseCollections(tenantId: string, caseId: string) {
+  async getCaseCollections(tenantId: string, caseId: string, actorUserId?: string) {
     const caseExists = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
     });
@@ -5852,6 +5927,8 @@ export class CaseService {
     });
 
     if (collections.length === 0) return collections;
+    // Soru 17 (B): tahsilatın kendisi borçlunun ödemesidir; müvekkile dağıtım durumu ise müvekkil mali verisidir.
+    const financeHidden = await isClientFinanceHidden(this.prisma, tenantId, actorUserId, { cases: { id: caseId } });
 
     const caseDebtorIds = Array.from(
       new Set(collections.map((collection) => collection.caseDebtorId).filter(Boolean) as string[]),
@@ -5880,7 +5957,7 @@ export class CaseService {
         });
     const caseDebtorById = new Map(caseDebtors.map((caseDebtor) => [caseDebtor.id, caseDebtor]));
 
-    const dispositions = await this.prisma.collectionDisposition.findMany({
+    const dispositions = financeHidden ? [] : await this.prisma.collectionDisposition.findMany({
       where: {
         tenantId,
         caseId,
@@ -5917,9 +5994,12 @@ export class CaseService {
             },
           }
         : undefined;
-      const base = debtorFinancialBinding
-        ? { ...collection, debtorFinancialBinding }
-        : collection;
+      const base = {
+        ...collection,
+        ...(debtorFinancialBinding ? { debtorFinancialBinding } : {}),
+        // Dağıtılmamış gibi görünmesin: dosyanın her tahsilatında aynı yazılır, dağıtımın varlığını söylemez.
+        ...(financeHidden ? { accountingDispositionHidden: true } : {}),
+      };
 
       if (!disposition) return base;
 
@@ -6023,6 +6103,7 @@ export class CaseService {
   ) {
     const trace = createCollectionMutationTrace(correlationId);
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { cases: { id: caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const collection = await tx.collection.findFirst({
         where: { id: collectionId, caseId, tenantId },
       });
@@ -6449,11 +6530,14 @@ export class CaseService {
       tahsilOranlari,
     };
 
+    // Soru 19-A: tahsilatın anapara / faiz ayrımı doğrulanamıyorsa kalan borç rakamı verilmez; teşhis blokları da rakam taşımaz.
+    const tahsilatAyrimiDogrulandi = await this.collectionService.allocationVerified(tenantId, caseId).catch(() => false);
+
     const legacyShadowInput = {
       legacyToplamBorc: toplamBorc,
       legacySonBorc: sonBorc,
       legacyToplamTahsilat: toplamTahsilat,
-      legacyKalanBorc: kalanBorc,
+      legacyKalanBorc: tahsilatAyrimiDogrulandi ? kalanBorc : null,
       legacyTahsilHarci: pesinHarcHaricTahsilHarci,
       legacyIcraMasraflari: icraMasraflari,
       legacyVekaletUcreti: vekaletUcreti,
@@ -6469,7 +6553,7 @@ export class CaseService {
       caseId,
       calculationDate,
       legacyShadowInput,
-      canonicalResolution,
+      tahsilatAyrimiDogrulandi ? canonicalResolution : { status: "UNAVAILABLE", errorCode: "COLLECTION_SPLIT_UNVERIFIED" },
     );
     const canonicalDisplay = canonicalResolution.status === "OK"
       ? toCaseBalanceDisplay({
@@ -6478,7 +6562,9 @@ export class CaseService {
         balance: canonicalResolution.balance,
       })
       : null;
-    const canonicalCompatibility = canonicalDisplay
+    const canonicalCompatibility = !tahsilatAyrimiDogrulandi
+      ? buildUnavailableCaseCalculationSummaryCompatibilityAdapter({ reason: "COLLECTION_SPLIT_UNVERIFIED" })
+      : canonicalDisplay
       ? buildCaseCalculationSummaryCompatibilityAdapter({
         legacy: legacySummary,
         display: canonicalDisplay,
@@ -6507,6 +6593,8 @@ export class CaseService {
 
     return {
       ...legacySummary,
+      tahsilatAyrimiDogrulandi,
+      ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
       canonicalShadow,
       canonicalCompatibility,
       ...(anaparasizKalemDokumu ? { anaparasizKalemDokumu } : {}),
@@ -6562,7 +6650,7 @@ export class CaseService {
       remainingAmount: row.remainingAmount,
       currency: String(row.currency || "TRY"),
     }));
-    return buildDebtorLedgerBalances({
+    const balances = buildDebtorLedgerBalances({
       heldCollections,
       debtorOverpayments,
       caseDebtors: caseData.debtors.map((cd: any) => ({
@@ -6575,6 +6663,8 @@ export class CaseService {
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       liability: { evaluations: liability.evaluations },
     });
+    // YR-4: tahsilatların anapara / faiz ayrımı doğrulanamıyorsa bu ayrımdan türeyen kalan ve fazla ödeme tutarı kesin gösterilmez.
+    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? balances : withholdUnverifiedAllocation(balances);
   }
 
   /**
@@ -6597,7 +6687,7 @@ export class CaseService {
       items: caseData.claimItems as unknown as DebtorLedgerItemRow[],
       always: true,
     });
-    return buildClaimLiabilityState({
+    const state = buildClaimLiabilityState({
       items: caseData.claimItems.map((item: any) => ({
         id: item.id,
         itemType: String(item.itemType),
@@ -6616,6 +6706,8 @@ export class CaseService {
       // Bayrak yalnız YENİ seçim oluşturmayı açar; bu okuma ve mevcut seçimler bayraktan bağımsızdır.
       selectionWriteEnabled: isClaimLiabilitySelectionEnabled(),
     });
+    // Soru 19-A: borçlu bakiyesiyle aynı denetim; ayrım doğrulanamıyorsa tahsil edilen ve kalan gösterilmez.
+    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? state : withholdUnverifiedClaimLiability(state);
   }
 
   /**
@@ -6664,7 +6756,7 @@ export class CaseService {
       legacyToplamBorc: number;
       legacySonBorc: number;
       legacyToplamTahsilat: number;
-      legacyKalanBorc: number;
+      legacyKalanBorc: number | null;
       legacyTahsilHarci: number;
       legacyIcraMasraflari: number;
       legacyVekaletUcreti: number;
@@ -6720,7 +6812,7 @@ export class CaseService {
         scopeComparisonMatrix,
         rawDelta: null,
         matchStatus: "UNAVAILABLE",
-        errorCode: "CASE_BALANCE_SERVICE_UNAVAILABLE",
+        errorCode: canonicalResolution.errorCode,
       };
     }
 

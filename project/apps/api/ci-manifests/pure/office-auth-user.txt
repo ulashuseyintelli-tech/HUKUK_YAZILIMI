@@ -64,6 +64,9 @@ src/modules/auth/__tests__/staff-password-min-length.http.spec.ts
 # yazmadiklari ve askida kalmadiklari teyit edildi.
 src/modules/office/__tests__/office-settings-security.spec.ts
 # F02-B-1 (owner 2026-10-29/30): gorev/masraf buro geneli gorunum izinleri — PermissionGrant GLOBAL, ADMIN tx, DENY > ALLOW (saf, mock).
+src/modules/work-scope-permission/__tests__/client-finance-rule-always-on.spec.ts
+src/modules/work-scope-permission/__tests__/client-finance-route-inventory.static.spec.ts
+src/modules/work-scope-permission/__tests__/client-finance-scope.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission.service.spec.ts
 src/modules/work-scope-permission/__tests__/work-scope-permission-expire-allow-o5b.spec.ts
 src/scripts/__tests__/office-cap02-identity-binding-dry-run.core.spec.ts
@@ -532,5 +535,7 @@ src/modules/case/__tests__/case-view-scope-artifact-tenant.static.spec.ts
 src/modules/case/__tests__/case-view-scope-global-route-inventory.static.spec.ts
 # FINAL R03 K-EK-09: cekirdek modullerin butun yazma rotalari (POST/PUT/PATCH/DELETE) dosya kapsami envanteri (kapali-hata; kapisiz yeni yazma rotasi kirmizi).
 src/modules/case/__tests__/case-write-scope-route-inventory.static.spec.ts
+# R06b: avans duzeltmelerinin (A1, A2, S9-23, S13) ortak ikinci kisi onayi - karar islemi, bayatlik, tek talep, tutarlarin gizlenmesi, dayanak evrak.
+src/modules/office-approval/__tests__/ledger-correction-approval.spec.ts
 # Due degisikligi onayinin onay altyapisindaki dali (owner karari 19.11.2026): niyet surumuyle ayrim, isleyici kaydi, kapali-hata, eski derleme reddi.
 src/modules/office-approval/__tests__/office-approval-domain-sync.case-due-change.spec.ts

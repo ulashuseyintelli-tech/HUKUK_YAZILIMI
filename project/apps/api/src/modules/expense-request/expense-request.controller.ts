@@ -14,7 +14,7 @@ import { Request } from 'express';
 // CPE Integration - Phase 3
 import { CpeRequired, CpeRequiredGuard } from '@/modules/policy-engine';
 import { ActionCode } from '@/modules/policy-engine/types/action-code.enum';
-import { expensePaymentReversalReason } from './expense-payment-reversal-http.dto';
+import { expensePaymentReversalInput } from './expense-payment-reversal-http.dto';
 import { checkUserExpenseIdempotencyKey } from './user-expense-idempotency';
 import { AUTOMATION_TRANSITION_KEY_EXCLUSIVE } from './automatic-stage-expense-set';
 
@@ -59,6 +59,7 @@ export class ExpenseRequestController {
   @Get('by-case/:caseId')
   async findByCaseId(@Req() req: AuthRequest, @Param('caseId') caseId: string) {
     // S2: dosyanın talep listesi aktörün masraf kapsamıyla daralır (GET /expense-requests ile aynı kural).
+    await this.service.assertFinanceVisible(req.user.tenantId, req.user.id, { cases: { id: caseId } }); // boş liste "kayıt yok" gibi okunurdu
     return this.service.findByCaseId(req.user.tenantId, caseId, await this.service.readScopeWhere(req.user.tenantId, req.user.id), req.user.id);
   }
 
@@ -133,8 +134,8 @@ export class ExpenseRequestController {
   @Post(':id/payments/:paymentId/reverse')
   reversePayment(@Req() req: AuthRequest, @Param('id') id: string,
     @Param('paymentId') paymentId: string, @Body() body: unknown) {
-    return this.service.reversePaymentForActor(req.user.tenantId, id, paymentId,
-      expensePaymentReversalReason(body), req.user.id);
+    const { reason, documentId } = expensePaymentReversalInput(body);
+    return this.service.reversePaymentForActor(req.user.tenantId, id, paymentId, reason, req.user.id, documentId);
   }
 
   /**
@@ -487,6 +488,7 @@ export class ExpenseRequestController {
   @Get('client/:clientId/requests')
   async getClientRequests(@Req() req: AuthRequest, @Param('clientId') clientId: string) {
     // S2: müvekkilin talepleri aktörün masraf kapsamıyla daralır
+    await this.service.assertFinanceVisible(req.user.tenantId, req.user.id, { clientIds: [clientId] }); // boş liste "kayıt yok" gibi okunurdu
     return this.viewService.getExpenseClientRequests(req.user.tenantId, clientId, await this.service.readScopeWhere(req.user.tenantId, req.user.id));
   }
 

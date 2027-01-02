@@ -76,6 +76,12 @@ export class ServiceOccurrenceRecordedConsumerService {
 
     const canonicalPayload = await this.accessor.loadCanonicalPayload(payload, tenantId);
 
+    // Hata değildir: karar girilip sonuç yeniden yazılınca o girişin kendi olayı süreyi hesaplar.
+    if (await this.accessor.awaitsRegimeReview(tenantId, canonicalPayload.serviceOccurrenceId)) {
+      this.logger.log(`ServiceOccurrenceRecorded inceleme bekliyor: serviceOccurrenceId=${canonicalPayload.serviceOccurrenceId} tenantId=${tenantId}`);
+      return;
+    }
+
     try {
       const objectionPeriodDays = await this.resolveObjectionPeriodDays(tenantId, caseId);
 

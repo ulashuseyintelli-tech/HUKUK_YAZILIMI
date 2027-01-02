@@ -63,6 +63,8 @@ type EngineStatus = string;
 
 interface Overview {
   monthlyDeliveries?: MonthlyDeliveryRow[];
+  /** Sayılar mali izne göre daraltıldıysa açıklaması. */
+  financeNotice?: string | null;
   generatedAt: string;
   /** K-EK-23: kurulum düzeyi durum (büro ayarından bağımsız); eski sunucu bu alanı göndermez. */
   outbound?: { disabled: boolean; systemEmailConfigured: boolean };
@@ -388,6 +390,7 @@ export default function NotificationControlCenterPage() {
           label={`Son 24s: ${stats.last24hSent} başarılı / ${stats.last24hFailed} başarısız`}
         />
       </div>
+      {data.financeNotice && <p className="text-[12px] text-gray-600">{data.financeNotice}</p>}
 
       {/* === KANALLAR === */}
       <div>

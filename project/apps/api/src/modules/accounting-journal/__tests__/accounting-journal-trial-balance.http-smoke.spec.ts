@@ -5,6 +5,8 @@ import { ConfigService } from '@nestjs/config';
 import { PassportModule } from '@nestjs/passport';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -45,6 +47,14 @@ const users: Record<string, TestUser> = {
     role: 'USER',
     isActive: true,
   },
+};
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-auth', views: { admin: ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
 };
 
 function signToken(user: TestUser): string {
@@ -140,6 +150,7 @@ describe('AccountingJournalTrialBalanceController HTTP smoke', () => {
           },
         },
         { provide: AccountingJournalTrialBalanceService, useValue: service },
+        { provide: PrismaService, useValue: financeDb },
       ],
     }).compile();
 

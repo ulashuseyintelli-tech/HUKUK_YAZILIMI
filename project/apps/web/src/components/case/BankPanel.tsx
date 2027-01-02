@@ -57,6 +57,9 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
   const [loading, setLoading] = useState(true);
   // WSMR-A3e: okuma hatasi sessizce yutulmuyor; gorunur + tekrar denenebilir.
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Hareket ve toplamlar ayrı izin ister (owner kararı 27.12.2026, soru 51-B ve 58-A): biri kapalıysa hesaplar yine gösterilir, neden yazılır.
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [unmatchedError, setUnmatchedError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"accounts" | "unmatched" | "add">("accounts");
   
@@ -77,15 +80,18 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
     setLoadError(null);
     setLoading(true);
     try {
-      const [accountsRes, unmatchedRes, statsRes] = await Promise.all([
+      const [accountsRes, unmatchedRes, statsRes] = await Promise.allSettled([
         api.get("/bank/accounts"),
         api.get("/bank/transactions/unmatched?limit=20"),
         api.get("/bank/stats"),
       ]);
       
-      setAccounts(accountsRes.data || []);
-      setUnmatchedTransactions(unmatchedRes.data || []);
-      setStats(statsRes.data);
+      if (accountsRes.status === "rejected") throw accountsRes.reason;
+      setAccounts(accountsRes.value.data || []);
+      setUnmatchedTransactions(unmatchedRes.status === "fulfilled" ? unmatchedRes.value.data || [] : []);
+      setUnmatchedError(unmatchedRes.status === "rejected" ? toActionErrorMessage(unmatchedRes.reason, "Eşleşmemiş hareketler alınamadı") : null);
+      setStats(statsRes.status === "fulfilled" ? statsRes.value.data : null);
+      setStatsError(statsRes.status === "rejected" ? toActionErrorMessage(statsRes.reason, "Banka toplamları alınamadı") : null);
     } catch (error) {
       console.error("Banka verisi yüklenemedi:", error);
       setLoadError(toActionErrorMessage(error, "Banka verisi alınamadı"));
@@ -247,12 +253,18 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
         </div>
       )}
 
+      {statsError && (
+        <p className="px-6 py-4 border-b border-gray-200 bg-gray-50 text-sm text-gray-600" role="status">
+          Banka toplamları gösterilmiyor. {statsError}
+        </p>
+      )}
+
       {/* Tabs */}
       <div className="border-b border-gray-200">
         <nav className="flex -mb-px">
           {[
             { id: "accounts", label: "Hesaplar" },
-            { id: "unmatched", label: `Eşleşmemiş (${unmatchedTransactions.length})` },
+            { id: "unmatched", label: unmatchedError ? "Eşleşmemiş" : `Eşleşmemiş (${unmatchedTransactions.length})` },
             { id: "add", label: "Hesap Ekle" },
           ].map((tab) => (
             <button
@@ -320,7 +332,9 @@ export function BankPanel({ caseId, onTransactionMatched }: BankPanelProps) {
         {/* Unmatched Tab */}
         {activeTab === "unmatched" && (
           <div className="space-y-3">
-            {unmatchedTransactions.length === 0 ? (
+            {unmatchedError ? (
+              <p className="text-center text-gray-600 py-8" role="status">Eşleşmemiş hareketler gösterilmiyor. {unmatchedError}</p>
+            ) : unmatchedTransactions.length === 0 ? (
               <p className="text-center text-gray-500 py-8">Eşleşmemiş işlem yok</p>
             ) : (
               unmatchedTransactions.map((tx) => (

@@ -72,7 +72,7 @@ export class PrecautionaryOrderController {
   @CaseViewScopedByObject('precautionaryOrder', 'id') // K-EK-09: dosya karardan çözülür (kapsam dışı / yok aynı 404)
   @Delete(':id')
   async delete(@Req() req: any, @Param('id') id: string) {
-    return this.service.delete(req.user.tenantId, id);
+    return this.service.delete(req.user.tenantId, id, req.user.id);
   }
 
   // ==================== MASRAF KALEMLERİ ====================

@@ -1,5 +1,6 @@
 import { NotFoundException } from "@nestjs/common";
 import { DebtorService } from "../debtor.service";
+import { withCaseFinance } from "../../../common/__tests__/case-order-prisma.mock";
 
 function makeCaseDebtor(overrides: Record<string, unknown> = {}) {
   return {
@@ -46,8 +47,11 @@ function makeService(caseDebtor: any, collections: any[] = []) {
     collection: {
       findMany: jest.fn().mockResolvedValue(collections),
     },
+    tebligat: { findMany: jest.fn().mockResolvedValue([]) },
   };
 
+  // Tahsilat özeti müvekkil mali izni ister (soru 61-A): izinli tek kişi user-1.
+  withCaseFinance(prisma, { tenantId: "tenant-1", viewers: ["user-1"] });
   return {
     prisma,
     service: new DebtorService(prisma as any, {} as any, {} as any, {} as any),
@@ -65,7 +69,7 @@ describe("DBIND-P2 DebtorService financial binding", () => {
     ];
     const { prisma, service } = makeService(makeCaseDebtor(), collections);
 
-    const result = await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1");
+    const result = await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1", "user-1");
 
     expect(prisma.collection.findMany).toHaveBeenCalledWith({
       where: {
@@ -123,7 +127,7 @@ describe("DBIND-P2 DebtorService financial binding", () => {
     ];
     const { service } = makeService(makeCaseDebtor(), collections);
 
-    const result = await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1");
+    const result = await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1", "user-1");
 
     expect(result.financialSummary).toMatchObject({
       totalConfirmedCollected: 1200,
@@ -139,7 +143,7 @@ describe("DBIND-P2 DebtorService financial binding", () => {
   it("returns an additive zero financialSummary when the case debtor has no collections", async () => {
     const { service } = makeService(makeCaseDebtor(), []);
 
-    const result = await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1");
+    const result = await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1", "user-1");
 
     expect(result).toEqual(expect.objectContaining({
       id: "debtor-1",
@@ -157,6 +161,12 @@ describe("DBIND-P2 DebtorService financial binding", () => {
     }));
     expect(result.financialSummary).not.toHaveProperty("lastCollectionDate");
   });
+  it("soru 61-A: mali izni olmayan kişi özeti alamaz, tahsilat okunmaz", async () => {
+    const { prisma, service } = makeService(makeCaseDebtor(), []);
+    expect(await service.getCaseDebtorDetail("tenant-1", "case-1", "cd-1", "user-2")).toMatchObject({ financialSummary: null, recoveryHidden: true });
+    expect(prisma.collection.findMany).not.toHaveBeenCalled();
+  });
+
   it("does not read collections when case debtor ownership guard fails", async () => {
     const { prisma, service } = makeService(null);
 

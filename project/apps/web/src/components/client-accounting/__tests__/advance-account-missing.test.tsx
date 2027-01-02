@@ -104,6 +104,21 @@ describe.each(SCREENS)('%s — avans hesabı yok / bakiye sıfır', (_name, open
     expect(mixed).not.toHaveTextContent(NO_ACCOUNT);
   });
 
+  it('S41: ortak dosyada kayıtlı avans, kullanılabilir tutar ve neden yazılır; sayı yoksa yalnız neden', async () => {
+    const shared = (caseNumber: string, advanceShared: unknown) => ({ ...row(caseNumber, '5000', true), advanceShared });
+    const value = group([
+      shared('2026/ortak', { registered: '1000.00', available: '900.00', reason: 'Sentetik neden.' }),
+      shared('2026/sinir', { registered: '5000.00', available: null, reason: 'Tutarı yazılmadı.' }),
+      shared('2026/yok', { registered: null, available: null, reason: 'Hesaplanamadı.' }),
+    ], '6000', true);
+    const card = await open({ ...value, caseScopedContext: { ...value.caseScopedContext, advanceNote: 'Yalnız bu müvekkilin avansı.' } } as never);
+    expect(card).toHaveTextContent('Yalnız bu müvekkilin avansı.');
+    const tl = (v: string) => formatMoneyString(v, 'TRY');
+    expect((await cellOf('2026/ortak', 'Masraf/Avans')).textContent).toBe(`Kayıtlı: ${tl('1000.00')}Kullanılabilir: ${tl('900.00')}. Sentetik neden.`);
+    expect((await cellOf('2026/sinir', 'Masraf/Avans')).textContent).toBe(`Kayıtlı: ${tl('5000.00')}Tutarı yazılmadı.`);
+    expect((await cellOf('2026/yok', 'Masraf/Avans')).textContent).toBe('—Hesaplanamadı.');
+  });
+
   it('eski sunucu (alan yok): bugünkü gösterim; "hesap yok" iddia edilmez', async () => {
     const card = await open(group([row('2026/eski', '0')], '0'));
     expect(card).toHaveTextContent(zero);

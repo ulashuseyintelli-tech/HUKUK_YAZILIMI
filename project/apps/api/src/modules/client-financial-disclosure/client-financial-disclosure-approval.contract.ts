@@ -198,7 +198,8 @@ export interface DisclosureApprovalTransitionResult {
   /**
    * Ofis onayı talebi ve içerik onayı talebi sonucunda dolu (talep edenden bağımsız onaycı sayısı; yalnız bilgi).
    * İki talepte de ofis onayını isteyenin kişi anahtarı yoksa sayım yapılamaz ve alan DÖNMEZ (0 uydurulmaz).
-   * F09 K10: dosya görünüm kapsamı açıkken yalnız bu dosyayı görebilen onaycılar sayılır.
+   * F09 K10: dosya görünüm kapsamı açıkken yalnız bu dosyayı görebilen onaycılar sayılır. Soru 51 (B) ve 17 (B): yalnız dosyanın mali
+   * iznini taşıyan mali yetki sahibi ve ikinci mali yetkili sayılır; onay kutusuyla aynı sayıdır.
    */
   readonly independentApproverCount?: number;
   /**
@@ -206,6 +207,8 @@ export interface DisclosureApprovalTransitionResult {
    * altındaki sonucun nedeni. Yalnız sıfırdan büyükse döner (kapsam bayrağı kapalıyken hiç dönmez); yalnız bilgidir.
    */
   readonly approversWithoutCaseAccess?: number;
+  /** Soru 51 (B), 17 (B) — sayının 0 olmasının nedeni; onay kutusunun koduyla aynıdır, metni ekran yazar. */
+  readonly blockedReason?: 'NO_SECOND_FINANCE_APPROVER' | 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS';
 }
 
 function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): string {
@@ -215,7 +218,7 @@ function approvalMessage(code: ClientFinancialDisclosureApprovalErrorCode): stri
     DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN:
       'The requester of a disclosure may not approve any of its approval stages.',
     DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN:
-      'A party of this approval has no proven person identity (no linked person card with a valid TCKN); link the card first.',
+      'Onay verilmedi: bildirimi isteyenin ya da onaylayanlardan birinin kişi kartı veya kartında tek ve geçerli TCKN yok. Kart tamamlanınca onay verilebilir.',
     DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION:
       'Office approver and content approver must be two distinct actors.',
     DISCLOSURE_APPROVAL_TENANT_MISMATCH: 'Approval actor is outside the disclosure tenant scope.',

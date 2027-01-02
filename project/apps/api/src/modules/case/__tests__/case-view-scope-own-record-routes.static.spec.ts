@@ -175,7 +175,7 @@ describe("F02 P3-D3b-2 — CaseObjectViewScopeGuard sözleşmesi (birim)", () =>
 
   it("bayrak açık: görünmez → nesnenin kendi 404 mesajı; görünür → geçer; kiracı / aktör kimlikten, nesne kimliği yoldan", async () => {
     process.env[CASE_VIEW_SCOPE_FLAG] = "true";
-    const scope = { isCaseObjectVisible: jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true) };
+    const scope = { isCaseObjectVisible: jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true), assertOfficeFinanceVisible: jest.fn().mockResolvedValue(undefined) };
     const guard = new CaseObjectViewScopeGuard(scope as never, reflector(meta));
     await expect(guard.canActivate(ctx({ agreementId: "a1" }))).rejects.toMatchObject({ status: 404, message: "Ücret sözleşmesi bulunamadı" });
     await expect(guard.canActivate(ctx({ agreementId: "a2" }))).resolves.toBe(true);
@@ -183,5 +183,17 @@ describe("F02 P3-D3b-2 — CaseObjectViewScopeGuard sözleşmesi (birim)", () =>
       ["t1", "u1", "caseFeeAgreement", "a1"],
       ["t1", "u1", "caseFeeAgreement", "a2"],
     ]);
+  });
+
+  it("soru 17 (B): mali uçta görünmeyen nesne, bütün müvekkillere izinli olmayan kişide mali reddi alır; mali olmayan uç bunu sormaz", async () => {
+    process.env[CASE_VIEW_SCOPE_FLAG] = "true";
+    const denied = Object.assign(new Error("mali ret"), { status: 403 });
+    const scope = { isCaseObjectVisible: jest.fn().mockResolvedValue(false), assertOfficeFinanceVisible: jest.fn().mockRejectedValue(denied) };
+    const run = (finance: boolean) =>
+      new CaseObjectViewScopeGuard(scope as never, { get: (key: string) => (key === CASE_VIEW_SCOPE_OBJECT || finance ? meta : undefined) } as unknown as Reflector).canActivate(ctx({ agreementId: "a1" }));
+    await expect(run(false)).rejects.toMatchObject({ status: 404 });
+    expect(scope.assertOfficeFinanceVisible).not.toHaveBeenCalled();
+    await expect(run(true)).rejects.toBe(denied);
+    expect(scope.assertOfficeFinanceVisible.mock.calls).toEqual([["t1", "u1"]]);
   });
 });

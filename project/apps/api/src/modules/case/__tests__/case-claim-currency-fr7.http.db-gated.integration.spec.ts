@@ -6,6 +6,8 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { ensureCaseFinanceWriter } from '../../../../test/case-finance-writer-fixture';
 import { createApprovedDue, ensureDueApprover } from '../../../../test/due-create-approval-fixture';
@@ -37,7 +39,7 @@ class DbIdentity implements CanActivate {
 
 dbDescribe('FR-7 A + temporary D — real HTTP/disposable PostgreSQL', () => {
   jest.setTimeout(180_000);
-  let db: PrismaClient, app: INestApplication, tenantId: string, adminId: string, otherId: string, viewerId: string;
+  let db: PrismaClient, app: INestApplication, tenantId: string, adminId: string, otherId: string, viewerId: string, clientId: string;
   const suffix = randomUUID().slice(0, 8);
   const priorManual = process.env.MANUAL_CASE_INSTRUMENTS;
   const due = { type: 'PRINCIPAL', amount: 1000, dueDate: '2026-01-15' };
@@ -54,6 +56,10 @@ dbDescribe('FR-7 A + temporary D — real HTTP/disposable PostgreSQL', () => {
     await db.tenant.create({ data: { id: tenantId, name: 'FR7 test', slug: tenantId } });
     adminId = (await db.user.create({ data: { tenantId, email: `fr7-${suffix}@example.test`, name: 'FR7', surname: 'A', role: 'ADMIN' } })).id;
     viewerId = (await db.user.create({ data: { tenantId, email: `fr7-view-${suffix}@example.test`, name: 'FR7', surname: 'V', role: 'VIEWER' } })).id;
+    // Dosyalar bu müvekkilindir: dosyayı açan görür, onaylayan ayrı kişi mali yetki sahibidir (soru 17-B, 51-B).
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', name: 'FR7 sentetik müvekkil' } })).id;
+    await grantClientFinance(db, tenantId, adminId, clientId);
+    await appointFinanceApprovers(db, tenantId, await ensureDueApprover(db, tenantId, adminId), clientId);
     const other = await db.tenant.create({ data: { name: 'FR7 other test', slug: `test-fr7-other-${suffix}` } });
     otherId = (await db.user.create({ data: { tenantId: other.id, email: `fr7-other-${suffix}@example.test`, name: 'FR7', surname: 'B', role: 'ADMIN' } })).id;
   });
@@ -67,7 +73,7 @@ dbDescribe('FR-7 A + temporary D — real HTTP/disposable PostgreSQL', () => {
   const http = () => request(app.getHttpServer());
   const post = (path: string, data: unknown, user = adminId) => http().post(path).set('x-test-user-id', user).send(data);
   const patch = (path: string, data: unknown, user = adminId) => http().patch(path).set('x-test-user-id', user).send(data);
-  const open = (currency: string, extra: object = {}) => post('/cases', { fileNumber: `FR7-${randomUUID()}`, type: 'GENERAL_EXECUTION', interestType: 'YASAL', startDate: '2026-02-01', currency, dues: [due], ...extra });
+  const open = (currency: string, extra: object = {}) => post('/cases', { fileNumber: `FR7-${randomUUID()}`, type: 'GENERAL_EXECUTION', interestType: 'YASAL', startDate: '2026-02-01', currency, creditors: [{ id: clientId, type: 'COMPANY', name: 'FR7 sentetik müvekkil' }], dues: [due], ...extra });
   const counts = async () => ({
     cases: await db.case.count({ where: { tenantId } }),
     dues: await db.due.count({ where: { case: { tenantId } } }),

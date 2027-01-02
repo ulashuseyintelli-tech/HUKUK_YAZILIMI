@@ -115,6 +115,16 @@ describe('F09 K10 — eşik altındaki onaycı sayısının nedeni', () => {
     expect(result).toHaveTextContent(`Uygun bağımsız onaycı yok. ${APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution}`);
   });
 
+  // Owner kararı 27.12.2026, soru 51 (B): sayı mali yetkilileri sayar; ikinci mali yetkili yokken "ortak ekleyin" demek yanlış yola gönderir.
+  it.each(['NO_SECOND_FINANCE_APPROVER', 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS'] as const)('sunucunun verdiği neden (%s) ve çözümü yazılır; genel onaycı ekleme yolu yazılmaz', async (blockedReason) => {
+    api.requestOfficeApproval.mockResolvedValueOnce({ status: 'OFFICE_APPROVAL_PENDING', independentApproverCount: 0, blockedReason });
+    await requestOffice();
+    const result = await screen.findByRole('status');
+    const text = APPROVAL_BLOCKED_TEXT[blockedReason];
+    expect(result).toHaveTextContent(`${text.title}. ${text.solution}`);
+    expect(result).not.toHaveTextContent(APPROVAL_BLOCKED_TEXT.NO_INDEPENDENT_APPROVER.solution);
+  });
+
   it.each([
     ['dosyayı göremeyen onaycı varsa çözüm onu görevlendirmektir; ikinci bir çözüm yazılmaz', { independentApproverCount: 0, approversWithoutCaseAccess: 1 }],
     ['onaycı sayısı yeterliyse çözüm yazılmaz', { independentApproverCount: 2 }],

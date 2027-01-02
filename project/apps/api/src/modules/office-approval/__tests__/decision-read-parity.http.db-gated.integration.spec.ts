@@ -5,6 +5,7 @@ import { buildScopeApp, scopeHttp } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalService } from '../office-approval.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 / B03-b (owner kararı B: "Karar okumaya hizalanır") — kimliği kanıtsız talep edenin talebi karara KAPALIDIR.
@@ -50,9 +51,13 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
   afterAll(async () => {
     await app?.close();
     const where = { tenantId: { in: tenants } };
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.expenseRequest.deleteMany({ where });
+    await db.collectionDisposition.deleteMany({ where });
+    await db.collection.deleteMany({ where });
+    await db.caseClient.deleteMany({ where: { case: where } });
     await db.case.deleteMany({ where });
     await db.client.deleteMany({ where });
     await db.lawyer.deleteMany({ where });
@@ -90,14 +95,32 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
     };
     const staff = async (tckn: string | null) => { const id = await user(); await staffCard(id, tckn); return id; };
     const { id: clientId } = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+    const { id: caseClientId } = await db.caseClient.create({ data: { caseId, clientId } });
+    /** Soru 17-B: ekranı ya da kararı ölçülen kişi bu müvekkilde mali izinlidir; ret kimlikten / yetkiden gelir. */
+    const see = async (...userIds: string[]) => { for (const userId of userIds) await grantClientFinance(db, tenantId, userId, clientId); };
+    /** Soru 51-B: onaylayan ikinci mali yetkilidir; mali yetki sahibi onaycı sayılmayan ayrı bir kanıtlı kişidir. */
+    const authorize = async (approver: string) => {
+      const manager = await lawyer(C, { rank: 'LAWYER' });
+      await appointFinanceManager(db, tenantId, manager);
+      await appointSecondFinanceApprover(db, tenantId, approver);
+    };
+    /** Mali hedef türlerinin gerçek satırları: hedefi bulunamayan mali talep herkese kapalıdır. */
+    const target = async (targetType: string) => {
+      if (!targetType.startsWith('COLLECTION')) return caseId;
+      const collection = await db.collection.create({ data: { tenantId, caseId, amount: 1000, currency: 'TRY', type: 'TAHSILAT', date: new Date('2026-03-01T09:30:00Z'), status: 'CONFIRMED', idempotencyKey: randomUUID() } });
+      if (targetType === 'COLLECTION') return collection.id;
+      return (await db.collectionDisposition.create({ data: {
+        tenantId, caseId, collectionId: collection.id, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId, status: 'DISTRIBUTION_RECOMMENDED', totalAmount: 1000, currency: 'TRY',
+      } })).id;
+    };
     const expense = async (createdById: string) => (await db.expenseRequest.create({
       data: { tenantId, createdById, caseId, clientId, totalAmount: 1 },
     })).id;
     const open = (requesterUserId: string, over: Record<string, unknown> = {}) => approvals.createPendingRequest({
       tenantId, requesterUserId, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase', targetRef: caseId,
-      savedIntent: { status: 'HITAM' }, idempotencyKey: randomUUID(), ...over,
+      savedIntent: { status: 'HITAM', caseId }, idempotencyKey: randomUUID(), ...over,
     });
-    return { tenantId, user, lawyer, staff, expense, open };
+    return { tenantId, user, lawyer, staff, expense, open, see, authorize, target };
   }
 
   /** Talep satırı + büronun bütün denetim satırları: ret hiçbirini değiştirmez. */
@@ -122,10 +145,12 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
   ];
 
   it.each(GENERIC_KINDS)('%s: kimliği kanıtsız talep eden + farklı hesaptaki onaycı → ekran karar sunmaz, dört karar çağrısı da 403; hiçbir satır yazılmaz', async (_label, kind) => {
-    const { tenantId, user, lawyer, open } = await office();
+    const { tenantId, user, lawyer, open, see, authorize, target } = await office();
     const approver = await lawyer(B);
     const requester = await user();
-    const request = await open(requester, kind);
+    await see(approver, requester);
+    await authorize(approver);
+    const request = await open(requester, { ...kind, targetRef: await target(String(kind.targetType ?? '')) });
     const before = await state(tenantId, request.id);
 
     const shown = await detail(approver, request.id);
@@ -157,11 +182,12 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
   });
 
   it('karşı örnek — aynı hesap: kanıtsız ortak kendi talebini ne ekranda ne çağrıda karara bağlar (genel talep ve müvekkile ödeme)', async () => {
-    const { tenantId, lawyer, open } = await office();
+    const { tenantId, lawyer, open, see } = await office();
     const partner = await lawyer(null);
+    await see(partner);
     const generic = await open(partner);
     const payout = await open(partner, { actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST' });
-    for (const [request, status, code] of [[generic, 400, 'SELF_APPROVAL_FORBIDDEN'], [payout, 403, 'APPROVAL_IDENTITY_UNPROVEN']] as const) {
+    for (const [request, status, code] of [[generic, 400, 'SELF_APPROVAL_FORBIDDEN'], [payout, 400, 'SELF_APPROVAL_FORBIDDEN']] as const) {
       const before = await state(tenantId, request.id);
       expect(await screen(partner, request.id)).toBe(false);
       const response = await http.post(partner, `/office-approvals/${request.id}/approve`);
@@ -187,10 +213,12 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
   });
 
   it('askıda kalan talebin nedeni kutuda, "Taleplerim"de, ayrıntıda ve talebi açan yüzeye dönen sonuçta aynı kodla görünür', async () => {
-    const { user, lawyer, open, expense } = await office();
+    const { user, lawyer, open, expense, see, authorize } = await office();
     const approver = await lawyer(B);
     const requester = await user();
     const proven = await lawyer(A, { rank: 'LAWYER' });
+    await see(approver, requester, proven);
+    await authorize(approver);
     const send = { actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest' };
     const cases: Array<[string, string, Awaited<ReturnType<typeof open>>]> = [
       ['REQUESTER_IDENTITY_UNPROVEN', requester, await open(requester)],
@@ -201,7 +229,14 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
     for (const [reason, owner, request] of cases) {
       expect(request).toMatchObject({ blockedReason: reason, independentApproverCount: null });
       const mine = (await http.get(owner, '/office-approvals/mine')).body.data as Array<{ id: string }>;
-      for (const row of [inbox.find((r) => r.id === request.id), mine.find((r) => r.id === request.id), (await detail(approver, request.id)).body.data]) {
+      const shown = await detail(approver, request.id);
+      expect(mine.find((r) => r.id === request.id)).toMatchObject({ blockedReason: reason, independentApproverCount: null, canDecide: false });
+      if (reason === 'EXPENSE_NOT_FOUND') {
+        // Soru 17-B: müvekkili bulunamayan mali talep onaycıya kapalıdır; nedeni yalnız sahibi görür.
+        expect([inbox.find((r) => r.id === request.id), shown.status]).toEqual([undefined, 404]);
+        continue;
+      }
+      for (const row of [inbox.find((r) => r.id === request.id), shown.body.data]) {
         expect(row).toMatchObject({ blockedReason: reason, independentApproverCount: null, canDecide: false });
       }
     }
@@ -252,9 +287,11 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
   });
 
   it('masrafı oluşturanın kimliği kanıtsızsa gönderim talebi iki yüzeyde de kapalıdır; sistem üretimi masrafta açıktır', async () => {
-    const { tenantId, user, lawyer, expense, open } = await office();
+    const { tenantId, user, lawyer, expense, open, see, authorize } = await office();
     const requester = await lawyer(A, { rank: 'LAWYER' });
     const approver = await lawyer(B);
+    await see(requester, approver);
+    await authorize(approver);
     const send = { actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest' };
     const blocked = await open(requester, { ...send, targetRef: await expense(await user()) });
     const before = await state(tenantId, blocked.id);
@@ -274,7 +311,7 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
   });
 
   it('eşlik matrisi: her talep eden × karar veren çiftinde ekran bilgisi = onay çağrısının sonucu', async () => {
-    const { user, lawyer, staff, open } = await office();
+    const { tenantId, user, lawyer, staff, open, see, authorize } = await office();
     const foreignTenant = (await office()).tenantId;
     const requesters: Array<[string, string]> = [
       ['kanıtlı avukat', await lawyer(A, { rank: 'LAWYER' })],
@@ -297,6 +334,8 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
       ['izleyici ortak', await lawyer(B, { role: 'VIEWER' })],
       ['yetkisiz avukat', await lawyer(B, { rank: 'LAWYER' })],
     ];
+    await see(...requesters.map(([, id]) => id), ...actors.map(([, id]) => id));
+    await authorize(actors[0][1]);
     const kinds: Array<[string, Record<string, unknown>]> = [
       ['durum', {}],
       ['ödeme', { actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST' }],
@@ -305,6 +344,8 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
     for (const [kind, over] of kinds) {
       for (const [requesterLabel, requester] of requesters) {
         for (const [actorLabel, actor] of actors) {
+          // Soru 51-B: her aktör sırayla ikinci mali yetkili yapılır; sonuç yine kimlik, kart ve rütbeyle belirlenir.
+          await appointSecondFinanceApprover(db, tenantId, actor);
           const request = await open(requester, over);
           const offered = await screen(actor, request.id);
           const decided = (await http.post(actor, `/office-approvals/${request.id}/approve`)).status === 201;
@@ -313,15 +354,18 @@ describeDb('B03-b — ekran bilgisi ile karar çağrısı aynı sonucu verir (ge
       }
     }
     const mismatched = rows.filter(([, offered, decided]) => offered !== decided).map(([label, offered, decided]) => `${label} (ekran ${offered}, çağrı ${decided})`);
-    // Tek bilinen fark: müvekkile ödemede üst seviye aktörün KENDİ talebini onaylaması (DBIND §5; ayrı owner kararı, korunur).
-    // Ekran bu istisnayı sunmaz; sunucu yalnız kişi kimliği KANITLI aktörden kabul eder.
-    const exception = ['kanıtlı avukat', 'kanıtlı ortak', 'kanıtlı personel']
-      .map((label) => `ödeme: ${label} → aynı kişinin ikinci hesabı (ekran false, çağrı true)`);
-    expect(mismatched).toEqual(exception);
+    // R06 / S34: müvekkile ödemenin öz-onay istisnası kalktı; ekran ile çağrı arasında bilinen fark kalmadı.
+    expect(mismatched).toEqual([]);
     // Karar yalnız kanıtlı talep eden × uygun karar veren çiftlerinde açılır.
     expect(rows.filter(([, offered]) => offered).map(([label]) => label)).toEqual([
       ...['kanıtlı avukat', 'kanıtlı ortak', 'kanıtlı personel'].flatMap((r) => [`durum: ${r} → kanıtlı ortak`, `durum: ${r} → kanıtlı yetkili avukat`]),
       ...['kanıtlı avukat', 'kanıtlı ortak', 'kanıtlı personel'].flatMap((r) => [`ödeme: ${r} → kanıtlı ortak`, `ödeme: ${r} → kanıtlı yönetici`, `ödeme: ${r} → kanıtlı yetkili avukat`]),
     ]);
+    // Soru 51-B: mali hakkı olmayan kanıtlı yönetici ödemeyi ne ekranda ne çağrıda karara bağlar.
+    await appointSecondFinanceApprover(db, tenantId, actors[0][1]);
+    const payout = await open(requesters[0][1], kinds[1][1]);
+    expect(await screen(actors[1][1], payout.id)).toBe(false);
+    const refused = await http.post(actors[1][1], `/office-approvals/${payout.id}/approve`);
+    expect([refused.status, refused.body.code]).toEqual([403, 'FINANCE_APPROVER_NOT_AUTHORIZED']);
   });
 });

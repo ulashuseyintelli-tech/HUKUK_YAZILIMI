@@ -1,0 +1,141 @@
+// CaseModule grafiği pdf-poppler'a uzanır; paket Linux'ta yükleme anında process.exit(1) verir (CI emsali).
+jest.mock('pdf-poppler', () => ({
+  convert: async () => {
+    throw new Error('pdf-poppler is stubbed in unit tests');
+  },
+}));
+
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
+import { buildScopeApp, createScopeWorld, grantClientFinanceView, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { CaseModule } from '../../case/case.module';
+import { CollectionModule } from '../../collection/collection.module';
+import { ClaimLiabilityModule } from '../claim-liability.module';
+
+/**
+ * Owner kararı 27.12.2026, soru 19-A + 61-A — tahsilat ayrımı doğrulanamayan dosyada sorumluluk önizlemesi ve hesap özetinin teşhis
+ * blokları da rakam vermez; mali izni olmayan kişi hiçbirini açamaz ve tahsilatın varlığını yanıttan anlayamaz.
+ * Gerçek HTTP + gerçek faiz motoru + tek kullanımlık PostgreSQL; bütün kayıtlar sentetiktir. Mali izin kuralı açıktır.
+ */
+const url = resolveTestDatabaseUrl(process.env);
+if (process.env.CI && !url) throw new Error('19-A / 61-A requires disposable TEST_DATABASE_URL in CI.');
+const describeDb = url ? describe : describe.skip;
+const PAID = 777.43;
+
+describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta rakam olmaz', () => {
+  jest.setTimeout(300_000);
+  let db: PrismaClient;
+  let app: INestApplication;
+  let w: ScopeWorld;
+  let itemId = '';
+  let debtorIds: string[] = [];
+  const previousFlag = process.env.CLAIM_LIABILITY_SELECTION_ENABLED;
+  const restore = (key: string, value: string | undefined) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
+  const http = scopeHttp(() => app);
+
+  beforeAll(async () => {
+    process.env.CLAIM_LIABILITY_SELECTION_ENABLED = 'true';
+    db = new PrismaClient({ datasources: { db: { url } } });
+    await db.$connect();
+    app = await buildScopeApp(() => db, [CaseModule, CollectionModule, ClaimLiabilityModule]);
+  });
+  afterAll(async () => {
+    restore('CLAIM_LIABILITY_SELECTION_ENABLED', previousFlag);
+    await app?.close();
+    await db.$disconnect();
+  });
+  beforeEach(async () => {
+    w = await createScopeWorld(db, 'ayrim');
+    const client = await db.client.create({ data: { tenantId: w.tA, displayName: 'Sentetik Alacaklı', type: 'COMPANY' } as never });
+    await db.case.update({ where: { id: w.c.c1 }, data: { clientId: client.id, currency: 'TRY', caseStatus: 'DERDEST', principalAmount: 10_000 } });
+    await db.caseLawyer.create({ data: { caseId: w.c.c1, lawyerId: w.lawyer.resp, casePermissions: { canEditFinance: true } } });
+    await grantClientFinanceView(db, w.tA, client.id, [w.u.resp]);
+    debtorIds = [];
+    for (const name of ['Sentetik Borçlu 1', 'Sentetik Borçlu 2']) {
+      const debtor = await db.debtor.create({ data: { tenantId: w.tA, type: 'INDIVIDUAL', name } as never });
+      debtorIds.push((await db.caseDebtor.create({ data: { caseId: w.c.c1, debtorId: debtor.id, role: 'ASIL_BORCLU' } })).id);
+    }
+  });
+
+  /** Tamamı anaparaya yazılmış tahsilat: faiz işleyen kalemde ayrım doğrulanamaz, faizsiz kalemde doğrulanır. */
+  const paid = async (interest: Record<string, unknown>) => {
+    itemId = await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 10_000, { ...interest, collectedAmount: PAID });
+    const day = new Date('2026-10-01T00:00:00Z');
+    const collection = await db.collection.create({ data: {
+      tenantId: w.tA, caseId: w.c.c1, amount: PAID, currency: 'TRY', date: day, type: 'TAHSILAT', channel: 'BANKA', status: 'CONFIRMED', idempotencyKey: `ayrim-${w.suffix}`,
+    } as never });
+    await db.ledgerEntry.create({ data: {
+      tenantId: w.tA, caseId: w.c.c1, collectionId: collection.id, entryType: 'PAYMENT', status: 'CONFIRMED', amount: PAID, currency: 'TRY',
+      entryDate: day, effectiveDate: day, allocations: { create: [{ claimItemId: itemId, amount: PAID, allocationOrder: 1 }] },
+    } });
+  };
+  const selection = (cap?: string) => [{
+    claimItemId: itemId, mode: cap ? 'CAPPED' : 'JOINT_AND_SEVERAL', basis: 'OTHER', basisNote: 'Sentetik dayanak',
+    parties: debtorIds.map((caseDebtorId) => ({ caseDebtorId, ...(cap ? { limitAmount: cap } : {}) })),
+  }];
+  const preview = (user = w.u.resp, cap?: string) => http.post(user, `/cases/${w.c.c1}/claim-liability/preview`, { selections: selection(cap) });
+  const summary = (user = w.u.resp) => http.get(user, `/cases/${w.c.c1}/calculation-summary?date=2026-10-11`);
+  /** Tahsilat ayrımından türeyen rakamlar: tahsil edilen ve ondan çıkan kalan. */
+  const DERIVED = /777\.43|9222\.57/;
+
+  it('önizleme: ayrım doğrulanamıyorsa tahsil edilen, ortak kalan ve borçlu rakamları boş, uyarı açık; kalem tutarı kalır', async () => {
+    await paid(accruing('2026-09-01'));
+    const res = await preview();
+    expect([res.status, res.body.message]).toEqual([201, undefined]);
+    expect(res.body).toMatchObject({ mahsupDogrulanamadi: true, mahsupNotu: expect.stringMatching(/doğrulanamadı/) });
+    expect(res.body.kalemler[0]).toMatchObject({ tutar: 10_000, tahsilEdilen: null, ortakKalan: null });
+    for (const row of res.body.kalemler[0].borclular) {
+      expect(row).toMatchObject({ borcluHesabinaMahsup: null, oncekiKalanSorumluluk: null, sonrakiKalanSorumluluk: null });
+    }
+    expect(JSON.stringify(res.body)).not.toMatch(DERIVED);
+  });
+
+  it('geçmiş tahsilatla uzlaşmayan seçimin reddi de doğrulanmamış tutarı söylemez', async () => {
+    await paid(accruing('2026-09-01'));
+    const shown = await preview(w.u.resp, '100.00');
+    expect(shown.body.kalemler[0].engeller.length).toBeGreaterThan(0);
+    const refused = await http.post(w.u.resp, `/cases/${w.c.c1}/claim-liability/request`, { selections: selection('100.00'), onizlemeOzeti: shown.body.onizlemeOzeti });
+    expect([refused.status, refused.body.code]).toEqual([409, 'LIABILITY_SELECTION_BLOCKED']);
+    for (const body of [shown.body, refused.body]) expect(JSON.stringify(body)).not.toMatch(DERIVED);
+  });
+
+  it('hesap özeti: kalan borç boşken teşhis blokları da rakam taşımaz', async () => {
+    await paid(accruing('2026-09-01'));
+    const { status, body } = await summary();
+    expect([status, body.tahsilatAyrimiDogrulandi, body.kalanBorc, body.kalanAnapara]).toEqual([200, false, null, null]);
+    expect(body.canonicalShadow).toMatchObject({ status: 'UNAVAILABLE', errorCode: 'COLLECTION_SPLIT_UNVERIFIED', legacyKalanBorc: null, canonicalTotalDue: null });
+    expect(body.canonicalShadow.currencyResults).toBeUndefined();
+    const remaining = body.canonicalShadow.scopeComparisonMatrix.filter((row: { legacyField: string }) => row.legacyField === 'kalanBorc');
+    expect(remaining.length).toBeGreaterThan(0);
+    for (const row of remaining) expect(row).toMatchObject({ legacyValue: null, canonicalValue: null, delta: null });
+    expect(body.canonicalCompatibility).toMatchObject({ status: 'UNAVAILABLE', unavailableReason: 'COLLECTION_SPLIT_UNVERIFIED', canonical: null, parity: { entries: [] } });
+    // Kasaya giren para ayrımdan türemez ve görünür kalır; ondan çıkarılan kalan hiçbir yerde yoktur.
+    expect(body.toplamTahsilat).toBe(PAID);
+    expect(JSON.stringify(body)).not.toMatch(/9222\.57/);
+  });
+
+  it('ayrım doğrulanan dosyada rakamlar aynen görünür', async () => {
+    await paid(INTEREST_FREE);
+    const shown = await preview();
+    expect(shown.body.mahsupDogrulanamadi).toBeUndefined();
+    expect(shown.body.kalemler[0]).toMatchObject({ tahsilEdilen: PAID, ortakKalan: 9222.57 });
+    const { body } = await summary();
+    expect([body.tahsilatAyrimiDogrulandi, body.canonicalShadow.status]).toEqual([true, 'OK']);
+    expect(typeof body.kalanBorc).toBe('number');
+    expect(body.canonicalCompatibility.canonical).not.toBeNull();
+  });
+
+  it('mali izni olmayan kişi: tahsilatlı ve tahsilatsız dosyada aynı ret, rakam ve iz yok', async () => {
+    const answers = async () => {
+      const all = [await preview(w.u.nobody), await summary(w.u.nobody), await http.get(w.u.nobody, `/cases/${w.c.c1}/claim-liability`)];
+      expect(all.map((res) => res.status)).toEqual([403, 403, 403]);
+      return all.map((res) => JSON.stringify(res.body));
+    };
+    itemId = 'kalem-yok';
+    const empty = await answers();
+    await paid(accruing('2026-09-01'));
+    expect(await answers()).toEqual(empty);
+  });
+});

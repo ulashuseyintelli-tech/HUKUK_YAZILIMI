@@ -11,6 +11,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ClientStatementController } from './client-statement.controller';
 import { SCHEDULER_MANUAL_RUN_REASON } from '../scheduler/scheduler-manual-run-policy';
+import { fakeFinanceGrants } from '../../../test/finance-access';
 
 const ACTOR_TENANT = 'tenant-actor-1';
 const OTHER_TENANT = 'tenant-baskasi-2';
@@ -19,12 +20,21 @@ const ACTOR_USER = 'user-actor-1';
 function makeController(opts: { eligible: boolean }) {
   const runMonthlyDelivery = jest.fn().mockResolvedValue({
     periodKey: '2026-08', scanned: 1, generated: 1, reused: 0, delivered: 1, planned: 0, skipped: 0, failed: 0,
+    targets: [{ tenantId: ACTOR_TENANT, clientId: 'client-1', outcome: 'DELIVERED', statementSource: 'GENERATED' }],
   });
   const isApproverEligible = jest.fn().mockResolvedValue(opts.eligible);
+  // Soru 17-B: aktörün büronun tek müvekkilinde mali izni vardır; müvekkil satırları ve sayaçlar ona döner.
+  const prisma = {
+    permissionGrant: fakeFinanceGrants({ tenantId: ACTOR_TENANT, views: { [ACTOR_USER]: ['client-1'] } }),
+    $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+    client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+  };
   const controller = new ClientStatementController(
     {} as never,
     { runMonthlyDelivery } as never,
     { isApproverEligible } as never,
+    undefined,
+    prisma as never,
   );
   return { controller, runMonthlyDelivery, isApproverEligible };
 }

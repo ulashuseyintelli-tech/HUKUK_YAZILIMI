@@ -21,6 +21,8 @@ import {
   seedTm47dHappyPathFixture,
   Tm47dHappyPathSeedResult,
 } from '../../../scripts/tm47d-happy-path-seed';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 
 const SEED_KEY = 'tm47d-happy-path-e2e';
 const ZERO = new Prisma.Decimal(0);
@@ -137,9 +139,14 @@ describeDb('TM47D-6 happy path financial QA', () => {
 
   beforeEach(async () => {
     fixture = await seedTm47dHappyPathFixture(prisma, { seedKey: SEED_KEY });
+    // YR-4b: tahsilatın anapara / faiz ayrımı doğrulanamayan dosyada ekstre üretilmez; tohumun dosyası kayıtlı faizsizdir.
+    await seedClaimItem(prisma, { tenantId: fixture.tenantId, caseId: fixture.payableCaseId }, 'ATTORNEY_FEE', 1000, INTEREST_FREE);
+    // Soru 17-B: mahsubu yapan ortak bu müvekkilin mali iznini taşır; yetkisiz ikinci hesaba izin verilmez.
+    await grantClientFinance(prisma, fixture.tenantId, fixture.actorUserId, fixture.clientId);
   });
 
   afterEach(async () => {
+    await prisma.claimItem.deleteMany({ where: { tenantId: fixture.tenantId } });
     await cleanupTm47dHappyPathFixture(prisma, { seedKey: SEED_KEY });
   });
 

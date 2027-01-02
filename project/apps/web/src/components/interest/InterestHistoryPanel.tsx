@@ -1,5 +1,6 @@
 'use client';
 
+import { UnverifiedInterestNotice } from './UnverifiedInterestNotice';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { 
@@ -63,7 +64,7 @@ export function InterestHistoryPanel({
   }
 
   return (
-    <Card className={`overflow-hidden ${className}`}>
+    <Card className={`overflow-hidden print:hidden ${className}`}>
       {/* Header */}
       <div 
         className="flex items-center justify-between p-4 bg-gray-50 cursor-pointer"
@@ -85,6 +86,7 @@ export function InterestHistoryPanel({
 
       {isExpanded && (
         <div className="p-4">
+          <UnverifiedInterestNotice className="mb-2" />
           <div className="space-y-2">
             {history.map((calc, idx) => (
               <HistoryItem

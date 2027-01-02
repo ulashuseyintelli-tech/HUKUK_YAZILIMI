@@ -25,7 +25,7 @@ import {
 import { CALCULATION_VERSION } from "../../../legal-deadline/service-occurrence-deadline-calculation.service";
 
 function buildDeps() {
-  const accessor = { loadCanonicalPayload: jest.fn() } as any;
+  const accessor = { loadCanonicalPayload: jest.fn(), awaitsRegimeReview: jest.fn().mockResolvedValue(false) } as any;
   const proceedingClassificationService = { resolveProceedingClassification: jest.fn() } as any;
   const calculationService = { calculateForOccurrence: jest.fn() } as any;
   return { accessor, proceedingClassificationService, calculationService };
@@ -57,6 +57,15 @@ function buildHappyDeps(overrides: Record<string, unknown> = {}) {
 const CTX = { actionId: "a1", tenantId: "tenant-1", actionType: "EVENT_PUBLISHED:SERVICE_OCCURRENCE_RECORDED" };
 
 describe("ServiceOccurrenceRecordedConsumerService", () => {
+  it("R06b S21 K7: TK 21/2 incelemesi bekleyen olguda hesap denenmez, kalıcı hata üretilmez", async () => {
+    const { accessor, proceedingClassificationService, calculationService } = buildHappyDeps();
+    accessor.awaitsRegimeReview.mockResolvedValue(true);
+    const consumer = new ServiceOccurrenceRecordedConsumerService(accessor, proceedingClassificationService, calculationService);
+    await expect(consumer.handle({ timelineEntryId: "tl-1" }, "case-1", CTX as any)).resolves.toBeUndefined();
+    expect(accessor.awaitsRegimeReview).toHaveBeenCalledWith("tenant-1", "occ-1");
+    expect(calculationService.calculateForOccurrence).not.toHaveBeenCalled();
+  });
+
   it("payload accessor.loadCanonicalPayload(payload, context.tenantId) ile çağrılır", async () => {
     const { accessor, proceedingClassificationService, calculationService } = buildHappyDeps();
     calculationService.calculateForOccurrence.mockResolvedValue({ id: "snap-1" });

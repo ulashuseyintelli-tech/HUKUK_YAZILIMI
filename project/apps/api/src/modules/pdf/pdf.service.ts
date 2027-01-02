@@ -24,6 +24,7 @@ export class PdfService {
         const doc = new PDFDocument({
           size: format,
           margins,
+          bufferPages: true, // alt yazı bütün sayfalara sonradan yazılır
           info: { Title: title, Author: 'Hukuk Takip Sistemi', Subject: title },
         });
 
@@ -74,6 +75,7 @@ export class PdfService {
           const pageCount = doc.bufferedPageRange().count;
           for (let i = 0; i < pageCount; i++) {
             doc.switchToPage(i);
+            doc.page.margins.bottom = 0; // alt boşluğa yazılan satır yeni sayfa açmasın
             doc.fontSize(8).text(
               `${footer} - Sayfa ${i + 1}/${pageCount}`,
               margins.left,

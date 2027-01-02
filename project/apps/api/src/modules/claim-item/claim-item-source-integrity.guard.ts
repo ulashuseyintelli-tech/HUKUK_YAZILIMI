@@ -1,3 +1,4 @@
+import { readCaseReceipt } from '../case-balance/case-receipt';
 import { ConflictException } from '@nestjs/common';
 import { type CanonicalWriteEnvelopeV1 } from '../../common/canonical-write-envelope';
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
@@ -454,9 +455,10 @@ export class ClaimItemSourceIntegrityGuard {
       case 'HUMAN_DOCUMENT': {
         const document = await database.caseDocument.findFirst({
           where: { id: context.sourceId, caseId: context.caseId },
-          select: { id: true },
+          select: { id: true, metadata: true },
         });
-        if (!document) this.sourceScopeMismatch();
+        // Soru 63-A: geçersiz işaretli dekont yeni işlemde yok gibidir.
+        if (!document || readCaseReceipt(document.metadata)?.invalid) this.sourceScopeMismatch();
         return {};
       }
       case 'RULE_ENGINE_GENERATOR': {

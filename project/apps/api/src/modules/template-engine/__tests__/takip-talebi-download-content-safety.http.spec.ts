@@ -23,9 +23,9 @@ describe('POST /template-engine/takip-talebi/download — içerik güvenliği', 
     const moduleRef = await Test.createTestingModule({
       controllers: [TemplateEngineController],
       providers: [
-        { provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }) } },
+        { provide: TemplateEngineService, useValue: { generateTakipTalebi: () => ({ content: CONTENT }), withIdentityNotice: (doc: unknown) => doc, withDraftInterest: async (data: unknown) => data } },
         { provide: PrismaService, useValue: {} }, // adres uyarısı yalnız :caseId taşıyan uçta veritabanına bakar
-        { provide: DraftClientIdentityService, useValue: {} }, // bu uç kimlik çözmez (Y-60 yalnız pdf / word / xml)
+        { provide: DraftClientIdentityService, useValue: { checkTypedNumbers: async (data: unknown) => data } }, // R06b S24: yalnız elle yazılan numara denetlenir
       ],
     })
       .overrideGuard(JwtAuthGuard).useValue({ canActivate: () => true })

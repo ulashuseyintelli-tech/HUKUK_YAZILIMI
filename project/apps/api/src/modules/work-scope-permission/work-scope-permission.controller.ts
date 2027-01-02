@@ -24,6 +24,12 @@ export class WorkScopePermissionController {
     return this.permissions.describe(req.user.tenantId, req.user.id, { personType, personId });
   }
 
+  /** Caller: kişi kartı "Müvekkil Mali Bilgileri" bölümü (ADMIN). GET /office/view-all-permissions/clients?search=&page= */
+  @Get('clients')
+  listClients(@Req() req: AuthRequest, @Query('search') search: unknown, @Query('page') page: unknown) {
+    return this.permissions.listClients(req.user.tenantId, req.user.id, { search, page });
+  }
+
   /** Caller: kişi kartı (ADMIN). Gövde: { personType, personId, key, effect: ALLOW|DENY, validUntil?, reason? } — durum atama. */
   @Post()
   grant(@Req() req: AuthRequest, @Body() body: unknown) {

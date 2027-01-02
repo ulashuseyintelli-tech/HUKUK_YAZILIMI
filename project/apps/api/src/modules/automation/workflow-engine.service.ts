@@ -1,3 +1,5 @@
+import { serviceTermsOf } from "../debtor/service-term";
+import { isThirdPartyNotice } from "../debtor/tebligat-debtor-link";
 import { Injectable, Logger, Optional, Inject, forwardRef, NotFoundException, BadRequestException, ConflictException } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { lockCaseOrderForChange, writeCaseInOrder } from "@/common/case-task-order";
@@ -16,6 +18,7 @@ import { CasePolicyEngine } from "../policy-engine/case-policy-engine.service";
 import { ActionCode } from "../policy-engine/types/action-code.enum";
 import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
 import { sumConfirmedCollections } from "../../common/collection-confirmed.util";
+import { needsObjectionReview, OBJECTION_REVIEW_STAGE_MESSAGE, recordObjectionReview, recordObjectionReviewInTx } from "./objection-review";
 import { claimNotificationEvent, eventIdempotencyKey } from "./event-consumption";
 import { automationExpenseSetMetadata, stageTransitionIdempotencyKey } from "../expense-request/automatic-stage-expense-set";
 
@@ -110,6 +113,8 @@ export class WorkflowEngine {
           orderBy: { createdAt: "desc" },
           take: 1,
         },
+        // İtiraz SON kayıtta değil bütün geçmişte aranır (YR-3).
+        _count: { select: { lifecycleEvents: { where: { stage: WorkflowStage.OBJECTION } } } },
         enforcementActions: {
           where: { status: EnforcementStatus.COMPLETED },
         },
@@ -137,15 +142,14 @@ export class WorkflowEngine {
     const debtorAssets = caseData.debtors.flatMap((cd) => cd.debtor.assets);
 
     // İtiraz kontrolü
-    const hasObjection = caseData.lifecycleEvents.some(
-      (e) => e.stage === WorkflowStage.OBJECTION
-    );
+    const hasObjection = caseData._count.lifecycleEvents > 0;
 
     return {
       caseId,
       tenantId: caseData.tenantId,
       currentStage: caseData.workflowStage,
       daysSinceLastAction,
+      lastActionAt: lastEvent?.createdAt ?? caseData.createdAt,
       hasPayment: collectedAmount > 0,
       hasObjection,
       totalDebt,
@@ -228,6 +232,12 @@ export class WorkflowEngine {
     context: RuleContext
   ): Promise<void> {
     this.logger.log(`Executing rule for case ${caseId}: ${rule.action}`);
+
+    // YR-3: aşama değişmediği için politika kapısından önce; olay kuralı uyarıyı kendi işleminde yazar.
+    if (rule.requiresObjectionReview && !rule.eventRef) {
+      await recordObjectionReview(this.prisma, { caseId, since: context.lastActionAt, trigger: rule.reason });
+      return;
+    }
 
     // CPE Gate kontrolü (varsa)
     const cpeActionCode = ACTION_TO_CPE_CODE[rule.action];
@@ -390,6 +400,9 @@ export class WorkflowEngine {
         },
       });
 
+      if (rule.requiresObjectionReview) {
+        await recordObjectionReviewInTx(tx, { caseId, since: context.lastActionAt, trigger: rule.reason, withDecision: false });
+      }
       if (rule.nextStage) {
         // Geçiş satırı beklenen masraf setini ve olayın istek anahtarını taşır (set yazılamadıysa Finans bölümünde görünür).
         await this.applyStageChangeInTx(tx, caseId, tenantId, rule.nextStage, rule.reason,
@@ -455,6 +468,7 @@ export class WorkflowEngine {
     reason: string,
     expenseSet?: { stageCode: string; idempotencyKey: string },
   ): Promise<void> {
+    if (needsObjectionReview(newStage)) throw new ConflictException(OBJECTION_REVIEW_STAGE_MESSAGE);
     const caseRow = await tx.case.findFirst({ where: { id: caseId, tenantId }, select: { id: true } });
     if (!caseRow) {
       throw new NotFoundException("Dosya bulunamadı");
@@ -481,6 +495,7 @@ export class WorkflowEngine {
     reason: string,
     triggerType: TriggerType = TriggerType.AUTO
   ): Promise<void> {
+    if (needsObjectionReview(newStage)) throw new ConflictException(OBJECTION_REVIEW_STAGE_MESSAGE);
     // Get case data for tenant info
     const caseData = await this.prisma.case.findFirst({
       where: { id: caseId, tenantId },
@@ -639,6 +654,8 @@ export class WorkflowEngine {
     switch (caseData.workflowStage) {
       case WorkflowStage.PAYMENT_ORDER:
       case WorkflowStage.WAITING_RESPONSE: {
+        const fromNotice = await this.nextActionFromNotices(tenantId, caseId);
+        if (fromNotice !== undefined) return fromNotice;
         const canonicalDate = await this.computeCanonicalNextActionTime(tenantId, caseId);
         if (canonicalDate) {
           return canonicalDate;
@@ -670,6 +687,23 @@ export class WorkflowEngine {
     return null;
   }
 
+  /**
+   * Tebliğ edilmiş evrakı olan dosyada zaman evraktan okunur (owner kararı 27.12.2026, soru 27 ve 71): bütün borçluların süresi belliyse en
+   * geç biten, biri bile belirsizse null; "tebliğden 10 gün sonra" gibi bir tahmin yazılmaz. Tebliğ yoksa undefined.
+   */
+  private async nextActionFromNotices(tenantId: string, caseId: string): Promise<Date | null | undefined> {
+    if (!this.legalPeriodCalculationService) return undefined;
+    const cards = await this.prisma.caseDebtor.findMany({
+      where: { caseId, case: { tenantId }, lifecycleStatus: "ACTIVE" },
+      select: { id: true, caseId: true, serviceStatus: true, deliveredAt: true },
+    });
+    const terms = [...(await serviceTermsOf(this.prisma, this.legalPeriodCalculationService, tenantId, caseId, cards)).values()];
+    if (!terms.length) return undefined;
+    if (terms.some((term) => term.status !== "OK")) return null;
+    const ends = await Promise.all(terms.map((term) => this.legalPeriodCalculationService!.computeCanonicalLegalPeriod({ tenantId, tebligatId: term.tebligatId!, caseId })));
+    return ends.reduce<Date | null>((latest, end) => (end.status !== "RESOLVED" || !latest ? null : end.nextActionEligibleDate > latest ? end.nextActionEligibleDate : latest), new Date(0));
+  }
+
   private isLegalTimeCutoverEnabled(): boolean {
     return process.env.LEGAL_TIME_CUTOVER === "true";
   }
@@ -695,7 +729,8 @@ export class WorkflowEngine {
       where: { tenantId, caseId },
       orderBy: { createdAt: "desc" },
     });
-    if (!tebligat) {
+    // 89 ihbarnamesinin üçüncü kişiye tebliği borçlunun süresini başlatmaz (R06g T6).
+    if (!tebligat || isThirdPartyNotice(tebligat.tebligatType)) {
       return null;
     }
 

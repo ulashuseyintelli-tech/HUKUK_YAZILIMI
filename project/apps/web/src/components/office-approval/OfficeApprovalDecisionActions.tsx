@@ -14,7 +14,8 @@ import { decisionRefusalText } from "./decision-refusal";
 
 type DecisionKind = "approve" | "reject" | "revision" | "approve-with-changes" | "cancel";
 
-const PAYOUT_ACTION_CODE = "CLIENT_PAYOUT_POST";
+/** Yalnız kayıtlı niyetle uygulanan işlemler. */
+const UNCHANGEABLE_ACTIONS = new Set(["CLIENT_PAYOUT_POST", "EXPENSE_REQUEST_SEND", "EXPENSE_PAYMENT_CORRECTION", "BALANCE_LEDGER_OWNER_ASSIGNMENT", "ADVANCE_BALANCE_DIFFERENCE", "ADVANCE_OFFSET_SPLIT", "UNOWNED_EXPENSE_RECORD"]);
 
 interface Props {
   detail: OfficeApprovalDetail;
@@ -64,7 +65,7 @@ export function OfficeApprovalDecisionActions({ detail, currentUserId, onDecided
   // talebi çıkışsız bırakırdı. Bu YALNIZ görünürlüktür — kapı sunucudadır (400); doğrudan istek de reddedilir.
   const viaDelegation = !isRequester && detail.viaDelegation === true;
   const supportsApproveWithChanges =
-    !viaDelegation && detail.actionCode !== PAYOUT_ACTION_CODE && detail.actionCode !== "EXPENSE_REQUEST_SEND";
+    !viaDelegation && !UNCHANGEABLE_ACTIONS.has(detail.actionCode);
   // Yetki panel açıkken değişirse eski düzenleyici ve gönderme yolu da kapanır.
   const activeAction = !supportsApproveWithChanges && selectedAction === "approve-with-changes" ? null : selectedAction;
 

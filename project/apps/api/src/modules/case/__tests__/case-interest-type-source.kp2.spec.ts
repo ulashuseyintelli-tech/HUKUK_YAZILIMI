@@ -14,6 +14,9 @@ import {
   readCaseInterestTypeSource,
 } from '../../../common/case-interest-type-source';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async ({ type }: { type: string }) => (type === 'TICARI' ? 48 : 24) }));
+
 const STOP = '__STOP_AFTER_CASE_CREATE__';
 
 function createHarness() {
@@ -40,8 +43,7 @@ function createHarness() {
 }
 
 function templateService(): TemplateEngineService {
-  const feeEngine: any = { getInterestRate: jest.fn((_currency: string, type: string) => (type === 'TICARI' ? 48 : 24)) };
-  return new TemplateEngineService({} as any, feeEngine, { log: jest.fn() } as any);
+  return new TemplateEngineService({} as any, { log: jest.fn() } as any);
 }
 
 describe('K3-L KP-2: kaynak yardımcıları', () => {
@@ -99,34 +101,34 @@ describe('K3-L TK-13 (yeni dosya kısmı): şablon açıkça seçilmiş YASAL\'�
   // TÜRÜDÜR (CHECK / BOND). Fikstür gerçek değer taşır (önceki 'CEK' değeri veritabanında bulunamaz).
   const CEK_CASE = { type: 'CHECK', subCategory: 'GENEL', currency: 'TRY', interestType: 'YASAL' };
 
-  it('çek dosyası + açıkça seçilmiş YASAL → şablon YASAL kullanır (önceden TİCARİ)', () => {
-    const info = determine({ ...CEK_CASE, metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } });
+  it('çek dosyası + açıkça seçilmiş YASAL → şablon YASAL kullanır (önceden TİCARİ)', async () => {
+    const info = await determine({ ...CEK_CASE, metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } });
     expect(info).toMatchObject({ type: 'YASAL', rate: 24 });
   });
 
-  it('çek dosyası + kaynağı bilinmeyen eski YASAL → mevcut davranış korunur (TİCARİ); dosya kaydı değişmez', () => {
+  it('çek dosyası + kaynağı bilinmeyen eski YASAL → mevcut davranış korunur (TİCARİ); dosya kaydı değişmez', async () => {
     const record = { ...CEK_CASE, metadata: null };
-    const info = determine(record);
+    const info = await determine(record);
     expect(info).toMatchObject({ type: 'TICARI', rate: 48 });
     expect(record.interestType).toBe('YASAL');
   });
 
-  it('çek dosyası + sistem varsayılanı YASAL → kesin tercih sayılmaz (mevcut davranış: TİCARİ)', () => {
-    expect(determine({ ...CEK_CASE, metadata: { interestTypeSource: 'SYSTEM_DEFAULT' } })).toMatchObject({ type: 'TICARI' });
+  it('çek dosyası + sistem varsayılanı YASAL → kesin tercih sayılmaz (mevcut davranış: TİCARİ)', async () => {
+    expect(await determine({ ...CEK_CASE, metadata: { interestTypeSource: 'SYSTEM_DEFAULT' } })).toMatchObject({ type: 'TICARI' });
   });
 
-  it('senet dosyası (BOND) da aynı kurala tabidir', () => {
+  it('senet dosyası (BOND) da aynı kurala tabidir', async () => {
     const bond = { ...CEK_CASE, type: 'BOND' };
-    expect(determine({ ...bond, metadata: null })).toMatchObject({ type: 'TICARI' });
-    expect(determine({ ...bond, metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } })).toMatchObject({ type: 'YASAL' });
+    expect(await determine({ ...bond, metadata: null })).toMatchObject({ type: 'TICARI' });
+    expect(await determine({ ...bond, metadata: { interestTypeSource: 'REQUEST_EXPLICIT' } })).toMatchObject({ type: 'YASAL' });
   });
 
-  it('fatura dosyası ETKİLENMEZ: sihirbaz faturayı GENEL alt kategoriyle yazar; kaynağı bilinmeyen YASAL şablonda da YASAL kalır', () => {
+  it('fatura dosyası ETKİLENMEZ: sihirbaz faturayı GENEL alt kategoriyle yazar; kaynağı bilinmeyen YASAL şablonda da YASAL kalır', async () => {
     const fatura = { type: 'GENERAL_EXECUTION', subCategory: 'GENEL', currency: 'TRY', interestType: 'YASAL', metadata: null };
-    expect(determine(fatura)).toMatchObject({ type: 'YASAL', rate: 24 });
+    expect(await determine(fatura)).toMatchObject({ type: 'YASAL', rate: 24 });
   });
 
-  it('YASAL dışı tür her zaman kayıttaki gibi', () => {
-    expect(determine({ ...CEK_CASE, interestType: 'SABIT', metadata: null })).toMatchObject({ type: 'SABIT' });
+  it('YASAL dışı tür her zaman kayıttaki gibi', async () => {
+    expect(await determine({ ...CEK_CASE, interestType: 'SABIT', metadata: null })).toMatchObject({ type: 'SABIT' });
   });
 });

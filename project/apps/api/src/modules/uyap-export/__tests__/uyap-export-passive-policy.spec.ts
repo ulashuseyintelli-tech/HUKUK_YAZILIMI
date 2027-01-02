@@ -37,6 +37,7 @@ const caseData = (debtors: any[], overrides: Record<string, unknown> = {}) => ({
   lawyers: [],
   claimItems: [],
   caseInstruments: [],
+  proceedingType: 'GENERAL_EXECUTION',
   dues: [],
   ...overrides,
 });
@@ -82,7 +83,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
         message:
-          "Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor",
+          expect.stringContaining("çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı"),
       },
     });
   });
@@ -104,7 +105,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
         message:
-          "Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor",
+          expect.stringContaining("çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı"),
       },
     });
   });
@@ -126,7 +127,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
       response: {
         code: "LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE",
         message:
-          "Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor",
+          expect.stringContaining("çek / senet bilgilerini yazamadığı için UYAP dosyası oluşturulmadı"),
       },
     });
   });
@@ -145,6 +146,7 @@ describe("PR-RE2 UYAP export passive policy", () => {
   it("export validation PASSIVE borclulari exportable saymaz", async () => {
     const prisma: any = {
       case: { findFirst: jest.fn().mockResolvedValue(caseData([])) },
+      caseJudgment: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new UyapExportService(prisma, {} as any, {} as any, {} as any);
 

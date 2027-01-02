@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CaseViewScoped, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER ödeme kaydı / talep tutarı YAZAMAZ (2 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
 @Controller('summary-engine')
@@ -25,6 +26,7 @@ export class SummaryEngineController {
    * GET /api/summary-engine/case/:caseId
    */
   @Get('case/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S1: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getCaseSummary(
     @CurrentUser('tenantId') tenantId: string,
@@ -40,6 +42,7 @@ export class SummaryEngineController {
    * POST /api/summary-engine/case/:caseId/payment
    */
   @Post('case/:caseId/payment')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async recordPayment(
     @CurrentUser('tenantId') tenantId: string,
@@ -65,6 +68,7 @@ export class SummaryEngineController {
    * PUT /api/summary-engine/claim-item/:id/demanded-amount
    */
   @Put('claim-item/:id/demanded-amount')
+  @ClientFinanceScoped('claimItem', 'id') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject('claimItem', 'id') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı / yok 404)
   async updateDemandedAmount(
     @CurrentUser('tenantId') tenantId: string,

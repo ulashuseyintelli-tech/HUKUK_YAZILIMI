@@ -25,7 +25,7 @@ import { toActionErrorMessage } from "@/lib/action-error";
 import { readClientCreateResult, CLIENT_EXISTING_RETURNED_MESSAGE } from "@/lib/client-create-result";
 import { withClientCreateContacts } from "@/lib/client-create-contacts";
 import { buildCreateCaseDuesPayload, buildClaimDocumentFields, claimDescriptionOrUndefined, claimKalemTuruLabel, ClaimKalemTuruValidationError, mapClaimKalemTuruToDueType, flattenNestedYanAlacaklarRaws, formatCaseDueValidationError, formatCaseCreateAdmissionError } from "@/lib/case-due-payload";
-import { buildUiInterestWriteIntent, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
+import { assertInterestBeforeMatchesAfter, buildUiInterestWriteIntent, InterestSelectionError, type InterestTypeCode as UiInterestTypeCode } from "@/lib/interest-type-resolver";
 import { aggregateListedClaimItems } from "@/lib/case-claim-live-aggregate";
 import { isPoaDuplicateSuppressed, hasPoaInput, buildPoaCreatePayload, stripPoaFields, poaCreateFailureMessage } from "@/lib/poa-ux";
 // OWN-12 ADIM C: uc muvekkil formunun ORTAK alan modeli.
@@ -126,6 +126,7 @@ import {
 } from "@/lib/case-wizard-reopen";
 import { usePreSubmitValidation } from "@/hooks/useValidation";
 import { ValidationError } from "@/lib/api";
+import { linkLimitationWarnings, uncheckedLimitationInput } from "@/components/limitation/limitation-warnings";
 import { useLimitationCheck, LimitationCheckResult } from "@/hooks/useLimitationCheck";
 import { LimitationWarningModal, LimitationBanner } from "@/components/limitation/LimitationWarningModal";
 import { isCalendarDay, turkeyToday } from "@/lib/turkey-calendar";
@@ -321,6 +322,7 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
   if (item.bakiyeTutar && item.bakiyeTutar > 0) {
     // PR-i1: fer'i/masraf kalemTuru → doğru DueType; bilinmeyen/boş değer fail-closed.
     const anaDueType = mapClaimKalemTuruToDueType(kalemTuru);
+    if (anaDueType !== 'INTEREST') assertInterestBeforeMatchesAfter(item.takipOncesiFaiz, item.takipSonrasiFaiz);
     const interestIntent = anaDueType === 'INTEREST'
       ? null
       : buildUiInterestWriteIntent(
@@ -342,12 +344,12 @@ function buildDuesFromClaimItem(item: any, startDate: string, openingDebtorIds: 
       interestAccrualStatus: interestIntent?.interestAccrualStatus,
       noInterestReason: interestIntent?.noInterestReason,
       interestAmount: 0,
-      interestStartDate: opening.omitInterestDates
+      interestStartDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" // faizsiz kaleme faiz tarihi yazılmaz
         ? undefined
         : kalemTuru === 'CEK' && item.cekBilgileri?.ibrazTarihi
           ? item.cekBilgileri.ibrazTarihi
           : item.vadeTarihi,
-      interestEndDate: opening.omitInterestDates ? undefined : startDate,
+      interestEndDate: opening.omitInterestDates || item.takipOncesiFaiz === "YOK" ? undefined : startDate,
       // PR-2c-2: belge-özel alanlar (FATURA/İLAM/KİRA) → PRINCIPAL due (kambiyo-dışı; CEK/SENET → {})
       ...buildClaimDocumentFields(item),
       // K3-L KP-8: taramadan gelen fatura KDV bilgisi — yalnız kalem tutarı taramadaki tutarla aynı kaldıysa
@@ -1619,7 +1621,7 @@ export default function NewCasePage() {
         applyClaimDraftItems([...claimDraftItems, entry]);
       }
     } catch (classificationError) {
-      if (classificationError instanceof ClaimKalemTuruValidationError) {
+      if (classificationError instanceof ClaimKalemTuruValidationError || classificationError instanceof InterestSelectionError) {
         setError(classificationError.message);
         return;
       }
@@ -1866,6 +1868,7 @@ export default function NewCasePage() {
       manualInstruments = claimItemsToManualInstruments(effClaimItems, FEATURE_FLAGS.MANUAL_CASE_INSTRUMENTS);
     } catch (classificationError) {
       if (classificationError instanceof ClaimKalemTuruValidationError
+        || classificationError instanceof InterestSelectionError
         || (classificationError instanceof Error && classificationError.message === CASE_CLAIM_CURRENCY_MESSAGE)) {
         setError(classificationError.message);
         return;
@@ -2030,6 +2033,8 @@ export default function NewCasePage() {
           notificationMode: cd.notificationMode,
           selectedAddressId: cd.selectedAddressId,
           selectedAddressSource: cd.selectedAddressSource,
+          addressReason: cd.addressReason,
+          addressBasis: cd.addressBasis,
           prepareNotification: cd.prepareNotification,
           ilanenJustification: cd.ilanenJustification,
           caseNote: cd.caseNote,
@@ -2059,6 +2064,9 @@ export default function NewCasePage() {
       // Açılış kalem beyanlarının sonucu: açılan onay talepleri ve (varsa) açılamayanların nedeni
       const openingClaimMessage = describeOpeningClaimRequestsOutcome(response?.openingClaimRequests);
       if (openingClaimMessage) alert(openingClaimMessage);
+      // R06 / S30: kalemlerin zamanaşımı uyarıları ve denetlenmemiş kalemler açılan dosyaya bağlanır; "gördüm" yoksa takip görevi açılır
+      const limitationMessage = await linkLimitationWarnings(response.id, [...claimDraftItems.map((item) => item.raw), editingItemIndex === null && Number(claimFormBuffer?.bakiyeTutar) > 0 ? claimFormBuffer : null]); // düzenlenip kaydedilmemiş kopya dosyaya girmez
+      if (limitationMessage) alert(limitationMessage);
       if (selectedForm) recordUsage(selectedForm.code);
       // Başarılı kayıt sonrası taslağı temizle
       clearCaseWizardDraftState({ tenantId: wizardTenantId, userId: wizardUserId });
@@ -2108,7 +2116,8 @@ export default function NewCasePage() {
   );
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    // En az yükseklik: alçak ekranda (yatay telefon) form alanı sıfıra inmez, sayfa kayar.
+    <div className="flex min-h-[540px] flex-col" style={{ height: 'calc(100vh - 120px)' }}>
       {loadFailures.length > 0 && (
         /* WSMR-A4l: dogrulanamayan kaynaklar ISIMLE gorunur ve HER adimda
            gorunur kalir. Bos secim havuzu "kayit yok" olarak yorumlanamaz;
@@ -3000,6 +3009,7 @@ export default function NewCasePage() {
                         <span className="font-medium">{claimDescriptionOrUndefined(ci.raw?.__legacyDue?.description) || claimItemKalemLabel(ci.raw?.kalemTuru)}</span>
                         {ci.raw?.bakiyeTutar ? ` — ${Number(ci.raw.bakiyeTutar).toLocaleString('tr-TR', { minimumFractionDigits: 2 })} ${ci.raw?.currency || 'TRY'}` : ''}
                         {ci.raw?.vadeTarihi ? ` · ${ci.raw.vadeTarihi}` : ''}
+                        {uncheckedLimitationInput(ci.raw) ? <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-800" data-testid="claim-item-limitation-unchecked">Zamanaşımı denetlenemedi</span> : null}
                         {ci.raw?.ocrDraftId ? <span className="ml-2 text-[11px] text-emerald-700" data-testid="claim-item-ocr-source">Kaynak: evrak tarama (incelendi)</span> : null}
                         {/* Evrak kaydına yönlenen kalemde (çek / senet) açılış beyanı GÖNDERİLMEZ: önceki türde girilmiş beyan "onaya gidecek" diye gösterilmez. */}
                         {(() => {
@@ -3202,7 +3212,7 @@ export default function NewCasePage() {
           <div
             data-testid="wizard-footer"
             className={`flex flex-col sm:flex-row justify-between gap-3 border-t ${
-              currentStep === steps.length - 1 ? "mt-2 pt-2 mb-1 sm:pr-24" : "mt-8 pt-4 mb-16"
+              currentStep === steps.length - 1 ? "mt-2 pt-2 mb-1 pr-24" : "mt-8 pt-4 mb-16"
             }`}
           >
             <button type="button" onClick={prevStep} className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-gray-100 border border-gray-300 text-gray-700 font-medium rounded-lg hover:bg-gray-200 hover:border-gray-400 transition-colors order-2 sm:order-1"><ArrowLeft className="h-4 w-4" /> Geri</button>

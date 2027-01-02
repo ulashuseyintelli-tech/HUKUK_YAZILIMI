@@ -12,12 +12,13 @@ import { EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scop
 import { describeAdvanceDb, SPEND_PATHS, useAdvanceLimitWorld } from './client-advance-limit.fixture';
 
 /**
- * Karar 20 (MÜVEKKİL BAZI) — ortak dosyada elle borç ve gerçekleşen gider müvekkilin KENDİ avansını ve dosyanın bakiyesini aşamaz.
+ * Karar 20 (MÜVEKKİL BAZI) — ortak dosyada elle borç ve gerçekleşen gider müvekkilin KENDİ avansını aşamaz; dosya toplamı ayrı
+ * sınır değildir (owner kararı 27.12.2026, soru 11-B).
  * Gerçek HTTP + tek kullanımlık PostgreSQL; bütün kayıtlar sentetiktir. İki uç da aynı kurala uyar.
  */
 describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi avansından yazılır', () => {
   jest.setTimeout(300_000);
-  const t = useAdvanceLimitWorld();
+  const t = useAdvanceLimitWorld('approval');
 
   describe.each(SPEND_PATHS)('%s', (path) => {
     it("A 0 / B 5.000: A'nın 1.000 gideri 400, hiçbir kayıt değişmez; B kendi 5.000'ini kullanır", async () => {
@@ -62,9 +63,10 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
       await t.credit(t.b, 5000);
       const body = await t.expectClientRefused(path, t.a, 1);
       expect(body.message).toMatch(/Kullanılabilir: 0,00 TL.*eksi kapanmadan yeni gider yazılamaz/);
-      // Eski eksi dosya bakiyesini de düşürmüştür: B'nin 5.000'i için dosya sınırı sürer ve neden dosya bakiyesidir.
-      const file = await t.write(path, t.b, 5000);
-      expect([file.status, file.body.code, file.body.message]).toEqual([400, undefined, expect.stringContaining('Müvekkilin kendi avansı yeterli')]);
+      // Soru 11-B: A'nın eksisi dosya bakiyesini 4.400'e düşürmüş olsa da B kendi 5.000'inin tamamını kullanır.
+      await t.expectClientRefused(path, t.b, 5000.01);
+      await t.expectSpent(path, t.b, 5000);
+      expect(await t.fileBalance()).toBe(-600);
       await t.credit(t.a, 600);
       await t.expectClientRefused(path, t.a, 1);
       await t.credit(t.a, 100);
@@ -190,23 +192,29 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     expect(await t.snapshot()).toEqual(before);
   });
 
-  it('ekrandaki kullanılabilir tutar sınırla aynıdır; tek müvekkilli dosyada yazılmaz', async () => {
+  it("K-8 + soru 11-B: B'nin eksisi A'nın ekrandaki tutarını ve gider sınırını değiştirmez; tek müvekkilli dosyada tutar yazılmaz", async () => {
     await t.credit(undefined, 400);
     expect(await t.shownAdvances()).toEqual({ [t.a]: undefined });
     await t.addB();
     await t.legacy(-250, t.b);
-    expect(await t.shownAdvances()).toEqual({ [t.a]: '150.00', [t.b]: '-250.00' }); // iki sınırın küçüğü; eksi işaretli
-    await t.expectSpent('debit', t.a, 150);
+    expect(await t.shownAdvances()).toEqual({ [t.a]: '400.00', [t.b]: '-250.00' }); // herkes yalnız kendi tutarını görür
+    const { clients } = (await t.http.get(t.w.adminId, `/cases/${t.w.caseId}/balance/ownership`)).body;
+    expect(clients.find((c: { id: string }) => c.id === t.a).availableAdvanceNote).toBeUndefined();
+    const refused = await t.expectClientRefused('debit', t.a, 401);
+    expect(refused.message).not.toMatch(/250|150/);
+    await t.expectSpent('debit', t.a, 400);
   });
 
-  it('ödeme geri alma kuralı bugünkü gibidir (bilinen sınır): A eksiye düşer, B değişmez, A yeni gider yazamaz', async () => {
+  it('ödeme geri alma da aynı sınıra bakar (R06b A1): dosya yetse de tek kişi yazamaz; belge ve ikinci kişiyle A eksiye düşer, A yeni gider yazamaz', async () => {
     await t.opening(0, 5000);
     const paymentId = await t.payA(1000);
     await t.expectSpent('expense-actual', t.a, 600);
     const reversed = await t.reversePayment(paymentId);
-    expect([reversed.status, reversed.body.code]).toEqual([201, undefined]);
+    expect([reversed.status, reversed.body.code]).toEqual([409, 'EXPENSE_PAYMENT_REVERSAL_INSUFFICIENT_BALANCE']);
+    expect(await t.fileBalance()).toBe(5400);
+    await t.correctPayment(paymentId);
     expect(await t.fileBalance()).toBe(4400);
-    expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: '4400.00' });
+    expect(await t.shownAdvances()).toEqual({ [t.a]: '-600.00', [t.b]: '5000.00' });
     expect(await t.statementAdvance(t.b)).toBe(5000);
     await t.expectClientRefused('debit', t.a, 1);
   });
@@ -220,7 +228,7 @@ describeAdvanceDb('Karar 20 — ortak dosyada gider yalnız müvekkilin kendi av
     await t.db.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`advance-currency|${t.w.tenantId}|${t.w.caseId}`}, 0))`;
       pending = (async () => {
-        const res = kind === 'ödeme geri alma' ? await t.reversePayment(paymentId) : await t.assign(ledgerId, t.b);
+        const res = kind === 'ödeme geri alma' ? await t.correctPayment(paymentId) : await t.assign(ledgerId, t.b);
         done = true;
         return res;
       })();

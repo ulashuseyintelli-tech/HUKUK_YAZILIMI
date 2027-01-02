@@ -28,6 +28,45 @@ it('bekleyen kontrolü gönderim günü ve görev bağlantısıyla yazar', async
   expect(screen.getByRole('link', { name: 'Sentetik kontrol' })).toHaveAttribute('href', '/tasks?taskId=' + encodeURIComponent('görev/1'));
 });
 
+it('R06 / S28: takvim eksikse uyarı yine görünür ve eksik yıl yazılır; yarım gün ve okunamayan takvim ayrı bildirilir', async () => {
+  const meta = (value: object) => get.mockResolvedValue({ data: { data: [alert], meta: value } });
+  meta({ calendarMissingYears: [2026, 2027], halfDay: true });
+  const view = render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('overdue-review-alerts');
+  expect(box).toHaveTextContent('Sentetik kontrol');
+  expect(box).toHaveTextContent('Tatil takvimi eksik: 2026, 2027');
+  expect(box).toHaveTextContent('arife ya da 28 Ekim var; yarım iş günü sayıldı');
+  meta({ calendarMissingYears: [2026], calendarUnreadable: true });
+  nav.path = '/tasks';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(box).toHaveTextContent('Tatil takvimi okunamadı'));
+  expect(box).not.toHaveTextContent('takvimi eksik');
+  meta({ calendarMissingYears: [] });
+  nav.path = '/cases';
+  view.rerender(<DashboardLayout>içerik</DashboardLayout>);
+  await waitFor(() => expect(box).not.toHaveTextContent('takvimi'));
+  expect(box).toHaveTextContent('Sentetik kontrol');
+});
+
+it('R06 / S34: kişi kartı eksik olduğu için karar verilemeyen görevde neden yazılır', async () => {
+  respond([{ ...alert, decisionNotice: 'Sentetik kart nedeni' }, { ...alert, id: 'g2', title: 'İkinci' }]);
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  await screen.findByTestId('overdue-review-alerts');
+  expect(screen.getByRole('link', { name: 'Sentetik kontrol' }).closest('li')).toHaveTextContent('Sentetik kart nedeni');
+  expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).not.toHaveTextContent('Sentetik kart nedeni');
+});
+
+it('soru 30: kaydı girilmemiş zamanaşımı görevi kontrol uyarısından ayrı kutuda, atanana ve yöneticiye gösterilir', async () => {
+  const row = { id: 'z1', title: 'Zamanaşımı uyarısını inceleyin', createdAt: '2026-11-16T11:00:00.000Z', mine: true };
+  get.mockResolvedValue({ data: { data: [], limitation: [row, { ...row, id: 'z2', title: 'İkinci', mine: false }] } });
+  render(<DashboardLayout>içerik</DashboardLayout>);
+  const box = await screen.findByTestId('overdue-limitation-alerts');
+  expect(box).toHaveTextContent('En az üç iş gündür aksiyon ya da avukat kararı kaydı girilmemiş 2 zamanaşımı görevi var');
+  expect(screen.getByRole('link', { name: row.title }).closest('li')).toHaveTextContent('açıldı: 16.11.2026');
+  expect(screen.getByRole('link', { name: 'İkinci' }).closest('li')).toHaveTextContent('yönetici olarak');
+  expect(screen.queryByTestId('overdue-review-alerts')).toBeNull();
+});
+
 it('uyarı yoksa ya da okunamadıysa kutu çıkmaz, sayfa açık kalır', async () => {
   respond([]);
   const view = render(<DashboardLayout>içerik</DashboardLayout>);

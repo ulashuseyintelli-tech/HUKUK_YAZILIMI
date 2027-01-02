@@ -1,3 +1,4 @@
+import { withCaseFinance } from '../../../common/__tests__/case-order-prisma.mock';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
@@ -102,6 +103,8 @@ describe('R01 W1 security/tenant controlled runtime certification', () => {
     },
     $transaction: (callback: (tx: unknown) => unknown) => callback(auditDb),
   };
+  // Yönetici rolü mali izin vermez (soru 17-B): kimseye izin yok; mali olmayan denetim satırları yine görünür.
+  withCaseFinance(auditDb, { tenantId: 'tenant-w1' });
   const audit = new AuditService(auditDb as any);
   jest.spyOn(audit, 'readStandard');
   const permissionDiagnostics = {

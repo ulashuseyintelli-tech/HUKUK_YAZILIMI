@@ -230,6 +230,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
       + 'okuma; yazma ve mahsup YOK.',
   },
   {
+    path: 'src/modules/interest-engine/orchestration/accrued-interest-coverage.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale:
+      'YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): faiz kaleminde kalan talep edilmiş faizi salt OKUR; '
+      + 'işlemiş faizi karşılamıyorsa mahsup beklemeye alınır. Yazma YOK.',
+  },
+  {
     path: 'src/modules/claim-liability/claim-liability.reader.ts',
     classification: 'RECONCILED_CACHE',
     access: 'READ',
@@ -244,6 +252,14 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale:
       'Seçimlik borçlu sorumluluğu saf hesabı: dağıtıcıya verilen "kalan = kapasite" GÖRÜNÜMÜ (talep = kapasite, '
       + 'tahsil = 0); kalem satırına yazma YOK, borçlu başına ayrı sayaç YOK.',
+  },
+  {
+    path: 'src/modules/work-scope-permission/case-recovery-scope.ts',
+    classification: 'DISPLAY_ONLY',
+    access: 'READ',
+    rationale:
+      'Soru 61 (A), owner kararı 27.12.2026: müvekkil mali izni olmayan kişiye giden yanıtta alan null yapılır; '
+      + 'kalem satırına yazma ve mahsup YOK.',
   },
   {
     path: 'src/modules/case/check-penalty-summary.ts',

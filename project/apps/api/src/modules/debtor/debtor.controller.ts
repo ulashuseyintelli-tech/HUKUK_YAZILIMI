@@ -78,9 +78,10 @@ export class DebtorController {
   getCaseDebtorDetail(
     @CurrentUser("tenantId") tenantId: string,
     @Param("caseId") caseId: string,
-    @Param("caseDebtorId") caseDebtorId: string
+    @Param("caseDebtorId") caseDebtorId: string,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    return this.debtorService.getCaseDebtorDetail(tenantId, caseId, caseDebtorId);
+    return this.debtorService.getCaseDebtorDetail(tenantId, caseId, caseDebtorId, actorUserId);
   }
 
   @CaseViewScoped() // K-EK-09: yazım dosya kapsamı ister (kapsam dışı / yok aynı 404)
@@ -142,14 +143,17 @@ export class DebtorController {
     @CurrentUser("id") userId: string,
     @Param("caseId") caseId: string,
     @Param("caseDebtorId") caseDebtorId: string,
-    @Body("newAddressId") newAddressId?: string
+    @Body("newAddressId") newAddressId?: string,
+    @Body("addressReason") addressReason?: string,
+    @Body("addressBasis") addressBasis?: string
   ) {
     return this.debtorService.startNewServiceAttempt(
       tenantId,
       caseId,
       caseDebtorId,
       userId,
-      newAddressId
+      newAddressId,
+      { addressReason, addressBasis }
     );
   }
 

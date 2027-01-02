@@ -12,10 +12,13 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import type { AddressJustificationInput } from "../debtor/foreign-address-selection";
 import { TebligatService } from "./tebligat.service";
 import { PttTrackingService } from "./ptt-tracking.service";
 import { UetsService, UetsSendRequest } from "./uets.service";
 import {
+  CloseRecipientReviewDto,
+  CorrectServiceDateDto,
   CreateTebligatDto,
   RecordPttResultDto,
   UpdateTebligatDto,
@@ -91,9 +94,10 @@ export class TebligatController {
   @Post()
   create(
     @CurrentUser("tenantId") tenantId: string,
-    @Body() dto: CreateTebligatDto
+    @Body() dto: CreateTebligatDto,
+    @CurrentUser("id") userId?: string
   ) {
-    return this.tebligatService.create(tenantId, dto);
+    return this.tebligatService.create(tenantId, dto, userId);
   }
 
   /**
@@ -220,6 +224,55 @@ export class TebligatController {
     return this.tebligatService.recordPttResult(tenantId, id, dto, actorUserId);
   }
 
+  // ==================== MUHATAP KARARI (soru 26/A) ====================
+
+  /**
+   * Tereke / kamu kurumu borçlusunda formun soracağı alanlar; öteki borçluda `kind` boştur. Mirasçılar yalnız karar verebilecek avukata gelir.
+   * GET /tebligat/recipient-options/:caseId?caseDebtorId=
+   */
+  @CaseViewScoped() // dosya görünüm kapsamı (kapsam dışı / yok aynı 404)
+  @Get("recipient-options/:caseId")
+  getRecipientOptions(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("caseId") caseId: string,
+    @Query("caseDebtorId") caseDebtorId?: string
+  ) {
+    return this.tebligatService.getRecipientOptions(tenantId, caseId, actorUserId, caseDebtorId);
+  }
+
+  /**
+   * Bekleyen incelemeyi muhatap ve gerekçeyle kapatır; tebliğ rejimi, tarihi ve süre yazmaz.
+   * POST /tebligat/:id/recipient-review
+   */
+  @CaseViewScopedByObject("tebligat", "id") // K-EK-09: yazım dosya kapsamı ister (dosya tebligat satırından)
+  @Post(":id/recipient-review")
+  async closeRecipientReview(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("id") id: string,
+    @Body() dto: CloseRecipientReviewDto
+  ) {
+    await this.assertDebtorRowVisible(tenantId, actorUserId, id);
+    return this.tebligatService.closeRecipientReview(tenantId, id, dto, actorUserId);
+  }
+
+  /**
+   * Tebliğ tarihini evrakta gerekçeyle düzelt; borçlu kartı, süre ve görev aynı işlemde izler (owner kararı 27.12.2026, soru 71).
+   * POST /tebligat/:id/service-date
+   */
+  @CaseViewScopedByObject("tebligat", "id")
+  @Post(":id/service-date")
+  async correctServiceDate(
+    @CurrentUser("tenantId") tenantId: string,
+    @CurrentUser("id") actorUserId: string,
+    @Param("id") id: string,
+    @Body() dto: CorrectServiceDateDto
+  ) {
+    await this.assertDebtorRowVisible(tenantId, actorUserId, id);
+    return this.tebligatService.correctServiceDate(tenantId, id, dto, actorUserId);
+  }
+
   /**
    * PR-S1: UETS/KEP elektronik tebligat sonucunu sorgulayıp kanonik duruma akıt.
    * Tebligat.status + CaseDebtor.serviceStatus senkronu + istihbarat tetiği (atomik).
@@ -271,9 +324,10 @@ export class TebligatController {
   createMernisTebligat(
     @CurrentUser("tenantId") tenantId: string,
     @Param("id") id: string,
-    @Body() body: { mernisAddress: string }
+    @Body() body: { mernisAddress: string; caseDebtorId?: string } & AddressJustificationInput,
+    @CurrentUser("id") userId?: string
   ) {
-    return this.tebligatService.createMernisTebligat(tenantId, id, body.mernisAddress);
+    return this.tebligatService.createMernisTebligat(tenantId, id, body.mernisAddress, body, userId);
   }
 
   // ==================== İSTATİSTİKLER ====================

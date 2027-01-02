@@ -10,12 +10,13 @@ import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
 import { buildScopeApp, CASE_NOT_FOUND, expectHiddenResponse, scopeFlag } from '../../../../test/p3-scope-world';
+import { revokeClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseBalanceModule } from '../../case-balance/case-balance.module';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
 import { CaseViewScopeService } from '../../case/case-view-scope.service';
 import { CaseModule } from '../../case/case.module';
-import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, createWorldUser, grantWorldFinance, RemainingWorld } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
 import { PolicyEngineModule } from '../../policy-engine/policy-engine.module';
@@ -35,7 +36,7 @@ if (process.env.CI && !url) throw new Error('Advance disclosure expense view sco
 const describeDb = url ? describe : describe.skip;
 
 const NOTICE =
-  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa büro yöneticinizden masraf görüntüleme izni isteyin.';
+  'Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için masraf avansı bakiyesi, talep adedi ve toplamı gösterilmiyor. Gerekiyorsa masraf görüntüleme iznini büro yöneticinizden, müvekkil mali bilgisi iznini büronun mali yetki sahibinden isteyin.';
 const PACKAGE_TOTAL = 700;
 
 describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek HTTP + tek kullanımlık PostgreSQL)', () => {
@@ -110,6 +111,8 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
       adminNone: (await mk('admin-none', 'ADMIN', [CASE_VIEW_ALL_KEY])).userId,
       adminGranted: (await mk('admin-granted', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId,
     });
+    // Soru 17-B: müvekkilin mali izni hepsinde vardır; ölçülen fark masraf görünüm kapsamıdır.
+    await grantWorldFinance(db, w, w.adminId, ...Object.values(actors));
     const poa = await db.clientPowerOfAttorney.create({
       data: { tenantId: w.tenantId, clientId: w.clientId, dateIssued: new Date('2026-01-10'), status: 'ACTIVE', isActive: true, isLimited: false, scopeType: 'GENEL' },
     });
@@ -210,11 +213,11 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
         enter: () => db.caseBalance.update({ where: { caseId: w.caseId }, data: { balance: 811 } }),
         open: {
           action: 'READY', caseStatus: 'READY_FOR_UYAP',
-          suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (811,00 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+          suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (811,00 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
         },
         hidden: {
           action: 'READY', caseStatus: 'READY_FOR_UYAP',
-          suggestion: { title: "UYAP'a gönderime hazır", description: `Masraf avansı yönünden engel yok. Gönderim yapabilirsiniz. ${NOTICE}`, packageCode: 'UYAP_PRE' },
+          suggestion: { title: 'Masraf kontrolü tamamlandı', description: `Masraf avansı yönünden engel yok. Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir. ${NOTICE}`, packageCode: 'UYAP_PRE' },
         },
       },
     ];
@@ -234,19 +237,74 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     expect(await db.uyapRequestLog.count({ where: { caseId: w.caseId } })).toBe(0);
   });
 
-  it('dosya silme reddi: masraf talebinin varlığı kalır, adedi yalnız bütün masrafları görene yazılır', async () => {
+  // Owner kararı 27.12.2026, soru 61 (A): borçludan tahsilatın adedi de aynı izne bağlıdır.
+  it('dosya silme reddi: mali kaydın türü ve adedi yalnız bütün masrafları görene yazılır', async () => {
     const remove = (actor: string) => send('delete', actor, `/cases/${w.caseId}`);
     const open = await remove(actors.adminNone);
     expect([open.status, open.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-    expect(open.body.message).toContain('1 masraf talebi (ExpenseRequest)');
+    expect(open.body.message).toMatch(/[(,] ?1 masraf talebi[,)]/);
+    expect(open.body.message).toMatch(/[(,] ?1 tahsilat[,)]/);
     expenseFlag.on();
     expect((await remove(actors.adminGranted)).body).toEqual(open.body);
     const hidden = await remove(actors.adminNone);
-    expect([hidden.status, hidden.body.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
-    expect(hidden.body.message).toBe(
-      open.body.message.replace('1 masraf talebi (ExpenseRequest)', 'masraf talebi (ExpenseRequest; adedi masraf görme yetkiniz olmadığı için gösterilmiyor)'),
-    );
+    expect([hidden.status, hidden.body.code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']); // soru 68 (B)
+    expect(hidden.body.message).not.toMatch(/masraf talebi|\d/);
     expect(await db.case.count({ where: { id: w.caseId } })).toBe(1);
+  });
+
+  // Silme dosyanın müvekkillerinin iznini ister (68-B); sahibi bekleyen giderin varlığını yalnız büronun BÜTÜN müvekkillerine izinli kişi görür (14-A).
+  it('dosya silme reddi: sahibi bekleyen gider sayılır, varlığı yalnız bütün müvekkillere mali izni olana yazılır', async () => {
+    const remove = async (actor: string, caseId = w.caseId) => {
+      const { status, body } = await send('delete', actor, `/cases/${caseId}`);
+      return { status, code: body.code, message: body.message };
+    };
+    const grant = (subjectUserId: string, clientId: string) =>
+      db.permissionGrant.create({ data: { tenantId: w.tenantId, subjectUserId, permissionKey: `office.client_finance.view:${clientId}`, effect: 'ALLOW', scope: 'GLOBAL' } });
+    const record = (caseId: string) => db.unownedExpense.create({
+      data: {
+        tenantId: w.tenantId, caseId, amount: '777.43', currency: 'TRY', expenseDate: new Date('2026-02-20'), description: 'Sentetik makbuz', reason: 'Sentetik gerekçe',
+        documentRef: 'sentetik-evrak', approvalRequestId: randomUUID(), createdById: w.adminId, approvedById: actors.adminGranted,
+      },
+    });
+    const { type } = await db.case.findUniqueOrThrow({ where: { id: w.caseId } });
+    const emptyCase = (key: string, clientId: string | null) =>
+      db.case.create({ data: { tenantId: w.tenantId, fileNumber: `${key}-${w.suffix}`, type, clientId } as never });
+    const second = await db.client.create({ data: { tenantId: w.tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ikinci' } });
+    const [bare, other] = [await emptyCase('BOS', null), await emptyCase('OTEKI', second.id)];
+    try {
+      const { adminNone: none, adminGranted: partial } = actors;
+      for (const user of [none, partial]) await revokeClientFinance(db, w.tenantId, user); // ortak kurulumun izni bu ölçümde yok
+      const full = (await mk('admin-full', 'ADMIN', [CASE_VIEW_ALL_KEY, EXPENSE_VIEW_ALL_KEY])).userId;
+      for (const [user, client] of [[partial, w.clientId], [full, w.clientId], [full, second.id]]) await grant(user, client);
+      const before = [await remove(none), await remove(partial), await remove(full)];
+      // Soru 68 (B): izni eksik kişiye her durumda aynı 403; hangi iznin eksik olduğu ve dosyada ne bulunduğu yazılmaz.
+      expect([before[0].status, before[0].code]).toEqual([403, 'PERMANENT_DELETE_FINANCE_SCOPE_DENIED']);
+      expect(before[0].message).not.toMatch(/masraf talebi|tahsilat|\d/);
+      expect(before[1]).toEqual(before[2]); // dosyanın müvekkiline izinli kişi bu dosyanın kayıtlarını görür
+      expect([before[2].status, /[(,] ?1 masraf talebi[,)]/.test(before[2].message)]).toEqual([409, true]);
+
+      for (const caseId of [w.caseId, bare.id]) await record(caseId);
+      expect([await remove(none), await remove(partial)]).toEqual(before.slice(0, 2));
+      const seen = await remove(full);
+      expect([seen.status, seen.code]).toEqual([409, 'CASE_DELETE_FINANCIAL_ACTIVITY']);
+      expect(seen.message).toMatch(/[(,] ?1 sahibi bekleyen gider[,)]/);
+
+      // Dosyada başka iz yokken de ret aynıdır; tür, adet ve tutar yazılmaz.
+      const draft = await remove(none, bare.id);
+      expect([draft.status, draft.code]).toEqual([409, 'CASE_DELETE_RESTRICTED_RELATION']); // müvekkilsiz taslak: genel ret
+      expect(draft.message).not.toMatch(/gider|sahibi|mali|\d/);
+      expect(await remove(partial, bare.id)).toEqual(draft);
+      expect((await remove(full, bare.id)).message).toContain('(1 sahibi bekleyen gider)');
+      expect(await db.case.count({ where: { id: { in: [w.caseId, bare.id] } } })).toBe(2);
+    } finally {
+      // Kayıt silinemez; sentetik büro yalnız test bağlantısında, tetikleyici kapatılarak boşaltılır.
+      await db.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+        await tx.$executeRaw`DELETE FROM "UnownedExpense" WHERE "tenantId" = ${w.tenantId}`;
+      });
+      await db.case.deleteMany({ where: { id: { in: [bare.id, other.id] } } });
+      await db.client.deleteMany({ where: { id: second.id } });
+    }
   });
 
   it('politika motoru uçları adet, tutar ve bakiye taşımaz (ölçüm)', async () => {
@@ -254,15 +312,16 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     const can = await send('post', actors.none, `/policy-engine/cases/${w.caseId}/can-perform-action`, { actionCode: 'UYAP_SEND' });
     const next = await send('get', actors.none, `/policy-engine/cases/${w.caseId}/next-actions`);
     const history = await send('get', actors.none, `/policy-engine/cases/${w.caseId}/decision-history`);
+    // Owner kararı 27.12.2026, soru 4 (E2 onaylanmadı): "işlem yapılabilir mi" ucu işlem kodunu 400 ile reddeder.
+    expect([can, next, history].map((res) => res.status)).toEqual([400, 200, 200]);
     for (const res of [can, next, history]) {
-      expect(res.status).toBe(200);
       expect(JSON.stringify(res.body)).not.toMatch(/\d+ adet|Toplam|\d TL|[Bb]akiye|totalAmount|paidTotal|newBalance/);
     }
   });
 
   it('kapsam çözülemezse kısıtlayıcı yön seçilir ama yazım engellenmez; masrafı olmayan dosyada bakiye açıktır; kapsam dışı dosya aynı 404', async () => {
     expenseFlag.on();
-    const broken = jest.spyOn(app.get(CaseViewScopeService, { strict: false }), 'expenseScopeWhere').mockRejectedValue(new Error('sentetik kesinti'));
+    const broken = jest.spyOn(app.get(CaseViewScopeService, { strict: false }), 'expenseFlagScope').mockRejectedValue(new Error('sentetik kesinti'));
     try {
       const res = await balance(actors.granted, 'credit', 7);
       expect([res.status, res.body.newBalance, res.body.balanceNotice]).toEqual([201, null, NOTICE]);
@@ -299,12 +358,13 @@ describeDb('Y-78 — bakiye, talep adedi ve toplam veren kalan yollar (gerçek H
     try {
       const off: number[][] = [];
       for (const run of runs) off.push(await measure(run));
-      // Silme korumasının kendi sayımı (1) bu işten öncedir.
-      expect(off).toEqual([[0, 0], [0, 0], [0, 0], [0, 0], [1, 0]]);
+      // Silme korumasının kendi sayımları (talep adedi ve ödenmiş talep, soru 68) masraf kapsamı için değildir.
+      expect(off).toEqual([[0, 0], [0, 0], [0, 0], [0, 0], [2, 0]]);
       expenseFlag.on(); // casuslar gerçekten ölçüyor: kapsam çözümü + iki sayım
       const on: number[][] = [];
       for (const run of runs) on.push(await measure(run));
-      expect(on).toEqual([[2, 1], [2, 1], [2, 1], [2, 1], [3, 1]]);
+      // Silme, talep var mı diye bakmadan durur: hiç sayım yapılmaz (izin ortak kalıcı silme kapısında çözülür, bu casustan geçmez).
+      expect(on).toEqual([[2, 1], [2, 1], [2, 1], [2, 1], [0, 0]]);
     } finally {
       count.mockRestore();
       resolve.mockRestore();

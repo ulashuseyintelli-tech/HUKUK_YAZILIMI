@@ -12,7 +12,7 @@ import { buildScopeApp, expectHiddenResponse, scopeFlag, scopeHttp } from '../..
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CASE_VIEW_ALL_KEY } from '../../case/case-view-scope';
 import {
-  cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, offsetDto, RemainingWorld, remainingFootprint,
+  appointWorldFinanceAuthority, cleanupRemainingWorld, createRemainingWorld, createWorldUser, D, grantWorldFinance, offsetDto, RemainingWorld, remainingFootprint,
 } from '../../expense-request/__tests__/expense-remaining-world.fixture';
 import { ExpenseRequestModule } from '../../expense-request/expense-request.module';
 import { EXPENSE_VIEW_ALL_KEY, EXPENSE_VIEW_SCOPE_FLAG } from '../../expense-request/expense-view-scope';
@@ -89,6 +89,8 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
     await db.caseLawyer.create({ data: { caseId: w.caseId, lawyerId: linked.lawyerId } });
     actors.approver = (await mkPartner('approver')).userId;
     await db.expenseRequest.update({ where: { id: w.expenseRequestId }, data: { approvedById: actors.approver } });
+    // Soru 17-B: müvekkilin mali izni hepsinde vardır; ölçülen fark masraf görünüm kapsamıdır.
+    await grantWorldFinance(db, w, ...Object.values(actors));
   });
   afterEach(async () => {
     flagsOff();
@@ -236,6 +238,7 @@ describeDb('K-EK-22 — mahsup yolunda masraf görünüm kapsamı (gerçek HTTP 
       // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b); numaralar üretilmiştir.
       await db.lawyer.update({ where: { userId: w.adminId }, data: { tckn: '10000000146' } });
       await db.lawyer.update({ where: { userId: actors.approver }, data: { tckn: '20000000046' } });
+      await appointWorldFinanceAuthority(db, w, actors.approver); // soru 51-B: onaylayan ikinci mali yetkilidir
       const dispositionId = await heldDisposition();
       expect((await recommend(w.adminId, dispositionId, w.expenseRequestId)).status).toBe(201);
       expect((await http.post(actors.approver, `/collection-dispositions/${dispositionId}/approve`, {})).status).toBe(201);

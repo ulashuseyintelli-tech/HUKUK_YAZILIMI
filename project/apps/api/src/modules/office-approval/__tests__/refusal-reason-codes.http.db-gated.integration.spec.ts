@@ -6,6 +6,7 @@ import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalService } from '../office-approval.service';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 / K-EK-11 (S04-B1) — onay ve devir retleri makine okunur neden kodu taşır.
@@ -48,9 +49,13 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
     await app?.close();
     const where = { tenantId: { in: tenants } };
     await db.approvalDelegation.deleteMany({ where });
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.expenseRequest.deleteMany({ where });
+    await db.collectionDisposition.deleteMany({ where });
+    await db.collection.deleteMany({ where });
+    await db.caseClient.deleteMany({ where: { case: where } });
     await db.caseLawyer.deleteMany({ where: { case: where } });
     await db.case.deleteMany({ where });
     await db.client.deleteMany({ where });
@@ -68,6 +73,8 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
     await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } });
     const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Sentetik' } });
     const { id: caseId } = await db.case.create({ data: { tenantId, fileNumber: tenantId, type: 'GENERAL_EXECUTION' } });
+    const { id: clientId } = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+    const { id: caseClientId } = await db.caseClient.create({ data: { caseId, clientId } });
     const user = async () => (await db.user.create({
       data: { tenantId, name: 'Test', surname: 'S04', email: randomUUID() + '@example.test' },
     })).id;
@@ -82,11 +89,24 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
     const owner = await lawyer(1, 'PARTNER');
     const delegate = await lawyer(2);
     const requester = await lawyer(3);
+    // Soru 17-B: üç kişi de bu müvekkilde mali izinlidir. Soru 51-B: ortak ile delege mali yetkilidir; ret kendi nedeninden gelir.
+    for (const userId of [owner, delegate, requester]) await grantClientFinance(db, tenantId, userId, clientId);
+    await appointFinanceManager(db, tenantId, owner);
+    await appointSecondFinanceApprover(db, tenantId, delegate);
+    /** Mali hedef türlerinin gerçek satırları: hedefi bulunamayan mali talep herkese kapalıdır. */
+    const target = async (targetType: string, status = 'HELD_PENDING_DISTRIBUTION') => {
+      if (!targetType.startsWith('COLLECTION')) return caseId;
+      const collection = await db.collection.create({ data: { tenantId, caseId, amount: 1000, currency: 'TRY', type: 'TAHSILAT', date: new Date('2026-03-01T09:30:00Z'), status: 'CONFIRMED', idempotencyKey: randomUUID() } });
+      if (targetType === 'COLLECTION') return collection.id;
+      return (await db.collectionDisposition.create({ data: {
+        tenantId, caseId, collectionId: collection.id, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId, status, totalAmount: 1000, currency: 'TRY',
+      } as never })).id;
+    };
     const open = (over: Record<string, unknown> = {}) => approvals.createPendingRequest({
       tenantId, requesterUserId: requester, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase', targetRef: caseId,
-      savedIntent: { status: 'ISLEMDE' }, idempotencyKey: randomUUID(), ...over,
+      savedIntent: { status: 'ISLEMDE', caseId }, idempotencyKey: randomUUID(), ...over,
     });
-    return { tenantId, officeId, caseId, user, lawyer, owner, delegate, requester, open };
+    return { tenantId, officeId, caseId, clientId, user, lawyer, owner, delegate, requester, open, target };
   }
 
   const period = (from: number, to: number) => ({
@@ -146,7 +166,7 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
   });
 
   it('öz-onay, yetkisizlik, talep sahibi olmama ve karar verilmiş talep kendi koduyla döner', async () => {
-    const { tenantId, caseId, owner, delegate, requester, open } = await office();
+    const { tenantId, caseId, clientId, owner, delegate, requester, open } = await office();
     const request = await open();
     const own = await open({ requesterUserId: owner });
     for (const [path, body] of DECISIONS) {
@@ -154,7 +174,6 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
       expect([path, ...refusal(response)]).toEqual([path, 400, 'SELF_APPROVAL_FORBIDDEN']);
       expect(response.body.message).toMatch(/^SELF_APPROVAL_FORBIDDEN: /);
     }
-    const { id: clientId } = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
     const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, createdById: owner, totalAmount: 1 } });
     const send = await open({ actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest', targetRef: expense.id });
     expect(refusal(await decide(owner, send.id))).toEqual([400, 'SELF_APPROVAL_FORBIDDEN']);
@@ -187,24 +206,29 @@ describeDb('S04-B1 — onay ve devir retlerinin neden kodları (gerçek HTTP + P
   });
 
   it('değiştirilerek onaylanamayan tür ve hedefi artık uygun olmayan talep kendi koduyla döner; karar yazılmaz', async () => {
-    const { tenantId, owner, open } = await office();
+    const { tenantId, owner, open, target } = await office();
     const kinds: Array<[string, string]> = [
       ['CLIENT_PAYOUT_POST', 'CLIENT_PAYOUT_REQUEST'], ['FINANCIAL_CASE_CLOSE', 'LegalCase'], ['COLLECTION_VOID', 'COLLECTION'],
       ['COLLECTION_DISPOSITION_POST', 'COLLECTION_DISPOSITION'], ['CLAIM_ITEM_HIGH_IMPACT_CHANGE', 'CLAIM_ITEM_CASE'],
     ];
     for (const [actionCode, targetType] of kinds) {
-      const request = await open({ actionCode, targetType });
+      const request = await open({ actionCode, targetType, targetRef: await target(targetType) });
       const before = await state(tenantId, request.id);
       expect([actionCode, ...refusal(await decide(owner, request.id, 'approve-with-changes', { replacementSavedIntent: { a: 1 } }))])
         .toEqual([actionCode, 400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED']);
       expect(await state(tenantId, request.id)).toEqual(before);
     }
-    const orphan = await open({ actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: 'yok-' + randomUUID() });
-    const before = await state(tenantId, orphan.id);
+    const unfit = await open({ actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: await target('COLLECTION_DISPOSITION') });
+    const before = await state(tenantId, unfit.id);
     for (const [path, body] of DECISIONS.slice(0, 3)) {
-      expect([path, ...refusal(await decide(owner, orphan.id, path, body))]).toEqual([path, 409, 'OFFICE_APPROVAL_TARGET_CONFLICT']);
+      expect([path, ...refusal(await decide(owner, unfit.id, path, body))]).toEqual([path, 409, 'OFFICE_APPROVAL_TARGET_CONFLICT']);
     }
-    expect(await state(tenantId, orphan.id)).toEqual(before);
+    expect(await state(tenantId, unfit.id)).toEqual(before);
+    // Soru 17-B: hedefi hiç bulunamayan mali talebin müvekkili bilinmez; onaycıya var olmayan taleple aynı 404 döner.
+    const orphan = await open({ actionCode: 'COLLECTION_DISPOSITION_POST', targetType: 'COLLECTION_DISPOSITION', targetRef: 'yok-' + randomUUID() });
+    const untouched = await state(tenantId, orphan.id);
+    for (const [path, body] of DECISIONS.slice(0, 3)) expect([path, ...refusal(await decide(owner, orphan.id, path, body))]).toEqual([path, 404, undefined]);
+    expect(await state(tenantId, orphan.id)).toEqual(untouched);
   });
 
   it('başka büronun talebi, ilgisiz kişinin açtığı ayrıntı ve var olmayan talep depo genelindeki üç alanlı 404 yanıtını alır (kod yok, varlık sızmaz)', async () => {

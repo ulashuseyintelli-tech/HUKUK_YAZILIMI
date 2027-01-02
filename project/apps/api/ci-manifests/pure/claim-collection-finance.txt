@@ -323,6 +323,7 @@ src/modules/case/__tests__/case-create-responsible-person.spec.ts
 src/modules/case/__tests__/case-create-sorumlu-personel.spec.ts
 src/modules/case/__tests__/case-create-staff.spec.ts
 src/modules/case/__tests__/case-delete-financial-guard.spec.ts
+src/modules/case/__tests__/case-delete-refusal-text.spec.ts
 src/modules/case/__tests__/case-due-claimitem-sync.spec.ts
 src/modules/case/__tests__/case-due-dto-interest-fields.spec.ts
 src/modules/case/__tests__/claim-description-not-validation-message.spec.ts

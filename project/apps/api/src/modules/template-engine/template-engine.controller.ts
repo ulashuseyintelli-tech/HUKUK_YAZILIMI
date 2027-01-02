@@ -9,6 +9,9 @@ import { CaseViewScopeGuard } from '../case/case-view-scope.guard';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { isCaseViewScopeEnabled } from '../case/case-view-scope';
 import { AddressWarningInterceptor } from '../debtor/address-warning.interceptor';
+import { INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING } from './verified-interest-rate';
+import { PATH_WARNING_HEADER, PathWarningInterceptor } from './path-warning.interceptor';
+import { assertClientDraftRequirements } from './case-document-requirements';
 import { TemplateEngineService, TemplateData, GeneratedDocument, UdfDocument } from './template-engine.service';
 import { DraftClientIdentityService } from './draft-client-identity.service';
 import { CekFormationPreviewDto } from '../claim-item/dto/claim-item.dto';
@@ -183,6 +186,11 @@ class InterestInfoDto {
 
   @IsBoolean()
   variableRate: boolean;
+
+  /** Yalnız açıkça `false` ise faiz istenmiyor sayılır (soru 6-A). Oran ve açıklama sunucuda belirlenir. */
+  @IsOptional()
+  @IsBoolean()
+  demanded?: boolean;
 }
 
 class SourceDocumentDto {
@@ -208,6 +216,12 @@ class SourceDocumentDto {
 
 // Ana DTO
 export class GenerateTakipTalebiDto {
+  /** Soru 33 (A): kayıtlı müvekkilin tam numarası için seçilen dosya. Yalnız bu dosyanın görevlisi görür; seçilmezse numara yazılmaz. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  identityCaseId?: string;
+
   @IsString()
   fileNumber: string;
 
@@ -291,10 +305,21 @@ export class TemplateEngineController {
   /**
    * Takip Talebi (Örnek 1) belgesi oluştur - JSON data ile
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi')
-  generateTakipTalebi(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
-    return this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async generateTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<GeneratedDocument> {
+    return this.draftText(dto, tenantId, userId);
+  }
+
+  /** Taslağın metin biçimi: elle yazılan numara denetlenir, not metnin başına yazılır. */
+  private async draftText(dto: GenerateTakipTalebiDto, tenantId: string, userId: string): Promise<GeneratedDocument> {
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'TEXT'), { tenantId, userId, format: 'TEXT', caseId: dto.identityCaseId });
+    return this.templateEngineService.withIdentityNotice(this.templateEngineService.generateTakipTalebi(data), data);
   }
 
   /**
@@ -305,6 +330,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateTakipTalebiFromCase() → GET /template-engine/takip-talebi/case/:caseId (case bazlı takip talebi üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('takip-talebi/case/:caseId')
   async generateTakipTalebiFromCase(
     @Param('caseId') caseId: string,
@@ -317,10 +343,14 @@ export class TemplateEngineController {
   /**
    * Takip Talebi önizleme - HTML formatında
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/preview')
-  previewTakipTalebi(@Body() dto: GenerateTakipTalebiDto): { html: string } {
-    const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async previewTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<{ html: string }> {
+    const doc = await this.draftText(dto, tenantId, userId);
     // Text'i HTML'e çevir (basit dönüşüm)
     const html = `
       <div style="font-family: 'Courier New', monospace; white-space: pre-wrap; padding: 20px; background: white; border: 1px solid #ccc;">
@@ -333,10 +363,15 @@ export class TemplateEngineController {
   /**
    * Takip Talebi indir - Text dosyası olarak
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/download')
-  downloadTakipTalebi(@Body() dto: GenerateTakipTalebiDto, @Res({ passthrough: true }) res: Response): StreamableFile {
-    const doc = this.templateEngineService.generateTakipTalebi(dto as TemplateData);
+  async downloadTakipTalebi(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const doc = await this.draftText(dto, tenantId, userId);
     const content = Buffer.from(doc.content, 'utf8');
 
     // İçerik kullanıcı girdisi taşır: yalnız ek dosya olarak iner, tarayıcı türü HTML sanamaz.
@@ -362,6 +397,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('odeme-emri')
   generateOdemeEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+    assertClientDraftRequirements(dto, 'odeme-emri');
     return this.templateEngineService.generateOdemeEmri(dto as TemplateData);
   }
 
@@ -373,6 +409,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateOdemeEmriFromCase() → GET /template-engine/odeme-emri/case/:caseId (case bazlı ödeme emri üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('odeme-emri/case/:caseId')
   async generateOdemeEmriFromCase(
     @Param('caseId') caseId: string,
@@ -387,6 +424,7 @@ export class TemplateEngineController {
   @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
   @Post('icra-emri')
   generateIcraEmri(@Body() dto: GenerateTakipTalebiDto): GeneratedDocument {
+    assertClientDraftRequirements(dto, 'icra-emri');
     return this.templateEngineService.generateIcraEmri(dto as TemplateData);
   }
 
@@ -430,7 +468,8 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
     @Res() res: Response,
   ): Promise<void> {
-    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'PDF' });
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'PDF'), { tenantId, userId, format: 'PDF', caseId: dto.identityCaseId });
     const pdfBuffer = await this.templateEngineService.generateTakipTalebiPdf(data);
     
     res.setHeader('Content-Type', 'application/pdf');
@@ -446,6 +485,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadPdfFromCase() → GET /template-engine/case/:caseId/pdf (case bazlı PDF indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/pdf')
   async downloadPdfFromCase(
     @Param('caseId') caseId: string,
@@ -477,7 +517,8 @@ export class TemplateEngineController {
     @Res() res: Response,
   ): Promise<void> {
     // K3-L Faz 2: istek gövdesi (TCKN/VKN/IBAN/adres) LOGLANMAZ; çıktı sunucu tarafında TASLAK olarak işaretlenir
-    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'WORD' });
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'DOCX'), { tenantId, userId, format: 'WORD', caseId: dto.identityCaseId });
     const wordBuffer = await this.templateEngineService.generateTakipTalebiWord(data);
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
@@ -493,6 +534,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadWordFromCase() → GET /template-engine/case/:caseId/word (case bazlı Word indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/word')
   async downloadWordFromCase(
     @Param('caseId') caseId: string,
@@ -515,10 +557,16 @@ export class TemplateEngineController {
   /**
    * Takip Talebi UDF oluştur - JSON data ile (UYAP'a gönderim için)
    */
-  @AllowViewerReadOnlyPost() // saf üretim: JSON gövdesinden belge; DB/denetim izi/dış çağrı yok (template-engine.service.ts — kaynaktan doğrulandı, statik bekçi)
+  @AllowViewerReadOnlyPost() // iş verisi yazmaz; elle yazılan numara kayıtlı müvekkile uyuyorsa denetim izi yazılır (R06b S24, draft-client-identity.service.ts)
   @Post('takip-talebi/udf')
-  generateTakipTalebiUdf(@Body() dto: GenerateTakipTalebiDto): UdfDocument {
-    return this.templateEngineService.generateTakipTalebiUdf(dto as TemplateData);
+  async generateTakipTalebiUdf(
+    @Body() dto: GenerateTakipTalebiDto,
+    @CurrentUser('tenantId') tenantId: string,
+    @CurrentUser('id') userId: string,
+  ): Promise<UdfDocument> {
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    const data = await this.draftClientIdentity.checkTypedNumbers(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'UDF'), { tenantId, userId, format: 'UDF', caseId: dto.identityCaseId });
+    return this.templateEngineService.generateTakipTalebiUdf(data);
   }
 
   /**
@@ -529,6 +577,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.generateUdfFromCase() → GET /template-engine/case/:caseId/udf (case bazlı UDF üretimi)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/udf')
   async generateUdfFromCase(
     @Param('caseId') caseId: string,
@@ -547,6 +596,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadUdfFromCase() → GET /template-engine/case/:caseId/udf/download (case bazlı UDF indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/udf/download')
   async downloadUdfFromCase(
     @Param('caseId') caseId: string,
@@ -577,7 +627,8 @@ export class TemplateEngineController {
     @CurrentUser('id') userId: string,
     @Res() res: Response,
   ): Promise<void> {
-    const data = await this.draftClientIdentity.resolve(dto as TemplateData, { tenantId, userId, format: 'XML' });
+    assertClientDraftRequirements(dto, 'takip-talebi');
+    const data = await this.draftClientIdentity.resolve(await this.templateEngineService.withDraftInterest(dto as TemplateData, 'XML'), { tenantId, userId, format: 'XML', caseId: dto.identityCaseId });
     const xmlContent = this.templateEngineService.generateTakipTalebiXml(data);
     
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
@@ -593,6 +644,7 @@ export class TemplateEngineController {
   /// - TemplateEngineController.downloadXmlFromCase() → GET /template-engine/case/:caseId/xml (case bazlı XML indirme)
   /// </remarks>
   @UseGuards(CaseViewScopeGuard) // F02 P3-D2: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
+  @UseInterceptors(PathWarningInterceptor)
   @Get('case/:caseId/xml')
   async downloadXmlFromCase(
     @Param('caseId') caseId: string,
@@ -901,6 +953,7 @@ export class TemplateEngineController {
   // düzeyindeki kimlik + VIEWER yazım reddinden SONRA, render / dosya yazımı / DocumentArtifact + denetim kaydından ÖNCE çalışır;
   // kapsam dışı istek kalıcı çıktı üretmez (404). Tek başına belge üretme yetkisi VERMEZ.
   @UseGuards(CaseViewScopeGuard)
+  @UseInterceptors(PathWarningInterceptor)
   @Post('cases/:caseId/documents/:format')
   async generateDocumentFromCase(
     @Param('caseId') caseId: string,
@@ -922,7 +975,8 @@ export class TemplateEngineController {
     // K3-L Faz 2: şablonun dayandığı takip yolu seçimi sessiz bırakılmaz (yalnız ASCII kodlar)
     if (result.selection) {
       res.setHeader('X-Takip-Yolu-Secimi', `${result.selection.kind};basis=${result.selection.basis};explicit=${result.selection.explicit}`);
-      if (result.selection.warnings.length > 0) res.setHeader('X-Takip-Yolu-Uyari', result.selection.warnings.join(','));
+      const warnings = [res.getHeader(PATH_WARNING_HEADER), ...result.selection.warnings].filter(Boolean); // önce konan uyarı ezilmez
+      if (warnings.length > 0) res.setHeader(PATH_WARNING_HEADER, warnings.join(','));
     }
     
     const mimeTypes: Record<string, string> = {
@@ -986,6 +1040,7 @@ export class TemplateEngineController {
     }
     
     res.setHeader('Content-Type', result.mimeType);
+    if (result.interestUnverified) res.setHeader(INTEREST_WARNING_HEADER, UNVERIFIED_INTEREST_WARNING); // soru 56-A
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
     res.send(result.buffer);
   }

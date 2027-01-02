@@ -63,7 +63,7 @@ describe('mesajlar', () => {
     expect(t).toContain('Rol değişmez: Yönetici (ADMIN).');
     expect(t.join(' ')).toContain('Parola değiştirilmez.');
     expect(t.join(' ')).not.toContain('DENY');
-    expect(reopenConsequences({ ...readStaffAccountReopenReview(OK)!, allowGrants: [] })).toContain('Sona erecek büro geneli görünüm izni yok.');
+    expect(reopenConsequences({ ...readStaffAccountReopenReview(OK)!, allowGrants: [] })).toContain('Sona erecek büro geneli görünüm ya da görev açma izni yok.');
   });
 
   it('sonuç: yanıt okunamazsa hesap hakkında iddia kurulmaz', () => {

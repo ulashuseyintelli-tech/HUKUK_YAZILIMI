@@ -1,6 +1,9 @@
 import type { OfficeApprovalRequest, Prisma } from '@prisma/client';
 import { limited } from '../../common/f03-boundary';
 import type { CaseViewScopeService } from '../case/case-view-scope.service';
+import { CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION } from '../claim-item/claim-item-approval.constants';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { UNOWNED_EXPENSE_TARGET_TYPE } from './ledger-correction-approval';
 
 /**
  * FINAL R03 / Y-8 — genel onay motorunda DOSYA KAPSAMI. Yalnız `OFFICE_CASE_VIEW_SCOPE_ENABLED` açıkken çalışır; kapalıyken
@@ -30,12 +33,47 @@ export const APPROVAL_CASE_SOURCES: Readonly<Record<string, CaseSource>> = {
   COLLECTION_DISPOSITION: (db, tenantId, ids) => db.collectionDisposition.findMany({ where: { tenantId, id: { in: ids } }, select }),
   COLLECTION: (db, tenantId, ids) => db.collection.findMany({ where: { tenantId, id: { in: ids } }, select }),
   CLIENT_PAYOUT_REQUEST: 'INTENT',
+  // R06b: avans düzeltmesinde dosyayı sunucu niyete yazar.
+  EXPENSE_PAYMENT: 'INTENT',
+  BALANCE_LEDGER: 'INTENT',
+  CASE_BALANCE: 'INTENT',
+  [UNOWNED_EXPENSE_TARGET_TYPE]: 'INTENT',
   ExpenseRequest: (db, tenantId, ids) => db.expenseRequest.findMany({ where: { tenantId, id: { in: ids } }, select }),
   // Kısıtlı profilin rolü mali bildirim sürümünü okuyamaz: talep kapalı kalır, kutunun geri kalanı açılır.
   ClientFinancialDisclosureVersion: async (db, tenantId, ids) => limited ? [] : (await db.clientFinancialDisclosureVersion.findMany({
     where: { tenantId, id: { in: ids } }, select: { id: true, disclosure: { select: { caseId: true } } },
   })).map((row) => ({ id: row.id, caseId: row.disclosure.caseId })),
 };
+
+/**
+ * Soru 17 (B) — hedefi müvekkilin mali verisi (avans, masraf, dağıtım, ödeme, mali bildirim) olan türler: gören, karar veren ve onaycı
+ * sayılan herkes ayrıca müvekkil bazında mali izin ister. Masraf talebinde talebin müvekkili, sahibi bekleyen giderde (dosyada müvekkil
+ * yoktur; soru 14-A) büronun bütün müvekkilleri, ötekilerde dosyanın BÜTÜN müvekkilleri aranır. Soru 61 (A): borçludan tahsilat (iptal)
+ * ve tahsil edilen tutarı taşıyan alacak kalemi değişikliği de malidir. `false` = müvekkil mali verisi taşımaz (dosya durumu, yeni kalem
+ * oluşumu). Her tür burada sınıflanır; yazılmayan tür mali sayılır (kapalı).
+ */
+export const APPROVAL_CLIENT_FINANCE: Readonly<Record<keyof typeof APPROVAL_CASE_SOURCES, boolean>> = {
+  LegalCase: false,
+  CLAIM_ITEM_CASE: false,
+  CLAIM_ITEM: true,
+  CLAIM_ITEM_FORMATION_INTENT: false,
+  CLAIM_ITEM_FORMATION_BATCH: false,
+  COLLECTION: true,
+  COLLECTION_DISPOSITION: true,
+  CLIENT_PAYOUT_REQUEST: true,
+  EXPENSE_PAYMENT: true,
+  BALANCE_LEDGER: true,
+  CASE_BALANCE: true,
+  [UNOWNED_EXPENSE_TARGET_TYPE]: true,
+  ExpenseRequest: true,
+  ClientFinancialDisclosureVersion: true,
+};
+/** Toplu alacak kalemi talebinde sorumluluk seçimi tahsil edilen ve kalan tutarı taşır; ötekiler (toplu oluşum) taşımaz. */
+const carriesRecovery = (intent: unknown): boolean =>
+  (intent as { version?: unknown } | null | undefined)?.version === CLAIM_ITEM_LIABILITY_SELECTION_INTENT_VERSION;
+export const isClientFinanceApproval = (req: Pick<OfficeApprovalRequest, 'targetType'> & { savedIntent?: unknown }): boolean =>
+  Object.prototype.hasOwnProperty.call(APPROVAL_CLIENT_FINANCE, req.targetType)
+    ? APPROVAL_CLIENT_FINANCE[req.targetType] || (req.targetType === 'CLAIM_ITEM_CASE' && carriesRecovery(req.savedIntent)) : true;
 
 /** Dosyaya bağlı OLMAYAN hedef türleri: kapsam aranmaz. Bugün böyle bir üretici yoktur; eklenirse buraya bilerek yazılır. */
 export const CASELESS_APPROVAL_TARGET_TYPES: ReadonlySet<string> = new Set<string>();
@@ -65,6 +103,10 @@ export async function resolveApprovalCases(
 }
 
 export type ApprovalCaseAccess = {
+  /** Dosyayı görüyor ve (mali talepse) müvekkil mali izni tam: kutu, ayrıntı ve karar bunu arar. */
+  isVisible(userId: string, requestId: string): Promise<boolean>;
+  /** Mali talebin müvekkillerinden birinin mali bilgisi bu kişiye kapalı. Mali olmayan talepte false. */
+  isFinanceHidden(userId: string, requestId: string): Promise<boolean>;
   isCaseVisible(userId: string, requestId: string): Promise<boolean>;
   /** Dosya çözülemedi ya da büroda böyle bir dosya yok: talep, kapsamı ne olursa olsun HERKESE kapalıdır. */
   isCaseMissing(requestId: string): Promise<boolean>;
@@ -72,17 +114,39 @@ export type ApprovalCaseAccess = {
 
 /**
  * Verilen taleplerin dosyalarını KİMİN gördüğü: kutu, ayrıntı, karar, yürütme ve onaycı sayımı bu TEK okumayı kullanır.
- * Yalnız bayrak açıkken çağrılır (`requireCaseViewScope`). Kişi başına en çok bir izin ve bir dosya sorgusu yapılır.
+ * `scope` yok = dosya görünüm bayrağı kapalı; mali izin (soru 17) yine aranır. Kişi başına en çok bir dosya kapsamı sorgusu yapılır.
  */
 export async function readApprovalCaseAccess(
-  db: Db, tenantId: string, requests: readonly ApprovalTarget[], scope: CaseViewScopeService,
+  db: Db, tenantId: string, requests: readonly ApprovalTarget[], scope: CaseViewScopeService | undefined,
 ): Promise<ApprovalCaseAccess> {
   const cases = await resolveApprovalCases(db, tenantId, requests);
   const ids = [...new Set([...cases.values()].filter((id): id is string => id !== null))];
   const seen = new Map<string, Set<string>>();
   let existing: Set<string> | undefined;
-  return {
+  const byId = new Map(requests.map((req) => [req.id, req]));
+  const finance = new Map<string, boolean>();
+  const access: ApprovalCaseAccess = {
+    async isVisible(userId, requestId) {
+      return (await access.isCaseVisible(userId, requestId)) && !(await access.isFinanceHidden(userId, requestId));
+    },
+    async isFinanceHidden(userId, requestId) {
+      const req = byId.get(requestId);
+      if (req && !isClientFinanceApproval(req)) return false;
+      const caseId = cases.get(requestId);
+      if (!req || !caseId) return true;
+      const office = req.targetType === UNOWNED_EXPENSE_TARGET_TYPE;
+      const key = JSON.stringify([userId, office ? 'OFFICE' : req.targetType === 'ExpenseRequest' ? req.targetRef : caseId]);
+      let hidden = finance.get(key);
+      if (hidden === undefined) {
+        hidden = await isClientFinanceHidden(db, tenantId, userId, office ? { office: true } : req.targetType === 'ExpenseRequest'
+          ? { clientIds: [(await db.expenseRequest.findFirst({ where: { id: req.targetRef, tenantId }, select: { clientId: true } }))?.clientId] }
+          : { cases: { id: caseId } });
+        finance.set(key, hidden);
+      }
+      return hidden;
+    },
     async isCaseVisible(userId, requestId) {
+      if (!scope) return true;
       const caseId = cases.get(requestId);
       if (caseId === undefined) return false;
       if (caseId === null) return true;
@@ -103,4 +167,5 @@ export async function readApprovalCaseAccess(
       return !existing.has(caseId);
     },
   };
+  return access;
 }

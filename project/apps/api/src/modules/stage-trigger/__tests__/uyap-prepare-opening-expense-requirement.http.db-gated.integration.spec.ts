@@ -13,6 +13,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
@@ -132,6 +133,10 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
     advanceUserId = (await prisma.user.create({data:{tenantId,email:`advance-${suffix}@example.test`,name:'Synthetic',surname:'Advance',role:'USER'}})).id;
     await prisma.lawyer.create({data:{tenantId,userId:advanceUserId,name:'Synthetic',surname:'Advance',lawyerRank:'PARTNER'}});
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'UOER müvekkil', displayName: 'UOER müvekkil' } })).id;
+    for (const userId of [adminId, advanceUserId]) await grantClientFinance(prisma, tenantId, userId, clientId); // soru 17-B
+    // Soru 51-B: kalem ekleme onayını ikinci mali yetkili (ortak avukat) verir.
+    await appointFinanceManager(prisma, tenantId, adminId);
+    await appointSecondFinanceApprover(prisma, tenantId, advanceUserId);
 
     otherTenantId = `test-ci-uoer-b-${suffix}`;
     await prisma.tenant.create({ data: { id: otherTenantId, name: 'CI UOER B', slug: otherTenantId } });
@@ -612,13 +617,15 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
   });
 
   describe('müvekkilsiz dosya', () => {
-    it('masraf kapısı talep bazlıdır: müvekkilsiz dövizli dosya, müvekkilsiz TL dosyayla AYNI yanıtı verir', async () => {
+    it('masraf kapısı talep bazlıdır: müvekkilsiz dövizli dosya, müvekkilsiz TL dosyayla AYNI yanıtı verir (mali izin reddi)', async () => {
       const usdCaseId = await openUsdCase('usd-muvekkilsiz', {});
       const tryCaseId = await openCase('try-muvekkilsiz', { currency: 'TRY', dues: [principal(10_000)] });
 
       for (const caseId of [usdCaseId, tryCaseId]) {
-        expect(await gateStatus(caseId)).toEqual(GATE_READY);
-        expect(await gateSummary(caseId)).toEqual(SUMMARY_READY);
+        // Owner kararı 27.12.2026, soru 17-B: müvekkili kayıtlı olmayan dosyanın masraf bilgisi herkese kapalıdır; önce müvekkil eklenir.
+        for (const body of [await gateStatus(caseId), await gateSummary(caseId)]) {
+          expect(body).toEqual({ code: 'CLIENT_FINANCE_SCOPE_DENIED', message: expect.stringContaining('önce müvekkil eklenmelidir') });
+        }
       }
     });
 
@@ -692,6 +699,12 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       // Müvekkilsiz dosya: otomatik açılış talebi YOKTUR (masraf kapısı talepsiz dosyada geçer); bu test bakiye ↔ paket toplamı
       // karşılaştırmasını sabitler. (Ödenmemiş BLOCKING talebin hazırlığı engellediği uyap-prepare-context testindedir.)
 
+      // Owner kararı 27.12.2026, soru 17-B: müvekkili kayıtlı olmayan dosyada avans bilgisi yazılmaz ve avans girilemez.
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'OPEN_EXPENSE_MODAL', blockReason: expect.stringMatching(/^Yetersiz bakiye\. Bu dosyadaki tüm masrafları görme yetkiniz olmadığı için [^0-9]*$/) });
+      const refused = await post(`/cases/${caseId}/balance/credit`, { amount: 957.9, currency: 'TRY', source: 'manual', description: 'masraf avansı' }, advanceUserId);
+      expect([refused.status, refused.body.code]).toEqual([403, 'CLIENT_FINANCE_SCOPE_DENIED']);
+      await prisma.case.update({ where: { id: caseId }, data: { clientId } });
+
       expect((await prepare(caseId)).body).toEqual({
         action: 'OPEN_EXPENSE_MODAL',
         // Avans kaydı yok: yokluk "0 TL" (gerçek sıfır bakiye) diye yazılmaz — owner kararı 5
@@ -700,11 +713,15 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
       });
 
       await credit(caseId, 957.9);
+      await prisma.case.update({ where: { id: caseId }, data: { clientId: null } });
+      // R06b A3: bakiye yetse de bağlı müvekkili olmayan dosya hazır sayılmaz.
+      expect((await prepare(caseId)).body).toMatchObject({ action: 'BLOCKED', suggestion: { title: 'Masrafı ödeyecek müvekkil belirsiz' } });
+      await prisma.case.update({ where: { id: caseId }, data: { clientId } });
 
       expect((await prepare(caseId)).body).toEqual({
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
-        suggestion: { title: "UYAP'a gönderime hazır", description: 'Bakiyeniz yeterli (957,90 TL). Gönderim yapabilirsiniz.', packageCode: 'UYAP_PRE' },
+        suggestion: { title: 'Masraf kontrolü tamamlandı', description: 'Masraf avansı yeterli (957,90 TL). Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.', packageCode: 'UYAP_PRE' },
       });
     });
 
@@ -743,8 +760,8 @@ describeWithDisposableDb('Açılış masrafı şartı — belirlenemeyen masraf 
         action: 'READY',
         caseStatus: 'READY_FOR_UYAP',
         suggestion: {
-          title: "UYAP'a gönderime hazır",
-          description: 'Kayıtlı açılış masrafı karşılandı. Gönderim yapabilirsiniz.',
+          title: 'Masraf kontrolü tamamlandı',
+          description: 'Kayıtlı açılış masrafı karşılandı. Bu sonuç UYAP gönderimi yapmaz; gönderim yetkisi ayrıca denetlenir.',
           packageCode: 'UYAP_PRE',
         },
       });

@@ -3,6 +3,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { ClaimLiabilitySelectionService } from './claim-liability-selection.service';
 import { ClaimLiabilityPreviewDto, ClaimLiabilityRequestDto } from './dto/claim-liability.dto';
 
@@ -19,6 +20,7 @@ export class ClaimLiabilityController {
 
   /** Seçim geçmişi (salt okuma; bayraktan bağımsız). GET /cases/:caseId/claim-liability/history */
   @Get(':caseId/claim-liability/history')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped()
   history(
     @CurrentUser('tenantId') tenantId: string,
@@ -30,6 +32,7 @@ export class ClaimLiabilityController {
 
   /** Önce / sonra önizlemesi — YAZMAZ. POST /cases/:caseId/claim-liability/preview */
   @Post(':caseId/claim-liability/preview')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped()
   preview(
     @CurrentUser('tenantId') tenantId: string,
@@ -45,6 +48,7 @@ export class ClaimLiabilityController {
    * POST /cases/:caseId/claim-liability/request
    */
   @Post(':caseId/claim-liability/request')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped()
   request(
     @CurrentUser('tenantId') tenantId: string,

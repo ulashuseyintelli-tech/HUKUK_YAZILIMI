@@ -1,6 +1,6 @@
 /**
  * FINAL R03 F06R03-S9-169 — paketten oluşturulan masraf talebi paket kodunu, önerilen toplamı ve kalem satırlarını talep
- * yazımıyla aynı işlemde yazar; bu yüzden masraf e-postasının (gevşetilmeyen) kapılarından geçer. Eski talepler doldurulmaz.
+ * yazımıyla aynı işlemde yazar. Owner kararı 27.12.2026, soru 4: bu talep müvekkile e-postayla gönderilemez. Eski talepler doldurulmaz.
  * Gerçek HTTP hattı + PostgreSQL + yerel sahte SMTP. Bütün kayıtlar sentetiktir.
  */
 import { Logger } from '@nestjs/common';
@@ -44,7 +44,7 @@ dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-p
   beforeEach(async () => {
     world.smtp.received.length = 0;
     world.smtp.accepted.length = 0;
-    office = await world.createOffice({ bankAccounts: [ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [ACCOUNT] }));
   });
   afterAll(async () => {
     await world?.close();
@@ -81,17 +81,40 @@ dbDescribe('FINAL R03 F06R03-S9-169 — paket talebinin kalem satırları ve e-p
     expect(lines.length).toBeGreaterThan(0);
   });
 
-  it('paket talebi değiştirilmemiş e-posta kapısından geçer: iç onaydan sonra kalem dökümü ve toplamıyla TEK e-posta gider', async () => {
+  it('owner kararı 27.12.2026, soru 4 (satır 31): paket talebi müvekkile e-postayla gönderilemez; onay açılmaz, neden yazılır', async () => {
     const { id } = (await fromPackage()).body;
+    const res = await world.send(office, id);
+    expect(res.body).toMatchObject({ success: false, status: 'EMAIL_NOT_SENT', reasonCode: 'PACKAGE_REQUEST_SEND_DISABLED', retryable: false });
+    expect(res.body.message).toContain('Hazır paketle açılan masraf talebi');
+    expect(await world.approvals(id)).toEqual([]);
+    expect(world.smtp.accepted).toHaveLength(0);
+    expect((await read(id)).status).toBe('PENDING');
+    expect(await db.clientNotification.count({ where: { dedupeKey: { contains: `:ExpenseRequest:${id}:` } } })).toBe(0);
+  });
+
+  it('ilk gönderimi kayıtlı paket talebine hatırlatma da gönderilmez', async () => {
+    // Gerçek gönderim kanıtı: talep aşama talebi gibi gönderilir, sonra aşama kodu kaldırılır.
+    const { id } = (await fromPackage()).body;
+    await db.expenseRequest.update({ where: { id }, data: { stageCode: 'SEIZURE' } });
     await world.requestAndApprove(office, id);
     expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
-
+    await db.expenseRequest.update({ where: { id }, data: { stageCode: null } });
+    const approvals = await world.approvals(id);
+    const res = await world.post(office.requesterId, `/expense-requests/${id}/send-reminder`, {});
+    expect(res.body).toMatchObject({ success: false, reasonCode: 'PACKAGE_REQUEST_SEND_DISABLED' });
+    expect(await world.approvals(id)).toEqual(approvals);
     expect(world.smtp.accepted).toHaveLength(1);
-    expect((await read(id)).status).toBe('SENT');
+  });
+
+  it.each([['OPENING'], ['SEIZURE']])('sistemin açtığı %s aşama talebi paket kodu taşısa da gönderilebilir (karar yalnız pencereden açılan pakete aittir)', async (stageCode) => {
+    const { id } = (await fromPackage({ packageCode: stageCode })).body;
+    await db.expenseRequest.update({ where: { id }, data: { stageCode } });
+    await world.requestAndApprove(office, id);
+    expect((await world.send(office, id)).body).toMatchObject({ success: true, newlySent: true });
+    expect(world.smtp.accepted).toHaveLength(1);
     const [notification] = await db.clientNotification.findMany({ where: { dedupeKey: { contains: `:ExpenseRequest:${id}:` } } });
-    expect(notification.body).toContain('Başvurma harcı: 615,40');
-    expect(notification.body).toContain('Diğer masraf: 40,00 TL — Sentetik noter gideri');
-    expect(notification.body).toContain('660,60');
+    expect(notification.body).toContain('masraf avansı gerekmektedir. Tutar ve ayrıntılar için büromuzla iletişime geçebilirsiniz.');
+    expect(notification.body).not.toMatch(/Başvurma|615,40|40,00|noter|660,60/);
   });
 
   it('e-posta kapısı gevşemez: 0 tutarlı kalemi olan paket talebi ve kalem satırı bulunmayan eski talep gönderilmez; eski talep doldurulmaz', async () => {

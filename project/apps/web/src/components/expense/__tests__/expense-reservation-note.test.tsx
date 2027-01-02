@@ -49,7 +49,7 @@ describe('ayrılan tutar bilgisi — tek kural', () => {
 
 describe('dosya ekranı satırı', () => {
   const item = (extra: Partial<ExpenseRequestRowItem> = {}): ExpenseRequestRowItem => ({
-    id: 'r1', amount: 1000, date: '2031-01-05', description: 'Sentetik talep', currency: 'TRY', paidAmount: 0, remaining: '1000.00', remainingNeedsReview: false, ...extra,
+    id: 'r1', amount: 1000, date: '2025-01-05', description: 'Sentetik talep', currency: 'TRY', paidAmount: 0, remaining: '1000.00', remainingNeedsReview: false, ...extra,
   });
   const text = (id: string) => { const node = screen.queryByTestId(id); return node && norm(node.textContent); };
 
@@ -108,7 +108,7 @@ describe('ödeme ekranı', () => {
     expect(text('expense-payment-distribution-blocked')).toBeNull();
 
     fireEvent.change(screen.getByLabelText('Masraf ödeme tutarı'), { target: { value: '1000' } });
-    fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2031-02-01' } });
+    fireEvent.change(screen.getByLabelText('Masraf ödeme tarihi'), { target: { value: '2025-02-01' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ödeme kaydını onayla' }));
     expect((await screen.findByRole('status')).textContent).toContain('Ödeme kaydı tamamlandı');
     expect(api.recordExpensePayment).toHaveBeenCalledTimes(1);
@@ -135,7 +135,7 @@ describe('ödeme ekranı', () => {
 
 describe('masraf iadesi seçicisi', () => {
   const candidate = (extra: Partial<ReimbursableExpenseCandidate> = {}): ReimbursableExpenseCandidate => ({
-    expenseRequestId: 'e1', description: 'Sentetik talep', stageCode: null, clientId: 'cl1', clientName: 'Sentetik Müvekkil', currency: 'TRY', totalAmount: '1000', remaining: '700', createdAt: '2031-01-05T00:00:00.000Z', ...extra,
+    expenseRequestId: 'e1', description: 'Sentetik talep', stageCode: null, clientId: 'cl1', clientName: 'Sentetik Müvekkil', currency: 'TRY', totalAmount: '1000', remaining: '700', createdAt: '2025-01-05T00:00:00.000Z', ...extra,
   });
   const option = async (row: ReimbursableExpenseCandidate) => {
     vi.mocked(apiClient.get).mockResolvedValue({ data: [row] } as never);

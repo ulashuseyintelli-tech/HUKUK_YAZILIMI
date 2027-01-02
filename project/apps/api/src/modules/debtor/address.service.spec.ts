@@ -103,9 +103,9 @@ describeDb('AddressService Property Tests', () => {
       );
     });
 
-    it('LEGAL_CENTER addresses should have canApply21_2 = true', () => {
+    it('LEGAL_CENTER addresses should have canApply21_2 = false (owner kararı 27.12.2026, soru 25/B)', () => {
       const result = typeDerivedFields('LEGAL_CENTER' as AddressType).canApply21_2;
-      expect(result).toBe(true);
+      expect(result).toBe(false);
     });
 
     it('DECLARED addresses should have canApply21_2 = false', () => {

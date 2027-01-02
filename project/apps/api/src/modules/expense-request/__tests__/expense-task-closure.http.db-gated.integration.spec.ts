@@ -3,6 +3,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import * as http from 'supertest';
+import { allowCaseTaskCreate } from '../../../../test/case-task-permission';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AccountingJournalWriterService } from '../../accounting-journal';
@@ -18,7 +19,7 @@ import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseRequestController } from '../expense-request.controller';
 import { ExpenseRequestService } from '../expense-request.service';
 import { ExpenseViewService } from '../expense-view.service';
-import { cleanupRemainingWorld, createRemainingWorld, D, offsetDto, remainingFootprint, RemainingWorld } from './expense-remaining-world.fixture';
+import { cleanupRemainingWorld, createRemainingWorld, grantWorldFinance, D, offsetDto, remainingFootprint, RemainingWorld } from './expense-remaining-world.fixture';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('F07 R03 PR-4 follow-up task link / closure requires disposable TEST_DATABASE_URL');
@@ -156,7 +157,8 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     }
     const writer = new AccountingJournalWriterService(db);
     const settlementRead = new ClientSettlementReadService(db);
-    const notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never);
+    const notification = new ExpenseNotificationService(db, {} as never, { get: () => undefined } as never, sendDispatcher as never,
+      undefined, new WorkScopePermissionService(db, new AuditService(db)));
     requests = new ExpenseRequestService(db, new CaseBalanceService(db, writer), {} as never,
       notification, { dispatch: paymentDispatch } as never,
       { getOfficeIdentity: jest.fn().mockResolvedValue({ name: 'Synthetic Office' }) } as never, writer,
@@ -178,6 +180,8 @@ dbDescribe('F07 R03 PR-4 — takip görevi: açılış anahtarı, tekillik ve ka
     contentVersion = 1;
     paymentDispatch.mockClear();
     w = await createRemainingWorld(db);
+    await grantWorldFinance(db, w, w.adminId);
+    await allowCaseTaskCreate(db, w.tenantId, w.adminId); // soru 5: burada izin değil, sınanan öteki kural ölçülür
     // F07 K1: masraf e-postası yalnız büronun kendi varsayılan hesabıyla gider.
     await db.office.create({ data: { tenantId: w.tenantId, name: 'Synthetic Office',
       bankAccounts: { create: { bankName: 'Synthetic Bank', iban: 'TR000000000000000000000000', accountName: 'Synthetic Office', isDefault: true } } } });

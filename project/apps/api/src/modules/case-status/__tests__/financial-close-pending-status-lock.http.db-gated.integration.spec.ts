@@ -10,6 +10,8 @@ import { LegalCaseStatus, Prisma, PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { CASE_NOT_FOUND, ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { officeFingerprint } from "../../case/__tests__/office-fingerprint";
 import { CaseModule } from "../../case/case.module";
@@ -53,6 +55,7 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
   let w: ScopeWorld;
   /** Bağımsız onay yetkilisi (PARTNER avukat). */
   let partner = "";
+  let clientA = "";
   let seq = 0;
   const fingerprint = officeFingerprint(() => db, () => [w.tA, w.tB]);
 
@@ -64,7 +67,7 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
     send("post", actor, `/office-approvals/${requestId}/${action}`, action === "reject" || action === "request-revision" ? { note: "EK04 karar" } : {});
 
   const mkCase = async () =>
-    (await db.case.create({ data: { tenantId: w.tA, fileNumber: `EK04-${++seq}-${w.suffix}`, type: "GENERAL_EXECUTION", responsibleLawyerId: w.lawyer.resp } as never })).id;
+    (await db.case.create({ data: { tenantId: w.tA, fileNumber: `EK04-${++seq}-${w.suffix}`, type: "GENERAL_EXECUTION", clientId: clientA, responsibleLawyerId: w.lawyer.resp } as never })).id;
   /** Dosya Sorumlusu mali kapanış ister; talep onay bekler, statü değişmez. */
   const requestClose = async (caseId: string, status: LegalCaseStatus = "HITAM") => {
     const res = await change(w.u.resp, caseId, status, "tam ödeme");
@@ -96,6 +99,11 @@ describeDb("K-EK-04 — bekleyen mali kapanış onayı statüyü kilitler (gerç
     // Onay kararı iki tarafın da kimliği kanıtlı kişi olmasını ister (B03-b): talep açanların kartı da TCKN taşır; numaralar üretilmiştir.
     await db.lawyer.update({ where: { id: w.lawyer.resp }, data: { tckn: "20000000046" } });
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { tckn: "30000000014" } });
+    // Kapanışı izinsiz kişi tek başına yapamaz (soru 61-A) ve mali kapanışı büronun mali yetki sahibi ile ikinci mali yetkilisi onaylar (soru 51-B).
+    clientA = (await bindScopeWorldClients(db, w, [w.u.resp, w.u.link, w.u.creator])).A;
+    await grantClientFinance(db, w.tA, partner, clientA);
+    await appointFinanceManager(db, w.tA, partner);
+    await appointSecondFinanceApprover(db, w.tA, w.u.link);
   });
 
   beforeEach(() => {

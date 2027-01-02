@@ -14,6 +14,7 @@ import { stableJsonHash } from '../../permission-diagnostics/guided-edge/canonic
 import { OfficeApprovalExecutorModule } from '../office-approval-executor.module';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * FINAL R03 / Y-8 — genel onay motorunda dosya kapsamı. Gerçek HTTP + gerçek PostgreSQL; bütün veriler sentetiktir.
@@ -79,6 +80,10 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
     caseId = await newCase();
     for (const key of ['bagli', 'adminBagli'] as const) await db.caseLawyer.create({ data: { caseId, lawyerId: card[key] } });
     caseClientId = await linkClient(db, caseId, clientId, id.adminBagli);
+    // Soru 17-B: bürodaki herkes bu müvekkilde mali izinlidir; 404'ün nedeni yalnız dosya kapsamıdır. Soru 51-B: mali onaycılar `bagli` ve `tumu`.
+    for (const key of ['talep', 'devralan', 'bagli', 'ilgisiz', 'tumu', 'adminOrtak', 'adminBagli'] as const) await grantClientFinance(db, tenantId, id[key], clientId);
+    await appointFinanceManager(db, tenantId, id.bagli);
+    await appointSecondFinanceApprover(db, tenantId, id.tumu);
     otherCaseId = (await db.case.create({ data: { tenantId: otherTenantId, fileNumber: `Y8-B-${suffix}`, type: 'GENERAL_EXECUTION' } })).id;
     execution.on();
   });
@@ -234,18 +239,20 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
       expect(cancelled.status).toBe(type.owned ? 409 : 201);
     });
 
-    it('bayrak kapalı: ilişkisiz ortak bugünkü gibi görür ve karar verir; kapsam servisi hiç çağrılmaz', async () => {
+    it('bayrak kapalı: ilişkisiz ortak görür ve karar verir; mali talepte yalnız iki mali yetkili sayılır (soru 51-B); kapsam servisi hiç çağrılmaz', async () => {
       flag.off();
+      await appointSecondFinanceApprover(db, tenantId, id.ilgisiz);
       const spy = jest.spyOn(CaseViewScopeService.prototype, 'scopeWhere');
       try {
         const approvalId = await open(type);
         const seen = await detail(id.ilgisiz, approvalId);
-        expect([seen.status, seen.body.data.independentApproverCount, seen.body.data.canDecide]).toEqual([200, 4, !type.owned]);
+        expect([seen.status, seen.body.data.independentApproverCount, seen.body.data.canDecide]).toEqual([200, type.actionCode === 'CHANGE_STATUS' ? 4 : 2, !type.owned]);
         expect((await inbox(id.ilgisiz)).map((row) => row.id)).toContain(approvalId);
         expect((await act(id.ilgisiz, approvalId, 'request-revision', { note: 'Y8 not' })).status).toBe(type.owned ? 409 : 201);
         expect(spy).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();
+        await appointSecondFinanceApprover(db, tenantId, id.tumu);
       }
     });
   });
@@ -343,7 +350,8 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
   // ───────────────────────── Sayım sıfır: ayrı neden ─────────────────────────
   it('yeterli onaycı var ama hiçbiri dosyayı görmüyor: sayım 0, neden NO_APPROVER_WITH_CASE_ACCESS; onaycı dosyaya eklenince karara açılır', async () => {
     const kapali = await newCase();
-    await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu }, data: { effect: 'DENY' } });
+    await appointSecondFinanceApprover(db, tenantId, id.ilgisiz); // soru 51-B: dosyaya sonradan eklenen ortak mali yetkilidir
+    await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu, permissionKey: CASE_VIEW_ALL_KEY }, data: { effect: 'DENY' } });
     try {
       const approvalId = await open(TYPE['mali kapanış'], { targetRef: kapali });
       const shown = async () => (await detail(id.talep, approvalId)).body.data;
@@ -356,21 +364,22 @@ describeDb('Y-8 — onay kutusu, karar ve yürütme talebin dosyasını görmeyi
       expect((await act(id.ilgisiz, approvalId, 'request-revision', { note: 'Y8 not' })).status).toBe(201);
       flag.off();
       const off = await open(TYPE['mali kapanış'], { targetRef: await newCase() });
-      expect((await detail(id.talep, off)).body.data).toMatchObject({ independentApproverCount: 4 });
+      expect((await detail(id.talep, off)).body.data).toMatchObject({ independentApproverCount: 2 }); // soru 51-B: dört ortaktan yalnız iki mali yetkili
     } finally {
-      await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu }, data: { effect: 'ALLOW' } });
+      await appointSecondFinanceApprover(db, tenantId, id.tumu);
+      await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu, permissionKey: CASE_VIEW_ALL_KEY }, data: { effect: 'ALLOW' } });
     }
   });
 
   it('mali bildirimde de aynı neden yazılır', async () => {
-    await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu }, data: { effect: 'DENY' } });
+    await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu, permissionKey: CASE_VIEW_ALL_KEY }, data: { effect: 'DENY' } });
     await db.caseLawyer.deleteMany({ where: { caseId, lawyerId: card.bagli } });
     try {
       const approvalId = await open(TYPE['mali bildirim']);
       expect((await detail(id.talep, approvalId)).body.data).toMatchObject({ independentApproverCount: 0, blockedReason: 'NO_APPROVER_WITH_CASE_ACCESS' });
     } finally {
       await db.caseLawyer.create({ data: { caseId, lawyerId: card.bagli } });
-      await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu }, data: { effect: 'ALLOW' } });
+      await db.permissionGrant.updateMany({ where: { tenantId, subjectUserId: id.tumu, permissionKey: CASE_VIEW_ALL_KEY }, data: { effect: 'ALLOW' } });
     }
   });
 

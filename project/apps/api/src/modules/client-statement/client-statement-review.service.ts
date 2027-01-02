@@ -4,14 +4,19 @@ import { limited } from '../../common/f03-boundary';
 import { readOnlyRefusal } from '../../common/f03-read.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { isAdvanceActor } from '../case-balance/balance-ledger-owner';
-import { sharedInterestCheck } from './client-statement-shared-interest';
+import type { CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import type { StatementSplitScope } from './client-statement-collection-split';
+import { carriesUnverifiedInterest, sharedInterestCheck } from './client-statement-shared-interest';
+import { ClientStatementService } from './client-statement.service';
 
 /**
  * OTHER_CLIENT_MOVEMENTS: ortak dosyada eski kuralla üretilmiş; başka müvekkilin hareketi bakiyeye katılmış olabilir.
  * CASE_TOTAL_INTEREST: ortak dosyanın toplam tahakkuk faizi satırını taşıyor (K1-B). OWNER_CHANGED_LATER: kapsadığı bir hareketin
- * müvekkili ekstre üretildikten sonra belgeyle belirlenmiş / düzeltilmiş.
+ * müvekkili ekstre üretildikten sonra belgeyle belirlenmiş / düzeltilmiş. COLLECTION_SPLIT_UNVERIFIED (YR-4b): kapsadığı bir tahsilatın
+ * anapara / faiz ayrımı ölçülen faizle doğrulanamıyor ya da tahsilat sonradan geri alınmış; belge indirilemez ve gönderilemez.
+ * UNVERIFIED_INTEREST (soru 56-A): eski set doğrulanmamış oranla hesaplanan faiz tutarını yazıyor; uyarıyla iner, gönderilmez.
  */
-export type AffectedStatementReason = 'OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER';
+export type AffectedStatementReason = 'OTHER_CLIENT_MOVEMENTS' | 'CASE_TOTAL_INTEREST' | 'OWNER_CHANGED_LATER' | 'COLLECTION_SPLIT_UNVERIFIED' | 'UNVERIFIED_INTEREST';
 
 export interface AffectedStatement {
   id: string;
@@ -36,7 +41,7 @@ const nameOf = (c: { displayName: string | null; companyName: string | null; nam
 /** K3-A — yalnız okur: ekstre üretmez, yenilemez, iptal etmez, göndermez. */
 @Injectable()
 export class ClientStatementReviewService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly statements: ClientStatementService) {}
 
   /** Caller: ClientStatementController.reviewAccess. Listeyle aynı yetki; kısıtlı profilde liste kapalıdır, tablo okunmaz. */
   async canReview(tenantId: string, userId: string): Promise<boolean> {
@@ -52,6 +57,10 @@ export class ClientStatementReviewService {
     const scope = { tenantId, status: ClientStatementStatus.ACTIVE, ...(clientId ? { clientId } : {}) };
     const interest = sharedInterestCheck(this.prisma, tenantId);
     const result: AffectedStatement[] = [];
+    const measured = new Map<string, CollectionSplit>();
+    // Ölçülemeyen belge doğrulanmamıştır; tek belgenin hatası listeyi kapatmaz.
+    const splitUnverified = async (split: Omit<StatementSplitScope, 'tenantId'>) =>
+      !(await this.statements.collectionSplitVerified({ tenantId, ...split }, this.prisma, measured).catch(() => false));
 
     const statements = await this.prisma.clientStatement.findMany({
       where: scope,
@@ -74,6 +83,9 @@ export class ClientStatementReviewService {
       if (s.caseId && documented.some((d) => d.balanceLedger.caseBalance.caseId === s.caseId && d.createdAt >= s.createdAt && d.balanceLedger.createdAt <= s.periodEnd)) {
         reasons.push('OWNER_CHANGED_LATER');
       }
+      if (await splitUnverified({ clientId: s.clientId, caseId: s.caseId, periodStart: s.periodStart, periodEnd: s.periodEnd, documentAt: s.createdAt, statementId: s.id })) {
+        reasons.push('COLLECTION_SPLIT_UNVERIFIED');
+      }
       if (reasons.length === 0) continue;
       result.push({
         id: s.id, kind: s.caseId ? 'CASE' : 'CLIENT', caseId: s.caseId, caseNumber: s.case?.fileNumber ?? null, clientId: s.clientId, clientName: nameOf(s.client),
@@ -85,15 +97,21 @@ export class ClientStatementReviewService {
       where: scope,
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       select: {
-        id: true, clientId: true, periodStart: true, periodEnd: true, createdAt: true, sourceCaseIds: true, interestCaseIds: true,
+        id: true, clientId: true, periodStart: true, periodEnd: true, createdAt: true, sourceCaseIds: true, interestCaseIds: true, sourceCutAt: true,
         client: clientSelect, documents: { select: { render: true } },
       },
     });
     for (const set of sets) {
-      if (!(await interest.set(set))) continue;
+      const reasons: AffectedStatementReason[] = [];
+      if (await interest.set(set)) reasons.push('CASE_TOTAL_INTEREST');
+      if (carriesUnverifiedInterest(set.documents)) reasons.push('UNVERIFIED_INTEREST');
+      if (await splitUnverified({ clientId: set.clientId, caseId: null, periodStart: set.periodStart, periodEnd: set.periodEnd, documentAt: set.sourceCutAt })) {
+        reasons.push('COLLECTION_SPLIT_UNVERIFIED');
+      }
+      if (reasons.length === 0) continue;
       result.push({
         id: set.id, kind: 'CURRENCY_SET', caseId: null, caseNumber: null, clientId: set.clientId, clientName: nameOf(set.client),
-        periodStart: set.periodStart, periodEnd: set.periodEnd, createdAt: set.createdAt, reasons: ['CASE_TOTAL_INTEREST'],
+        periodStart: set.periodStart, periodEnd: set.periodEnd, createdAt: set.createdAt, reasons,
         ...(set.client.isActive ? {} : { clientInactive: true as const }),
       });
     }

@@ -19,6 +19,8 @@ import { assignExpenseTaskInTx, lockExpenseTaskAssignee } from './expense-task-a
 import { ClientSettlementReadService } from '@/modules/client-settlement/client-settlement-read.service';
 import { decideOverdueEligibility } from './expense-overdue-eligibility';
 import { hasRecordedExpenseSend } from './expense-send-evidence';
+import { assertCaseTaskCreateAllowed } from '../work-scope-permission/case-task-create';
+import { WorkScopePermissionService } from '../work-scope-permission/work-scope-permission.service';
 import {
   closeExpenseTasksInTx, expenseOverdueTaskKey, expenseOverdueTaskKeyPrefix, expenseSentFollowupTaskKey,
   nextExpenseOverdueTaskSequence, openExpenseOverdueTaskWhere,
@@ -132,6 +134,7 @@ export class ExpenseNotificationService {
     private readonly dispatcher: NotificationDispatcherService,
     // F07 K7: takip görevinin kişi ve kapsam kuralı görev modülündendir.
     @Optional() private readonly assignment: TaskAssignmentService = new TaskAssignmentService(),
+    @Optional() private readonly workScope?: WorkScopePermissionService,
   ) {}
 
   /**
@@ -425,7 +428,7 @@ export class ExpenseNotificationService {
       return { success: false as const, reason };
     };
     // Kapılar hatırlatmayla ORTAKTIR (aynı sıra, aynı kodlar): bkz. firstFailedSendGate.
-    const failedGate = this.firstFailedSendGate(request.client, paymentAccount, request.requestItems, emailData.totalAmount);
+    const failedGate = this.firstFailedSendGate(request.client, paymentAccount, request, emailData.totalAmount);
     if (failedGate) return failClosed(failedGate.outcome, failedGate.reason);
 
     // POL-4: yalnız insan-okur alanlar; raw iç-ID YOK. Fail-closed: template'in TÜM token'ları sağlanır.
@@ -770,9 +773,10 @@ export class ExpenseNotificationService {
   private firstFailedSendGate(
     client: { isActive?: boolean },
     payment: { account?: { iban: string }; defaultAccountCount: number; accountHolder: string },
-    items: ReadonlyArray<{ finalAmount: { toNumber(): number } }> | null | undefined,
+    request: { requestItems?: ReadonlyArray<{ finalAmount: { toNumber(): number } }> | null; packageCode?: string | null; stageCode?: string | null },
     totalAmount: number,
   ): { outcome: string; reason: string } | null {
+    const items = request.requestItems;
     if (client.isActive === false) return { outcome: CLIENT_INACTIVE_REASON, reason: 'CLIENT_INACTIVE' };
     if (payment.defaultAccountCount !== 1) {
       return { outcome: payment.defaultAccountCount === 0 ? 'default-account-missing' : 'default-account-ambiguous', reason: 'PAYMENT_ACCOUNT_INVALID' };
@@ -780,6 +784,9 @@ export class ExpenseNotificationService {
     if (!payment.account?.iban) return { outcome: 'iban-missing-fail-closed', reason: 'IBAN_MISSING' };
     if (!items || items.length === 0) return { outcome: 'items-missing', reason: 'ITEMS_MISSING' };
     if (items.some((it) => it.finalAmount.toNumber() <= 0) || totalAmount <= 0) return { outcome: 'non-positive-amount', reason: 'AMOUNT_INVALID' };
+    // Owner kararı 27.12.2026, soru 4 (satır 31): pencereden hazır paketle açılan talep müvekkile gönderilmez (eskiden kalem satırı
+    // olmadığı için duruyordu). Açılış ve aşama setleri paket koduyla birlikte aşama kodu da taşır; onlar etkilenmez.
+    if (request.packageCode && !request.stageCode) return { outcome: 'package-request', reason: 'PACKAGE_REQUEST_SEND_DISABLED' };
     if (!payment.accountHolder.trim()) return { outcome: 'account-holder-missing', reason: 'ACCOUNT_HOLDER_MISSING' };
     return null;
   }
@@ -858,7 +865,7 @@ export class ExpenseNotificationService {
     };
 
     const payment = await this.readPaymentAccount(tenantId);
-    const failedGate = this.firstFailedSendGate(request.client, payment, request.requestItems, request.totalAmount.toNumber());
+    const failedGate = this.firstFailedSendGate(request.client, payment, request, request.totalAmount.toNumber());
     if (failedGate) return failed({ outcome: failedGate.outcome }, failedGate.reason);
 
     const { fileNumber, executionFileNumber, executionOffice, responsibleLawyer } = request.case;
@@ -1009,6 +1016,8 @@ export class ExpenseNotificationService {
       // başına en fazla bir AÇIK gecikme görevi bulunur (satır kilidi altında). Açık görev varsa yeni görev açılmaz.
       const overdue = await this.planOverdueTask(tx, tenantId, request);
       if (overdue.openTask) return this.reuseOpenOverdueTask(tx, request, overdue.openTask, overdue.auditDetails, userId);
+      // Owner kararı 27.12.2026, soru 5: yeni dosya görevi izin ister (kişi satırı yukarıda kilitlendi); izinsiz işaretleme de yapılmaz.
+      await assertCaseTaskCreateAllowed(this.workScope, tx, tenantId, userId);
       const formattedTotal = request.totalAmount.toNumber().toLocaleString('tr-TR', { minimumFractionDigits: 2 });
       const created = await tx.task.create({
         data: {

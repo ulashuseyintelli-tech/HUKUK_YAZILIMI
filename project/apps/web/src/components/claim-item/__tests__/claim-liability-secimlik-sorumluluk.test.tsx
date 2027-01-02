@@ -114,6 +114,16 @@ describe("AT-26 kalem paneli ve seçim çekmecesi", () => {
     expect(apiMock.getCaseClaimLiability).toHaveBeenCalledWith("case-1");
   });
 
+  it("tahsilat bilgisi gizli kişide kalem durumu boş gelir: kalem yine takiptedir ve sorumluluk seçilebilir (soru 61-A)", async () => {
+    panelYanitlari(true);
+    const answer = apiMock.get.getMockImplementation()!;
+    apiMock.get.mockImplementation((url: string) =>
+      url.endsWith("/summary") ? answer(url) : Promise.resolve({ data: { data: ITEMS.map((item) => ({ ...item, status: null, collectedAmount: null, recoveryHidden: true })) } }));
+    render(<ClaimItemPanel caseId="case-1" />);
+    expect(await screen.findByTestId("claim-item-liability-select-k1")).toBeTruthy();
+    expect(screen.getByTestId("claim-liability-bulk-button")).toBeTruthy();
+  });
+
   it("bayrak kapalıyken etiket görünür ama seçim girişi YOKTUR; salt okunur panelde de yoktur", async () => {
     panelYanitlari(false);
     render(<ClaimItemPanel caseId="case-1" />);
@@ -307,6 +317,33 @@ describe("AT-26 kalem paneli ve seçim çekmecesi", () => {
     expect(blocker.textContent).toContain("4.000,00 TRY");
     expect((screen.getByTestId("claim-liability-request-button") as HTMLButtonElement).disabled).toBe(true);
     expect(apiMock.requestClaimLiability).not.toHaveBeenCalled();
+  });
+
+  it("tahsilat ayrımı doğrulanamadıysa önizleme tahsil edilen / kalan rakamı yazmaz, nedenini yazar (soru 19-A)", async () => {
+    panelYanitlari(true);
+    const base = previewYaniti(false, [{ kod: "UNATTRIBUTED_COLLECTION", debtorId: null, borcluAdi: null, tutar: null, sinir: null }]);
+    apiMock.previewClaimLiability.mockResolvedValue({
+      ...base, mahsupDogrulanamadi: true, mahsupNotu: "Tahsilatın ayrımı doğrulanamadı.",
+      kalemler: base.kalemler.map((kalem) => ({
+        ...kalem, tahsilEdilen: null, ortakKalan: null,
+        borclular: kalem.borclular.map((row) => ({ ...row, borcluHesabinaMahsup: null, oncekiKalanSorumluluk: null, sonrakiKalanSorumluluk: null })),
+      })),
+    });
+    render(<ClaimItemPanel caseId="case-1" />);
+    fireEvent.click(await screen.findByTestId("claim-item-liability-select-k1"));
+    await screen.findByTestId("claim-liability-drawer");
+    fireEvent.click(screen.getByTestId("claim-liability-mode-PROPORTIONAL"));
+    fireEvent.click(screen.getByTestId("claim-liability-party-cd-1"));
+    fireEvent.click(screen.getByTestId("claim-liability-party-cd-2"));
+    fireEvent.click(screen.getByTestId("claim-liability-share-equal"));
+    fireEvent.change(screen.getByTestId("claim-liability-basis"), { target: { value: "CONTRACT" } });
+    fireEvent.click(screen.getByTestId("claim-liability-preview-button"));
+    const box = (await screen.findByTestId("claim-liability-preview")).textContent ?? "";
+    expect(box).toContain("Tahsilatın ayrımı doğrulanamadı.");
+    expect(box).toContain("tahsil edilen doğrulanamadı");
+    expect(box).not.toMatch(/0,00 TRY.*(tahsil edilen \d)|NaN|4\.000,00|8\.000,00/);
+    for (const row of screen.getAllByTestId("claim-liability-preview-row")) expect(row.textContent).not.toMatch(/\d,\d\d/);
+    expect((screen.getByTestId("claim-liability-request-button") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("müteselsil kısa yolu: tür ve etkin borçlular seçili gelir ama dayanak ve onay YİNE istenir; toplu uygulama tek taleptir", async () => {

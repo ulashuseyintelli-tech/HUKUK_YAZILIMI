@@ -1,6 +1,15 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { addressRows } from '@/common/f03-read-fields';
+import { assertCaseOutputAllowed } from '../template-engine/case-output-boundary';
+import { assertInterestCodesVerified } from '../template-engine/interest-code-gate';
+import { assertClaimFullyWritten } from '../template-engine/unwritten-dues';
+import { interestRateUnverifiedError, interestOutsideError, interestUndecidedError, undecidedInterestLabels } from '../template-engine/interest-rate-gate';
+import { mixedInterestPendingError } from '../template-engine/split-interest-sentence';
+import { claimItemLines, compareInterestClaims, interestDay, interestDifferenceMessage, lacksUyapRate } from '../template-engine/takip-talebi-interest-parity';
+import { isTemplateEligibleClaimItem, NO_ACTIVE_CLAIM_CODE, NO_ACTIVE_CLAIM_MESSAGE, NO_CLAIM_CODE, NO_CLAIM_UYAP_MESSAGE } from '../template-engine/template-case-classification';
+import { TemplateEngineService } from '../template-engine/template-engine.service';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { resolveClientAddress } from '../client/client-address-resolver';
 import { effectiveDebtorAddress } from '../debtor/address-verification-basis';
 import { protectCaseDocumentClients, xmlCommentText } from '../client/client-document-identity';
@@ -480,6 +489,8 @@ export class UyapXmlService {
   constructor(
     private prisma: PrismaService,
     @Optional() private readonly auditService: AuditService = new AuditService(prisma),
+    // S19: takip talebi ile faiz karşılaştırması; servis yoksa çıktı verilmez (fail-closed).
+    @Optional() private readonly templateEngine?: TemplateEngineService,
   ) {}
 
   /**
@@ -778,6 +789,7 @@ export class UyapXmlService {
           } 
         },
         claimItems: true,
+        caseInstruments: { select: { id: true } },
         formType: true,
         mahiyetTipi: true,
       },
@@ -790,6 +802,21 @@ export class UyapXmlService {
     if (!caseRecord.debtors?.length) {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
+    await assertCaseOutputAllowed(this.prisma, caseId, tenantId); // YR-1: kimlik erişim izinden ÖNCE
+    // Senet kaydı bu XML'e yazılamaz; dosya senetsiz ve genel haciz mahiyetiyle (1007) üretilmez, hiçbir yolda gönderilmez.
+    if (exportNeedsInstrumentData(caseRecord)) throw instrumentDataUnavailableError();
+    // İptal / feragat edilmiş ve sanal kalem takip talebine girmez; bu çıktıya da girmez, dosyadaki eski tutara da düşülmez
+    const claimItems = (caseRecord.claimItems ?? []).filter(isTemplateEligibleClaimItem);
+    if (caseRecord.claimItems?.length && claimItems.length === 0) {
+      throw new BadRequestException({ code: NO_ACTIVE_CLAIM_CODE, message: NO_ACTIVE_CLAIM_MESSAGE });
+    }
+    const demanded = claimItems.length ? claimItems.map((item) => item.demandedAmount ?? item.amount) : [caseRecord.principalAmount];
+    if (!demanded.some((amount) => Number(amount) > 0)) throw new BadRequestException({ code: NO_CLAIM_CODE, message: NO_CLAIM_UYAP_MESSAGE }); // soru 69-A
+    const undecided = undecidedInterestLabels(claimItems.map((item) => ({ ...item, type: item.itemType })));
+    if (undecided.length > 0) throw interestUndecidedError(undecided); // soru 69-A: kalem eşlemesinin teknik iletisinden önce
+    caseRecord.claimItems = claimItems;
+    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
+    await this.assertInterestMatchesTakipTalebi(caseRecord, tenantId);
 
     // Takip türü ve yolunu belirle
     const { dosyaTipi, takipTuru, takipYolu, takipSekli, mahiyetKodu } = 
@@ -845,9 +872,6 @@ export class UyapXmlService {
       tarafIndeksleri: alacakliIndeksleri, // Alacaklıların vekili
     }));
 
-    // Alacak kalemleri
-    const alacakKalemleri = this.buildAlacakKalemleri(caseRecord);
-
     // Çek/Senet bilgileri
     let cekler: UyapCek[] | undefined;
     let senetler: UyapSenet[] | undefined;
@@ -872,7 +896,8 @@ export class UyapXmlService {
       takipSekli,
       mahiyetKodu,
       birimKodu: caseRecord.executionOffice?.uyapCode || caseRecord.uyapBirimKodu || '',
-      takipTarihi: caseRecord.caseDate?.toISOString().split('T')[0] || new Date().toISOString().split('T')[0],
+      // Takip talebinin bastığı takip tarihi (startDate) esastır; dosya düzenleme ekranı yalnız onu değiştirir (soru 23-A)
+      takipTarihi: interestDay(caseRecord.startDate) || interestDay(caseRecord.caseDate) || new Date().toISOString().split('T')[0],
       paraBirimi: UYAP_PARA_BIRIMLERI[caseRecord.currency as keyof typeof UYAP_PARA_BIRIMLERI]?.kod || 'TL',
       taraflar,
       vekiller: vekiller.length > 0 ? vekiller : undefined,
@@ -1098,6 +1123,28 @@ export class UyapXmlService {
     return kalemleri;
   }
 
+  /** S19: bu XML ile takip talebi farklı faiz isterse çıktı durur; hangisinin doğru olduğu seçilmez. */
+  private async assertInterestMatchesTakipTalebi(caseRecord: any, tenantId: string): Promise<void> {
+    if (!this.templateEngine) throw new BadRequestException('Takip talebi ile faiz karşılaştırması yapılamadı; UYAP dosyası oluşturulmadı.');
+    const claim = await this.templateEngine.getTakipTalebiInterestClaim(caseRecord.id, tenantId);
+    if (claim.outsideItems) throw interestOutsideError();
+    if (claim.undecided?.length) throw interestUndecidedError(claim.undecided); // soru 69-A
+    if (claim.demanded && claim.rate === null) throw interestRateUnverifiedError(); // soru 6-A
+    assertInterestCodesVerified(claim.unverifiedCodes ?? []); // soru 22-A
+    const differences = compareInterestClaims(claim, claimItemLines(caseRecord));
+    const { farklar, engel } = await this.templateEngine.settleTakipUyap(caseRecord.id, tenantId, claim); // soru 23-A: fark kaydedilir, iki belge birlikte durur
+    if (differences.length > 0) {
+      // Bu biçim kanuni faizde oran taşımaz (bkz. projectClaimItemInterest): oranı kayda yazmak burada yolu açmaz, kullanıcı boşuna denemesin
+      const rateNote = lacksUyapRate(differences) ? ' Bu çıktı biçimi kanuni faiz oranını yazamadığından alacak kaydına oran girmek bu çıktıyı açmaz.' : '';
+      // Dışa aktarım satırlarındaki fark da söylenir; kullanıcı yalnız bu biçimin farkını düzeltip yeniden durmasın
+      const all = [...differences, ...farklar.filter((d) => !differences.some((o) => o.alan === d.alan && o.takipTalebi === d.takipTalebi && o.uyap === d.uyap))];
+      throw new BadRequestException({ code: 'UYAP_TAKIP_TALEBI_FAIZ_FARKI', message: interestDifferenceMessage(all) + rateNote, farklar: all });
+    }
+    if (engel) throw new BadRequestException({ code: engel.code, message: engel.message, farklar });
+    if (claim.awaitsSplitSentence) throw mixedInterestPendingError(); // soru 53-A
+    assertClaimFullyWritten(claim.unwrittenClaim);
+  }
+
   private projectClaimItemInterest(claimItem: any): UyapFaiz | undefined {
     const result = resolveDormantNumericInterestProjection({
       claimItemId: claimItem.id,
@@ -1129,6 +1176,7 @@ export class UyapXmlService {
   ): BadRequestException {
     return new BadRequestException({
       error: 'UYAP_NUMERIC_INTEREST_PROJECTION_FAILED',
+      message: 'Bir alacak kaleminin faiz bilgisi (tür, oran, başlangıç günü ya da dayanağı) UYAP biçimine eksiksiz yazılamıyor. Faiz isteği düşeceği için dosya oluşturulmadı; alacak kaleminin faiz bilgisini tamamlayın.',
       claimItemId: result.claimItemId,
       canonicalCode: result.canonicalCode,
       legacyInterestType: result.legacyInterestType,

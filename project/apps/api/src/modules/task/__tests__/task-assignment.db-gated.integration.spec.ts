@@ -9,6 +9,7 @@ import { WorkScopePermissionService } from "../../work-scope-permission/work-sco
 import { TaskReviewDecisionValue, TaskStatus } from "../dto/task.dto";
 import { TaskAssignmentService } from "../task-assignment.service";
 import { TaskService } from "../task.service";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error("Task assignment spec requires TEST_DATABASE_URL in CI.");
@@ -138,6 +139,7 @@ describeDb("F04 — görev atama (tek kullanımlık PostgreSQL)", () => {
 
   it("düzeltmeye iade, kapanan hesaba atamaz ve asıl yapan ile gerekçeyi korur", async () => {
     const doer = await user();
+    await proveTestIdentities(db, tenantId, [actor, doer]);
     const { id } = await tasks.create(tenantId, actor, { title: "Kontrol", reviewRequired: true });
     await tasks.update(tenantId, id, doer, { status: TaskStatus.COMPLETED });
     const note = "Gözden geçir";

@@ -1,3 +1,4 @@
+import { auditFinanceWhere } from './audit-client-finance';
 import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -154,6 +155,8 @@ export class AuditService {
         const since = new Date(); since.setDate(since.getDate() - (query.days ?? 30));
         where.createdAt = { gte: since };
       }
+      const finance = await auditFinanceWhere(tx, tenantId, userId);
+      if (finance) where.AND = [finance];
       const page = query.page ?? 1, limit = query.limit ?? 50;
       if (kind === 'logs' && (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1)) {
         throw new BadRequestException('Geçersiz audit sayfası.');

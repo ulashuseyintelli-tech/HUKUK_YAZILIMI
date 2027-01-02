@@ -5,6 +5,9 @@ import { AiDocumentService, DocumentGenerationRequest } from './ai-document.serv
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { CaseViewScoped } from '../case/case-view-scope.guard';
+import { PrismaService } from '../../prisma/prisma.service';
+import { CLIENT_FINANCE_SCOPE_DENIED, financeVisibleCaseIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 
 // F02-D-2 dilim 5 (owner ek talimatı 30.10.2026): VIEWER AI önerisi / belge üretimi tetikleyemez (OpenAI dış çağrısı = yan etki; 4 yazma). Kapalı kural OWN-13 §51 / AK-1a / B4-B6 `ViewerWriteDenyGuard`; okuma uçları DEĞİŞMEZ.
@@ -15,10 +18,13 @@ export class AiController {
     private readonly aiService: AiService,
     private readonly aiDocumentService: AiDocumentService,
     @Optional() private readonly caseViewScope?: CaseViewScopeService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   // Dosya için AI önerisi al
   @Get('case/:caseId/suggest')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S5–S7: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getSuggestions(@Request() req: any, @Param('caseId') caseId: string) {
     const suggestions = await this.aiService.getSuggestions(req.user.tenantId, caseId);
@@ -30,6 +36,7 @@ export class AiController {
 
   // Dosya için tahsilat tahmini
   @Get('case/:caseId/predict')
+  @ClientFinanceScoped('case', 'caseId') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped() // F02 P3 tarama S5–S7: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı / yok 404)
   async getPrediction(@Request() req: any, @Param('caseId') caseId: string) {
     const prediction = await this.aiService.getPrediction(req.user.tenantId, caseId);
@@ -57,10 +64,17 @@ export class AiController {
     const tenantId = req.user.tenantId;
     // S6: toplu öneride kapsam dışı dosya var olmayan dosyayla AYNI satırı alır (öneri üretilmez).
     const visible = await requireCaseViewScope(this.caseViewScope)?.visibleCaseIds(tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
+    // Soru 61 (A): öneri tahsilat oranına dayanır; izinsiz dosyada öneri değil izin nedeni döner.
+    const finance = await financeVisibleCaseIds(this.prisma, tenantId, req.user.id, Array.isArray(body?.caseIds) ? body.caseIds : []);
+    // Olmayan dosya, izinsiz dosyayla aynı satırı alır; büronun bütün müvekkillerine izinli kişiye "izniniz yok" denmez (uç kapısıyla aynı kural).
+    const denied = (Array.isArray(body?.caseIds) ? body.caseIds : []).filter((id) => !finance.has(id));
+    const existing = denied.length && this.prisma && !(await isClientFinanceHidden(this.prisma, tenantId, req.user.id, { office: true }))
+      ? new Set((await this.prisma.case.findMany({ where: { tenantId, id: { in: denied } }, select: { id: true } })).map((row) => row.id)) : null;
     const results = await Promise.all(
       body.caseIds.map(async (caseId) => {
         try {
-          if (visible && !visible.has(caseId)) throw new Error('Case not found');
+          if ((visible && !visible.has(caseId)) || (existing && !finance.has(caseId) && !existing.has(caseId))) throw new Error('Case not found');
+          if (!finance.has(caseId)) throw new Error(CLIENT_FINANCE_SCOPE_DENIED.message);
           const suggestions = await this.aiService.getSuggestions(tenantId, caseId);
           return { caseId, suggestions, error: null };
         } catch (error: any) {

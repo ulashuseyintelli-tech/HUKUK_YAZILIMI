@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { A_CASE_KEYS, ACaseKey, ScopeWorld, buildScopeApp, createScopeWorld, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { CASE_VIEW_ALL_KEY } from "../../case/case-view-scope";
 import { BankModule } from "../bank.module";
@@ -23,6 +24,8 @@ import { BankModule } from "../bank.module";
  * Ham banka yükü eşleşmemiş listede de dönmez. Sahibi müvekkil olan ESKİ hesap (H-13/A öncesi) büro hesabı değildir: aktör o müvekkilin
  * bir dosyasını görmüyorsa hesap ve hareketleri yoktur.
  * Rol her istekte DB'den okunan GÜNCEL roldür (kimlik kapısı DB kullanıcısını yükler; AdminGuard `req.user.role` okur).
+ * Hiçbir dosyayla eşleşmemiş hareket ve büro toplamları hangi müvekkilin parası olduğu bilinmeyen tutardır: yönetici olmak yetmez, büronun
+ * bütün müvekkillerine mali izin aranır (owner kararı 27.12.2026, soru 51-B ve 58-A).
  * Gerçek HTTP + tek kullanımlık PostgreSQL.
  */
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
@@ -30,6 +33,7 @@ if (process.env.CI && !TEST_DB_URL) throw new Error("Bank movement reads ADMIN g
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 const ADMIN_REQUIRED = { statusCode: 403, message: "Bu işlem için ADMIN yetkisi gerekir", error: "Forbidden" };
+const FINANCE_DENIED = { code: "CLIENT_FINANCE_SCOPE_DENIED", message: expect.stringContaining("mali bilgilerinin tamamını görme izniniz yok") };
 const ACCOUNT_NOT_FOUND = { statusCode: 404, message: "Hesap bulunamadı", error: "Not Found" };
 
 describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP + tek kullanımlık PostgreSQL)", () => {
@@ -72,6 +76,14 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
     const lawyer = await db.lawyer.create({ data: { tenantId: w.tA, userId: admin.link, name: "Av", surname: "K1", isActive: true } });
     await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: lawyer.id } });
     await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: admin.allow, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
+
+    // Eşleşen hareket borçludan tahsilatı gösterir (soru 61-A): dosyaların müvekkili vardır, yöneticiler onun mali iznini taşır; maskeyi yalnız dosya kapsamı belirler.
+    const party = (await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: `MUVEKKIL-ortak-${w.suffix}` } as never })).id;
+    for (const k of A_CASE_KEYS) await db.caseClient.create({ data: { caseId: w.c[k], clientId: party, role: "ALACAKLI" } });
+    for (const actor of [w.u.admin, admin.link, admin.allow]) await grantClientFinance(db, w.tA, actor, party);
+    // Eşleşmemiş hareketi ve toplamları okuyan büro B yöneticisi de kendi bürosunun müvekkiline izinlidir.
+    const partyB = (await db.client.create({ data: { tenantId: w.tB, type: "PERSON", name: `MUVEKKIL-b-${w.suffix}` } as never })).id;
+    await grantClientFinance(db, w.tB, admin.b, partyB);
 
     accountA = (await db.bankAccount.create({ data: { tenantId: w.tA, bankCode: "0001", bankName: "Test Bankası", iban: `TRA${w.suffix}`, ownerType: "OFFICE", ownerName: "Büro A" } as never })).id;
     accountB = (await db.bankAccount.create({ data: { tenantId: w.tB, bankCode: "0001", bankName: "Test Bankası", iban: `TRB${w.suffix}`, ownerType: "OFFICE", ownerName: "Büro B" } as never })).id;
@@ -132,12 +144,14 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
     expect(balance.status).toBe(503); // entegrasyonsuz hesap: bugünkü yanıt (rol reddi DEĞİL)
   });
 
-  it("bayrak kapalı: ADMIN bugünkü yanıtları alır (ham yük, eşleşen dosya kimliği, eşleşmemiş hareket, istatistik)", async () => {
+  it("bayrak kapalı: mali izinli ADMIN bugünkü yanıtları alır (eşleşen dosya kimliği, eşleşmemiş hareket, istatistik); ham yük dosya bayrağından bağımsız dönmez", async () => {
     flag.off();
     const res = await http.get(w.u.admin, `/bank/accounts/${accountA}/transactions`);
     expect([res.status, rows(res).length]).toEqual([200, A_CASE_KEYS.length + 1]);
     const c6 = rows(res).find((x) => x.id === tx.c6)!;
-    expect([c6.matchedCaseId, c6.matchedCollectionId, JSON.stringify(c6.rawData)]).toEqual([w.c.c6, mark("TAHSILAT", "c6"), JSON.stringify({ ham: mark("HAM", "c6") })]);
+    expect([c6.matchedCaseId, c6.matchedCollectionId]).toEqual([w.c.c6, mark("TAHSILAT", "c6")]);
+    // Owner kararı 27.12.2026, soru 61-A: hareket mali izin süzgecinden geçer; ham banka yükü hiçbir satırda dönmez.
+    expect([text(res).includes("HAM-"), rows(res).some((x) => "rawData" in x)]).toEqual([false, false]);
     const unmatched = await http.get(w.u.admin, `/bank/transactions/unmatched`);
     expect([unmatched.status, (unmatched.body as Tx[]).map((x) => x.id)]).toEqual([200, [tx.unmatched]]);
     const stats = await http.get(w.u.admin, `/bank/stats`);
@@ -212,6 +226,39 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
     }
   });
 
+  it.each([false, true])("mali izin (dosya kapsamı bayrağı %s): eşleşmemiş hareket ve toplamlar bütün müvekkillere izinli olmayan yöneticiye kapalı; ret, kayıt olup olmadığını söylemez", async (on) => {
+    on ? flag.on() : flag.off();
+    const NEW_READS = MOVEMENT_READS().slice(1);
+    const unpermitted = (await db.user.create({ data: { tenantId: w.tA, email: `k1-izinsiz-${on}-${w.suffix}@example.test`, name: "izinsiz", surname: "K1", role: "ADMIN" } })).id;
+    const partial = (await db.user.create({ data: { tenantId: w.tA, email: `k1-kismi-${on}-${w.suffix}@example.test`, name: "kismi", surname: "K1", role: "ADMIN" } })).id;
+    const [first] = await db.caseClient.findMany({ where: { caseId: w.c.c4 }, select: { clientId: true } });
+    await grantClientFinance(db, w.tA, partial, first.clientId);
+    const other = await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: mark("MUVEKKIL", `ek-${on}`) } as never });
+    const link = await db.caseClient.create({ data: { caseId: w.c.c6, clientId: other.id, role: "ALACAKLI" } });
+    try {
+      const answers: unknown[] = [];
+      for (const actor of [unpermitted, partial]) {
+        for (const [route, path] of NEW_READS) {
+          const res = await http.get(actor, path);
+          expect([route, res.status, res.body]).toEqual([route, 403, FINANCE_DENIED]);
+          answers.push(res.body);
+        }
+      }
+      const rowsBefore = await db.bankTransaction.findMany({ where: { tenantId: w.tA, isMatched: false }, select: { id: true } });
+      await db.bankTransaction.updateMany({ where: { id: { in: rowsBefore.map((x) => x.id) } }, data: { isMatched: true } });
+      try {
+        for (const [i, [, path]] of NEW_READS.entries()) expect((await http.get(unpermitted, path)).body).toEqual(answers[i]);
+      } finally {
+        await db.bankTransaction.updateMany({ where: { id: { in: rowsBefore.map((x) => x.id) } }, data: { isMatched: false } });
+      }
+      await grantClientFinance(db, w.tA, partial, other.id);
+      for (const [route, path] of NEW_READS) expect([route, (await http.get(partial, path)).status]).toEqual([route, 200]);
+    } finally {
+      await db.caseClient.delete({ where: { id: link.id } });
+      await db.client.delete({ where: { id: other.id } });
+    }
+  });
+
   describe("K-EK-09 — sahibi müvekkil olan eski hesabın hareketleri ve eşleşmemiş listenin ham yükü", () => {
     const owned = {} as Record<"c4" | "c6", { account: string; movement: string }>;
     const iban = (k: string) => `TRM${k}${w.suffix}`.toUpperCase();
@@ -224,6 +271,8 @@ describeDb("F02 P3 K1 — banka hareket okumaları yalnız ADMIN (gerçek HTTP +
       for (const k of ["c4", "c6"] as const) {
         const client = await db.client.create({ data: { tenantId: w.tA, type: "PERSON", name: mark("MUVEKKIL", k) } as never });
         await db.caseClient.create({ data: { caseId: w.c[k], clientId: client.id, role: "ALACAKLI" } });
+        // Listeyi yalnız mali izni tam olan okur; hangi hesabın görüneceğini burada yalnız dosya kapsamı belirler.
+        for (const actor of [w.u.admin, admin.link, admin.allow]) await grantClientFinance(db, w.tA, actor, client.id);
         const account = await db.bankAccount.create({ data: { tenantId: w.tA, bankCode: "0001", bankName: "Test Bankası", iban: iban(k), ownerType: "CLIENT", ownerId: client.id, ownerName: mark("MUVEKKIL", k) } });
         const movement = await db.bankTransaction.create({ data: { tenantId: w.tA, bankAccountId: account.id, transactionDate: past, amount: 30, currency: "TRY", transactionType: "INCOMING", rawData: { ham: mark("HAM", `muvekkil-${k}`) }, counterpartyName: mark("KARSI", `muvekkil-${k}`) } });
         owned[k] = { account: account.id, movement: movement.id };

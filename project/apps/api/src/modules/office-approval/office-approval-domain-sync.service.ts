@@ -40,6 +40,7 @@ import {
   FINANCIAL_CASE_CLOSE_ACTION_CODE,
   FINANCIAL_CASE_CLOSE_INTENT_VERSION,
   FINANCIAL_CASE_CLOSE_STATUSES,
+  INTEREST_GATED_CLOSE_STATUSES,
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
   type FinancialCaseCloseSavedIntent,
 } from '../case-status/financial-case-close.constants';
@@ -56,11 +57,13 @@ import {
 
 import { AuditService } from '../audit/audit.service';
 import { approvalRefusal } from './office-approval-refusal';
+import { hasLedgerCorrectionTarget, isLedgerCorrection, ledgerCorrectionUnavailable, type LedgerCorrectionHandler } from './ledger-correction-approval';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { createCollectionMutationTrace } from '../collection/collection-audit';
 import {
   appendClaimItemContinuity,
   assertClaimItemCreateStatus,
+  assertCollectedStatusIsBacked,
   assertClaimItemLifecycleMutation,
   claimItemLifecycleRecordHash,
   lockClaimItemCaseBeforeWrite,
@@ -125,6 +128,7 @@ export class OfficeApprovalDomainSyncService {
   private claimItemFormationBatchHandler?: ClaimItemFormationBatchApprovalHandler;
   private claimItemLiabilitySelectionHandler?: ClaimItemLiabilitySelectionApprovalHandler;
   private caseDueChangeHandler?: CaseDueChangeApprovalHandler;
+  private readonly ledgerCorrectionHandlers = new Map<string, LedgerCorrectionHandler>();
 
   constructor(
     @Optional() private readonly domainEventIngestService?: DomainEventIngestService,
@@ -143,6 +147,9 @@ export class OfficeApprovalDomainSyncService {
    * /// </remarks>
    */
   async syncAfterDecision(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    if (isLedgerCorrection(req)) {
+      return this.syncLedgerCorrection(tx, req);
+    }
     if (this.isClaimItemFormationBatchApproval(req)) {
       return this.syncClaimItemFormationBatch(tx, req);
     }
@@ -214,6 +221,38 @@ export class OfficeApprovalDomainSyncService {
       throw new Error('Case due change approval handler is already registered');
     }
     this.caseDueChangeHandler = handler;
+  }
+
+  /**
+   * R06b — avans düzeltmesi (ödeme ters kaydı, hareketin sahibi) onayının yürütme işleyicisi; işlem kodu başına tek kayıt.
+   * Çağrıldığı yerler: BalanceLedgerOwnerService.onModuleInit(), ExpensePaymentCorrectionApprovalHandler.onModuleInit()
+   */
+  registerLedgerCorrectionHandler(actionCode: string, handler: LedgerCorrectionHandler): void {
+    if (this.ledgerCorrectionHandlers.has(actionCode)) {
+      throw new Error('Ledger correction approval handler is already registered');
+    }
+    this.ledgerCorrectionHandlers.set(actionCode, handler);
+  }
+
+  /** Onay → düzeltme karar işleminde yazılır. Ret, revizyon ve geri çekme kayıt yazmaz. Değiştirerek onay yoktur; işleyici yoksa kapalı hata. */
+  private async syncLedgerCorrection(tx: Prisma.TransactionClient, req: OfficeApprovalRequest): Promise<void> {
+    if (req.status === OfficeApprovalStatus.APPROVED_WITH_CHANGES) {
+      throw approvalRefusal(400, 'OFFICE_APPROVAL_CHANGES_NOT_SUPPORTED', 'Avans düzeltmesi değiştirilerek onaylanamaz; revizyon isteyin ya da reddedin.');
+    }
+    if (req.status !== OfficeApprovalStatus.APPROVED) return;
+    const handler = this.ledgerCorrectionHandlers.get(req.actionCode);
+    if (!handler || !req.approverUserId || !hasLedgerCorrectionTarget(req)) throw ledgerCorrectionUnavailable();
+    const claim = await tx.officeApprovalRequest.updateMany({
+      where: { id: req.id, status: OfficeApprovalStatus.APPROVED, executionStatus: OfficeApprovalExecutionStatus.NOT_RUN },
+      data: { executionStatus: OfficeApprovalExecutionStatus.RUNNING, runningStartedAt: new Date() },
+    });
+    if (claim.count === 0) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Bu talep zaten işlenmiş.');
+    await handler(tx, req);
+    const done = await tx.officeApprovalRequest.updateMany({
+      where: { id: req.id, executionStatus: OfficeApprovalExecutionStatus.RUNNING },
+      data: { executionStatus: OfficeApprovalExecutionStatus.SUCCEEDED, executedAt: new Date() },
+    });
+    if (done.count === 0) throw approvalRefusal(409, 'OFFICE_APPROVAL_CONCURRENT_CHANGE', 'Düzeltmenin sonucu kaydedilemedi; hiçbir kayıt yazılmadı.');
   }
 
   private isCaseDueChangeApproval(req: OfficeApprovalRequest): boolean {
@@ -556,7 +595,7 @@ export class OfficeApprovalDomainSyncService {
     if (!value.caseId || value.caseId !== req.targetRef) {
       throw new ConflictException('FINANCIAL_CASE_CLOSE savedIntent hedef bilgisi gecersiz.');
     }
-    if (!value.status || typeof value.status !== 'string' || !FINANCIAL_CASE_CLOSE_STATUSES.has(value.status)) {
+    if (!value.status || typeof value.status !== 'string' || !(FINANCIAL_CASE_CLOSE_STATUSES.has(value.status) || INTEREST_GATED_CLOSE_STATUSES.has(value.status))) {
       throw new ConflictException('FINANCIAL_CASE_CLOSE savedIntent status bilgisi gecersiz.');
     }
     return value as FinancialCaseCloseSavedIntent;
@@ -944,6 +983,8 @@ export class OfficeApprovalDomainSyncService {
       ? { status: 'CANCELLED' }
       : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, data);
+    // Soru 41-A: tahsilat talep ile onay arasında iptal edilmiş olabilir; kilit altında yeniden bakılır.
+    await assertCollectedStatusIsBacked(tx, current as ClaimItemLifecycleRecord, data as Record<string, unknown>);
     if (intent.operation !== 'DELETE' && !lifecycle.noOp) {
       await assertStoredCaseClaimCurrency(tx, req.tenantId, current.caseId,
         data.currency === undefined ? current.currency : data.currency, true);

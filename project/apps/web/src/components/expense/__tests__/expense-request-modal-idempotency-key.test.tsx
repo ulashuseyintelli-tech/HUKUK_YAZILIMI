@@ -61,7 +61,7 @@ const keyOf = (fn: Fn, call: number): string => fn.mock.calls[call][0].idempoten
 
 async function fillManualAmount(value: string) {
   await waitFor(() => expect(mocked.getExpenseCatalog).toHaveBeenCalled());
-  fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value } });
+  fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value } });
 }
 
 describe("ExpenseRequestModal — oluşturma isteği anahtarı", () => {
@@ -107,7 +107,7 @@ describe("ExpenseRequestModal — oluşturma isteği anahtarı", () => {
     };
 
     await submit(1);
-    fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "253" } });
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0], { target: { value: "253" } });
     await submit(2);
     fireEvent.change(screen.getByLabelText("Masraf hedefi"), { target: { value: "client-2" } });
     await submit(3);
@@ -183,7 +183,7 @@ describe("ExpenseRequestModal — oluşturma isteği anahtarı", () => {
 
     await submit(1);
     await submit(2);
-    fireEvent.change(screen.getAllByRole("spinbutton")[1], { target: { value: "20" } }); // düzenlenebilir kalem
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[1], { target: { value: "20" } }); // düzenlenebilir kalem
     await submit(3);
 
     const keys = [0, 1, 2].map((call) => keyOf(mocked.createExpenseRequestFromPackage, call));

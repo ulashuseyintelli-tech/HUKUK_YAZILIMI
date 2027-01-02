@@ -9,9 +9,12 @@ import {
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { lockExecutionActorRows } from '../office-approval/office-approval-execution-authority';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
 import { PrismaService } from '../../prisma/prisma.service';
-import { hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
+import { assertClientFinanceVisible } from '../work-scope-permission/client-finance-scope';
+import { assertClientFinanceOfRecordInTx } from '../work-scope-permission/client-finance-scope.guard';
+import { assertJournalFinanceVisible, hiddenJournalReferences, isHiddenJournalReference } from './accounting-journal-case-scope';
 import { buildAccountingJournal } from './accounting-journal.builder';
 import { createCanonicalSourceHash } from './accounting-journal-source-hash';
 import type {
@@ -104,9 +107,13 @@ export class AccountingJournalReversalService {
     const normalized = normalizeInput(tenantId, actorUserId, originalJournalEntryId, input);
     await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId);
     const scope = requireCaseViewScope(this.caseViewScope);
-    if (scope) await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
+    await this.assertOriginalVisible(scope, normalized.tenantId, normalized.actorUserId, normalized.originalJournalEntryId);
 
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, normalized.tenantId, normalized.actorUserId, 'accountingJournalEntry', normalized.originalJournalEntryId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      await lockExecutionActorRows(tx, normalized.actorUserId);
+      await this.assertOfficeAdmin(normalized.tenantId, normalized.actorUserId, tx); // rütbe, kapıdan sonra düşürüldüyse burada görülür
+      await assertNotExpensePayment(tx, normalized.tenantId, normalized.originalJournalEntryId);
       const txResult = await reverseAccountingJournalEntryInTransaction(
         tx,
         this.journalWriter,
@@ -147,7 +154,7 @@ export class AccountingJournalReversalService {
    * çevrilemeyeceği (409) de söylenmez. Var olmayan kaydın yanıtını aşağıdaki transaction okuması verir.
    */
   private async assertOriginalVisible(
-    scope: CaseViewScopeService,
+    scope: CaseViewScopeService | undefined,
     tenantId: string,
     actorUserId: string,
     originalJournalEntryId: string,
@@ -159,11 +166,16 @@ export class AccountingJournalReversalService {
     if (!original) return;
     const references = [{ caseId: original.caseId, clientId: null, caseClientId: null }, ...original.lines];
     const hidden = await hiddenJournalReferences(this.prisma, scope, tenantId, actorUserId, references);
-    if (hidden && references.some((reference) => isHiddenJournalReference(hidden, reference))) throw originalNotFound();
+    if (hidden && references.some((reference) => isHiddenJournalReference(hidden, reference))) {
+      // Soru 17 (B): uç kapısı olmayan kayda izni eksik kişide 403 verir; kapsam dışı kayıt da aynı yanıtı alır.
+      await assertClientFinanceVisible(this.prisma, tenantId, actorUserId, { office: true });
+      throw originalNotFound();
+    }
+    await assertJournalFinanceVisible(this.prisma, tenantId, actorUserId, references);
   }
 
-  private async assertOfficeAdmin(tenantId: string, actorUserId: string): Promise<void> {
-    const user = await this.prisma.user.findFirst({
+  private async assertOfficeAdmin(tenantId: string, actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    const user = await db.user.findFirst({
       where: { id: actorUserId, tenantId, isActive: true },
       select: {
         id: true,
@@ -179,6 +191,20 @@ export class AccountingJournalReversalService {
         message: 'This accounting journal reversal requires PARTNER or MANAGER office-admin capacity.',
       });
     }
+  }
+}
+
+/**
+ * Masraf ödemesinin fişi bu genel uçtan ters çevrilemez: tek kişi, belgesiz ve müvekkilin avansını değiştirmeden ödemeyi geri almış
+ * olurdu. Tek yol belge ve ikinci kişi onayı isteyen ödeme düzeltmesidir (owner kararı 27.12.2026, soru 80). Görünürlük ve mali izin
+ * denetiminden SONRA çağrılır. Caller: AccountingJournalReversalService.reverseEntry.
+ */
+async function assertNotExpensePayment(tx: Prisma.TransactionClient, tenantId: string, id: string): Promise<void> {
+  if (await tx.accountingJournalEntry.findFirst({ where: { id, tenantId, sourceType: 'EXPENSE_PAYMENT' }, select: { id: true } })) {
+    throw new ConflictException({
+      code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT',
+      message: 'Masraf ödemesinin kaydı buradan ters çevrilemez. Dosyadaki masraf talebinin "Ödeme düzeltme kaydı" bölümünden dayanak evrak ve ikinci kişinin onayıyla düzeltilir.',
+    });
   }
 }
 

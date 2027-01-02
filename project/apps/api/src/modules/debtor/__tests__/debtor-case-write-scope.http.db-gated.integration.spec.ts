@@ -10,6 +10,7 @@ import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
 import { buildScopeApp, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { GuidedOpenObserveService } from "../../permission-diagnostics/guided-open-observe.service";
 import { AddressService } from "../address.service";
@@ -29,7 +30,7 @@ if (process.env.CI && !TEST_DB_URL) throw new Error("Debtor write scope requires
 const describeDb = TEST_DB_URL ? describe : describe.skip;
 
 type Verb = "post" | "put" | "delete";
-/** Bir dosyanın borçlu tarafı: borçlu + iki adres + dosya borçlusu + üçüncü şahıs + dış dosya; `free` hiç dosyası olmayan borçlu. */
+/** Bir dosyanın borçlu tarafı: borçlu + iki adres + dosya borçlusu + üçüncü şahıs + dış dosya; `free` hiç dosyası olmayan, dosyayı gören aktörlerin açtığı borçlu. */
 type Side = { caseId: string; debtor: string; address: string; spare: string; cd: string; third: string; external: string; free: string };
 /** `open`: bugün (bayrak kapalı) ilişkisiz kişinin aldığı yanıt — 403 olanlar kapsamdan bağımsız işlem yetkisi ister. */
 type Op = readonly [name: string, verb: Verb, path: (s: Side) => string, body: (s: Side) => object | undefined, open: number];
@@ -49,7 +50,7 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
   const GROUPS: ReadonlyArray<readonly [label: string, notFound: string, ops: readonly Op[]]> = [
     ["dosya kimlikli", "Dosya bulunamadı", [
       ["not", "put", (s) => `/debtors/case/${s.caseId}/${s.cd}/note`, () => ({ text: "Sentetik not" }), 200],
-      ["tebligat durumu", "put", (s) => `/debtors/case/${s.caseId}/${s.cd}/service`, () => ({ status: "DELIVERED", directEntry: true }), 200],
+      ["tebligat durumu", "put", (s) => `/debtors/case/${s.caseId}/${s.cd}/service`, () => ({ status: "RETURNED", returnedAt: "2026-12-01", directEntry: true }), 200],
       ["yeni tebligat denemesi", "post", (s) => `/debtors/case/${s.caseId}/${s.cd}/service/retry`, () => ({}), 201],
       ["dosyaya borçlu ekleme", "post", (s) => `/cases/${s.caseId}/debtors`, (s) => ({ debtorId: s.free }), 201],
       ["dosyaya toplu borçlu ekleme", "post", (s) => `/cases/${s.caseId}/debtors/bulk`, (s) => [{ debtorId: s.free }], 201],
@@ -103,7 +104,7 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
 
   let sequence = 0;
   const debtorData = (tenantId: string, label: string) =>
-    ({ tenantId, type: "COMPANY", name: `BORCLU-${label}-${++sequence}-${w.suffix}`, phone: "5550000000", email: "borclu@ornek.test" }) as never;
+    ({ tenantId, type: "INDIVIDUAL", name: `BORCLU-${label}-${++sequence}-${w.suffix}`, phone: "5550000000", email: "borclu@ornek.test" }) as never;
   const addressData = (debtorId: string, street: string, extra: object = {}) =>
     ({ debtorId, street, city: "Ankara", canApply21_2: true, riskFlags: ["CLOSED"], ...extra }) as never;
   /** Yeni ve bağımsız borçlu tarafı. `rowTenant`: satırların kiracısı (uyuşmaz satır üretmek için). */
@@ -115,6 +116,8 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
     const third = (await db.thirdParty.create({ data: { tenantId: rowTenant, caseDebtorId: cd, type: "BANKA", name: `UCUNCU-${k}-${w.suffix}`, address: "Sentetik" } as never })).id;
     const external = (await db.externalCase.create({ data: { tenantId: rowTenant, caseDebtorId: cd, externalOffice: "Sentetik İcra", externalCaseNo: `2026/${sequence}`, counterpartyName: `KARSI-${k}-${w.suffix}`, claimAmount: 100 } as never })).id;
     const free = (await db.debtor.create({ data: debtorData(rowTenant, "serbest") })).id;
+    // R06b S25: dosyasız borçlu yalnız kaydı açana (ve yetkili yöneticiye) açıktır; açan, denetim izinden okunur.
+    await db.auditLog.createMany({ data: SEES().map(([userId]) => ({ tenantId: rowTenant, action: "DEBTOR_CREATE", entityType: "DEBTOR", entityId: free, userId })) });
     return { caseId: w.c[k], debtor, address, spare, cd, third, external, free };
   };
   const missingSide = (): Side => ({ caseId: w.missing, debtor: w.missing, address: w.missing, spare: w.missing, cd: w.missing, third: w.missing, external: w.missing, free: w.missing });
@@ -150,6 +153,8 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
     await db.$connect();
     app = await buildScopeApp(() => db, [DebtorModule]);
     w = await createScopeWorld(db, "borcluyazim");
+    // Dış dosya kaydı tahsil edilen tutarı taşır (soru 61-A); ölçülen kişiler görme iznini taşır, 404 yalnız kapsamdan gelir.
+    await bindScopeWorldClients(db, w, [w.u.resp, w.u.creator, w.u.link, w.u.staff, w.u.deny, w.u.allow, w.u.nobody, w.u.noView, w.u.admin, w.v.allow]);
     // `link` büro onay yetkilidir: borçluyu pasifleştirme / silme yetkisi VAR, C6 ile ilişkisi YOK → kapsam ölçümü işlem yetkisine gizlenmez.
     await db.lawyer.update({ where: { id: w.lawyer.link }, data: { canApproveOfficeActions: true } });
     const service = <T>(type: new (...args: never[]) => T) => app.get(type as never, { strict: false }) as T & object;
@@ -238,25 +243,25 @@ describeDb("K-EK-09 — borçlu yazım uçları dosya görünüm kapsamı (gerç
       expect((await send(w.u.link, "delete", `/debtors/${own.debtor}`)).body.message).toContain("Dosya bağlantısı veya tarihçe varken borçlu silinemez");
     });
 
-    it("borçlu ana kaydı: görünen EN AZ BİR dosya yeter; hiç dosyası olmayan borçlu büro kaydıdır; dosyaya eklenince yazım açılır", async () => {
+    it("borçlu ana kaydı: görünen EN AZ BİR dosya yeter; dosyasız borçlu yalnız kaydı açana açıktır; görünmeyen borçlu numarasıyla da bağlanmaz", async () => {
       const [shared, hidden, visible] = [await side("c6"), await side("c6"), await side("c4")];
       await db.caseDebtor.create({ data: { caseId: w.c.c4, debtorId: shared.debtor } as never }); // C4 (görünen) + C6 (görünmeyen)
       const note = (actor: string, id: string) => send(actor, "put", `/debtors/${id}`, { notes: `not-${actor}` });
       expect((await note(w.u.link, shared.debtor)).status).toBe(200);
       expect((await send(w.u.link, "put", `/addresses/${shared.spare}`, { notes: "ortak" })).status).toBe(200);
       expect((await note(w.u.staff, shared.debtor)).status).toBe(404); // yalnız C5'i görür
-      expect((await note(w.u.nobody, hidden.free)).status).toBe(200); // sihirbaz borçluyu dosyadan önce açar ve düzeltir
+      expect((await note(w.u.nobody, hidden.free)).body.message).toBe("Borçlu bulunamadı"); // R06b S25: başkasının açtığı dosyasız borçlu
+      expect((await note(w.u.link, hidden.free)).status).toBe(200); // sihirbaz borçluyu dosyadan önce açar ve düzeltir
       const opened = await http.post(w.u.nobody, "/debtors", { type: "COMPANY", companyName: `Yeni Borçlu ${w.suffix}` });
       expect([opened.status, (await note(w.u.nobody, opened.body.id)).status]).toEqual([201, 200]);
       expect((await http.post(w.u.nobody, "/debtors/check-duplicate", { type: "COMPANY", vkn: "1234567890" })).status).toBe(201);
-      // Yalnız görünmeyen dosyanın borçlusu: kart kapalı; aktör onu KENDİ dosyasına ekleyince açılır.
+      // Yalnız görünmeyen dosyanın borçlusu: kart kapalı; aktör onu id'si ve kimlik numarasıyla da KENDİ dosyasına ekleyemez (R06b S25).
       expect((await note(w.u.link, hidden.debtor)).body.message).toBe("Borçlu bulunamadı");
-      // FINAL R04 8-A (owner 24.12.2026): yalnız kaydın kimliğini (id) bilmek bağlamaya yetmez; borçlunun kimlik numarası gerekir.
       const bind = (extra: object) => http.post(w.u.link, `/cases/${visible.caseId}/debtors`, { debtorId: hidden.debtor, ...extra });
       expect((await bind({})).body.message).toBe("Borçlu bulunamadı");
       const { identityNo } = await db.debtor.update({ where: { id: hidden.debtor }, data: { identityNo: "SENTETIK-KIMLIK-1" } });
-      expect((await bind({ identityNo })).status).toBe(201);
-      expect((await note(w.u.link, hidden.debtor)).status).toBe(200);
+      expect((await bind({ identityNo })).body.message).toBe("Borçlu bulunamadı");
+      expect((await note(w.u.link, hidden.debtor)).status).toBe(404);
     });
 
     it("gövdedeki dosya kimliği ayrıca doğrulanır: görünmeyen / başka büro / olmayan / bozuk kimlik 404 ve satır yok; görünen dosya geçer", async () => {

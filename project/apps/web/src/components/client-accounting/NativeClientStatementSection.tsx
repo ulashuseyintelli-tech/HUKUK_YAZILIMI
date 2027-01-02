@@ -6,11 +6,15 @@ import { nativeStatementApi, type NativeStatementSet } from '@/lib/api/client-st
 import { formatMoneyString } from '@/lib/api/client-accounting';
 import { turkeyDayStartIso, turkeyDayEndIso } from '@/lib/financial-statement-period';
 import { turkeyCalendarDate } from '@/lib/turkey-calendar';
+import { OLD_DOCUMENT_INTEREST_TEXT } from '@/components/interest/UnverifiedInterestNotice';
 import { actionRefusalText, readRefusalText } from './read-refusal';
-import { MonthlyDeliveryReopenConfirm, outboundDisabledText, renewalRequiredText, reopenOutcomeText, reservationChangedText, type MonthlyDeliveryActionResult } from './monthly-delivery-reopen';
+import { blockedDeliveryText, MonthlyDeliveryReopenConfirm, outboundDisabledText, reopenOutcomeText, reservationChangedText, type MonthlyDeliveryActionResult } from './monthly-delivery-reopen';
 
 /** K-EK-23: gönderim kapalıyken bekletilen teslim. */
 const neverAttempted = (set: NativeStatementSet) => set.deliveries?.[0]?.status === 'FAILED' && set.deliveries[0].attempts === 0;
+
+/** Kuraldan önce üretilmiş set belgesi doğrulanmamış faiz tutarı taşıyor mu? (soru 56-A) */
+const printsInterest = (doc: NativeStatementSet['documents'][number]) => doc.render.lines.some((line) => line.informationalAmount !== null);
 
 /** Separate E2 set surface. Legacy TRY statements, Generic Cari and H6 activation stay unchanged. */
 export function NativeClientStatementSection({ clientId }: { clientId: string }) {
@@ -58,12 +62,12 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = `ekstre-${currency}.pdf`;
       anchor.click(); URL.revokeObjectURL(url);
-    }, 'PDF indirildi.');
+    }, set.documents.some((doc) => doc.currency === currency && printsInterest(doc)) ? `PDF indirildi. ${OLD_DOCUMENT_INTEREST_TEXT}` : 'PDF indirildi.');
   }
 
   return <section aria-label="Para birimi başına ekstre setleri" className="mt-4 rounded border border-gray-200 p-3 text-sm">
     <h3 className="font-semibold">Para birimi başına ekstre setleri</h3>
-    <p className="mb-2 text-xs text-gray-600">Tutarlar kendi para biriminde ayrı belgelerde gösterilir. Kur çevrimi ve ortak toplam yoktur. Oluşturma e-posta göndermez.</p>
+    <p className="mb-2 text-xs text-gray-600">Tutarlar kendi para biriminde ayrı belgelerde gösterilir. Kur çevrimi ve ortak toplam yoktur. Oluşturma e-posta göndermez. İşlemiş faiz tutarı, oranı doğrulanana kadar belgeye yazılmaz.</p>
     <label>Ekstre ayı <input aria-label="Ekstre ayı" type="month" value={month} onChange={e => setMonth(e.target.value)} disabled={busy} /></label>
     <button type="button" className="ml-2 rounded border px-2 py-1" disabled={busy || !clientId} onClick={() => void create()}>Belge seti oluştur</button>
     {message && <p role="status" className="my-2">{message}</p>}
@@ -73,6 +77,7 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
           <p>{new Date(set.periodStart).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })} – {new Date(set.periodEnd).toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' })} · {set.status === 'ACTIVE' ? 'Geçerli' : set.status === 'VOID' ? 'Geçersiz' : 'Yenilenmiş'} · {set.memberCount} belge</p>
           <p className="text-xs text-gray-500">Kaynak kesimi: {new Date(set.sourceCutAt).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' })}</p>
           {Date.parse(set.sourceCutAt) < Date.parse(set.periodEnd) && <p>Bu set dönem kapanmadan oluşturuldu. Aylık teslim için dönem kapandıktan sonra seti yenileyin; otomatik yenileme veya gönderim yapılmaz.</p>}
+          {set.documents.some(printsInterest) && <p role="note" className="text-amber-800">{OLD_DOCUMENT_INTEREST_TEXT}</p>}
           {set.artifactOutcome === 'FAILED' && <p>PDF seti henüz tamamlanmadı; gönderim kanıtı değildir.</p>}
           {set.deliveries?.[0] && <p>Aylık teslim: {set.deliveries[0].status === 'SENT' ? 'Gönderildi' : set.deliveries[0].status === 'FAILED' ? (neverAttempted(set) ? 'Gönderim kapalıyken bekletildi, hiç denenmedi' : 'Başarısız') : 'Bekliyor / sonuç uzlaştırılmalı'} · Deneme: {set.deliveries[0].attempts}</p>}
           {set.documents.map(doc => <div key={doc.currency} className="my-1">
@@ -91,14 +96,13 @@ export function NativeClientStatementSection({ clientId }: { clientId: string })
             <button type="button" className="rounded border px-2" disabled={busy || !voidNote.trim()} onClick={() => void act(() => nativeStatementApi.void(set.id, voidNote), 'Belge seti geçersiz kılındı; geçmiş korundu.')}>Seti geçersiz kıl</button>
             <button type="button" className="rounded border px-2" disabled={busy || !set.deliveries?.length} onClick={() => void act(async () => {
               const result = await nativeStatementApi.retry(set.id);
-              if (result.enabled && (result.target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' || ['native-reservation-scope-changed', 'statement-renewal-required'].includes(result.target?.reason ?? ''))) return result;
+              if (result.enabled && (result.target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' || result.target?.reason === 'native-reservation-scope-changed' || blockedDeliveryText(result.target?.reason))) return result;
               if (!result.enabled || !result.target || !['DELIVERED', 'RECONCILED'].includes(result.target.outcome)) throw new Error('Teslim tamamlanmadı');
               return result;
             }, result => {
               const target = (result as MonthlyDeliveryActionResult).target;
               return target?.reason === 'native-reservation-scope-changed' ? reservationChangedText(set.deliveries?.[0]?.status)
-                : target?.reason === 'statement-renewal-required' ? renewalRequiredText(neverAttempted(set) ? 'held' : 'attempted')
-                : target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText() : 'Aylık teslimin kayıtlı sonucu doğrulandı.';
+                : blockedDeliveryText(target?.reason, neverAttempted(set) ? 'held' : 'attempted') ?? (target?.outcome === 'SKIPPED_OUTBOUND_DISABLED' ? outboundDisabledText() : 'Aylık teslimin kayıtlı sonucu doğrulandı.');
             })}>Kayıtlı aylık teslimi uzlaştır / tekrar dene</button>
             {/* F07 K14: kapalı olup olmadığına sunucu karar verir; liste alıcı değişikliğini bilmez (hiç denenmemiş teslimde de tek yol budur). */}
             {set.deliveries?.[0]?.status === 'FAILED' && (confirming === set.id

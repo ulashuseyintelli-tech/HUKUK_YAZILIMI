@@ -93,6 +93,9 @@ const collectionVoidTx = () => ({
     findMany: jest.fn().mockResolvedValue([]),
     updateMany: jest.fn().mockResolvedValue({ count: 0 }),
   },
+  collectionDisposition: {
+    updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+  },
   // K3-L: iptal yürütücüsü COL-LOCK-001 (advisory lock) + tahsilat satırını FOR UPDATE okur; bekletme kaydını kapatır
   $executeRaw: jest.fn().mockResolvedValue(undefined),
   $queryRaw: jest.fn().mockResolvedValue([{ status: 'CONFIRMED' }]),
@@ -364,8 +367,8 @@ describe('OWN-29-C OfficeApprovalDomainSyncService financial case close', () => 
       svc.syncAfterDecision(db as any, financialCloseReq({ savedIntent: {
         version: FINANCIAL_CASE_CLOSE_INTENT_VERSION,
         caseId: 'case-1',
-        status: 'AZIL',
-        reason: 'vekalet sona erdi',
+        status: 'ISLEMDE',
+        reason: 'kapanış değil',
       } }) as any),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(db.officeApprovalRequest.updateMany).not.toHaveBeenCalled();

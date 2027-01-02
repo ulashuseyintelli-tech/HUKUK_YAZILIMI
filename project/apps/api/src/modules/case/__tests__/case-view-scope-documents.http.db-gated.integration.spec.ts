@@ -5,6 +5,7 @@ jest.mock("pdf-poppler", () => ({
   },
 }));
 
+import { INTEREST_FREE } from "../../../../test/interest-claim-seeds";
 import { CanActivate, ExecutionContext, ForbiddenException, INestApplication, UnauthorizedException, ValidationPipe } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
@@ -24,6 +25,9 @@ import { PdfModule } from "../../pdf/pdf.module";
 import { TemplateEngineModule } from "../../template-engine/template-engine.module";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
 import { CaseViewScopeService } from "../case-view-scope.service";
+
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ ...jest.requireActual('../../template-engine/verified-interest-rate'), verifiedInterestRate: async () => 24 }));
 
 /**
  * F02 P3-D2 (owner kararı 08.11.2026) — dosyaya bağlı belge OKUMA yolları D1 dosya kapsamını dolanamaz: gerçek HTTP
@@ -217,6 +221,21 @@ describeDb("F02 P3-D2 — dosyaya bağlı belge okuma yolları dosya görünüm 
       const mm = await get(u.nobody, `/template-engine/documents/${a.mismatch}/download`);
       expect([mm.status, mm.body, mm.headers["content-disposition"]]).toEqual([404, { message: "Doküman bulunamadı" }, undefined]);
       expect(JSON.stringify(mm.body)).not.toContain(SECRET.mismatch);
+    });
+
+    it("soru 56-A: diskteki eski belge uyarıyla iner; bütün kalemleri faiz işlemez kayıtlı dosyada uyarı yoktur", async () => {
+      const read = async () => [
+        (await get(u.nobody, `/template-engine/documents/${a.c6}/download`)).headers["x-faiz-uyari"],
+        (await get(u.nobody, `/template-engine/cases/${c.c6}/documents`)).body[0].interestUnverified,
+      ];
+      expect(await read()).toEqual(["DOGRULANMAMIS_FAIZ", true]);
+      const item = await db.claimItem.create({
+        data: { tenantId: tA, caseId: c.c6, itemType: "PRINCIPAL", originalAmount: 10, demandedAmount: 10, amount: 10, interestAccrualStatus: "UNKNOWN", createdById: u.admin } as never,
+      });
+      expect(await read()).toEqual(["DOGRULANMAMIS_FAIZ", true]);
+      await db.claimItem.update({ where: { id: item.id }, data: INTEREST_FREE });
+      expect(await read()).toEqual([undefined, false]);
+      await db.claimItem.delete({ where: { id: item.id } });
     });
 
     it("bayrak kapalıyken kapsam servisi DB'ye hiç sorgu atmaz (ek yük ve davranış farkı yok)", async () => {

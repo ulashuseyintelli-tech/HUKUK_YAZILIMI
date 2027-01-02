@@ -167,6 +167,8 @@ src/modules/icrabot/v28-engine/__tests__/outbox-consumer-tenant-ownership.spec.t
 # terminal kapatildigini; stale-claim recovery'nin bunu yeniden acmadigini; ve
 # replay sonrasi handler registry'nin yeniden kontrol edildigini kanitlar.
 src/modules/icrabot/v28-engine/__tests__/outbox-no-handler-poison-disposition.spec.ts
+# S40: kapali, gerekceli olay atlama listesi; listede olmayan tur hata kuyrugunda kalir.
+src/modules/icrabot/v28-engine/__tests__/outbox-predefined-skips.spec.ts
 src/modules/icrabot/v28-engine/__tests__/outbox-platform-cron.spec.ts
 src/modules/icrabot/v28-engine/__tests__/outbox-residual-tenant-isolation.spec.ts
 src/modules/icrabot/v28-engine/__tests__/outbox-tenancy.spec.ts
@@ -202,6 +204,7 @@ src/modules/tebligat/service-occurrence/__tests__/service-occurrence-recorded.re
 src/modules/tebligat/service-occurrence/__tests__/service-occurrence.service.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper.debtor-role-mapping.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper-creditor-address.spec.ts
+src/modules/uyap-export/__tests__/uyap-case-mapper.interest-not-dropped.spec.ts
 src/modules/uyap-export/__tests__/uyap-case-mapper.kisi-turu-ortak-vekil.spec.ts
 src/modules/uyap-export/__tests__/uyap-export-passive-policy.spec.ts
 src/modules/uyap-export/__tests__/uyap-export.gercek-kisi-ad-soyad.spec.ts

@@ -10,12 +10,16 @@ import {
 import { PrismaService } from "../../prisma/prisma.service";
 import { resolveCollectionReportScope } from './collection-report-currency';
 import { allocationHoldReason } from "../claim-item/payer-liability-scope";
+import { assertClientFinanceOfRecordInTx } from "../work-scope-permission/client-finance-scope.guard";
+import { assertClientFinanceVisibleInTx } from "../work-scope-permission/second-finance-approver";
 import { toKurus as toLiabilityKurus } from "../claim-liability/claim-liability.domain";
 import {
   resolveCaseLiabilityAllocationScope,
   type CaseLiabilityAllocationScope,
 } from "../claim-liability/claim-liability.reader";
 import {
+  ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE,
+  ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON,
   LIABILITY_LIMIT_EXCEEDED_HOLD_CODE,
   LIABILITY_LIMIT_EXCEEDED_HOLD_REASON,
   PAYMENT_ALLOCATION_COMPLETED_EVENT,
@@ -54,6 +58,7 @@ import {
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { OccurredAtConfidence } from "../icrabot/domain-event-ingest/domain-event-ingest.types";
 import { SummaryEngineService } from "../summary-engine/summary-engine.service";
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
 import {
   AllocationBreakdown,
   emptyBreakdown,
@@ -85,6 +90,7 @@ import {
   executeCollectionCancelInTransaction,
 } from "./collection-cancel-executor";
 import { resolveCanonicalCollectionReceiptCommand } from "./collection-receipt-command";
+import { holdExternalCaseForReceiptInTx } from "../debtor/external-case-receipts";
 import {
   assertCollectionSemanticReplay,
   buildCollectionSemanticCommandEvidence,
@@ -813,6 +819,7 @@ export class CollectionService {
       if (!this.receiptAuthorization) {
         throw new ConflictException({ code: 'RECEIPT_AUTHORIZATION_BOUNDARY_UNAVAILABLE' });
       }
+      await assertClientFinanceVisibleInTx(tx, tenantId, actorUserId, { cases: { id: input.caseId } }); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür (hesap satırlarından önce)
       await lockExecutionActorRows(tx, actorUserId);
       await this.receiptAuthorization.assertStillAuthorizedInTx(tx, {
         tenantId,
@@ -930,6 +937,12 @@ export class CollectionService {
           message:
             ledger.reason === 'LIABILITY_LIMIT_EXCEEDED'
               ? 'Ödeme, seçilen borçlunun sorumluluğunu aşıyor ve bu kaynakta aşan tutar fazla ödeme olarak ayrılamıyor; bekletme korunur.'
+              : ledger.reason === 'ACCRUED_INTEREST_NOT_COVERED'
+                ? ledger.accruedInterest?.reason === 'LATER_PAYMENT_ALLOCATED'
+                  ? 'Dosyada daha sonraki tarihli bir ödeme mahsup edilmiş; bu ödeme onun faiz ve anapara ayrımını değiştirir. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce sonraki tarihli tahsilat iptal edilmeli, ardından ödemeler tarih sırasıyla mahsup edilmelidir.'
+                  : ledger.accruedInterest?.reason === 'REVERSAL_ALLOCATION_MISSING'
+                  ? 'Dosyada geri alınmış eski bir ödemenin hangi alacak kalemlerinden geri alındığı kayıtlı değil; kalemlerin kalan tutarı doğrulanamıyor. Mahsup yapılmadı, tahsilat kaydı ve bekletme korunur. Önce bu eski ters kayıt düzeltilmelidir.'
+                  : 'Ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; mahsup yapılmadı, tahsilat kaydı ve bekletme korunur.'
               : ledger.reason === 'UNRECONCILED_REMAINDER'
                 ? `Ödeme, seçilen borçlu için mevcut kurallarla mahsup edilebilen tutarı (${formatTl(ledger.unreconciled?.plannedAllocatedAmount ?? 0)}) ` +
                   `${formatTl(ledger.unreconciled?.excessAmount ?? 0)} aşıyor ve aşan tutar kalıcı fazla ödeme / bekletme kaydına alınamıyor; ` +
@@ -1198,6 +1211,8 @@ export class CollectionService {
 
     try {
       const createInTransaction = async (tx: Prisma.TransactionClient) => {
+      // Soru 17 (B) / 61 (A): insanın yazdığı tahsilatta izin ilk kilittir; sistem üreticisinin mali izni yoktur, aranmaz.
+      if (actor.type === 'HUMAN') await assertClientFinanceVisibleInTx(tx, tenantId, actor.userId, { cases: { id: dto.caseId } });
       // ── P0-1: advisory xact lock (tenant+key) → aynı-key eşzamanlı create'ler ──
       //  SERIALIZE olur; farklı-key (meşru ikinci ödeme) contend ETMEZ. Lock altında
       //  re-check + payload-conflict guard: race'te ikinci istek P2002 yerine replay döner.
@@ -1249,6 +1264,7 @@ export class CollectionService {
         /* COL-LOCK-001: canonical allocation lock */
         SELECT pg_advisory_xact_lock(hashtextextended(${dto.caseId}, 0))
       `;
+      if (dto.sourceType === CollectionSource.EXTERNAL_CASE) await holdExternalCaseForReceiptInTx(tx, tenantId, dto.caseId, String(dto.sourceId));
 
       const activeAllocationItems = await tx.claimItem.findMany({
         where: { tenantId, caseId: dto.caseId, status: 'ACTIVE' },
@@ -1439,6 +1455,32 @@ export class CollectionService {
             refuseUnreconcilableRemainder: hasUnsupportedRestrictedPaymentSignal(dto),
           },
         );
+        if (!ledger.allocated && ledger.reason === 'ACCRUED_INTEREST_NOT_COVERED') {
+          // YR-4: işlemiş faiz kalemlerde karşılanmıyor ya da hesaplanamıyor → tahsilat kaydı korunur, TAMAMI bekletilir.
+          // `allocationHold` dolu olduğundan aşağıdaki gölge ve elle dağıtım da yazılmaz.
+          allocationHold = ACCRUED_INTEREST_NOT_COVERED_HOLD_REASON;
+          allocationHoldId = await this.holdCollectionAllocationInTx(tx, {
+            tenantId,
+            caseId: dto.caseId,
+            collectionId: collection.id,
+            amount: dto.amount,
+            currency,
+            userId,
+            holdReason: allocationHold,
+            details: {
+              reasonCode: ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE,
+              basis: ledger.accruedInterest?.reason ?? null,
+              asOfDate: ledger.accruedInterest?.asOfDate ?? null,
+              accruedInterest: ledger.accruedInterest?.accruedInterest ?? null,
+              claimedInterest: ledger.accruedInterest?.claimedInterest ?? null,
+              onBehalfCaseDebtorId: dto.caseDebtorId ?? null,
+            },
+          });
+          this.logger.warn(
+            `collection allocation held (case=${dto.caseId}, collection=${collection.id}, reason=${ACCRUED_INTEREST_NOT_COVERED_HOLD_CODE}, ` +
+              `basis=${ledger.accruedInterest?.reason ?? 'UNKNOWN'})`,
+          );
+        }
         if (!ledger.allocated && ledger.reason === 'UNRECONCILED_REMAINDER') {
           const allocatable = ledger.unreconciled?.plannedAllocatedAmount ?? 0;
           const excess = ledger.unreconciled?.excessAmount ?? 0;
@@ -1539,7 +1581,7 @@ export class CollectionService {
           if (settled.overpaymentId) overpaymentId = settled.overpaymentId;
           heldOverpaymentAmount = settled.heldOverpaymentAmount;
         }
-        if (!ledger.allocated && ledger.reason !== 'LIABILITY_LIMIT_EXCEEDED' && ledger.reason !== 'UNRECONCILED_REMAINDER') {
+        if (!ledger.allocated && !allocationHold) {
           this.logger.warn(
             `case has no claimItems; payment not ledger-allocated ` +
               `(case=${dto.caseId}, collection=${collection.id}, reason=${ledger.reason})`,
@@ -1785,6 +1827,7 @@ export class CollectionService {
   ) {
     const trace = createCollectionMutationTrace(options.correlationId);
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actorUserId, 'collection', id); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
       const collection = await (tx.collection as any).findFirst({
         where: { id, tenantId, ...(options.expectedCaseId ? { caseId: options.expectedCaseId } : {}) },
         include: {
@@ -1852,33 +1895,39 @@ export class CollectionService {
     if (!cancelReason) {
       throw new BadRequestException('Tahsilat iptal gerekçesi zorunludur');
     }
-    const collection = await (this.prisma.collection as any).findFirst({
-      where: { id, tenantId, ...(expectedCaseId ? { caseId: expectedCaseId } : {}) },
-      select: { id: true, caseId: true, status: true },
-    });
-    if (!collection) {
-      throw new NotFoundException("Tahsilat bulunamadı");
-    }
-    if (collection.status === CollectionStatus.CANCELLED) {
-      throw new BadRequestException("Tahsilat zaten iptal edilmiş");
-    }
-    if (collection.status !== CollectionStatus.CONFIRMED) {
-      throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
-    }
-    const approval = await this.officeApproval.createPendingRequest({
-      tenantId,
-      actionCode: COLLECTION_VOID_ACTION_CODE,
-      targetType: COLLECTION_VOID_TARGET_TYPE,
-      targetRef: id,
-      requesterUserId: actorUserId,
-      savedIntent: buildCollectionVoidIntent({
-        caseId: collection.caseId,
-        collectionId: id,
-        cancelReason,
-        correlationId: createCollectionMutationTrace(requestContext.correlationId).correlationId,
-      }),
-      reason: "Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.",
-      idempotencyKey: `collection-void:${id}`,
+    const officeApproval = this.officeApproval;
+    const approval = await this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actorUserId, 'collection', id); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      // Aynı tahsilatın eşzamanlı iptal talepleri sıralanır: ikincisi bekleyen talebi bulur (işlem içinde tekillik ihlali kurtarılamaz).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`collection-void-request:${tenantId}:${id}`}, 0))`;
+      const collection = await (tx.collection as any).findFirst({
+        where: { id, tenantId, ...(expectedCaseId ? { caseId: expectedCaseId } : {}) },
+        select: { id: true, caseId: true, status: true },
+      });
+      if (!collection) {
+        throw new NotFoundException("Tahsilat bulunamadı");
+      }
+      if (collection.status === CollectionStatus.CANCELLED) {
+        throw new BadRequestException("Tahsilat zaten iptal edilmiş");
+      }
+      if (collection.status !== CollectionStatus.CONFIRMED) {
+        throw new BadRequestException("Tahsilat iptal onayı yalnız confirmed/posted tahsilatlar için kullanılabilir");
+      }
+      return officeApproval.createPendingRequestInTransaction({
+        tenantId,
+        actionCode: COLLECTION_VOID_ACTION_CODE,
+        targetType: COLLECTION_VOID_TARGET_TYPE,
+        targetRef: id,
+        requesterUserId: actorUserId,
+        savedIntent: buildCollectionVoidIntent({
+          caseId: collection.caseId,
+          collectionId: id,
+          cancelReason,
+          correlationId: createCollectionMutationTrace(requestContext.correlationId).correlationId,
+        }),
+        reason: "Confirmed/posted tahsilat iptali K4 four-eyes onayı gerektirir.",
+        idempotencyKey: `collection-void:${id}`,
+      }, tx);
     });
     return {
       requested: true,
@@ -1907,6 +1956,7 @@ export class CollectionService {
         return executeCollectionCancelInTransaction(tx, {
           domainEventIngestService: this.domainEventIngestService,
           journalWriter: this.journalWriter,
+          auditService: this.auditService,
         }, {
           tenantId,
           id,
@@ -2045,7 +2095,8 @@ export class CollectionService {
 
     // Mevcut kapak hesabını al
     const cover = await this.calculateCover(tenantId, collection.caseId);
-    
+    if (!cover.collectionDetails) return; // YR-4: doğrulanamayan ayrımın üzerine yeni ayrım yazılmaz
+
     let remaining = amount;
     const allocations: { type: AllocationType; amount: number }[] = [];
 
@@ -2179,6 +2230,23 @@ export class CollectionService {
     return breakdown;
   }
 
+  /**
+   * YR-4: dosyada kayıtlı mahsubun anapara / faiz ayrımı doğrulanıyor mu? Doğrulanmıyorsa bu ayrımdan türeyen tutarlar kesin
+   * gösterilmez. Faiz motoru bağlı değilse mahsup edilmiş tahsilatı olan dosya doğrulanmamış sayılır. Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - calculateCover() → GET /collections/cover/:caseId ve kapanış denetimi
+   * - ReportService.getCaseDebtReport() → GET /reports/case-debt/:caseId
+   * - CaseService.getDebtorLedgerBalances() → GET /cases/:id/debtor-balances
+   * </remarks>
+   */
+  allocationVerified(tenantId: string, caseId: string): Promise<boolean> {
+    return this.summaryEngine
+      ? this.summaryEngine.caseAllocationVerified(tenantId, caseId)
+      : caseAllocationVerified(this.prisma, undefined, { tenantId, caseId });
+  }
+
   async calculateCover(
     tenantId: string,
     caseId: string,
@@ -2230,9 +2298,11 @@ export class CollectionService {
       0,
     );
 
+    // YR-4: ayrımı doğrulanamayan mahsuptan kırılım ve kalan borç kesin değer olarak dönmez.
+    const allocationVerified = await this.allocationVerified(tenantId, caseId);
     // G3b: mahsup kırılımı kanonik kaynaktan (ledger-varsa-ledger / yoksa-CollectionAllocation).
     const bd = await this.getCollectedBreakdown(tenantId, caseId);
-    const collectionDetails = {
+    const collectionDetails = !allocationVerified ? null : {
       principal: bd[AllocationType.PRINCIPAL],
       interest: bd[AllocationType.INTEREST],
       expense: bd[AllocationType.EXPENSE],
@@ -2243,7 +2313,7 @@ export class CollectionService {
     };
 
     // Kalan borç
-    const remainingDebt = Math.max(0, totalClaim - totalCollected);
+    const remainingDebt = allocationVerified ? Math.max(0, totalClaim - totalCollected) : null;
 
     return {
       principalAmount,
@@ -2260,6 +2330,7 @@ export class CollectionService {
       totalCollected,
       allocationHeldAmount: allocationHold.amount,
       allocationHeldCount: allocationHold.count,
+      allocationVerified,
       collectionDetails,
       remainingDebt,
       calculationDate: calcDate.toISOString(),
@@ -2344,12 +2415,23 @@ export class CollectionService {
    */
   async checkCaseCompletion(tenantId: string, caseId: string): Promise<{
     canClose: boolean;
-    remainingDebt: number;
+    /** YR-4: kayıtlı mahsup doğrulanamıyorsa null */
+    remainingDebt: number | null;
     message: string;
     /** K3-L: mahsubu bekleyen tahsilat (varsa) — kapanış önerisi verilmez */
     allocationHeldAmount?: number;
   }> {
     const cover = await this.calculateCover(tenantId, caseId);
+
+    // YR-4: ayrımı doğrulanamayan mahsuba dayanarak kapanış önerilmez.
+    if (cover.remainingDebt === null) {
+      return {
+        canClose: false,
+        remainingDebt: null,
+        ...(cover.allocationHeldCount > 0 ? { allocationHeldAmount: cover.allocationHeldAmount } : {}),
+        message: "Tahsilatların anapara ve faiz ayrımı doğrulanamadı; kalan borç gösterilemiyor ve kapanış önerilmiyor. Dosyanın faiz bilgilerini ve tahsilatların mahsubunu kontrol edin.",
+      };
+    }
 
     // K3-L: mahsubu bekleyen tahsilat varken "kapatılabilir" denmez — para henüz hiçbir borçlu hesabına düşmedi.
     if (cover.allocationHeldCount > 0) {

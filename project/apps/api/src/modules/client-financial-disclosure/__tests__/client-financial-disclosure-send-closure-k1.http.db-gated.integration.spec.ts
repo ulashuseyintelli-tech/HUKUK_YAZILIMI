@@ -27,6 +27,8 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { scopeFlag } from '../../../../test/p3-scope-world';
 import { APPROVAL_IDENTITY_PROOF_FLAG } from '../../../common/approval-identity';
 import { syntheticTckn } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * F09 K1 (B) + K2 (A) — GÖNDERİMİ GEREKÇEYLE KAPATMA. GERÇEK HTTP + GERÇEK Nest bileşimi + GERÇEK PostgreSQL 16.
@@ -276,6 +278,11 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
     const l = (userId: string, tenant: string, rank: string) => `('lw-${userId}','${tenant}','${userId}','L','${rank}','${rank}'::"LawyerRank",false,now())`;
     await sql(`INSERT INTO "Lawyer"("id","tenantId","userId","name","surname","lawyerRank","canApproveOfficeActions","updatedAt") VALUES
       ${l(uP1, tA, 'PARTNER')}, ${l(uP2, tA, 'PARTNER')}, ${l(uL, tA, 'LAWYER')}, ${l(uViewer, tA, 'PARTNER')}, ${l(uForeign, tB, 'PARTNER')}`);
+    await proveTestIdentities(prisma, tA, [uReq, uP1, uP2, uL, uViewer]);
+    // Owner kararı 27.12.2026: mali bilgi gören herkese müvekkil izni (soru 17-B), onaylayan iki kişiye mali yetki (soru 51-B) açıkça verilir.
+    for (const id of [uReq, uP1, uP2, uL, uViewer]) await grantClientFinance(prisma, tA, id, clA);
+    await appointFinanceManager(prisma, tA, uP1);
+    await appointSecondFinanceApprover(prisma, tA, uP2);
   });
 
   afterAll(async () => {
@@ -293,6 +300,8 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
     await sql(`DELETE FROM "ClientContact" WHERE "clientId" = '${clA}'`);
     await sql(`DELETE FROM "ClientPortalUser" WHERE id = '${puA}'`);
     await sql(`DELETE FROM "Lawyer" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "StaffMember" WHERE "tenantId" IN ('${tA}','${tB}')`);
+    await sql(`DELETE FROM "PermissionGrant" WHERE "tenantId" = '${tA}'`);
     await sql(`DELETE FROM "User" WHERE "tenantId" IN ('${tA}','${tB}')`);
     await sql(`DELETE FROM "CaseClient" WHERE id = '${ccA}'`);
     await sql(`DELETE FROM "Case" WHERE "tenantId" = '${tA}'`);
@@ -816,7 +825,7 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
   });
 
   // ── OFF/OD-11 — ONAYLAR AYRI KİŞİLERDEN GELMİYORSA GÖNDERİM YOK ─────────────────────────────────────────────
-  // Kayıt, kartlarda TCKN yokken gerçek komutlarla ilerler; kişi eşitliği sonradan belli olur. Bütün kimlikler sentetiktir.
+  // Kayıt üç ayrı kişiyle gerçek komutlarla ilerler; kişi eşitliği (kart düzeltilince) sonradan belli olur. Bütün kimlikler sentetiktir.
   describe.each([['KAPALI', false], ['AÇIK', true]] as const)('OD-11 gönderimde kişi ayrılığı (kimlik kanıtı anahtarı %s)', (_label, required) => {
     const SAME_PERSON = 'DISCLOSURE_PUBLICATION_SAME_PERSON_APPROVAL';
     const flag = scopeFlag(APPROVAL_IDENTITY_PROOF_FLAG);
@@ -845,14 +854,14 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
       for (const row of [listed, past]) {
         expect(row.actions).toMatchObject({ canPublish: read.actions.canPublish, canRetryPublication: read.actions.canRetryPublication });
       }
-      return { canPublish: read.actions.canPublish, canRetryPublication: read.actions.canRetryPublication, samePersonApproval: read.samePersonApproval };
+      return { canPublish: read.actions.canPublish, canRetryPublication: read.actions.canRetryPublication, samePersonApproval: read.samePersonApproval, approvalIdentityUnproven: read.approvalIdentityUnproven };
     };
-    const refused = async (ctx: Ctx, id: string, command: 'publish' | 'retry-publication') => {
+    const refused = async (ctx: Ctx, id: string, command: 'publish' | 'retry-publication', code = SAME_PERSON) => {
       const before = await persisted(id);
       const calls = providerCalls.length;
       const response = await post(ctx.http, id, command, uP1);
-      expect([response.status, response.body.code]).toEqual([403, SAME_PERSON]);
-      expect(response.body.message).toContain('Gönderimi kapat');
+      expect([response.status, response.body.code]).toEqual([403, code]);
+      if (code === SAME_PERSON) expect(response.body.message).toContain('Gönderimi kapat');
       expect(await persisted(id)).toEqual(before);
       expect(providerCalls).toHaveLength(calls);
     };
@@ -862,9 +871,10 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
         where: { userId: uReq }, update: {},
         create: { id: `lw-${uReq}`, tenantId: tA, userId: uReq, name: 'L', surname: 'LAWYER', lawyerRank: 'LAWYER' },
       });
+      await prisma.staffMember.deleteMany({ where: { userId: uReq } }); // kişi numarası bundan sonra yalnız avukat kartındadır
     });
-    beforeEach(async () => { flag.off(); await setPeople([null, null, null]); });
-    afterAll(async () => { flag.restore(); await setPeople([null, null, null]); });
+    beforeEach(async () => { flag.off(); await setPeople([1, 2, 3]); });
+    afterAll(async () => { flag.restore(); await setPeople([1, 2, 3]); });
 
     it.each(SAME)('SP-1 %s: kesin reddedilmiş gönderim yeniden gönderilmez (403); kapatma ve yeni sürüm yolu çalışır', async (_name, people) => {
       await withHttp((n) => (n === 1 ? REJECTED() : OK(n)), async (ctx) => {
@@ -907,10 +917,30 @@ describeDb('F09 K1 / K2 — gönderimi gerekçeyle kapatma (HTTP + gerçek PG)',
       });
     });
 
+    // R06 / S34: onaylayanlardan birinin kişi kimliği kanıtsızsa "ayrı kişi" bilinemez; gönderim bekler, kart tamamlanınca sürer.
+    it.each<[string, People]>([
+      ['talep edenin', [null, 2, 3]],
+      ['ofis onaylayıcısının', [1, null, 3]],
+      ['hiçbirinin', [null, null, null]],
+    ])('SP-4 %s kimliği kanıtlı değil: yeniden gönderim ve ilk yayın 403; ekran nedenini gösterir; kart tamamlanınca ikisi de çalışır', async (_name, people) => {
+      await withHttp((n) => (n === 1 ? REJECTED() : OK(n)), async (ctx) => {
+        const key = `sp4n${tag}${people.map((n) => n ?? 'x').join('')}`;
+        const { id: failed } = await blocked(ctx, key, 'REJECTED');
+        const { id: first } = await advance(ctx, `${key}b`, 'CONTENT_APPROVED');
+        await reveal(people);
+        for (const id of [failed, first]) {
+          expect(await screen(ctx, id)).toEqual({ canPublish: false, canRetryPublication: false, approvalIdentityUnproven: true });
+        }
+        await refused(ctx, failed, 'retry-publication', 'DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN');
+        await refused(ctx, first, 'publish', 'DISCLOSURE_PUBLICATION_IDENTITY_UNPROVEN');
+        await setPeople([1, 2, 3]);
+        await post(ctx.http, failed, 'retry-publication', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+        await post(ctx.http, first, 'publish', uP1).expect(201).expect((r) => expect(r.body.status).toBe('PUBLISHED'));
+      });
+    });
+
     it.each<[string, People]>([
       ['üç ayrı kişi', [1, 2, 3]],
-      ['talep edenin kimliği kanıtsız (bugünkü davranış; karar 8 / 61)', [null, 2, 3]],
-      ['hiçbirinin kimliği kanıtlı değil (bugünkü davranış; karar 8 / 61)', [null, null, null]],
     ])('SP-4 %s: yeniden gönderim ve ilk yayın çalışır', async (_name, people) => {
       await withHttp((n) => (n === 1 ? REJECTED() : OK(n)), async (ctx) => {
         const key = `sp4${tag}${people.map((n) => n ?? 'x').join('')}`;

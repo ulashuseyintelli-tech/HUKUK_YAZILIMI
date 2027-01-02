@@ -18,6 +18,8 @@ import { ClientIntakeLinkModule } from "../../client-intake-link/client-intake-l
 import { PoaModule } from "../../poa/poa.module";
 import { K73_KEYS } from "../client-special-category-access";
 import { ClientModule } from "../client.module";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL-R03 K-EK-09 (3) — "yazma daima dosya kapsamı + işlem yetkisi ile sınırlı"; "kapsam dışı varlık keşfi varsayılan olarak kapalı".
@@ -146,9 +148,12 @@ describeDb("FINAL-R03 K-EK-09 — kendi kimliğiyle değiştirilen müvekkil nes
     w = await createScopeWorld(db, "nesne-yazim");
     clientId = (await db.client.create({ data: { tenantId: w.tA, type: "INDIVIDUAL", name: `GIZLI-MUVEKKIL-${w.suffix}`, displayName: `GIZLI-MUVEKKIL-${w.suffix}` } })).id;
     await db.caseClient.create({ data: { caseId: w.c.c4, clientId } });
+    // Soru 17-B: büro A'nın bütün aktörleri müvekkilde mali izinlidir; ölçülen ret dosya kapsamından, rolden ya da işlem yetkisinden gelir.
+    for (const userId of [w.u.link, w.u.resp, w.u.nobody, w.u.admin, w.u.viewer, w.u.deny]) await grantClientFinance(db, w.tA, userId, clientId);
     // İşlem yetkisi (PARTNER kartı): c4'ü gören `link`; c4'ü görmeyen `resp`; büro B'de `v.allow`.
     await db.lawyer.updateMany({ where: { id: { in: [w.lawyer.link, w.lawyer.resp] } }, data: { lawyerRank: "PARTNER" } });
     await db.lawyer.create({ data: { tenantId: w.tB, userId: w.v.allow, name: "Av", surname: "Ortak", lawyerRank: "PARTNER", isActive: true } });
+    await proveTestIdentities(db, w.tA, [w.u.link, w.u.resp, w.u.deny]); // saklamanın kaldırılması iki kanıtlı kişi ister (R06 / S34)
   });
 
   afterAll(async () => {

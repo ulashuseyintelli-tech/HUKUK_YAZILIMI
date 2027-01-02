@@ -14,17 +14,25 @@ import * as AdmZip from 'adm-zip';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import * as request from 'supertest';
+import { ensureDueApprover } from '../../../../test/due-create-approval-fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { addLegacyMixedDueFixture } from '../../../../test/legacy-mixed-due-fixture';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
-import { FeeEngineService } from '../../fee-engine/fee-engine.service';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
 import { PdfModule } from '../../pdf/pdf.module';
+import { TakipUyapDisputeService } from '../takip-uyap-dispute.service';
 import { TemplateEngineModule } from '../template-engine.module';
 import { extractPdfText } from './pdf-text-extract';
+
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+// Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
+jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split-interest-sentence'), splitInterestDemand: () => null }));
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
 
 /**
  * Belge şablonu toplamı — para birimi bağlamı ve RESMÎ ÇIKTI RET KAPISI. GERÇEK HTTP + disposable PostgreSQL.
@@ -124,23 +132,27 @@ type Fingerprints = Record<string, string>;
 // yenilendi. Bu düzenekte alacaklı adresi çözümleyiciden "Sokak, İlçe/İl" olarak gelir; eski çıktı
 // ilçe / ili ikinci kez ekliyordu, yenisi bir kez yazar. Tutar satırları ve diğer 19 çıktı aynıdır;
 // metin kanıtı: template-engine-creditor-address-once-f08.spec.ts.
+// R06b YR-1: icra emri artık ilam bilgisi olmadan üretilmiyor; düzenek dosyasına ilam kaydı eklendi ve YALNIZ `*:icra-emri`
+// değerleri (ilam satırı boşken dolu oldu) yenilendi. Takip talebi, ödeme emri, dilekçe ve merkezi uç değerleri aynıdır.
+// R06b denetim düzeltmesi: ilam kaydı olan düzenek dosyasında takip yolu artık seçilidir. `metin:*` yanıtı ve dataHash takip
+// seçiminin dayanağını da taşıdığı için YALNIZ bu 8 değer yenilendi; XML / PDF / Word / DOCX belge değerlerinin hepsi aynıdır.
 const GOLDEN: Record<string, Fingerprints> = {
   TRY: {
-    'metin:takip-talebi': 'f2ee2ef82cb9cd4e7a0e59956f6357c546e0b5209f8cdcff3491af83e72e2ae9',
-    'xml:takip-talebi': 'e145e7ea83cfa74a89b035f042145b559bb55b7049f173241460f977a1bdf21d',
-    'udf:takip-talebi': '2cdc5791a1158791a2375803cd15e037a6769b89996ce57f18928b654e96398c',
+    'metin:takip-talebi': 'b625ec6b94555844dba26bf0ab28282723f4d395d0bf5ce0549ac61938133d80',
+    'xml:takip-talebi': '748af6bee6a5e6b2a830c4f3e782340b4ea9400de39401fe80550146560be339',
+    'udf:takip-talebi': '34b0d9a4052113c6e7e14a863569ba120de68ee0875238ed58d4138db1c0c705',
     'word:takip-talebi': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf:takip-talebi': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
-    'metin:odeme-emri': '6591c2be5b2c039d231e93ca4a9cfffd671a42e72bfaf12ae184044b6cfa43e0',
-    'xml:odeme-emri': '5ee9f4915d0c2740610b62377f5f6ed93375ed48d81d4f63dad8e0c5ad462e07',
-    'udf:odeme-emri': '0d24f8786d6aa545b1c47e613b5daea09a78259e99c746d4da7707a0c7f3486e',
+    'metin:odeme-emri': 'adfaa65cc7ebfc7e597ec323c906084313d21d4076e76e7b264bb14e450e8319',
+    'xml:odeme-emri': '90e84aa80dd755cd24ca2abb3dd4d300e11f5b6abcd882535ff5b3b47050af42',
+    'udf:odeme-emri': '8eb1b05f9f388c0d40c7eb6369149d021d2dbd0c3cb5274ee21c4cc86bcc133d',
     'word:odeme-emri': '3d1312465b3376f6ed762b7f089003c5d1beb4796a6995525a0babbdb48e8548',
     'pdf:odeme-emri': '36fbda3432aa633e1eb5e95ebc185ca5036128c6c5eaa140063f1c6552c20ee3',
-    'metin:icra-emri': '4955095f14914c49477346d1554940092f97573817a360bdaf85d6de6df37af6',
-    'xml:icra-emri': '3ed0c759185a532f5469bb4d5645e5c305aa4ea1c0e720dd6cd0aa9601f6201a',
-    'udf:icra-emri': '1468e301efbadac9214927104034b3aa8f9a985723a54a298ba414b6dc6d8fa9',
-    'word:icra-emri': 'e9429dc8f888fb2893a9c5c62a46d48c856b1de484b23dd6ad82fdb9a9c6af54',
-    'pdf:icra-emri': 'ea5418c37402f9e42816fc8e9f80eebe372fb5528b1828200f73a32c130edca1',
+    'metin:icra-emri': '362b667994af255b09c51e0ea09f40d51f029272fead63f6f6e6e2bbcee0803d',
+    'xml:icra-emri': '0c3c5d4180bf7ba8a9de12023b4f198c5d90326ffe4c539654e9ac97240bcedc',
+    'udf:icra-emri': '80ddadc9caa3e3e7cb4989c055ff471ab35e269517ffd5b9cddca1c2d8fd0c15',
+    'word:icra-emri': '632f0d89774da2241f61c5c41c187b8965b288ed14178b4cb969d9b9f5ff27fb',
+    'pdf:icra-emri': '741ae7507dec8e4ec075e76891b5b07c4b794fa6d6796882b8f53111463e09ce',
     'dilekce:itirazin-iptali': '4b99d48c12b168d5a2c1c7ee6692405fc606e2b398fefd6a88f7a7da298c95bb',
     'dilekce-word:itirazin-iptali': 'c1e9ca87149b327a84c4d2b439f14230db336077cfd37dd0480b4826f2ea1e6a',
     'dilekce:tasarrufun-iptali': '4128d2a923c85caee93154fff48ceea03b67c8b2e5ff703b108f32ab1a31e24c',
@@ -149,33 +161,33 @@ const GOLDEN: Record<string, Fingerprints> = {
     'dilekce-word:dolandiricilik': '4043761f4b0b7eb6e520ddf87758bbaac18c93e69e91f0476de063d3cf407c2e',
   },
   USD: {
-    'metin:takip-talebi': 'd08dbd19426295a43349f965fc5283c414ee862229e7ee0723287a951569bb05',
-    'xml:takip-talebi': '265de0a7764b548a431a39efee1b54afcc02a366e7b28fc067940bd24637f7fc',
-    'udf:takip-talebi': '726d469c8014c8c6984200595875ae4d08bb829df2b25292927016c5e270a2eb',
+    'metin:takip-talebi': 'f42401733809d376aac211c8f8de33e767073960734296660c909595f708d79d',
+    'xml:takip-talebi': 'e5d3bca85539adb304bf6a7ff3edf7c7b0bed708325b0491fe234da329a09686',
+    'udf:takip-talebi': 'c827a12a4b4bce1240033962e6dd98f96e524ef26c3bfbf1026ae5561c52946e',
     'word:takip-talebi': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf:takip-talebi': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
-    'metin:odeme-emri': '70b7e88967903eae740c6cc7339f97f0e8069e6457f13027ef2d5dd8bf560617',
-    'xml:odeme-emri': '2683cde64fdf8179e9f24c78a2e6e20a980bd09730f6e0ade9a4be0e6b05962c',
-    'udf:odeme-emri': 'f429761c988079efa6c0d959d746f70e0fb515f0191243b46dc47a95cf9ebf7c',
+    'metin:odeme-emri': '5bd78fbd3e763a0057c83fb3f3e7b00175aad49f6909b6c0f9c31df9559b00da',
+    'xml:odeme-emri': 'a3cf7b647d76b911ae2c8579b1207203028ac94fe826df5b85f6b1f46e0a56ed',
+    'udf:odeme-emri': 'dd6f8fa32da9c0f4c8a06711c5a37abb160e2edb612f41e66bf5fd3141a5f898',
     'word:odeme-emri': '5a753daf621589dca102e5cf2bf077c6fa5cc87ea302be2c8b738347020fba4e',
     'pdf:odeme-emri': '1f414f446830a2c663f1180d63b7bf36998d28f279200d6ba665200f10cb5327',
-    'metin:icra-emri': '55302895b065eb5f4d82c1d5dda5cbec48d9051895fc5d34e1d7692abc584c5d',
-    'xml:icra-emri': 'decc9b07ad5a29a354c4da44f5c74b4295d9f75918598a8a3fc75c436a17c777',
-    'udf:icra-emri': '1f3683933d456203722b849bb3d10b55da1cce587452e18b9427b1b8487b4486',
-    'word:icra-emri': '3d967d77159f0fef49b895418b3fe99f2ba567ebf8ad4971513b9eb3381ede22',
-    'pdf:icra-emri': 'd43c7d324da3dd7af1795259d74433f8e8cd79cb5eecd5392713e0febcfe2c30',
+    'metin:icra-emri': '1077934667ae8d708676b9043089a1b477f35fdad9084ded43bd3262797c528d',
+    'xml:icra-emri': 'ccfd694d6faef4e60034db9835f208ceb94eba7cb12a66f3f166dfd244ffd58b',
+    'udf:icra-emri': 'd8bcedca60d5aefa77d51f0e21e3fded18060b8cd3621c3151abd2c8557a9ef3',
+    'word:icra-emri': 'f80749c73b1c9a6a56b255057b65c4fdf5822186727956fb3be1fe0dd0d70af8',
+    'pdf:icra-emri': '89df6bd3045d0be5aa7f16dde795a0d4c06d6309a351413eb65c9aeed1a17e89',
   },
   MERKEZI_TRY: {
-    'xml': 'ce388662b8af1e6e09e044dbfb15bd7cddaf133dae657632e25fb6a47c2d67b3',
+    'xml': '668b810b9e8b1e53bb5d2ca42fd8bfc25ecbd3bfcbca987811e8767ae7e65570',
     'docx': '1fa43ca7a910b83daa2a7c39295edb07f52d4f7e8f47d382900a60fe8b5595cb',
     'pdf': '39019ef3ebcf956df299982008f643c328689beefc79a1d9527cb03e43ac82f1',
-    'dataHash': '059909485d151caf',
+    'dataHash': 'a9b16237854437f6',
   },
   MERKEZI_USD: {
-    'xml': '00cfc25fec8a18815b79a380b130f9b200acddd4bcefc81151688801b5e88c37',
+    'xml': '3589ba273c4483db8565759cc16171e608354027f69fdad1050a1d421af10974',
     'docx': 'bebd5d1c082b2ba6013e638f20b6a96f4e8be539dcb43f7b05e5f199d7caee10',
     'pdf': '26c50fdf4954a28b19beb047439a4ac8c014397ac02b4be898395634f37cfe27',
-    'dataHash': '0267e081cb2136a4',
+    'dataHash': 'd6f8e9dfc11a6534',
   },
 };
 
@@ -210,15 +222,14 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
     })
       .overrideGuard(JwtAuthGuard)
       .useValue(new DbUserIdentityGuard(() => prisma))
+      // Burada ölçülen, belgenin baytı baytına aynı kaldığıdır. Düzenek dosyasında faiz kaleme yazılı değildir; UYAP farkı
+      // kapısı (soru 23-A) bu dosyayı haklı olarak durdurur ve takip-uyap-dispute HTTP testinde ölçülür.
+      .overrideProvider(TakipUyapDisputeService)
+      .useValue({ assertSettled: async () => undefined })
       .compile();
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe(PRODUCTION_VALIDATION_OPTIONS));
     await app.init();
-
-    // Faiz oranı tarifeye ve güne bağlıdır; altın değerler zamanla kaymasın diye sabitlenir (ölçüm günündeki değerler).
-    jest
-      .spyOn(app.get(FeeEngineService, { strict: false }), 'getInterestRate')
-      .mockImplementation((currency: string) => (currency === 'TRY' ? 24 : 9));
 
     tenantId = `test-ci-tpltot-${suffix}`;
     await prisma.tenant.create({ data: { id: tenantId, name: 'CI TPLTOT', slug: tenantId } });
@@ -235,6 +246,9 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         data: { tenantId, type: 'INDIVIDUAL', displayName: 'Ayşe Alacaklı', firstName: 'Ayşe', lastName: 'Alacaklı', address: 'Bahariye Cad. No:1', district: 'Kadıköy', city: 'İstanbul' } as never,
       })
     ).id;
+    // Karma kayıt kalemini gerçek onaydan geçirir: dosyayı açan görür, onaylayan ayrı kişi mali yetki sahibidir (soru 17-B, 51-B).
+    await grantClientFinance(prisma, tenantId, adminId, clientId);
+    await appointFinanceApprovers(prisma, tenantId, await ensureDueApprover(prisma, tenantId, adminId), clientId);
     lawyerId = (
       await prisma.lawyer.create({
         data: { tenantId, name: 'Ada', surname: 'Vekil', barNumber: '12345', barCity: 'İstanbul', address: 'Moda Cad. No:2 Kadıköy / İstanbul', phone: '02160000000' } as never,
@@ -275,7 +289,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       });
 
   const principal = (amount: number) => ({ type: 'PRINCIPAL', description: 'Asıl alacak', amount, dueDate: '2026-01-15' });
-  const expense = (amount: number) => ({ type: 'EXPENSE', description: 'Masraf', amount, dueDate: '2026-01-15' });
+  const expense = (amount: number) => ({ type: 'EXPENSE', description: 'Masraf', amount, dueDate: '2026-01-15', interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'Sentetik gerekçe' }); // 69-A: faiz durumu yazılı olmalı
 
   /** Dosya numarası büro içinde tekildir; belgeye girdiği için sabittir (büro her koşuda yenidir). */
   const openCase = async (fileNumber: string, body: Record<string, unknown>): Promise<string> => {
@@ -291,6 +305,12 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ...body,
     });
     expect({ fileNumber, status: res.status, message: res.body?.message }).toEqual({ fileNumber, status: 201, message: undefined });
+    // İlam kaydı olan dosyada takip yolu seçili olmalıdır; seçim çıktıyı değiştirmez (ilamsız dosya da böyle basılırdı)
+    await prisma.case.update({ where: { id: res.body.id }, data: { proceedingType: 'GENERAL_EXECUTION' } });
+    // İcra emri ilam bilgisi olmadan üretilmez (YR-1); burada sınanan toplam ve biçim olduğundan ilam tamdır
+    await prisma.caseJudgment.create({
+      data: { tenantId, caseId: res.body.id, courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01') },
+    });
     return res.body.id as string;
   };
 
@@ -302,19 +322,29 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
   /** Dilekçeler günün tarihini basar; parmak izinden çıkarılır. */
   const withoutToday = (text: string): string => text.split(new Date().toLocaleDateString('tr-TR')).join('BUGUN');
 
+  /**
+   * Düzenek dosyası ilamsız seçili ve ilam kayıtlıdır: takip talebi / ödeme emri yanıtı yalnız takip yolu uyarısını taşır
+   * (R06d 21/a). Uyarı sınanıp ayrılır; belgenin kendisi eski parmak iziyle AYNEN karşılaştırılır.
+   */
+  const withoutPathWarning = <T extends object>(kind: string, body: T): Omit<T, 'pathWarnings'> => {
+    const { pathWarnings, ...document } = body as T & { pathWarnings?: string[] };
+    expect({ kind, pathWarnings }).toEqual({ kind, pathWarnings: kind === 'icra-emri' ? undefined : [expect.stringContaining('ilam kaydı var')] });
+    return document as Omit<T, 'pathWarnings'>;
+  };
+
   /** Dosya kaydından üretilen HER belgenin parmak izi (belge çıktısının değişmediğinin ölçüm birimi). */
   async function fingerprintsOf(caseId: string, withPetitions: boolean): Promise<Fingerprints> {
     const fp: Fingerprints = {};
     for (const kind of DOCUMENT_KINDS) {
       const text = await get(`/template-engine/${kind}/case/${caseId}`);
       expect(text.status).toBe(200);
-      fp[`metin:${kind}`] = sha256(JSON.stringify(text.body));
+      fp[`metin:${kind}`] = sha256(JSON.stringify(withoutPathWarning(kind, text.body)));
       const xml = await getText(`/template-engine/case/${caseId}/xml?type=${kind}`);
       expect(xml.status).toBe(200);
       fp[`xml:${kind}`] = sha256(normalizeXml(String(xml.body)));
       const udf = await get(`/template-engine/case/${caseId}/udf?type=${kind}`);
       expect(udf.status).toBe(200);
-      fp[`udf:${kind}`] = sha256(normalizeUdf(udf.body));
+      fp[`udf:${kind}`] = sha256(normalizeUdf(withoutPathWarning(kind, udf.body)));
       const word = await getBinary(`/template-engine/case/${caseId}/word?type=${kind}`);
       expect(word.status).toBe(200);
       fp[`word:${kind}`] = sha256(docxEntries(word.body as Buffer));
@@ -454,7 +484,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       ]);
       for (const kind of DOCUMENT_KINDS) {
         const res = await get(`/template-engine/${kind}/case/${caseId}`);
-        expect(Object.keys(res.body)).toEqual(['title', 'content', 'format', 'templateCode', 'selection']);
+        expect(Object.keys(withoutPathWarning(kind, res.body))).toEqual(['title', 'content', 'format', 'templateCode', 'selection']);
       }
       for (const kind of PETITION_KINDS) {
         const res = await get(`/template-engine/${kind}/case/${caseId}`);
@@ -483,12 +513,12 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
       expect(amountLines(await contentOf(caseId, 'odeme-emri'))).toEqual(['1. Asıl alacak: 10.000,00 $', 'TOPLAM          : 10.000,00 $']);
     });
 
-    it('kalemsiz dosya reddedilmez (toplam 0, para birimi çelişkisi yok)', async () => {
+    it('alacak girilmemiş dosyada 0,00 tutarlı belge çıkmaz (69-A)', async () => {
       const caseId = await openCase('2026/KALEMSIZ', { currency: 'USD' });
 
       const res = await get(`/template-engine/odeme-emri/case/${caseId}`);
 
-      expect(res.status).toBe(200);
+      expect({ status: res.status, code: res.body.code }).toEqual({ status: 400, code: 'ALACAK_KALEMI_YOK' });
     });
   });
 
@@ -621,7 +651,7 @@ describeWithDisposableDb('Belge şablonu toplamı — resmî çıktı ret kapıs
         expect(produced).toEqual(GOLDEN[`MERKEZI_${currency}`]);
 
         for (const res of [xml, docx, pdf]) {
-          expect(res.headers['x-takip-yolu-secimi']).toBe('ILAMSIZ;basis=NOT_SELECTED;explicit=false');
+          expect(res.headers['x-takip-yolu-secimi']).toBe('ILAMSIZ;basis=PROCEEDING_TYPE;explicit=true');
           expect(res.headers['x-from-cache']).toBe('false');
           expect(Object.keys(res.headers).filter((name) => name.includes('para-birimi'))).toEqual([]);
         }

@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 const trimmed = Transform(({ value }) => (typeof value === 'string' ? value.trim() : value));
 
@@ -15,7 +15,7 @@ export class AssignBalanceLedgerOwnerDto {
   @MaxLength(500)
   reason: string;
 
-  /** Dayanak belgenin başvurusu (evrak / dekont no, dosyadaki belge adı). */
+  /** Dayanak evrak: bu dosyada kayıtlı evrakın kimliği; serbest metin kabul edilmez (R06b S13). */
   @trimmed
   @IsString()
   @IsNotEmpty()
@@ -26,4 +26,21 @@ export class AssignBalanceLedgerOwnerDto {
   @IsOptional()
   @IsString()
   supersedesId?: string;
+
+  /** Yalnız alacaklısı yazılmamış eski mahsupta zorunlu: dağıtım kaydının ayrıca incelendiği beyanı. */
+  @IsOptional()
+  @IsBoolean()
+  offsetReviewed?: boolean;
+
+  /** Yalnız ayrılmış müvekkilde zorunlu: evrakta müvekkilin adı yazıyor mu (soru 12-A)? */
+  @IsOptional()
+  @IsBoolean()
+  clientNamedInDocument?: boolean;
+
+  /** Evrakta ad yoksa zorunlu: farklı ikinci evrak. */
+  @trimmed
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  supportingDocumentRef?: string;
 }

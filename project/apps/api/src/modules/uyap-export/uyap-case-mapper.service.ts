@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
+import { exportNeedsInstrumentData, instrumentDataUnavailableError } from '../template-engine/uyap-instrument-gate';
 import { PrismaService } from '@/prisma/prisma.service';
 import { overlayDuesWithCanonicalItems } from '../case/due-canonical-overlay';
+import { interestCodeUnverifiedMessage } from '../template-engine/interest-code-gate';
 import { effectiveClientIdentityColumns } from '../client/client-effective-identity';
 import { protectCaseDocumentClients } from '../client/client-document-identity';
 import { AuditService } from '../audit/audit.service';
@@ -21,6 +23,7 @@ import {
   UyapAlacakTuru,
 } from './uyap-xml.types';
 import {
+  ClaimItem,
   Client,
   ClientAddress,
   Debtor,
@@ -52,6 +55,44 @@ interface ClaimItemWithInstrument {
 /**
  * Case verilerini UYAP XML formatına dönüştürür
  */
+/** Owner kararı 27.12.2026, soru 22-A: takip talebi de durur. */
+export const DEFAULT_INTEREST_BLOCK_MESSAGE = `Temerrüt faizi seçili alacak var. ${interestCodeUnverifiedMessage(['temerrüt faizi'])}`;
+
+/**
+ * UYAP kodu bilinen faiz türleri. Listede olmayan tür (ör. sabit oranlı ticari faiz) için "diğer" kodu yazılmaz; dışa
+ * aktarım durur (S19-d). TEMERRUT ve TICARI bilerek yoktur (soru 22-A).
+ */
+export const UYAP_MAPPED_INTEREST_TYPES: ReadonlySet<string> = new Set([
+  'YASAL', 'AVANS', 'BANKA_MEVDUAT', 'KAMU_BANKASI', 'KREDI_KARTI_AKDI', 'KREDI_KARTI_GECIKME', 'REESKONT', 'OZEL',
+]);
+
+/** Faiz bilgisi eksik satır faizsiz yazılmaz (owner talimatı 27.12.2026: faiz talebi hiçbir yolda sessizce düşmez). */
+export const UYAP_INTEREST_INCOMPLETE_CODE = 'FAIZ_BILGISI_EKSIK';
+/**
+ * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
+ */
+function mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
+  const typeStr = type as string;
+  const subTypeStr = subType || '';
+
+  // Kambiyo takipleri
+  if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
+    if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
+    if (subTypeStr.includes('SENET')) return 'KAMBIYO_SENET';
+    if (subTypeStr.includes('POLICE')) return 'KAMBIYO_POLICE';
+    return 'KAMBIYO_SENET';
+  }
+
+  // Özel takip türleri
+  if (typeStr.includes('KIRA') || subTypeStr.includes('KIRA')) return 'KIRA';
+  if (typeStr.includes('NAFAKA') || subTypeStr.includes('NAFAKA')) return 'NAFAKA';
+  if (typeStr.includes('IPOTEK')) return 'IPOTEK';
+  if (typeStr.includes('REHIN')) return 'REHIN';
+  if (typeStr.includes('IFLAS')) return 'IFLAS';
+
+  return 'GENEL_HACIZ';
+}
+
 @Injectable()
 export class UyapCaseMapperService {
   constructor(
@@ -101,24 +142,9 @@ export class UyapCaseMapperService {
       throw new BadRequestException('Operasyonel çıktı için aktif borçlu bulunmuyor');
     }
 
-    const takipTuru = this.mapTakipTuru(caseData.type, caseData.subType);
-    const hasInstrumentClaim = caseData.claimItems.some(
-      (item) =>
-        Boolean(item.instrumentId) ||
-        item.sourceDocumentType === 'CEK' ||
-        item.sourceDocumentType === 'SENET',
-    );
-    const requiresInstrumentOutput =
-      takipTuru.startsWith('KAMBIYO_') ||
-      caseData.caseInstruments.length > 0 ||
-      hasInstrumentClaim;
-
-    if (requiresInstrumentOutput) {
-      throw new BadRequestException({
-        code: 'LEGACY_UYAP_INSTRUMENT_DATA_UNAVAILABLE',
-        message:
-          'Legacy UYAP export yolu kambiyo enstrüman verisini güvenli biçimde üretemiyor',
-      });
+    const takipTuru = mapTakipTuru(caseData.type, caseData.subType);
+    if (exportNeedsInstrumentData(caseData)) {
+      throw instrumentDataUnavailableError();
     }
 
     // Tarafları oluştur
@@ -355,6 +381,18 @@ export class UyapCaseMapperService {
         paraBirimi: this.mapCurrency(due.currency),
       };
 
+      // Bilginin bir parçası yazılıysa faiz istenmiştir: eksiğiyle sessizce faizsiz yazılmaz, çıktı durur.
+      const eksik = [
+        ...(due.interestType ? [] : ['faiz türü']),
+        ...(due.interestStartDate ? [] : ['faiz başlangıç günü']),
+      ];
+      if (eksik.length > 0 && (due.interestType || due.interestTypeCode || due.interestStartDate || due.interestRate !== null && due.interestRate !== undefined)) {
+        throw new BadRequestException({
+          code: UYAP_INTEREST_INCOMPLETE_CODE,
+          message: `Alacak satırında faiz bilgisi eksik (${eksik.join(', ')}): ${kalem.aciklama}. Faiz isteği düşeceği için UYAP dosyası oluşturulmadı.`,
+        });
+      }
+
       // Faiz bilgisi ekle
       if (due.interestType && due.interestStartDate) {
         kalem.faiz = {
@@ -430,11 +468,12 @@ export class UyapCaseMapperService {
    * Faiz türünü UYAP koduna dönüştür
    */
   private mapInterestTypeToCode(interestType: string): string {
+    // Temerrüt faizinin UYAP kodu doğrulanmadı; yasal faiz kodu yazılmaz (doğrulama ucu daha önce durdurur, bu son savunmadır)
+    if (interestType === 'TEMERRUT') throw new BadRequestException(DEFAULT_INTEREST_BLOCK_MESSAGE);
+    if (interestType === 'TICARI') throw new BadRequestException(interestCodeUnverifiedMessage(['ticari faiz'])); // soru 22-A
     const codeMap: Record<string, string> = {
       YASAL: 'FAIZT00002',
-      TICARI: 'FAIZT00017',
       AVANS: 'FAIZT00007',
-      TEMERRUT: 'FAIZT00002',
       BANKA_MEVDUAT: 'FAIZT00011',
       KAMU_BANKASI: 'FAIZT00026',
       KREDI_KARTI_AKDI: 'FAIZT00018',
@@ -451,9 +490,7 @@ export class UyapCaseMapperService {
   private getInterestTypeDescription(interestType: string): string {
     const descMap: Record<string, string> = {
       YASAL: 'Adi Kanuni Faiz',
-      TICARI: 'TTK 1530. Madde Temerrüt Faizi',
       AVANS: 'Reeskont Avans',
-      TEMERRUT: 'Adi Kanuni Faiz',
       BANKA_MEVDUAT: 'Bankalarca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
       KAMU_BANKASI: 'Kamu Bankalarınca 1 Yıla Kadar Vadeli Mevduatlara Fiilen Uygulanan Azami Faiz (TL)',
       KREDI_KARTI_AKDI: 'Kredi Kartı Azami Akdi Faizi (Türk Lirası)',
@@ -520,31 +557,6 @@ export class UyapCaseMapperService {
       return 'ILAMLI';
     }
     return 'ILAMSIZ';
-  }
-
-  /**
-   * CaseType ve subType'ı UYAP TakipTuru'na dönüştür
-   */
-  private mapTakipTuru(type: CaseType, subType: string | null): UyapTakipTuru {
-    const typeStr = type as string;
-    const subTypeStr = subType || '';
-    
-    // Kambiyo takipleri
-    if (typeStr.includes('KAMBIYO') || subTypeStr.includes('KAMBIYO')) {
-      if (subTypeStr.includes('CEK')) return 'KAMBIYO_CEK';
-      if (subTypeStr.includes('SENET')) return 'KAMBIYO_SENET';
-      if (subTypeStr.includes('POLICE')) return 'KAMBIYO_POLICE';
-      return 'KAMBIYO_SENET';
-    }
-
-    // Özel takip türleri
-    if (typeStr.includes('KIRA') || subTypeStr.includes('KIRA')) return 'KIRA';
-    if (typeStr.includes('NAFAKA') || subTypeStr.includes('NAFAKA')) return 'NAFAKA';
-    if (typeStr.includes('IPOTEK')) return 'IPOTEK';
-    if (typeStr.includes('REHIN')) return 'REHIN';
-    if (typeStr.includes('IFLAS')) return 'IFLAS';
-
-    return 'GENEL_HACIZ';
   }
 
   /**

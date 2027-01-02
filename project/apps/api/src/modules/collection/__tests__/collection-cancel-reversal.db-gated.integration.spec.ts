@@ -3,6 +3,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { grantClientFinance } from '../../../../test/finance-access';
 import { CollectionService } from '../collection.service';
 import {
   CollectionChannel,
@@ -12,6 +13,7 @@ import {
 } from '../dto/collection.dto';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { CaseDebtorLifecycleGuardService } from '../../case-debtor-lifecycle-guard/case-debtor-lifecycle-guard.service';
+import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { AccountingJournalWriterService } from '../../accounting-journal/accounting-journal.writer';
 import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
@@ -101,6 +103,7 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     await prisma.caseDebtor.deleteMany({ where: { case: { tenantId } } });
     await prisma.case.deleteMany({ where: { tenantId } });
     await prisma.debtor.deleteMany({ where: { tenantId } });
+    await prisma.permissionGrant.deleteMany({ where: { tenantId } });
     await prisma.client.deleteMany({ where: { tenantId } });
     await prisma.user.deleteMany({ where: { tenantId } });
     await prisma.tenant.deleteMany({ where: { id: tenantId } });
@@ -139,6 +142,7 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     const client = await prisma.client.create({
       data: { tenantId, displayName: 'ADR-014 Muvekkil', type: 'INDIVIDUAL' },
     });
+    await grantClientFinance(prisma, tenantId, user.id, client.id);
     const debtor = await prisma.debtor.create({
       data: { tenantId, name: 'ADR-014 Borclu', type: 'INDIVIDUAL' },
     });
@@ -178,6 +182,8 @@ describeWithDisposableDb('ADR-014 PR-1B CollectionService cancellation reversal 
     const summaryEngine = new SummaryEngineService(
       prisma as never,
       new TBK100AllocatorService(),
+      undefined,
+      noAccruedInterest,
     );
     await summaryEngine.onModuleInit();
     const journalWriter = new AccountingJournalWriterService(prisma as never);

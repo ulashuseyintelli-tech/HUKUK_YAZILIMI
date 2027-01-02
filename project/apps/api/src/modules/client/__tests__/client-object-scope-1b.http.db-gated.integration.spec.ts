@@ -44,6 +44,10 @@ import { ClientNotificationModule } from '../../client-notification/client-notif
 import { assertClientObjectScope } from '../client-object-scope';
 import { ClientCasesReadService } from '../client-cases-read.service';
 import { disableClientPortalAccessInTx } from '../client-portal-access-state';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { CaseViewScopeService } from '../../case/case-view-scope.service';
+import { WorkScopePermissionService } from '../../work-scope-permission/work-scope-permission.service';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('1b acceptance requires disposable TEST_DATABASE_URL; integration SKIP is not acceptance');
@@ -71,8 +75,10 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     poa = new PoaService(db, audit, approval, storage as any);
     const providers = [
       { provide: AuditService, useValue: audit }, { provide: OfficeApprovalService, useValue: approval },
-      ClientService, ClientCasesReadService, { provide: PrismaService, useValue: db }, { provide: PoaExpiryDeliveryService, useValue: {} }, { provide: PoaService, useValue: poa },
+      ClientService, { provide: PrismaService, useValue: db }, { provide: PoaExpiryDeliveryService, useValue: {} }, { provide: PoaService, useValue: poa },
       { provide: ClientNotificationService, useValue: notifications }, { provide: NotificationDispatcherService, useValue: dispatcher },
+      // Üründeki kablolama: masraf görünümü (soru 17-B) kapsam servisini ister; servis yoksa okuma kapalıdır (403).
+      factory(ClientCasesReadService, () => new ClientCasesReadService(db, new CaseViewScopeService(db, new WorkScopePermissionService(db, audit)))),
       factory(ClientAddressService, () => new ClientAddressService(db, audit, approval)),
       factory(ClientConsentService, () => new ClientConsentService(db, audit)),
       factory(ClientDisclosureService, () => new ClientDisclosureService(db, audit, approval)),
@@ -124,6 +130,9 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     admin = await actor('lawyer', 'ADMIN', true); staffUser = await actor('staff', 'USER', true);
     partner = await actor('lawyer', 'USER', true, tenant, 'PARTNER'); viewer = await actor('lawyer', 'VIEWER', true);
     outsider = await actor('lawyer', 'ADMIN', false, tenant, 'PARTNER');
+    // Soru 17-B: `admin` iki müvekkilde de mali izinlidir (öteki dosyadaki ret dosya ilişkisinden gelir); ötekiler yalnız `clientId`de.
+    await grantClientFinance(db, tenant, admin, clientId, otherId);
+    for (const who of [partner, staffUser]) await grantClientFinance(db, tenant, who, clientId);
     addressId = (await db.clientAddress.create({ data: { clientId, street: 'Allowed street', city: 'Test', isPrimary: false } })).id;
     otherAddress = (await db.clientAddress.create({ data: { clientId: otherId, street: 'Other street', city: 'Test', isPrimary: false } })).id;
     await db.clientAddress.createMany({ data: [clientId, otherId].map(id => ({ clientId: id, street: 'Existing primary', city: 'Test', isPrimary: true })) });
@@ -371,6 +380,7 @@ dbDescribe('1b canonical Client object boundary — real Nest HTTP and PostgreSQ
     expect((await db.clientConsent.findFirstOrThrow({ where: { tenantId: tenant, clientId } })).status).toBe('REVOKED');
   });
   it('preserves legal-hold maker/checker within scope', async () => {
+    await proveTestIdentities(db, tenant, [admin, partner]);
     const placed = await req('post', `/clients/${clientId}/legal-holds`, admin, { scopeType: 'CLIENT', reason: 'Synthetic hold' }).expect(201);
     await req('post', `/clients/legal-holds/${placed.body.id}/request-release`, admin, { releaseReason: 'Synthetic release' }).expect(201);
     await req('post', `/clients/legal-holds/${placed.body.id}/approve-release`, admin, {}).expect(403);

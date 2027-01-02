@@ -14,6 +14,8 @@ import { ExpenseViewService } from '../expense-view.service';
 import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseNotificationService } from '../expense-notification.service';
 import { ExpenseCalculatorService } from '../expense-calculator.service';
+import { correctExpensePayment } from './expense-correction.fixture';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('3c unpaid cancellation requires disposable TEST_DATABASE_URL');
@@ -79,6 +81,8 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
     viewerId = (await db.user.create({ data: { tenantId, email: `${tenantId}-viewer@example.test`, name: 'Synthetic', surname: 'Viewer', role: 'VIEWER' } })).id;
     foreignActor = (await db.user.create({ data: { tenantId: foreignTenant, email: `${foreignTenant}@example.test`, name: 'Foreign', surname: 'Actor', role: 'ADMIN' } })).id;
     clientId = (await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Client' } })).id;
+    // Soru 17 (B): iptal eden, görüntüleyen ve yabancı büro kullanıcısı müvekkili görür; ret yalnız rol ya da büro kuralındandır
+    for (const [office, actor] of [[tenantId, actorId], [tenantId, viewerId], [foreignTenant, foreignActor]]) await grantClientFinance(db, office, actor, clientId);
     caseId = (await db.case.create({ data: { tenantId, type: 'GENERAL_EXECUTION', fileNumber: tenantId, clientId, currency: 'TRY' } })).id;
     await db.caseClient.create({ data: { caseId, clientId, role: 'ALACAKLI' } });
     await db.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: 'TRY' } });
@@ -89,6 +93,7 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
   });
   afterEach(async () => {
     jest.restoreAllMocks();
+    await db.permissionGrant.deleteMany({ where: { tenantId: { in: [tenantId, foreignTenant] } } });
     await db.expensePaymentReversal.deleteMany({ where: { tenantId } });
     await db.accountingJournalLine.deleteMany({ where: { tenantId } });
     await db.accountingJournalEntry.deleteMany({ where: { tenantId } });
@@ -150,7 +155,12 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
   });
   it('does not admit actorless, VIEWER or foreign actor direct service calls', async () => {
     const before = await snapshot();
-    for (const actor of [undefined, viewerId, foreignActor]) await expect(active.cancel(tenantId, id, reason, actor as any)).rejects.toMatchObject({ status: 403 });
+    const cancel = (actor?: string) => active.cancel(tenantId, id, reason, actor as any);
+    for (const actor of [undefined, viewerId]) await expect(cancel(actor)).rejects.toMatchObject({ status: 403 });
+    // Soru 17 (B): bu büroda mali izni olmayan aktör için talep yoktur; izin yazılsa da yabancı büro kullanıcısı iptal edemez.
+    await expect(cancel(foreignActor)).rejects.toMatchObject({ status: 404 });
+    await grantClientFinance(db, tenantId, foreignActor, clientId);
+    await expect(cancel(foreignActor)).rejects.toMatchObject({ status: 403 });
     expect(await snapshot()).toEqual(before);
   });
   it('same concurrent command keeps the original reason and exactly one success audit', async () => {
@@ -177,7 +187,9 @@ dbDescribe('3c unpaid cancellation and payment-history preservation (HTTP + disp
   // Karar 19 (07.11.2026 kararı): ödeme geçmişi olan talep, ödemenin tamamı geri alınmış olsa da iptal edilemez.
   it('a fully reversed historical payment remains protected even after paidTotal becomes zero', async () => {
     await pay(); const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId: id } });
-    await active.reversePayment(tenantId, payment.id, { reason: 'Synthetic historical payment correction' }, actorId);
+    const lawyer = await db.lawyer.findFirstOrThrow({ where: { tenantId, userId: actorId } });
+    await db.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } }); // düzeltme dosyaya bağlı avukat ister
+    await correctExpensePayment(db, active, { tenantId, requestId: id, paymentId: payment.id, actorId });
     const before = await snapshot(); expect(before.requests[0].paidTotal.toString()).toBe('0'); expect(before.reversals).toHaveLength(1);
     expect((await post()).status).toBe(400); expect((await remove()).status).toBe(404); expect(await snapshot()).toEqual(before);
   });

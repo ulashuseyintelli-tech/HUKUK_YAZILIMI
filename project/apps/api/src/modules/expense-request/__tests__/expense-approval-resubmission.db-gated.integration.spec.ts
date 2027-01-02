@@ -42,8 +42,8 @@ dbDescribe('F07 K11 — masraf gönderim onayının yeniden istenmesi (PostgreSQ
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
     world = await startExpenseEmailWorld(db);
-    office = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
-    otherOffice = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
+    otherOffice = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
   });
   beforeEach(() => {
     world.smtp.script({});

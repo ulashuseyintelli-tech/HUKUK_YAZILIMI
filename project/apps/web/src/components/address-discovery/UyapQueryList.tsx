@@ -56,7 +56,7 @@ const STATUS_CONFIG: Record<UyapQueryStatus, {
   },
 };
 
-const QUERY_TYPE_NAMES: Record<string, string> = {
+export const QUERY_TYPE_NAMES: Record<string, string> = {
   NUFUS_ADRES: 'MERNİS Adres',
   SGK: 'SGK İşyeri',
   TICARET_ODASI: 'Ticaret Odası',

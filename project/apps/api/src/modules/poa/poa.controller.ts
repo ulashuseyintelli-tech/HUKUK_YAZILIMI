@@ -17,7 +17,7 @@ import { UploadFileInterceptor } from "../../common/upload-file.interceptor";
 import { Response } from "express";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/viewer-write-deny.guard";
-import { PoaService, CreatePoaDto, UpdatePoaDto, validatePoaUploadFile } from "./poa.service";
+import { PoaService, CreatePoaDto, UpdatePoaDto, POA_UPLOAD_MAX_BYTES, validatePoaUploadFile, type PoaDismissalDecisionInput, type PoaDismissalInput } from "./poa.service";
 import type { ClientWorkspaceCommandActor } from "../client/client-workspace-command-authority";
 import * as fs from "fs";
 import * as path from "path";
@@ -149,8 +149,37 @@ export class PoaController {
    * DELETE /api/poa/:id
    */
   @Delete(":id")
-  async delete(@Param("id") id: string, @Request() req: any) {
-    return this.poaService.delete(id, req.user.tenantId, { userId: req.user.id });
+  async delete(@Param("id") id: string, @Query("confirmExpired") confirmExpired: string | undefined, @Request() req: any) {
+    return this.poaService.delete(id, req.user.tenantId, { userId: req.user.id }, { confirmExpired: confirmExpired === "true" });
+  }
+
+  /**
+   * R06 / S31 — sonradan gelen azil belgesini incelemeye al (vekâletin durumu değişmez)
+   * POST /api/poa/:id/dismissal-documents
+   */
+  @Post(":id/dismissal-documents")
+  @UseInterceptors(UploadFileInterceptor("file", { limits: { fileSize: POA_UPLOAD_MAX_BYTES } }))
+  async receiveDismissal(@Param("id") id: string, @UploadedFile() file: Express.Multer.File, @Body() body: PoaDismissalInput, @Request() req: any) {
+    return this.poaService.receiveDismissal(id, file, body, req.user.tenantId, this.actorOf(req));
+  }
+
+  @Get(":id/dismissal-documents")
+  async listDismissals(@Param("id") id: string, @Request() req: any) {
+    return this.poaService.listDismissals(id, req.user.tenantId, this.actorOf(req));
+  }
+
+  /** Owner kararı 27.12.2026, soru 31 — avukat: ayrı kayıt ya da mükerrer (gerekçeli) */
+  @Post(":id/dismissal-documents/:recordId/decision")
+  async decideDismissal(@Param("id") id: string, @Param("recordId") recordId: string, @Body() body: PoaDismissalDecisionInput, @Request() req: any) {
+    return this.poaService.decideDismissal(id, recordId, body, req.user.tenantId, this.actorOf(req));
+  }
+
+  @Get(":id/dismissal-documents/:recordId/download")
+  async downloadDismissal(@Param("id") id: string, @Param("recordId") recordId: string, @Request() req: any, @Res() res: Response) {
+    const result = await this.poaService.getDismissalFile(id, recordId, req.user.tenantId, req.user.id);
+    res.setHeader("Content-Type", result.mimeType);
+    res.setHeader("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.send(result.buffer);
   }
 
   /**

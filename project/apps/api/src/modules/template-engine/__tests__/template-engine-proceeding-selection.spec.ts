@@ -17,6 +17,9 @@ import {
   stripLawyerTitle,
 } from '../template-case-classification';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 const debtor = (name: string, role: string, extra: Record<string, unknown> = {}) => ({
   id: `cd-${name}`,
   role,
@@ -51,13 +54,12 @@ function buildService(
   const prisma: any = {
     case: { findFirst: jest.fn(async () => caseRecord) },
     caseInstrument: { findMany: jest.fn(async () => extra.instruments ?? []) },
-    caseJudgment: { findFirst: jest.fn(async () => null) },
-    caseLease: { findFirst: jest.fn(async () => null) },
+    caseJudgment: { findMany: jest.fn(async () => []) },
+    caseLease: { findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
     formType: { findUnique: jest.fn(async ({ where }: any) => extra.formTypes?.[where.code] ?? null) },
     ...(extra.artifact ? { documentArtifact: extra.artifact } : {}),
   };
-  const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(0) };
-  const service = new TemplateEngineService(prisma, feeEngine, extra.audit);
+  const service = new TemplateEngineService(prisma, extra.audit);
   jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
   const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
   return { service, prisma, getCaseData };
@@ -428,7 +430,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
     };
     const audit = { log: jest.fn(async () => undefined) };
     const { service } = buildService(
-      { type: 'CHECK', claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
+      { type: 'CHECK', interestType: 'YASAL', metadata: { interestTypeSource: 'REQUEST_EXPLICIT' }, claimItems: [{ itemType: 'PRINCIPAL', demandedAmount: 100, amount: 100, status: 'ACTIVE', isVirtual: false }] },
       { artifact, audit, instruments: [CEK_INSTRUMENT] },
     );
     const result = await service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
@@ -472,14 +474,14 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
       create: jest.fn(async () => { throw p2002; }),
     };
     const audit = { log: jest.fn(async () => undefined) };
-    const a = buildService({}, { artifact: raced, audit });
+    const a = buildService({ principalAmount: 777.43 }, { artifact: raced, audit });
     const first = await a.service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
     expect(first.buffer.length).toBeGreaterThan(0);
     expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ entityType: 'DocumentArtifact', entityId: 'art-raced' }));
 
     const failing = { findFirst: jest.fn(async () => null), create: jest.fn(async () => { throw new Error('db down'); }) };
     const audit2 = { log: jest.fn(async () => undefined) };
-    const b = buildService({}, { artifact: failing, audit: audit2 });
+    const b = buildService({ principalAmount: 777.43 }, { artifact: failing, audit: audit2 });
     const second = await b.service.generateDocumentFromCase('case-1', 'XML', 'takip-talebi', 'v1', 't1', 'user-1');
     expect(second.buffer.length).toBeGreaterThan(0);
     expect(audit2.log).toHaveBeenCalledWith(expect.objectContaining({ entityType: 'Case', entityId: 'case-1' }));
@@ -510,7 +512,7 @@ describe('üretim kaydı ve istemci önizlemesi', () => {
   });
 
   it('istemci yolu normalize edilmiş TASLAK veriyle üretir; dosya-bazlı yol TASLAK değildir', async () => {
-    const { service } = buildService();
+    const { service } = buildService({ principalAmount: 777.43 });
     const spy = jest.spyOn(service as any, 'generateTakipTalebiWordFormatted').mockResolvedValue(Buffer.from('docx'));
     const base = {
       fileNumber: '2026/1', filingDate: '2026-01-01', executionOffice: { name: 'Ankara', city: 'Ankara' },

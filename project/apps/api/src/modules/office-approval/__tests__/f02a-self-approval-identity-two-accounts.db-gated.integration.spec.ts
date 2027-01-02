@@ -50,6 +50,8 @@ import { ClientFinancialDisclosureWriterService } from '../../client-financial-d
 import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { OfficeApprovalController } from '../office-approval.controller';
 import { OfficeApprovalService } from '../office-approval.service';
+import { syntheticTckn } from './synthetic-tckn.fixture';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const TEST_DATABASE_URL = resolveTestDatabaseUrl(process.env);
 if (TEST_DATABASE_URL) {
@@ -87,6 +89,8 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
   let fdSvc: ClientFinancialDisclosureApprovalService;
   let fdWriter: ClientFinancialDisclosureWriterService;
   const createdTenants: string[] = [];
+  /** Soru 17-B: talebi açan ve karar veren hesaplar; açılan talebin müvekkilinde ADIYLA mali izin alırlar. */
+  const viewers = new Map<string, string[]>();
 
   interface Acct { id: string; email: string }
   interface Fixture {
@@ -149,6 +153,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
     const sql = (q: string, ...params: unknown[]) => prisma.$executeRawUnsafe(q, ...params).catch(() => undefined);
     for (const tenantId of createdTenants) {
       await sql('DELETE FROM "AuditLog" WHERE "tenantId" = $1', tenantId);
+      await sql('DELETE FROM "PermissionGrant" WHERE "tenantId" = $1', tenantId);
       await sql('DELETE FROM "OfficeApprovalRequest" WHERE "tenantId" = $1', tenantId);
       await sql('DELETE FROM "ClientFinancialDisclosureLine" WHERE "tenantId" = $1', tenantId);
       await sql('UPDATE "ClientFinancialDisclosure" SET "currentVersionId" = NULL WHERE "tenantId" = $1', tenantId);
@@ -198,6 +203,10 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
     const Y2 = await mk('y2-partner-p1'); await card(Y2.id, TCKN_P1);
     const Z = await mk('z-partner-p2'); await card(Z.id, TCKN_P2);
     const W = await mk('w-kartsiz-user');
+    viewers.set(tenantId, [F, X, Y, Y2, Z, W].map((account) => account.id));
+    // Soru 51-B: mali yetki sahibi P1 (Y), ikinci mali yetkili P2 (Z) — kart ve TCKN ile ayrı kişiler.
+    await appointFinanceManager(prisma, tenantId, Y.id);
+    await appointSecondFinanceApprover(prisma, tenantId, Z.id);
     return { tenantId, F, X, Y, Y2, Z, W };
   }
 
@@ -206,11 +215,21 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
   }
 
   async function pendingRequest(tenantId: string, actionCode: string, targetType: string, requesterUserId: string) {
+    // Mali hedef gerçek satırdır: hedefi / müvekkili bulunamayan mali talep herkese kapalıdır (soru 17-B).
+    let targetRef = `f02a-${randomUUID()}`;
+    if (targetType === COLLECTION_TARGET) {
+      const client = await prisma.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+      const legalCase = await prisma.case.create({ data: { tenantId, fileNumber: targetRef, type: 'GENERAL_EXECUTION' } });
+      await prisma.caseClient.create({ data: { caseId: legalCase.id, clientId: client.id } });
+      const collection = await prisma.collection.create({ data: { tenantId, caseId: legalCase.id, amount: 1000, currency: 'TRY', type: 'TAHSILAT', date: new Date('2026-07-01T09:30:00Z'), status: 'CONFIRMED', idempotencyKey: targetRef } });
+      for (const userId of viewers.get(tenantId) ?? []) await grantClientFinance(prisma, tenantId, userId, client.id);
+      targetRef = collection.id;
+    }
     return officeApproval.createPendingRequest({
       tenantId,
       actionCode,
       targetType,
-      targetRef: `f02a-${randomUUID()}`,
+      targetRef,
       requesterUserId,
       savedIntent: { f02a: true, actionCode },
       reason: 'F02-A yalıtılmış doğrulama',
@@ -292,6 +311,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
       select: { id: true, email: true },
     });
     await prisma.lawyer.create({ data: { tenantId: f.tenantId, userId: second.id, name: 'Av', surname: 'Kaya', lawyerRank: 'PARTNER', tckn: TCKN_P3 } });
+    viewers.get(f.tenantId)!.push(second.id);
     const req = await pendingRequest(f.tenantId, COLLECTION_VOID, COLLECTION_TARGET, f.F.id);
     await expectSelfApprovalDenied(await approveHttp(req.id, second, f.tenantId), f.tenantId, req.id);
     const res = await approveHttp(req.id, f.Z, f.tenantId);
@@ -405,19 +425,20 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
   const fdStatus = async (versionId: string) =>
     (await prisma.clientFinancialDisclosureVersion.findUniqueOrThrow({ where: { id: versionId }, select: { status: true } })).status;
 
-  it.failing('F1 — BİLİNEN AÇIK (K-A1 geçiş öncesi KARTSIZ hesap; sınır dilimi ayrı PR): FD ofis onayı — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → KURAL: DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN (bugün: onaylanır)', async () => {
+  it('F1 (R06 / S34; ayar KAPALI): FD ofis onayı — kartsız ADMIN (P1) talep eder, aynı kişinin PARTNER hesabı (P1) onaylar → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN; sürüm bekler', async () => {
     const f = await seed();
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.X.id });
     const code = await fdCode(fdSvc.completeOfficeApproval({
       tenantId: f.tenantId, disclosureVersionId: versionId, approvalRequestId: r.approvalRequestId as string, approverUserId: f.Y.id,
     }));
-    expect(code).toBe('DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN');
+    expect(code).toBe('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN');
     expect(await fdStatus(versionId)).toBe('OFFICE_APPROVAL_PENDING');
   });
 
   it('F2: FD four-eyes — ofis onayı kartlı hesap (P1), içerik onayı aynı kişinin İKİNCİ kartlı hesabı (P1) → KURAL: DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION', async () => {
     const f = await seed();
+    await linkStaffCard(f.tenantId, f.W.id, syntheticTckn(33)); // talep eden: üçüncü, kanıtlı kişi
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.W.id });
     await fdSvc.completeOfficeApproval({
@@ -435,6 +456,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
 
   it('F3 (kontrol, farklı kişi): ofis onayı P1, içerik onayı P2 → CONTENT_APPROVED', async () => {
     const f = await seed();
+    await linkStaffCard(f.tenantId, f.W.id, syntheticTckn(33)); // talep eden: üçüncü, kanıtlı kişi
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.W.id });
     await fdSvc.completeOfficeApproval({
@@ -452,6 +474,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
 
   it('F4 (kontrol, mevcut userId kuralı): ofis ve içerik onayı AYNI hesap → DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION', async () => {
     const f = await seed();
+    await linkStaffCard(f.tenantId, f.W.id, syntheticTckn(33)); // talep eden: üçüncü, kanıtlı kişi
     const versionId = await fdDraft(f.tenantId);
     const r = await fdSvc.requestOfficeApproval({ tenantId: f.tenantId, disclosureVersionId: versionId, requesterUserId: f.W.id });
     await fdSvc.completeOfficeApproval({
@@ -534,7 +557,7 @@ describeWithDatabase('F02-A: öz-onay kimlik düzeyi — aynı kişinin iki hesa
 
     it('G4 (kapsam): bayrağın duyarlı listesinde OLMAYAN tür (CHANGE_STATUS) — kartsız talep eden + kartlı farklı kişi → 403 [REQUESTER] (B03-b: genel motorda kural türden bağımsız)', async () => {
       const f = await seed();
-      const req = await pendingRequest(f.tenantId, ActionCode.CHANGE_STATUS, 'CASE', f.X.id);
+      const req = await pendingRequest(f.tenantId, ActionCode.CHANGE_STATUS, 'LegalCase', f.X.id);
       await expectIdentityUnproven(await approveHttp(req.id, f.Z, f.tenantId), f.tenantId, req.id, ['REQUESTER']);
     });
 

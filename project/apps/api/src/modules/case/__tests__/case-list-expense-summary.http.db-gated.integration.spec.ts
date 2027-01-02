@@ -11,6 +11,7 @@ import { AuthGuard } from "@nestjs/passport";
 import { Test } from "@nestjs/testing";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { grantClientFinance } from "../../../../test/finance-access";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { StorageModule } from "../../../common/storage/storage.module";
 import { PrismaService } from "../../../prisma/prisma.service";
@@ -23,6 +24,8 @@ import { CpeRequiredGuard } from "../../policy-engine";
 import { CaseModule } from "../case.module";
 import { CaseService } from "../case.service";
 import { CASE_VIEW_ALL_KEY, CASE_VIEW_SCOPE_FLAG } from "../case-view-scope";
+import { correctExpensePayment } from "../../expense-request/__tests__/expense-correction.fixture";
+import { ExpenseRequestService } from "../../expense-request/expense-request.service";
 
 /**
  * B02-EK-5 (owner kararı: b) — dosya listesi ve müvekkilin dosyalarındaki masraf ölçüsü: iptal edilmiş talep "toplam
@@ -106,9 +109,11 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     caseIds[key] = id;
     return id;
   };
+  /** Dosyadaki müvekkil bağının kimliği; mahsup payı gerçek bağı taşır (bağı silinmiş pay ayrı kuraldır, soru 14-A / 17-B). */
+  const linkOf = async (key: string) => (await db.caseClient.findFirstOrThrow({ where: { caseId: caseIds[key] } })).id;
   const addRequest = async (key: string, totalAmount: number, data: Record<string, unknown> = {}) =>
     (await db.expenseRequest.create({
-      data: { tenantId: T, caseId: caseIds[key], clientId, createdById: adminId, totalAmount, status: "SENT", expenseApprovalStatus: "APPROVED", ...data } as never,
+      data: { tenantId: T, caseId: caseIds[key], clientId: (await db.case.findUniqueOrThrow({ where: { id: caseIds[key] } })).clientId, createdById: adminId, totalAmount, status: "SENT", expenseApprovalStatus: "APPROVED", ...data } as never,
     })).id;
   const pay = async (expenseRequestId: string, amount: number) => {
     const res = await http("post", `/expense-requests/${expenseRequestId}/payment`, adminId, {
@@ -150,6 +155,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     // Ters kayıt yetkisi dosyaya bağlı, ortak rütbeli avukat ister.
     adminLawyerId = (await db.lawyer.create({ data: { tenantId: T, name: "Sentetik", surname: "Ortak", lawyerRank: "PARTNER", userId: adminId } })).id;
     clientId = (await db.client.create({ data: { tenantId: T, type: "INDIVIDUAL", name: `B02-EK-5 müvekkil ${suffix}` } })).id;
+    await grantClientFinance(db, T, adminId, clientId); // masraf tutarları müvekkilin mali iznini ister (soru 17-B)
   });
 
   afterAll(async () => {
@@ -200,8 +206,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       expect((await listed("ters-kayit")).cases.expenseCollected).toBe(200);
 
       const payment = await db.expensePayment.findFirstOrThrow({ where: { expenseRequestId, amount: 150 } });
-      const reversed = await http("post", `/expense-requests/${expenseRequestId}/payments/${payment.id}/reverse`, adminId, { reason: "Sentetik düzeltme gerekçesi" });
-      expect({ status: reversed.status, message: reversed.body?.message }).toEqual({ status: 201, message: undefined });
+      await correctExpensePayment(db, app.get(ExpenseRequestService, { strict: false }), { tenantId: T, requestId: expenseRequestId, paymentId: payment.id, actorId: adminId });
 
       const expected = { totalExpense: 400, expenseCollected: 50, expenseTotals: [{ currency: "TRY", total: 400, collected: 50 }] };
       expect(await listed("ters-kayit")).toEqual({ cases: expected, ofClient: expected });
@@ -244,7 +249,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       expect(await listed("yalniz-iptal")).toEqual({ cases: expected, ofClient: expected });
     });
 
-    it("okuma mali kayıt yazmaz ve dosya sayısından bağımsız TEK masraf sorgusu yapar", async () => {
+    it("okuma mali kayıt yazmaz; masraf sorgusu sayısı dosya sayısından bağımsızdır (bir toplam + soru 17-B gizli talep için iki sayım)", async () => {
       const footprint = async () => ({
         requests: await db.expenseRequest.findMany({ where: { tenantId: T }, orderBy: { id: "asc" } }),
         payments: await db.expensePayment.findMany({ where: { expenseRequest: { tenantId: T } }, orderBy: { id: "asc" } }),
@@ -256,7 +261,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       try {
         const res = await http("get", "/cases?limit=100", adminId);
         expect(res.body.data.length).toBeGreaterThan(3);
-        expect(groupBy).toHaveBeenCalledTimes(1);
+        expect(groupBy).toHaveBeenCalledTimes(3);
         expect(aggregate).not.toHaveBeenCalled();
       } finally {
         groupBy.mockRestore();
@@ -284,11 +289,13 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     beforeAll(async () => {
       ownerId = (await db.client.create({ data: { tenantId: T, type: "INDIVIDUAL", name: `Y-4 müvekkil ${suffix}` } })).id;
       for (const key of ["y4-bagli", "y4-kapsam-disi", "y4-kendi", "y4-onayladigi", "y4-talepsiz", "y4-gorunen-iptal"]) await mkCase(key, "TRY", ownerId);
+      // Ölçülen kural masraf görünüm kapsamıdır; üç aktör de müvekkilin mali iznini taşır (soru 17-B).
 
       // Bütün aktörler dosyaları büro geneli izinle görür; yalnız "y4-bagli" dosyasına avukat olarak bağlıdır.
       for (const key of ["scoped", "denied", "allowed"] as const) {
         const { id } = await db.user.create({ data: { tenantId: T, role: "USER", email: `y4-${key}-${suffix}@example.test`, name: "Sentetik", surname: key } });
         actors[key] = id;
+        await grantClientFinance(db, T, id, ownerId);
         const card = await db.lawyer.create({ data: { tenantId: T, name: "Sentetik", surname: `Y4 ${key}`, userId: id } });
         await db.caseLawyer.create({ data: { caseId: caseIds["y4-bagli"], lawyerId: card.id } });
         await db.permissionGrant.create({ data: { tenantId: T, subjectUserId: id, permissionKey: CASE_VIEW_ALL_KEY, effect: "ALLOW", scope: "GLOBAL" } });
@@ -377,8 +384,10 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       const groupBy = jest.spyOn(db.expenseRequest, "groupBy");
       try {
         expect(await read(actors.scoped)).toEqual(full);
-        expect(grants).not.toHaveBeenCalled(); // bayrak kapalı → ek sorgu yok
-        expect(groupBy).toHaveBeenCalledTimes(2); // liste başına bir
+        // Bayrak kapalıyken yalnız müvekkil mali izni okunur (soru 17-B: her zaman açık); masraf ve dosya kapsamı izni sorulmaz.
+        expect(grants).toHaveBeenCalled();
+        expect(JSON.stringify(grants.mock.calls)).not.toMatch(new RegExp(`${EXPENSE_VIEW_ALL_KEY}|${CASE_VIEW_ALL_KEY}`));
+        expect(groupBy).toHaveBeenCalledTimes(6); // liste başına bir toplam + iki sayım
       } finally {
         grants.mockRestore();
         groupBy.mockRestore();
@@ -453,7 +462,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
       const offsetRequest = await db.expenseRequest.findFirstOrThrow({ where: { tenantId: T, caseId: caseIds["ek2-mahsuplu"] } });
       await db.clientOffset.create({
         data: {
-          tenantId: T, clientId, amount: 100, kind: "APPLY", payableCaseId: offsetRequest.caseId, payableCaseClientId: "sentetik",
+          tenantId: T, clientId, amount: 100, kind: "APPLY", payableCaseId: offsetRequest.caseId, payableCaseClientId: await linkOf("ek2-mahsuplu"),
           expenseCaseId: offsetRequest.caseId, expenseRequestId: offsetRequest.id, idempotencyKey: `ek2-${suffix}`, createdById: adminId,
         },
       });
@@ -477,9 +486,10 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
     it("mahsubun ters kaydı kalanı açınca işaret yeniden doğar; başka büronun mahsubu işareti kaldırmaz", async () => {
       await mkCase("ek2-mahsup-donusu");
       const expenseRequestId = await addRequest("ek2-mahsup-donusu", 100, { dueDate: due(-3) });
+      const payableCaseClientId = await linkOf("ek2-mahsup-donusu");
       const offset = (kind: "APPLY" | "REVERSAL", tenantId: string, reversesOffsetId?: string) => db.clientOffset.create({
         data: {
-          tenantId, clientId, amount: 100, kind, payableCaseId: caseIds["ek2-mahsup-donusu"], payableCaseClientId: "sentetik", reversesOffsetId,
+          tenantId, clientId, amount: 100, kind, payableCaseId: caseIds["ek2-mahsup-donusu"], payableCaseClientId, reversesOffsetId,
           expenseCaseId: caseIds["ek2-mahsup-donusu"], expenseRequestId, idempotencyKey: randomUUID(), createdById: adminId,
         },
       });
@@ -498,6 +508,7 @@ describeDb("Dosya listesi masraf ölçüsü (HTTP + PostgreSQL)", () => {
 
     it("kapsam dışı talebin gecikmesi sızmaz: görünmeyen talep ne satır ne işaret üretir", async () => {
       const { id: outsider } = await db.user.create({ data: { tenantId: T, role: "USER", email: `ek2-${suffix}@example.test`, name: "Sentetik", surname: "Kapsam dışı" } });
+      await grantClientFinance(db, T, outsider, clientId);
       await mkCase("ek2-gizli");
       await addRequest("ek2-gizli", 100, { dueDate: due(-3) });
       await mkCase("ek2-yarisi-gizli");

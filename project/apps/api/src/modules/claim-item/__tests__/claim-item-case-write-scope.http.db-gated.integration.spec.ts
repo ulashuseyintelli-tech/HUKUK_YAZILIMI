@@ -9,6 +9,7 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ClaimLiabilityModule } from "../../claim-liability/claim-liability.module";
 import { ClaimItemModule } from "../claim-item.module";
@@ -73,6 +74,9 @@ describeDb("K-EK-09 — alacak kalemi ve borçlu sorumluluğu yazım uçları do
     await db.$connect();
     app = await buildScopeApp(() => db, [ClaimItemModule, ClaimLiabilityModule]);
     w = await createScopeWorld(db, "kalemyaz");
+    // Kalem değişikliği tahsilat bilgisini açar (soru 61-A). Konu dosya kapsamı ve mali düzenleme yetkisidir: ölçülen kişiler görme iznini taşır.
+    const { admin, resp, creator, link, staff, noView, allow, deny, nobody } = w.u;
+    await bindScopeWorldClients(db, w, [admin, resp, creator, link, staff, noView, allow, deny, nobody, w.v.allow]);
     for (const k of ["c1", "c3", "c4", "c5", "c6", "b1"] as CaseKey[]) {
       item[k] = (await db.claimItem.create({
         data: { tenantId: k === "b1" ? w.tB : w.tA, caseId: w.c[k], itemType: "PRINCIPAL", originalAmount: 1000, demandedAmount: 1000, amount: 1000, currency: "TRY", description: mark(k), interestAccrualStatus: "UNKNOWN" } as never,

@@ -73,7 +73,8 @@ export interface OfficeApprovalSummaryDto {
 /** DETAIL/karar yanıtı — Ulaş kilidi: ham savedIntent + replacementSavedIntent + decisionNote EXPOSE. */
 export interface OfficeApprovalDetailDto extends OfficeApprovalSummaryDto {
   savedIntent: unknown;
-  payloadHash: string;
+  /** null = talebin tutarları bu kişiye kapalı. */
+  payloadHash: string | null;
   replacementSavedIntent: unknown | null;
   replacementPayloadHash: string | null;
   decisionNote: string | null;

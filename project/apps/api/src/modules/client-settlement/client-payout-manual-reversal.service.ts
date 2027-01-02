@@ -2,7 +2,9 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { ClientPayoutManualReversalClosureMethod, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { lockExecutionActorRows } from '../office-approval/office-approval-execution-authority';
 import { isOfficeAdminCapacity, capacityFromUser } from '../policy-engine/effective-permission-mapping';
+import { assertClientFinanceOfRecordInTx } from '../work-scope-permission/client-finance-scope.guard';
 import { CloseClientPayoutManualReversalDto } from './dto/close-client-payout-manual-reversal.dto';
 
 const REVERSAL_SELECT = {
@@ -69,6 +71,9 @@ export class ClientPayoutManualReversalService {
     const closedAt = new Date();
 
     return this.prisma.$transaction(async (tx) => {
+      await assertClientFinanceOfRecordInTx(tx, tenantId, actorUserId, 'clientPayoutManualReversal', manualReversalId); // Soru 17 (B): kapıdan sonra geri alınan izin burada görülür
+      await lockExecutionActorRows(tx, actorUserId);
+      await this.assertOfficeAdmin(actorUserId, tx); // rütbe, kapıdan sonra düşürüldüyse burada görülür
       const existing = await tx.clientPayoutManualReversal.findFirst({
         where: { id: manualReversalId, tenantId },
         select: REVERSAL_SELECT,
@@ -156,8 +161,8 @@ export class ClientPayoutManualReversalService {
     });
   }
 
-  private async assertOfficeAdmin(actorUserId: string): Promise<void> {
-    const user = await this.prisma.user.findUnique({
+  private async assertOfficeAdmin(actorUserId: string, db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    const user = await db.user.findUnique({
       where: { id: actorUserId },
       include: { lawyer: { select: { lawyerRank: true } }, staffMember: { select: { staffType: true } } },
     });

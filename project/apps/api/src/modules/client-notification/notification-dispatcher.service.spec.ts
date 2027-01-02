@@ -6,6 +6,7 @@ import { NotificationDispatcherService, DispatchInput } from './notification-dis
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { UnresolvedTemplateTokenError } from '@/modules/message-template/message-template.service';
 import { assertClientObjectScope } from '../client/client-object-scope';
+import { fakeFinanceGrants } from '../../../test/finance-access';
 
 // F07 R03 PR-7: resendForActor'ın müvekkil kapsam denetimi bu saf dosyada ölçülmez (gerçek
 // PostgreSQL eşi: client-notification-f07-write-paths.http.db-gated.integration.spec.ts).
@@ -14,7 +15,11 @@ jest.mock('../client/client-object-scope', () => ({ assertClientObjectScope: jes
 const TENANT = 'tenant-1';
 const USER = 'user-1';
 
-const mockPrisma: any = { clientNotification: { findFirst: jest.fn() } };
+// Soru 17-B: mali şablonu yeniden gönderen kişinin `c-1` müvekkilinde mali izni vardır.
+const mockPrisma: any = {
+  clientNotification: { findFirst: jest.fn() },
+  permissionGrant: fakeFinanceGrants({ tenantId: TENANT, views: { [USER]: ['c-1'] } }),
+};
 const mockClientNotification: any = {
   sendEmail: jest.fn(),
   claimNotificationSlot: jest.fn(),

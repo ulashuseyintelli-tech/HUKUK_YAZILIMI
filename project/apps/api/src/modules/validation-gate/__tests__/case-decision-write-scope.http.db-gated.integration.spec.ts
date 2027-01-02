@@ -9,6 +9,7 @@ import { INestApplication, Type } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import * as request from "supertest";
 import { buildScopeApp, CASE_NOT_FOUND, CaseKey, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp, ScopeWorld } from "../../../../test/p3-scope-world";
+import { bindScopeWorldClients } from "../../../../test/scope-world-finance";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { AuditWriterService } from "../../interest-engine/audit/audit-writer.service";
 import { InterestEngineModule } from "../../interest-engine/interest-engine.module";
@@ -122,6 +123,8 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
     await db.$connect();
     app = await buildScopeApp(() => db, [ValidationGateModule, StageTriggerModule, PolicyEngineModule, InterestEngineModule, LimitationEngineModule, LegalTimeShadowModule]);
     w = await createScopeWorld(db, "karar");
+    // Hesap kaydı listesi ödemeleri taşır (soru 61-A): yalnız dosyayı gören altı kişi görme iznini taşır; kayıt yazmak izin istemez.
+    await bindScopeWorldClients(db, w, [w.u.resp, w.u.creator, w.u.link, w.u.staff, w.u.deny, w.u.allow]);
     shadow.on();
   });
 
@@ -406,9 +409,15 @@ describeDb("K-EK-09 — doğrulama, aşama, politika, süre, faiz ve zamanaşım
 
       it("aynı denetleyicinin öteki gövdesi ve süzgeci de sözleşmesiyle çalışır", async () => {
         const can = (body: object) => http.post(w.u.link, `/policy-engine/cases/${w.c.c4}/can-perform-action`, body);
-        expect((await can({ actionCode: "UYAP_QUERY" })).body).toMatchObject({ success: true, data: { allowed: expect.any(Boolean) } });
-        expect((await can({})).status).toBe(400);
-        expect((await can({ actionCode: "UYAP_QUERY", context: {} })).body.code).toBe("CPE_CLIENT_CONTEXT_REJECTED");
+        // Owner kararı 27.12.2026, soru 4 (E2 onaylanmadı): işlem kodu taşıyan gövde yeniden 400; kodsuz ve bağlamlı gövde de 400.
+        for (const [body, text] of [
+          [{ actionCode: "UYAP_QUERY" }, "property actionCode should not exist"],
+          [{}, "İşlem kodu (actionCode) geçersiz"],
+          [{ actionCode: "UYAP_QUERY", context: {} }, "property context should not exist"],
+        ] as Array<[object, string]>) {
+          const res = await can(body);
+          expect([res.status, JSON.stringify(res.body)]).toEqual([400, expect.stringContaining(text)]);
+        }
         expect((await http.get(w.u.link, `/policy-engine/cases/${w.c.c4}/next-actions?scope=CASE`)).body).toMatchObject({ success: true, meta: { scope: "CASE" } });
         expect((await http.get(w.u.link, `/policy-engine/cases/${w.c.c4}/next-actions?scope=YOK`)).status).toBe(400);
       });

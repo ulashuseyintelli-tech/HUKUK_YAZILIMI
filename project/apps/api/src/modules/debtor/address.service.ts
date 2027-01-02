@@ -3,9 +3,12 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "@/prisma/prisma.service";
+import { limited } from "@/common/f03-boundary";
 import { addressRows } from "@/common/f03-read-fields";
 import { findOrCreateDebtorAddress } from "@/common/address-hash.util"; // RFA-006 adres dedup
 import {
@@ -19,7 +22,7 @@ import {
   Prisma,
 } from "@prisma/client";
 import { addressFullText, deleteDebtorAddress, editDebtorAddress, recordAddressHistory } from "./address-edit";
-import { AddressLegalStatus, foreignAddressWarning, ownAddressesFirst, SERVICE_ELIGIBILITY, TK21_2_ELIGIBILITY, typeDerivedFields } from "./address-legal-rules";
+import { AddressLegalStatus, COMPANY_NEXT_STEP, COMPANY_TK21_2_CLOSED, foreignAddressWarning, ownAddressesFirst, SERVICE_ELIGIBILITY, TK21_2_ELIGIBILITY, typeDerivedFields } from "./address-legal-rules";
 import {
   addressConfidenceScore,
   isRegistryQuerySource,
@@ -37,7 +40,14 @@ import { AuditService } from "@/modules/audit/audit.service";
 import type { AuditActor } from "@/modules/client/client.service";
 // DBND-D6A-2: paylaşılan Debtor cross-case bildirimi (backend-only, best-effort).
 import { DebtorCrossCaseNotificationService } from "./debtor-cross-case-notification.service";
+import { AddressJustificationInput, foreignSelectionAudit, justifyForeignAddress } from "./foreign-address-selection";
 import { attemptsInForce } from "./service-status-history";
+import { previousDecisionOf, type PreviousDecision } from "./tk212-review";
+import { ActingLawyerResolverService } from "../lawyer/acting-lawyer-resolver.service";
+import { isAssignedLawyer } from "./assigned-lawyer";
+import { LegalPeriodCalculationService } from "../legal-deadline/legal-period-calculation.service";
+import { ServiceOccurrenceDeadlineCalculationService } from "../legal-deadline/service-occurrence-deadline-calculation.service";
+import { refreshingDebtorTerms } from "../tebligat/service-term-refresh";
 
 // Re-export for controller
 export type AddressRiskFlagType = AddressRiskFlag;
@@ -146,6 +156,11 @@ export interface AddressDTO extends AddressLegalStatus {
   confidenceScore?: number;
 }
 
+/** Adres kalmayınca verilen öneri: TK 35 / ilan yolu hukuki teyit almadan önerilmez (R06b S21 K5). */
+const ADDRESSES_EXHAUSTED = "Adresler tükendi; sonraki tebligat yolunu avukat belirlesin.";
+/** Özel hukuk tüzel kişisinde yol bellidir: elektronik tebligat, olmazsa TK 35 incelemesi (owner kararı 27.12.2026, soru 25/B). */
+const exhaustedNote = (type: DebtorType): string => (type === "COMPANY" ? `Adresler tükendi. ${COMPANY_NEXT_STEP}` : ADDRESSES_EXHAUSTED);
+
 /** MERNİS / MERSİS ile gerçek bağlantı yok: doğrulama ucu bu yanıtla durur, hiçbir alan yazmaz (FINAL R03 düzeltmesi 2-C, Y-30). */
 const registryNotConnected = () =>
   new ServiceUnavailableException({
@@ -161,7 +176,10 @@ export class AddressService {
     private prisma: PrismaService,
     private readonly caseDebtorLifecycleGuard: CaseDebtorLifecycleGuardService,
     private readonly audit: AuditService,
-    private readonly crossCaseNotification: DebtorCrossCaseNotificationService
+    private readonly crossCaseNotification: DebtorCrossCaseNotificationService,
+    @Optional() private readonly actingLawyer?: ActingLawyerResolverService, // yoksa karar yazılamaz
+    @Optional() private readonly legalPeriods?: LegalPeriodCalculationService,
+    @Optional() private readonly deadlines?: ServiceOccurrenceDeadlineCalculationService,
   ) {}
 
   // ==================== CRUD OPERATIONS ====================
@@ -208,7 +226,7 @@ export class AddressService {
       confidenceScore: addressConfidenceScore(dto.source, false),
     });
 
-    return this.toDTO(address);
+    return this.toDTO(address, undefined, debtor.type);
   }
 
   /**
@@ -300,7 +318,7 @@ export class AddressService {
     // yarışan çağrılar dedupe edilsin diye — DebtorService.updateAddress() ile AYNI desen).
     await this.notifyCrossCaseAddressChangeSafe(tenantId, address.debtorId, before.updatedAt, sourceCaseId);
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   private async notifyCrossCaseAddressChangeSafe(
@@ -361,7 +379,7 @@ export class AddressService {
     }));
     const attempts = await attemptsInForce(this.prisma, tenantId, addresses.flatMap((addr) => addr.serviceHistory));
 
-    return addresses.map((addr) => this.toDTO(addr, attempts.find((row) => row.addressId === addr.id)));
+    return addresses.map((addr) => this.toDTO(addr, attempts.find((row) => row.addressId === addr.id), debtor.type));
   }
 
   /**
@@ -405,7 +423,9 @@ export class AddressService {
   async setActiveAddress(
     tenantId: string,
     caseDebtorId: string,
-    addressId: string
+    addressId: string,
+    given: AddressJustificationInput = {},
+    userId?: string
   ): Promise<void> {
     await this.caseDebtorLifecycleGuard.assertActiveByCaseDebtorId(
       tenantId,
@@ -431,9 +451,15 @@ export class AddressService {
       throw new NotFoundException("Adres bulunamadı veya bu borçluya ait değil");
     }
 
-    await this.prisma.caseDebtor.update({
+    const foreign = justifyForeignAddress(address, given);
+    const select = (db: Prisma.TransactionClient) => db.caseDebtor.update({
       where: { id: caseDebtorId },
       data: { selectedAddressId: addressId, selectedAddressSource: "USER" },
+    });
+    if (!foreign) return void (await select(this.prisma));
+    await this.prisma.$transaction(async (tx) => {
+      await select(tx);
+      await this.audit.logInTransaction(tx, foreignSelectionAudit(tenantId, "CASE_DEBTOR", caseDebtorId, userId, foreign));
     });
   }
 
@@ -503,7 +529,7 @@ export class AddressService {
 
     // Don't add duplicate flags
     if (address.riskFlags.includes(flag)) {
-      return this.toDTO(address);
+      return this.toDTO(address, undefined, address.debtor?.type);
     }
 
     const updated = await this.prisma.debtorAddress.update({
@@ -516,7 +542,7 @@ export class AddressService {
       },
     });
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   /**
@@ -532,7 +558,7 @@ export class AddressService {
       },
     });
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   /**
@@ -555,8 +581,24 @@ export class AddressService {
 
   // ==================== TEBLİGATA ELVERİŞLİLİK (ADR-3) ====================
 
+  /** Kullanıcı, borçlunun en az bir dosyasında görevli etkin avukat mı (R06b S21 K2). */
+  private async isAssignedLawyer(tx: Prisma.TransactionClient, tenantId: string, debtorId: string, userId: string): Promise<boolean> {
+    return isAssignedLawyer(tx, this.actingLawyer, tenantId, userId, { debtors: { some: { debtorId } } });
+  }
+
   /**
-   * Adresin tebligata elverişliliği ve TK 21/2 uygulanabilirliği için gerekçeli karar yazar. Kurum yanıtı ve doğrulama bu kararı vermez;
+   * Karar penceresinin gösterdiği yetki bilgisi; yazma ucu aynı kuralı kendi işleminde yeniden uygular. Adresin geçerli kararı yoksa aynı
+   * metnin önceki kararı ve gerekçesi de döner: metin eski hâline dönse de karar canlanmaz, yeniden değerlendirilir (R06b S22).
+   */
+  async getEligibilityContext(tenantId: string, addressId: string, userId: string): Promise<{ canDecide: boolean; previousDecision?: PreviousDecision }> {
+    const address = await this.findAddressWithTenantCheck(tenantId, addressId);
+    const canDecide = await this.isAssignedLawyer(this.prisma, tenantId, address.debtorId, userId);
+    if (limited || address.serviceEligibility || address.tk21_2Eligibility) return { canDecide }; // kısıtlı profil adres geçmişini okuyamaz
+    return { canDecide, previousDecision: await previousDecisionOf(this.prisma, tenantId, address.debtorId, addressFullText(address)) };
+  }
+
+  /**
+   * Adresin tebligata elverişliliği ve TK 21/2 uygulanabilirliği için gerekçeli karar yazar; yalnız görevli avukat yazabilir (R06b S21 K2). Kurum yanıtı ve doğrulama bu kararı vermez;
    * önceki karar geçmişte kalır, adresin metni ya da türü değişince karar düşer (editDebtorAddress).
    */
   async decideEligibility(tenantId: string, addressId: string, dto: AddressEligibilityDto, userId: string): Promise<AddressDTO> {
@@ -575,12 +617,12 @@ export class AddressService {
     const serviceEligibility = next(SERVICE_ELIGIBILITY, dto.serviceEligibility, address.serviceEligibility);
     const tk21_2Eligibility = next(TK21_2_ELIGIBILITY, dto.tk21_2Eligibility, address.tk21_2Eligibility);
 
-    const { responseOrigin, tk21_2Candidate } = addressVerificationFields(address);
+    const { responseOrigin, tk21_2Candidate } = addressVerificationFields(address, address.debtor?.type);
     if (responseOrigin && (serviceEligibility === "ELIGIBLE" || tk21_2Eligibility === "APPLICABLE")) {
       throw new BadRequestException(`Bu adres borçlunun kendi adresi sayılmıyor (${responseOrigin}); tebligata elverişli kararı yazılamaz.`);
     }
     if (tk21_2Eligibility === "APPLICABLE" && !tk21_2Candidate) {
-      throw new BadRequestException("TK 21/2 yalnız MERNİS ya da ticaret sicili merkez adresi türünde değerlendirilebilir.");
+      throw new BadRequestException(address.debtor?.type === "COMPANY" ? COMPANY_TK21_2_CLOSED : "TK 21/2 yalnız MERNİS adresi türünde değerlendirilebilir.");
     }
     if (tk21_2Eligibility === "APPLICABLE" && serviceEligibility === "NOT_ELIGIBLE") {
       throw new BadRequestException("Tebligata elverişsiz adres için TK 21/2 uygulanabilir kararı yazılamaz.");
@@ -588,7 +630,11 @@ export class AddressService {
 
     const cleared = !serviceEligibility && !tk21_2Eligibility;
     const updated = await this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.debtorAddress.updateMany({
+      if (!(await this.isAssignedLawyer(tx, tenantId, address.debtorId, userId))) {
+        throw new ForbiddenException("Bu kararı yalnız borçlunun dosyasında görevli avukat kaydedebilir.");
+      }
+      // Karar yazılmış bir TK 21/2 tebliğinin dayanağını kaldırabilir ya da geri getirebilir: süre ve görev aynı işlemde izler (soru 71).
+      const { count } = await refreshingDebtorTerms(tx, { periods: this.legalPeriods, deadlines: this.deadlines }, tenantId, address.debtorId, () => tx.debtorAddress.updateMany({
         where: { id: addressId, updatedAt: expectedUpdatedAt },
         data: {
           serviceEligibility,
@@ -597,14 +643,14 @@ export class AddressService {
           eligibilityDecidedById: cleared ? null : userId,
           eligibilityDecidedAt: cleared ? null : new Date(),
         },
-      });
+      }));
       if (!count || address.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
         throw new ConflictException("Adres siz incelerken değişti. Güncel kaydı açıp kararı yeniden verin.");
       }
       await recordAddressHistory(tx, tenantId, address, cleared ? "ELIGIBILITY_CLEARED" : "ELIGIBILITY_DECIDED", address.verified, userId);
       return tx.debtorAddress.findUniqueOrThrow({ where: { id: addressId } });
     });
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   // ==================== TK 21/2 SUPPORT ====================
@@ -624,6 +670,7 @@ export class AddressService {
   async recordTK21_2(tenantId: string, addressId: string, dto: TK21_2RecordDto): Promise<AddressDTO> {
     const address = await this.findAddressWithTenantCheck(tenantId, addressId);
 
+    if (address.debtor?.type === "COMPANY") throw new BadRequestException(COMPANY_TK21_2_CLOSED); // soru 25/B
     if (!addressVerificationFields(address).canApply21_2) {
       throw new BadRequestException(
         "Bu adres için TK 21/2 uygulanabilirliği kararı yok. Önce adres kartından gerekçesiyle karar girin."
@@ -650,7 +697,7 @@ export class AddressService {
       },
     });
 
-    return this.toDTO(updated);
+    return this.toDTO(updated, undefined, address.debtor?.type);
   }
 
   /**
@@ -722,7 +769,9 @@ export class AddressService {
     );
 
     // TK 21/2 yalnız bu adres için kayıtlı uygulanabilirlik kararı varsa önerilir; karar yoksa bu söylenir (ADR-3).
+    // Tereke ve kamu kurumu borçlusunun tebligatı ayrı incelemeyle yürütülür; TK 21/2 önerilmez (R06b S21 K8).
     const tk21_2Relevant = currentAddress.tk21_2Candidate &&
+                          debtor.type !== 'ESTATE' && debtor.type !== 'PUBLIC_INSTITUTION' &&
                           !currentAddress.tk21_2Applied &&
                           (returnReason === 'ADDRESS_NOT_FOUND' || returnReason === 'MOVED' || returnReason === 'UNCLAIMED');
     const canApplyTK21_2 = tk21_2Relevant && currentAddress.canApply21_2;
@@ -739,15 +788,11 @@ export class AddressService {
       suggestion = 'Bu adres için TK 21/2 uygulanabilir kararı kayıtlı: muhtara teslim yapılabilir.';
     } else if (nextAddress) {
       suggestion = `Sıradaki adres: ${AddressTypeLabels[nextAddress.type]} - ${nextAddress.fullText.substring(0, 50)}...`;
-    } else if (debtor.type === 'COMPANY') {
-      // For companies, suggest TK 35 (announcement)
-      shouldAnnounce = true;
-      suggestion = 'Tüm adresler tükendi. TK 35 (ilan yoluyla tebligat) önerilir.';
     } else {
-      // For individuals, suggest TK 21/2 or announcement
       shouldAnnounce = true;
-      suggestion = 'Tüm adresler tükendi. İlan yoluyla tebligat önerilir.';
+      suggestion = exhaustedNote(debtor.type);
     }
+    if (nextAddress && debtor.type === 'COMPANY') suggestion += ` ${COMPANY_NEXT_STEP}`;
 
     if (tk21_2Relevant && currentAddress.tk21_2Eligibility === 'UNDETERMINED') {
       suggestion += ' TK 21/2 uygulanabilirliği bu adres için belirlenmedi; adres kartından gerekçesiyle karar girilebilir.';
@@ -972,11 +1017,7 @@ export class AddressService {
     if (chainStatus === 'DELIVERED') {
       recommendation = 'Tebligat başarıyla tamamlandı.';
     } else if (chainStatus === 'EXHAUSTED') {
-      if (debtor.type === 'COMPANY') {
-        recommendation = 'Tüm adresler tükendi. TK 35 (ilan yoluyla tebligat) uygulanmalıdır.';
-      } else {
-        recommendation = 'Tüm adresler tükendi. İlan yoluyla tebligat veya TK 21/2 değerlendirilmelidir.';
-      }
+      recommendation = exhaustedNote(debtor.type);
     } else if (nextAvailable) {
       const warning = foreignAddressWarning(nextAvailable.address);
       recommendation = `Sıradaki adres: ${AddressTypeLabels[nextAvailable.address.type]}${warning ? `. ${warning}` : ''}`;
@@ -1150,6 +1191,7 @@ export class AddressService {
         id: addressId,
         debtor: { tenantId },
       },
+      include: { debtor: { select: { type: true } } },
     });
 
     if (!address) {
@@ -1159,7 +1201,7 @@ export class AddressService {
     return address;
   }
 
-  private toDTO(address: any, lastHistory?: any): AddressDTO {
+  private toDTO(address: any, lastHistory?: any, debtorType?: DebtorType): AddressDTO {
     const verificationInfo = this.getVerificationStatus(address);
     
     return {
@@ -1178,7 +1220,7 @@ export class AddressService {
       updatedAt: address.updatedAt?.toISOString(),
       verified: address.verified,
       verifiedAt: address.verifiedAt?.toISOString(),
-      ...addressVerificationFields(address),
+      ...addressVerificationFields(address, debtorType),
       riskFlags: address.riskFlags || [],
       isPrimary: address.isPrimary,
       tk21_2Applied: address.tk21_2Applied || false,

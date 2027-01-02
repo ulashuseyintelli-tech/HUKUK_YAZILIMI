@@ -7,7 +7,7 @@ import { useAuth } from '@/lib/auth-context';
 import { toActionError, toActionErrorMessage } from '@/lib/action-error';
 import { taskStatusErrorMessage } from '@/lib/task-leave-confirmation';
 import { useKeyedSubmitLock } from '@/lib/use-submit-lock';
-import { REVIEW_SUBMITTED_NOTICE, isAwaitingReview, taskReviewBadge } from '@/lib/task-review';
+import { isAwaitingReview, reviewSubmittedNotice, taskReviewBadge } from '@/lib/task-review';
 import { Plus, MoreVertical, Clock, User, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 
@@ -299,7 +299,7 @@ function KanbanBoard({ currentUserId }: { currentUserId: string }) {
             } : {}),
           });
         }));
-        if (columnId === 'COMPLETED' && isAwaitingReview({ status: savedStatus, reviewStatus })) setMoveNotice(REVIEW_SUBMITTED_NOTICE);
+        if (columnId === 'COMPLETED' && isAwaitingReview({ status: savedStatus, reviewStatus })) setMoveNotice(reviewSubmittedNotice(saved));
       }
     } catch (e) {
       if (!moves.isMounted() || token !== request.current) return;

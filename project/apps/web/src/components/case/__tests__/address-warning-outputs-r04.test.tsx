@@ -44,6 +44,28 @@ describe("adres uyarısı çıktı ekranlarında", () => {
     expect(await screen.findByText(WARNING)).toBeTruthy();
   });
 
+  it("takip yolu uyarısı (ilamsız seçilmiş, ilam kaydı var) üç ekranda ve indirmede görünür", async () => {
+    const PATH = "Dosyada ilam kaydı var: sentetik";
+    const get = vi.spyOn(api, "get").mockResolvedValue({ data: { ...xml, pathWarnings: [PATH] } });
+    render(<UyapXmlPanel caseId="c1" fileNumber="S-1" hasUyapCode />);
+    fireEvent.click(screen.getByText("Önizle"));
+    expect(await screen.findByText(PATH)).toBeTruthy();
+    cleanup();
+    render(<BulkXmlExport caseIds={["c1"]} />);
+    fireEvent.click(screen.getByText(/Toplu XML İndir/));
+    expect(await screen.findByText(new RegExp(PATH))).toBeTruthy();
+    cleanup();
+    get.mockRestore();
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.includes("template-engine") ? { title: "x", content: "x", pathWarnings: [PATH] } : []), { status: 200 })));
+    render(<DocumentGenerator caseId="c1" hasArticle4Request={false} onArticle4Change={vi.fn()} />);
+    expect(await screen.findByText(PATH)).toBeTruthy();
+
+    vi.mocked(window.alert).mockClear();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("x", { status: 200, headers: { "X-Takip-Yolu-Uyari": "TAKIP_YOLU_ICIN_OZEL_SABLON_YOK,ILAMSIZ_SECILDI_ILAM_KAYDI_VAR" } })));
+    await api.downloadPdfFromCase("c1");
+    expect(vi.mocked(window.alert).mock.calls).toEqual([[expect.stringMatching(/ilam kaydı var/)]]);
+  });
+
   it.each([
     ["dosyadan PDF", () => api.downloadPdfFromCase("c1")],
     ["dosyadan UDF", () => api.downloadUdfFromCase("c1")],

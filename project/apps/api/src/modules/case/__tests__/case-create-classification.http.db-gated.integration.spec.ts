@@ -21,6 +21,9 @@ import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.m
 import { TemplateEngineModule } from '../../template-engine/template-engine.module';
 import { CaseModule } from '../case.module';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../../template-engine/verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * Dosya açılışında takip sınıflandırması (#2847 bulgusu) — GERÇEK HTTP + disposable PostgreSQL.
  *
@@ -145,6 +148,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
   const kambiyoCekBody = (f: Fixture) => ({
     fileNumber: f.fileNumber,
     type: 'CHECK',
+    interestType: 'YASAL', // açık seçim: ticari faiz kodu doğrulanana kadar belge çıkmaz (soru 22-A)
     subType: 'FORM_10',
     subCategory: 'GENEL',
     executionPath: 'HACIZ',
@@ -163,6 +167,11 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
 
   const postCase = (userId: string, payload: object) =>
     request(app.getHttpServer()).post('/cases').set('x-test-user-id', userId).send(payload);
+  /** Takip talebinin istediği faiz senet kalemine de yazılır (onaylı kalem düzeltmesinin sonucu); yazılmazsa iki belge de durur (soru 23-A). */
+  const faiziKalemeYaz = async (caseId: string) => {
+    await prisma.case.update({ where: { id: caseId }, data: { startDate: new Date('2026-02-01') } });
+    await prisma.claimItem.updateMany({ where: { caseId }, data: { interestType: 'YASAL', interestStartDate: new Date('2026-02-01') } });
+  };
   const getDoc = (userId: string, path: string) => request(app.getHttpServer()).get(path).set('x-test-user-id', userId);
 
   /** Dosya açılışının yazabileceği her şey — "istek bütün olarak reddedildi" iddiasının ölçüm birimi. */
@@ -239,6 +248,18 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
       mahiyetKodu: 'CEK',
     });
 
+    await faiziKalemeYaz(row.id);
+    // Çek metni sabit sözle "ticari faiz" ister; kanuni faiz kayıtlı dosyada metin biçimi durur (kambiyo-text-gate.ts).
+    const conflict = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
+    expect([conflict.status, conflict.body.code]).toEqual([400, 'KAMBIYO_FAIZ_METNI_CELISIYOR']);
+    // Şablon seçimi faiz istenmeyen ve çek tazminatı kalemi kayıtlı aynı dosyada ölçülür.
+    await prisma.claimItem.updateMany({ where: { caseId: row.id }, data: { interestAccrualStatus: 'NO_INTEREST', interestType: null, interestTypeCode: null, interestStartDate: null } });
+    await prisma.claimItem.create({
+      data: {
+        tenantId: f.tenantId, caseId: row.id, itemType: 'CHECK_PENALTY', originalAmount: 1500, demandedAmount: 1500, amount: 1500, currency: 'TRY',
+        description: 'Sentetik çek tazminatı', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST',
+      } as never,
+    });
     const before = await tenantRowCounts(f.tenantId);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect(talep.status).toBe(200);
@@ -268,6 +289,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     expect(row).toMatchObject({ takipTuruId: f.lookups.ilamsizGenel, mahiyetTipiId: f.lookups.mahiyetPara, mahiyetKodu: 'PARA' });
     expect(await prisma.caseInstrument.count({ where: { tenantId: f.tenantId, instrumentType: 'CEK' } })).toBe(1);
 
+    await faiziKalemeYaz(row.id);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect(talep.status).toBe(200);
     expect(talep.body.templateCode).toBe('ORNEK_1_ILAMSIZ');
@@ -286,6 +308,7 @@ describeWithDisposableDb('Dosya açılışı takip sınıflandırması — POST 
     const row = await prisma.case.findFirstOrThrow({ where: { tenantId: f.tenantId } });
     expect(row).toMatchObject({ takipTuruId: null, asamaId: null, riskId: null, durumEtiketiId: null, mahiyetTipiId: null, mahiyetKodu: null });
 
+    await faiziKalemeYaz(row.id);
     const talep = await getDoc(f.userId, `/template-engine/takip-talebi/case/${row.id}`);
     expect(talep.body.templateCode).toBe('ORNEK_1_ILAMSIZ');
     expect(talep.body.selection).toEqual({

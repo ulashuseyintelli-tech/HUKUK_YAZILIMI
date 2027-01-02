@@ -74,3 +74,54 @@ describe("DebtorService.update — identity/name drift fix", () => {
     expect(data.identityNo).toBe("11111111111"); // tckn değişmedi → korunur
   });
 });
+
+// Eski kayıtta ad ve numara yalnız birleşik `name` / `identityNo` alanlarında durabilir. Başka bir alanın
+// düzenlenmesi bu değerleri boşaltmamalı; kullanıcı ekranda boş gördüğü tür alanını silmiş sayılmaz.
+describe("DebtorService.update — yalnız birleşik alanda duran eski ad / numara korunur", () => {
+  const TYPES = [
+    { type: "INDIVIDUAL", numberField: "tckn", next: "20000000046" },
+    { type: "COMPANY", numberField: "vkn", next: "2000000002" },
+    { type: "PUBLIC_INSTITUTION", numberField: "detsisNo", next: "12345678" },
+    { type: "ESTATE", numberField: "deceasedTckn", next: "20000000046" },
+  ];
+  const legacy = (type: string, extra: object = {}) => ({
+    id: "d9", tenantId: "t1", type,
+    firstName: null, lastName: null, companyName: null, institutionName: null, deceasedName: null,
+    tckn: null, vkn: null, detsisNo: null, deceasedTckn: null,
+    name: "Eski Kayıt", identityNo: "ESKI-NUMARA",
+    ...extra,
+  });
+  const run = async (existing: any, dto: any) => {
+    const prisma = buildPrisma(existing) as any;
+    prisma.debtor.findMany = jest.fn().mockResolvedValue([]);
+    const svc = new DebtorService(prisma, { logInTransaction: jest.fn().mockResolvedValue(undefined), log: jest.fn().mockResolvedValue(undefined) } as any, {} as any);
+    await svc.update("t1", "d9", dto);
+    return prisma.debtor.update.mock.calls[0][0].data;
+  };
+
+  it.each(TYPES)("$type: telefon düzenlenince ikisi de kalır", async ({ type }) => {
+    const data = await run(legacy(type), { phone: "05320000000" });
+    expect(data.identityNo).toBe("ESKI-NUMARA");
+    expect(data.name).toBe("Eski Kayıt");
+  });
+
+  it.each(TYPES)("$type: form boş numara alanını yollasa da eski numara kalır", async ({ type, numberField }) => {
+    expect((await run(legacy(type), { [numberField]: "" })).identityNo).toBe("ESKI-NUMARA");
+    expect((await run(legacy(type), { [numberField]: null })).identityNo).toBe("ESKI-NUMARA");
+  });
+
+  it.each(TYPES)("$type: yeni numara girilince birleşik alan yenilenir", async ({ type, numberField, next }) => {
+    expect((await run(legacy(type), { [numberField]: next })).identityNo).toBe(next);
+  });
+
+  it("dolu tür alanı açıkça boşaltılırsa birleşik numara da boşalır", async () => {
+    const data = await run(legacy("INDIVIDUAL", { tckn: "11111111111", identityNo: "11111111111" }), { tckn: "" });
+    expect(data.identityNo).toBeNull();
+  });
+
+  it("tür değişince eski türün numarası taşınmaz", async () => {
+    const data = await run(legacy("INDIVIDUAL"), { type: "COMPANY", companyName: "Y A.Ş." });
+    expect(data.identityNo).toBeNull();
+    expect(data.name).toBe("Y A.Ş.");
+  });
+});

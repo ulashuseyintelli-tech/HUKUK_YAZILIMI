@@ -10,6 +10,8 @@ const HOLD_REASON_LABELS: Record<string, string> = {
   LIABILITY_LIMIT_EXCEEDED: "ödeme borçlunun sorumluluğunu aşıyor ve bu kaynakta aşan tutar ayrılamıyor",
   PAYMENT_EXCEEDS_ALLOCATABLE:
     "ödeme mevcut kurallarla mahsup edilebilen tutarı aşıyor ve aşan tutar kalıcı kayda alınamıyor; tahsilatın tamamı bekletiliyor",
+  ACCRUED_INTEREST_NOT_COVERED:
+    "ödeme gününe kadar işleyen faizin alacak kalemlerinde karşılandığı doğrulanamadı; tahsilatın tamamı bekletiliyor",
 };
 
 /** Seçimlik sorumluluk etiketi. Seçimi olmayan kalem her yerde "Belirlenmedi" görünür (müteselsillik kabulü değildir). */
@@ -151,7 +153,7 @@ export function DebtorLedgerBalanceCard({
                     )}
                   </span>
                   <span className="text-gray-900">
-                    {!s && <>kalan {fmt(kalem.kalan, kalem.paraBirimi)}</>}
+                    {!s && (kalem.kalan === null ? <>doğrulanamadı</> : <>kalan {fmt(kalem.kalan, kalem.paraBirimi)}</>)}
                     {s && s.tur === "BELIRLENMEDI" && <>ortak kalan {fmt(s.ortakKalan, kalem.paraBirimi)}</>}
                     {s && s.tur !== "BELIRLENMEDI" && s.kalanSorumluluk !== null && (
                       <>kalan sorumluluk {fmt(s.kalanSorumluluk, kalem.paraBirimi)}</>
@@ -162,6 +164,9 @@ export function DebtorLedgerBalanceCard({
               );
             })}
           </ul>
+          {data?.mahsupDogrulanamadi && (
+            <p data-testid="debtor-ledger-unverified" className="border-t pt-1 text-[11px] text-red-700">{data.mahsupNotu}</p>
+          )}
           {!own.sorumlulukOzeti &&
             own.toplamlar.map((toplam) => (
               <div

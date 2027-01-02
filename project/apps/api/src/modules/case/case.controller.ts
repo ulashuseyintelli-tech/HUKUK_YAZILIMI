@@ -28,6 +28,7 @@ import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from "../auth/guards/vi
 import { F03ReadGuard } from "../../common/f03-read.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { CaseViewScoped } from "./case-view-scope.guard";
+import { ClientFinanceScoped } from "../work-scope-permission/client-finance-scope.guard";
 import { OcrService } from "../ocr/ocr.service";
 import { ResponsibleCandidatesService } from "./responsible-candidates.service";
 import { TemporalResponsibilityService } from "./temporal-responsibility.service";
@@ -465,9 +466,10 @@ export class CaseController {
   @Get(":id/timeline")
   async getTimeline(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @CurrentUser("id") actorUserId?: string // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    return this.caseService.getTimeline(tenantId, id);
+    return this.caseService.getTimeline(tenantId, id, actorUserId);
   }
 
   // ==================== TEBLİGAT TAKİP ====================
@@ -736,19 +738,22 @@ export class CaseController {
    * Dosyanın tahsilatlarını getir
    * GET /cases/:id/collections
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/collections")
   async getCaseCollections(
     @CurrentUser("tenantId") tenantId: string,
-    @Param("id") id: string
+    @Param("id") id: string,
+    @CurrentUser("id") actorUserId?: string
   ) {
-    return this.caseService.getCaseCollections(tenantId, id);
+    return this.caseService.getCaseCollections(tenantId, id, actorUserId);
   }
 
   /**
    * Tahsilat ekle
    * POST /cases/:id/collections
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections")
   async createCollection(
@@ -813,6 +818,7 @@ export class CaseController {
    * Tahsilat güncelle
    * PATCH /cases/:id/collections/:collectionId
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Patch(":id/collections/:collectionId")
   async updateCollection(
@@ -848,6 +854,7 @@ export class CaseController {
    * Tahsilat iptal et
    * POST /cases/:id/collections/:collectionId/cancel
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections/:collectionId/cancel")
   async cancelCollection(
@@ -874,6 +881,7 @@ export class CaseController {
    * Tahsilat kaydıyla AYNI RECORD_COLLECTION L2 kapısı (üye → ALLOW; üye değil → onay zarfı). Yetki, transaction
    * içinde yeniden doğrulanır (ReceiptObjectScopeAuthorizationService.assertStillAuthorizedInTx).
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Post(":id/collections/:collectionId/allocation/complete")
   async completeCollectionAllocation(
@@ -910,6 +918,7 @@ export class CaseController {
    * Tahsilat sil
    * DELETE /cases/:id/collections/:collectionId
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı 404)
   @Delete(":id/collections/:collectionId")
   async deleteCollection(
@@ -924,6 +933,7 @@ export class CaseController {
    * Dosya finans özeti
    * GET /cases/:id/finance-summary
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/finance-summary")
   async getCaseFinanceSummary(
@@ -944,6 +954,7 @@ export class CaseController {
    * 
    * @see ARCHITECTURE.md - Source of Truth Matrix
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/calculation-summary")
   async getCalculationSummary(
@@ -960,6 +971,7 @@ export class CaseController {
    * K3-L Faz 1c — borçlu bazlı bakiye (kalıcı defterden; işleyen faiz hariç).
    * GET /cases/:id/debtor-balances — hesap özetiyle aynı kiracı kapsamı.
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/debtor-balances")
   async getDebtorLedgerBalances(
@@ -973,6 +985,7 @@ export class CaseController {
    * Seçimlik sorumluluk — kalem başına sorumluluk durumu (salt okuma; bayraktan bağımsız).
    * GET /cases/:id/claim-liability — hesap özetiyle aynı kiracı kapsamı.
    */
+  @ClientFinanceScoped("case", "id") // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScoped("id") // F02 P3-D3: dosya görünüm kapsamı (bayrak açıkken; kapsam dışı 404)
   @Get(":id/claim-liability")
   async getClaimLiabilityState(

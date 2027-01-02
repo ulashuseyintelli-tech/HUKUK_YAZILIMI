@@ -9,9 +9,14 @@ import { INestApplication } from "@nestjs/common";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import * as request from "supertest";
+import { allowCaseTaskCreate } from "../../../../test/case-task-permission";
 import { ScopeWorld, buildScopeApp, createScopeWorld, expectHiddenResponse, scopeFlag, scopeHttp } from "../../../../test/p3-scope-world";
 import { resolveTestDatabaseUrl } from "../../../../test/test-db-env";
 import { ExpenseRequestModule } from "../expense-request.module";
+import { proveTestIdentities } from "../../office-approval/__tests__/synthetic-tckn.fixture";
+import { correctExpensePayment } from "./expense-correction.fixture";
+import { ExpenseRequestService } from "../expense-request.service";
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from "../../../../test/finance-access";
 
 /**
  * FINAL R03 — K-EK-01 (= F06R03-S9-168) ve K-EK-08: masrafın BÜTÜN yazma uçları, okuma uçlarıyla aynı masraf görünüm kapsamını
@@ -135,6 +140,8 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
     partnerOut = await mkUser("partner-out");
     await mkPartner(partnerOut);
     await db.caseLawyer.create({ data: { caseId: w.c.c4, lawyerId: await mkPartner(partnerIn) } });
+    await allowCaseTaskCreate(db, w.tA, ...Object.values(w.u), partnerIn, partnerOut); // soru 5: burada izin değil, sınanan öteki kural ölçülür
+    await proveTestIdentities(db, w.tA, [w.u.resp, partnerIn, partnerOut]);
     await db.permissionGrant.create({ data: { tenantId: w.tA, subjectUserId: expAll, permissionKey: "office.expenses.view_all", effect: "ALLOW", scope: "GLOBAL" } as never });
     for (const [tenantId, caseIds] of [[w.tA, [w.c.c4, w.c.c5, w.c.c6]], [w.tB, [w.c.b1]]] as Array<[string, string[]]>) {
       client[tenantId] = (await db.client.create({ data: { tenantId, type: "COMPANY", name: `MUVEKKIL-${w.suffix}` } as never })).id;
@@ -143,6 +150,10 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
         await db.caseBalance.create({ data: { tenantId, caseId, balance: 0, currency: "TRY" } });
       }
     }
+    // Soru 17 (B): her aktör kendi bürosunun müvekkilini görür; ölçülen ret yalnız masraf / dosya kapsamındandır. Soru 51 (B): onayı partnerIn verir.
+    for (const actor of [...Object.values(w.u), expAll, partnerIn, partnerOut]) await grantClientFinance(db, w.tA, actor, client[w.tA]);
+    await appointFinanceManager(db, w.tA, partnerIn);
+    await appointSecondFinanceApprover(db, w.tA, partnerOut);
     outside = await createRequest(w.tA, w.c.c6, w.u.resp, { paid: true });
     foreign = await createRequest(w.tB, w.c.b1, w.v.allow, { paid: true });
   });
@@ -245,8 +256,12 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
       const reversed = await createRequest(w.tA, w.c.c4, w.u.resp);
       const paid = await http.post(partnerIn, `/expense-requests/${reversed.id}/payment`, { amount: 10, paymentDate: "2026-01-05T10:00:00.000Z", method: "BANK_TRANSFER", idempotencyKey: key("rev") });
       expect(paid.status).toBe(201);
-      const reversal = await http.post(partnerIn, `/expense-requests/${reversed.id}/payments/${paid.body.payments[0].id}/reverse`, { reason: "Sentetik ters kayıt" });
-      expect([reversal.status, reversal.body.status]).toEqual([201, "CREATED"]);
+      const paymentId = paid.body.payments[0].id;
+      // Kapsam içindeki ortak da tek başına düzeltemez; belge ve ikinci kişinin onayı gerekir (owner kararı 27.12.2026, soru 80).
+      const alone = await http.post(partnerIn, `/expense-requests/${reversed.id}/payments/${paymentId}/reverse`, { reason: "Sentetik ters kayıt" });
+      expect([alone.status, alone.body.code]).toEqual([409, "EXPENSE_PAYMENT_CORRECTION_APPROVAL_REQUIRED"]);
+      const reversal = await correctExpensePayment(db, app.get(ExpenseRequestService), { tenantId: w.tA, requestId: reversed.id, paymentId, actorId: partnerIn });
+      expect(reversal.status).toBe("COMPLETED");
     });
   });
 
@@ -295,6 +310,7 @@ describeDb("FINAL R03 K-EK-01 / K-EK-08 — masraf yazma uçlarında görünüm 
         (await db.user.create({ data: { tenantId: w.tA, email: `expw-${name}-${w.suffix}@example.test`, name, surname: "P3", role: "USER" } })).id;
       former = await mkUser("former");
       bothAll = await mkUser("bothall");
+      for (const actor of [former, bothAll]) await grantClientFinance(db, w.tA, actor, client[w.tA]);
       const lawyerId = (await db.lawyer.create({ data: { tenantId: w.tA, userId: former, name: "Av", surname: "Ayrilan", isActive: true } })).id;
       const link = await db.caseLawyer.create({ data: { caseId: w.c.c6, lawyerId } });
       await db.caseLawyer.delete({ where: { id: link.id } });

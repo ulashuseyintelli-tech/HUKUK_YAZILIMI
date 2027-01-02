@@ -13,6 +13,10 @@ import {
   DEFAULT_ANCILLARY_PRIORITY,
 } from '../interest-engine/allocation/tbk100-allocator.service';
 import { AncillaryType } from '../interest-engine/types/domain.types';
+import { CaseBalanceService } from '../interest-engine/orchestration/case-balance.service';
+import { assessAccruedInterestCoverage, hasUnsettledReversal, type AccruedInterestCoverage } from '../interest-engine/orchestration/accrued-interest-coverage';
+import { caseAllocationVerified } from '../interest-engine/orchestration/collection-split-check';
+import { turkeyCalendarDate } from '../../common/turkey-calendar';
 // G4a: sınıflandırma TEK OTORİTE (ikinci kopya yok). mapItemTypeToAncillary + masraf/fer'i kuralı buradan.
 import { mapItemTypeToAncillary as classifierMapAncillary, isCostItemType } from '../interest-engine/classification/claim-item-classifier';
 import { ClaimItemService } from '../claim-item/claim-item.service';
@@ -233,6 +237,7 @@ export class SummaryEngineService implements OnModuleInit {
     private readonly prisma: PrismaService,
     @Optional() private readonly tbk100Allocator?: TBK100AllocatorService,
     @Optional() private readonly claimItemService?: ClaimItemService,
+    @Optional() private readonly caseBalance?: CaseBalanceService,
   ) {}
 
   async onModuleInit() {
@@ -572,6 +577,59 @@ export class SummaryEngineService implements OnModuleInit {
   }
 
   /**
+   * YR-4 (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak): ödeme gününe kadar işlemiş faiz alacak kalemlerinde karşılanıyor mu?
+   * Faiz motoru bağlı değilse ya da hesap yapılamıyorsa karşılanmamış sayılır (mahsup bekletilir). Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - SummaryEngineService.allocatePaymentToLedgerInTx() → defter yazımından önce
+   * - CasePaymentPreviewService.preview() → ödeme önizlemesi
+   * </remarks>
+   */
+  async assessAccruedInterestCoverage(
+    db: Prisma.TransactionClient,
+    tenantId: string,
+    caseId: string,
+    paymentDate: Date,
+    excludeCollectionId?: string,
+  ): Promise<AccruedInterestCoverage> {
+    return assessAccruedInterestCoverage(this.caseBalance, db, { tenantId, caseId, day: turkeyCalendarDate(paymentDate), excludeCollectionId });
+  }
+
+  /**
+   * M-3: bu ödeme, eski ters kaydının kalem satırı eksik bir kaleme düşer mi? Kayıt yolundaki planın aynısıyla sorulur. Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CasePaymentPreviewService.preview() → ödeme önizlemesi
+   * </remarks>
+   */
+  async paymentHitsUnsettledReversal(
+    db: Prisma.TransactionClient,
+    tenantId: string,
+    caseId: string,
+    amount: number,
+    options: { onBehalfDebtorId?: string | null; onBehalfCaseDebtorId?: string | null } = {},
+  ): Promise<boolean> {
+    if (!this.rules?.ledger_allocation?.enabled) return false;
+    const plan = await this.computeAllocationPlan(db, tenantId, caseId, amount, options);
+    return !plan.noItems && hasUnsettledReversal(db, { tenantId, caseId }, plan.allocations.map((allocation) => allocation.claimItemId));
+  }
+
+  /**
+   * YR-4: dosyada kayıtlı mahsubun anapara / faiz ayrımı ölçülen faizle uyuşuyor mu? Uyuşmuyorsa ya da ölçülemiyorsa bu ayrımdan
+   * türeyen tutarlar kesin gösterilmez. Yalnız okur.
+   *
+   * <remarks>
+   * Çağrıldığı yerler:
+   * - CollectionService.allocationVerified() → dosya borç raporu, kapak hesabı, borçlu bakiyesi
+   * </remarks>
+   */
+  async caseAllocationVerified(tenantId: string, caseId: string): Promise<boolean> {
+    return caseAllocationVerified(this.prisma, this.caseBalance, { tenantId, caseId });
+  }
+
+  /**
    * G3a — Tahsilatı KANONİK ledger'a (LedgerEntry + LedgerAllocation) dağıtır.
    * tx-AWARE: çağıranın transaction'ında çalışır (kendi $transaction'ını AÇMAZ),
    * böylece Collection create ile aynı atomik işleme girer.
@@ -584,6 +642,7 @@ export class SummaryEngineService implements OnModuleInit {
    * <remarks>
    * Production çağrı yeri:
    * - CollectionService.create() → POST /collections (G3a forward write, aynı tx ve COL-LOCK-001 altında)
+   * - CollectionService.completeHeldAllocation() → POST /cases/:id/collections/:collectionId/allocation/complete
    * </remarks>
    */
   async allocatePaymentToLedgerInTx(
@@ -629,7 +688,7 @@ export class SummaryEngineService implements OnModuleInit {
     } = {},
   ): Promise<{
     allocated: boolean;
-    reason?: 'NO_CLAIM_ITEMS' | 'LEDGER_DISABLED' | 'LIABILITY_LIMIT_EXCEEDED' | 'UNRECONCILED_REMAINDER';
+    reason?: 'NO_CLAIM_ITEMS' | 'LEDGER_DISABLED' | 'LIABILITY_LIMIT_EXCEEDED' | 'UNRECONCILED_REMAINDER' | 'ACCRUED_INTEREST_NOT_COVERED';
     ledgerEntry: any | null;
     allocations: any[];
     diagnostics: LedgerAllocationDiagnostic[];
@@ -648,7 +707,24 @@ export class SummaryEngineService implements OnModuleInit {
       plannedAllocatedAmount: number;
       excessAmount: number;
     };
+    /** reason = 'ACCRUED_INTEREST_NOT_COVERED': ölçümün sonucu. */
+    accruedInterest?: AccruedInterestCoverage;
   }> {
+    // YR-4: işlemiş faiz karşılanmadan yapılan mahsup faizi anaparaya ya da fazla ödemeye yazar. Defter kapalı ya da kalem
+    // yokken de önce bu sorulur: çağıran, durdurulan ödemede gölge dağıtımı da yazmaz.
+    const accruedInterest = await this.assessAccruedInterestCoverage(tx, tenantId, caseId, options.entryDate ?? new Date(), options.collectionId);
+    const heldFor = (coverage: AccruedInterestCoverage) => ({
+      allocated: false,
+      reason: 'ACCRUED_INTEREST_NOT_COVERED' as const,
+      ledgerEntry: null,
+      allocations: [],
+      diagnostics: [],
+      excludedOutstanding: 0,
+      unsafeForOverpayment: false,
+      authorityEvidence: { allocatorMode: 'NONE' as const, runtimePersisted: null, ledgerCollectedAmount: null },
+      accruedInterest: coverage,
+    });
+    if (!accruedInterest.covered) return heldFor(accruedInterest);
     if (!this.rules?.ledger_allocation?.enabled) {
       return {
         allocated: false,
@@ -687,6 +763,10 @@ export class SummaryEngineService implements OnModuleInit {
       };
     }
     const { caseRecord, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode } = plan;
+    // M-3: ödemenin düşeceği kalemde eski ters kaydın satırı eksikse yazım sonrası denetim 500 verirdi; tahsilat bekletilir.
+    if (await hasUnsettledReversal(tx, { tenantId, caseId }, allocations.map((allocation) => allocation.claimItemId))) {
+      return heldFor({ ...accruedInterest, covered: false, reason: 'REVERSAL_ALLOCATION_MISSING' });
+    }
 
     // Seçimlik sorumluluk — yazımdan ÖNCE: paylı / tutarla sınırlı dosyada borçlunun kapasitesini aşan tutar ya borçlu
     // atıflı fazla ödeme olarak ayrılabilmeli ya da ödeme HİÇ mahsup edilmemelidir. Ayrılamıyorsa (haciz / icra dairesi

@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { buildApiHttpError } from "../lib/api-error";
-import { caseDebtorIdentityFields, createDebtorIdentityRef, formatCaseDebtorNotFoundError } from "../lib/debtor-identity-ref";
+import { caseDebtorIdentityFields, formatCaseDebtorNotFoundError } from "../lib/debtor-identity-ref";
 import { DebtorType, type CaseDebtor, type Debtor } from "../types/debtor";
 
 /**
- * FINAL R04 8-A: dosya açma isteği, her borçlunun bilinen kimlik numarasını taşır. Borçlu seçildikten sonra kullanıcının kapsamından çıkmışsa
- * sunucu bağlamayı bu numarayla kabul eder; numara yoksa / eşleşmezse kullanıcı ne yapacağını bildiren bir ileti görür.
+ * FINAL R04 8-A / R06b S25: borçlu seçildikten sonra kullanıcının kapsamından çıkmışsa numarası bilinse de bağlanmaz; kullanıcı ne
+ * yapacağını bildiren bir ileti görür.
  */
 const row = (debtor: Partial<Debtor>, extra: Partial<CaseDebtor> = {}) => ({ debtorId: "d1", debtor: { id: "d1", name: "Sentetik", ...debtor }, ...extra }) as CaseDebtor;
 
@@ -25,11 +25,8 @@ describe("caseDebtorIdentityFields", () => {
     expect(caseDebtorIdentityFields(row({ type: DebtorType.INDIVIDUAL }))).toEqual({});
   });
 
-  it("kimlik başvurusunda numarayla birlikte tür de yollanır; başvuru kişisel veri taşımaz ve tekrarsızdır", () => {
-    const [a, b] = [createDebtorIdentityRef(), createDebtorIdentityRef()];
-    expect(a).toMatch(/^kimlik-ref:[a-z0-9-]+$/);
-    expect(a).not.toBe(b);
-    expect(caseDebtorIdentityFields(row({ type: DebtorType.ESTATE }, { debtorId: a, identityNo: "10000000146" }))).toEqual({ identityNo: "10000000146", debtorType: "ESTATE" });
+  it("eski taslaktaki kimlik başvurusunda numarayla birlikte tür de yollanır", () => {
+    expect(caseDebtorIdentityFields(row({ type: DebtorType.ESTATE }, { debtorId: "kimlik-ref:x", identityNo: "10000000146" }))).toEqual({ identityNo: "10000000146", debtorType: "ESTATE" });
   });
 
   it("sihirbaz gönderimi her borçlu için bu alanları kullanır ve 404 iletisini açıklar", () => {
@@ -43,7 +40,8 @@ describe("formatCaseDebtorNotFoundError", () => {
   it("borçlu 404'ünde nedeni ve yapılacak işlemi söyler; başka hatada devreye girmez", () => {
     const text = formatCaseDebtorNotFoundError(buildApiHttpError({ message: "Borçlu bulunamadı" }, 404));
     expect(text).toContain("Dosya açılmadı");
-    expect(text).toContain("kimlik numarasıyla yeniden ekleyin");
+    expect(text).toContain("yetkili incelemesi gerekir");
+    expect(text).not.toContain("kimlik numarasıyla");
     expect(formatCaseDebtorNotFoundError(buildApiHttpError({ message: "Borçlu adresi bulunamadı" }, 404))).toBeNull();
     expect(formatCaseDebtorNotFoundError(buildApiHttpError({ message: "Borçlu bulunamadı" }, 500))).toBeNull();
   });

@@ -21,6 +21,7 @@ import { AutomationModule } from '../../automation/automation.module';
 import { CaseModule } from '../../case/case.module';
 import { ErrorLogModule } from '../../error-log/error-log.module';
 import { MetricsRegistryModule } from '../../metrics-registry/metrics-registry.module';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 /**
  * Aşama masraf seti — İSTEK ANAHTARI (idempotency). GERÇEK HTTP + disposable PostgreSQL.
@@ -120,6 +121,8 @@ describeWithDisposableDb('Aşama masraf seti istek anahtarı — tekrar, çakı�
     otherAdminId = (await prisma.user.create({ data: { tenantId: otherTenantId, email: `admin-b-${suffix}@example.test`, name: 'adminb', surname: 'SEIK', role: 'ADMIN' } })).id;
     clientId = (await prisma.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'SEIK müvekkil', displayName: 'SEIK müvekkil' } })).id;
     otherClientId = (await prisma.client.create({ data: { tenantId: otherTenantId, type: 'COMPANY', companyName: 'SEIK B müvekkil', displayName: 'SEIK B müvekkil' } })).id;
+    // Soru 17 (B): aktörler iki müvekkili de görür; ret yalnız rol, büro ya da anahtar kuralındandır
+    for (const [office, actor] of [[tenantId, adminId], [tenantId, viewerId], [otherTenantId, otherAdminId]]) await grantClientFinance(prisma, office, actor, clientId, otherClientId);
   });
 
   afterAll(async () => {

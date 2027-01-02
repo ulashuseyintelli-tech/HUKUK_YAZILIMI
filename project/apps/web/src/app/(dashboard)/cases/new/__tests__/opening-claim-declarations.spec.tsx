@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import NewCasePage from '../page';
+import { limitationCheckInputOf, limitationKeyOf } from '@/components/limitation/limitation-warnings';
 import { api } from '@/lib/api';
 
 /**
@@ -134,6 +135,7 @@ const kalem = (kalemTuru: string, tutar: number, extra: Record<string, unknown> 
   bakiyeTutar: tutar,
   currency: 'TRY',
   vadeTarihi: KESINLESME,
+  limitationCheckedKey: limitationKeyOf(limitationCheckInputOf({ kalemTuru, vadeTarihi: KESINLESME })!), // zamanaşımı denetlenmiş
   takipOncesiFaiz: 'YASAL',
   takipSonrasiFaiz: 'YASAL',
   faizOrani: null,
@@ -388,6 +390,37 @@ describe('Sihirbaz — açılış kalem beyanları', () => {
     expect(alertSpy).not.toHaveBeenCalled();
   });
 
+  // Owner talimatı 27.12.2026: faiz talebi hiçbir yolda sessizce düşmez. Kaydedilen tek tür "Öncesi" alanındandır.
+  it.each([
+    ['öncesi yok, sonrası yasal', { takipOncesiFaiz: 'YOK', takipSonrasiFaiz: 'YASAL', faizsizGerekce: 'gerekçe' }],
+    ['öncesi yasal, sonrası ticari', { takipOncesiFaiz: 'YASAL', takipSonrasiFaiz: 'TICARI_DEGISEN' }],
+  ])('%s: "Sonrası" isteği düşürülmez, dosya açılmaz ve neden yazılır', async (_ad, extra) => {
+    routeApi();
+    seedDraft(false);
+    const draft = JSON.parse(window.localStorage.getItem(DRAFT_KEY)!);
+    draft.claimDraftItems[1].raw = kalem('YARGILAMA_GIDERI', 480, extra);
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    render(<NewCasePage />);
+    await clickCreate();
+    expect((await screen.findAllByText(/Takip öncesi ve sonrası için farklı faiz seçildi/)).length).toBeGreaterThan(0);
+    expect(mocked.createCase).not.toHaveBeenCalled();
+  });
+
+  it('faizsiz kaleme faiz tarihi gönderilmez; gerekçe gider', async () => {
+    routeApi();
+    seedDraft(false);
+    const draft = JSON.parse(window.localStorage.getItem(DRAFT_KEY)!);
+    draft.claimDraftItems[1].raw = kalem('YARGILAMA_GIDERI', 480, { takipOncesiFaiz: 'YOK', takipSonrasiFaiz: 'YOK', faizsizGerekce: 'istenmiyor' });
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    mocked.createCase.mockResolvedValue({ id: 'case-faizsiz' });
+    render(<NewCasePage />);
+    await clickCreate();
+    fireEvent.click(await screen.findByRole('button', { name: MODAL_BUTTON }));
+    await vi.waitFor(() => expect(mocked.createCase).toHaveBeenCalledTimes(1));
+    const due = mocked.createCase.mock.calls[0][0].dues[1];
+    expect([due.interestAccrualStatus, due.noInterestReason, due.interestStartDate, due.interestEndDate]).toEqual(['NO_INTEREST', 'istenmiyor', undefined, undefined]);
+  });
+
   it('yerleşim sözleşmesi: işlem düğmeleri alt satırda birlikte; kalem düğmesi kaydırma alanının dışında; yatay kaydırma yok', async () => {
     // jsdom yerleşim hesaplamaz: bu yalnız yapı / sınıf sözleşmesini korur. Gerçek erişim (düğmelerin en üstte ve yüzen
     // "Hızlı İşlemler" düğmesinin dışında olması, kaydırma alanı yüksekliği) tarayıcıda 1440x900 ve 1366x768'de ölçüldü.
@@ -404,7 +437,7 @@ describe('Sihirbaz — açılış kalem beyanları', () => {
     expect(scroll.contains(add)).toBe(false);
     expect(scroll.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto', 'overflow-x-hidden']));
     // Son adımda düğme satırı sıkıştırılır ve sağ alttaki yüzen düğmenin altında kalmaması için içeri alınır.
-    expect(screen.getByTestId('wizard-footer').className).toContain('sm:pr-24');
+    expect(screen.getByTestId('wizard-footer').className).toMatch(/(^| )pr-24( |$)/); // telefonda da: kayan düğme "Geri"nin üstüne gelmesin
     // Önizleme kartı kaydırma alanının içindedir (formdan sonra).
     expect(scroll.contains(await screen.findByTestId('opening-preview-card'))).toBe(true);
     expect((await screen.findByTestId('opening-preview-draft-panel-note')).textContent).toContain('taslak bir ön hesaptır');

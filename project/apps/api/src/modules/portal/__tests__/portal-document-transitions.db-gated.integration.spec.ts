@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { proveTestIdentities } from '../../office-approval/__tests__/synthetic-tckn.fixture';
 import { PortalService } from '../portal.service';
 import { PortalController } from '../portal.controller';
 import { INestApplication, UnauthorizedException } from '@nestjs/common';
@@ -256,6 +257,7 @@ dbDescribe('Portal document review/delete — single winner and normal-error com
     const checker = await a.user.create({ data: { tenantId, role: 'ADMIN', email: `${randomUUID()}@example.test`, name: 'Synthetic', surname: 'Checker' } });
     const lawyer = await a.lawyer.create({ data: { tenantId, userId: checker.id, name: 'Synthetic', surname: 'Checker' } });
     await a.caseLawyer.create({ data: { caseId, lawyerId: lawyer.id } });
+    await proveTestIdentities(a, tenantId, [holdActorId, checker.id]); // R06 / S34: saklamayı iki kanıtlı kişi kaldırır
     await holdService().approveRelease({ tenantId, holdId: hold.id, actor: { userId: checker.id, role: 'ADMIN', tenantId } as any });
     await service().deleteDocument(documentId, clientId, tenantId); expect(fs.existsSync(target)).toBe(false);
     expect(await a.auditLog.count({ where: { tenantId, entityType: 'CLIENT_LEGAL_HOLD' } })).toBe(3);

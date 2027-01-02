@@ -1,11 +1,11 @@
 /**
  * MPB-028(a) PR-4 (owner revizyonu, 2026-07-14 — "PR-4 dar düzeltme") — DebtorService
- * finalizationDate/finalizationRequestEligibleDate disposable-DB entegrasyon testi.
+ * finalizationRequestEligibleDate disposable-DB entegrasyon testi.
  *
  * Unit testler (debtor-finalization-cutover.spec.ts) Prisma'yı mock'lar; bu dosya gerçek bir
  * Postgres üzerinde CaseDebtor -> Tebligat köprüsünün (caseDebtorId üzerinden, createdAt DESC)
  * ve LegalDeadlineService/ProceedingClassificationService/LegalPeriodCalculationService
- * zincirinin GERÇEK servislerle (mock değil) `finalizationDate`'e HİÇ dokunmadan, yalnız
+ * zincirinin GERÇEK servislerle (mock değil)
  * `finalizationRequestEligibleDate`'i doldurduğunu kanıtlar. Fixture convention
  * legal-deadline.db-gated.integration.spec.ts'ten izlenir.
  */
@@ -25,7 +25,7 @@ if (process.env.CI && !TEST_DB_URL) {
 }
 const describeWithDisposableDb = TEST_DB_URL ? describe : describe.skip;
 
-describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationDate vs finalizationRequestEligibleDate — disposable DB", () => {
+describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationRequestEligibleDate — disposable DB", () => {
   jest.setTimeout(30_000);
   let prisma: PrismaClient;
   let debtorService: DebtorService;
@@ -111,6 +111,7 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationDate vs fin
         caseId: caseRow.id,
         debtorId: debtor.id,
         role: "ASIL_BORCLU",
+        serviceStatus: "DELIVERED",
         deliveredAt: new Date("2026-05-01T00:00:00Z"),
       },
     });
@@ -126,6 +127,7 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationDate vs fin
           addressText: "Test Adres No:1",
           recipientName: "FinCutover Test Borçlu",
           channel: "PTT",
+          status: "TESLIM_EDILDI",
           deliveredAt: new Date("2026-05-01T00:00:00Z"),
         },
       });
@@ -134,32 +136,14 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationDate vs fin
     return { tenantId, caseId: caseRow.id, caseDebtorId: caseDebtor.id };
   }
 
-  const legacyExpected = new Date(
-    new Date("2026-05-01T00:00:00Z").getTime() + 7 * 24 * 60 * 60 * 1000,
-  ).toISOString();
-
-  it("finalizationDate HER ZAMAN LEGACY (+7 gün) — flag açık olsa bile GERÇEK Postgres'te değişmez", async () => {
-    process.env.LEGAL_TIME_CUTOVER = "true";
-    const { tenantId, caseId } = await buildScopedFixture("finalization-untouched", {
-      proceedingType: "GENERAL_EXECUTION",
-    });
-
-    const result = await debtorService.getDebtorsForCase(tenantId, caseId);
-
-    // finalizationEligibilitySource=CANONICAL olsa bile finalizationDate (2026-05-08 DEĞİL) +7 gün kalır.
-    expect(result.items[0].finalizationEligibilitySource).toBe("CANONICAL");
-    expect(result.items[0].finalizationDate).toBe(legacyExpected);
-  });
-
-  it("flag kapalıyken gerçek Postgres'te finalizationEligibilitySource=LEGACY döner", async () => {
+  it("flag kapalıyken de uygunluk evraktan gelir (CANONICAL); +7 günlük tahmini kesinleşme günü yoktur (R06g soru 27, 71)", async () => {
     delete process.env.LEGAL_TIME_CUTOVER;
     const { tenantId, caseId } = await buildScopedFixture("legacy");
 
-    const result = await debtorService.getDebtorsForCase(tenantId, caseId);
+    const [item] = (await debtorService.getDebtorsForCase(tenantId, caseId)).items;
 
-    expect(result.items[0].finalizationEligibilitySource).toBe("LEGACY");
-    expect(result.items[0].finalizationRequestEligibleDate).toBe(legacyExpected);
-    expect(result.items[0].finalizationDate).toBe(legacyExpected);
+    expect([item.finalizationEligibilitySource, item.finalizationRequestEligibleDate]).toEqual(["CANONICAL", "2026-05-08T00:00:00.000Z"]);
+    expect(item).not.toHaveProperty("finalizationDate");
   });
 
   it("flag açık + GENERAL_EXECUTION (RESOLVED rule) + gerçek Tebligat: CANONICAL nextActionEligibleDate finalizationRequestEligibleDate'e yazılır", async () => {
@@ -177,7 +161,6 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationDate vs fin
     expect(result.items[0].finalizationRequestEligibleDate).toBe(
       new Date("2026-05-08T00:00:00.000Z").toISOString(),
     );
-    expect(result.items[0].finalizationDate).toBe(legacyExpected); // ETKİLENMEDİ
   });
 
   it("flag açık + PLEDGE (owner kararıyla UNRESOLVED rejim) + gerçek Tebligat: fail-closed UNRESOLVED döner", async () => {
@@ -190,7 +173,6 @@ describeWithDisposableDb("MPB-028(a) PR-4: DebtorService finalizationDate vs fin
 
     expect(result.items[0].finalizationEligibilitySource).toBe("UNRESOLVED");
     expect(result.items[0].finalizationRequestEligibleDate).toBeUndefined();
-    expect(result.items[0].finalizationDate).toBe(legacyExpected); // ETKİLENMEDİ
   });
 
   it("flag açık + ilgili Tebligat hiç yoksa fail-closed UNRESOLVED döner (tahmini tarih üretmez)", async () => {

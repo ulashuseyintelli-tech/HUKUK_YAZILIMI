@@ -11,7 +11,7 @@
 import { CaseService } from '../case.service';
 import { buildAnaparaliKalemDokumu } from '../case-calculation-summary.principal-legacy';
 
-const stub = {} as any;
+const stub = { allocationVerified: async () => true } as any; // soru 19-A: tahsilat ayrımı doğrulanmış dosya
 
 const kalem = (over: Record<string, unknown>) => ({
   id: 'ci-x', itemType: 'PRINCIPAL', status: 'ACTIVE', isVirtual: false, amount: '1000', demandedAmount: '1000',

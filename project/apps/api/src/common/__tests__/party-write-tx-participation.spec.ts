@@ -192,13 +192,11 @@ describe('BORÇLU — DebtorService.create transaction sözleşmesi', () => {
     expect(deferred).toHaveLength(1);
   });
 
-  it('(B) txCtx YOKKEN geriye uyumlu: standalone audit log() + görev senkronu ANINDA', async () => {
+  it('(B) txCtx YOKKEN kayıt ve audit kendi TEK işlemine yazılır (R06b S25), görev senkronu ANINDA', async () => {
+    const ownTx = buildOuterTx();
     const prisma = {
-      debtor: {
-        create: jest.fn(async () => ({ id: 'debtor-1', name: 'Veli Demir' })),
-        findFirst: jest.fn(async () => null),
-        findMany: jest.fn(async () => []),
-      },
+      $transaction: jest.fn(async (cb: any) => cb(ownTx)),
+      debtor: { create: jest.fn(), findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
     } as any;
     const auditSvc = audit();
     const svc = new DebtorService(prisma, auditSvc as any, officeApproval() as any);
@@ -206,9 +204,12 @@ describe('BORÇLU — DebtorService.create transaction sözleşmesi', () => {
 
     await svc.create(TENANT, { type: 'INDIVIDUAL', firstName: 'Veli', lastName: 'Demir', forceCreate: true } as any);
 
-    expect(prisma.debtor.create).toHaveBeenCalled();
-    expect(auditSvc.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'DEBTOR_CREATE' }));
-    expect(auditSvc.logInTransaction).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(ownTx.debtor.create).toHaveBeenCalled();
+    expect(prisma.debtor.create).not.toHaveBeenCalled();
+    // Kaydı açanın dosyasız borçluyu görmesi bu ize dayanır; iz yazılamazsa kayıt da oluşmaz.
+    expect(auditSvc.logInTransaction).toHaveBeenCalledWith(ownTx, expect.objectContaining({ action: 'DEBTOR_CREATE' }));
+    expect(auditSvc.log).not.toHaveBeenCalled();
     expect((svc as any).syncDebtorTaskByIdSafe).toHaveBeenCalled();
   });
 });

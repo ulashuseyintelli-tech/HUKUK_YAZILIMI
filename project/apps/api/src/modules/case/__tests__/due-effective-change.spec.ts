@@ -82,6 +82,18 @@ describe('Kaleme ulaşmayan etkili Due değişikliği — karar kuralı', () => 
     expect(plan({}, { claimItem: null, row, interest: { interestRate: 9 } })).toEqual(['interestRate']);
   });
 
+  it('nafaka satırında "faiz işlemez" beyanı ve geri alınması onaya tabidir; aynı beyan değişiklik sayılmaz', () => {
+    const faizli = due({ type: DueType.NAFAKA, interestType: null, interestTypeCode: null, accruesInterest: true });
+    const faizsiz = { ...faizli, accruesInterest: false };
+    expect(plan({}, { claimItem: null, row: faizli, interest: { accruesInterest: false } })).toEqual(['interestAccrualStatus']);
+    expect(plan({}, { claimItem: null, row: faizsiz, interest: { accruesInterest: true } })).toEqual(['interestAccrualStatus']);
+    expect(plan({}, { claimItem: null, row: faizsiz, interest: { accruesInterest: false } })).toEqual([]);
+    // Önceden açılmış taleplerin durum özeti değişmez; "faiz işlemez" kaydı özeti değiştirir
+    expect(caseDueEffectiveSnapshot(faizli)).not.toHaveProperty('interestAccrualStatus');
+    expect(caseDueEffectiveSnapshot(faizsiz)).toMatchObject({ interestAccrualStatus: 'NO_INTEREST' });
+    expect(caseDueStateDigest(faizsiz)).not.toBe(caseDueStateDigest(faizli));
+  });
+
   it('aynı değerin gönderilmesi değişiklik sayılmaz (sayı / tarih biçimi); boş tarih "gönderilmedi"dir', () => {
     const row = due({ type: DueType.NAFAKA });
     expect(plan({ amount: 1000.0, currency: 'TRY', dueDate: '2025-01-15T00:00:00.000Z', interestStartDate: '', interestEndDate: undefined }, { claimItem: null, row })).toEqual([]);

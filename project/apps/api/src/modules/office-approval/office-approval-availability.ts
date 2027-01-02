@@ -6,9 +6,11 @@ import { isUsableApproverCard, readApprovalPeople } from '../../common/approval-
 import { isDisclosureApproverEligible } from '../client-financial-disclosure/client-financial-disclosure-approval-eligibility';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
 import { isPayoutApprover } from './client-payout-approval.policy';
+import { ledgerEffectHiddenFrom } from './ledger-correction-visibility';
 import type { ApprovalBlockedReason } from './office-approval-blocked-reason';
-import { readApprovalCaseAccess, type ApprovalCaseAccess } from './office-approval-case-scope';
+import { isClientFinanceApproval, readApprovalCaseAccess } from './office-approval-case-scope';
 import { isDomainOwnedApprovalActionCode } from './office-approval-domain-ownership';
+import { financeApprovers, isFinancialApproval } from '../work-scope-permission/second-finance-approver';
 import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
 
 /**
@@ -16,8 +18,8 @@ import { isOfficeWriteDeniedForRole } from './office-write-role.policy';
  * talebinde hedef masraf kaydı okunamadığı için dışlanacak üretici bilinmiyor, ya da dosya kapsamı açıkken çağıran kapsam
  * servisini vermedi); 0 = gerçekten yok.
  * `blockedReason` (B03-b, K-EK-03) = talebi şu an HİÇ KİMSENİN karara bağlayamamasının nedeni; karar yolu aynı durumda
- * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede "onaycı yok"
- * nedeni de yazılmaz: DBIND §5 dar istisnasıyla kanıtlı üst seviye talep eden kendi ödeme talebine karar verebilir.
+ * 400 / 403 / 404 verir. Kendi karar yolu olan türlerde (FD) yazılmaz: o akışın kuralı ayrıdır. Müvekkile ödemede talep eden
+ * kendi talebini onaylayamaz (R06 / S34); bağımsız onaycı yoksa neden yazılır ve talep bekler.
  * Y-8: dosya kapsamı açıkken yalnız talebin dosyasını GÖREN onaycı sayılır. Yeterli onaycı var ama hiçbiri dosyayı görmüyorsa
  * neden `NO_APPROVER_WITH_CASE_ACCESS`'tir (sayım kuralı ortak olduğundan mali bildirimde de yazılır).
  * Talebin dosyası bulunamıyorsa sayım null, neden `APPROVAL_CASE_NOT_FOUND`'dur ve öteki nedenlerin önündedir: onların çözümü bu
@@ -42,9 +44,8 @@ export function isDirectOfficeApprover(user: Candidate | null, tenantId: string)
 
 /**
  * Yalnız bekleyen talepler için bilgi amaçlı projeksiyon. Kişi anahtarları dışarı çıkmaz.
- * Yetki kararı transaction içinde kendi politikasıyla doğrulanır. Öz-onay istisnası
- * bağımsız ikinci bir kişi üretmez. FD kararları kendi ekranında kalır.
- * Y-8: aktör ne talep eden ne de dosyayı görebilen biriyse satır kapalı döner (sayılamadı, karar / geri çekme yok); sayım ve neden sızmaz.
+ * Yetki kararı transaction içinde kendi politikasıyla doğrulanır. FD kararları kendi ekranında kalır.
+ * Y-8, soru 17: aktör ne talep eden ne de dosyayı (mali talepte müvekkil mali bilgisini de) görebilen biriyse satır kapalı döner (sayılamadı, karar / geri çekme yok); sayım ve neden sızmaz.
  */
 export async function readApprovalAvailability(
   db: Prisma.TransactionClient, requests: Pending[], actorId: string, scope?: CaseViewScopeService,
@@ -64,10 +65,14 @@ export async function readApprovalAvailability(
   const grants = requests.some(isDelegable) ? await currentDelegations(db, tenantId) : [];
   const byRequest = await applicableDelegations(db, requests, grants, scope, people);
   const scoped = isCaseViewScopeEnabled();
-  const access = scoped && scope ? await readApprovalCaseAccess(db, tenantId, requests, scope) : undefined;
+  const access = scoped ? (scope && await readApprovalCaseAccess(db, tenantId, requests, scope))
+    : requests.some(isClientFinanceApproval) ? await readApprovalCaseAccess(db, tenantId, requests, undefined) : undefined;
+  // Soru 51 (B): mali talepte yalnız mali yetki sahibi ve ikinci mali yetkili onaycı sayılır (karar kuralıyla aynı yardımcı).
+  const finance = requests.some(isFinancialApproval) ? await financeApprovers(db, tenantId) : null;
   for (const req of requests) {
+    const financeOnly = finance && isFinancialApproval(req) ? finance : null;
     const hidden = !!access && !(await access.isCaseVisible(actorId, req.id));
-    if (hidden && req.requesterUserId !== actorId) {
+    if ((hidden || (!!access && await access.isFinanceHidden(actorId, req.id))) && req.requesterUserId !== actorId) {
       output.set(req.id, { independentApproverCount: null, canDecide: false, canCancel: false });
       continue;
     }
@@ -76,6 +81,9 @@ export async function readApprovalAvailability(
     const generic = !isDomainOwnedApprovalActionCode(req.actionCode);
     const eligible = new Set<number>();
     let withoutCaseAccess = false; // yeterli ama talebin dosyasını göremeyen onaycı var
+    let withoutFinanceAccess = false; // dosyayı görüyor, müvekkil mali izni eksik (soru 17)
+    let withoutExpenseAccess = false; // dosyayı görüyor, avans düzeltmesinin tutarlarını göremiyor (R06b)
+    let withoutFinanceAuthority = false; // onaycı ama mali yetki sahibi ya da ikinci mali yetkili değil (soru 51)
     let canDecide = false;
     let viaDelegation = false;
     const delegates = new Set(byRequest.get(req.id)?.map(row => row.delegateUserId));
@@ -84,7 +92,7 @@ export async function readApprovalAvailability(
     const targetReadable = !expense || (req.targetType === 'ExpenseRequest' && !!creatorId);
     const excluded = expense && creatorId !== 'system' ? creatorId : undefined;
     const caseMissing = hidden && await access!.isCaseMissing(req.id);
-    const uncountable: ApprovalBlockedReason | undefined = caseMissing && targetReadable ? 'APPROVAL_CASE_NOT_FOUND'
+    const uncountable: ApprovalBlockedReason | undefined = caseMissing && targetReadable && generic ? 'APPROVAL_CASE_NOT_FOUND'
       : !people.proven(req.requesterUserId) ? 'REQUESTER_IDENTITY_UNPROVEN'
       : !targetReadable ? 'EXPENSE_NOT_FOUND'
       : excluded && !people.proven(excluded) ? 'EXPENSE_CREATOR_IDENTITY_UNPROVEN' : undefined;
@@ -95,8 +103,20 @@ export async function readApprovalAvailability(
           : req.actionCode === ActionCode.CLIENT_FINANCIAL_DISCLOSURE_APPROVE ? isDisclosureApproverEligible(user, tenantId)
           : isDirectOfficeApprover(user, tenantId);
         if (!authorized && !delegates.has(user.id)) continue;
+        if (financeOnly && !financeOnly.has(user.id)) {
+          withoutFinanceAuthority = true;
+          continue;
+        }
         if (scoped && !(await access?.isCaseVisible(user.id, req.id))) {
           withoutCaseAccess = true;
+          continue;
+        }
+        if (access && await access.isFinanceHidden(user.id, req.id)) {
+          withoutFinanceAccess = true;
+          continue;
+        }
+        if (await ledgerEffectHiddenFrom(db, scope, req, user.id)) {
+          withoutExpenseAccess = true;
           continue;
         }
         if (user.id === actorId && !authorized) viaDelegation = true;
@@ -104,31 +124,22 @@ export async function readApprovalAvailability(
         if (generic && user.id === actorId) canDecide = true;
       }
     }
-    const noAccess = !!access && !caseMissing && eligible.size === 0 && withoutCaseAccess
-      && !(req.actionCode === ActionCode.CLIENT_PAYOUT_POST && await canDecideOwnPayout(db, req, access));
+    const noAccess = !!access && !caseMissing && eligible.size === 0 && (withoutCaseAccess || withoutFinanceAccess);
+    const secondMissing = financeOnly?.size === 0 ? 'NO_SECOND_FINANCE_APPROVER' as const : undefined;
     const blockedReason = uncountable
+      ?? secondMissing
+      ?? (eligible.size === 0 && withoutExpenseAccess ? 'NO_APPROVER_WITH_EXPENSE_ACCESS' as const : undefined)
+      ?? (eligible.size === 0 && withoutFinanceAccess ? 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' as const : undefined)
       ?? (noAccess ? 'NO_APPROVER_WITH_CASE_ACCESS' as const : undefined)
-      ?? (eligible.size === 0 && req.actionCode !== ActionCode.CLIENT_PAYOUT_POST ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
+      ?? (eligible.size === 0 && withoutFinanceAuthority ? 'NO_FINANCE_AUTHORIZED_APPROVER' as const : undefined)
+      ?? (eligible.size === 0 ? 'NO_INDEPENDENT_APPROVER' as const : undefined);
     output.set(req.id, {
-      independentApproverCount: uncountable || (scoped && !access) ? null : eligible.size,
+      independentApproverCount: uncountable || caseMissing || (scoped && !access) ? null : eligible.size,
       canDecide,
       ...(viaDelegation ? { viaDelegation: true as const } : {}),
       canCancel: generic && actorId === req.requesterUserId,
-      ...(blockedReason && (generic || noAccess) && (access || !scoped) ? { blockedReason } : {}),
+      ...(blockedReason && (generic || noAccess || secondMissing) && (access || !scoped) ? { blockedReason } : {}),
     });
   }
   return output;
-}
-
-/** Ödeme talebinde kanıtlı üst seviye talep eden, dosyayı da görüyorsa kendi talebine karar verebilir (DBIND §5): talep kapalı değildir. */
-async function canDecideOwnPayout(db: Prisma.TransactionClient, req: Pending, access: ApprovalCaseAccess): Promise<boolean> {
-  if (!(await access.isCaseVisible(req.requesterUserId, req.id))) return false;
-  const requester = await db.user.findUnique({
-    where: { id: req.requesterUserId },
-    select: {
-      role: true, isActive: true, tenantId: true, staffMember: { select: { id: true } },
-      lawyer: { select: { tenantId: true, isActive: true, lawyerRank: true, canApproveOfficeActions: true } },
-    },
-  });
-  return !isOfficeWriteDeniedForRole(requester?.role) && isPayoutApprover(requester, req.tenantId);
 }

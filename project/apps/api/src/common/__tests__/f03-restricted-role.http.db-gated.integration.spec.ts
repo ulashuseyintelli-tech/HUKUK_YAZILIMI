@@ -16,15 +16,22 @@ jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('PDF bu
 
 import { randomUUID } from 'node:crypto';
 import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { Prisma, PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import * as ExcelJS from 'exceljs';
 import * as request from 'supertest';
+import { proveTestIdentities } from '../../modules/office-approval/__tests__/synthetic-tckn.fixture';
+import { allowCaseTaskCreate } from '../../../test/case-task-permission';
+import { grantClientFinance } from '../../../test/finance-access';
 import { resolveTestDatabaseUrl } from '../../../test/test-db-env';
 import { F03_PREVIEW_ROUTES, F03_WRITE_ROUTES } from '../f03-write-matrix';
 import { f03DraftDocument, f03PreviewCalls } from './f03-preview-calls';
+import { F03_TEST_REASONED_READS } from './f03-read-rights';
 import { f03TestRole } from './f03-test-role';
 import { moduleGraph, WriteRoute, writeRoutesOf } from './f03-write-routes';
+import { extractPdfText, stripWhitespace } from '../../modules/template-engine/__tests__/pdf-text-extract';
 
 const TEST_DB_URL = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !TEST_DB_URL) throw new Error('F03 kısıtlı rol testi CI ortamında onaylı bir TEST_DATABASE_URL ister.');
@@ -64,26 +71,10 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     return { userId: user.id, lawyerId: card.id, email, token: login.body.token as string };
   }
 
-  /**
-   * Politika 07 bu tabloları sütun sütun verir: DebtorAddress'in FINAL R04 ile gelen altı sütunu listede yoktur ve bu profilde okunamaz;
-   * EstateHeir, Asset ve DebtorCommunication'ın bugünkü bütün sütunları listededir.
-   */
-  const NEW_ADDRESS_COLUMNS = ['serviceEligibility', 'tk21_2Eligibility', 'eligibilityBasis', 'eligibilityDecidedAt', 'eligibilityDecidedById', 'recordedOrigin'];
-  async function narrowAddressRights() {
-    for (const [table, closed] of [['DebtorAddress', NEW_ADDRESS_COLUMNS], ['EstateHeir', []], ['Asset', []], ['DebtorCommunication', []]] as const) {
-      const rows = await db.$queryRaw<{ name: string }[]>`SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table}`;
-      const open = rows.map((row) => row.name).filter((name) => !(closed as readonly string[]).includes(name));
-      expect(open).toHaveLength(rows.length - closed.length);
-      await db.$executeRawUnsafe(`REVOKE SELECT ON public."${table}" FROM "${role}"`);
-      await db.$executeRawUnsafe(`GRANT SELECT (${open.map((name) => `"${name}"`).join(', ')}) ON public."${table}" TO "${role}"`);
-    }
-  }
-
   beforeAll(async () => {
     // Tek kullanımlık test veritabanı: yarıda kalmış bir koşunun şeması varsa temizlenir.
     await db.$executeRawUnsafe('DROP SCHEMA IF EXISTS f03_guard CASCADE');
     await f03.create();
-    await narrowAddressRights();
     Object.assign(process.env, { DATABASE_URL: f03.url, HUKUK_F03_LIMITED_WRITES: '1', HUKUK_INTERACTIVE_ONLY: '1', JWT_SECRET: randomUUID() + randomUUID() });
     restricted = new PrismaClient({ datasources: { db: { url: f03.url } }, log: [{ emit: 'event', level: 'query' }, { emit: 'event', level: 'error' }] });
     restricted.$on('query', (event) => { statements.push(event.query); });
@@ -120,9 +111,14 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     const debtorId = (await db.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu', firstName: 'Sentetik', lastName: 'Borçlu' } })).id;
     await db.caseClient.create({ data: { caseId, clientId } });
     await db.caseDebtor.create({ data: { caseId, debtorId } });
+    await db.due.create({ data: { caseId: caseId, type: 'EXPENSE', amount: 777.43, currency: 'TRY', dueDate: new Date('2026-02-01'), accruesInterest: false } }); // 69-A: alacaksız dosyadan UYAP çıktısı yok
+    await db.claimItem.create({ data: { tenantId, caseId: caseId, itemType: 'EXPENSE', description: 'Sentetik masraf', originalAmount: 777.43, demandedAmount: 777.43, amount: 777.43, currency: 'TRY', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST', dueDate: new Date('2026-02-01') } as never });
     staffId = (await db.staffMember.create({ data: { tenantId, officeId, firstName: 'Sentetik', lastName: 'Personel', staffType: 'SEKRETER' } })).id;
     admin = await person(officeId, 'yonetici', 'ADMIN', 'PARTNER');
     lawyer = await person(officeId, 'avukat', 'USER', 'LAWYER');
+    await allowCaseTaskCreate(db, tenantId, admin.userId);
+    await grantClientFinance(db, tenantId, admin.userId, clientId); // bu dosyada ölçülen, kısıtlı profil ve rol reddidir (soru 17-B, 61-A)
+    await proveTestIdentities(db, tenantId, [admin.userId, lawyer.userId]); // kontrol kararı iki kanıtlı kişi ister (R06 / S34)
   });
 
   afterAll(async () => {
@@ -134,6 +130,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.taskHistoryEvent.deleteMany(own);
       await db.auditLog.deleteMany(own);
       await db.task.deleteMany(own);
+      await db.permissionGrant.deleteMany(own);
       await db.calendarEvent.deleteMany(own);
       await db.reportingLine.deleteMany(own);
       await db.errorLog.deleteMany(own);
@@ -213,6 +210,16 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     'PUT /office/poa-expiry-settings': () => ({ path: '/office/poa-expiry-settings', body: { poaExpiryThresholdDays: 20 }, status: 200 }),
     'PATCH /office-contact/office': () => ({ path: '/office-contact/office', body: { phone: '3120000000' }, status: 200 }),
     'PATCH /office-contact/staff/:id': () => ({ path: `/office-contact/staff/${staffId}`, body: { phone: '3120000001' }, status: 200 }),
+
+    // Politikada bekleyen ek hak yalnız bu iki satır için kurulur ve hemen geri alınır; öteki satırlar politikanın kendi haklarıyla ölçülür.
+    ...Object.fromEntries([['', { effect: 'ALLOW' }], ['/revoke', {}]].map(([suffixPath, extra]) => [`POST /office/view-all-permissions${suffixPath}`, async () => {
+      await db.permissionGrant.create({ data: { tenantId, subjectUserId: lawyer.userId, permissionKey: 'office.case_tasks.create', effect: 'ALLOW', scope: 'GLOBAL' } });
+      await f03.grantPending();
+      return {
+        path: `/office/view-all-permissions${suffixPath}`, status: 201, after: f03.revokePending,
+        body: { personType: 'lawyer', personId: lawyer.lawyerId, key: 'office.case_tasks.create', ...(extra as object) },
+      };
+    }])),
 
     'POST /reporting-lines/assign': () => ({ path: '/reporting-lines/assign', body: { actorUserId: lawyer.userId, managerUserId: admin.userId }, status: 201 }),
     'POST /reporting-lines/end': async () => {
@@ -333,7 +340,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     // Mahsup önizlemesi yalnız dağıtım kararı onaylı masrafta sonuna kadar çalışır (F07 K8).
     const expense = await db.expenseRequest.create({ data: { tenantId, caseId, clientId, totalAmount: 100, createdById: admin.userId, expenseApprovalStatus: 'APPROVED' } });
     const costPackage = await db.costPackage.create({ data: { tenantId, code, name: 'Sentetik paket' } });
-    const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'TAKIP_TALEBI', templateContent: 'Sayın {{ad}}' } });
+    const template = await db.documentTemplate.create({ data: { code, name: 'Sentetik', title: 'Sentetik', category: 'HACIZ_MUZEKKERESI', templateContent: 'Sayın {{ad}}' } });
     // İşleyici okuma reddiyle yarıda kalırsa yazmadığı ölçülmüş olmaz: rol bu test boyunca her tabloyu OKUYABİLİR.
     await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
     try {
@@ -352,6 +359,16 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       await db.documentTemplate.delete({ where: { id: template.id } });
       await db.costPackage.delete({ where: { id: costPackage.id } });
       await db.expenseRequest.delete({ where: { id: expense.id } });
+    }
+  });
+
+  it('soru 6-A: faiz isteyen takip talebi taslağı kısıtlı profilde de üretilmez; yazma ve rol reddi yok', async () => {
+    const body = { ...f03DraftDocument, interestInfo: { type: 'YASAL', rate: 24, description: 'Yasal faiz', variableRate: true } };
+    for (const path of ['', '/preview', '/download', '/pdf', '/word', '/udf', '/xml']) {
+      await sent();
+      const response = await call('POST', `/template-engine/takip-talebi${path}`, body);
+      expect({ path, status: response.status, code: response.body.code, ...await sent() })
+        .toEqual({ path, status: 400, code: 'FAIZ_ORANI_DOGRULANMADI', writes: [], refusals: [] });
     }
   });
 
@@ -384,6 +401,26 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
 
   // Karar 5: rolün dosya satırına hakkı yoktur; sırayı dosyayı değiştirenlerle ortak danışma kilidi kurar. Yarış:
   // `task-case-order-f03-restricted-role` testi.
+  // R06 / EK-E22: dosya görünüm kapsamı ayarı bu testte AÇIK DEĞİLDİR; kısıtlı kullanımda erişim yine de aranır.
+  it('kapsam ayarı kapalıyken de erişilemeyen dosyaya görev açılamaz ve bağlanamaz: var olmayan dosyayla aynı 400; dosya bağı gelince açılır', async () => {
+    expect(process.env.OFFICE_CASE_VIEW_SCOPE_ENABLED).toBeUndefined();
+    const hidden = await db.case.create({ data: { tenantId, fileNumber: `F03-E22-${suffix}`, type: 'GENERAL_EXECUTION' } });
+    const create = (own: string) => call('POST', '/tasks', { title: 'Sentetik kapsam denemesi', caseId: own });
+    const free = await call('POST', '/tasks', { title: 'Sentetik dosyasız görev' });
+    expect(free.status).toBe(201);
+    await sent();
+    const missing = await create('yok-boyle-dosya');
+    expect(missing.status).toBe(400);
+    for (const response of [await create(hidden.id), await call('PUT', `/tasks/${free.body.id}`, { caseId: hidden.id })]) {
+      expect([response.status, response.body.message]).toEqual([400, missing.body.message]);
+    }
+    expect((await sent()).writes).toEqual([]);
+    expect(await db.task.count({ where: { tenantId, title: 'Sentetik kapsam denemesi' } })).toBe(0);
+    expect((await db.task.findUniqueOrThrow({ where: { id: free.body.id } })).caseId).toBeNull();
+    await db.caseLawyer.create({ data: { caseId: hidden.id, lawyerId: admin.lawyerId } });
+    expect((await create(hidden.id)).status).toBe(201);
+  });
+
   it('dosyaya bağlı görev açılır ve durumu değişir: rol reddi yok, dosyaya yazma yok', async () => {
     await sent();
     const created = await call('POST', '/tasks', { title: 'Sentetik bağlı görev', caseId });
@@ -424,9 +461,139 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
     }
     expect(measured).toEqual({
       '/cases': 200, '/cases/:caseId': 200, '/cases/:caseId/debtors': 200, '/debtors/case/:caseId': 200, '/debtors': 200, '/debtors/:id': 200,
-      // KISITLI PROFİLDE KAPALI: son tebligat sonucu `ServiceHistory`den gelir; politika bu tabloyu vermez.
-      '/debtors/:id/addresses': { status: 403, code: 'F03_ROLE_DENIED', denied: ['ServiceHistory'] },
+      // KISITLI PROFİLDE KAPALI (R06b S26): veritabanına gidilmeden, uygulama kapısında durur.
+      '/debtors/:id/addresses': { status: 403, code: 'F03_SECTION_CLOSED', denied: [] },
     });
+  });
+
+  /**
+   * R06b S26 — kapalılık veritabanı hakkına dayanmaz. Rol bu testte her tabloyu OKUYABİLİR ve portal oturumu geçerlidir: tam profilde
+   * bölümler çalışır, kısıtlı profilde aynı istekler işleyiciye ve veritabanına ulaşmadan aynı nötr 403'ü alır.
+   */
+  it('portal ve borçlu adres listeleri rol fazla yetkiliyken ve oturum açıkken de kapalıdır; tam profilde çalışır', async () => {
+    const link = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const portalUser = await db.clientPortalUser.create({ data: { clientId, email: `portal-${suffix}@example.test`, passwordHash: 'sentetik' } });
+    const session = new JwtService({ secret: process.env.JWT_SECRET }).sign({ sub: portalUser.id, clientId, tenantId, type: 'portal', tokenVersion: 0 });
+    const portalPaths = ['/portal/cases', `/portal/cases/${caseId}`, '/portal/financial-disclosures', '/portal/poas', '/portal/notifications', '/portal/documents', '/portal/messages'];
+    const officePaths = [
+      '/portal/admin/documents/pending', '/portal/admin/messages/clients', `/debtors/${link.debtorId}/addresses`, `/debtors/${link.debtorId}/addresses/sorted`,
+      `/debtors/${link.debtorId}/deleted-addresses`, `/debtors/${link.debtorId}/notification-chain`, `/address-discovery/cross-file/${link.debtorId}/addresses`, '/debtors/olmayan-borclu/addresses',
+    ];
+    const requests = [...portalPaths.map((path) => [path, session] as const), ...officePaths.map((path) => [path, admin.token] as const)];
+    const read = async () => {
+      const answers: Array<[string, number, string | undefined]> = [];
+      for (const [path, token] of requests) {
+        const response = await call('GET', path, {}, token);
+        answers.push([path, response.status, response.body?.code]);
+      }
+      return answers;
+    };
+    await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
+    try {
+      boundary.limited = false;
+      const full = await read();
+      expect(full.filter(([, status]) => status === 403 || status === 401)).toEqual([]);
+      expect(full.filter(([path, status]) => status !== 200 && path !== '/debtors/olmayan-borclu/addresses')).toEqual([]);
+      boundary.limited = true;
+      await sent();
+      expect(await read()).toEqual(requests.map(([path]) => [path, 403, 'F03_SECTION_CLOSED']));
+      // Portal uçları hiçbir portal kaydı okumaz.
+      expect(statements.filter((statement) => /"(ClientPortalUser|PortalDocument|PortalMessage|DebtorAddress)"/.test(statement))).toEqual([]);
+    } finally {
+      boundary.limited = true;
+      await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
+      await db.clientPortalUser.delete({ where: { id: portalUser.id } });
+      await sent();
+    }
+  });
+
+  // R06b S26: kapalı adres listesinin verdiği bilgi toplu listeden, dışa aktarmadan ya da şehir süzgecinden alınamaz.
+  it('toplu borçlu listesi ve dışa aktarması kısıtlı profilde adres taşımaz; şehir süzgeci kapalıdır; tam profilde değişmez', async () => {
+    const street = `Sentetik Kapalı Sokak ${suffix}`;
+    const heirStreet = `Sentetik Mirasçı Sokağı ${suffix}`;
+    const debtor = await db.debtor.create({
+      data: {
+        tenantId, type: 'ESTATE', name: 'Sentetik Tereke', deceasedName: 'Sentetik Tereke', addresses: { primary: street },
+        debtorAddresses: { create: { type: 'DECLARED', source: 'USER_INPUT', street, fullText: street, city: 'Şehirsentetik', isPrimary: true } },
+        estateHeirs: { create: { name: 'Sentetik Mirasçı', address: heirStreet, city: 'Mirasşehir', district: 'Mirasilçe' } },
+      },
+      include: { debtorAddresses: true },
+    });
+    await db.caseDebtor.create({ data: { caseId, debtorId: debtor.id, selectedAddressId: debtor.debtorAddresses[0].id } });
+    const city = `city=${encodeURIComponent('Şehirsentetik')}`;
+    const file = async (kind: 'excel' | 'pdf', query = '') => {
+      const response = await request(app.getHttpServer()).get(`/api/export-import/debtors/${kind}${query}`).set('Authorization', `Bearer ${admin.token}`)
+        .buffer(true).parse((res, done) => { const parts: Buffer[] = []; res.on('data', (part: Buffer) => parts.push(part)); res.on('end', () => done(null, Buffer.concat(parts))); });
+      if (response.status !== 200) return { status: response.status, code: JSON.parse(response.body.toString()).code };
+      if (kind === 'pdf') return { status: 200, text: stripWhitespace(extractPdfText(response.body).text) };
+      const book = new ExcelJS.Workbook();
+      await book.xlsx.load(response.body);
+      return { status: 200, text: stripWhitespace(JSON.stringify(book.worksheets[0].getSheetValues())) };
+    };
+    const list = async () => {
+      const response = await call('GET', '/debtors?limit=500');
+      return { status: response.status, text: JSON.stringify(response.body), row: response.body.data.find((row: any) => row.id === debtor.id) };
+    };
+    try {
+      const closed = await list();
+      expect(closed.status).toBe(200);
+      expect(closed.text).not.toMatch(/Sentetik Kapalı Sokak|Şehirsentetik|Mirasçı Sokağı|Mirasşehir|Mirasilçe|"debtorAddresses"|"defaultAddressId"/);
+      expect(closed.row).toMatchObject({ name: 'Sentetik Tereke', estateHeirs: [{ name: 'Sentetik Mirasçı' }], _count: { caseDebtors: 1 } });
+      expect(closed.row.missingFields).not.toContain('address'); // adres var; yalnız içeriği kapalı
+      for (const kind of ['excel', 'pdf'] as const) {
+        const answer = await file(kind);
+        expect({ kind, status: answer.status, listed: answer.text?.includes('SentetikTereke'), city: answer.text?.includes('Şehirsentetik') }).toEqual({ kind, status: 200, listed: true, city: false });
+        expect(await file(kind, `?${city}`)).toEqual({ status: 403, code: 'F03_SECTION_CLOSED' });
+      }
+      const cases = await call('GET', '/cases');
+      expect([cases.status, JSON.stringify(cases.body).includes('Sentetik Tereke')]).toEqual([200, true]);
+      expect(JSON.stringify(cases.body)).not.toMatch(/Sentetik Kapalı Sokak|Şehirsentetik/);
+      const filtered = await call('GET', `/debtors?${city}`);
+      expect([filtered.status, filtered.body.code]).toEqual([403, 'F03_SECTION_CLOSED']);
+
+      await db.$executeRawUnsafe(`GRANT pg_read_all_data TO "${role}" WITH INHERIT TRUE`);
+      boundary.limited = false;
+      const open = await list();
+      expect(open.row.debtorAddresses).toMatchObject([{ street, city: 'Şehirsentetik' }]);
+      const openCases = JSON.stringify((await call('GET', '/cases')).body);
+      expect([openCases.includes(`"street":"${street}"`), openCases.includes(`"address":"${street}"`)]).toEqual([true, true]);
+      expect(open.row.estateHeirs).toMatchObject([{ address: heirStreet }]);
+      expect((await call('GET', `/debtors?${city}`)).body.data).toHaveLength(1);
+      expect((await file('excel', `?${city}`)).text).toContain('Şehirsentetik');
+    } finally {
+      boundary.limited = true;
+      await db.$executeRawUnsafe(`REVOKE pg_read_all_data FROM "${role}"`);
+      await db.caseDebtor.deleteMany({ where: { debtorId: debtor.id } });
+      await db.debtor.delete({ where: { id: debtor.id } });
+      await sent();
+    }
+  });
+
+  // R06b EK-M8: sekiz tabloda toplu okuma yoktur; verilen her alan borçlu ekranı için tek tek zorunludur.
+  it('test rolü altı tabloyu hiç okuyamaz; kalan iki tabloda her alan kapatıldığında borçlu ayrıntısı 403 olur', async () => {
+    const reads = async (table: string, right: string) => {
+      const [{ allowed }] = await db.$queryRawUnsafe<Array<{ allowed: boolean }>>(`SELECT ${right}('${role}', '"${table}"', 'SELECT') AS allowed`);
+      return allowed;
+    };
+    const { debtorId } = await db.caseDebtor.findFirstOrThrow({ where: { caseId } });
+    const status = async () => (await call('GET', `/debtors/${debtorId}`)).status;
+    expect(await status()).toBe(200);
+    const unnecessary: string[] = [];
+    for (const [table, fields] of Object.entries(F03_TEST_REASONED_READS)) {
+      // Tablo düzeyinde hak yok: sonradan eklenen sütun kendiliğinden okunur olmaz.
+      expect([table, await reads(table, 'has_table_privilege'), await reads(table, 'has_any_column_privilege')]).toEqual([table, false, Object.keys(fields).length > 0]);
+      for (const field of Object.keys(fields)) {
+        await db.$executeRawUnsafe(`REVOKE SELECT ("${field}") ON public."${table}" FROM "${role}"`);
+        try {
+          if ((await status()) !== 403) unnecessary.push(`${table}.${field}`);
+        } finally {
+          await db.$executeRawUnsafe(`GRANT SELECT ("${field}") ON public."${table}" TO "${role}"`);
+        }
+      }
+    }
+    expect(unnecessary).toEqual([]);
+    expect(await status()).toBe(200);
+    await sent();
   });
 
   describe('rolün kendi reddi (42501)', () => {
@@ -450,6 +617,22 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         for (const path of [`/cases/${caseId}/balance/ownership`, '/client-statements/review/affected']) {
           const response = await call('GET', path);
           expect({ path, status: response.status, code: response.body.code, refusals: (await sent()).refusals }).toEqual({ path, status: 403, code: 'F03_READ_ONLY', refusals: [] });
+        }
+        // Ortak dosya (R06b S41): sahip tablosu okunmadan toplam yerine neden döner.
+        const other = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', firstName: 'Synthetic', lastName: 'Ortak' } });
+        const link = await db.caseClient.create({ data: { caseId, clientId: other.id, role: 'ORTAK_ALACAKLI' } });
+        await grantClientFinance(db, tenantId, admin.userId, other.id);
+        try {
+          const shared = await call('GET', `/cases/${caseId}/balance?clientId=${other.id}`);
+          expect({ status: shared.status, body: shared.body, refusals: (await sent()).refusals }).toEqual({
+            status: 200, refusals: [],
+            body: expect.objectContaining({ balance: null, recentLedger: [], balanceNotice: expect.any(String), advanceShared: { registered: null, available: null, reason: expect.any(String) } }),
+          });
+          const ledger = await call('GET', `/cases/${caseId}/balance/ledger`);
+          expect({ status: ledger.status, code: ledger.body.code, refusals: (await sent()).refusals }).toEqual({ status: 403, code: 'ADVANCE_SHARED_CASE', refusals: [] });
+        } finally {
+          await db.caseClient.delete({ where: { id: link.id } });
+          await db.client.delete({ where: { id: other.id } });
         }
         // Müvekkiller sayfası bağlantı için sorar: liste bu profilde kapalıdır; cevap reddedilen tablo okumadan "hayır"dır.
         const access = await call('GET', '/client-statements/review/access');
@@ -499,9 +682,9 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
           denied[path] = response.status === 200 && !tables.length ? 200 : [response.status, ...new Set(tables)];
           bodies[path] = response.body?.data ?? response.body;
         }
-        // Adres listesi bu profilde önceden de kapalıdır: tebligat geçmişi belgeli okuma listesinde yoktur.
+        // Adres listesi bu profilde uygulama kapısıyla kapalıdır (R06b S26); veritabanına gidilmez.
         expect(denied).toEqual({
-          '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403, 'table ServiceHistory'], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
+          '/debtors': 200, '/debtors/:debtorId': 200, '/debtors/:debtorId/addresses': [403], '/debtors/case/:caseId': 200, '/debtors/case/:caseId/:linkId': 200,
           '/cases/:caseId/debtors': 200, '/cases/:caseId': 200, '/tebligat/case/:caseId': 200, '/tebligat/case-debtor/:linkId': 200,
           '/template-engine/takip-talebi/case/:caseId': 200, '/uyap/xml/case/:caseId': 200,
         });
@@ -509,7 +692,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
         expect(bodies['/debtors/:debtorId'].debtorAddresses.find((row: any) => row.id === address.id)).toMatchObject({ street: 'Sentetik Sokak 1', serviceEligibility: 'UNAVAILABLE', tk21_2Eligibility: 'UNAVAILABLE' });
         expect(bodies['/debtors/case/:caseId/:linkId'].selectedAddressWarning).toContain('okunamıyor');
         expect(bodies['/uyap/xml/case/:caseId'].addressWarnings.join()).toContain('okunamıyor');
-        for (const path of [`/addresses/${address.id}/changes`, `/debtors/${link.debtorId}/deleted-addresses`]) {
+        for (const path of [`/addresses/${address.id}/changes`]) {
           const response = await call('GET', path);
           expect({ path, status: response.status, body: response.body }).toEqual({ path, status: 403, body: ROLE_REFUSED });
           expect((await sent()).refusals.join()).toContain('permission denied for table DebtorAddress'); // adresin kendisi ya da geçmişi
@@ -526,7 +709,7 @@ describeDb('F03 kısıtlı profil — belgeli haklarla kurulmuş gerçek rol', (
       '/icrabot/v28/rules/packs',
     ])('%s rol reddini boş sonuç gibi göstermez: 403', async (path) => {
       // Yeni dosya: önizleme testi okuma haklarını genişletirken önbelleğe alınan dosya olguları reddi örtmesin.
-      const own = await db.case.create({ data: { tenantId, fileNumber: `F03-RET-${randomUUID()}`, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST' } });
+      const own = await db.case.create({ data: { tenantId, fileNumber: `F03-RET-${randomUUID()}`, clientId, type: 'GENERAL_EXECUTION', caseStatus: 'DERDEST' } });
       await sent();
       const response = await call('GET', path.replace(':caseId', own.id));
       expect({ status: response.status, body: response.body }).toEqual({ status: 403, body: ROLE_REFUSED });

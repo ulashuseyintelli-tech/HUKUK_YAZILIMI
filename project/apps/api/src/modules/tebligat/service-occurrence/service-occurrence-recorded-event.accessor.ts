@@ -14,6 +14,9 @@
  */
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../../prisma/prisma.service";
+import { withheldTermOf } from "../../debtor/service-term";
+import { TO_DEBTOR_TYPES } from "../../debtor/tebligat-debtor-link";
+import { KEP_ARRIVED, TK_32_UNDECLARED } from "../../legal-deadline/service-occurrence-deadline-rule";
 import { ServiceOccurrenceRecordedEventNotFoundError } from "./service-occurrence-recorded-event.errors";
 
 /**
@@ -116,5 +119,20 @@ export class ServiceOccurrenceRecordedEventAccessor {
       occurredOn,
       recordedAt,
     };
+  }
+
+  /**
+   * Süre bu olgudan hesaplanamaz: muhtara bırakıldı ama rejimi yazılmadı, usulsüz tebliğde beyan günü yok (R06b S21 K7, R06g soru 57), evrak KEP'le gitti ya da
+   * evrakın süresi ekranda da incelemede (withheldTermOf, soru 71). Takibi başlatmayan evrakta (89 ihbarnamesi, kıymet takdiri, satış ilanı)
+   * itiraz süresi yoktur; ekran gibi kayıt da süre taşımaz. Neden sonradan kalkarsa süreyi o değişikliğin kendi işlemi yazar.
+   */
+  async awaitsRegimeReview(tenantId: string, serviceOccurrenceId: string): Promise<boolean> {
+    const occurrence = await this.prisma.serviceOccurrence.findFirst({
+      where: { id: serviceOccurrenceId, tenantId, sourceCode: { in: ["MUHTARLIGA_BIRAKILDI", TK_32_UNDECLARED, KEP_ARRIVED] }, serviceRegimeCode: null, serviceDateRole: null },
+      select: { id: true },
+    });
+    if (occurrence) return true;
+    const tebligat = await this.prisma.tebligat.findFirst({ where: { tenantId, serviceOccurrences: { some: { id: serviceOccurrenceId } } } });
+    return !!tebligat && (!TO_DEBTOR_TYPES.includes(tebligat.tebligatType) || !!(await withheldTermOf(this.prisma, tenantId, tebligat)));
   }
 }

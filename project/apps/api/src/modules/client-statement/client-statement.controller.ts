@@ -6,7 +6,7 @@ import { ClientStatementStatus } from '@prisma/client';
 import { ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
 import { ClientStatementService } from './client-statement.service';
 import { ClientStatementReviewService } from './client-statement-review.service';
-import { ClientStatementMonthlyDeliveryService } from './client-statement-monthly-delivery.service';
+import { ClientStatementMonthlyDeliveryService, tallyMonthlyTargets } from './client-statement-monthly-delivery.service';
 import { OfficeApprovalService } from '../office-approval/office-approval.service';
 import { decideManualSchedulerRun, SCHEDULER_MANUAL_RUN_REASON } from '../scheduler/scheduler-manual-run-policy';
 import {
@@ -18,8 +18,9 @@ import {
 import { CaseViewScoped, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
 import { assertStatementExpensesVisible } from '../client-settlement/expense-visibility';
-import { isExpenseViewScopeEnabled } from '../expense-request/expense-view-scope';
 import { PrismaService } from '../../prisma/prisma.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
+import { assertClientFinanceVisible, financeClientIds, isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
 
 interface AuthRequest extends Request {
   user: { id: string; tenantId: string; role: string };
@@ -62,16 +63,20 @@ export class ClientStatementController {
   private async assertStatementVisible(req: AuthRequest, record: { caseId: string | null; clientId: string }): Promise<void> {
     const viewScope = requireCaseViewScope(this.caseViewScope);
     if (viewScope && record.caseId) {
-      if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) throw new NotFoundException('Ekstre bulunamadı');
+      if (!(await viewScope.isCaseVisible(req.user.tenantId, req.user.id, record.caseId))) {
+        // Soru 17 (B): uç kapısı olmayan ekstreye izni eksik kişide 403 verir; kapsam dışı ekstre de aynı yanıtı alır.
+        await viewScope.assertOfficeFinanceVisible(req.user.tenantId, req.user.id);
+        throw new NotFoundException('Ekstre bulunamadı');
+      }
     } else if (viewScope) {
       await viewScope.assertAllClientCasesVisible(req.user.tenantId, req.user.id, record.clientId);
     }
     await this.assertExpensesVisible(req, record.caseId ? { caseId: record.caseId } : { clientId: record.clientId });
   }
 
-  /** Kendi kimliğiyle yazılan ekstre: iki bayrak da kapalıyken ek sorgu yok; var olmayan ekstreyi servis aynı 404 ile karşılar. */
+  /** Kendi kimliğiyle yazılan ekstre: görünürlük yazmadan önce aranır; var olmayan ekstreyi servis aynı 404 ile karşılar. */
   private async assertStatementWritable(req: AuthRequest, id: string): Promise<void> {
-    if (requireCaseViewScope(this.caseViewScope) || isExpenseViewScopeEnabled()) await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
+    await this.assertStatementVisible(req, await this.service.findOne(req.user.tenantId, id));
   }
 
   /**
@@ -86,11 +91,20 @@ export class ClientStatementController {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     // KAPSAM aktörün tenant'ından TÜRETİLİR — istekten DEĞİL. Boş scope (tüm tenant) ASLA geçmez.
     const result = await this.monthlyDelivery.runMonthlyDelivery(new Date(), { tenantId: req.user.tenantId });
-    return { record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId, result };
+    // Soru 17 (B): koşu büronun işidir ve izinle daralmaz; müvekkil satırları yalnız izinli müvekkilde kişiye döner.
+    const ids = await financeClientIds(this.prisma, req.user.tenantId, req.user.id);
+    const targets = result.targets.filter((target) => ids.includes(target.clientId));
+    // Sayaçlar da dönen satırlardandır: büro toplamı, gizli müvekkilin gönderimini fark olarak verirdi.
+    const partial = {
+      ...tallyMonthlyTargets(targets), scanned: new Set(targets.map((target) => target.clientId)).size, targets,
+      ...(targets.length !== result.targets.length || await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id, { office: true }) ? { incomplete: true } : {}),
+    };
+    return { record: 'CLIENT_STATEMENT_MONTHLY_DELIVERY_MANUAL_RUN', tenantId: req.user.tenantId, result: { ...result, ...partial } };
   }
 
   /** Existing monthly execution authority, further bounded to a persisted delivery and canonical Client relation. */
   @Post(':id/monthly-delivery/retry')
+  @ClientFinanceScoped('clientStatement', 'id')
   async retryMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     await this.assertStatementWritable(req, id);
@@ -102,6 +116,7 @@ export class ClientStatementController {
    * Yetki ve müvekkil kapsamı "güvenli tekrar" ile AYNI. Gövde okunmaz: alıcı daima müvekkilin kayıtlı adresidir.
    */
   @Post(':id/monthly-delivery/reopen')
+  @ClientFinanceScoped('clientStatement', 'id')
   async reopenMonthlyDelivery(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.assertCanRunManualDelivery(req.user.id, req.user.tenantId, req.user.role);
     await this.assertStatementWritable(req, id);
@@ -155,6 +170,7 @@ export class ClientStatementController {
 
   /** Supersede (eskisi SUPERSEDED + yeni ACTIVE) — POST /client-statements/:id/supersede */
   @Post(':id/supersede')
+  @ClientFinanceScoped('clientStatement', 'id')
   async supersede(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -166,6 +182,7 @@ export class ClientStatementController {
 
   /** Void (ACTIVE → VOID) — POST /client-statements/:id/void */
   @Post(':id/void')
+  @ClientFinanceScoped('clientStatement', 'id')
   async void(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -177,6 +194,7 @@ export class ClientStatementController {
 
   /** Dosya bazlı liste (default ACTIVE) — GET /client-statements/case/:caseId?status= */
   @Get('case/:caseId')
+  @ClientFinanceScoped('case', 'caseId') // Soru 17 (B): izin satırlardan önce sorulur; boş liste "kayıt yok" demez
   @CaseViewScoped() // F02 P3 tarama S3: dosya görünüm kapsamı (bayrak açıkken)
   async listByCase(
     @Req() req: AuthRequest,
@@ -211,6 +229,8 @@ export class ClientStatementController {
   @Get('review/affected')
   async listAffected(@Req() req: AuthRequest, @Query('clientId') clientId?: string) {
     if (!this.review) throw new Error('ClientStatementReviewService yapılandırılmamış');
+    // Soru 17 (B): müvekkile daraltan istek, gizli ekstrenin varlığını `incomplete` ile açmaz.
+    if (clientId) await assertClientFinanceVisible(this.prisma, req.user.tenantId, req.user.id, { clientIds: [clientId] });
     const found = await this.review.list(req.user.tenantId, req.user.id, clientId);
     const items: typeof found = [];
     for (const item of found) {
@@ -222,7 +242,10 @@ export class ClientStatementController {
         if (!(error instanceof ForbiddenException) && !(error instanceof NotFoundException)) throw error;
       }
     }
-    return { items, incomplete: items.length !== found.length };
+    // Soru 17 (B): eksiklik mali izinden sorulur, gizli ekstrenin bulunup bulunmadığından değil; süzme onun varlığını açmaz.
+    const financeHidden = await isClientFinanceHidden(this.prisma, req.user.tenantId, req.user.id,
+      clientId ? { cases: { OR: [{ clientId }, { caseClients: { some: { clientId } } }] } } : { office: true });
+    return { items, incomplete: financeHidden || items.length !== found.length };
   }
 
   /** K3-A — bu kullanıcı etkilenen ekstre listesini görebilir mi (yalnız görünürlük; yetkiyi liste ucu uygular) — GET /client-statements/review/access */
@@ -234,6 +257,7 @@ export class ClientStatementController {
 
   /** Detay + satırlar — GET /client-statements/:id */
   @Get(':id')
+  @ClientFinanceScoped('clientStatement', 'id')
   async findOne(@Req() req: AuthRequest, @Param('id') id: string) {
     const record = await this.service.findOne(req.user.tenantId, id);
     await this.assertStatementVisible(req, record);

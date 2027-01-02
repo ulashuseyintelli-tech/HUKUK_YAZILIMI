@@ -1,11 +1,21 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AccountingJournalReversalService } from '../accounting-journal-reversal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const D = (value: string | number) => new Prisma.Decimal(value);
 const PARTNER = { id: 'user-1', lawyer: { lawyerRank: 'PARTNER' }, staffMember: null };
 const MANAGER = { id: 'user-1', lawyer: null, staffMember: { staffType: 'MANAGER' } };
 const PLAIN_LAWYER = { id: 'user-1', lawyer: { lawyerRank: 'LAWYER' }, staffMember: null };
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
 
 function originalJournalEntry(overrides: any = {}) {
   return {
@@ -66,15 +76,29 @@ function originalJournalEntry(overrides: any = {}) {
 }
 
 function buildDb(opts: any = {}) {
+  const user = { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) };
   const tx: any = {
+    user, $queryRaw: financeDb.$queryRaw, // rütbe, işlem içinde satırlar kilitlenip yeniden okunur
     accountingJournalEntry: {
-      findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()),
+      findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
+        const original = 'original' in opts ? opts.original : originalJournalEntry();
+        return !where.sourceType || original?.sourceType === where.sourceType ? original : null;
+      }),
     },
   };
   const prisma: any = {
-    user: { findFirst: jest.fn().mockResolvedValue('user' in opts ? opts.user : PARTNER) },
+    user,
+    ...financeDb,
+    // Kaydın dosya ve müvekkilleri işlemden önce, mali izin denetimi için okunur.
+    accountingJournalEntry: { findFirst: jest.fn().mockResolvedValue('original' in opts ? opts.original : originalJournalEntry()) },
     $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
   };
+  // Giriş kapısı ve işlem içindeki yeniden okuma aynı izni arar: yalnız `user-1`, yalnız `client-1`.
+  for (const target of [tx, prisma]) {
+    target.$executeRaw = jest.fn().mockResolvedValue(1);
+    withFakeFinance(target, { tenantId: 'tenant-1', views: { 'user-1': ['client-1'] } }, [{ id: 'case-1', tenantId: 'tenant-1', clientId: 'client-1' }]);
+    target.accountingJournalEntry = tx.accountingJournalEntry;
+  }
   const audit: any = {
     logInTransaction: opts.auditReject
       ? jest.fn().mockRejectedValue(opts.auditReject)
@@ -110,6 +134,17 @@ const INPUT = {
 };
 
 describe('AccountingJournalReversalService', () => {
+  // Owner kararı 27.12.2026 (soru 80): masraf ödemesi yalnız belge ve ikinci kişi onayıyla düzeltilir; genel uç yan yol olamaz.
+  it('refuses an expense payment entry and writes neither journal nor audit', async () => {
+    const db = buildDb({ original: originalJournalEntry({ sourceType: 'EXPENSE_PAYMENT', sourceId: 'expense-payment-1' }) });
+
+    await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT))
+      .rejects.toMatchObject({ status: 409, response: { code: 'ACCOUNTING_JOURNAL_REVERSAL_EXPENSE_PAYMENT' } });
+
+    expect(db.writer.write).not.toHaveBeenCalled();
+    expect(db.audit.logInTransaction).not.toHaveBeenCalled();
+  });
+
   it('creates a tenant-scoped generic reversal draft and audits in the same transaction', async () => {
     const db = buildDb();
 
@@ -196,6 +231,7 @@ describe('AccountingJournalReversalService', () => {
     const db = buildDb({ user: PLAIN_LAWYER });
 
     await expect(svc(db).reverseEntry('tenant-1', 'user-1', 'journal-original-1', INPUT)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(db.prisma.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(db.tx.accountingJournalEntry.findFirst).not.toHaveBeenCalled();
     expect(db.writer.write).not.toHaveBeenCalled();
     expect(db.audit.logInTransaction).not.toHaveBeenCalled();

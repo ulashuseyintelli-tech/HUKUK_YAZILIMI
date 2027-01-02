@@ -7,6 +7,9 @@ import { ActionCode } from '../../policy-engine/types/action-code.enum';
 import { OfficeApprovalModule } from '../office-approval.module';
 import { OfficeApprovalShadowService } from '../office-approval-shadow.service';
 import { OfficeApprovalService } from '../office-approval.service';
+import { syntheticTckn } from './synthetic-tckn.fixture';
+import { ClientFinancialDisclosureWriterService } from '../../client-financial-disclosure/client-financial-disclosure-writer.service';
+import { appointFinanceManager, appointSecondFinanceApprover, grantClientFinance } from '../../../../test/finance-access';
 
 const dbUrl = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !dbUrl) throw new Error('Office approval availability requires TEST_DATABASE_URL in CI.');
@@ -38,9 +41,18 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
   afterAll(async () => {
     await app?.close();
     const where = { tenantId: { in: tenants } };
+    await db.permissionGrant.deleteMany({ where });
     await db.officeApprovalRequest.deleteMany({ where });
     await db.auditLog.deleteMany({ where });
     await db.expenseRequest.deleteMany({ where });
+    await db.clientFinancialDisclosureLine.deleteMany({ where });
+    await db.clientFinancialDisclosure.updateMany({ where, data: { currentVersionId: null } });
+    await db.clientFinancialDisclosureVersion.deleteMany({ where });
+    await db.clientFinancialDisclosure.deleteMany({ where });
+    await db.collectionDispositionLine.deleteMany({ where: { disposition: where } });
+    await db.collectionDisposition.deleteMany({ where });
+    await db.collection.deleteMany({ where });
+    await db.caseClient.deleteMany({ where: { case: where } });
     await db.case.deleteMany({ where });
     await db.client.deleteMany({ where });
     await db.lawyer.deleteMany({ where });
@@ -71,7 +83,12 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
       tenantId, requesterUserId: requester, actionCode: 'CHANGE_STATUS', targetType: 'LegalCase',
       targetRef: target.id, savedIntent: { status: 'HITAM' }, idempotencyKey: randomUUID(),
     };
-    return { tenantId, requester, account, request };
+    /** Soru 51-B: onaycı sayılmayan ayrı bir kişi mali yetki sahibi, `second` ikinci mali yetkilidir. */
+    const authorize = async (second: string) => {
+      await appointFinanceManager(db, tenantId, await account(syntheticTckn(9), 'LAWYER'));
+      await appointSecondFinanceApprover(db, tenantId, second);
+    };
+    return { tenantId, requester, account, request, authorize };
   }
 
   it('yetkisiz kutu 403, yetkili boş kutu 200; sıfır onaycı talebi kapatmaz, sahibi okuyup geri çeker', async () => {
@@ -174,10 +191,12 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
   });
 
   it('masraf üreticisinin kimliği çözülemezse sayı null döner; bağımsız onaycıya karar yetkisi üretmez', async () => {
-    const { tenantId, request, account } = await fixture();
+    const { tenantId, request, account, authorize } = await fixture();
     const creator = await account(null, 'LAWYER');
     const independent = await account(C);
     const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+    for (const userId of [independent, request.requesterUserId]) await grantClientFinance(db, tenantId, userId, client.id); // soru 17-B: ölçülen kişiler müvekkilde izinlidir
+    await authorize(independent);
     const expense = (createdById: string) => db.expenseRequest.create({
       data: { tenantId, createdById, caseId: request.targetRef, clientId: client.id, totalAmount: 1 },
     });
@@ -197,16 +216,19 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
   // başka büronun / hedef türü masraf değil) dışlanacak üretici BİLİNMEZ; kişiler hiç sayılmadan 0 yazılıyordu. Büroda
   // uygun bağımsız onaycı VARKEN dönen bu 0 "onaycı yok" demek değildir: sayılamamıştır → null.
   it('masraf hedefi bulunamayan talepte sayı 0 değil null döner; hedef okunabildiğinde aynı büroda sayı 1\'dir', async () => {
-    const { tenantId, requester, request, account } = await fixture();
+    const { tenantId, requester, request, account, authorize } = await fixture();
     const independent = await account(C);
+    await authorize(independent);
     const other = await fixture();
     const client = (tenant: string) => db.client.create({ data: { tenantId: tenant, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
     const send = { ...request, actionCode: 'EXPENSE_REQUEST_SEND', targetType: 'ExpenseRequest' };
     const open = (overrides: Record<string, unknown>) => approvals.createPendingRequest({ ...send, idempotencyKey: randomUUID(), ...overrides });
 
     // Karşı örnek (aynı büro, aynı kişiler): hedef okunabiliyorsa sayı hesaplanır.
+    const own = (await client(tenantId)).id;
+    for (const userId of [independent, requester]) await grantClientFinance(db, tenantId, userId, own); // soru 17-B: ölçülen kişiler müvekkilde izinlidir
     const expense = await db.expenseRequest.create({
-      data: { tenantId, createdById: 'system', caseId: request.targetRef, clientId: (await client(tenantId)).id, totalAmount: 1 },
+      data: { tenantId, createdById: 'system', caseId: request.targetRef, clientId: own, totalAmount: 1 },
     });
     const present = await open({ targetRef: expense.id });
     expect(present).toMatchObject({ independentApproverCount: 1 });
@@ -215,7 +237,7 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
     // Hedef kayıt yok.
     const missing = await open({ targetRef: 'yok-' + randomUUID() });
     expect(missing).toMatchObject({ independentApproverCount: null });
-    expect((await detail(independent, missing.id)).body.data).toMatchObject({ independentApproverCount: null, canDecide: false });
+    expect((await detail(independent, missing.id)).status).toBe(404); // soru 17-B: müvekkili bulunamayan mali talep yalnız sahibine görünür
     expect((await mine(requester)).body.data.find((row: { id: string }) => row.id === missing.id)).toMatchObject({
       independentApproverCount: null, canDecide: false, canCancel: true,
     });
@@ -229,7 +251,7 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
 
     // Hedef sonradan silinirse aynı talebin sayısı 1'den null'a döner (0'a değil); karar yolu DEĞİŞMEDİ: 404.
     await db.expenseRequest.delete({ where: { id: expense.id } });
-    expect((await detail(independent, present.id)).body.data).toMatchObject({ independentApproverCount: null, canDecide: false });
+    expect((await detail(independent, present.id)).status).toBe(404); // soru 17-B
     expect((await http.post(independent, `/office-approvals/${present.id}/approve`)).status).toBe(404);
     expect((await detail(requester, present.id)).body.data).toMatchObject({ status: 'PENDING_APPROVAL', independentApproverCount: null, canCancel: true });
   });
@@ -272,13 +294,29 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
     const { requester, account, request } = await fixture();
     const manager = await account(B, 'MANAGER');
     const partner = await account(C);
+    const { tenantId, targetRef: caseId } = request;
+    const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik', email: 'alici@example.test' } });
+    const { id: caseClientId } = await db.caseClient.create({ data: { caseId, clientId: client.id } });
+    for (const userId of [requester, manager, partner]) await grantClientFinance(db, tenantId, userId, client.id); // soru 17-B: ölçülen kişiler müvekkilde izinlidir
+    // Soru 51-B: iki onaycı büronun iki mali yetkilisidir.
+    await appointFinanceManager(db, tenantId, manager);
+    await appointSecondFinanceApprover(db, tenantId, partner);
+    // Mali bildirim gerçek sürümle açılır: hedefi bulunamayan mali talep herkese kapalıdır.
+    const collection = await db.collection.create({ data: { tenantId, caseId, amount: 1000, currency: 'TRY', type: 'TAHSILAT', date: new Date('2026-03-01T09:30:00Z'), status: 'CONFIRMED', idempotencyKey: randomUUID() } });
+    const disposition = await db.collectionDisposition.create({ data: {
+      tenantId, caseId, collectionId: collection.id, beneficiaryScope: 'SINGLE_CASE_CLIENT', caseClientId, status: 'POSTED', totalAmount: 1000, currency: 'TRY', postedAt: new Date('2026-03-02T10:00:00Z'),
+      lines: { create: [{ type: 'CLIENT_PAYABLE', amount: 700 }, { type: 'CONTRACTUAL_FEE_WITHHELD', amount: 300 }] },
+    } });
+    const { versionId } = await new ClientFinancialDisclosureWriterService(db).createDisclosureVersion({
+      tenantId, caseId, caseClientId, collectionDispositionId: disposition.id, sendIdempotencyKey: randomUUID(),
+    });
     const generic = await approvals.createPendingRequest(request);
     const payout = await approvals.createPendingRequest({
-      ...request, actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', idempotencyKey: randomUUID(),
+      ...request, actionCode: 'CLIENT_PAYOUT_POST', targetType: 'CLIENT_PAYOUT_REQUEST', savedIntent: { status: 'HITAM', caseId }, idempotencyKey: randomUUID(),
     });
     const fd = await approvals.createPendingRequest({
       ...request, actionCode: 'CLIENT_FINANCIAL_DISCLOSURE_APPROVE',
-      targetType: 'ClientFinancialDisclosureVersion', idempotencyKey: randomUUID(),
+      targetType: 'ClientFinancialDisclosureVersion', targetRef: versionId, idempotencyKey: randomUUID(),
     });
     expect(generic).toMatchObject({ independentApproverCount: 1 });
     expect(payout).toMatchObject({ independentApproverCount: 2 });
@@ -300,6 +338,9 @@ describeDb('F05 — bağımsız onaycı ve okuma kapsamı (gerçek HTTP + Postgr
     const alias = await account(B);
     const independent = await account(C, 'LAWYER');
     const client = await db.client.create({ data: { tenantId, type: 'INDIVIDUAL', displayName: 'Sentetik' } });
+    for (const userId of [alias, independent]) await grantClientFinance(db, tenantId, userId, client.id); // soru 17-B: ölçülen kişiler müvekkilde izinlidir
+    await appointFinanceManager(db, tenantId, alias); // soru 51-B: ikisi de mali yetkili; ret kişi eşitliğinden gelir
+    await appointSecondFinanceApprover(db, tenantId, independent);
     const expense = await db.expenseRequest.create({
       data: { tenantId, createdById: creator, caseId: request.targetRef, clientId: client.id, totalAmount: 1 },
     });

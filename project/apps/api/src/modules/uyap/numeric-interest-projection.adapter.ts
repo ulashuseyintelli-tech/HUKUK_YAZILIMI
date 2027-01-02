@@ -90,7 +90,7 @@ const FIXED_CODES: ReadonlySet<InterestTypeCode> = new Set([
 ]);
 
 /** Identity mirror validation only; external numeric codes remain crosswalk-owned. */
-const EXPECTED_LEGACY_MIRROR: Partial<Record<InterestTypeCode, string>> = Object.freeze({
+export const EXPECTED_LEGACY_MIRROR: Partial<Record<InterestTypeCode, string>> = Object.freeze({
   [InterestTypeCode.LEGAL_3095]: 'YASAL',
   [InterestTypeCode.COMMERCIAL_AVANS_3095_2_2]: 'TICARI',
   [InterestTypeCode.COMMERCIAL_FIXED]: 'SABIT',

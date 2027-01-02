@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { getLinkedTask, isLinkedTaskId, type PoolCommand } from "@/lib/work-distribution-api";
 import { Plus, CheckCircle2, Circle, Clock, AlertCircle, LayoutGrid, Loader2, History, Edit2, X, User, Ban, ShieldCheck } from "lucide-react";
 import { Badge } from "@hukuk/ui";
+import { CASE_TASK_CREATE_DENIED, useCaseTaskCreateDenied } from "@/lib/case-task-create-permission";
 import { ViewScopeBadge } from "@/components/scope/ViewScopeBadge";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -31,7 +32,8 @@ import {
   REVIEW_DECISION_KINDS,
   REVIEW_DECISION_LABEL,
   REVIEW_REQUIRED_HINT,
-  REVIEW_SUBMITTED_NOTICE,
+  reviewIdentityNoticeOf,
+  reviewSubmittedNotice,
   canOfferReviewDecision,
   canOfferReviewRequirementRemoval,
   canOfferReviewRequirementSet,
@@ -545,6 +547,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
   useEffect(() => {
     loadLookups();
   }, [loadLookups]);
+  const caseTaskCreateDenied = useCaseTaskCreateDenied(currentUserId);
 
   // F01-C: kanban "Yeni Görev" → /tasks#yeni (eski /tasks/new route'u yoktu → 404). Hash yalnız
   // açılışta okunur ve temizlenir. Görev bağlantısı varsa yalnız ayrıntı açılır.
@@ -620,7 +623,9 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       resetForm();
       // Y-50: atama engellenmez; atanan dosyayı göremiyorsa sunucunun uyarısı kayıttan sonra aynen yazılır.
       const warning = (saved?.data as { assigneeWarning?: { message?: unknown } } | null | undefined)?.assigneeWarning?.message;
-      setInfoNotice(typeof warning === "string" && warning ? `Görev kaydedildi. ${warning}` : null);
+      // R06 / S34: pencereden "Tamamlandı" ile kontrole gönderilen görevde eksik kişi kartı bilgisi de yazılır.
+      const extra = [typeof warning === "string" ? warning : null, reviewIdentityNoticeOf(saved?.data)].filter(Boolean).join(" ");
+      setInfoNotice(extra ? `Görev kaydedildi. ${extra}` : null);
       loadTasks();
     } catch (e: unknown) {
       // Sunucunun nedeni (ör. kontrol edebilecek kişi yok) pencerede görünür; pencere açık kalır.
@@ -782,7 +787,7 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
       if (outcome.status === "SUCCESS_STALE") setStaleNotice(outcome.stale);
       // F03-C: işaretli görev tamamlanınca tamamlanmış SAYILMAZ; kontrole gider. Ekran bunu söyler (durum uydurulmaz:
       // kartın durumu yeniden okunan listeden gelir).
-      if (newStatus === "COMPLETED" && task.reviewRequired) setInfoNotice(REVIEW_SUBMITTED_NOTICE);
+      if (newStatus === "COMPLETED" && task.reviewRequired) setInfoNotice(reviewSubmittedNotice(outcome.data?.data));
     });
   };
 
@@ -1393,10 +1398,12 @@ function TaskList({ currentUser }: { currentUser: { id: string; role: string; te
                   {!casesLoadError && editingTask?.case && !cases.some(c => c.id === editingTask.case?.id) && (
                     <option value={editingTask.case.id}>{editingTask.case.fileNumber}</option>
                   )}
-                  {cases.map((c) => (
+                  {/* Owner kararı 27.12.2026, soru 5: izinsiz kişiye yalnız mevcut bağ sunulur; dosyasız görev ve bağı kaldırma açıktır. */}
+                  {cases.filter((c) => !caseTaskCreateDenied || c.id === editingTask?.case?.id).map((c) => (
                     <option key={c.id} value={c.id}>{c.fileNumber}</option>
                   ))}
                 </select>
+                {caseTaskCreateDenied && <p role="note" className="mt-1 text-xs text-amber-800">{CASE_TASK_CREATE_DENIED} Dosyasız görev açabilirsiniz.</p>}
               </div>
 
               <div>

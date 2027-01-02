@@ -1,5 +1,6 @@
 import { PersonAvailabilityService } from '../person-availability/person-availability.service';
 import { isDirectOfficeApprover, readApprovalAvailability } from '../office-approval/office-approval-availability';
+import { readApprovalCaseAccess } from '../office-approval/office-approval-case-scope';
 import { isPayoutApprover } from '../office-approval/client-payout-approval.policy';
 import { CaseViewScopeService } from '../case/case-view-scope.service';
 import { ActionCode } from '../policy-engine/types/action-code.enum';
@@ -159,7 +160,11 @@ export class WorkManagementService {
     const counts = await readApprovalAvailability(db, pending, actor, this.cases);
     // Sayısı bilinmese de (null) `blockedReason` taşıyan talebi şu an hiç kimse karara bağlayamaz; o da listelenir.
     const stuck = (id: string) => counts.get(id)?.independentApproverCount === 0 || !!counts.get(id)?.blockedReason;
-    const requests = pending.filter(row => stuck(row.id))
+    // Soru 17 (B): başkasının mali talebi, mali izni olmayan kişiye varlığıyla da gösterilmez (onay kutusuyla aynı kural).
+    const access = await readApprovalCaseAccess(db, tenantId, pending, undefined);
+    const hidden = new Set<string>();
+    for (const row of pending) if (row.requesterUserId !== actor && await access.isFinanceHidden(actor, row.id)) hidden.add(row.id);
+    const requests = pending.filter(row => stuck(row.id) && !hidden.has(row.id))
       .map(({ id, createdAt, actionCode }) => ({ id, actionCode, createdAt: createdAt.toISOString() }));
     return { count: requests.length, scope: direct || payout ? 'OWN_AND_INBOX' : 'OWN', requests };
   }

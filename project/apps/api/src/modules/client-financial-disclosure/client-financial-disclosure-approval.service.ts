@@ -9,13 +9,12 @@ import {
 import { stableJsonHash } from '../permission-diagnostics/guided-edge/canonical-json';
 import {
   readApprovalPeople,
-  findUnprovenApprovalIdentities,
   isSameApprovalIdentity,
   resolveApprovalIdentityCandidates,
   type ApprovalIdentityParty,
 } from '../../common/approval-identity';
 import { canonicalMoney, domainSeparatedHash } from './client-financial-disclosure-canonical';
-import { findDisclosureApprovalSamePerson } from './client-financial-disclosure-approval-separation';
+import { findDisclosureApprovalSamePerson, findUnprovenDisclosureParties } from './client-financial-disclosure-approval-separation';
 import {
   DISCLOSURE_APPROVER_CANDIDATE_SELECT,
   isDisclosureApproverEligible,
@@ -46,6 +45,8 @@ import {
   CLIENT_FINANCIAL_DISCLOSURE_AUDIT_ENTITY,
   CLIENT_FINANCIAL_DISCLOSURE_CHAIN_AUDIT_ACTIONS,
 } from './client-financial-disclosure-publication.contract';
+import { isClientFinanceHidden } from '../work-scope-permission/client-finance-scope';
+import { assertFinanceDecisionInTx, assertFinanceExecutionInTx, financeApprovers, lockFinanceAuthorityInTx } from '../work-scope-permission/second-finance-approver';
 
 /** Onaya kapalı terminal yaşam döngüsü durumları (§41.4). */
 const TERMINAL_STATUSES: readonly ClientFinancialDisclosureStatus[] = [
@@ -292,8 +293,8 @@ export class ClientFinancialDisclosureApprovalService {
    * `verifyPersistedSnapshot() === MATCH` · statü TAM OLARAK `OFFICE_APPROVAL_PENDING`.
    */
   /**
-   * K-A1 SINIR (owner 29–30.10.2026; bayrak OFFICE_APPROVAL_IDENTITY_PROOF_REQUIRED, varsayılan KAPALI) — FD ofis/içerik
-   * onayında tarafların kişi kimliği KANITLI olmalı (kart + geçerli TCKN); kanıtsız → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN
+   * R06 / S34 (talimat tercihi 26.12.2026) — FD ofis / içerik onayında tarafların kişi kimliği ayardan bağımsız olarak
+   * KANITLI olmalı (kart + tek geçerli TCKN); kanıtsız → DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN
    * (403), sürüm yazması YOK. Genel motordaki yüklemle AYNI kaynak (common/approval-identity).
    */
   private async assertDisclosureIdentitiesProven(
@@ -301,7 +302,7 @@ export class ClientFinancialDisclosureApprovalService {
     tenantId: string,
     parties: ReadonlyArray<{ party: ApprovalIdentityParty; userId: string | null | undefined }>,
   ): Promise<void> {
-    const unproven = await findUnprovenApprovalIdentities(tx, tenantId, parties);
+    const unproven = await findUnprovenDisclosureParties(tx, tenantId, parties);
     if (unproven.length > 0) {
       throw new ClientFinancialDisclosureApprovalAuthorizationError('DISCLOSURE_APPROVAL_IDENTITY_UNPROVEN');
     }
@@ -386,11 +387,6 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
 
-        // K-A1 SINIR (bayrak açıkken): talep eden ve ofis onaylayıcısının kişi kimliği KANITLI olmalı (fail-closed 403).
-        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
-          { party: 'REQUESTER', userId: request.requesterUserId },
-          { party: 'OFFICE_APPROVER', userId: input.approverUserId },
-        ]);
         // §41.2 KARAR 2 — requester kendi talebini ONAYLAYAMAZ (fail-closed). F02-A: karşılaştırma KİŞİ
         // düzeyindedir (OFF/OD-11: aynı hesap VEYA aynı tenant'ta geçerli TCKN kesişimi), yalnız userId değil.
         if (await isSameApprovalIdentity(tx, request.requesterUserId, input.approverUserId, version.tenantId)) {
@@ -398,9 +394,15 @@ export class ClientFinancialDisclosureApprovalService {
             'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
           );
         }
+        // S34: talep eden ve ofis onaylayıcısının kişi kimliği KANITLI olmalı (fail-closed 403).
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: input.approverUserId },
+        ]);
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm/talep yazmalarından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.approverUserId);
         await this.assertApproverEligible(tx, input.approverUserId, version.tenantId);
+        await assertFinanceDecisionInTx(tx, version.tenantId, input.approverUserId);
         // Tercih 4: anlık görüntü + işlem anındaki kaynak; ret halinde sürüm de talep de yazılmaz.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 
@@ -549,16 +551,16 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
         // F1 / R05: kayıtlı kararın taşınması da ofis onayıdır; `completeOfficeApproval` ile AYNI kişi kuralları
-        // (K-A1 sınır, bayrak açıkken kanıt; OFF/OD-11, kişi düzeyinde ayrılık). Yalnız hesap kimliği yetmez.
-        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
-          { party: 'REQUESTER', userId: request.requesterUserId },
-          { party: 'OFFICE_APPROVER', userId: request.approverUserId },
-        ]);
+        // (S34, kimlik kanıtı; OFF/OD-11, kişi düzeyinde ayrılık). Yalnız hesap kimliği yetmez.
         if (await isSameApprovalIdentity(tx, request.requesterUserId, request.approverUserId, version.tenantId)) {
           throw new ClientFinancialDisclosureApprovalAuthorizationError(
             'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN',
           );
         }
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: request.approverUserId },
+        ]);
 
         // ZORUNLU KONTROL 2 — recovery GENEL bir status-advance komutu DEĞİLDİR.
         // Yalnız KARARI VEREN kişi kendi kararını bildirime uygulayabilir; başka bir
@@ -573,6 +575,7 @@ export class ClientFinancialDisclosureApprovalService {
         // B4: kayıtlı kararın kurtarılması da YÜRÜTMEDİR — kurtarma anında VIEWER olan aktör kurtaramaz.
         await this.assertDecisionRoleAllowed(tx, request.approverUserId);
         await this.assertApproverEligible(tx, request.approverUserId, version.tenantId);
+        await assertFinanceDecisionInTx(tx, version.tenantId, request.approverUserId);
         // Tercih 4: kurtarma da aynı geçişi yapar; kayıtlı karar, kaynağı tutmayan sürüme taşınmaz.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 
@@ -801,12 +804,6 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalError('DISCLOSURE_APPROVAL_STALE_SNAPSHOT');
         }
 
-        // K-A1 SINIR (bayrak açıkken): talep eden, ofis onaylayıcısı ve içerik onaylayıcısı KANITLI olmalı (fail-closed 403).
-        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
-          { party: 'REQUESTER', userId: request.requesterUserId },
-          { party: 'OFFICE_APPROVER', userId: version.officeApprovedById },
-          { party: 'CONTENT_APPROVER', userId: input.contentApproverUserId },
-        ]);
         // §41.2 KARAR 2/4 — üç taraf ayrı KİŞİ olmalı (OFF/OD-11): talep eden hiçbir aşamayı onaylayamaz, ofis onaylayıcısı
         // içerik onaylayıcısı olamaz. F1 / R05: dayanılan ofis onayı da denetlenir; ofis onayından SONRA bağlanan kart,
         // talep eden ile ofis onaylayıcısının aynı kişi olduğunu gösterebilir. Çıkış: iptal + yeni sürüm.
@@ -819,9 +816,17 @@ export class ClientFinancialDisclosureApprovalService {
           throw new ClientFinancialDisclosureApprovalAuthorizationError(samePerson === 'SAME_APPROVER'
             ? 'DISCLOSURE_APPROVAL_FOUR_EYES_VIOLATION' : 'DISCLOSURE_APPROVAL_SELF_APPROVAL_FORBIDDEN');
         }
+        // S34: talep eden, ofis onaylayıcısı ve içerik onaylayıcısı KANITLI olmalı (fail-closed 403).
+        await this.assertDisclosureIdentitiesProven(tx, version.tenantId, [
+          { party: 'REQUESTER', userId: request.requesterUserId },
+          { party: 'OFFICE_APPROVER', userId: version.officeApprovedById },
+          { party: 'CONTENT_APPROVER', userId: input.contentApproverUserId },
+        ]);
         // VIEWER ONAY KARARI SINIRI — rol karar anında, sürüm yazmasından ÖNCE okunur.
         await this.assertDecisionRoleAllowed(tx, input.contentApproverUserId);
         await this.assertApproverEligible(tx, input.contentApproverUserId, version.tenantId);
+        await assertFinanceDecisionInTx(tx, version.tenantId, input.contentApproverUserId);
+        await assertFinanceExecutionInTx(tx, version.tenantId, [version.officeApprovedById]);
         // Tercih 4: anlık görüntü + işlem anındaki kaynak.
         await this.assertSnapshotAndSourceCurrent(tx, version);
 
@@ -861,6 +866,8 @@ export class ClientFinancialDisclosureApprovalService {
     tenantId: string,
     versionId: string,
   ): Promise<void> {
+    // Soru 51 (B): mali yetki kilidi öteki kilitlerden önce alınır.
+    await lockFinanceAuthorityInTx(tx, tenantId, 'USE');
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-financial-disclosure-approval:${tenantId}:${versionId}`}, 0))`;
   }
 
@@ -984,24 +991,33 @@ export class ClientFinancialDisclosureApprovalService {
    *
    * F09 K10: onaylayacak kişinin dosyayı da görmesi gerektiğinden yalnız bu dosyayı görebilenler sayılır; yeterli olup
    * dosyayı göremeyenler `approversWithoutCaseAccess` ile (yalnız varsa) ayrıca bildirilir.
+   *
+   * Owner kararı 27.12.2026, soru 51 (B) ve 17 (B): onayı yalnız mali yetki sahibi ile ikinci mali yetkili verebilir ve dosyanın mali
+   * iznini taşımalıdır. Onay kutusu (`readApprovalAvailability`) aynı kuralla sayar; ikinci yetkili yoksa sayı 0'dır.
    */
   private async countIndependentApprovers(
     tx: Prisma.TransactionClient,
     version: LoadedVersion,
     requesterUserId: string,
-  ): Promise<Pick<DisclosureApprovalTransitionResult, 'independentApproverCount' | 'approversWithoutCaseAccess'>> {
+  ): Promise<Pick<DisclosureApprovalTransitionResult, 'independentApproverCount' | 'approversWithoutCaseAccess' | 'blockedReason'>> {
     const people = await readApprovalPeople(tx, version.tenantId, new Set([requesterUserId]));
-    const candidates = people.independent(requesterUserId).filter(user =>
+    const finance = await financeApprovers(tx, version.tenantId);
+    if (!finance.size) return { independentApproverCount: 0, blockedReason: 'NO_SECOND_FINANCE_APPROVER' };
+    const candidates = people.independent(requesterUserId).filter(user => finance.has(user.id) &&
       !isDisclosureDecisionRoleDenied(user.role) && isDisclosureApproverEligible(user, version.tenantId));
     const visible = new Set<number>();
+    const withoutCaseAccess = new Set<number>();
+    let withoutFinanceAccess = false;
     // Sorgular SIRALIDIR: interaktif transaction istemcisi eşzamanlı sorgu çalıştırmaz.
     for (const user of candidates) {
-      if (await this.canSeeCase(tx, version, user.id)) visible.add(user.person);
+      if (!(await this.canSeeCase(tx, version, user.id))) withoutCaseAccess.add(user.person);
+      else if (await isClientFinanceHidden(tx, version.tenantId, user.id, { cases: { id: version.disclosure.caseId } })) withoutFinanceAccess = true;
+      else visible.add(user.person);
     }
-    const withoutCaseAccess = new Set(candidates.map(user => user.person)).size - visible.size;
     return {
       independentApproverCount: visible.size,
-      ...(withoutCaseAccess > 0 ? { approversWithoutCaseAccess: withoutCaseAccess } : {}),
+      ...(withoutCaseAccess.size > 0 ? { approversWithoutCaseAccess: withoutCaseAccess.size } : {}),
+      ...(!visible.size && !withoutCaseAccess.size && withoutFinanceAccess ? { blockedReason: 'NO_APPROVER_WITH_CLIENT_FINANCE_ACCESS' } : {}),
     };
   }
 

@@ -21,7 +21,7 @@ const keepNameEncoded = (name: string) => name.replace(/[\n\r"]/g, (character) =
  * - `fileSize` ve alan değeri sınırı (1 MB) multer'da artık "en çok" demektir; tam sınırdaki yükleme eskisi gibi reddedilsin diye bir bayt düşülür.
  * - Nest hatayı multer'ın eski iletisinden tanır; tanımadığı form hatası 500 yerine 400 döner.
  *
- * Çağrıldığı yerler: OcrController (4), PortalController, PoaController, ClientController, ExportImportController.
+ * Çağrıldığı yerler: OcrController (4), PortalController, PoaController (2), CaseReceiptController, ClientController, ExportImportController.
  */
 export function UploadFileInterceptor(fieldName: string, options: MulterOptions = {}): Type<NestInterceptor> {
   const { fileSize, ...limits } = options.limits ?? {};

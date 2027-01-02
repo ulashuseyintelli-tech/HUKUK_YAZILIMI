@@ -6,6 +6,8 @@ import { PassportModule } from '@nestjs/passport';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthService } from '../../auth/auth.service';
 import { AdminGuard } from '../../auth/guards/admin.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
@@ -43,6 +45,21 @@ const users: Record<string, TestUser> = {
     email: 'plain@example.test',
     role: 'USER',
     isActive: true,
+  },
+};
+
+/** Taklit büro: tek müvekkil client-1, dosyaların tek müvekkili de odur. Mali izin süzgeci, izinli müvekkiller arasında onu arar. */
+const financeDb = {
+  permissionGrant: fakeFinanceGrants({ tenantId: 'tenant-auth', views: { 'partner-user': ['client-1'], 'plain-user': ['client-1'] } }),
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+};
+const prisma = {
+  ...financeDb,
+  accountingJournalEntry: {
+    findFirst: jest.fn(async ({ where }: { where: { id: string; tenantId: string } }) => (where.id === 'journal-original-1' && where.tenantId === 'tenant-auth'
+      ? { caseId: 'case-1', lines: [{ caseId: 'case-1', clientId: 'client-1', caseClientId: 'cc-1' }] } : null)),
   },
 };
 
@@ -121,6 +138,7 @@ describe('AccountingJournalReversalController HTTP smoke', () => {
           },
         },
         { provide: AccountingJournalReversalService, useValue: service },
+        { provide: PrismaService, useValue: prisma },
       ],
     }).compile();
 

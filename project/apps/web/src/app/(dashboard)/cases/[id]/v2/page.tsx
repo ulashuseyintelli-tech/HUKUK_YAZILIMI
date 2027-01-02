@@ -1,5 +1,6 @@
 "use client";
 
+import { lastDayLabel, showDay } from "@/components/tebligat/service-days";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -11,7 +12,6 @@ import {
   Edit,
   Copy,
   ChevronDown,
-  CheckCircle2,
   Clock,
   AlertTriangle,
   Building2,
@@ -653,7 +653,6 @@ export default function CaseDetailV2Page() {
 
           <div className="space-y-2">
             {debtors.map((d) => {
-              const isFinalized = d.serviceStatus === "FINALIZED";
               const isDelivered = d.serviceStatus === "DELIVERED";
               const isPending = d.serviceStatus === "NOT_STARTED" || d.serviceStatus === "READY" || d.serviceStatus === "SENT";
               
@@ -669,13 +668,9 @@ export default function CaseDetailV2Page() {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <div className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                        isFinalized ? "bg-emerald-100" : isDelivered ? "bg-blue-100" : "bg-amber-100"
+                        isDelivered ? "bg-blue-100" : "bg-amber-100"
                       }`}>
-                        {isFinalized ? (
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                        ) : (
-                          <Clock className="w-3 h-3 text-amber-600" />
-                        )}
+                        <Clock className="w-3 h-3 text-amber-600" />
                       </div>
                       <div>
                         <div className="text-sm font-medium text-slate-700 flex items-center gap-1.5">
@@ -689,11 +684,13 @@ export default function CaseDetailV2Page() {
                     </div>
                     
                     <div className="flex items-center gap-2">
-                      {isFinalized && (
-                        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-[10px] rounded flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3" /> Kesinleşti
-                          {d.deliveredAt && <span className="text-emerald-500">— {formatDate(d.deliveredAt)}</span>}
+                      {d.serviceTerm?.status === "REVIEW" && (
+                        <span role="status" className="px-2 py-0.5 bg-red-100 text-red-700 text-[10px] rounded" title={d.serviceTerm.text}>
+                          Süre hesaplanamadı, mazbatayı inceleyin
                         </span>
+                      )}
+                      {d.serviceTerm?.lastDay && (
+                        <span className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] rounded">{lastDayLabel(d.serviceTerm)} {showDay(d.serviceTerm.lastDay)}</span>
                       )}
                       {isPending && (
                         <span className="px-2 py-0.5 bg-amber-100 text-amber-700 text-[10px] rounded flex items-center gap-1">

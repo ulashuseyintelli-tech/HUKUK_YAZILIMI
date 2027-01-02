@@ -32,7 +32,7 @@ dbDescribe('F09 K20 — pasif müvekkil ve masraf e-postası (PostgreSQL + yerel
   beforeEach(async () => {
     world.smtp.received.length = 0;
     world.smtp.accepted.length = 0;
-    office = await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] });
+    office = await world.allowFinance(await world.createOffice({ bankAccounts: [DEFAULT_ACCOUNT] }));
     id = await world.createExpense(office);
   });
   afterAll(async () => {

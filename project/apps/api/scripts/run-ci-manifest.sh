@@ -16,8 +16,8 @@ set -euo pipefail
 # Korunan guard'lar (GH-03 ile ayni):
 #   - her spec icin `test -f` varlik kontrolu   -> silinen/tasinan spec = CI RED
 #   - acik dosya listesi, regex YOK             -> desen daralmasi spec dusuremez
-#   - --runInBand                               -> db/* listeleri TEK veritabanini paylasir;
-#                                                  daima sirali. pure/*: asagidaki WORKERS
+#   - isci basina ayri veritabani               -> db/* dosyalari ayni veritabaninda asla
+#                                                  yan yana kosmaz; asagidaki WORKERS
 #   - --passWithNoTests YOK                     -> sessiz gecis imkansiz
 #   - bos veya eksik manifest = FAIL            -> guard'in kendisi false-green
 #                                                  uretemez
@@ -77,9 +77,12 @@ fi
 # 2026-12-25 (sure siniri): --runInBand'in "olculdu, daha hizli" gerekcesi kucuk listeler icindi. 4 islemcide 3 isci
 # pure/* listelerini yariya yakin sureye indirir; pure spec'leri ortak durum tutmaz. pure/architecture-guards sirali
 # kalir (perf olcen spec'ler). Secim kurali run-ci-manifest.cjs icinde de zorunlu tutulur; ayrisirsa FAIL.
-WORKERS="--runInBand"
+#
+# 2026-12-31 (sure siniri): db/* listeleri tek sirada 55 dakikaya cikti ve Test Suite 60 dakikada kesildi (kosu
+# 52865416824). db/* de 3 isciyle kosar: her isci, bos veritabaninin KENDI kopyasinda ve kendi dosyalarini sirayla
+# calistirir (test/ci-db-global-setup.ts). Jest sureci yine liste basina birdir; spec listesi ve secim degismez.
+WORKERS="--maxWorkers=3"
 case "$NAME" in
-  pure/architecture-guards) ;;
-  pure/*) WORKERS="--maxWorkers=3" ;;
+  pure/architecture-guards) WORKERS="--runInBand" ;;
 esac
 exec node --max-old-space-size="${CI_MANIFEST_MAX_OLD_SPACE_MB:-6144}" "$RUNNER" "$NAME" --ci --forceExit "$WORKERS" --runTestsByPath

@@ -4,10 +4,13 @@ import { ClientStatementLineType, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import { assertClientObjectScope, clientCaseObjectScope } from '../client/client-object-scope';
+import { assertClientObjectScope, clientCaseObjectScope, isClientObjectInScope } from '../client/client-object-scope';
+import { refuseOutOfScopeFinanceRecord } from '../work-scope-permission/client-finance-scope';
 import { ACTIVE_TENANT_WHERE } from '../tenant/tenant-lifecycle';
 import { ClientStatementService } from './client-statement.service';
-import { sharedInterestCheck, type StatementRenewalBlock } from './client-statement-shared-interest';
+import { COLLECTION_SPLIT_EXPORT_REFUSAL } from './client-statement-collection-split';
+import { interestAmountsVerified } from '../template-engine/verified-interest-rate';
+import { carriesUnverifiedInterest, sharedInterestCheck, type StatementRenewalBlock } from './client-statement-shared-interest';
 import { ClientStatementPdfService } from './client-statement-pdf.service';
 import { buildClientStatementRender } from './client-statement-render.mapper';
 import { resolveClientSafeFileReferences } from './client-statement-file-reference';
@@ -17,6 +20,7 @@ import { maskEmail } from '../../common/pii-mask.util';
 import { buildMonthlyStatementSkipDedupeKey } from './client-statement-monthly-skip-trace';
 import { EMPTY_RENEWAL_REFUSAL, hydrateNativeRender, isEmptyPeriodRefusal, nativeStatementHash, nativeStatementMembership, nativeMonthlyLockKey } from './client-statement-native.contract';
 
+export const SET_NOT_FOUND = 'Belge seti bulunamadı';
 export interface NativeStatementActor { userId: string; role: string }
 const includeDocuments = { documents: { orderBy: { currency: 'asc' as const }, include: { artifact: { select: { sha256: true } } } },
   deliveries: { select: { status: true, attempts: true, nextRetryAt: true, sentAt: true }, orderBy: { createdAt: 'desc' as const } } };
@@ -63,8 +67,8 @@ export class ClientStatementNativeService {
       const existing = await tx.clientStatementNativeSet.findFirst({ where: { tenantId, clientId, periodStart: start, periodEnd: end, status: 'ACTIVE' }, include: includeDocuments });
       if (existing) {
         this.assertComplete(existing);
-        // K1-B: hiç denenmemiş (kaydı yok ya da yalnız bekletilmiş), ortak dosyanın toplam faizini taşıyan set gönderilmeden önce güncel kuralla yenilenir.
-        const renew = await sharedInterestCheck(tx, tenantId).set(existing) &&
+        // K1-B: hiç denenmemiş (kaydı yok ya da yalnız bekletilmiş), ortak dosyanın toplam faizini ya da doğrulanmamış faiz tutarını (soru 56-A) taşıyan set gönderilmeden önce güncel kuralla yenilenir.
+        const renew = (carriesUnverifiedInterest(existing.documents) || await sharedInterestCheck(tx, tenantId).set(existing)) &&
           !await tx.clientStatementNativeDelivery.count({ where: { tenantId, clientId, periodKey: period.periodKey, ...ATTEMPTED } });
         if (!renew) return { ...existing, generated: false };
         renewing = true;
@@ -96,7 +100,7 @@ export class ClientStatementNativeService {
   async get(tenantId: string, setId: string, actor: NativeStatementActor) {
     return this.prisma.$transaction(async tx => {
       const set = await this.findSet(tx, tenantId, setId);
-      await this.assertActorScope(tx, tenantId, set.clientId, actor);
+      await this.assertSetScope(tx, tenantId, set.clientId, actor);
       await this.assertFrozenCases(tx, tenantId, actor, set);
       return this.present(set);
     });
@@ -114,7 +118,7 @@ export class ClientStatementNativeService {
     return this.prisma.$transaction(async tx => {
       const old = await this.findSet(tx, tenantId, setId);
       await this.lock(tx, tenantId, old.clientId, old.periodStart, old.periodEnd);
-      await this.assertActorScope(tx, tenantId, old.clientId, actor, true);
+      await this.assertSetScope(tx, tenantId, old.clientId, actor, true);
       await this.assertFrozenCases(tx, tenantId, actor, old);
       await this.assertLifecycleAvailable(tx, old);
       const changed = await tx.clientStatementNativeSet.updateMany({ where: { id: old.id, tenantId, status: 'ACTIVE' }, data: { status: 'VOID', closedAt: new Date(), closeNote: note.trim() } });
@@ -128,7 +132,9 @@ export class ClientStatementNativeService {
 
   /** Callers: native HTTP PDF; all members must have verified artifacts before any download is exposed. */
   async download(tenantId: string, setId: string, currency: string, actor: NativeStatementActor) {
-    await this.get(tenantId, setId, actor);
+    const set = await this.get(tenantId, setId, actor);
+    // YR-4b: eski set değişmez ve ekranda okunur kalır; ayrımı doğrulanamayan belge dışa aktarılmaz.
+    if (!await this.statements.collectionSplitVerified({ ...set, tenantId, caseId: null, documentAt: set.sourceCutAt })) throw new ConflictException(COLLECTION_SPLIT_EXPORT_REFUSAL);
     const artifacts = await this.artifacts(tenantId, setId);
     const document = artifacts.find(d => d.currency === currency);
     if (!document) throw new NotFoundException('Belge bulunamadı');
@@ -179,11 +185,19 @@ export class ClientStatementNativeService {
     await this.assertCases(tx, tenantId, actor, links.map(l => l.caseId));
   }
 
+  /** Callers: get, void, aylık teslim. Kimliğiyle açılan set: müvekkil kapsamı dışındaki set, var olmayan setle aynı yanıtı alır. */
+  async assertSetScope(tx: Prisma.TransactionClient, tenantId: string, clientId: string, actor: NativeStatementActor, write = false) {
+    await this.assertActorScope(tx, tenantId, clientId, actor, write).catch(async error => {
+      if (!(error instanceof NotFoundException) || await isClientObjectInScope(tx, tenantId, actor.userId, clientId)) throw error;
+      return refuseOutOfScopeFinanceRecord(tx, tenantId, actor.userId, SET_NOT_FOUND);
+    });
+  }
+
   /** Caller: native delivery transaction; validates immutable membership even after reload. */
   async findSet(tx: Prisma.TransactionClient | PrismaService, tenantId: string, id: string): Promise<NativeSet> {
-    if (!id || !tenantId) throw new NotFoundException('Belge seti bulunamadı');
+    if (!id || !tenantId) throw new NotFoundException(SET_NOT_FOUND);
     const set = await tx.clientStatementNativeSet.findFirst({ where: { id, tenantId }, include: includeDocuments });
-    if (!set) throw new NotFoundException('Belge seti bulunamadı');
+    if (!set) throw new NotFoundException(SET_NOT_FOUND);
     this.assertComplete(set);
     return set;
   }
@@ -202,7 +216,7 @@ export class ClientStatementNativeService {
     const drafts = projection.documents;
     if (drafts.some(d => d.lines.some(l => !l.caseId))) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const sourceCaseIds = projection.sourceCaseIds;
-    const interestCaseIds = [...new Set(drafts.flatMap(d => d.lines.flatMap(l => l.lineType === ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST && l.caseId ? [l.caseId] : [])))].sort();
+    const interestCaseIds = !interestAmountsVerified() ? [] : [...new Set(drafts.flatMap(d => d.lines.flatMap(l => l.lineType === ClientStatementLineType.INFORMATIONAL_ACCRUED_INTEREST && l.caseId ? [l.caseId] : [])))].sort();
     const linkCount = await tx.caseClient.findMany({ where: { clientId, client: { tenantId }, case: { tenantId }, caseId: { in: sourceCaseIds } }, select: { caseId: true } });
     if (new Set(linkCount.map(l => l.caseId)).size !== sourceCaseIds.length) throw new ConflictException('E2_SOURCE_PARENT_NOT_PROVEN');
     const client = await tx.client.findFirstOrThrow({ where: { tenantId, id: clientId }, select: { displayName: true, name: true, firstName: true, lastName: true } });

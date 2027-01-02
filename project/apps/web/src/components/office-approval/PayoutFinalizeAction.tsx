@@ -143,7 +143,7 @@ export function PayoutFinalizeAction({ detail, currentUserId, onFinalized }: Pro
       {execution?.validUntil && <p className="text-xs text-gray-500 mb-2">Onay son geçerlilik: {new Date(execution.validUntil).toLocaleString('tr-TR')}</p>}
       {!execution && <p role="status">Yürütme uygunluğu doğrulanamadı; talep detayını yenileyin.</p>}
       {execution && !execution.canFinalize && !execution.canRequestRenewal && !execution.approvalExpired &&
-        <p role="status">Kesinleştirme için güncel payout yetkisi gerekir.</p>}
+        <p role="status">Kesinleştirme için güncel ödeme yetkisi ve kişi kartında T.C. kimlik numarası kayıtlı iki ayrı kişinin onayı gerekir.</p>}
       {error && (
         <div className="mb-2 text-sm text-red-600" role="alert">
           {error}

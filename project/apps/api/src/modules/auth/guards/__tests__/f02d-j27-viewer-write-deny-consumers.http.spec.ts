@@ -173,6 +173,7 @@ import { BankSettlementEvidenceWriterService } from '../../../bank/bank-settleme
 import { BankCandidateSettlementTransitionService } from '../../../bank/bank-candidate-settlement-transition.service';
 // R04 (F02-D-2 dilim 2): tarife yazma + belge artifact üretimi
 import { TariffController } from '../../../tariff/tariff.controller';
+import { TariffChangeService } from '../../../tariff/tariff-change.service';
 import { TariffService } from '../../../tariff/tariff.service';
 import { GazetteWatcherService } from '../../../tariff/gazette-watcher.service';
 import { TemplateEngineController } from '../../../template-engine/template-engine.controller';
@@ -198,6 +199,7 @@ import { OcrService } from '../../../ocr/ocr.service';
 import { OcrFeedbackService } from '../../../ocr/ocr-feedback.service';
 import { LimitationEngineController } from '../../../limitation-engine/limitation-engine.controller';
 import { LimitationEngineService } from '../../../limitation-engine/limitation-engine.service';
+import { LimitationWarningService } from '../../../limitation-engine/limitation-warning.service';
 import { InterestEngineController } from '../../../interest-engine/interest-engine.controller';
 import { InterestEngineService } from '../../../interest-engine/interest-engine.service';
 import { AuditWriterService } from '../../../interest-engine/audit/audit-writer.service';
@@ -482,6 +484,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: BankCandidateSettlementTransitionService, useValue: stubService('BankCandidateSettlementTransitionService') },
         // R04 (F02-D-2 dilim 2) servisleri (stub; dosya yazma YOK, dış RSS çekimi YOK, artifact kaydı YOK)
         { provide: TariffService, useValue: stubService('TariffService') },
+        { provide: TariffChangeService, useValue: stubService('TariffChangeService') },
         { provide: GazetteWatcherService, useValue: stubService('GazetteWatcherService') },
         { provide: TemplateEngineService, useValue: stubService('TemplateEngineService') },
         { provide: DraftClientIdentityService, useValue: stubService('DraftClientIdentityService') },
@@ -497,6 +500,7 @@ describe('F02-D / J-27: VIEWER yazma reddi — consumer uygulaması (gerçek JWT
         { provide: OcrService, useValue: stubService('OcrService') },
         { provide: OcrFeedbackService, useValue: stubService('OcrFeedbackService') },
         { provide: LimitationEngineService, useValue: stubService('LimitationEngineService') },
+        { provide: LimitationWarningService, useValue: stubService('LimitationWarningService') },
         { provide: InterestEngineService, useValue: stubService('InterestEngineService') },
         { provide: AuditWriterService, useValue: stubService('AuditWriterService') },
         { provide: TraceExporterService, useValue: stubService('TraceExporterService') },

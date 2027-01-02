@@ -30,6 +30,11 @@ import {
   type TemplateTotalsLabel,
 } from '../template-totals-currency';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+// Ölçülen para birimi ve toplamdır. Faizli + faizsiz kalemli dosyanın durması (53-A) mixed-interest-demand testindedir.
+jest.mock('../split-interest-sentence', () => ({ ...jest.requireActual('../split-interest-sentence'), splitInterestDemand: () => null }));
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async ({ currency }: { currency: string }) => (currency === 'TRY' ? 24 : 9) }));
+
 const FILE_LABEL = (paraBirimi: string): TemplateTotalsLabel => ({ paraBirimi, kaynak: 'DOSYA_PARA_BIRIMI' });
 const FIXED_TL: TemplateTotalsLabel = { paraBirimi: 'TRY', kaynak: 'SABIT_TL' };
 
@@ -272,6 +277,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
     currency,
     status: 'ACTIVE',
     isVirtual: false,
+    ...(itemType === 'EXPENSE' ? { interestAccrualStatus: 'NO_INTEREST' } : {}), // 69-A: masrafın faiz durumu yazılı olmalı
   });
 
   const MIXED_ITEMS = [claimItem('PRINCIPAL', 10_000, 'USD'), claimItem('PRINCIPAL', 5_000, 'EUR'), claimItem('PRINCIPAL', 2_000, 'TRY')];
@@ -282,6 +288,7 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       fileNumber: '2026/1',
       startDate: new Date('2026-01-01T00:00:00.000Z'),
       type: 'GENERAL_EXECUTION',
+      proceedingType: 'GENERAL_EXECUTION', // ilam kaydı olan dosyada takip yolu seçilidir
       subCategory: 'GENEL',
       executionPath: 'HACIZ',
       hasCollateral: false,
@@ -300,13 +307,17 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
     const prisma: any = {
       case: { findFirst: jest.fn(async () => caseRecord) },
       caseInstrument: { findMany: jest.fn(async () => []) },
-      caseJudgment: { findFirst: jest.fn(async () => null) },
+      // İcra emri ilam bilgisi ister (YR-1); burada sınanan toplam denetimi olduğundan ilam tamdır
+      caseJudgment: {
+        findMany: jest.fn(async () => [
+          { courtName: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNo: '2025/1', decisionNo: '2025/2', decisionDate: new Date('2025-12-01T00:00:00.000Z') },
+        ]),
+      },
       caseLease: { findFirst: jest.fn(async () => null) },
       formType: { findUnique: jest.fn(async () => null) },
       documentArtifact: artifact,
     };
-    const feeEngine: any = { getInterestRate: jest.fn().mockReturnValue(9) };
-    const service = new TemplateEngineService(prisma, feeEngine, audit as any);
+    const service = new TemplateEngineService(prisma, audit as any);
     const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
     const getCaseData = (): Promise<TemplateData> => (service as any).getCaseData('case-1', 't1');
     return { service, artifact, audit, warn, getCaseData };
@@ -417,7 +428,9 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
 
       expect(takip).toEqual(service.generateTakipTalebi(data));
       expect(odeme).toEqual(service.generateOdemeEmri(data));
-      expect(icra).toEqual(service.generateIcraEmri(data));
+      // İcra emri ayrıca ilam bilgisini basar (YR-1); ham üretime aynı bilgi verilir
+      const courtInfo = { name: 'Sentetik 1. Asliye Hukuk Mahkemesi', caseNumber: '2025/1', decisionNumber: '2025/2', decisionDate: '2025-12-01' };
+      expect(icra).toEqual(service.generateIcraEmri({ ...data, courtInfo }));
       for (const doc of [takip, odeme, icra]) expect(Object.keys(doc)).toEqual(['title', 'content', 'format', 'templateCode', 'selection']);
       expect(odeme.content).toContain(`TOPLAM          : 10.250,00 ${symbol}`);
     });
@@ -445,10 +458,10 @@ describe('TemplateEngineService — resmî çıktı ret kapısı HER üretim yol
       expect((artifact.create.mock.calls[0] as any[])[0].data.dataHash).toBe((service as any).generateDataHash(data));
     });
 
-    it('kalemsiz dosya reddedilmez (toplam 0, para birimi çelişkisi yok)', async () => {
+    it('alacak girilmemiş dosyada 0,00 tutarlı belge çıkmaz (69-A)', async () => {
       const { service } = buildService({ claimItems: [], dues: [], principalAmount: 0 });
 
-      await expect(service.generateOdemeEmriFromCase('case-1', 't1')).resolves.toMatchObject({ templateCode: 'ORNEK_7_ILAMSIZ' });
+      await expect(service.generateOdemeEmriFromCase('case-1', 't1')).rejects.toMatchObject({ response: { code: 'ALACAK_KALEMI_YOK' } });
     });
 
     it('istemci verisiyle üretim (dosya kaydı yok) kapıya GİRMEZ: toplam istemciden gelir (kapsam dışı, ayrıca listelenir)', () => {
@@ -486,9 +499,11 @@ describe('ret kapısı atlanamaz — statik tarama', () => {
       return '?';
     };
     const names = direct.map(({ no }) => methodOf(no)).sort();
-    // Kapı yöntemi kendisi + karşılıksız çek şikayeti (tutar basmaz: yalnız çek tutarı)
-    expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals']);
-    expect((source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, '(CASE|PETITION)'[,)]/g) ?? []).length).toBe(11);
+    // Kapı yöntemi kendisi + karşılıksız çek şikayeti (tutar basmaz: yalnız çek tutarı) + faiz karşılaştırması (belge üretmez)
+    expect(names).toEqual(['generateKarsiliksizCekSikayetFromCase', 'getCaseDataForOfficialTotals', 'getTakipTalebiInterestClaim']);
+    expect(
+      (source.match(/getCaseDataForOfficialTotals\(caseId, tenantId, ('(takip-talebi|odeme-emri|icra-emri|PETITION)'|this\.knownDocumentType\(documentType\))[,)]/g) ?? []).length,
+    ).toBe(11);
   });
 });
 
@@ -500,7 +515,7 @@ describe('belge uçları hata yanıtı (gerçek HTTP + genel hata süzgeci)', ()
   const logged = jest.fn().mockResolvedValue(undefined);
 
   beforeAll(async () => {
-    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : undefined) });
+    const fail = () => new Proxy({}, { get: (_, key) => (String(key).startsWith('generate') ? () => { throw failure; } : key === 'withDraftInterest' ? async (data: unknown) => data : undefined) });
     const moduleRef = await Test.createTestingModule({
       controllers: [PdfController, TemplateEngineController],
       providers: [

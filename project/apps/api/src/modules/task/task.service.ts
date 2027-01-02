@@ -20,6 +20,10 @@ export function normalizeDueDate(value: string | null | undefined): Date | null 
 }
 import { Prisma, type Task, TaskCategory as PrismaTaskCategory, TaskStatus as PrismaTaskStatus } from "@prisma/client";
 import { PrismaService } from "@/prisma/prisma.service";
+import { limited } from "../../common/f03-boundary";
+import { businessCalendarNotice, businessHolidayQuery, type BusinessHolidayRow } from "../greeting/business-calendar";
+import { fullBusinessDaysBetween } from "../greeting/turkey-business-days";
+import { assertLimitationTaskClosable, overdueLimitationTasks } from "./limitation-task";
 import { CancelTaskDto, CreateTaskDto, ListTaskCancellationsQueryDto, ListTaskHistoryQueryDto, ReviewTaskDto, SetTaskReviewRequirementDto, TASK_LIST_DEFAULT_LIMIT, UpdateTaskDto } from "./dto/task.dto";
 import {
   TASK_HISTORY_ACTOR,
@@ -31,6 +35,8 @@ import {
   userTaskHistoryRows,
 } from "./task-history";
 import {
+  isReviewOverdueAlertEnabled,
+  REVIEW_OVERDUE_BUSINESS_DAYS,
   TASK_REVIEW_AUTHORITY,
   TASK_REVIEW_DECISION,
   TASK_REVIEW_ERROR,
@@ -41,13 +47,17 @@ import {
   reviewEventForDecision,
   reviewStatusAfterDecision,
   statusAfterReviewDecision,
+  taskReviewIdentityNotice,
+  taskReviewUnprovenMessage,
 } from "./task-review";
-import { isSameApprovalIdentity } from "@/common/approval-identity";
+import { APPROVAL_IDENTITY_UNPROVEN, findUnresolvedApprovalParties, isSameApprovalIdentity } from "@/common/approval-identity";
 import { ReviewTaskShape, TaskAssignmentService, rethrowMissingCase } from "./task-assignment.service";
 import { AuditService } from "@/modules/audit/audit.service";
 import { WorkScopePermissionService } from "@/modules/work-scope-permission/work-scope-permission.service";
+import { assertCaseTaskCreateAllowed } from "@/modules/work-scope-permission/case-task-create";
 import { TASK_VIEW_ALL_KEY, TASK_WRITE_HIDDEN_MESSAGE, isTaskViewScopeEnabled, taskViewWhereFor, taskWriteWhere } from "./task-view-scope";
-import { isCaseViewScopeEnabled } from "../case/case-view-scope";
+import { isCaseViewScopeEnabled, CASE_VIEW_ALL_KEY, caseViewWhereFor } from "../case/case-view-scope";
+import { isClientFinanceHidden } from "../work-scope-permission/client-finance-scope";
 import { CaseViewScopeService, requireCaseViewScope } from "../case/case-view-scope.service";
 import { projectTaskCards, taskProducerIds, visibleTaskCases } from "./task-card";
 
@@ -84,6 +94,11 @@ const INVALID_TASK_CASE_MESSAGE = "Geçersiz dosya: aynı ofise ait bir dosya de
 
 /** FINAL-R01 B11: masraf talebine bağlı görevin dosya bağını değiştirme / kaldırma reddinin kararlı kodu (PUT /tasks/:id → 409). */
 export const TASK_CASE_LINK_LOCKED_BY_EXPENSE = "TASK_CASE_LINK_LOCKED_BY_EXPENSE";
+/** Dosyanın mali bilgisini göremeyen kişiye: bağlı kaydın türü yazılmaz. */
+const TASK_LINKED_RECORD_DENIED = {
+  caseLink: { code: "TASK_CASE_LINK_LOCKED", message: "Bu görev başka bir kayda bağlı olduğu için dosya bağı değiştirilemez." },
+  review: { code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Bu görev başka bir kayda bağlı olduğu için kontrole tabi tutulamaz." },
+} as const;
 
 const REVIEW_AWAITING_MESSAGE = "Görev kontrolde; durumu yalnız kontrol kararıyla ya da kontrol işaretinin kaldırılmasıyla değişir.";
 const CLOSED_TASK_STATUSES: ReadonlySet<string> = new Set(["COMPLETED", "CANCELLED"]);
@@ -170,6 +185,31 @@ export class TaskService {
     return { assigneeWarning: { code: "ASSIGNEE_CANNOT_VIEW_CASE", message: "Bu kişi dosyayı göremiyor; görevi tamamlayamaz." } };
   }
 
+  /** Kontrol kararının kişi kimliği kanıtı; `review()`, teslim bilgisi ve bekleyen uyarı aynı ölçüyü kullanır. */
+  private unprovenReviewParties(db: TaskDb, tenantId: string, doerUserId: string | null, reviewerUserId: string) {
+    return findUnresolvedApprovalParties(db, tenantId, [
+      ...(doerUserId ? [{ party: "REQUESTER" as const, userId: doerUserId }] : []),
+      { party: "APPROVER", userId: reviewerUserId },
+    ]);
+  }
+
+  /**
+   * R06 / S34 — kontrole gönderilen görevde kart eksikse yanıta bilgi eklenir; teslim engellenmez. Kontrol edebilecek kişilerden
+   * birinin kartı bile tamsa kontrolcü yönünden bilgi yazılmaz. Eksik yoksa alan yoktur. Çağıran: update.
+   */
+  private async reviewIdentityNotice(tx: Prisma.TransactionClient, tenantId: string, shape: ReviewTaskShape, doerUserId: string): Promise<{ reviewIdentityNotice?: string }> {
+    let doerMissing = false;
+    let proven = false;
+    for (const reviewer of await this.assignment.eligibleReviewerIds(tx, tenantId, shape, doerUserId)) {
+      const unproven = await this.unprovenReviewParties(tx, tenantId, doerUserId, reviewer);
+      doerMissing ||= unproven.includes("REQUESTER");
+      proven ||= !unproven.includes("APPROVER");
+      if (proven) break;
+    }
+    const notice = taskReviewIdentityNotice(doerMissing, proven ? null : "NONE_PROVEN");
+    return notice ? { reviewIdentityNotice: notice } : {};
+  }
+
   /**
    * F02-B dilim 3 (owner 29–30.10.2026, G3) — liste görünüm kapsamı (data + total + meta.summary birlikte).
    * Bayrak (OFFICE_TASK_VIEW_SCOPE_ENABLED) KAPALI → null = bugünkü davranış (büro geneli).
@@ -213,12 +253,21 @@ export class TaskService {
    * aktör o dosyayı görebilmelidir: dosya görünüm kapsamı (`OFFICE_CASE_VIEW_SCOPE_ENABLED`). Kapsam dışı dosya, var olmayan /
    * başka büronun dosyasıyla AYNI 400 gövdesini alır (varlık sızmaz). Bayrak kapalı ya da büro geneli dosya izni → bugünkü
    * davranış (yalnız kiracı sınırı). Bayrak açık + servis yok → fail-closed. Dosyasız görev ve bağın kaldırılması etkilenmez.
+   * R06 / EK-E22 (talimat tercihi): kısıtlı kullanımda dosya erişimi bayraktan BAĞIMSIZ aranır (bkz. assertLimitedCaseAccess).
    *
    * @remarks Çağrıldığı yerler: create() → POST /tasks; update() → PUT /tasks/:id (yalnız `caseId` DEĞİŞİYORSA).
    */
   private async assertCaseBindable(tenantId: string, actorUserId: string, caseId: string | null | undefined): Promise<void> {
     if (caseId === undefined || caseId === null) return;
+    await this.assertCaseVisible(tenantId, actorUserId, caseId);
+    // Owner kararı 27.12.2026, soru 5: görünürlükten SONRA (görülmeyen dosya kendi yanıtını alır); işlem içinde yeniden aranır.
+    await assertCaseTaskCreateAllowed(this.workScope, this.prisma, tenantId, actorUserId);
+  }
+
+  /** Çağıran: assertCaseBindable. */
+  private async assertCaseVisible(tenantId: string, actorUserId: string, caseId: string): Promise<void> {
     await this.assertCaseTenant(tenantId, caseId);
+    if (limited) return this.assertLimitedCaseAccess(this.prisma, tenantId, actorUserId, caseId);
     if (!isCaseViewScopeEnabled()) return;
     if (!this.caseViewScope) {
       throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
@@ -227,9 +276,29 @@ export class TaskService {
     if (visible && !visible.has(caseId)) throw new BadRequestException(INVALID_TASK_CASE_MESSAGE);
   }
 
+  /** EK-E22: kısıtlı kullanımda aktörün dosya erişimi. Kural aynı (`caseViewWhereFor`); yalnız bayrağa bakılmaz. İzin servisi yoksa 403. */
+  private async assertLimitedCaseAccess(db: TaskDb, tenantId: string, userId: string, caseId: string): Promise<void> {
+    if (!this.workScope) {
+      throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
+    }
+    const scope = caseViewWhereFor(await this.workScope.resolve(db, tenantId, userId, CASE_VIEW_ALL_KEY), tenantId, userId);
+    if (scope && !(await db.case.findFirst({ where: { tenantId, id: caseId, AND: [scope] }, select: { id: true } }))) {
+      throw new BadRequestException(INVALID_TASK_CASE_MESSAGE);
+    }
+  }
+
   /** Cagrildigi yerler: create/update -> F03-B2, yalnız yeni bağ, kişi ve dosya kilitleri alındıktan sonra. */
   private async recheckCaseBinding(tx: Prisma.TransactionClient, tenantId: string, userId: string, caseId?: string | null) {
-    if (!caseId || !isCaseViewScopeEnabled()) return;
+    if (!caseId) return;
+    await this.recheckCaseVisible(tx, tenantId, userId, caseId);
+    // Kişi satırı bu işlemde kilitlidir; izin verme / geri alma aynı satırı kilitler → geri alınan izinle görev yazılamaz.
+    await assertCaseTaskCreateAllowed(this.workScope, tx, tenantId, userId);
+  }
+
+  /** Çağıran: recheckCaseBinding. */
+  private async recheckCaseVisible(tx: Prisma.TransactionClient, tenantId: string, userId: string, caseId: string) {
+    if (limited) return this.assertLimitedCaseAccess(tx, tenantId, userId, caseId);
+    if (!isCaseViewScopeEnabled()) return;
     if (!this.caseViewScope) {
       throw new ForbiddenException({ code: "CASE_VIEW_SCOPE_UNRESOLVED", message: "Dosya görünüm kapsamı çözümlenemedi" });
     }
@@ -347,25 +416,67 @@ export class TaskService {
   }
 
   /**
-   * Çağıran: TaskController.reviewAlerts → GET /tasks/review-alerts (owner kararı 1-A).
-   * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Uyarı olayını zamanlayıcı
-   * yazar (`CaseTaskEscalationService.processOverdueReviewAlerts`); yalnız GÜNCEL bekleyişe ait olay sayılır.
+   * Çağıran: TaskController.reviewAlerts → GET /tasks/review-alerts (owner kararı 1-A; R06 / S28).
+   * İki iş günüdür kontrol bekleyen ve aktörün kontrol edebildiği görevler, en eski bekleyiş önce. Süre OKURKEN hesaplanır:
+   * zamanlayıcının ya da genel görev yükseltme ayarının açık olması gerekmez. Zamanlayıcının bu bekleyiş için yazdığı olay
+   * varsa uyarı takvim sonradan değişse de durur. Kendi ayarı `TASK_REVIEW_OVERDUE_ALERT_ENABLED`; yalnız "false" kapatır.
+   * Takvim eksikse ya da okunamıyorsa uyarı yine çıkar; eksik yıl ve yarım gün yanıtta bildirilir.
+   * `limitation`: üç iş gündür kaydı girilmemiş zamanaşımı görevleri (soru 30); kontrol uyarısının ayarından bağımsızdır.
+   * Arife yarım iş günüdür (owner kararı 27.12.2026, soru 32); kalan yarım yukarı yuvarlanır, uyarı erken çıkar.
    */
-  async reviewAlerts(tenantId: string, actorUserId: string) {
+  async reviewAlerts(tenantId: string, actorUserId: string, now: Date = new Date()) {
+    let holidays: BusinessHolidayRow[] | null = null;
+    let calendarUnreadable = false;
+    const loadHolidays = async () => {
+      if (holidays) return holidays;
+      try {
+        holidays = await this.prisma.specialDay.findMany(businessHolidayQuery(tenantId));
+      } catch {
+        calendarUnreadable = true; // hafta sonu ve tarihi sabit resmî tatillerle hesaplanır
+        holidays = [];
+      }
+      return holidays;
+    };
+    const limitation = await this.limitationAlerts(tenantId, actorUserId, loadHolidays, now);
+    if (!isReviewOverdueAlertEnabled()) return { data: [], limitation, meta: { enabled: false, calendarMissingYears: [], calendarUnreadable, halfDay: false } };
     const eventType = TASK_REVIEW_EVENT.OVERDUE_ALERT;
     const rows = await this.prisma.task.findMany({
-      where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, OR: [{ caseId: null }, { case: { tenantId } }],
-        historyEvents: { some: { tenantId, eventType } } },
+      where: { tenantId, status: "IN_PROGRESS", reviewStatus: TASK_REVIEW_STATUS.AWAITING, reviewSubmittedAt: { not: null }, OR: [{ caseId: null }, { case: { tenantId } }] },
       include: { historyEvents: { where: { tenantId, eventType }, select: { toValue: true } } },
       orderBy: [{ reviewSubmittedAt: "asc" }, { id: "asc" }],
     });
+    const calendar = rows.length > 0 ? await loadHolidays() : [];
     const mine: Task[] = [];
+    const decisionNotices = new Map<string, string>();
+    const missingYears = new Set<number>();
+    let halfDay = false;
     for (const { historyEvents, ...task } of rows) {
-      if (!historyEvents.some(event => event.toValue === task.reviewSubmittedAt?.toISOString())) continue;
-      if ((await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) mine.push(task);
+      const submittedAt = task.reviewSubmittedAt!;
+      const recorded = historyEvents.some(event => event.toValue === submittedAt.toISOString());
+      if (!recorded && fullBusinessDaysBetween(submittedAt, now, calendar) < REVIEW_OVERDUE_BUSINESS_DAYS) continue;
+      if (!(await this.assignment.eligibleReviewerIds(this.prisma, tenantId, task, task.reviewSubmittedByUserId, actorUserId)).length) continue;
+      mine.push(task);
+      const unproven = await this.unprovenReviewParties(this.prisma, tenantId, task.reviewSubmittedByUserId, actorUserId);
+      const decisionNotice = taskReviewIdentityNotice(unproven.includes("REQUESTER"), unproven.includes("APPROVER") ? "SELF_UNPROVEN" : null);
+      if (decisionNotice) decisionNotices.set(task.id, decisionNotice);
+      const notice = businessCalendarNotice(submittedAt, now, calendar);
+      notice.missingYears.forEach(year => missingYears.add(year));
+      halfDay ||= notice.halfDay;
     }
     const cards = await projectTaskCards(this.prisma, tenantId, actorUserId, mine, this.caseViewScope);
-    return { data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt })) };
+    return {
+      data: cards.map(card => ({ id: card.id, title: card.title, reviewSubmittedAt: card.reviewSubmittedAt, decisionNotice: decisionNotices.get(card.id) })),
+      limitation,
+      meta: { enabled: true, calendarMissingYears: [...missingYears].sort(), calendarUnreadable, halfDay },
+    };
+  }
+
+  /** Kaydı girilmemiş zamanaşımı görevleri: kural `overdueLimitationTasks`. Pasif hesap ve salt okuma rolü yönetici sayılmaz. */
+  private async limitationAlerts(tenantId: string, actorUserId: string, holidays: () => Promise<BusinessHolidayRow[]>, now: Date) {
+    const isAdmin = !!(await this.prisma.user.findFirst({ where: { id: actorUserId, tenantId, isActive: true, role: "ADMIN" }, select: { id: true } }));
+    const caseScope = isAdmin ? await requireCaseViewScope(this.caseViewScope)?.scopeWhere(tenantId, actorUserId) ?? null : null;
+    return overdueLimitationTasks(this.prisma, tenantId, { id: actorUserId, isAdmin }, caseScope,
+      async from => fullBusinessDaysBetween(from, now, await holidays()));
   }
 
   // Çağıran: TaskController.create → POST /tasks.
@@ -518,6 +629,8 @@ export class TaskService {
       if (dto.caseId !== undefined && (dto.caseId || null) !== existing.caseId) {
         const sources = await taskProducerIds(tx, tenantId, [existing]);
         if (sources.expenses.has(id) || (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
+          // Soru 17 (B) ve 61 (A): kart mali izni olmayana masraf bağını söylemez; ret de söylemez.
+          if (await isClientFinanceHidden(tx, tenantId, userId, existing.caseId ? { cases: { id: existing.caseId } } : { office: true })) throw new ConflictException(TASK_LINKED_RECORD_DENIED.caseLink);
           throw new ConflictException({ code: TASK_CASE_LINK_LOCKED_BY_EXPENSE, message: "Masraf talebine bağlı görevin dosya bağı değiştirilemez." });
         }
       }
@@ -527,6 +640,7 @@ export class TaskService {
       let submittedForReview = false;
       if (dto.status === "COMPLETED") {
         if (existing.status !== "COMPLETED") {
+          await assertLimitationTaskClosable(tx, tenantId, existing);
           if (existing.reviewRequired) {
             // F03-C (K3-a, K8): "kontrol gerekli" görev tamamlanınca TAMAMLANMIŞ SAYILMAZ; kontrolde bekler (durum IN_PROGRESS
             // kalır, kapanış atfı yazılmaz). İşi yapan = tamamlayan hesap. Ondan başka kontrol edebilecek kişi yoksa tamamlama
@@ -562,6 +676,7 @@ export class TaskService {
       return {
         ...(await this.writeCard(tx, tenantId, userId, updated)),
         ...(assignmentChanged ? await this.assigneeWarning(tx, updated) : {}),
+        ...(submittedForReview ? await this.reviewIdentityNotice(tx, tenantId, reviewShape, userId) : {}),
       };
     }).catch(rethrowMissingCase);
   }
@@ -605,6 +720,7 @@ export class TaskService {
         throw new ForbiddenException("Görevi yalnız oluşturan yazma yetkili kullanıcı veya ADMIN iptal edebilir.");
       }
       if (task.status === "CANCELLED") throw new ConflictException({ code: "TASK_ALREADY_CANCELLED", message: "Görev zaten iptal edilmiş." });
+      await assertLimitationTaskClosable(tx, tenantId, task);
       const event = await tx.taskCancellationEvent.create({ data: {
         tenantId, taskId: id, actorUserId: actor.id, actorRole: actor.role,
         authoritySource: actor.role === "ADMIN" ? "ADMIN" : "CREATOR",
@@ -665,6 +781,7 @@ export class TaskService {
         const sources = await taskProducerIds(tx, tenantId, [task]);
         if (sources.produced.has(id) || sources.expenses.has(id) ||
             (await tx.expenseRequest.count({ where: { tenantId, taskId: id } })) > 0) {
+          if (await isClientFinanceHidden(tx, tenantId, userId, task.caseId ? { cases: { id: task.caseId } } : { office: true })) throw new ConflictException(TASK_LINKED_RECORD_DENIED.review);
           throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_APPLICABLE, message: "Üreticiye veya masraf talebine bağlı görev kontrole tabi tutulamaz." });
         }
       }
@@ -745,8 +862,14 @@ export class TaskService {
         throw new ConflictException({ code: TASK_REVIEW_ERROR.NOT_AWAITING, message: "Bu görev için bekleyen bir kontrol yok." });
       }
       this.assignment.assertUnchanged(before, task);
+      if (decision === TASK_REVIEW_DECISION.APPROVE) await assertLimitationTaskClosable(tx, tenantId, task);
       if (await isSameApprovalIdentity(tx, actor.id, doerUserId, tenantId)) {
         throw new ForbiddenException({ code: TASK_REVIEW_ERROR.SAME_PERSON, message: "İşi yapan kişi kendi işini kontrol edemez (aynı kişinin başka hesabı da sayılır)." });
+      }
+      // R06 / S34, B2: iki tarafın kişi kimliği kanıtlı olmalı (ayardan bağımsız). Kanıtsızsa görev kontrolde bekler; kart tamamlanınca karara açılır.
+      const unproven = await this.unprovenReviewParties(tx, tenantId, doerUserId, actor.id);
+      if (unproven.length > 0) {
+        throw new ForbiddenException({ code: APPROVAL_IDENTITY_UNPROVEN, unproven, message: taskReviewUnprovenMessage(unproven) });
       }
 
       const now = new Date();

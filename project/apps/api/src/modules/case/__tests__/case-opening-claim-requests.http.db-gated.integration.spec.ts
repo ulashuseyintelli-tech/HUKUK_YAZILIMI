@@ -12,6 +12,8 @@ import { Test } from '@nestjs/testing';
 import { OfficeApprovalStatus, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { appointFinanceApprovers } from '../../../../test/finance-approval-pair';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { StorageModule } from '../../../common/storage/storage.module';
 import { ClientInfoRequestService } from '../../address-discovery/client-info-request.service';
@@ -162,6 +164,9 @@ describeWithDisposableDb('Dosya açılışında kalem beyanları — POST /cases
     const approverUser = await prisma.user.create({ data: { tenantId, email: `onay-${suffix}@example.test`, name: 'Onay', surname: 'Veren', role: 'ADMIN' } });
     await prisma.lawyer.create({ data: { tenantId, officeId: office.id, userId: approverUser.id, name: 'Onay', surname: 'Veren', lawyerRank: 'PARTNER', tckn: '20000000046' } });
     const client = await prisma.client.create({ data: { tenantId, type: 'COMPANY', name: `Sentetik Alacaklı ${suffix}` } });
+    // Dosyayı açan görür; onaylayan büronun mali yetki sahibidir (soru 17-B, 51-B, 61-A).
+    await grantClientFinance(prisma, tenantId, openerUser.id, client.id);
+    await appointFinanceApprovers(prisma, tenantId, approverUser.id, client.id);
     const b1 = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu Bir' } as never });
     const b2 = await prisma.debtor.create({ data: { tenantId, type: 'INDIVIDUAL', name: 'Sentetik Borçlu İki' } as never });
     return {

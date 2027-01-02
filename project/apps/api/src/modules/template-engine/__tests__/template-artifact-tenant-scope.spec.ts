@@ -1,5 +1,8 @@
 import { TemplateEngineService } from '../template-engine.service';
 
+// Soru 6-A: bu dosyanın konusu faiz oranı değildir; oran doğrulanmış sayılır. Kapalı durum: interest-rate-unverified spec'i.
+jest.mock('../verified-interest-rate', () => ({ verifiedInterestRate: async () => 24 }));
+
 /**
  * CLIENT-SEC-H1 (S4) regression — Template artifact list/download tenant + ownership scoping.
  *
@@ -19,7 +22,7 @@ describe('CLIENT-SEC-H1 (S4) — Template artifact tenant/ownership scoping', ()
         findUnique: jest.fn(),
       },
     };
-    const svc = new TemplateEngineService(prisma, {} as any);
+    const svc = new TemplateEngineService(prisma);
     return { svc, prisma };
   };
 

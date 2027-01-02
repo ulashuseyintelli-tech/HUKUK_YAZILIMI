@@ -52,7 +52,7 @@ function buildHarness(opts: { client?: any; relatedCase?: any; dispatch?: any } 
 }
 
 describe('ClientService.sendTemplateNotification', () => {
-  it('validates tenant/client/case, dispatches with server-built tokens, and returns a safe response', async () => {
+  it('validates tenant/client/case, dispatches without person or case fields (R06 / S29), and returns a safe response', async () => {
     const { svc, prisma, dispatcher } = buildHarness();
 
     const result = await svc.sendTemplateNotification(
@@ -66,16 +66,11 @@ describe('ClientService.sendTemplateNotification', () => {
 
     expect(prisma.client.findFirst).toHaveBeenCalledWith({
       where: { id: 'requested-client', tenantId: 'tenant-1', isActive: true },
-      select: { id: true, name: true, firstName: true, lastName: true, email: true },
+      select: { id: true },
     });
     expect(prisma.case.findFirst).toHaveBeenCalledWith({
       where: { id: 'case-1', tenantId: 'tenant-1', caseClients: { some: { clientId: 'validated-client' } } },
-      select: {
-        id: true,
-        fileNumber: true,
-        executionFileNumber: true,
-        executionOffice: { select: { name: true } },
-      },
+      select: { id: true },
     });
     expect(dispatcher.dispatch).toHaveBeenCalledWith('tenant-1', 'user-1', expect.objectContaining({
       clientId: 'validated-client',
@@ -85,13 +80,7 @@ describe('ClientService.sendTemplateNotification', () => {
       refType: 'ClientWorkspaceTemplateNotification',
       refId: 'validated-client:case-1:idem-1',
       dedupeKey: 'CLIENT_WORKSPACE_TEMPLATE_NOTIFICATION:validated-client:DOSYA_DURUMU:case-1:idem-1',
-      tokens: expect.objectContaining({
-        clientName: 'Acme Client',
-        caseFileNumber: 'F-2026-1',
-        executionFileNumber: '2026/10',
-        executionOfficeName: 'Istanbul 1. Icra',
-      }),
-      persistedTokens: expect.objectContaining({ clientName: 'Acme Client' }),
+      tokens: {},
     }));
     expect(result).toEqual({
       clientId: 'validated-client',

@@ -5,6 +5,7 @@ import { PassportModule } from '@nestjs/passport';
 import { Test, TestingModule } from '@nestjs/testing';
 import * as jwt from 'jsonwebtoken';
 import * as request from 'supertest';
+import { fakeFinanceGrants } from '../../../../test/finance-access';
 import { AuthService } from '../../auth/auth.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
@@ -74,6 +75,17 @@ function defaultDisposition(extra: Record<string, unknown> = {}) {
   };
 }
 
+/** Yalnız iki hesabın kendi bürosundaki client-1 izni; dosyaların tek müvekkili odur. */
+const financeDb = () => ({
+  permissionGrant: {
+    findMany: jest.fn(async (args: any) => (await Promise.all(Object.values(users).map((user) =>
+      fakeFinanceGrants({ tenantId: user.tenantId, views: { [user.id]: ['client-1'] } }).findMany(args)))).flat()),
+  },
+  $queryRaw: jest.fn().mockResolvedValue([]), // bağı silinmiş pay yok
+  case: { count: jest.fn(async ({ where }: { where: object }) => (JSON.stringify(where).includes('"every"') && !JSON.stringify(where).includes('"client-1"') ? 0 : 1)) },
+  client: { count: jest.fn(async ({ where }: { where: { id: { notIn: string[] } } }) => (where.id.notIn.includes('client-1') ? 0 : 1)) },
+});
+
 describe('DistributionRecommendationController HTTP smoke', () => {
   let app: INestApplication;
   let prisma: {
@@ -108,6 +120,8 @@ describe('DistributionRecommendationController HTTP smoke', () => {
 
   beforeAll(async () => {
     prisma = {
+      // Mali izin (soru 17-B): iki hesap da dosyanın tek müvekkiline (client-1) izinlidir.
+      ...financeDb(),
       $transaction: jest.fn(),
       collectionDisposition: {
         findFirst: jest.fn(),

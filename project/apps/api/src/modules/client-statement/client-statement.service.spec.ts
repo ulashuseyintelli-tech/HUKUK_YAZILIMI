@@ -9,6 +9,9 @@ import { CaseBalanceService } from '@/modules/interest-engine/orchestration/case
 import { ClientStatementService } from './client-statement.service';
 import { CreateClientStatementDto } from './dto/client-statement.dto';
 
+// YR-4b: tahsilat ayrımının ölçümü kendi veritabanı testindedir; bu taklit dünya kayıtlarının ayrımı doğrulanmış sayılır.
+jest.mock('./client-statement-collection-split', () => ({ ...jest.requireActual('./client-statement-collection-split'), statementSplitVerified: async () => true }));
+
 const D = (n: number) => new Prisma.Decimal(n);
 const TENANT = 'tenant-1';
 const CASE = 'case-1';
@@ -355,7 +358,8 @@ describe('ClientStatementService', () => {
     it('çoklu-alacaklı: create() OTOMATİK-SUPERSEDE YAPMAZ; snapshot clientId-scoped (A/B çakışmaz)', async () => {
       // ClientStatement header clientId taşır (caseId+clientId = caseClientId-eşdeğeri, CaseClient @@unique).
       // create() case+period ile otomatik-supersede YAPMAZ → B'nin collect'i A snapshot'ını bozmaz.
-      mockPrisma.case.findFirst.mockResolvedValue(CASE_ROW);
+      // S11: iki alacaklı da dosyaya bağlıdır; bağı ve hareketi olmayan müvekkile ekstre üretilmez.
+      mockPrisma.case.findFirst.mockResolvedValue({ ...CASE_ROW, caseClients: ['A', 'B'].map((clientId) => ({ id: `cc-${clientId}`, clientId })) });
       mockPrisma.caseBalance.findFirst.mockResolvedValue(null);
       mockPrisma.expenseRequest.findMany.mockResolvedValue([]);
       mockPrisma.caseClient.findFirst.mockResolvedValue(null);

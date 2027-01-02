@@ -231,7 +231,7 @@ describeWithDatabase('F02: manual scheduler trigger — real HTTP, JWT, policy a
     expect(await decisionLogCount(B.caseId)).toBe(0);
   });
 
-  it('KABUL-2 (run-all): A PARTNER run-all → A\'da GERCEK yazim (odeme emri → ENFORCEMENT, MTS → PAYMENT_ORDER), B\'nin aynı fixture\'i DEGISMEZ', async () => {
+  it('KABUL-2 (run-all): A PARTNER run-all → A\'da GERCEK yazim (odeme emri → itiraz denetimi uyarisi, asama DEGISMEZ [YR-3]; MTS → PAYMENT_ORDER), B\'nin aynı fixture\'i DEGISMEZ', async () => {
     await fresh();
     const a = await seedWorkflowCases(A);
     const b = await seedWorkflowCases(B);
@@ -241,7 +241,7 @@ describeWithDatabase('F02: manual scheduler trigger — real HTTP, JWT, policy a
     expect(res.status).toBe(201);
     expect(res.body.outcomes).toEqual({ paymentOrders: 'RAN', mts: 'RAN', upcomingTasks: 'RAN' }); // atlanan is YOK
     // A: izin verilen GERCEK yazimlar
-    expect((await stageOf(a.paymentCaseId)).workflowStage).toBe('ENFORCEMENT');
+    expect((await stageOf(a.paymentCaseId)).workflowStage).toBe('WAITING_RESPONSE'); // YR-3: itiraz denetlenmeden asama yazilmaz
     expect(await decisionLogCount(a.paymentCaseId)).toBe(1);
     expect(await stageOf(a.mtsCaseId)).toEqual({ workflowStage: 'PAYMENT_ORDER', isMtsCase: false });
     // B: AYNI kosullardaki dosyalar DOKUNULMADI
@@ -270,7 +270,7 @@ describeWithDatabase('F02: manual scheduler trigger — real HTTP, JWT, policy a
       .set('Authorization', bearer(B.partner, B.tenantId, 'USER'));
     expect(res.status).toBe(201);
     expect(res.body.outcome).toBe('RAN');
-    expect((await stageOf(b.paymentCaseId)).workflowStage).toBe('ENFORCEMENT'); // B'de izin verilen GERCEK yazim
+    expect((await stageOf(b.paymentCaseId)).workflowStage).toBe('WAITING_RESPONSE'); // YR-3: B'deki GERCEK yazim asagidaki karar kaydidir
     expect(await decisionLogCount(b.paymentCaseId)).toBe(1);
     expect((await stageOf(a.paymentCaseId)).workflowStage).toBe('WAITING_RESPONSE'); // A DOKUNULMADI
     expect(await decisionLogCount(a.paymentCaseId)).toBe(0);

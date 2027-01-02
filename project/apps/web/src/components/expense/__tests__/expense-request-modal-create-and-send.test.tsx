@@ -99,7 +99,7 @@ async function fillManualAndCheckSend() {
   await waitFor(() => {
     expect(mocked.getExpenseCatalog).toHaveBeenCalled();
   });
-  const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+  const amount = screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement;
   fireEvent.change(amount, { target: { value: "252" } });
   fireEvent.click(screen.getByLabelText("Oluşturduktan sonra e-posta gönderim onayı iste"));
 }
@@ -518,51 +518,46 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     fireEvent.click(sendButton());
     await screen.findByTestId("expense-send-result");
 
-    const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+    const amount = screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement;
     expect(amount.closest("fieldset")?.disabled).toBe(true);
   });
 
-  it("FINAL R03 F06R03-S9-169 — paket kipi: kutu kullanılabilir; talep bir kez oluşur, gerçek gönderim ucu o taleple çağrılır, sonuç pencerede kalır", async () => {
+  // Owner kararı 27.12.2026, soru 4 (satır 31 onaylanmadı): paket kipinde e-posta kutusu yeniden kapalıdır.
+  it("paket kipi: e-posta kutusu kapalı ve nedeni yazılı; 'Oluştur' talebi gönderimsiz oluşturur, gönderim denenmez", async () => {
     const onClose = vi.fn();
     renderModal({ initialPackageCode: "UYAP_PRE", onClose });
     await screen.findByText("Başvurma Harcı");
 
     const box = screen.getByLabelText(/Oluşturduktan sonra e-posta gönderim onayı iste/) as HTMLInputElement;
-    expect({ disabled: box.disabled, checked: box.checked }).toEqual({ disabled: false, checked: false });
-    expect(screen.queryByText(/Paket kipinde e-posta gönderimi/)).toBeNull();
-    fireEvent.click(box);
+    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/Paket kipinde e-posta gönderimi bu pencerede henüz yapılamıyor/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Oluştur ve Gönder" })).toBeNull();
 
-    fireEvent.click(sendButton());
-    await screen.findByTestId("expense-send-result");
-    expect(mocked.createExpenseRequestFromPackage).toHaveBeenCalledTimes(1);
-    // Oluşturma çağrısı e-posta göndermez; gönderim ayrı uçtadır (kapıları ve iç onayı orada işler).
-    expect(mocked.createExpenseRequestFromPackage.mock.calls[0][0]).toMatchObject({ packageCode: "UYAP_PRE", sendEmail: false });
-    const created = await mocked.createExpenseRequestFromPackage.mock.results[0].value;
-    expect(mocked.sendExpenseEmail.mock.calls).toEqual([[created.id]]);
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("paket kipi, kutu işaretsiz: talep gönderimsiz oluşur, pencere kapanır", async () => {
-    const onClose = vi.fn();
-    renderModal({ initialPackageCode: "UYAP_PRE", onClose });
-    await screen.findByText("Başvurma Harcı");
     fireEvent.click(screen.getByRole("button", { name: "Oluştur" }));
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
     expect(mocked.createExpenseRequestFromPackage).toHaveBeenCalledTimes(1);
+    expect(mocked.createExpenseRequestFromPackage.mock.calls[0][0]).toMatchObject({ packageCode: "UYAP_PRE", sendEmail: false });
     expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
   });
 
-  it("elle kipte işaretlenen kutu paket kipine geçince işaretli ve görünür kalır; düğme gönderimi söyler", async () => {
-    renderModal();
+  it("elle kipte işaretlenen kutu paket kipine geçince gönderimi AÇMAZ (paket kipinde gönderim yok)", async () => {
+    const onClose = vi.fn();
+    renderModal({ onClose });
     await fillManualAndCheckSend(); // kutu işaretli, elle kip
     fireEvent.click(screen.getByRole("button", { name: "Paket Seç" }));
+    await screen.findByText("Başvurma Harcı").catch(() => undefined);
     fireEvent.change(screen.getByRole("combobox", { name: "Masraf Paketi" }), { target: { value: "UYAP_PRE" } });
     await screen.findByText("Başvurma Harcı");
 
-    expect((screen.getByLabelText(/Oluşturduktan sonra e-posta gönderim onayı iste/) as HTMLInputElement).checked).toBe(true);
-    expect(sendButton()).toBeEnabled();
+    expect((screen.getByLabelText(/Oluşturduktan sonra e-posta gönderim onayı iste/) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Oluştur" }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(mocked.sendExpenseEmail).not.toHaveBeenCalled();
   });
 
   it("kutu işaretsizken 'Oluştur': gönderim denenmez, pencere eskisi gibi kapanır", async () => {
@@ -571,7 +566,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     await waitFor(() => {
       expect(mocked.getExpenseCatalog).toHaveBeenCalled();
     });
-    fireEvent.change(screen.getAllByRole("spinbutton")[0] as HTMLInputElement, { target: { value: "252" } });
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement, { target: { value: "252" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Oluştur" }));
     await waitFor(() => {
@@ -588,7 +583,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
     await waitFor(() => {
       expect(mocked.getExpenseCatalog).toHaveBeenCalled();
     });
-    fireEvent.change(screen.getAllByRole("spinbutton")[0] as HTMLInputElement, { target: { value: "252" } });
+    fireEvent.change(screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement, { target: { value: "252" } });
     fireEvent.click(screen.getByLabelText(/Kendim karşıladım/));
 
     fireEvent.click(screen.getByRole("button", { name: "Karşıladım & Kaydet" }));
@@ -608,7 +603,7 @@ describe("ExpenseRequestModal — Oluştur ve Gönder", () => {
       expect(mocked.getExpenseCatalog).toHaveBeenCalled();
     });
     expect(screen.getByText("Bu kaydı yalnız büro ortağı ya da yöneticisi yapabilir.")).toBeInTheDocument();
-    const amount = screen.getAllByRole("spinbutton")[0] as HTMLInputElement;
+    const amount = screen.getAllByLabelText(/ tutarı$/)[0] as HTMLInputElement;
     const paidByLawyer = screen.getByLabelText(/Kendim karşıladım/) as HTMLInputElement;
     fireEvent.change(amount, { target: { value: "252" } });
     fireEvent.click(paidByLawyer);

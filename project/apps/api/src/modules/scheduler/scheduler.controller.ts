@@ -1,4 +1,6 @@
-import { Controller, ForbiddenException, Get, Post, Request, UseGuards } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, Optional, Post, Request, UseGuards } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { RECOVERY_HIDDEN, recoveryTotalHidden } from '../work-scope-permission/case-recovery-scope';
 import { SchedulerService } from './scheduler.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { SchedulerActor } from './scheduler-manual-run-policy';
@@ -20,7 +22,11 @@ function actorFromRequest(req: { user?: { id?: string; tenantId?: string; role?:
 @Controller('scheduler')
 @UseGuards(JwtAuthGuard)
 export class SchedulerController {
-  constructor(private schedulerService: SchedulerService) {}
+  constructor(
+    private schedulerService: SchedulerService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   /**
    * Scheduler durumu — KI-049 / F02-D (owner F02 uygulama talimatı 2026-10-29; OFP-18): sayımlar YALNIZ
@@ -32,7 +38,9 @@ export class SchedulerController {
     if (!actor.tenantId) {
       throw new ForbiddenException({ reasonCode: 'SCHEDULER_STATUS_DENIED_NO_TENANT' });
     }
-    return this.schedulerService.getStatus({ tenantId: actor.tenantId });
+    const status = await this.schedulerService.getStatus({ tenantId: actor.tenantId });
+    // Soru 61 (A): haricî dosyanın durumu tahsilatla kapanır; sayaç izinsiz kişiye tahsilatın varlığını söylerdi.
+    return (await recoveryTotalHidden(this.prisma, actor.tenantId, actor.userId)) ? { ...status, pendingExternalCases: null, ...RECOVERY_HIDDEN } : status;
   }
 
   /**

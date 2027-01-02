@@ -13,14 +13,17 @@ const baseClient = {
 
 function build(clientOver: Record<string, unknown>) {
   const caseRecord = {
-    id: 'case-1', tenantId: 't1', fileNumber: '2026/7', executionOffice: null,
+    id: 'case-1', tenantId: 't1', proceedingType: 'GENERAL_EXECUTION', fileNumber: '2026/7', executionOffice: null,
     caseClients: [{ client: { ...baseClient, ...clientOver } }],
     lawyers: [],
     debtors: [{ debtor: { id: 'd1', type: 'INDIVIDUAL', name: 'Borçlu', tckn: '22222222220', debtorAddresses: [] } }],
-    claims: [], dues: [],
+    claims: [], dues: [], caseInstruments: [],
+    claimItems: [{ id: 'ci-1', itemType: 'EXPENSE', amount: 777.43, demandedAmount: 777.43, currency: 'TRY', status: 'ACTIVE', interestAccrualStatus: 'NO_INTEREST' }], // 69-A: alacaksız dosyadan çıktı yok
   };
   const prisma: any = { case: { findFirst: jest.fn().mockResolvedValue(caseRecord) } };
-  return { svc: new UyapXmlService(prisma), prisma };
+  // S19 karşılaştırması bu testin konusu değil: dosyada alacak yok, iki tarafta da istenen faiz yok.
+  const templateEngine: any = { getTakipTalebiInterestClaim: async () => ({ demanded: false, type: 'YASAL', rate: null, startDate: null, currency: 'TRY', principal: 0 }), settleTakipUyap: async () => ({ farklar: [], engel: null }) };
+  return { svc: new UyapXmlService(prisma, undefined, templateEngine), prisma };
 }
 
 describe('C2-I08 E2 — uyap-xml creditor address parity', () => {

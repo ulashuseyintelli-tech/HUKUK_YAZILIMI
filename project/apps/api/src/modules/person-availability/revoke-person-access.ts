@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { WORK_SCOPE_VIEW_ALL_KEYS } from '../work-scope-permission/work-scope-permission.constants';
+import { WORK_SCOPE_KEYS } from '../work-scope-permission/work-scope-permission.constants';
 import { OFFICE_CONTACT_KEYS } from '../office/office-contact.constants';
 import type { Prisma } from '@prisma/client';
 import type { AuditService } from '../audit/audit.service';
@@ -96,7 +96,7 @@ export async function expireUnreviewedStaffAllowsInTx(
       tenantId, subjectUserId, effect: 'ALLOW',
       OR: [{ validUntil: null }, { validUntil: { gt: now } }],
       NOT: [
-        { scope: 'GLOBAL', permissionKey: { in: [...WORK_SCOPE_VIEW_ALL_KEYS, ...OFFICE_CONTACT_KEYS] } },
+        { scope: 'GLOBAL', permissionKey: { in: [...WORK_SCOPE_KEYS, ...OFFICE_CONTACT_KEYS] } },
         { permissionKey: { in: K73_PERMISSION_KEYS }, specialCategoryScope: { isNot: null } },
       ],
     },

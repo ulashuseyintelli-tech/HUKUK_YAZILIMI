@@ -1,10 +1,17 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { NafakaType } from '@prisma/client';
+import { NafakaType, type Prisma } from '@prisma/client';
+import { BASIS_DOCUMENTS, COURT_JUDGMENT_KIND, isBasisKind, readStoredBasis, type StoredBasis } from '../template-engine/ilam-basis-document';
+import { removeCaseRecord } from '../case/case-permanent-delete';
 
 export interface CreateJudgmentDto {
   caseId: string;
-  // Mahkeme bilgileri
+  /** Dayanak belgenin türü (owner kararı 27.12.2026, soru 21); yazılmazsa mahkeme ilamı. */
+  belgeTuru?: string;
+  yevmiyeNo?: string;
+  taraflar?: string;
+  serh?: string;
+  // Mahkeme bilgileri; noter senedinde noterlik, icra kefaletinde icra dairesi. Avukat uzlaşması ve arabuluculukta boş olabilir
   courtName: string;
   courtCity?: string;
   courtType?: string;
@@ -33,6 +40,32 @@ export interface CreateJudgmentDto {
 
 export interface UpdateJudgmentDto extends Partial<CreateJudgmentDto> {}
 
+/** Türe özgü alanları `metadata.belge` içine yazar; yazılmayan alan ve metadata'nın öteki bilgileri korunur. */
+function basisMetadata(dto: UpdateJudgmentDto, stored?: Prisma.JsonValue | null): Prisma.InputJsonObject | undefined {
+  const { belgeTuru, yevmiyeNo, taraflar, serh } = dto;
+  const incoming = { tur: belgeTuru, yevmiyeNo, taraflar, serh };
+  if (Object.values(incoming).every((value) => value === undefined)) return undefined;
+  if (belgeTuru !== undefined && !isBasisKind(belgeTuru)) throw new BadRequestException('Belge türü geçersiz');
+  const belge: StoredBasis = { ...readStoredBasis(stored) };
+  for (const key of ['tur', 'yevmiyeNo', 'taraflar', 'serh'] as const) {
+    const value = incoming[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length > 500) throw new BadRequestException('Belge bilgisi metin olmalı ve 500 karakteri aşmamalıdır');
+    if (value.trim()) belge[key] = value.trim();
+    else delete belge[key];
+  }
+  const base = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Prisma.InputJsonObject) : {};
+  return { ...base, belge: { ...belge } };
+}
+
+/** Makam adı isteyen türde makam boş kaydedilmez; sütun zorunlu olduğundan makamı olmayan türde boş metin yazılır. */
+function authorityName(dto: Pick<CreateJudgmentDto, 'courtName'>, kind: string): string {
+  const name = typeof dto.courtName === 'string' ? dto.courtName.trim() : '';
+  const field = BASIS_DOCUMENTS[kind].required.find(([required]) => required === 'name');
+  if (!name && field) throw new BadRequestException(`Zorunlu alan eksik: ${field[1]}`);
+  return name;
+}
+
 @Injectable()
 export class CaseJudgmentService {
   constructor(private prisma: PrismaService) {}
@@ -46,11 +79,14 @@ export class CaseJudgmentService {
       throw new NotFoundException('Dosya bulunamadi');
     }
 
+    const metadata = basisMetadata(dto);
+    const courtName = authorityName(dto, dto.belgeTuru ?? COURT_JUDGMENT_KIND);
     return this.prisma.caseJudgment.create({
       data: {
+        ...(metadata ? { metadata } : {}),
         tenantId,
         caseId: dto.caseId,
-        courtName: dto.courtName,
+        courtName,
         courtCity: dto.courtCity,
         courtType: dto.courtType,
         caseNo: dto.caseNo,
@@ -90,11 +126,13 @@ export class CaseJudgmentService {
   }
 
   async update(tenantId: string, id: string, dto: UpdateJudgmentDto) {
-    await this.findOne(tenantId, id);
+    const existing = await this.findOne(tenantId, id);
+    const metadata = basisMetadata(dto, existing.metadata);
 
     return this.prisma.caseJudgment.update({
       where: { id },
       data: {
+        ...(metadata && { metadata }),
         ...(dto.courtName && { courtName: dto.courtName }),
         ...(dto.courtCity !== undefined && { courtCity: dto.courtCity }),
         ...(dto.courtType !== undefined && { courtType: dto.courtType }),
@@ -118,9 +156,9 @@ export class CaseJudgmentService {
     });
   }
 
-  async remove(tenantId: string, id: string) {
-    await this.findOne(tenantId, id);
-    return this.prisma.caseJudgment.delete({ where: { id } });
+  async remove(tenantId: string, id: string, actorUserId?: string) {
+    const { caseId } = await this.findOne(tenantId, id);
+    return removeCaseRecord(this.prisma, 'caseJudgment', { tenantId, id, caseId, actorUserId });
   }
 
   // Toplam ilam tutari hesapla

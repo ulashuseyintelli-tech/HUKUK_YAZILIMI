@@ -99,6 +99,9 @@ function buildTx(opts: {
     collectionOverpayment: {
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
+    collectionDisposition: {
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
     collectionAllocationHold: {
       updateMany: jest.fn(async () => ({ count: 0 })),
     },
@@ -245,6 +248,11 @@ describe('CollectionService.cancel — reversal ledger write', () => {
       data: { collectedAmount: 0 },
     });
     expect(tx.claimItem.updateMany).toHaveBeenCalledTimes(4);
+    // Mali inceleme M-1: kesinleşmiş dağıtım iptalle AYNI işlemde, yalnız işaretsizse işaretlenir.
+    expect(tx.collectionDisposition.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: 't1', caseId: 'case1', collectionId: 'col1', status: 'POSTED', manualReversalRequiredAt: null },
+      data: { manualReversalRequiredAt: expect.any(Date), manualReversalReason: expect.any(String) },
+    });
     expect(tx.ledgerEntry.update).not.toHaveBeenCalled();
     expect(tx.collectionOverpayment.updateMany).toHaveBeenCalledWith({
       where: {

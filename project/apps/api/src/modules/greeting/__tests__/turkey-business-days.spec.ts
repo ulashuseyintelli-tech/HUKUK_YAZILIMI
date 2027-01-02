@@ -35,6 +35,38 @@ describe('fullBusinessDaysBetween — tamamlanmış iş günü (Türkiye takvimi
     expect(days('2026-11-16T09:00:00', '2026-11-19T00:00:00', [{ month: 11, day: 17, isVariable: false, year: null }])).toBe(1);
   });
 
+  describe('owner kararı 27.12.2026, soru 32 — arife yarım iş günüdür (yalnız büro içi planlama)', () => {
+    const religious = (month: number, day: number, year = 2026): HolidayRow => ({ type: 'RELIGIOUS', month, day, isVariable: true, year });
+    /** 20–22 Mart 2026 (cuma–pazar); 19 Mart perşembe arife. Tarihler sentetik kayıttır, takvim onayı değildir. */
+    const spring = [religious(3, 20), religious(3, 21), religious(3, 22)];
+
+    it('karar örneği: çarşamba gönderilen iş, arife yarım + pazartesi tam ile ikinci iş gününü pazartesi doldurur', () => {
+      expect(days('2026-03-18T10:00:00', '2026-03-20T00:00:00', spring)).toBe(1); // yalnız arife: 0,5 → yukarı 1
+      expect(days('2026-03-18T10:00:00', '2026-03-23T23:59:59', spring)).toBe(1);
+      expect(days('2026-03-18T10:00:00', '2026-03-24T00:00:00', spring)).toBe(2); // 1,5 → erken uyaran yorum: 2
+    });
+
+    it('iki arife bir iş günü eder; tam gün gibi iki sayılmaz', () => {
+      const feasts = [...spring, religious(3, 25)]; // 24 Mart salı ikinci (sentetik) arife
+      expect(days('2026-03-18T10:00:00', '2026-03-25T00:00:00', feasts)).toBe(2); // 0,5 + 1 + 0,5
+      expect(days('2026-03-18T10:00:00', '2026-03-25T00:00:00', [...feasts, religious(3, 23)])).toBe(1); // 0,5 + 0,5
+    });
+
+    it('28 Ekim öğleden sonrası da yarım sayılır; hafta sonuna ya da bayramın içine düşen gün yarım gün değildir', () => {
+      expect(days('2026-10-27T10:00:00', '2026-10-31T10:00:00')).toBe(2); // 0,5 + 1 → 2
+      expect(days('2026-10-26T10:00:00', '2026-10-31T10:00:00')).toBe(3); // 1 + 0,5 + 1 → 3
+      expect(days('2026-11-13T10:00:00', '2026-11-16T00:00:00', [religious(11, 16)])).toBe(0); // arife pazar
+      expect(days('2026-03-19T10:00:00', '2026-03-23T00:00:00', spring)).toBe(0);
+    });
+
+    it("büro arifeyi de ayrı satır olarak girmişse o gün tam tatil olmaz ve önceki gün yarıma düşmez", () => {
+      const eve = { ...religious(3, 19), name: 'Ramazan Bayramı Arifesi' };
+      expect(days('2026-03-17T10:00:00', '2026-03-19T00:00:00', [...spring, eve])).toBe(1);
+      expect(days('2026-03-16T10:00:00', '2026-03-24T00:00:00', [...spring, eve])).toBe(4); // 17, 18 tam + 19 yarım + 23 tam = 3,5 → 4
+      expect(days('2026-03-18T10:00:00', '2026-03-20T00:00:00', [eve])).toBe(1);
+    });
+  });
+
   it('bitiş başlangıçtan önceyse sıfırdır', () => {
     expect(days('2026-11-19T00:00:00', '2026-11-16T09:00:00')).toBe(0);
   });

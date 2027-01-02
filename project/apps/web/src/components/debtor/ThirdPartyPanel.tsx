@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/api-base-url";
+import { RECOVERY_HIDDEN_REASON, RECOVERY_HIDDEN_VALUE } from "@/lib/recovery-scope";
 
 // Üçüncü şahıs türleri
 export enum ThirdPartyType {
@@ -100,6 +101,8 @@ interface ExternalCase {
   claimAmount: number;
   claimCurrency: string;
   attachmentStatus: ExternalCaseAttachmentStatus;
+  /** Soru 61: tahsil edilen, durum ve not görüntüleyene kapalı (null gelir). */
+  recoveryHidden?: boolean;
   attachedAt?: string;
   receivedAmount?: number;
   notes?: string;
@@ -110,6 +113,12 @@ interface ExternalCase {
   allowedManualTransitions?: ExternalCaseAttachmentStatus[];
   canManualClose?: boolean;
 }
+
+/** 89/2 ve 89/3 belgesi, önceki ihbarnamenin tarihi girilmeden üretilmez (owner kararı 27.12.2026, soru 69-A). */
+const missingNoticeDates = (tp: ThirdParty, stage: string): string[] => [
+  ...((stage === "89_2" || stage === "89_3") && !tp.ihbarname89_1_date ? ["89/1"] : []),
+  ...(stage === "89_3" && !tp.ihbarname89_2_date ? ["89/2"] : []),
+];
 
 interface ThirdPartyPanelProps {
   caseDebtorId: string;
@@ -286,18 +295,19 @@ interface OcrExternalCaseResult {
     }
 
     try {
+      const formatDate = (value?: string) => (value ? new Date(value).toLocaleDateString("tr-TR") : undefined);
       const body: any = {
-        thirdPartyName: tp.name,
-        thirdPartyAddress: tp.address || "",
-        thirdPartyType: tp.type,
-        relationDesc: tp.relationDesc,
+        name: tp.name,
+        address: tp.address || "",
+        type: tp.type,
+        identityNo: tp.identityNo,
       };
 
       if (stage === "89_2" || stage === "89_3") {
-        body.ihbarname89_1_date = tp.ihbarname89_1_date;
+        body.firstIhbarnameDate = formatDate(tp.ihbarname89_1_date);
       }
       if (stage === "89_3") {
-        body.ihbarname89_2_date = tp.ihbarname89_2_date;
+        body.secondIhbarnameDate = formatDate(tp.ihbarname89_2_date);
       }
 
       await downloadPdf(
@@ -583,11 +593,17 @@ interface OcrExternalCaseResult {
                     </div>
                     
                     {/* Belge Oluştur Butonu */}
+                    {missingNoticeDates(tp, status.currentStage).length > 0 && (
+                      <p role="note" className="text-xs text-amber-700">
+                        {status.currentStage.replace("_", "/")} belgesi oluşturulamıyor: {missingNoticeDates(tp, status.currentStage).join(" ve ")} ihbarnamesinin tarihi girilmemiş.
+                      </p>
+                    )}
                     {status.currentStage !== "NONE" && (
                       <button
                         type="button"
+                        disabled={missingNoticeDates(tp, status.currentStage).length > 0}
                         onClick={() => handleGenerateIhbarname(tp, status.currentStage)}
-                        className="px-3 py-1.5 bg-purple-500 text-white text-xs rounded-lg hover:bg-purple-600 flex items-center gap-1"
+                        className="px-3 py-1.5 bg-purple-500 text-white text-xs rounded-lg hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1"
                       >
                         <FileText className="h-3 w-3" />
                         {status.currentStage} Belgesi
@@ -676,9 +692,13 @@ interface OcrExternalCaseResult {
                     </div>
                     
                     {/* Durum Badge */}
+                    {ec.recoveryHidden ? (
+                      <span className="px-2 py-1 rounded-lg text-xs font-medium bg-gray-100 text-gray-600">Durum {RECOVERY_HIDDEN_VALUE}</span>
+                    ) : (
                     <span className={`px-2 py-1 rounded-lg text-xs font-medium ${getStatusColor(ec.attachmentStatus)}`}>
                       {getStatusLabel(ec.attachmentStatus)}
                     </span>
+                    )}
                   </div>
 
                   {/* Tutar Bilgileri */}
@@ -692,16 +712,17 @@ interface OcrExternalCaseResult {
                     <div className="p-2 bg-emerald-50 rounded-lg text-center">
                       <p className="text-xs text-emerald-600">Tahsil Edilen</p>
                       <p className="font-semibold text-sm text-emerald-700">
-                        {(ec.receivedAmount || 0).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}
+                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : <>{(ec.receivedAmount || 0).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}</>}
                       </p>
                     </div>
                     <div className="p-2 bg-amber-50 rounded-lg text-center">
                       <p className="text-xs text-amber-600">Kalan</p>
                       <p className="font-semibold text-sm text-amber-700">
-                        {(ec.claimAmount - (ec.receivedAmount || 0)).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}
+                        {ec.recoveryHidden ? RECOVERY_HIDDEN_VALUE : <>{(ec.claimAmount - (ec.receivedAmount || 0)).toLocaleString('tr-TR')} {ec.claimCurrency === "TRY" ? "₺" : ec.claimCurrency}</>}
                       </p>
                     </div>
                   </div>
+                  {ec.recoveryHidden && <p className="mb-3 text-xs text-gray-600">{RECOVERY_HIDDEN_REASON} Bu kaydı değiştirmek de aynı izni ister.</p>}
 
                   {/* Haciz Tarihi ve Notlar */}
                   {(ec.attachedAt || ec.notes) && (
@@ -727,6 +748,7 @@ interface OcrExternalCaseResult {
                         <FileText className="h-3 w-3 inline mr-1" /> Haciz Talebi
                       </button>
                     )}
+                    {!ec.recoveryHidden && (
                     <button
                       type="button"
                       onClick={() => {
@@ -737,6 +759,7 @@ interface OcrExternalCaseResult {
                     >
                       <Edit2 className="h-3 w-3 inline mr-1" /> Düzenle
                     </button>
+                    )}
                     {/* DEBTOR-EXTERNAL-CASE-STATUS-INTEGRITY-P1-I15-D2-I03: yalnız
                         backend'in bu aktör için izin verdiği manuel geçişler varsa gösterilir. */}
                     {(ec.allowedManualTransitions?.length ?? 0) > 0 && (
@@ -776,7 +799,7 @@ interface OcrExternalCaseResult {
                       </button>
                     )}
                     {/* Silme butonu - sadece tahsilat yoksa */}
-                    {(!ec.receivedAmount || ec.receivedAmount === 0) && (
+                    {!ec.recoveryHidden && (!ec.receivedAmount || ec.receivedAmount === 0) && (
                       <button
                         type="button"
                         onClick={() => handleDeleteExternalCase(ec)}

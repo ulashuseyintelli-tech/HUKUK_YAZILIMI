@@ -15,6 +15,7 @@ import { ExpenseGateService } from '../expense-gate.service';
 import { ExpenseViewService } from '../expense-view.service';
 import { resolveExpenseTarget } from '../expense-target';
 import { stageExpenseRequestFingerprint } from '../stage-expense-idempotency';
+import { grantClientFinance } from '../../../../test/finance-access';
 
 const url = resolveTestDatabaseUrl(process.env);
 if (process.env.CI && !url) throw new Error('3B: disposable TEST_DATABASE_URL required in CI');
@@ -60,6 +61,9 @@ dbDescribe('3b canonical expense target (HTTP + disposable PostgreSQL)', () => {
     userId = await user('USER'); adminId = await user('ADMIN'); viewerId = await user('VIEWER'); foreignId = await user('USER', foreignTenant);
     const client = async (tenant = tenantId) => (await db.client.create({ data: { tenantId: tenant, type: 'COMPANY', displayName: `3b-${randomUUID()}` } })).id;
     a = await client(); b = await client(); outsider = await client(); foreignClient = await client(foreignTenant);
+    // Soru 17 (B): yazan iki hesap ile rol reddi ölçülen VIEWER dosyalardaki bütün müvekkilleri görür; ret yalnız hedef, rol ya da büro kuralındandır.
+    for (const actor of [userId, adminId, viewerId]) await grantClientFinance(db, tenantId, actor, a, b, outsider, foreignClient);
+    await grantClientFinance(db, foreignTenant, foreignId, a); // yabancı büro reddi mali izinden değil büro sınırından doğar
     service = new ExpenseRequestService(db as unknown as PrismaService, {} as never, calculator, {} as never, transport as never, {} as never);
     const identity: CanActivate = { canActivate: async (ctx: ExecutionContext) => {
       const req = ctx.switchToHttp().getRequest(); const u = await db.user.findUnique({ where: { id: String(req.headers['x-user']) } });

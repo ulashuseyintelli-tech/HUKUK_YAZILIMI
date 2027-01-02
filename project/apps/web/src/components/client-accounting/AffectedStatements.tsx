@@ -14,6 +14,8 @@ const REASONS: Record<AffectedStatement['reasons'][number], string> = {
   OTHER_CLIENT_MOVEMENTS: 'Eski kuralla üretildi; dosyadaki başka müvekkilin hareketini içeriyor olabilir.',
   CASE_TOTAL_INTEREST: 'Birden çok müvekkilli dosyanın toplam faizini gösteriyor.',
   OWNER_CHANGED_LATER: 'Kapsadığı bir hareketin müvekkili ekstreden sonra belirlendi ya da düzeltildi.',
+  UNVERIFIED_INTEREST: 'Doğrulanmamış oranla hesaplanmış faiz tutarını gösteriyor; belge uyarıyla iner, gönderilmez. Yenilenen ekstrede tutar yazılmaz.',
+  COLLECTION_SPLIT_UNVERIFIED: 'Bir tahsilatın anapara ve faiz ayrımı doğrulanamadı ya da tahsilat sonradan geri alındı; belge indirilemez ve gönderilemez.',
 };
 const KINDS: Record<AffectedStatement['kind'], string> = { CASE: 'Dosya ekstresi', CLIENT: 'Genel ekstre', CURRENCY_SET: 'Para birimi başına ekstre' };
 const day = (iso: string) => new Date(iso).toLocaleDateString('tr-TR');
@@ -55,7 +57,7 @@ export function AffectedStatements() {
       {message && <p role={message.failed ? 'alert' : 'status'} className={`text-sm ${message.failed ? 'text-red-600' : 'text-emerald-700'}`}>{message.text}</p>}
       {query.isLoading && <Spinner className="w-5 h-5" />}
       {query.isError && <p role="alert" className="text-sm text-red-600">{readRefusalText(query.error, 'Liste yüklenemedi. Bu liste yönetici avukat yetkisi ister.')}</p>}
-      {query.data?.incomplete && <p role="note" className="text-sm text-amber-800">Görme yetkiniz olmayan dosyalardaki ekstreler listede yok; liste eksik.</p>}
+      {query.data?.incomplete && <p role="note" className="text-sm text-amber-800">Görme yetkiniz olmayan müvekkil ve dosyaların ekstreleri listede gösterilmez; liste eksik olabilir.</p>}
       {query.data && (query.data.items.length === 0
         ? <p className="text-sm text-gray-600">{query.data.incomplete ? 'Görebildiğiniz ekstreler arasında yenilenmesi gereken yok.' : 'Yenilenmesi gereken ekstre bulunmadı.'}</p>
         : (

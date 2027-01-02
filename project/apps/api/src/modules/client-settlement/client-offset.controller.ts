@@ -8,6 +8,7 @@ import { ClientOffsetService } from './client-offset.service';
 import { CreateClientOffsetDto, ReverseClientOffsetDto, PreviewClientOffsetDto } from './dto/client-offset.dto';
 import { CaseViewScopedByObject, ClientTotalViewScoped } from '../case/case-view-scope.guard';
 import { CaseViewScopeService, requireCaseViewScope } from '../case/case-view-scope.service';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 
 interface AuthRequest {
   user: { id: string; tenantId: string };
@@ -30,6 +31,7 @@ export class ClientOffsetController {
 
   /** Mahsuba uygun payable bucket'lar + ödenmemiş ExpenseRequest'ler + canApply (read-only; otomatik eşleme YOK). */
   @Get('client/:clientId/eligibility')
+  @ClientFinanceScoped('client', 'clientId')
   @ClientTotalViewScoped() // F02 P3 tarama S3: dosya görünüm kapsamı (bayrak açıkken)
   async eligibility(@Request() req: AuthRequest, @Param('clientId') clientId: string, @Query('currency') currency?: string) {
     return this.service.getEligibility(req.user.tenantId, req.user.id, clientId, currency || 'TRY');
@@ -41,6 +43,7 @@ export class ClientOffsetController {
    */
   @Post('preview')
   @AllowViewerReadOnlyPost() // okuma/hesap: yazma YAPMAZ (kaynaktan dogrulandi)
+  @ClientFinanceScoped('client', 'clientId', 'body')
   async preview(@Request() req: AuthRequest, @Body() dto: PreviewClientOffsetDto) {
     // S3: önizleme iki dosyanın tutarlarını okur (ödenecek + masraf): ikisi de aktöre görünür olmalı (kapsam dışı / yok 404).
     const viewScope = requireCaseViewScope(this.caseViewScope);
@@ -53,6 +56,7 @@ export class ClientOffsetController {
 
   /** Müvekkilin mahsupları (APPLY+REVERSAL). */
   @Get('client/:clientId')
+  @ClientFinanceScoped('client', 'clientId')
   @ClientTotalViewScoped() // F02 P3 tarama S3: dosya görünüm kapsamı (bayrak açıkken)
   async list(
     @Request() req: AuthRequest,
@@ -68,6 +72,7 @@ export class ClientOffsetController {
   /// - OffsetDrawer detail panel → GET /client-offsets/:offsetId/detail (read-only audit/source projection)
   /// </remarks>
   @Get(':offsetId/detail')
+  @ClientFinanceScoped('clientOffset', 'offsetId')
   @CaseViewScopedByObject('clientOffset', 'offsetId') // F02 P3 tarama S3: dosya görünüm kapsamı (bayrak açıkken)
   async detail(@Request() req: AuthRequest, @Param('offsetId') offsetId: string) {
     return this.service.getOffsetDetail(req.user.tenantId, offsetId, req.user.id);
@@ -75,6 +80,7 @@ export class ClientOffsetController {
   /** Mahsup uygula (kind=APPLY). Service-level PARTNER/MANAGER enforce (CLIENT_OFFSET_APPLY). */
   @Post()
   @CpeRequired(ActionCode.CLIENT_OFFSET_APPLY)
+  @ClientFinanceScoped('client', 'clientId', 'body')
   async create(@Request() req: AuthRequest, @Body() dto: CreateClientOffsetDto) {
     // K-EK-09: mahsup iki dosyaya yazar (ödenecek + masraf); önizlemedeki gibi ikisi de aktöre görünür olmalı (yoksa 404).
     const viewScope = requireCaseViewScope(this.caseViewScope);
@@ -87,6 +93,7 @@ export class ClientOffsetController {
 
   /** Mahsup iptali (kind=REVERSAL). Service-level PARTNER/MANAGER enforce (CLIENT_OFFSET_REVERSE) + reason≥10. */
   @Post(':offsetId/reverse')
+  @ClientFinanceScoped('clientOffset', 'offsetId')
   @CaseViewScopedByObject('clientOffset', 'offsetId') // K-EK-09: yazma da dosya kapsamı ister (bayrak açıkken; kapsam dışı = yok, aynı 404)
   @CpeRequired(ActionCode.CLIENT_OFFSET_REVERSE)
   async reverse(@Request() req: AuthRequest, @Param('offsetId') offsetId: string, @Body() dto: ReverseClientOffsetDto) {

@@ -5,10 +5,13 @@ import {
   Put,
   Delete,
   Body,
+  Optional,
   Param,
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { caseRecoveryHidden, hideClaimRecovery } from '../work-scope-permission/case-recovery-scope';
 import { ClaimItemService } from './claim-item.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AllowViewerReadOnlyPost, ViewerWriteDenyGuard } from '../auth/guards/viewer-write-deny.guard';
@@ -23,11 +26,16 @@ import {
 } from './dto/claim-item.dto';
 import { previewCekFormation } from './formation-cek/cek-formation-preview';
 import { CaseViewScoped, CaseViewScopedBy, CaseViewScopedByObject } from '../case/case-view-scope.guard';
+import { ClientFinanceScoped } from '../work-scope-permission/client-finance-scope.guard';
 
 @Controller('claim-items')
 @UseGuards(JwtAuthGuard, ViewerWriteDenyGuard)
 export class ClaimItemController {
-  constructor(private readonly service: ClaimItemService) {}
+  constructor(
+    private readonly service: ClaimItemService,
+    // Yalnız müvekkil mali izni okuması; test modülleri sağlamayabilir (eksikse kapalı).
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   // Alacak kalemi oluştur
   @Post()
@@ -47,9 +55,12 @@ export class ClaimItemController {
   async findByCaseId(
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
+    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const data = await this.service.findByCaseId(tenantId, caseId);
-    return { success: true, data };
+    const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
+    const data = await this.service.findByCaseId(tenantId, caseId, hidden);
+    // Soru 61 (A): takipte istenen tutar görünür, tahsil edilen tutar müvekkil mali izni ister.
+    return { success: true, data: hidden ? data.map(hideClaimRecovery) : data };
   }
 
   // Tek alacak kalemi getir
@@ -58,9 +69,10 @@ export class ClaimItemController {
   async findOne(
     @CurrentUser('tenantId') tenantId: string,
     @Param('id') id: string,
+    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
     const data = await this.service.findOne(tenantId, id);
-    return { success: true, data };
+    return { success: true, data: (await caseRecoveryHidden(this.prisma, tenantId, actorUserId, data?.caseId)) ? hideClaimRecovery(data) : data };
   }
 
 
@@ -79,6 +91,7 @@ export class ClaimItemController {
 
   // Alacak kalemi sil
   @Delete(':id')
+  @ClientFinanceScoped('claimItem', 'id') // soru 61 (A): tahsilat bilgisi müvekkil mali izni ister
   @CaseViewScopedByObject('claimItem', 'id') // K-EK-09: yazım dosya kapsamı ister (dosya kalem satırından; kapsam dışı / yok aynı 404)
   async remove(
     @CurrentUser('tenantId') tenantId: string,
@@ -131,8 +144,10 @@ export class ClaimItemController {
     @CurrentUser('tenantId') tenantId: string,
     @Param('caseId') caseId: string,
     @Query('calculationDate') calculationDate?: string,
+    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
-    const data = await this.service.getClaimSummary(tenantId, caseId, calculationDate);
+    const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
+    const data = await this.service.getClaimSummary(tenantId, caseId, calculationDate, hidden);
     return { success: true, data };
   }
 
@@ -272,7 +287,9 @@ export class ClaimItemController {
       extractedData?: Record<string, any>;
       wizardData?: Record<string, any>;
     },
+    @CurrentUser('id') actorUserId?: string, // sonda: mevcut konumsal çağrılar değişmez
   ) {
+    const hidden = await caseRecoveryHidden(this.prisma, tenantId, actorUserId, caseId);
     const data = await this.service.validateWithRuleEngine(
       tenantId,
       caseId,
@@ -280,6 +297,7 @@ export class ClaimItemController {
       body.subCategory,
       body.extractedData || {},
       body.wizardData || {},
+      hidden,
     );
     return { success: true, data };
   }

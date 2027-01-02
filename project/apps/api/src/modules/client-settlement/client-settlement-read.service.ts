@@ -12,6 +12,7 @@ import {
   type ClientAccountingCurrencyStatus,
 } from './client-accounting-currency-scope';
 
+import { ADVANCE_OWNER_UNREADABLE_NOTICE, readSharedCaseAdvance, type SharedCaseAdvance } from './shared-case-advance';
 import { assertNativeSummaryMoney, nativeSummaryCurrency, nativeSummaryUnavailable, type ClientAccountingNativeGroup, type ClientAccountingNativeSummary } from './client-accounting-native-summary';
 
 const ZERO = new Prisma.Decimal(0);
@@ -69,6 +70,11 @@ export interface ClientCaseBreakdownItem {
   advanceBalance: string;
   /** B02-EK-4 — dosyanın bu para biriminde avans hesabı (CaseBalance) var mı. false → "hesap yok"; bakiye sıfır DEĞİL. */
   advanceAccountExists: boolean;
+  /**
+   * S41 — yalnız ortak dosyada: müvekkilin kayıtlı ve kullanılabilir avansı. O dosyada `advanceBalance` dosya toplamı DEĞİL kayıtlı
+   * avanstır; `registered` null ise '0' kalır ve bir bakiye değildir.
+   */
+  advanceShared?: SharedCaseAdvance;
   /** pendingDistribution < 0 → veri tutarsızlığı (sessiz sıfırlama YOK; kontrol gerekli). */
   needsReview: boolean;
   /**
@@ -104,7 +110,8 @@ export interface ClientAccountingSummary {
     pendingDistribution: string; // Σ (CONFIRMED Collection − POSTED disposition; manuel geri alma işaretli dağıtım HARİÇ)
     allocationHeld: string; // Σ mahsubu BEKLETİLEN tahsilat (dağıtıma kapalı; pendingDistribution içinde)
     pendingDistributionExcludingHeld: string; // pendingDistribution − allocationHeld
-    advanceBalance: string; // Σ CaseBalance.balance
+    advanceBalance: string; // Σ CaseBalance.balance; ortak dosyada müvekkilin kayıtlı avansı (S41)
+    advanceNote?: string; // S41 — toplamda ortak dosya varsa ne toplandığı
     advanceAccountExists: boolean; // B02-EK-4 — en az bir dosyada bu para biriminde avans hesabı var mı
   };
   /** Herhangi bir dosyada pendingDistribution negatif → kontrol gerekli. */
@@ -457,7 +464,7 @@ export class ClientSettlementReadService {
     }
 
     // B grubu — DISTINCT caseId scope (dosya geneli; müvekkile atfedilmez)
-    const bByCase = new Map<string, { debtorCollection: Prisma.Decimal; pendingDist: Prisma.Decimal; allocationHeld: Prisma.Decimal; advance: Prisma.Decimal; advanceAccountExists: boolean; needsReview: boolean }>();
+    const bByCase = new Map<string, { debtorCollection: Prisma.Decimal; pendingDist: Prisma.Decimal; allocationHeld: Prisma.Decimal; advance: Prisma.Decimal; advanceShared?: SharedCaseAdvance; advanceAccountExists: boolean; needsReview: boolean }>();
     let totalDebtorCollection = ZERO;
     let totalPendingDist = ZERO;
     let totalAllocationHeld = ZERO;
@@ -488,12 +495,16 @@ export class ClientSettlementReadService {
       const needsReview = pendingDist.lt(ZERO); // negatif → tutarsızlık; sessiz sıfırlama YOK
       if (needsReview) anyNeedsReview = true;
       // G1: avans bakiyesi yalnız istenen para biriminin bakiyesidir (başka para birimi bu toplama eklenmez; kapsam dışı olarak bildirilir).
-      const bal = await db.caseBalance.findFirst({ where: { tenantId, caseId, currency }, select: { balance: true } });
+      const bal = await db.caseBalance.findFirst({ where: { tenantId, caseId, currency }, select: { id: true, balance: true } });
       // B02-EK-4: hesap yokluğu sıfır bakiye değildir; toplama katkısı yoktur ve ayrı alanda bildirilir.
       const advanceAccountExists = bal != null;
       if (advanceAccountExists) anyAdvanceAccount = true;
-      const advance = bal?.balance ?? ZERO;
-      bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, advanceAccountExists, needsReview });
+      // S41: ortak dosyada dosya toplamı öteki müvekkilin avansını ele verirdi; müvekkilin kendi kayıtlı avansı yazılır.
+      const advanceShared = bal
+        ? (await readSharedCaseAdvance(db, { tenantId, caseId, clientId }))?.advance
+        : undefined;
+      const advance = advanceShared ? new Prisma.Decimal(advanceShared.registered ?? 0) : bal?.balance ?? ZERO;
+      bByCase.set(caseId, { debtorCollection, pendingDist, allocationHeld, advance, advanceShared, advanceAccountExists, needsReview });
       totalDebtorCollection = totalDebtorCollection.plus(debtorCollection);
       totalPendingDist = totalPendingDist.plus(pendingDist);
       totalAllocationHeld = totalAllocationHeld.plus(allocationHeld);
@@ -590,10 +601,19 @@ export class ClientSettlementReadService {
         pendingDistributionExcludingHeld: b.pendingDist.minus(b.allocationHeld).toString(),
         advanceBalance: b.advance.toString(),
         advanceAccountExists: b.advanceAccountExists,
+        ...(b.advanceShared ? { advanceShared: b.advanceShared } : {}),
         needsReview: b.needsReview,
         paraBirimiKapsami: currencyScope.dosyalar.get(caseId) as ClientAccountingCaseCurrencyScopeInfo,
       };
     });
+
+    const reasonedAdvances = [...bByCase.values()].flatMap((b) => b.advanceShared ?? []);
+    const sharedAdvances = reasonedAdvances.filter((advance) => advance.reason !== ADVANCE_OWNER_UNREADABLE_NOTICE);
+    const advanceNote = [
+      ...(sharedAdvances.length ? ['Ortak dosyalarda yalnız bu müvekkilin kayıtlı avansı toplanır; öteki müvekkillerin avansı yazılmaz.'] : []),
+      ...(sharedAdvances.some((advance) => advance.registered === null) ? ['Avansı hesaplanamayan ortak dosya toplama girmedi.'] : []),
+      ...(sharedAdvances.length < reasonedAdvances.length ? ['Avansının sahibi bu kurulumda okunamayan dosya toplama girmedi.'] : []),
+    ].join(' ');
 
     return {
       clientId,
@@ -614,6 +634,7 @@ export class ClientSettlementReadService {
         pendingDistributionExcludingHeld: totalPendingDist.minus(totalAllocationHeld).toString(),
         advanceBalance: totalAdvance.toString(),
         advanceAccountExists: anyAdvanceAccount,
+        ...(advanceNote ? { advanceNote } : {}),
       },
       needsReview: anyNeedsReview,
       caseBreakdown,
@@ -1075,6 +1096,13 @@ export class ClientSettlementReadService {
       }
 
       // 6) BalanceLedger — dosya masraf/avans hareketi (CaseBalance.caseId üstünden). Müvekkile atfedilmez.
+      // S41: ortak dosyada yalnız müvekkilin kendi satırları; ötekilerin ve sahibi belirsiz olanların satırı listelenmez.
+      const accounts = await this.prisma.caseBalance.findMany({ where: { tenantId, caseId: { in: distinctCaseIds } }, select: { id: true, caseId: true } });
+      const ownRows = new Map<string, ReadonlySet<string>>();
+      for (const account of accounts) {
+        const shared = await readSharedCaseAdvance(this.prisma, { tenantId, caseId: account.caseId, clientId });
+        if (shared) ownRows.set(account.caseId, new Set(shared.ledgerIds));
+      }
       const ledger = await this.prisma.balanceLedger.findMany({
         where: { tenantId, currency, caseBalance: { caseId: { in: distinctCaseIds } } },
         select: { id: true, amount: true, type: true, createdAt: true, description: !f03.limited, caseBalance: { select: { caseId: true } } },
@@ -1082,6 +1110,8 @@ export class ClientSettlementReadService {
       for (const g of ledger) {
         if (!inDate(g.createdAt)) continue;
         const cid = g.caseBalance.caseId;
+        const own = ownRows.get(cid);
+        if (own && !own.has(g.id)) continue;
         movements.push({
           id: `bl:${g.id}`,
           sourceType: 'CASE_BALANCE',
@@ -1091,7 +1121,7 @@ export class ClientSettlementReadService {
           caseId: cid,
           caseNo: caseNo.get(cid) ?? '',
           caseClientId: null,
-          label: 'Masraf/avans hareketi (dosya geneli)',
+          label: own ? 'Masraf/avans hareketi (müvekkilin)' : 'Masraf/avans hareketi (dosya geneli)',
           description: f03.limited ? null : g.description ?? null,
           amount: g.amount.toString(),
           currency,

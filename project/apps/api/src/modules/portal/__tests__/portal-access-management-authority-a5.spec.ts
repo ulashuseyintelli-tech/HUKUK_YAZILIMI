@@ -23,6 +23,7 @@
 
 import { ForbiddenException } from '@nestjs/common';
 import { PortalService } from '../portal.service';
+import { withFakeFinance } from '../../../../test/finance-access-tx';
 
 const TENANT = 't1';
 const CLIENT_ID = 'c1';
@@ -54,6 +55,7 @@ function build(over: { eligible?: boolean; existingPortalUser?: any } = {}) {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
   };
+  withFakeFinance(tx, { tenantId: TENANT, views: { [ACTOR.userId]: [CLIENT_ID] } }); // soru 17 (B): hesabı açan kişi bu müvekkilin mali iznini taşır
   const prisma = {
     user: scope.user,
     client: { findMany: scope.findMany, findFirst: jest.fn().mockResolvedValue({ id: CLIENT_ID, tenantId: TENANT, ...currentClient }) },
