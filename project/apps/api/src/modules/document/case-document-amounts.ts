@@ -237,12 +237,19 @@ export async function readCaseDocumentAmounts(
     const ids = new Set(own.map((item) => item.id));
     const share = remainingByItem(states.filter((state) => ids.has(state.claimId)));
     if (!file.paid) return share;
-    const othersInterest = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && isInterestClaimType(item.itemType) && Number(item.collectedAmount ?? 0) > 0);
-    if (file.converted || othersInterest) return null;
+    if (file.converted) return null;
     const openInLedger = (item: any) => toCents(Math.max(0, Number(item.demandedAmount ?? item.amount ?? 0) - Number(item.collectedAmount ?? 0)));
+    // Kayıtlı takip öncesi faizin motorda da kendi kovası vardır; karşılaştırılır. Öteki faiz kaydı hangi alacağın faizinden düştüğünü söylemez.
+    const recordedDiffers = (item: any) => toCents(states.find((state) => state.claimId === item.id)?.accruedInterest ?? 0) !== openInLedger(item);
+    const isRecorded = (item: any) => ['INTEREST', 'PRE_INTEREST'].includes(item.itemType);
+    const othersInterest = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && isInterestClaimType(item.itemType) && Number(item.collectedAmount ?? 0) > 0 && (!isRecorded(item) || recordedDiffers(item)));
+    if (othersInterest) return null;
     // Motor ödemeyi borçlunun asıl alacağı yerine başkasının kalemine saymış olabilir; toplam tutsa da borçlunun payı tutmaz
     const ledgerPrincipal = own.filter((item) => item.itemType === 'PRINCIPAL').reduce((sum, item) => sum + openInLedger(item), 0n);
     if (ledgerPrincipal !== toCents(share.principal)) return null;
+    // Başka borçlunun asıl alacağı varken onun faizi yerine ortak kayıtlı faiz kapanmış görünebilir; faizin toplamı tutar, borçlununki tutmaz
+    const foreignPrincipal = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && item.itemType === 'PRINCIPAL');
+    if (foreignPrincipal && own.some((item) => isRecorded(item) && recordedDiffers(item))) return null;
     const ledgerFees = own.filter((item) => item.itemType !== 'PRINCIPAL' && !isInterestClaimType(item.itemType))
       .reduce((sum, item) => sum + openInLedger(item), 0n);
     return ledgerFees === toCents(round2(share.total - share.principal - share.interest)) ? share : null;

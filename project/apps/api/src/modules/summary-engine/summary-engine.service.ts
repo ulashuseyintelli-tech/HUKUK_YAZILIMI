@@ -1159,9 +1159,10 @@ export class SummaryEngineService implements OnModuleInit {
     const scoped = new Map(scopedItems.map((item) => [item.id, remainingOf(item)]));
     const feeLimits: Record<string, number> = {};
     const principalLimits: Record<string, number> = {};
+    const interestLimits: Record<string, number> = {};
     let foreignPrincipal = false;
     for (const item of allItems) {
-      if (['INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) continue;
+      if (item.itemType === 'POST_INTEREST') continue; // motorda kovası yoktur, faizi motor hesaplar
       const room = scoped.get(item.id) ?? 0n;
       // Ödeyenin hiç sorumlu olmadığı kalem, kalanı o an sıfır olsa da yazılır: önceki ödeme iptal edilirse motor bu parayı ona saymamalı.
       // Sorumlu olduğu kapanmış kaleme sınır yazılmaz; iptalden sonra anaparası tutmayan hesap durur.
@@ -1170,12 +1171,13 @@ export class SummaryEngineService implements OnModuleInit {
         // Sorumlu olunmayan asıl alacak yönergede anılmazsa motor bu parayı ona sayar; oysa defter ileri günlü masrafa yazmış olabilir
         if (!scoped.has(item.id)) foreignPrincipal ||= notLiable || remainingOf(item) > 0n;
         else if (room < remainingOf(item)) principalLimits[item.id] = fromKurus(room);
-      } else if (notLiable || room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
+      } else if (notLiable || room < remainingOf(item)) (['INTEREST', 'PRE_INTEREST'].includes(item.itemType) ? interestLimits : feeLimits)[item.id] = fromKurus(room);
     }
     const limited = Object.keys(principalLimits).length > 0;
-    if (Object.keys(feeLimits).length === 0 && !limited && !foreignPrincipal) return directive;
+    const interestLimited = Object.keys(interestLimits).length > 0;
+    if (!interestLimited && Object.keys(feeLimits).length === 0 && !limited && !foreignPrincipal) return directive;
     const claimIds = directive?.appliesTo?.claimIds ?? scopedItems.filter((item) => item.itemType === 'PRINCIPAL').map((item) => String(item.id));
-    return { v: 1, ...directive, appliesTo: { ...directive?.appliesTo, claimIds, ...(limited ? { principalLimits } : {}), feeLimits } };
+    return { v: 1, ...directive, appliesTo: { ...directive?.appliesTo, claimIds, ...(limited ? { principalLimits } : {}), feeLimits, ...(interestLimited ? { interestLimits } : {}) } };
   }
 
   /**
@@ -1219,6 +1221,10 @@ export class SummaryEngineService implements OnModuleInit {
       this.caseBalance, db, { ...scope, day: paymentDay, excludeCollectionId: options.collectionId },
       {
         availableCents: left,
+        interestRoom: new Map(allItems.filter((item) => ['INTEREST', 'PRE_INTEREST'].includes(item.itemType)).map((item) => {
+          const own = scopedItems.find((candidate) => candidate.id === item.id);
+          return [String(item.id), own ? remainingOf(own) : 0n];
+        })),
         firstDebt,
         allPrincipalIds: new Set(allPrincipals.map((item) => item.id)),
         principals: principals.map((item) => ({ id: item.id, remainingCents: remainingOf(item), due: dayOf(item.dueDate) ?? (item.interestAccrualStatus === 'NO_INTEREST' ? null : dayOf(item.interestStartDate)) })),

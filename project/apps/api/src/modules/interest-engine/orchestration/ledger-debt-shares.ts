@@ -27,7 +27,7 @@ export type LedgerDebtShares =
 export interface AllocationDirective {
   readonly v: 1;
   readonly firstDebt?: string;
-  readonly appliesTo?: { readonly claimIds: string[]; readonly principalLimits?: Record<string, number>; readonly feeLimits?: Record<string, number> };
+  readonly appliesTo?: { readonly claimIds: string[]; readonly principalLimits?: Record<string, number>; readonly feeLimits?: Record<string, number>; readonly interestLimits?: Record<string, number> };
 }
 
 /**
@@ -40,10 +40,10 @@ export function readAllocationDirective(metadata: unknown): AllocationDirective 
   if (raw === undefined || raw === null) return null;
   const value = raw as AllocationDirective;
   const ids = value.appliesTo?.claimIds;
-  const fees = value.appliesTo?.feeLimits;
+  const limits = [value.appliesTo?.feeLimits, value.appliesTo?.interestLimits].filter((row) => row !== undefined);
   if (value.v !== 1 || (value.firstDebt !== undefined && typeof value.firstDebt !== 'string') ||
     (value.appliesTo !== undefined && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string'))) ||
-    (fees !== undefined && !(fees && typeof fees === 'object' && Object.values(fees).every((limit) => typeof limit === 'number' && limit >= 0)))) {
+    !limits.every((row) => row && typeof row === 'object' && Object.values(row).every((limit) => typeof limit === 'number' && limit >= 0))) {
     throw new Error('ALLOCATION_DIRECTIVE_INVALID');
   }
   return value;
@@ -52,7 +52,7 @@ export function readAllocationDirective(metadata: unknown): AllocationDirective 
 /**
  * Motorun ödemeyi defterle aynı kalemlere sayması. Günü ödemeden sonra olan masrafa yazılmış artan para ve
  * payı aşan fazla ödeme her dosyada aktarılır. Hiçbir
- * kaleme faiz işlemeyen dosyada sıra toplamı değiştirmez; o dosyada bütün dağılım defterden okunur ki rapordaki kalem dökümü ve borçluya
+ * kaleme faiz işlemeyen dosyada sıra toplamı değiştirmez; o dosyada bütün dağılım (kayıtlı takip öncesi faiz dahil) defterden okunur ki rapordaki kalem dökümü ve borçluya
  * özel tutar defterle aynı olsun. Faiz işleyen dosyada dağılımı motor kendi kuralıyla kurar, farkı measureCollectionSplit() yakalar.
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
@@ -61,19 +61,22 @@ export function followLedger(payments: readonly Payment[], buckets: readonly Cla
   const interestFree = buckets.every((bucket) => bucket.nonAccruing && bucket.nonAccruing !== 'STARTS_AFTER_AS_OF');
   const isPrincipal = (bucket: ClaimBucket) => (bucket.component ?? 'PRINCIPAL') === 'PRINCIPAL';
   const fees = buckets.filter((bucket) => bucket.component === 'COST' || bucket.component === 'ANCILLARY');
+  const recorded = buckets.filter((bucket) => bucket.component === 'RECORDED_INTEREST');
   return payments.map((payment) => {
     const shares = sharesByPayment.get(payment.id);
-    if (!shares || shares.size === 0) return payment;
+    // Payı dolmuş borçlunun tümüyle fazla ödemesinin satırı yoktur; yönergesiz satırsız kayıt ise eski ödemedir, motor dağıtır
+    if (!shares || (shares.size === 0 && !payment.appliesTo)) return payment;
     const of = (rows: readonly ClaimBucket[]) => Object.fromEntries(rows.map((bucket) => [bucket.id, shares.get(bucket.id) ?? 0]));
     const later = fees.filter((bucket) => bucket.bornOn && bucket.bornOn > payment.date && (shares.get(bucket.id) ?? 0) > 0);
-    const overpaid = payment.appliesTo ? toCents(payment.amount) - [...shares.values()].reduce((sum, share) => sum + toCents(share), 0n) : 0n;
+    const written = [...shares].filter(([id]) => !interestFree || buckets.some((bucket) => bucket.id === id)).reduce((sum, [, share]) => sum + toCents(share), 0n);
+    const overpaid = payment.appliesTo || interestFree ? toCents(payment.amount) - written : 0n;
     const followed: Payment = {
       ...payment, ...(later.length > 0 ? { laterFees: of(later) } : {}), ...(overpaid > 0n ? { overpaid: fromCents(overpaid) } : {}),
     };
     if (!interestFree) return followed;
     const { firstDebt: _sira, ...rest } = followed;
     const principals = buckets.filter((bucket) => isPrincipal(bucket) && (shares.get(bucket.id) ?? 0) > 0);
-    return { ...rest, appliesTo: { claimIds: principals.map(({ id }) => id), principalLimits: of(principals), feeLimits: of(fees) } };
+    return { ...rest, appliesTo: { claimIds: principals.map(({ id }) => id), principalLimits: of(principals), feeLimits: of(fees), interestLimits: of(recorded) } };
   });
 }
 
@@ -84,7 +87,11 @@ export async function planLedgerDebtShares(
   balances: CaseBalanceReader | undefined,
   db: Prisma.TransactionClient,
   scope: { tenantId: string; caseId: string; day: string; excludeCollectionId?: string },
-  input: { availableCents: bigint; principals: readonly LedgerPrincipal[]; allPrincipalIds: ReadonlySet<string>; firstDebt?: string | null },
+  input: {
+    availableCents: bigint; principals: readonly LedgerPrincipal[]; allPrincipalIds: ReadonlySet<string>; firstDebt?: string | null;
+    /** Kayıtlı takip öncesi faizlerden bu ödemenin kapatabileceği tutar; ödeyenin sorumlu olmadığı kayıtta 0. */
+    interestRoom: ReadonlyMap<string, bigint>;
+  },
 ): Promise<LedgerDebtShares> {
   const balance = await balances?.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db, { excludeCollectionId: scope.excludeCollectionId, withDebtDue: true });
   const row = balance?.currencyResults.length === 1 ? balance.currencyResults[0] : undefined;
@@ -102,7 +109,9 @@ export async function planLedgerDebtShares(
     });
   }
   for (const [id, state] of states) {
-    if (!input.allPrincipalIds.has(id) && state.accruedInterest > 0) debts.push({ id, due: null, interestCents: toCents(state.accruedInterest), principalCents: 0n, unassigned: true });
+    if (input.allPrincipalIds.has(id) || state.accruedInterest <= 0) continue;
+    const [open, room] = [toCents(state.accruedInterest), input.interestRoom.get(id)];
+    debts.push({ id, due: null, interestCents: room !== undefined && room < open ? room : open, principalCents: 0n, unassigned: true });
   }
   const order = { paymentDay: scope.day, debts, first: input.firstDebt, availableCents: input.availableCents };
   const reason = debtOrderHold(order);

@@ -265,14 +265,17 @@ export class AllocationEngineService {
     // elle verilen öncelik kuralında borçlar o kuralın sırasıyla ödenir.
     const legalOrder = options.claimPriorityRule === ClaimPriorityRule.OLDEST_DUE_FIRST;
     const scope = payment.appliesTo;
+    const interestRoom = new Map(Object.entries(scope?.interestLimits ?? {}).map(([id, limit]) => [id, toCents(limit)]));
     const share = (eligible: (claimId: string) => boolean, limits?: Record<string, number>) => {
       const debts = states.filter((cds) => !this.isAssignedDebt(cds.claim) || eligible(cds.claimId)).map((cds, index) => {
         const principalCents = toCents(cds.debtState.principal);
         const limit = limits?.[cds.claimId];
+        const interestCents = toCents(cds.debtState.accruedInterest);
+        const room = interestRoom.get(cds.claimId) ?? interestCents;
         return {
           id: cds.claimId,
           due: legalOrder ? legalDueOf(cds.claim) : String(index).padStart(6, '0'),
-          interestCents: toCents(cds.debtState.accruedInterest),
+          interestCents: room < interestCents ? room : interestCents,
           principalCents: limit !== undefined && toCents(limit) < principalCents ? toCents(limit) : principalCents,
           unassigned: !this.isAssignedDebt(cds.claim),
         };
@@ -281,6 +284,7 @@ export class AllocationEngineService {
         const cds = states.find((c) => c.claimId === part.id)!;
         const before = { interest: cds.debtState.accruedInterest, principal: cds.debtState.principal };
         remainingCents -= part.interestCents + part.principalCents;
+        if (interestRoom.has(part.id)) interestRoom.set(part.id, interestRoom.get(part.id)! - part.interestCents);
         cds.debtState.accruedInterest = fromCents(toCents(before.interest) - part.interestCents);
         if (part.interestCents > 0n) {
           steps.push(this.createAllocationStep(payment, part.id, 'INTEREST', 'İşlemiş Faiz', before.interest, fromCents(part.interestCents), before.principal));

@@ -179,6 +179,8 @@ export const PaymentSchema = z.object({
     principalLimits: z.record(z.number().nonnegative()).optional(),
     /** Masraf ve fer'i kaleminden bu ödemeyle en çok ne kadarı kapanabilir; ödeyenin sorumlu olmadığı kalemde 0. */
     feeLimits: z.record(z.number().nonnegative()).optional(),
+    /** Kayıtlı takip öncesi faizden bu ödemeyle en çok ne kadarı kapanabilir; ödeyenin sorumlu olmadığı kayıtta 0. */
+    interestLimits: z.record(z.number().nonnegative()).optional(),
   }).optional(),
   /** Bu ödemeden artan paranın defterde yazıldığı, günü ödemeden sonra olan masraf ve fer'iler. */
   laterFees: z.record(z.number().nonnegative()).optional(),

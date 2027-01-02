@@ -418,6 +418,111 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     expect(await denetliKalan(asan.id)).toBe(await denetliKalan(tam.id));
   });
 
+  /** İki asıl alacak: keşideci ile ciranta ayrı ayrı sorumlu. */
+  const ikiAsil = async (anapara: () => object, kesideciBorcu: number, cirantaBorcu: number) => {
+    const d = await dosya(anapara());
+    const kalem = (amount: number, kisi: string) => ({ originalAmount: amount, demandedAmount: amount, amount, isAllDebtorsLiable: false, liableDebtorIds: [kisi] });
+    await db.claimItem.update({ where: { id: d.asil }, data: kalem(kesideciBorcu, d.kesideci.kisi) });
+    await db.claimItem.update({ where: { id: d.ceza }, data: { itemType: 'PRINCIPAL', ...kalem(cirantaBorcu, d.ciranta.kisi), noInterestReason: null, noInterestConfirmedById: null, noInterestConfirmedAt: null, ...anapara() } as never });
+    return d;
+  };
+  const tekAsil = async (anapara: () => object, amount: number, sorumlular?: (d: Awaited<ReturnType<typeof dosya>>) => string[]) => {
+    const d = await dosya(anapara());
+    await db.claimItem.delete({ where: { id: d.ceza } });
+    await db.claimItem.update({ where: { id: d.asil }, data: { originalAmount: amount, demandedAmount: amount, amount, ...(sorumlular ? { isAllDebtorsLiable: false, liableDebtorIds: sorumlular(d) } : {}) } });
+    return d;
+  };
+
+  it('faizsiz dosyada önceki ödeme iptal edilince ortak takip öncesi faiz öteki borçlunun yazısında açık kalır', async () => {
+    const d = await tekAsil(FAIZSIZ, 30_000, (x) => [x.kesideci.kisi]);
+    await ekle(d.id, 'PRE_INTEREST', 2_400, TAKIP);
+    await ekle(d.id, 'EXPENSE', 800, TAKIP, [d.ciranta.kisi]);
+    await tahsil(d.id, d.ciranta.id, 3_200, '2026-03-10');
+    await tahsil(d.id, d.kesideci.id, 7_000, '2026-06-15');
+    await iptalEt(d.id);
+    await dene(d.id, d.ciranta.id, 3_200);
+    await dene(d.id, d.kesideci.id, 25_400);
+    expect(await denetliKalan(d.id)).toBe(26_200);
+  });
+
+  it('faizsiz dosyada motorun bilmediği faiz kaydına yazılan para öteki borçlunun borcundan düşülmez', async () => {
+    const d = await ikiAsil(FAIZSIZ, 20_000, 5_000);
+    await ekle(d.id, 'POST_INTEREST', 2_000, TAKIP, [d.ciranta.kisi]);
+    await tahsil(d.id, d.ciranta.id, 6_500);
+    expect((await motor(d.id)).kalan).toBe(20_000);
+    expect(await denetliKalan(d.id)).toBeNull();
+  });
+
+  it.each([['masraflı', 13_000, 381.10], ['kısmi', 6_000, null]])('yalnız keşideciden istenen takip öncesi faiz cirantanın ödemesinden düşülmez (%s)', async (_ad, odeme, beklenen) => {
+    const d = await ikiAsil(FAIZLI, 30_000, 10_000);
+    await ekle(d.id, 'PRE_INTEREST', 1_500, TAKIP, [d.kesideci.kisi]);
+    await ekle(d.id, 'POST_INTEREST', 9_000, TAKIP, [d.kesideci.kisi]);
+    await ekle(d.id, 'POST_INTEREST', 3_000, TAKIP, [d.ciranta.kisi]);
+    if (beklenen) await ekle(d.id, 'EXPENSE', 2_500, '2026-08-10', [d.ciranta.kisi]);
+    await tahsil(d.id, d.ciranta.id, odeme, '2026-06-15');
+    expect(await denetliKalan(d.id)).not.toBeNull();
+    const satirlar = (await belgeTutari(d.id)).currencyResults[0].result.finalDebtStates;
+    const kova = (id: string) => satirlar.find((satir: { claimId: string }) => satir.claimId === id);
+    expect(kova(d.asil).principal).toBe(30_000);
+    expect(satirlar.reduce((sum: number, satir: { claimId: string; accruedInterest: number }) => sum + (satir.claimId === d.asil || satir.claimId === d.ceza ? 0 : satir.accruedInterest), 0)).toBe(1_500);
+    if (beklenen) await dene(d.id, d.ciranta.id, beklenen);
+    else expect(kova(d.ceza).principal).toBeCloseTo(4_881.10, 2);
+  });
+
+  it.each([['faizsiz', FAIZSIZ], ['faizli', FAIZLI]])('%s dosyada tavanı dolmuş borçlunun ayrı kayıtla ödediği fazla tutar borçtan düşülmez', async (_ad, anapara) => {
+    const tavanli = async () => {
+      const d = await tekAsil(anapara, 60_000, () => []);
+      await db.claimItemLiabilitySet.create({ data: {
+        tenantId, caseId: d.id, claimItemId: d.asil, version: 1, mode: 'CAPPED', limitScope: 'ITEM_AMOUNT', basis: 'COURT_JUDGMENT', decidedByUserId: admin, decidedAt: new Date(), appliedVia: 'SINGLE',
+        parties: { create: [{ caseDebtorId: d.kesideci.id, unlimited: true, sortOrder: 0 }, { caseDebtorId: d.ciranta.id, unlimited: false, limitAmount: 15_000, sortOrder: 1 }] },
+      } as never });
+      await tahsil(d.id, d.ciranta.id, 15_000);
+      return d;
+    };
+    const [tam, fazla] = [await tavanli(), await tavanli()];
+    await tahsil(fazla.id, fazla.ciranta.id, 700);
+    expect(await denetliKalan(tam.id)).not.toBeNull();
+    expect(await denetliKalan(fazla.id)).toBe(await denetliKalan(tam.id));
+    if (_ad === 'faizli') for (const d of [tam, fazla]) await ekle(d.id, 'POST_INTEREST', 1_094.79, TAKIP);
+    await tahsil(tam.id, tam.kesideci.id, 4_000, '2026-03-10');
+    await tahsil(fazla.id, fazla.kesideci.id, 4_000, '2026-03-10');
+    expect(await denetliKalan(tam.id)).not.toBeNull();
+    expect(await denetliKalan(fazla.id)).toBe(await denetliKalan(tam.id));
+  });
+
+  it('faizsiz dosyada üç ödemeden ilki iptal edilse de sonrakiler sayılır', async () => {
+    const d = await tekAsil(FAIZSIZ, 30_000);
+    await ekle(d.id, 'PRE_INTEREST', 900, TAKIP);
+    await tahsil(d.id, d.kesideci.id, 1_500, '2026-02-06');
+    await tahsil(d.id, d.ciranta.id, 2_000, '2026-02-16');
+    await tahsil(d.id, d.kesideci.id, 2_500, '2026-02-26');
+    await iptalEt(d.id);
+    expect(await denetliKalan(d.id)).toBe(26_400);
+  });
+
+  it.each([['faizsiz', FAIZSIZ], ['faizli', FAIZLI]])('%s dosyada yalnız keşideciden istenen takip öncesi faiz sonraki ödemeleri bekletmez', async (ad, anapara) => {
+    const d = await tekAsil(anapara, 30_000);
+    await ekle(d.id, 'PRE_INTEREST', 900, TAKIP, [d.kesideci.kisi]);
+    await tahsil(d.id, d.ciranta.id, 2_000);
+    const { anapara: kalanAsil } = await motor(d.id);
+    expect(kalanAsil).toBe(28_000);
+    expect(await denetliKalan(d.id)).not.toBeNull();
+    if (ad === 'faizli') return;
+    await tahsil(d.id, d.kesideci.id, 1_500, '2026-02-16');
+    await tahsil(d.id, d.ciranta.id, 300, '2026-02-26');
+    expect(await db.collectionAllocationHold.count({ where: { caseId: d.id, status: 'HELD' } })).toBe(0);
+    expect(await denetliKalan(d.id)).toBe(27_100);
+    await dene(d.id, d.ciranta.id, 27_100);
+  });
+
+  it('faiz kaydı herkesten isteniyorsa asıl alacağın borçlusu olmayanın ödemesi hesabı durdurmaz', async () => {
+    const d = await tekAsil(FAIZLI, 40_000, (x) => [x.kesideci.kisi]);
+    await ekle(d.id, 'EXPENSE', 500, TAKIP);
+    await ekle(d.id, 'POST_INTEREST', 236.71, TAKIP);
+    await tahsil(d.id, d.ciranta.id, 600, '2026-02-11');
+    expect(await denetliKalan(d.id)).not.toBeNull();
+  });
+
   it('dilekçedeki tutara takip sonrası faiz kaydı eklenmez', async () => {
     const d = await dosya(FAIZLI());
     await db.claimItem.delete({ where: { id: d.ceza } });
