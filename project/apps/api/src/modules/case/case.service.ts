@@ -163,6 +163,7 @@ import {
 import { DomainEventIngestService } from "../icrabot/domain-event-ingest";
 import { CollectionService } from "../collection/collection.service";
 import { debtSideAmount, DEBT_SIDE_LEDGER } from "../../common/collection-confirmed.util";
+import { hasUnallocatedPayment } from "../interest-engine/orchestration/collection-split-check";
 import { convertedDebtOf, isViewable, viewItemsInDebt } from "../interest-engine/orchestration/converted-debt";
 import { sharedLiabilityRefusal } from "../collection/payment-rate";
 import { assertFxClaimUnlocked } from "../collection/payment-rate";
@@ -7016,7 +7017,7 @@ export class CaseService {
       liability: { evaluations: liability.evaluations },
     });
     // YR-4: tahsilatların anapara / faiz ayrımı doğrulanamıyorsa bu ayrımdan türeyen kalan ve fazla ödeme tutarı kesin gösterilmez.
-    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? balances : withholdUnverifiedAllocation(balances);
+    return (await this.debtorSplitVerified(tenantId, caseId)) ? balances : withholdUnverifiedAllocation(balances);
   }
 
   /**
@@ -7059,7 +7060,15 @@ export class CaseService {
       selectionWriteEnabled: isClaimLiabilitySelectionEnabled(),
     });
     // Soru 19-A: borçlu bakiyesiyle aynı denetim; ayrım doğrulanamıyorsa tahsil edilen ve kalan gösterilmez.
-    return (await this.collectionService.allocationVerified(tenantId, caseId)) ? state : withholdUnverifiedClaimLiability(state);
+    return (await this.debtorSplitVerified(tenantId, caseId)) ? state : withholdUnverifiedClaimLiability(state);
+  }
+
+  /**
+   * Kalem kalanlarından türeyen borçlu tutarları kesin mi? Kaleme yazılmamış eski ödeme varsa dosya toplamından az görünmez, fazla görünür.
+   * Callers: getDebtorLedgerBalances(), getClaimLiabilityState().
+   */
+  private async debtorSplitVerified(tenantId: string, caseId: string): Promise<boolean> {
+    return !(await hasUnallocatedPayment(this.prisma, { tenantId, caseId })) && this.collectionService.allocationVerified(tenantId, caseId);
   }
 
   /**

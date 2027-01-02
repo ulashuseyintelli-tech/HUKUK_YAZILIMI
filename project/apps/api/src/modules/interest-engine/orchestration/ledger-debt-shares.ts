@@ -53,11 +53,11 @@ export function readAllocationDirective(metadata: unknown): AllocationDirective 
  * Motorun ödemeyi defterle aynı kalemlere sayması. Günü ödemeden sonra olan masrafa yazılmış artan para ve
  * payı aşan fazla ödeme her dosyada aktarılır. Hiçbir
  * kaleme faiz işlemeyen dosyada sıra toplamı değiştirmez; o dosyada bütün dağılım (kayıtlı takip öncesi faiz dahil) defterden okunur ki rapordaki kalem dökümü ve borçluya
- * özel tutar defterle aynı olsun. Faiz işleyen dosyada dağılımı motor kendi kuralıyla kurar, farkı measureCollectionSplit() yakalar.
+ * özel tutar defterle aynı olsun. Tamamı fazla ödeme olarak ayrılmış kaydın (`heldPaymentIds`) satırı yoktur, hiçbir borca sayılmaz. Faiz işleyen dosyada dağılımı motor kendi kuralıyla kurar, farkı measureCollectionSplit() yakalar.
  *
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance().</remarks>
  */
-export function followLedger(payments: readonly Payment[], buckets: readonly ClaimBucket[], sharesByPayment: ReadonlyMap<string, ReadonlyMap<string, number>>): Payment[] {
+export function followLedger(payments: readonly Payment[], buckets: readonly ClaimBucket[], sharesByPayment: ReadonlyMap<string, ReadonlyMap<string, number>>, heldPaymentIds: ReadonlySet<string> = new Set()): Payment[] {
   const interestFree = buckets.every((bucket) => bucket.nonAccruing && bucket.nonAccruing !== 'STARTS_AFTER_AS_OF');
   const isPrincipal = (bucket: ClaimBucket) => (bucket.component ?? 'PRINCIPAL') === 'PRINCIPAL';
   const fees = buckets.filter((bucket) => bucket.component === 'COST' || bucket.component === 'ANCILLARY');
@@ -65,11 +65,12 @@ export function followLedger(payments: readonly Payment[], buckets: readonly Cla
   return payments.map((payment) => {
     const shares = sharesByPayment.get(payment.id);
     // Payı dolmuş borçlunun tümüyle fazla ödemesinin satırı yoktur; yönergesiz satırsız kayıt ise eski ödemedir, motor dağıtır
-    if (!shares || (shares.size === 0 && !payment.appliesTo)) return payment;
+    const unwritten = shares?.size === 0 && heldPaymentIds.has(payment.id);
+    if (!shares || (shares.size === 0 && !payment.appliesTo && !unwritten)) return payment;
     const of = (rows: readonly ClaimBucket[]) => Object.fromEntries(rows.map((bucket) => [bucket.id, shares.get(bucket.id) ?? 0]));
     const later = fees.filter((bucket) => bucket.bornOn && bucket.bornOn > payment.date && (shares.get(bucket.id) ?? 0) > 0);
     const written = [...shares].filter(([id]) => !interestFree || buckets.some((bucket) => bucket.id === id)).reduce((sum, [, share]) => sum + toCents(share), 0n);
-    const overpaid = payment.appliesTo || interestFree ? toCents(payment.amount) - written : 0n;
+    const overpaid = payment.appliesTo || interestFree || unwritten ? toCents(payment.amount) - written : 0n;
     const followed: Payment = {
       ...payment, ...(later.length > 0 ? { laterFees: of(later) } : {}), ...(overpaid > 0n ? { overpaid: fromCents(overpaid) } : {}),
     };

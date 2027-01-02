@@ -901,7 +901,9 @@ export class CaseBalanceService {
     // Ödeme günü kuru alacak kaleminde yazılı eski ödemede defter satırı başka para birimindedir; motor onu kendi kuralıyla dağıtır
     const ledgerShares = new Map(ledgerRows.filter(({ id }) => !conversion.converted.has(id)).map((row) =>
       [row.id, new Map((row.allocations ?? []).map((share) => [share.claimItemId, debtShareOf(share)]))] as const));
-    for (const group of grouped.groups) group.payments = followLedger(group.payments, group.buckets, ledgerShares);
+    // Sunucunun tamamını fazla ödeme olarak ayırdığı tahsilatın defterde kalem satırı yoktur; eski dağılımsız ödeme sanılmaz
+    const heldPaymentIds = new Set(heldOverpayments.flatMap((row) => (row.sourceLedgerEntryId ? [row.sourceLedgerEntryId] : [])));
+    for (const group of grouped.groups) group.payments = followLedger(group.payments, group.buckets, ledgerShares, heldPaymentIds);
 
     // K3-L D2-b1: kovası üretilemeyen anapara (faizi çözülemeyen) para birimi bazında taşınır. O para
     // biriminde motor ÇALIŞTIRILMAZ (kısmi totalDue ya da "sıfır faiz" varsayımı yok); satır + fatal + tanı üretilir.

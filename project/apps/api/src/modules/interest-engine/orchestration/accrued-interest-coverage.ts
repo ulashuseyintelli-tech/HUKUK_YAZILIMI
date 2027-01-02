@@ -168,15 +168,17 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
   return { resolved: true, accruedCents, claimedCents, interestBearing: true };
 }
 
-/** Dosyada tamamı kapanmamış kalem var mı? Caller: measureCollectionSplit(). */
+/** Dosyada tamamı kapanmamış kalem var mı? Takip sonrası faiz kaydı sayılmaz: o faizi motor kendisi hesaplar. Caller: measureCollectionSplit(). */
 export async function hasOpenDebt(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }): Promise<boolean> {
-  const items = await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { amount: true, demandedAmount: true, collectedAmount: true } });
-  return items.some((item) => toCents(Number(item.demandedAmount ?? item.amount)) > toCents(Number(item.collectedAmount ?? 0)));
+  const items = await db.claimItem.findMany({ where: { ...scope, status: { notIn: ['CANCELLED', 'WAIVED'] } }, select: { itemType: true, amount: true, demandedAmount: true, collectedAmount: true } });
+  return items.some((item) => item.itemType !== 'POST_INTEREST' && toCents(Number(item.demandedAmount ?? item.amount)) > toCents(Number(item.collectedAmount ?? 0)));
 }
 
-/** Ölçülen günden sonraki bir güne kayıtlı, mahsubu bekletilmeyen gerçekleşmiş ödeme var mı? Caller: assessAccruedInterestCoverage(). */
-async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Promise<boolean> {
-  const { tenantId, caseId, day, excludeCollectionId } = scope;
+/**
+ * Mahsubu bekletilmeyen gerçekleşmiş ödemelerin en geç günü; ödeme yoksa null.
+ * Callers: hasLaterAllocatedPayment(), CasePaymentPreviewService.readCurrentOutstanding().
+ */
+export async function latestAllocatedPaymentDay(db: Db, { tenantId, caseId, excludeCollectionId }: Omit<AccruedInterestScope, 'day'>): Promise<string | null> {
   const collections = await db.collection.findMany({
     where: { tenantId, caseId, status: 'CONFIRMED', ...(excludeCollectionId ? { id: { not: excludeCollectionId } } : {}), NOT: { allocationHold: { is: { status: 'HELD' } } } },
     select: { date: true },
@@ -185,8 +187,11 @@ async function hasLaterAllocatedPayment(db: Db, scope: AccruedInterestScope): Pr
   const entries = await db.ledgerEntry.findMany({
     where: { tenantId, caseId, collectionId: null, ...LIVE_LEDGER_PAYMENT }, select: { entryDate: true, effectiveDate: true },
   });
-  return [...collections.map((row) => row.date), ...entries.map((row) => row.effectiveDate ?? row.entryDate)].some((date) => turkeyCalendarDate(date) > day);
+  return [...collections.map((row) => row.date), ...entries.map((row) => row.effectiveDate ?? row.entryDate)].map((date) => turkeyCalendarDate(date)).sort().pop() ?? null;
 }
+
+/** Ölçülen günden sonraki bir güne kayıtlı ödeme var mı? Caller: assessAccruedInterestCoverage(). */
+const hasLaterAllocatedPayment = async (db: Db, scope: AccruedInterestScope): Promise<boolean> => ((await latestAllocatedPaymentDay(db, scope)) ?? '') > scope.day;
 
 /**
  * S7-A: ölçülen ödemeden önce sayılması gereken, kuru yazılmamış bir ödeme var mı? Aynı günde önce kaydedilen önce sayılır; kaydedilmemiş

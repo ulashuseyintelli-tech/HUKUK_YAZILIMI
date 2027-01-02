@@ -154,17 +154,29 @@ async function limitsAreStale(db: Prisma.TransactionClient, scope: { tenantId: s
 }
 
 /**
- * Ödeyenin sorumlu olmadığı, motorda faizi olabilen kalemler: asıl alacak ve kayıtlı takip öncesi faiz. Paylı / tavanlı kalemde sorumlu
- * listesi boştur ve kalem yabancı sayılmaz. Caller: recordedInterestBeyondPayer(), compareEngineSteps().
+ * Paylı / tutarla sınırlı kalemlerin sorumluları: bu kalemlerde sorumlu listesi boştur, taraflar etkin seçim kaydındadır.
+ * Caller: itemsNotOwedByPayer(), compareEngineSteps().
+ */
+async function sharedItemDebtors(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }): Promise<Map<string, string[]>> {
+  const sets = await db.claimItemLiabilitySet?.findMany({
+    where: { tenantId: scope.tenantId, caseId: scope.caseId, status: 'ACTIVE' }, select: { claimItemId: true, parties: { select: { caseDebtor: { select: { debtorId: true } } } } },
+  }) ?? [];
+  return new Map(sets.map((set) => [set.claimItemId, set.parties.map((party) => party.caseDebtor.debtorId)]));
+}
+
+/**
+ * Ödeyenin sorumlu olmadığı, motorda faizi olabilen kalemler: asıl alacak ve kayıtlı takip öncesi faiz. Sorumlusu hiç yazılmamış kalem
+ * yabancı sayılmaz. Caller: recordedInterestBeyondPayer(), compareEngineSteps().
  */
 async function itemsNotOwedByPayer(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }, own: readonly OwnEntry[]) {
   const payer = own.map(payerOf).find((id) => id !== null);
   const debtor = payer ? await db.caseDebtor.findFirst({ where: { id: payer, caseId: scope.caseId }, select: { debtorId: true } }) : null;
   if (!debtor) return [];
-  const items = await db.claimItem.findMany({
+  const shared = await sharedItemDebtors(db, scope);
+  const items = (await db.claimItem.findMany({
     where: { tenantId: scope.tenantId, caseId: scope.caseId, itemType: { in: ['PRINCIPAL', 'INTEREST', 'PRE_INTEREST'] }, isAllDebtorsLiable: false, status: { notIn: ['CANCELLED', 'WAIVED'] } },
     select: { id: true, itemType: true, liableDebtorIds: true },
-  });
+  })).map((item) => ({ ...item, liableDebtorIds: item.liableDebtorIds.length > 0 ? item.liableDebtorIds : shared.get(item.id) ?? [] }));
   // Defterin bu ödemeyi yazdığı kalemden ödeyen o gün sorumluydu; sorumlusu sonradan değişmiş olabilir
   const written = new Set(own.flatMap((entry) => entry.allocations).filter((row) => Number(row.amount) > 0).map((row) => row.claimItemId));
   return items.filter((item) => item.liableDebtorIds.length > 0 && !item.liableDebtorIds.includes(debtor.debtorId) && !written.has(item.id));
@@ -210,8 +222,10 @@ async function compareEngineSteps(db: Prisma.TransactionClient, balances: CaseBa
   // Dosyadaki tek asıl alacağın faizi onun borçlusundan da istenen bir kayda yazılmışsa kayıt ödeyeni de sorumlu gösteriyordur. Birden çok
   // asıl alacakta kaydın hangi alacağın faizi olduğu bilinmez: fazla ödenen para öteki borçlunun faizinden düşülmüş olabilir.
   const paidInterest = own.flatMap((entry) => entry.allocations).filter((row) => classifyClaimItemType(row.claimItem.itemType).category === 'INTEREST' && !row.claimItem.isAllDebtorsLiable);
+  const shared = paidInterest.some((row) => row.claimItem.liableDebtorIds.length === 0) ? await sharedItemDebtors(db, scope) : new Map<string, string[]>();
+  const debtorsOf = (row: (typeof paidInterest)[number]) => (row.claimItem.liableDebtorIds.length > 0 ? row.claimItem.liableDebtorIds : shared.get(row.claimItemId) ?? []);
   const foreign = new Set((await itemsNotOwedByPayer(db, scope, own)).filter((item) => item.itemType !== 'PRINCIPAL' || !scope.singlePrincipal ||
-    paidInterest.some((row) => !row.claimItem.liableDebtorIds.some((id) => item.liableDebtorIds.includes(id)))).map(({ id }) => id));
+    paidInterest.some((row) => !debtorsOf(row).some((id) => item.liableDebtorIds.includes(id)))).map(({ id }) => id));
   let foreignInterest = false;
   for (const step of (result.allocations ?? []).filter((candidate) => ids.has(candidate.paymentId))) {
     for (const part of step.allocations) {
@@ -263,6 +277,15 @@ export async function caseAllocationVerified(db: Prisma.TransactionClient, balan
     if ((!split.matches && !split.splitOnly) || split.debtMatches === false) return false;
   }
   return true;
+}
+
+/**
+ * Tahsilata bağlı olmayan, hiçbir kaleme yazılmamış eski defter ödemesi var mı? Dosya toplamı onu düşer, kalem kalanları düşmez.
+ *
+ * <remarks>Çağrıldığı yerler: CaseService.debtorSplitVerified() → borçlu bakiyesi ve kalem sorumluluğu.</remarks>
+ */
+export async function hasUnallocatedPayment(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }): Promise<boolean> {
+  return (await db.ledgerEntry.findFirst({ where: { tenantId: scope.tenantId, caseId: scope.caseId, collectionId: null, ...LIVE_LEDGER_PAYMENT, allocations: { none: {} } }, select: { id: true } })) !== null;
 }
 
 /**

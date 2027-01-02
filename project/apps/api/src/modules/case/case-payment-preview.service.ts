@@ -11,6 +11,7 @@ import { isExternalRealizedReceipt } from "../collection/collection.service";
 import { collectionCurrencyRefusal, debtCurrencyOf, isLiraPaymentOnFxCase } from "../collection/collection-currency-refusal";
 import { convertedDebtRefusal, PAYMENT_RATE_SHARED_LIABILITY, sharedLiabilityRefusal } from "../collection/payment-rate";
 import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "../report/report-interest";
+import { latestAllocatedPaymentDay } from "../interest-engine/orchestration/accrued-interest-coverage";
 import { caseAllocationVerified } from "../interest-engine/orchestration/collection-split-check";
 import { convertedDebtOf, isViewable, viewItemsInDebt, type ConvertedDebt } from "../interest-engine/orchestration/converted-debt";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
@@ -168,7 +169,7 @@ export class CasePaymentPreviewService {
       const paymentAmount = moneyToNumber(amount);
       // Kalan borç yalnız ödeme dosyanın para birimindeyse gösterilir; başka para birimindeki tutarla karşılaştırılmaz.
       const outstanding = refusal && refusal.collectionCurrency === refusal.caseCurrency
-        ? await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings)
+        ? await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings, true)
         : { amount: null, reason: refusal ? "Ödeme borcun para biriminde olmadığı için kalan borçla karşılaştırılmadı." : "Ödeme günü kuru yazılana kadar ödemenin borçtan ne kadar düşeceği hesaplanmaz." };
       const remaining = outstanding.amount && moneyToNumber(outstanding.amount);
       return {
@@ -262,7 +263,7 @@ export class CasePaymentPreviewService {
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
       payerScope.status === "SCOPED"
         ? { amount: payerScope.outstanding, reason: undefined }
-        : await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings);
+        : await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings, allocationHeld);
 
     // Kalan borç hesaplanamadıysa ona bağlı tutarlar da boştur; sıfır ya da eksik bir borç yazılmaz.
     const paymentAmount = roundMoney(amount);
@@ -483,7 +484,8 @@ export class CasePaymentPreviewService {
 
   /**
    * Dosyanın kalan borcu: borç raporu ve kapak hesabıyla aynı okuma. Hesap durduysa tutar yoktur, nedeni vardır; asıl
-   * alacak eksi tahsilat yerine konmaz.
+   * alacak eksi tahsilat yerine konmaz. Daha geç tarihli bir ödeme zaten sayılmışsa borç o güne göre okunur: kayıt da o ödemeden
+   * kalanı kapatır (faiz işleyen dosyada böyle bir ödeme zaten bekletilir).
    *
    * <remarks>Çağrıldığı yerler: CasePaymentPreviewService.preview()</remarks>
    */
@@ -493,9 +495,12 @@ export class CasePaymentPreviewService {
     currency: string,
     asOfDate: string,
     warnings: string[],
+    allocationHeld: boolean,
   ): Promise<{ amount: Prisma.Decimal | null; reason?: string }> {
     try {
-      const { interest, others } = await readCaseDebt(this.caseBalanceService, tenantId, caseId, currency, asOfDate);
+      const latest = allocationHeld ? null : await latestAllocatedPaymentDay(this.prisma, { tenantId, caseId });
+      const day = latest !== null && latest > asOfDate ? latest : asOfDate;
+      const { interest, others } = await readCaseDebt(this.caseBalanceService, tenantId, caseId, currency, day);
       const remaining = interest.available ? interest.totals?.remainingDebt ?? null : null;
       if (remaining !== null) {
         // YR-4 (soru 19-A): ayrımı doğrulanamayan mahsuptan kalan borç kesin değer olarak dönmez (borç raporu ve kapakla aynı)
