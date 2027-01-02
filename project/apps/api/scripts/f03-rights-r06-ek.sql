@@ -26,6 +26,7 @@
 --   GET /interest-engine/case/:caseId/balance                    faizli bakiye hesabı
 --   GET /interest-engine/case/:caseId/balance/display            faizli bakiye görünümü
 --   GET /reports/case-debt/:caseId                               dosya borç raporu
+--   GET /balance-compare/case/:caseId                            iki hesabın karşılaştırması (tanı ucu; ekranı yoktur)
 --   GET /accounting-journal/cases/:caseId/manual-adjustments     elle muhasebe fişleri (tutar ve gerekçe)
 -- İÇERİĞİ DEĞİŞEN UÇLAR (önceden de yanıt veriyordu; "mahsup doğrulanamadı" yerine hesaplanan tutarları, tahsilatta ödemenin kurunu yazar)
 --   GET /cases/:id/calculation-summary                           hesap özeti (kalan borç, faiz, vekâlet ücreti)
