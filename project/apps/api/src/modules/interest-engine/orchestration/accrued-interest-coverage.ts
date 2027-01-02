@@ -133,6 +133,10 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
     }) ?? 0;
     return sum + toCents(debt ? amountInDebt(debt, claimed, item.currency) : claimed);
   }, 0n);
+  const recordedCents = items.filter((item) => ['INTEREST', 'PRE_INTEREST'].includes(item.itemType)).reduce((sum, item) => {
+    const amount = Number(item.demandedAmount ?? item.amount);
+    return sum + toCents(debt ? amountInDebt(debt, amount, item.currency) : amount);
+  }, 0n);
   const bases = items.map((item) => ({ category: classifyClaimItemType(item.itemType).category, status: item.interestAccrualStatus as string | null }))
     .filter((item) => item.category !== 'INTEREST');
   const hasPrincipal = bases.some((item) => item.category === 'PRINCIPAL');
@@ -141,9 +145,9 @@ export async function readAccruedInterest(balances: CaseBalanceReader | undefine
   if (hasPrincipal && bases.some((item) => item.category !== 'PRINCIPAL' &&
     (item.status === 'ACCRUES' || (item.category === 'UNKNOWN' && item.status !== 'NO_INTEREST')))) return unresolved('ANCILLARY_INTEREST_NOT_COMPUTED');
 
-  // Motor, faizi henüz başlamamış kalemi hesaplamayı reddeder. Bütün anaparanın kayıtlı başlangıcı ödeme gününde ya da sonraysa faiz yoktur.
+  // Motor, faizi henüz başlamamış kalemi hesaplamayı reddeder. Bütün anaparanın kayıtlı başlangıcı ödeme gününde ya da sonraysa işleyen faiz yoktur; kayıtlı takip öncesi faiz yine borçtur.
   if (hasPrincipal && items.every((item) => classifyClaimItemType(item.itemType).category !== 'PRINCIPAL' || (item.interestAccrualStatus === 'ACCRUES' &&
-    item.interestStartDate !== null && turkeyCalendarDate(item.interestStartDate) >= scope.day))) return { resolved: true, accruedCents: 0n, claimedCents, interestBearing: true };
+    item.interestStartDate !== null && turkeyCalendarDate(item.interestStartDate) >= scope.day))) return { resolved: true, accruedCents: recordedCents, claimedCents, interestBearing: true };
 
   const balance = await balances.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db, { excludeCollectionId: scope.excludeCollectionId });
   // Anaparanın tamamı kayıtlı ve denetimi tam faizsizlik beyanı taşıyor: motor çalışmaz, işleyen faiz yoktur.

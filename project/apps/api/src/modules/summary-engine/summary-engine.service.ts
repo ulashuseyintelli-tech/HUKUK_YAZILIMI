@@ -1042,7 +1042,7 @@ export class SummaryEngineService implements OnModuleInit {
       include: {
         claimItems: {
           where: { status: 'ACTIVE' },
-          orderBy: { sortOrder: 'asc' },
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
         },
       },
     });

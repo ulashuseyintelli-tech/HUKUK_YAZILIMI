@@ -278,6 +278,7 @@ export class AllocationEngineService {
           interestCents: room < interestCents ? room : interestCents,
           principalCents: limit !== undefined && toCents(limit) < principalCents ? toCents(limit) : principalCents,
           unassigned: !this.isAssignedDebt(cds.claim),
+          sequence: cds.claim.sequence,
         };
       });
       for (const part of orderDebtShares({ availableCents: remainingCents, paymentDay: payment.date, debts, first: payment.firstDebt })) {

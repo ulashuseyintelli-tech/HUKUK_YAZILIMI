@@ -20,6 +20,8 @@ export interface OrderedDebt {
   readonly principalCents: bigint;
   /** Borca bağlanamayan faiz: bütün borçlardan önce gelir. */
   readonly unassigned?: boolean;
+  /** Borca bağlanamayan faizlerin kendi aralarındaki sırası. */
+  readonly sequence?: number;
 }
 
 export interface DebtShare {
@@ -45,7 +47,7 @@ function debtGroups({ debts, paymentDay, first }: DebtOrderInput): OrderedDebt[]
   const groups = new Map<string, OrderedDebt[]>();
   for (const debt of debts) {
     if (openOf(debt) <= 0n) continue;
-    const key = debt.unassigned ? `0|${debt.id}`
+    const key = debt.unassigned ? `0|${String(debt.sequence ?? 0).padStart(6, '0')}|${debt.id}`
       : first != null && debt.id === first ? '1'
         : debt.due === null ? '4' : debt.due <= paymentDay ? `2|${debt.due}` : `3|${debt.due}`;
     groups.set(key, [...(groups.get(key) ?? []), debt]);

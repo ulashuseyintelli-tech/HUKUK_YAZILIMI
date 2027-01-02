@@ -59,6 +59,8 @@ export interface ClaimItemInput {
   issueDate?: string | null;
   /** Kaydın oluşturulduğu gün; masraf / fer'ide tarih yazılmamışsa borca girdiği gün sayılır. */
   recordedOn?: string | null;
+  /** Kalemin dosyadaki sırası; defter aynı türdeki kalemleri bu sırayla kapatır. */
+  sortOrder?: number | null;
   /** Yalnız özette gösterilen kalem; kayıtlı faiz sayılmaz. */
   isVirtual?: boolean;
   /** Kaleme bağlı, kaynağı yazılı oran çizelgesi (kesir). */

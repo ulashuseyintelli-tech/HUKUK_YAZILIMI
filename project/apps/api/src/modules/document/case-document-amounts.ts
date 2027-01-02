@@ -247,9 +247,9 @@ export async function readCaseDocumentAmounts(
     // Motor ödemeyi borçlunun asıl alacağı yerine başkasının kalemine saymış olabilir; toplam tutsa da borçlunun payı tutmaz
     const ledgerPrincipal = own.filter((item) => item.itemType === 'PRINCIPAL').reduce((sum, item) => sum + openInLedger(item), 0n);
     if (ledgerPrincipal !== toCents(share.principal)) return null;
-    // Başka borçlunun asıl alacağı varken onun faizi yerine ortak kayıtlı faiz kapanmış görünebilir; faizin toplamı tutar, borçlununki tutmaz
-    const foreignPrincipal = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && item.itemType === 'PRINCIPAL');
-    if (foreignPrincipal && own.some((item) => isRecorded(item) && recordedDiffers(item))) return null;
+    // Yalnız öteki borçludan istenen asıl alacağın ya da kayıtlı faizin yerine ortak kayıtlı faiz kapanmış görünebilir (ya da tersi); faizin toplamı tutar, borçlununki tutmaz
+    const foreignDebt = (caseRecord.claimItems ?? []).some((item: any) => !ids.has(item.id) && (item.itemType === 'PRINCIPAL' || isRecorded(item)));
+    if (foreignDebt && own.some((item) => isRecorded(item) && recordedDiffers(item))) return null;
     const ledgerFees = own.filter((item) => item.itemType !== 'PRINCIPAL' && !isInterestClaimType(item.itemType))
       .reduce((sum, item) => sum + openInLedger(item), 0n);
     return ledgerFees === toCents(round2(share.total - share.principal - share.interest)) ? share : null;

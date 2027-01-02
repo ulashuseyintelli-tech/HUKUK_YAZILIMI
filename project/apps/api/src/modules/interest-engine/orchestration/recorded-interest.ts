@@ -149,7 +149,9 @@ export function splitRecordedInterest(input: {
       warn(claimed[0].id, 'RECORDED_INTEREST_OVERLAP_POSSIBLE',
         'Takip öncesi faiz kayıtlarının dönemleri çakışıyor ya da birinin dönemi yazılmamış; kayıtların hangi alacağa ait olduğu da yazılı değil. Aynı alacağın aynı dönemi iki kez istenmiş olabilir; avukat incelemesi gerekir.');
     }
-    for (const item of claimed) {
+    // Defterle aynı sıra (INTEREST, PRE_INTEREST, sonra dosyadaki sıra): kayıtların sorumlusu farklıysa hangisinin kapandığı önemlidir
+    const ordered = [...claimed].sort((a, b) => Number(a.itemType !== 'INTEREST') - Number(b.itemType !== 'INTEREST') || (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : 1));
+    for (const [index, item] of ordered.entries()) {
       const period = item.interestStartDate && item.interestStartDate < from ? ` (${trDate(item.interestStartDate)} – ${trDate(item.interestEndDate ?? from)})` : '';
       out.recorded.push({
         id: item.id,
@@ -160,6 +162,7 @@ export function splitRecordedInterest(input: {
         dayCountBasis: INTEREST_DAY_RULE.dayCountBasis,
         component: 'RECORDED_INTEREST',
         nonAccruing: 'RECORDED_INTEREST',
+        ...(ordered.length > 1 ? { sequence: index } : {}),
         metadata: { source: `Kayıtlı takip öncesi işlemiş faiz${period}` },
       });
     }

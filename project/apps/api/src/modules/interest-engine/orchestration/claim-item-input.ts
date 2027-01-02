@@ -45,6 +45,7 @@ export function toClaimItemInput(ci: ClaimItem, policyHoldClaimItemIds: Readonly
   return {
     id: ci.id,
     itemType: ci.itemType,
+    sortOrder: ci.sortOrder ?? null,
     demandedAmount: toNum(ci.demandedAmount),
     amount: toNum(ci.amount) ?? 0,
     currency: ci.currency,

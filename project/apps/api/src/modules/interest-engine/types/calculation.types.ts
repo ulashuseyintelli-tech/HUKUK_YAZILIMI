@@ -272,6 +272,7 @@ export function generateInputHash(request: CalculationRequest, interpretationPro
         component: c.component,
         componentCode: c.componentCode,
         bornOn: c.bornOn,
+        sequence: c.sequence,
         rateSchedule: c.rateSchedule && [...c.rateSchedule].sort((a, b) => a.id.localeCompare(b.id)),
       })),
     payments: request.payments

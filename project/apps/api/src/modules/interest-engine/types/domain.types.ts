@@ -107,6 +107,8 @@ export const ClaimBucketSchema = z.object({
   componentCode: z.nativeEnum(AncillaryType).optional(),
   /** Bölümün borca girdiği gün; daha önceki ödeme bu bölüme mahsup edilmez. */
   bornOn: z.string().regex(isoDateRegex).optional(),
+  /** Birden çok kayıtlı takip öncesi faizde mahsup sırası; defterin sırasıyla aynıdır. */
+  sequence: z.number().int().nonnegative().optional(),
   /** Alacağa bağlı, kaynağı yazılı oran çizelgesi (kesir). Kural: calc-prep/rate-coverage.ts. */
   rateSchedule: z
     .array(
