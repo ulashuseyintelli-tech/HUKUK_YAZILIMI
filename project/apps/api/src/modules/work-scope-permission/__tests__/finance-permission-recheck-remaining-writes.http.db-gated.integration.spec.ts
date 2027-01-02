@@ -118,6 +118,7 @@ dbDescribe('Kalan para yazımları müvekkil mali iznini kilit altında yeniden 
   it('bütün yazımlar, izin verme / geri alma ve karşılıklı tekrarla aynı anda: karşılıklı kilitlenme, askıda istek ve yarım kayıt yok', async () => {
     const deadlocks = async () => Number((await db.$queryRaw<{ n: bigint }[]>`SELECT deadlocks AS n FROM pg_stat_database WHERE datname = current_database()`)[0].n);
     const before = await deadlocks();
+    const startedAt = new Date();
     const tally: Record<string, number> = {};
     const unexpected: Row[] = [];
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -161,6 +162,8 @@ dbDescribe('Kalan para yazımları müvekkil mali iznini kilit altında yeniden 
     await pause(1_500); // istatistik görünümü gecikmeli yazılır
     const waiting = await db.$queryRaw<Row[]>`SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
     expect({ ...covered(), tally }).toEqual({ written: true, refused: true, tally });
+    // Yanıt gövdesi 500'ün nedenini taşımaz; düşerse sunucunun hata kaydı çıktıda görünsün. Ölçüt değişmez.
+    if (unexpected.length) for (const row of await db.errorLog.findMany({ where: { createdAt: { gte: startedAt } }, take: 20 })) unexpected.push({ name: 'hata kaydı', row });
     expect({ unexpected, deadlocks: (await deadlocks()) - before, waiting: waiting.length }).toEqual({ unexpected: [], deadlocks: 0, waiting: 0 });
   });
 });
