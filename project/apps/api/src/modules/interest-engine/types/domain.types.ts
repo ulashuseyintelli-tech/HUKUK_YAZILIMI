@@ -174,7 +174,12 @@ export const PaymentSchema = z.object({
   /** TBK 101: borçlunun geçerli bildiriminin ya da makbuzun gösterdiği asıl alacak. */
   firstDebt: z.string().min(1).optional(),
   /** Ödeme yalnız bu borçlara (ve yazılıysa anaparanın bu kadarına) sayılmıştır; borçlunun sorumluluk sınırı. */
-  appliesTo: z.object({ claimIds: z.array(z.string().min(1)), principalLimits: z.record(z.number().nonnegative()).optional() }).optional(),
+  appliesTo: z.object({
+    claimIds: z.array(z.string().min(1)),
+    principalLimits: z.record(z.number().nonnegative()).optional(),
+    /** Masraf ve fer'i kaleminden bu ödemeyle en çok ne kadarı kapanabilir; ödeyenin sorumlu olmadığı kalemde 0. */
+    feeLimits: z.record(z.number().nonnegative()).optional(),
+  }).optional(),
 });
 
 export const AllocationCategorySchema = z.object({

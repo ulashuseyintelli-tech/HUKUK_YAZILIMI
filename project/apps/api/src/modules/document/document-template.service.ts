@@ -372,6 +372,7 @@ export class DocumentTemplateService {
       caseRecord,
       cutoff,
       actorUserId,
+      template && !isProceeding ? caseDebtor.debtorId : undefined,
     );
     if (template) {
       assertAmountsFit(template.templateContent, amounts);

@@ -2,6 +2,7 @@ import { AllocationEngineService, type ClaimDebtState } from '../allocation-engi
 import { ClaimPriorityRule, ClaimPriorityService } from '../claim-priority.service';
 import { TBK100AllocatorService } from '../tbk100-allocator.service';
 import { debtOrderHold, orderDebtShares, type OrderedDebt } from '../tbk102-debt-order';
+import { readAllocationDirective } from '../../orchestration/ledger-debt-shares';
 import { AncillaryType, InterestTypeCode, type ClaimBucket, type Payment } from '../../types/domain.types';
 
 /** S22-A: TBK 100-101-102. Tutarlar kuruştur ve elle hesaplanmıştır. */
@@ -86,5 +87,30 @@ describe('TBK 100-101 — seçim ve masraf', () => {
 
   it('yazılı vade faiz başlangıcından önce gelir', () => {
     expect(run({ amount: 100 }, [state(claim('a', '2025-01-01', { priorityDate: '2025-04-01' }), 0), state(claim('b', '2025-02-01'), 0)])).toEqual(['b:PRINCIPAL:100']);
+  });
+});
+
+describe('ödeyenin sorumlu olmadığı masraf ve fer\'i', () => {
+  it('sınırı olan kalem yalnız sınırı kadar kapanır, artan para anaparaya gider', () => {
+    const engine = new AllocationEngineService(new TBK100AllocatorService(), new ClaimPriorityService());
+    const state = (id: string, component: 'PRINCIPAL' | 'COST' | 'ANCILLARY', amount: number, code = AncillaryType.DIGER): ClaimDebtState => ({
+      claimId: id, segments: [],
+      claim: { id, amount, currency: 'TRY', startDate: '2026-02-01', dueDate: '2026-02-01', interestType: InterestTypeCode.LEGAL_3095, component } as unknown as ClaimBucket,
+      debtState: { principal: component === 'PRINCIPAL' ? amount : 0, accruedInterest: 0, costs: new Map(component === 'COST' ? [[code, amount]] : []), ancillaries: new Map(component === 'ANCILLARY' ? [[code, amount]] : []) },
+    } as unknown as ClaimDebtState);
+    const run = (feeLimits?: Record<string, number>) => {
+      const payment = { id: 'p', amount: 500, currency: 'TRY', date: '2026-03-01', ...(feeLimits ? { appliesTo: { claimIds: ['asil'], feeLimits } } : {}) } as unknown as Payment;
+      const steps = engine.allocateSinglePayment(payment, [state('asil', 'PRINCIPAL', 1_000), state('ceza', 'ANCILLARY', 100), state('masraf', 'COST', 40)], { claimPriorityRule: ClaimPriorityRule.OLDEST_DUE_FIRST });
+      return steps.map((step) => [step.claimBucketId, step.allocations[0].amountAllocated]);
+    };
+    expect(run()).toEqual([['masraf', 40], ['ceza', 100], ['asil', 360]]);
+    expect(run({ ceza: 0 })).toEqual([['masraf', 40], ['asil', 460]]);
+    expect(run({ ceza: 25, masraf: 0 })).toEqual([['ceza', 25], ['asil', 475]]);
+  });
+
+  it('bozuk sınır yok sayılmaz', () => {
+    const oku = (feeLimits: unknown) => readAllocationDirective({ allocationDirective: { v: 1, appliesTo: { claimIds: ['asil'], feeLimits } } });
+    expect(oku({ ceza: 0 })?.appliesTo?.feeLimits).toEqual({ ceza: 0 });
+    for (const bozuk of [null, 'x', { ceza: -1 }, { ceza: '5' }, { ceza: Number.NaN }]) expect(() => oku(bozuk)).toThrow('ALLOCATION_DIRECTIVE_INVALID');
   });
 });

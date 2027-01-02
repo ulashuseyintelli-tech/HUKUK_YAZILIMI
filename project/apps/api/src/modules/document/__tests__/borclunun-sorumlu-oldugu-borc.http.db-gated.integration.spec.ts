@@ -1,0 +1,192 @@
+jest.mock('pdf-poppler', () => ({ convert: async () => { throw new Error('stub'); } }));
+import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import * as AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import * as request from 'supertest';
+import { metinOnayla } from '../../../../test/belge-metni-onayi';
+import { grantClientFinance } from '../../../../test/finance-access';
+import { buildScopeApp } from '../../../../test/p3-scope-world';
+import { SENTETIK_DOGRULAMA, SENTETIK_ORAN_SONU, sentetikOranYaz } from '../../../../test/sentetik-oran-satirlari';
+import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
+import { turkeyToday } from '../../../common/turkey-calendar';
+import { CaseModule } from '../../case/case.module';
+import { CollectionModule } from '../../collection/collection.module';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
+import { reportInterestOf } from '../../report/report-interest';
+import { extractPdfText } from '../../template-engine/__tests__/pdf-text-extract';
+import { TemplateEngineModule } from '../../template-engine/template-engine.module';
+import { DocumentModule } from '../document.module';
+
+/**
+ * Haciz, satış, 89 ve alacak haczi yazıları tek borçluya ilişkindir: yazılan tutar o borçlunun sorumlu olduğu kalemlerin kalan borcudur.
+ * Cirantadan çek tazminatı istenmez; cirantanın ödemesi de hesapta tazminata sayılmaz. Bütün veriler sentetiktir.
+ */
+const URL_ = resolveTestDatabaseUrl(process.env);
+(URL_ ? describe : describe.skip)('borçlunun sorumlu olduğu borç (HTTP)', () => {
+  jest.setTimeout(300_000);
+  const s = randomUUID().slice(0, 8);
+  const tenantId = `test-sorumlu-${s}`;
+  const TAKIP = '2026-02-01';
+  const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+  const tl = (n: number) => `₺${n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const duz = (text: string) => text.replace(/\s+/g, '');
+  let db: PrismaClient;
+  let app: INestApplication;
+  let admin: string; let clientId: string; let lawyerId: string; let daire: string;
+
+  const FAIZSIZ = () => ({ interestAccrualStatus: 'NO_INTEREST', noInterestReason: 'sentetik', noInterestConfirmedById: admin, noInterestConfirmedAt: new Date() });
+  const FAIZLI = () => ({ interestAccrualStatus: 'ACCRUES', interestTypeCode: 'LEGAL_3095', interestStartDate: day(TAKIP), interestStartDateProvenance: 'ENFORCEMENT_PROCEEDING_DATE' });
+
+  /** Çek takibi: 100.000 TL çek iki borçludan, 10.000 TL tazminat yalnız keşideciden istenir. */
+  async function dosya(anapara: object, tazminat: object = {}) {
+    const row = await db.case.create({ data: {
+      tenantId, clientId, fileNumber: `BURO-${randomUUID().slice(0, 6)}`, executionFileNumber: '2026/4377', executionOfficeId: daire, type: 'GENERAL_EXECUTION', proceedingType: 'GENERAL_EXECUTION',
+      currency: 'TRY', interestType: 'YASAL', caseDate: day(TAKIP), startDate: day(TAKIP), caseStatus: 'DERDEST',
+    } as never });
+    await db.caseClient.create({ data: { caseId: row.id, clientId } as never });
+    await db.caseLawyer.create({ data: { caseId: row.id, lawyerId } as never });
+    const taraf = async (name: string, role: string) => {
+      const kisi = await db.debtor.create({ data: { tenantId, type: 'COMPANY', name, vkn: '1112223334', identityNo: '1112223334' } as never });
+      await db.debtorAddress.create({ data: { debtorId: kisi.id, street: 'Sentetik Sokak No:1', city: 'İstanbul', fullText: 'Sentetik Sokak No:1' } });
+      const { id } = await db.caseDebtor.create({ data: { caseId: row.id, debtorId: kisi.id, role } as never });
+      return { id, kisi: kisi.id };
+    };
+    const kesideci = await taraf('Sentetik Keşideci A.Ş.', 'KESIDECI');
+    const ciranta = await taraf('Sentetik Ciranta Ltd. Şti.', 'CIRANTA');
+    const kalem = (itemType: string, amount: number, sortOrder: number, liableDebtorIds: string[], extra: object) => db.claimItem.create({ data: {
+      tenantId, caseId: row.id, itemType, status: 'ACTIVE', originalAmount: amount, demandedAmount: amount, amount, currency: 'TRY', description: itemType, sortOrder, dueDate: day(TAKIP),
+      isAllDebtorsLiable: false, liableDebtorIds: [...liableDebtorIds].sort(), ...extra,
+    } as never });
+    const asil = await kalem('PRINCIPAL', 100_000, 1, [kesideci.kisi, ciranta.kisi], anapara);
+    const ceza = await kalem('CHECK_PENALTY', 10_000, 2, [kesideci.kisi], { ...FAIZSIZ(), ...tazminat });
+    return { id: row.id, kesideci, ciranta, asil: asil.id, ceza: ceza.id };
+  }
+  const tahsil = async (caseId: string, caseDebtorId: string, amount: number) => {
+    const res = await request(app.getHttpServer()).post('/collections').set('x-test-user-id', admin)
+      .send({ caseId, idempotencyKey: randomUUID(), caseDebtorId, amount, currency: 'TRY', type: 'BANK_TRANSFER', date: TAKIP, sourceType: 'MANUAL' });
+    expect(res.status).toBe(201);
+  };
+  const motor = async (caseId: string) => {
+    const faiz = reportInterestOf(await app.get(CaseBalanceService, { strict: false }).computeCaseBalance(tenantId, caseId, turkeyToday()), 'TRY');
+    if (!faiz.available) throw new Error(faiz.reason);
+    return { kalan: faiz.totals?.remainingDebt, anapara: faiz.totals?.remainingPrincipal, faiz: faiz.totals?.remainingInterest };
+  };
+
+  const YAZILAR = ['seizure-notice', 'sale-request', 'ihbarname-89-1', 'ihbarname-89-3', 'alacak-haczi-talebi'];
+  const yaz = async (caseId: string, caseDebtorId: string, yazi: string, ek = '') => {
+    const ucuncu = await db.thirdParty.create({ data: {
+      tenantId, caseDebtorId, type: 'BANKA', name: 'Sentetik Banka A.Ş.', address: 'Sentetik Bulvar 9', ihbarname89_1_date: day('2026-03-02'), ihbarname89_1_served_on: day('2026-03-04'),
+      ihbarname89_2_date: day('2026-04-01'), ihbarname89_2_served_on: day('2026-04-03'),
+    } as never });
+    const res = await request(app.getHttpServer()).post(`/documents/case/${caseId}/${yazi}${ek}`).set('x-test-user-id', admin).responseType('blob').send({
+      caseDebtorId, targetType: 'BANK', targetDetails: { bankName: 'Sentetik Banka' }, assetDetails: { items: ['Sentetik hacizli mal'], assetKind: 'DIGER' }, name: 'Sentetik Banka A.Ş.', type: 'BANKA', address: 'Sentetik Bulvar 9',
+      externalOffice: 'Sentetik 9. İcra Müdürlüğü', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Lojistik A.Ş.', claimAmount: 1, ...(yazi === 'ihbarname-89-3' ? { thirdPartyId: ucuncu.id, firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026' } : {}),
+    });
+    if (res.status !== 201) return String(JSON.parse((res.body as Buffer).toString('utf8')).code);
+    const metin = ek === '/word' ? new AdmZip(res.body as Buffer).readAsText('word/document.xml').replace(/<[^>]+>/g, '') : extractPdfText(res.body).text;
+    return duz(metin);
+  };
+  /** Beş yazının PDF ve Word çıktısında beklenen tutar yazar, ötekisi yazmaz; ya da hepsi aynı nedenle durur. */
+  const dene = async (caseId: string, caseDebtorId: string, beklenen: number | string, yazmaz: number[] = []) => {
+    const hatalar: unknown[] = [];
+    for (const yazi of YAZILAR) for (const ek of ['', '/word']) {
+      const metin = await yaz(caseId, caseDebtorId, yazi, ek);
+      const uygun = typeof beklenen === 'string' ? metin === beklenen : metin.includes(tl(beklenen)) && yazmaz.every((n) => !metin.includes(tl(n)));
+      if (!uygun) hatalar.push([yazi + ek, metin.match(/₺[\d.]+,\d\d/g) ?? metin.slice(0, 60)]);
+    }
+    expect(hatalar).toEqual([]);
+  };
+
+  beforeAll(async () => {
+    db = new PrismaClient({ datasources: { db: { url: URL_ } } });
+    await db.tenant.create({ data: { id: tenantId, name: tenantId, slug: tenantId } as never });
+    admin = (await db.user.create({ data: { tenantId, email: `a-${s}@example.test`, name: 'Sentetik', surname: 'Kullanıcı', role: 'ADMIN' } as never })).id;
+    const { id: officeId } = await db.office.create({ data: { tenantId, name: 'Sentetik ofis' } });
+    await sentetikOranYaz(db, { data: { ...SENTETIK_DOGRULAMA, tenantId: officeId, interestType: 'LEGAL_3095', annualRate: 0.24, validFrom: day('2020-01-01'), validTo: SENTETIK_ORAN_SONU, source: 'TCMB', sourceRef: 'sentetik test orani', versionHash: s } as never });
+    clientId = (await db.client.create({ data: { tenantId, type: 'COMPANY', companyName: 'Sentetik Alacaklı A.Ş.', displayName: 'Sentetik Alacaklı A.Ş.', vkn: '1234567890', address: 'Sentetik Mah. No:7', city: 'İzmir' } as never })).id;
+    await grantClientFinance(db, tenantId, admin, clientId);
+    lawyerId = (await db.lawyer.create({ data: { tenantId, officeId, userId: admin, lawyerRank: 'PARTNER', name: 'Sentetik', surname: 'Örnekvekil', barNumber: '12345', barCity: 'İzmir', address: 'Büro Adresi 1' } as never })).id;
+    daire = (await db.executionOffice.create({ data: { tenantId, name: 'Sentetik 3. İcra Müdürlüğü', city: 'İzmir', bankName: 'Sentetik Kamu Bankası', branchName: 'Adliye Şubesi', iban: 'TR00 0000 0000 0000 0000 0000 77' } as never })).id;
+    await metinOnayla(db, tenantId, admin);
+    app = await buildScopeApp(() => db, [CaseModule, TemplateEngineModule, DocumentModule, CollectionModule]);
+    app.useLogger(false);
+  });
+  afterAll(async () => { await app?.close(); await db?.$disconnect(); });
+
+  it('faiz istenmeyen dosyada cirantanın yazısına çek tazminatı girmez, keşidecininkine girer', async () => {
+    const d = await dosya(FAIZSIZ());
+    await dene(d.id, d.ciranta.id, 100_000, [110_000]);
+    await dene(d.id, d.kesideci.id, 110_000);
+  });
+
+  it('faiz işleyen dosyada cirantanın tutarı dosya borcundan yalnız tazminat kadar azdır', async () => {
+    const d = await dosya(FAIZLI());
+    const { kalan } = await motor(d.id);
+    expect(kalan).toBeGreaterThan(110_000);
+    await dene(d.id, d.ciranta.id, Number(kalan) - 10_000, [Number(kalan)]);
+    await dene(d.id, d.kesideci.id, Number(kalan));
+  });
+
+  it.each([['faizsiz', FAIZSIZ], ['faizli', FAIZLI]])('%s dosyada ciranta asıl alacağı ödeyince yalnız tazminat kalır; cirantaya yazı çıkmaz', async (ad, anapara) => {
+    const d = await dosya(anapara());
+    await tahsil(d.id, d.ciranta.id, 100_000);
+    if (ad === 'faizli') expect(await motor(d.id)).toEqual({ kalan: 10_000, anapara: 0, faiz: 0 });
+    await dene(d.id, d.ciranta.id, 'KALAN_BORC_YOK');
+    await dene(d.id, d.kesideci.id, 10_000);
+  });
+
+  it('cirantanın kısmi ödemesi asıl alacağa, keşidecininki önce tazminata sayılır', async () => {
+    const d = await dosya(FAIZLI());
+    await tahsil(d.id, d.ciranta.id, 40_000);
+    expect(await motor(d.id)).toMatchObject({ anapara: 60_000 });
+    const { kalan } = await motor(d.id);
+    await dene(d.id, d.ciranta.id, Number(kalan) - 10_000, [Number(kalan)]);
+    await tahsil(d.id, d.kesideci.id, 30_000);
+    const sonra = await motor(d.id);
+    expect(sonra).toMatchObject({ anapara: 40_000 });
+    await dene(d.id, d.ciranta.id, Number(sonra.kalan));
+    await dene(d.id, d.kesideci.id, Number(sonra.kalan));
+  });
+
+  it('paylı giderde borçlunun ödemesi giderden yalnız kendi payı kadarını kapatır, kalanı asıl alacağa sayılır', async () => {
+    const d = await dosya(FAIZLI());
+    await db.claimItem.update({ where: { id: d.ceza }, data: { isAllDebtorsLiable: false, liableDebtorIds: [] } });
+    await db.claimItemLiabilitySet.create({ data: {
+      tenantId, caseId: d.id, claimItemId: d.ceza, version: 1, mode: 'PROPORTIONAL', basis: 'COURT_JUDGMENT', decidedByUserId: admin, decidedAt: new Date(), appliedVia: 'SINGLE',
+      parties: { create: [d.kesideci, d.ciranta].map((taraf, sortOrder) => ({ caseDebtorId: taraf.id, shareWeight: sortOrder === 0 ? 3 : 1, unlimited: false, sortOrder })) },
+    } as never });
+    await tahsil(d.id, d.ciranta.id, 40_000);
+    const kalemler = await db.claimItem.findMany({ where: { caseId: d.id }, orderBy: { sortOrder: 'asc' } });
+    expect(kalemler.map((kalem) => Number(kalem.collectedAmount))).toEqual([37_500, 2_500]);
+    expect(await motor(d.id)).toMatchObject({ anapara: 62_500 });
+    await dene(d.id, d.ciranta.id, 'BORCLU_SORUMLULUGU_BELIRSIZ');
+  });
+
+  it('yönergesi olmayan eski kayıtta defter ile hesap ayrışır: yazı tutar basmadan durur', async () => {
+    const d = await dosya(FAIZLI());
+    await tahsil(d.id, d.ciranta.id, 100_000);
+    await db.ledgerEntry.updateMany({ where: { caseId: d.id }, data: { metadata: {} } });
+    expect((await motor(d.id)).anapara).toBe(10_000);
+    await dene(d.id, d.ciranta.id, 'INTEREST_RATE_UNAVAILABLE');
+    await dene(d.id, d.kesideci.id, 'INTEREST_RATE_UNAVAILABLE');
+  });
+
+  it('paylı ya da tutarla sınırlı kalem ve hiç sorumlu olmayan borçlu: yazı açık nedenle durur', async () => {
+    const sinirli = await dosya(FAIZLI());
+    await db.claimItem.update({ where: { id: sinirli.asil }, data: { isAllDebtorsLiable: false, liableDebtorIds: [] } });
+    await dene(sinirli.id, sinirli.ciranta.id, 'BORCLU_SORUMLULUGU_BELIRSIZ');
+    const yabanci = await dosya(FAIZLI());
+    await db.claimItem.update({ where: { id: yabanci.asil }, data: { liableDebtorIds: [yabanci.kesideci.kisi] } });
+    await dene(yabanci.id, yabanci.ciranta.id, 'BORCLU_SORUMLU_DEGIL');
+  });
+
+  it('kayıtlı haciz şablonu da seçilen borçlunun tutarını yazar', async () => {
+    const d = await dosya(FAIZSIZ());
+    const code = `SNT_HACIZ_${s}`;
+    await db.documentTemplate.create({ data: { code, name: code, title: code, category: 'HACIZ_MUZEKKERESI', templateContent: 'Borçlu {{debtor.name}}, tutar {{total}}' } as never });
+    const icerik = async (caseDebtorId: string) => String((await request(app.getHttpServer()).get(`/documents/case/${d.id}/generate/${code}?caseDebtorId=${caseDebtorId}`).set('x-test-user-id', admin)).body.content);
+    expect(await icerik(d.ciranta.id)).toContain('100.000,00');
+    expect(await icerik(d.kesideci.id)).toContain('110.000,00');
+  });
+});

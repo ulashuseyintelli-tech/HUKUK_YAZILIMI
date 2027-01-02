@@ -26,7 +26,8 @@ const allocationOrder = (a: { day: string; createdAt: Date; id: string }, b: { d
 
 /**
  * Tek tahsilat. Ölçülen faiz payı: ödeme gününe kadar işlemiş faizden önceki ödemelerin karşıladığı düşülür; ödemenin masraf ve
- * fer'iden artan kısmıyla sınırlıdır. Birden çok asıl alacakta alacak başına anapara da motorla karşılaştırılır.
+ * fer'iden artan kısmıyla sınırlıdır. Alacak başına anapara da motorla karşılaştırılır: motor ödemeyi başka kaleme sayarsa ödenmiş
+ * anaparaya faiz işlerdi.
  *
  * <remarks>
  * Çağrıldığı yerler:
@@ -73,21 +74,25 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
   if (!interest.resolved) return { matches: false, recordedAt };
   const own = rows.filter((row) => row.own);
   const principals = await db.claimItem.count({ where: { tenantId, caseId: collection.caseId, itemType: 'PRINCIPAL', status: { notIn: ['CANCELLED', 'WAIVED'] } } });
-  if (principals > 1 && interest.interestBearing) return { matches: await matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own), recordedAt };
+  const steps = () => matchesEngineSteps(db, balances, { tenantId, caseId: collection.caseId, day, currency: paid.currency }, own);
+  if (principals > 1 && interest.interestBearing) return { matches: (await steps()) === true, recordedAt };
   const outstanding = interest.accruedCents > paidEarlier ? interest.accruedCents - paidEarlier : 0n;
   const available = toCents(Number(paid.amount)) - beforeInterest;
-  return { matches: recorded === (outstanding < available ? outstanding : available), recordedAt };
+  if (recorded !== (outstanding < available ? outstanding : available)) return { matches: false, recordedAt };
+  // Anaparaya sayılmış ödemede motor da aynı tutarı anaparadan düşmüş olmalı. Motor sonuç vermiyorsa kalan borç zaten yazılmaz.
+  const paysPrincipal = own.some((entry) => entry.allocations.some((row) => classifyClaimItemType(row.claimItem.itemType).category === 'PRINCIPAL'));
+  return { matches: principals !== 1 || !paysPrincipal || (await steps()) !== false, recordedAt };
 }
 
 type OwnEntry = { id: string; allocations: Array<{ amount: Prisma.Decimal; debtAmount: Prisma.Decimal | null; claimItemId: string; claimItem: { itemType: string } }> };
 
-/** S22-A: birden çok asıl alacakta defterdeki faiz ve alacak başına anapara, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? */
-async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<boolean> {
+/** S22-A: defterdeki faiz ve alacak başına anapara, motorun aynı ödemeyi dağıtımıyla kuruşu kuruşuna aynı mı? Motor sonuç vermediyse null. */
+async function matchesEngineSteps(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string; day: string; currency: string | null }, own: readonly OwnEntry[]): Promise<boolean | null> {
   const balance = await balances?.computeCaseBalance(scope.tenantId, scope.caseId, scope.day, db);
   // Dosyaya sonradan başka para biriminde alacak eklenmiş olabilir; ödeme kendi para birimindeki borçlara sayılmıştır
   const lines = balance?.currencyResults ?? [];
   const result = (lines.length === 1 ? lines[0] : lines.find((line) => line.currency === scope.currency))?.result;
-  if (!result) return false;
+  if (!result) return null;
   const ids = new Set(own.map((entry) => entry.id));
   const sums = new Map<string, bigint>();
   const add = (key: string, cents: bigint) => sums.set(key, (sums.get(key) ?? 0n) + cents);

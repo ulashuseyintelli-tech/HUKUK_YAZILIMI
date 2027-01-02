@@ -310,6 +310,7 @@ export class DocumentService {
       { ...caseData, claimItems },
       printed ? interestCutoffOf(printed) : "TAKIP_GUNU",
       actorUserId ?? identityAccess?.actorUserId,
+      printed ? caseDebtor.debtorId : undefined,
     );
     const unwrittenClaim = findUnwrittenClaim(caseData.dues ?? [], claimItems, caseData);
     // Üretilmeyecek belge kimlik erişim izi de bırakmasın diye alacaklı numarasından ÖNCE durulur

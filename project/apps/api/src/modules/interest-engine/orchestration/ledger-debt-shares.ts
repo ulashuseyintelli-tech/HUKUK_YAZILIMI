@@ -26,7 +26,7 @@ export type LedgerDebtShares =
 export interface AllocationDirective {
   readonly v: 1;
   readonly firstDebt?: string;
-  readonly appliesTo?: { readonly claimIds: string[]; readonly principalLimits?: Record<string, number> };
+  readonly appliesTo?: { readonly claimIds: string[]; readonly principalLimits?: Record<string, number>; readonly feeLimits?: Record<string, number> };
 }
 
 /**
@@ -39,8 +39,10 @@ export function readAllocationDirective(metadata: unknown): AllocationDirective 
   if (raw === undefined || raw === null) return null;
   const value = raw as AllocationDirective;
   const ids = value.appliesTo?.claimIds;
+  const fees = value.appliesTo?.feeLimits;
   if (value.v !== 1 || (value.firstDebt !== undefined && typeof value.firstDebt !== 'string') ||
-    (value.appliesTo !== undefined && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string')))) {
+    (value.appliesTo !== undefined && !(Array.isArray(ids) && ids.every((id) => typeof id === 'string'))) ||
+    (fees !== undefined && !(fees && typeof fees === 'object' && Object.values(fees).every((limit) => typeof limit === 'number' && limit >= 0)))) {
     throw new Error('ALLOCATION_DIRECTIVE_INVALID');
   }
   return value;

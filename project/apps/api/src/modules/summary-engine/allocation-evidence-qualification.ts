@@ -228,6 +228,12 @@ export const COLLECTED_AMOUNT_REFERENCE_MANIFEST_V1: ReadonlyArray<{
     rationale: 'Soru 49-A: kapatmadan önce tahsil edilen tutarı mahsup defteriyle karşılaştırır; tutmazsa kapatma durur. Yazma YOK.',
   },
   {
+    path: 'src/modules/document/case-document-amounts.ts',
+    classification: 'RECONCILED_CACHE',
+    access: 'READ',
+    rationale: 'Borçluya özel kalan borç: motorun masraf ve fer\'i kalanını kalemlerin tahsil tutarıyla karşılaştırır; tutmazsa belge durur. Yazma YOK.',
+  },
+  {
     path: 'src/modules/case/debtor-ledger-balance.ts',
     classification: 'DISPLAY_ONLY',
     access: 'READ',

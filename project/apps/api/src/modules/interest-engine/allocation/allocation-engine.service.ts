@@ -231,6 +231,13 @@ export class AllocationEngineService {
     // Önce bütün masraf, sonra bütün fer'i; ardından borç borç faiz → anapara.
     // İç içe cost+anc DEĞİL: önce TÜM masraf, sonra TÜM fer'i.
 
+    // Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) masraf ve fer'i bu ödemeyle o sınırdan fazla kapanmaz
+    const payable = (claimId: string, owed: bigint): bigint => {
+      const limit = payment.appliesTo?.feeLimits?.[claimId];
+      const capped = limit !== undefined && toCents(limit) < owed ? toCents(limit) : owed;
+      return capped < remainingCents ? capped : remainingCents;
+    };
+
     // 1. COSTS (Masraflar) - tüm claim'lerin masrafı, ancillaryPriority sırasıyla
     for (const ancType of ancillaryPriority) {
       for (const claimId of claimOrder) {
@@ -239,7 +246,8 @@ export class AllocationEngineService {
         const costAmount = cds.debtState.costs.get(ancType) || 0;
         if (costAmount > 0) {
           const costBeforeCents = toCents(costAmount);
-          const allocatedCents = costBeforeCents < remainingCents ? costBeforeCents : remainingCents;
+          const allocatedCents = payable(claimId, costBeforeCents);
+          if (allocatedCents <= 0n) continue;
           cds.debtState.costs.set(ancType, fromCents(costBeforeCents - allocatedCents));
           remainingCents -= allocatedCents;
 
@@ -264,7 +272,8 @@ export class AllocationEngineService {
         const ancAmount = cds.debtState.ancillaries.get(ancType) || 0;
         if (ancAmount > 0) {
           const ancBeforeCents = toCents(ancAmount);
-          const allocatedCents = ancBeforeCents < remainingCents ? ancBeforeCents : remainingCents;
+          const allocatedCents = payable(claimId, ancBeforeCents);
+          if (allocatedCents <= 0n) continue;
           cds.debtState.ancillaries.set(ancType, fromCents(ancBeforeCents - allocatedCents));
           remainingCents -= allocatedCents;
 

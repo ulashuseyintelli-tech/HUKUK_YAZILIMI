@@ -14,7 +14,7 @@ import { CollectionType, type CreateCollectionDto } from '../../collection/dto/c
 import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt-object-scope-authorization.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
-import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
+import { ledgerSteps, noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { fromKurus, legacyProjection, toKurus, type ClaimLiabilityModeValue } from '../claim-liability.domain';
 import { loadCaseLiabilityContext } from '../claim-liability.reader';
@@ -92,7 +92,7 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat / mahsup k
         currencyResults: [{
           currency: 'TRY',
           grossPrincipal: items.reduce((sum, item) => sum + Number(item.amount), 0),
-          result: { totalInterest: 0, segments: [], allocations: [], finalDebtStates: remaining },
+          result: { totalInterest: 0, segments: [], allocations: await ledgerSteps(prisma, caseId), finalDebtStates: remaining },
         }],
       };
     },

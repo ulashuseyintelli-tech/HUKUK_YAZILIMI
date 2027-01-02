@@ -80,7 +80,7 @@ export function assertRemainingDebt({ total }: { readonly total: number | null }
   if (Math.round(Number(total) * 100) > 0) return;
   throw new BadRequestException({
     code: 'KALAN_BORC_YOK',
-    message: 'Belge üretilmedi: dosyada kalan borç yok. Haciz müzekkeresi, haciz ihbarnamesi, satış ve alacak haczi talebi yalnız ödenmemiş borç için hazırlanır. Borç sürüyorsa tahsilat ve alacak kayıtlarını kontrol edin.',
+    message: 'Belge üretilmedi: dosyada ya da seçilen borçlunun sorumlu olduğu kalemlerde kalan borç yok. Haciz müzekkeresi, haciz ihbarnamesi, satış ve alacak haczi talebi yalnız ödenmemiş borç için hazırlanır. Borç sürüyorsa tahsilat ve alacak kayıtlarını kontrol edin.',
   });
 }
 

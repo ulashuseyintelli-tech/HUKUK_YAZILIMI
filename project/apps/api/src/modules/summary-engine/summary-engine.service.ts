@@ -1097,6 +1097,7 @@ export class SummaryEngineService implements OnModuleInit {
       const ordered = await this.orderByDebt(db, { tenantId, caseId }, items, payerScopedItems, amount, allocations, options);
       if (typeof ordered === 'string') orderHold = ordered;
       else if (ordered) ({ allocations, directive } = ordered);
+      if (!orderHold) directive = this.withFeeLimits(directive, items, payerScopedItems);
     } else {
       // Legacy fallback (deprecated)
       this.logger.warn('⚠️ Using legacy allocation order. Inject TBK100AllocatorService for correct TBK 100.');
@@ -1110,6 +1111,29 @@ export class SummaryEngineService implements OnModuleInit {
     }
 
     return { noItems: false, caseRecord, converted, liabilityScope, allocations, diagnostics, excludedOutstanding, allocatorMode, orderHold, directive };
+  }
+
+  /**
+   * Ödeyenin sorumlu olmadığı (ya da payı / tavanı sınırlı) masraf ve fer'i kalemlerini yönergeye yazar: motor aynı ödemeyi o kalemlere
+   * sayarsa ödenmiş asıl alacağa faiz işletirdi. Sınır yoksa yönerge değişmez.
+   *
+   * <remarks>Çağrıldığı yerler: computeAllocationPlan().</remarks>
+   */
+  private withFeeLimits(directive: AllocationDirective | null, allItems: readonly any[], scopedItems: readonly any[]): AllocationDirective | null {
+    const remainingOf = (item: any): bigint => {
+      const left = toKurus(this.amountOrLegacy(item.demandedAmount, item.amount)) - toKurus(this.toNumber(item.collectedAmount) || 0);
+      return left > 0n ? left : 0n;
+    };
+    const scoped = new Map(scopedItems.map((item) => [item.id, remainingOf(item)]));
+    const feeLimits: Record<string, number> = {};
+    for (const item of allItems) {
+      if (['PRINCIPAL', 'INTEREST', 'PRE_INTEREST', 'POST_INTEREST'].includes(item.itemType)) continue;
+      const room = scoped.get(item.id) ?? 0n;
+      if (room < remainingOf(item)) feeLimits[item.id] = fromKurus(room);
+    }
+    if (Object.keys(feeLimits).length === 0) return directive;
+    const claimIds = directive?.appliesTo?.claimIds ?? scopedItems.filter((item) => item.itemType === 'PRINCIPAL').map((item) => String(item.id));
+    return { v: 1, ...directive, appliesTo: { ...directive?.appliesTo, claimIds, feeLimits } };
   }
 
   /**

@@ -78,18 +78,34 @@ const groupOf = (code: string): keyof ReportComponentTotals =>
     : code === AncillaryType.VEKALET_UCRETI ? 'attorneyFee'
       : code === AncillaryType.TEBLIGAT_MASRAFI || code === AncillaryType.YARGILAMA_GIDERI ? 'expense' : 'other';
 
+type EngineResult = NonNullable<CaseBalanceResult['currencyResults'][number]['result']>;
+
+/**
+ * Motorun seçilen kalemlerdeki kalan borcu.
+ * <remarks>Çağrıldığı yerler: engineTotals() (bütün kalemler); readCaseDocumentAmounts() (borçlunun sorumlu olduğu kalemler).</remarks>
+ */
+export function remainingByItem(states: EngineResult['finalDebtStates']): { principal: number; interest: number; parts: ReportComponentTotals; total: number } {
+  const parts: ReportComponentTotals = { expense: 0, fee: 0, attorneyFee: 0, other: 0 };
+  let principal = 0;
+  let interest = 0;
+  const add = (code: string, amount: number): void => { parts[groupOf(code)] = round2(parts[groupOf(code)] + amount); };
+  for (const state of states ?? []) {
+    principal = round2(principal + state.principal);
+    interest = round2(interest + state.accruedInterest);
+    // `DIGER` masraf kaynağından geliyorsa masraftır; yan alacaktan geliyorsa değildir
+    for (const [code, amount] of Object.entries(state.costs ?? {})) add(code === AncillaryType.DIGER ? AncillaryType.TEBLIGAT_MASRAFI : code, amount ?? 0);
+    for (const [code, amount] of Object.entries(state.ancillaries ?? {})) add(code, amount ?? 0);
+  }
+  return { principal, interest, parts, total: round2(principal + interest + parts.expense + parts.fee + parts.attorneyFee + parts.other) };
+}
+
 /** Masraf ve yan alacakların motor hesabındaki toplamları: kalan + ödenen = istenen. */
-function engineTotals(account: EngineAccountCurrency, result: NonNullable<CaseBalanceResult['currencyResults'][number]['result']>): ReportEngineTotals {
-  const remaining: ReportComponentTotals = { expense: 0, fee: 0, attorneyFee: 0, other: 0 };
+function engineTotals(account: EngineAccountCurrency, result: EngineResult): ReportEngineTotals {
+  const remaining = remainingByItem(result.finalDebtStates).parts;
   const claimed: ReportComponentTotals = { ...remaining };
   const add = (to: ReportComponentTotals, code: string, amount: number): void => {
     to[groupOf(code)] = round2(to[groupOf(code)] + amount);
   };
-  for (const state of result.finalDebtStates ?? []) {
-    // `DIGER` masraf kaynağından geliyorsa masraftır; yan alacaktan geliyorsa değildir
-    for (const [code, amount] of Object.entries(state.costs ?? {})) for (const to of [remaining, claimed]) add(to, code === AncillaryType.DIGER ? AncillaryType.TEBLIGAT_MASRAFI : code, amount ?? 0);
-    for (const [code, amount] of Object.entries(state.ancillaries ?? {})) for (const to of [remaining, claimed]) add(to, code, amount ?? 0);
-  }
   const isCost = new Set((result.finalDebtStates ?? []).filter((state) => Object.keys(state.costs ?? {}).length > 0).map((state) => state.claimId));
   for (const step of result.allocations ?? []) {
     for (const { category, amountAllocated } of step.allocations) {

@@ -385,6 +385,7 @@ src/modules/template-engine/__tests__/mixed-interest-demand.http.db-gated.integr
 src/modules/template-engine/__tests__/belge-metni-onayi.http.db-gated.integration.spec.ts
 # R06f: eski /documents uclari — dogrulanmamis oran, para birimi, tutar kaynagi, adsiz 89, alacaksiz belge, takip yolu uyarisi
 src/modules/document/__tests__/legacy-document-endpoints.http.db-gated.integration.spec.ts
+src/modules/document/__tests__/borclunun-sorumlu-oldugu-borc.http.db-gated.integration.spec.ts
 src/modules/document/__tests__/haciz-belgeleri-word-ve-onay.http.db-gated.integration.spec.ts
 
 # Asama masraf seti — dovizli dosyada oranli kalem matrahi, /stage/OPENING yan kapisi ve eszamanli acilis istegi, GERCEK

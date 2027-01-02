@@ -25,6 +25,15 @@ export async function seedClaimItem(
   })).id;
 }
 
+/** Sahte motorun ödeme dağılımı: gerçek motor gibi her ödemeyi kalem kalem bildirir; kaynak defterin kendisidir. */
+export async function ledgerSteps(db: PrismaClient, caseId: string) {
+  const rows = await db.ledgerAllocation.findMany({ where: { ledgerEntry: { caseId, entryType: 'PAYMENT', status: 'CONFIRMED' } }, include: { claimItem: { select: { itemType: true } } } });
+  return rows.map((row) => ({
+    paymentId: row.ledgerEntryId, claimBucketId: row.claimItemId,
+    allocations: [{ category: /INTEREST$/.test(row.claimItem.itemType) ? 'INTEREST' : row.claimItem.itemType, amountAllocated: Number(row.debtAmount ?? row.amount) }],
+  }));
+}
+
 /**
  * Faiz motoru modülü kurulmadan doğrudan kurulan `SummaryEngineService` için: dosyada işlemiş faiz yoktur (YR-4). Faizin kendisini ölçen
  * testler gerçek motoru kullanır; bu yardımcı yalnız mahsup sırası, borçlu kapsamı ve defter davranışını ölçen fikstürler içindir.
@@ -35,7 +44,7 @@ export const noAccruedInterest = {
     currencyResults: [{
       currency: 'TRY', grossPrincipal: 0,
       // Çok alacaklı dosyada mahsup sırası her asıl alacağın faizini sorar (S22-A)
-      result: { totalInterest: 0, finalDebtStates: options.withDebtDue ? (await db.claimItem.findMany({ where: { caseId, itemType: 'PRINCIPAL' } })).map((item) => ({ claimId: item.id, accruedInterest: 0 })) : [] },
+      result: { totalInterest: 0, finalDebtStates: options.withDebtDue ? (await db.claimItem.findMany({ where: { caseId, itemType: 'PRINCIPAL' } })).map((item) => ({ claimId: item.id, accruedInterest: 0 })) : [], allocations: db?.ledgerAllocation ? await ledgerSteps(db, caseId) : undefined },
     }],
     diagnostics: { fatal: [], warnings: [] }, paymentsInScope: [],
   }),
