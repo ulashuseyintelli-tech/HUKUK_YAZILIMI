@@ -6894,7 +6894,7 @@ export interface PaymentPreviewResponseDTO {
  * önce reddedilir (hiçbir mali kayıt oluşmaz); ALLOCATION_HELD: haricî kaynaklı gerçekleşmiş tahsilat kaydedilir, tamamı bekletilir.
  */
 export interface PaymentPreviewRemainderDTO {
-  /** Kalan borç gösterilemiyorsa ikisi de null. */
+  /** Dosyanın mahsubu doğrulanamıyorsa ikisi de null. */
   allocatableAmount: number | null;
   excessAmount: number | null;
   handling: "REJECTED" | "ALLOCATION_HELD";

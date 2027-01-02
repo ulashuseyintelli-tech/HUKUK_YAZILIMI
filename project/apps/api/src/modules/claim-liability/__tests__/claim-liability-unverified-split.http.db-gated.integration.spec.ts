@@ -190,6 +190,37 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
       expect([body.remainder, body.acceptance.wouldAccept]).toEqual([{ allocatableAmount: null, excessAmount: null, handling: 'REJECTED' }, false]);
     });
 
+    describe('icra dairesinden gelen ödeme, herkesin sorumlu olduğu kalem', () => {
+      const office = (amount: number) => http.post(w.u.resp, `/cases/${w.c.c1}/payment-preview`, { amount, currency: 'TRY', paymentDate: '2026-10-11', channel: 'ICRA_DAIRESI' });
+      const HELD = { allocatableAmount: null, excessAmount: null, handling: 'ALLOCATION_HELD' };
+
+      it('kaleme yazılmamış eski ödeme varken mahsup tutarı gösterilmez; dosyanın kalanı görünür', async () => {
+        await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 10_000, INTEREST_FREE);
+        expect((await office(12_000)).body.remainder).toEqual({ allocatableAmount: 10_000, excessAmount: 2_000, handling: 'ALLOCATION_HELD' });
+        await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 4_000, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z') } });
+        const { body } = await office(12_000);
+        expect([body.remainder, body.balanceImpact.currentOutstandingAmount]).toEqual([HELD, 6_000]);
+      });
+
+      it('yalnız masraf alacaklı dosyada tutar doğrudur ve kalır', async () => {
+        await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'EXPENSE', 1_000, INTEREST_FREE);
+        const { body } = await office(1_200);
+        expect([body.balanceImpact.currentOutstandingAmount, body.remainder]).toEqual([null, { allocatableAmount: 1_000, excessAmount: 200, handling: 'ALLOCATION_HELD' }]);
+      });
+
+      it('ayrım doğrulanamıyorsa mahsup tutarı da gösterilmez', async () => {
+        await paid(INTEREST_FREE);
+        expect((await office(12_000)).body.remainder).toEqual({ allocatableAmount: 9222.57, excessAmount: 2777.43, handling: 'ALLOCATION_HELD' });
+        // Ödemenin yarısı iptal edilmiş masrafa yazılmış: dağılım artık kuralla uyuşmaz
+        const masraf = await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'EXPENSE', 400, { ...INTEREST_FREE, collectedAmount: 400, status: 'CANCELLED' });
+        await db.ledgerAllocation.updateMany({ where: { claimItemId: itemId }, data: { amount: PAID - 400 } });
+        await db.ledgerAllocation.create({ data: { ledgerEntryId: (await db.ledgerEntry.findFirstOrThrow({ where: { caseId: w.c.c1 } })).id, claimItemId: masraf, amount: 400, allocationOrder: 2 } });
+        await db.claimItem.update({ where: { id: itemId }, data: { collectedAmount: PAID - 400 } });
+        const { body } = await office(12_000);
+        expect([body.balanceImpact.currentOutstandingAmount, body.remainder]).toEqual([null, HELD]);
+      });
+    });
+
     it('ayrım doğrulanan dosyada borçlunun kalanı görünür', async () => {
       await paid(INTEREST_FREE);
       await only();

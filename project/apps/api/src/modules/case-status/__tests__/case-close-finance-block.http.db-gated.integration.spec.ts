@@ -9,6 +9,7 @@ import { INestApplication } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as request from 'supertest';
+import { revokeClientFinance } from '../../../../test/finance-access';
 import { accruing, INTEREST_FREE, seedClaimItem } from '../../../../test/interest-claim-seeds';
 import { buildScopeApp, createScopeWorld, grantClientFinanceView, grantFinanceAuthority, scopeHttp, type ScopeWorld } from '../../../../test/p3-scope-world';
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
@@ -83,10 +84,12 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
   };
 
   /** Kalemin durumu gerçek uçtan istenir, ikinci kişi onaylar. */
-  const endItem = async (id: string, status: 'CANCELLED' | 'WAIVED') => {
+  const askItem = (id: string, status: 'CANCELLED' | 'WAIVED', user = w.u.resp) => {
     const call = request(app.getHttpServer());
-    const asked = await (status === 'CANCELLED' ? call.delete(`/claim-items/${id}`).set('x-test-user-id', w.u.resp) : call.put(`/claim-items/${id}`).set('x-test-user-id', w.u.resp).send({ status }));
-    expect(asked.status).toBe(200);
+    return status === 'CANCELLED' ? call.delete(`/claim-items/${id}`).set('x-test-user-id', user) : call.put(`/claim-items/${id}`).set('x-test-user-id', user).send({ status });
+  };
+  const endItem = async (id: string, status: 'CANCELLED' | 'WAIVED') => {
+    expect((await askItem(id, status)).status).toBe(200);
     const talep = await db.officeApprovalRequest.findFirstOrThrow({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
     expect((await http.post(partner, `/office-approvals/${talep.id}/approve`, {})).status).toBe(201);
     expect((await db.claimItem.findUniqueOrThrow({ where: { id } })).status).toBe(status);
@@ -278,39 +281,39 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     expect(Number((await read(withRepeatedReads(db)))?.amount)).toBe(2_000);
   });
 
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** `table` tablosuna yazım bekletilir: `first` orada durur, sonra `second` başlar; ikincisi biter ya da kilitte bekler, kapı ondan sonra açılır. */
+  const ordered = async (table: string, first: () => PromiseLike<request.Response>, second: () => PromiseLike<request.Response>) => {
+    let release!: () => void;
+    let ready!: () => void;
+    const open = new Promise<void>((resolve) => { release = resolve; });
+    const taken = new Promise<void>((resolve) => { ready = resolve; });
+    const gate = db.$transaction(async (tx) => { await tx.$executeRawUnsafe(`LOCK TABLE public."${table}" IN SHARE MODE`); ready(); await open; }, { timeout: 60_000 });
+    const waiting = async () => {
+      const [{ c }] = await db.$queryRaw<{ c: bigint }[]>`
+        SELECT count(DISTINCT l.pid) AS c FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`;
+      return Number(c);
+    };
+    try {
+      await taken;
+      const ilk = Promise.resolve(first());
+      for (let i = 0; i < 500 && (await waiting()) < 1; i++) await pause(20);
+      expect(await waiting()).toBe(1); // ilk istek denetimini yaptı, yazmak için bekliyor
+      let bitti = false;
+      const ikinci = Promise.resolve(second()).then((res) => { bitti = true; return res; });
+      for (let i = 0; i < 500 && !bitti && (await waiting()) < 2; i++) await pause(20);
+      release();
+      return await Promise.all([ilk, ikinci]);
+    } finally {
+      release();
+      await gate;
+    }
+  };
+
   describe('iptal talebi ile kapatma aynı anda', () => {
     const CLOSED_CODE = 'COLLECTION_CANCEL_CASE_CLOSED';
-    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const askVoid = (id: string) => http.post(w.u.resp, `/collections/${id}/cancel`, { cancelReason: 'Sentetik iptal gerekçesi' });
     const pendingVoids = (id: string) => db.officeApprovalRequest.count({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
-    /** `table` tablosuna yazım bekletilir: `first` orada durur, sonra `second` başlar; ikincisi biter ya da kilitte bekler, kapı ondan sonra açılır. */
-    const ordered = async (table: string, first: () => PromiseLike<request.Response>, second: () => PromiseLike<request.Response>) => {
-      let release!: () => void;
-      let ready!: () => void;
-      const open = new Promise<void>((resolve) => { release = resolve; });
-      const taken = new Promise<void>((resolve) => { ready = resolve; });
-      const gate = db.$transaction(async (tx) => { await tx.$executeRawUnsafe(`LOCK TABLE public."${table}" IN SHARE MODE`); ready(); await open; }, { timeout: 60_000 });
-      const waiting = async () => {
-        const [{ c }] = await db.$queryRaw<{ c: bigint }[]>`
-          SELECT count(DISTINCT l.pid) AS c FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`;
-        return Number(c);
-      };
-      try {
-        await taken;
-        const ilk = Promise.resolve(first());
-        for (let i = 0; i < 500 && (await waiting()) < 1; i++) await pause(20);
-        expect(await waiting()).toBe(1); // ilk istek denetimini yaptı, yazmak için bekliyor
-        let bitti = false;
-        const ikinci = Promise.resolve(second()).then((res) => { bitti = true; return res; });
-        for (let i = 0; i < 500 && !bitti && (await waiting()) < 2; i++) await pause(20);
-        release();
-        return await Promise.all([ilk, ikinci]);
-      } finally {
-        release();
-        await gate;
-      }
-    };
-
     it('kapatma öndeyse iptal talebi onun sonucunu bekler ve reddedilir', async () => {
       await item('PRINCIPAL', 1_000, INTEREST_FREE);
       const id = await collect();
@@ -324,6 +327,77 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
       const id = await collect();
       const [iptal, kapat] = await ordered('OfficeApprovalRequest', () => askVoid(id), kapatan);
       expect([iptal.status, kapat.status, kapat.body.code, await row(), await pendingVoids(id)]).toEqual([201, 409, CODE, OPEN, 1]);
+    });
+  });
+
+  describe('kapanan dosyada ödenmiş kalem', () => {
+    const CLOSED_ITEM = 'CLAIM_ITEM_CASE_CLOSED';
+    const pendingItem = (id: string) => db.officeApprovalRequest.findFirst({ where: { tenantId: w.tA, targetRef: id, status: 'PENDING_APPROVAL' } });
+    const approve = (id: string) => http.post(partner, `/office-approvals/${id}/approve`, {});
+    const statusOf = async (id: string) => (await db.claimItem.findUniqueOrThrow({ where: { id } })).status;
+    /** İki kalem, ödemenin tamamı masrafta; asıl alacağa ödeme sayılmamıştır. */
+    const paidExpense = async () => {
+      const principal = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+      const expense = await item('EXPENSE', 777.43, INTEREST_FREE);
+      await collect();
+      return { principal, expense };
+    };
+
+    /** Masraf kalemi olan dosyanın kapanışı avukat onayından geçer. */
+    const closeFile = async () => {
+      const talep = await change('HITAM');
+      expect((await approve(talep.body.approval.requestId)).status).toBe(201);
+      expect((await row()).caseStatus).toBe('HITAM');
+    };
+    const paidPrincipal = async () => { const id = await item('PRINCIPAL', 1_000, INTEREST_FREE); await collect(); return id; };
+
+    it.each(['CANCELLED', 'WAIVED'] as const)('dosya kapalıyken %s talebi açılmaz; dosya yeniden açılınca aynı istek kabul edilir', async (status) => {
+      const { expense } = await paidExpense();
+      await closeFile();
+      const ret = await askItem(expense, status);
+      expect([ret.status, ret.body.code, await pendingItem(expense), await statusOf(expense)]).toEqual([409, CLOSED_ITEM, null, 'ACTIVE']);
+      await db.case.update({ where: { id: w.c.c1 }, data: { caseStatus: 'DERDEST', status: 'ACTIVE' } });
+      await endItem(expense, status);
+    });
+
+    it.each(['CANCELLED', 'WAIVED'] as const)('talep açıkken dosya kapanırsa %s onayı uygulanmaz ve talep beklemede kalır', async (status) => {
+      const { expense } = await paidExpense();
+      expect((await askItem(expense, status)).status).toBe(200);
+      const talep = (await pendingItem(expense))!;
+      await closeFile();
+      const onay = await approve(talep.id);
+      expect([onay.status, onay.body.code, (await pendingItem(expense))?.id, await statusOf(expense)]).toEqual([409, CLOSED_ITEM, talep.id, 'ACTIVE']);
+    });
+
+    it('ödeme sayılmamış kalem kapalı dosyada da iptal edilir', async () => {
+      const { principal } = await paidExpense();
+      await closeFile();
+      await endItem(principal, 'CANCELLED');
+    });
+
+    it('tahsilatı göremeyen kişi ödenmiş ve ödenmemiş kalem için aynı yanıtı alır', async () => {
+      const { principal, expense } = await paidExpense();
+      await closeFile();
+      await revokeClientFinance(db, w.tA, w.u.resp);
+      const [odenmis, odenmemis] = [await askItem(expense, 'CANCELLED'), await askItem(principal, 'CANCELLED')];
+      expect([odenmis.status, odenmis.body]).toEqual([odenmemis.status, odenmemis.body]);
+      expect(JSON.stringify(odenmis.body)).not.toMatch(/ödeme sayılmış/);
+    });
+
+    it('kapatma ile kalem onayı aynı anda: kapatma öndeyse onay onun sonucunu bekler ve reddedilir', async () => {
+      const paid = await paidPrincipal();
+      expect((await askItem(paid, 'CANCELLED')).status).toBe(200);
+      const talep = (await pendingItem(paid))!;
+      const [kapat, onay] = await ordered('CaseStatusHistory', () => change('SULH'), () => approve(talep.id));
+      expect([kapat.status, onay.status, onay.body.code, (await row()).caseStatus, await statusOf(paid)]).toEqual([201, 409, CLOSED_ITEM, 'SULH', 'ACTIVE']);
+    });
+
+    it('kapatma ile kalem onayı aynı anda: onay öndeyse kapatma onun sonucunu bekler ve reddedilir', async () => {
+      const paid = await paidPrincipal();
+      expect((await askItem(paid, 'CANCELLED')).status).toBe(200);
+      const talep = (await pendingItem(paid))!;
+      const [onay, kapat] = await ordered('ClaimItem', () => approve(talep.id), () => change('SULH'));
+      expect([onay.status, kapat.status, kapat.body.code, await row(), await statusOf(paid)]).toEqual([201, 409, CODE, OPEN, 'CANCELLED']);
     });
   });
 

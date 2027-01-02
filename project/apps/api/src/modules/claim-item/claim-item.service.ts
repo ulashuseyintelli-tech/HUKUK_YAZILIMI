@@ -61,6 +61,7 @@ import {
   lockClaimItemCaseBeforeWrite,
   type ClaimItemLifecycleRecord,
 } from './claim-item-lifecycle-contract';
+import { assertPaidItemCaseOpen } from '../collection/collection-case-status';
 import { throwClaimItemFormationContextRequired } from './claim-item-formation-containment';
 import { buildClaimSummaryCurrencyStatus, sumClaimSummaryTotals } from './claim-summary-currency';
 import { ClaimInterestChoiceService } from './claim-interest-choice.service';
@@ -1188,6 +1189,10 @@ export class ClaimItemService {
       });
       if (existing?.status === OfficeApprovalStatus.PENDING_APPROVAL && existing.payloadHash !== stableJsonHash(input.intent)) {
         throw new ConflictException('Bu ClaimItem için farklı içerikli bekleyen bir onay talebi zaten var.');
+      }
+      if (input.intent.operation !== 'CREATE' && input.intent.claimItemId) {
+        await assertPaidItemCaseOpen(tx, { tenantId: input.tenantId, userId: input.actorUserId }, { id: input.intent.claimItemId, caseId: input.intent.caseId },
+          input.intent.proposedPatch as Record<string, unknown>, false);
       }
       if (input.intent.operation === 'UPDATE') {
         await assertStoredCaseClaimCurrency(tx, input.tenantId, input.intent.caseId,

@@ -48,6 +48,7 @@ import {
   FINANCIAL_CASE_CLOSE_TARGET_TYPE,
   type FinancialCaseCloseSavedIntent,
 } from '../case-status/financial-case-close.constants';
+import { assertPaidItemCaseOpen } from '../collection/collection-case-status';
 import { applyCaseStatusChange } from '../case-status/case-status.service';
 import { assertApprovedCloseClear } from '../case-status/case-close-interest-gate';
 import { lockCaseStatus } from '../case-status/pending-financial-close';
@@ -1022,6 +1023,8 @@ export class OfficeApprovalDomainSyncService {
       ? { status: 'CANCELLED' }
       : this.buildClaimItemUpdateData(normalizedPatch as Record<string, unknown>, current.metadata);
     const lifecycle = assertClaimItemLifecycleMutation(current.status, data);
+    // Kapanış onayı bu işlemle yarışıyorsa burada beklenir; dosya kapandıysa ödenmiş kalem değişmez
+    if (!lifecycle.noOp) await assertPaidItemCaseOpen(tx, { tenantId: req.tenantId, userId: req.approverUserId }, current, data as Record<string, unknown>, true);
     // Soru 41-A: tahsilat talep ile onay arasında iptal edilmiş olabilir; kilit altında yeniden bakılır.
     await assertCollectedStatusIsBacked(tx, current as ClaimItemLifecycleRecord, data as Record<string, unknown>);
     if (intent.operation !== 'DELETE' && !lifecycle.noOp) {

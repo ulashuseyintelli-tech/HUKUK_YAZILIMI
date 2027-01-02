@@ -64,9 +64,9 @@ export interface PaymentPreviewLiabilityDto {
  * (PaymentDesignation, COL/OD-19 açık). Sunucu aynı koşulu kayıt anında dosya kilidi altında YENİDEN denetler.
  */
 export interface PaymentPreviewRemainderDto {
-  /** Mevcut kurallarla (aynı kalemler, aynı kapsam, aynı dağıtıcı) mahsup edilebilen tutar. Kalan borç gösterilemiyorsa null. */
+  /** Mevcut kurallarla (aynı kalemler, aynı kapsam, aynı dağıtıcı) mahsup edilebilen tutar. Dosyanın mahsubu doğrulanamıyorsa null. */
   allocatableAmount: number | null;
-  /** Mahsup edilemeyen ve kalıcı kayda alınamayan tutar; kalan borç gösterilemiyorsa null. */
+  /** Mahsup edilemeyen ve kalıcı kayda alınamayan tutar; dosyanın mahsubu doğrulanamıyorsa null. */
   excessAmount: number | null;
   /**
    *  - REJECTED: elle girilen ödeme işlem kesinleşmeden reddedilir (hiçbir mali kayıt oluşmaz);

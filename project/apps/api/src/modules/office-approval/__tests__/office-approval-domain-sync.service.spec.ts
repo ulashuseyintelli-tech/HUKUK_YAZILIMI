@@ -572,8 +572,9 @@ describe('OWN-29-D OfficeApprovalDomainSyncService claim item high-impact', () =
 
   function claimItemTx(over: Record<string, any> = {}): any {
     return {
-      // Kalem güncelleme / silme onayı dosya kilidini (COL-LOCK-001) kalemi okumadan ÖNCE alır.
+      // Kalem güncelleme / silme onayı dosya kilidini (COL-LOCK-001) kalemi okumadan ÖNCE alır; dosya satırını da kilitleyip okur.
       $executeRaw: jest.fn().mockResolvedValue(undefined),
+      $queryRaw: jest.fn().mockResolvedValue([{ caseStatus: 'DERDEST', status: 'ACTIVE', isArchived: false }]),
       officeApprovalRequest: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },

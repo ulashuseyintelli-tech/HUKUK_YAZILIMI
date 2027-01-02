@@ -118,7 +118,7 @@ export async function readsPaymentRates(db: Pick<Prisma.TransactionClient, '$que
 /**
  * Ödemenin kalem dağılımı (`LedgerAllocation`) okunabilir mi? Kısıtlı profilde kapalıdır, ek hak dosyası açar. Kapalıyken faiz motoru
  * dağılımı kendi kuralıyla kurar; kalan borcu doğrulayan denetim ayrıca kapanır, doğrulanmamış borç gösterilmez.
- * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CasePaymentPreviewService.preview().</remarks>
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CasePaymentPreviewService.preview(), caseAllocationVerified().</remarks>
  */
 export const readsLedgerShares = (db: Pick<Prisma.TransactionClient, '$queryRaw'>): Promise<boolean> =>
   roleReads(db, 'LedgerAllocation', ['id', 'ledgerEntryId', 'claimItemId', 'amount', 'debtAmount']);

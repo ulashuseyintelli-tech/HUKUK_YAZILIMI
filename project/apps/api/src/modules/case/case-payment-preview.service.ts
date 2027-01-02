@@ -263,19 +263,24 @@ export class CasePaymentPreviewService {
       remainder?.handling === "ALLOCATION_HELD";
 
     // Kayıt kalemlerin kalanına göre dağıtır, dosya borcu ise kaleme yazılmamış eski ödemeyi de düşer: iki tutar ayrı çıkabilir
-    const unallocated = (payerScope.status === "SCOPED" || !allocationHeld) && (await readsLedgerShares(this.prisma)) && (await hasUnallocatedPayment(this.prisma, { tenantId, caseId }));
+    const balanceFromItems = payerScope.status === "SCOPED" || !allocationHeld;
+    const unallocatedPayment = (balanceFromItems || remainder !== undefined) && (await readsLedgerShares(this.prisma)) && (await hasUnallocatedPayment(this.prisma, { tenantId, caseId }));
     // Borçlunun kalanı kalem kayıtlarından gelir: dosyanın mahsubu doğrulanamıyorsa o da gösterilmez (borçlu kartıyla aynı kural)
-    const withheld = unallocated ? UNALLOCATED_PAYMENT
+    const withheld = unallocatedPayment && balanceFromItems ? UNALLOCATED_PAYMENT
       : payerScope.status === "SCOPED" && !(await this.splitVerified(tenantId, caseId)) ? UNVERIFIED_SPLIT_REASON : null;
     if (withheld) warnings.push("CURRENT_BALANCE_UNAVAILABLE");
     // Kayıt kararı (`handling`) kalır, ona dayanak gösterilen tutar yazılmaz
     if (withheld && liability) liability = { ...liability, debtorCapacityAmount: null, excessAmount: null };
-    if (withheld && remainder) remainder = { ...remainder, allocatableAmount: null, excessAmount: null };
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
       withheld ? { amount: null, reason: withheld }
         : payerScope.status === "SCOPED"
         ? { amount: payerScope.outstanding, reason: undefined }
         : await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings, allocationHeld);
+    // Dosyanın kalanı gösterilse bile mahsup tutarı kalem kayıtlarından gelir: eski ödeme onlara yazılmamışsa ya da ayrım doğrulanamıyorsa boş kalır.
+    // Kalanı yalnız asıl alacağı olmadığı için hesaplanmayan dosyada tutar doğrudur ve kalır.
+    if (remainder && (unallocatedPayment || withheld || (currentOutstandingAmount === null && !(await this.splitVerified(tenantId, caseId))))) {
+      remainder = { ...remainder, allocatableAmount: null, excessAmount: null };
+    }
 
     // Kalan borç hesaplanamadıysa ona bağlı tutarlar da boştur; sıfır ya da eksik bir borç yazılmaz.
     const paymentAmount = roundMoney(amount);

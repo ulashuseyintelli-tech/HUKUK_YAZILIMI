@@ -114,6 +114,35 @@ describeDb('F03 kısıtlı profil — isteğe bağlı ek hak dosyası', () => {
     expect(await actual()).toEqual(start);
   });
 
+  it('ek hak yokken tahsilata bağlı olmayan eski ödemeli dosyanın kalan borcu gösterilmez; ek hakla doğru tutar görünür', async () => {
+    const { INTEREST_FREE, seedClaimItem } = await import('../../../test/interest-claim-seeds');
+    const day = '2026-12-15';
+    // 8.000 TL alacak, 1.500 TL eski ödeme: 900'ü asıl alacağa sayılmış; kalanı dağıtılmamış ya da iptal edilmiş masrafa sayılmış. Kalan 7.100
+    const seed = async (name: string, cancelled: boolean) => {
+      const { id: caseId } = await db.case.create({ data: { tenantId: w.tenantId, fileNumber: `${name}-${w.suffix}`, type: 'GENERAL_EXECUTION', clientId: w.a, createdById: w.admin.userId, currency: 'TRY', caseStatus: 'DERDEST', startDate: new Date('2026-08-01') } as never });
+      await db.caseLawyer.create({ data: { caseId, lawyerId: w.admin.lawyerId, casePermissions: { canViewFinance: true } } as never });
+      const scope = { tenantId: w.tenantId, caseId };
+      const rows = [{ claimItemId: await seedClaimItem(db, scope, 'PRINCIPAL', 8_000, { ...INTEREST_FREE, collectedAmount: 900 }), amount: 900 }];
+      if (cancelled) rows.push({ claimItemId: await seedClaimItem(db, scope, 'EXPENSE', 600, { ...INTEREST_FREE, collectedAmount: 600, status: 'CANCELLED' }), amount: 600 });
+      await db.ledgerEntry.create({ data: { ...scope, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 1_500, currency: 'TRY', entryDate: new Date('2026-10-01'), allocations: { create: rows.map((row, i) => ({ ...row, allocationOrder: i + 1 })) } } as never });
+      return caseId;
+    };
+    const cases = [await seed('EK-KISMI', false), await seed('EK-IPTAL', true)];
+    const debts = async (id: string) => {
+      const bodies = await Promise.all([`/cases/${id}/calculation-summary?date=${day}`, `/cases/${id}/finance-summary`, `/interest-engine/case/${id}/balance?asOfDate=${day}`, `/interest-engine/case/${id}/balance/display?asOfDate=${day}`, `/interest-engine/case/${id}/balance/display/shadow-diff?asOfDate=${day}`]
+        .map(async (path) => { const res = await w.get(w.admin, path); expect([path, res.status]).toEqual([path, 200]); return JSON.stringify(res.body); }));
+      return { wrong: bodies.some((body) => /\b6500(\.0+)?\b/.test(body)), right: bodies.slice(0, 4).every((body) => /\b7100(\.0+)?\b/.test(body)), any: bodies.some((body) => /\b7100(\.0+)?\b/.test(body)) };
+    };
+    for (const id of cases) expect(await debts(id)).toEqual({ wrong: false, right: false, any: false });
+    const back = await apply('OKUMA');
+    try {
+      for (const id of cases) expect(await debts(id)).toEqual({ wrong: false, right: true, any: true });
+    } finally {
+      await run(back);
+    }
+    expect(await actual()).toEqual(start);
+  });
+
   it('OKUMA: hedef okumalar açılır, değişen hak yalnız listelenen okuma sütunlarıdır', async () => {
     undo = await apply('OKUMA');
     const given = named(undo);

@@ -9,6 +9,7 @@ import { resolveAttributedCaseDebtorId } from '../../claim-liability/claim-liabi
 import { amountInDebt, debtShareOf, readConvertedDebt } from './converted-debt';
 import { readAllocationDirective } from './ledger-debt-shares';
 import { withRepeatedReads } from './repeated-reads';
+import { readsLedgerShares } from '../../../common/f03-read-fields';
 
 /** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
 export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
@@ -273,6 +274,8 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
  * </remarks>
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }, until?: string): Promise<boolean> {
+  // Kısıtlı profilde kalem dağılımı okunamaz: tahsilata bağlı olmayan eski ödemenin ne kadarının borca sayıldığı bilinmez
+  if (!(await readsLedgerShares(db)) && (await db.ledgerEntry.findFirst({ where: { tenantId: scope.tenantId, caseId: scope.caseId, collectionId: null, ...LIVE_LEDGER_PAYMENT }, select: { id: true } }))) return false;
   const collections = await countedCollections(db, scope, until);
   const reads = withRepeatedReads(db);
   for (const { id } of collections) {
