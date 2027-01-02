@@ -85,7 +85,7 @@ const URL_ = resolveTestDatabaseUrl(process.env);
       externalOffice: 'Sentetik 9. İcra Müdürlüğü', externalCaseNo: '2025/9', counterpartyName: 'Sentetik Lojistik A.Ş.', claimAmount: 1, ...(yazi === 'ihbarname-89-3' ? { thirdPartyId: ucuncu.id, firstIhbarnameDate: '02.03.2026', secondIhbarnameDate: '01.04.2026' } : {}),
     });
     if (res.status !== 201) return String(JSON.parse((res.body as Buffer).toString('utf8')).code);
-    const metin = ek === '/word' ? new AdmZip(res.body as Buffer).readAsText('word/document.xml').replace(/<[^>]+>/g, '') : extractPdfText(res.body).text;
+    const metin = ek === '/word' ? [...new AdmZip(res.body as Buffer).readAsText('word/document.xml').matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((parca) => parca[1]).join('') : extractPdfText(res.body).text;
     return duz(metin);
   };
   /** Beş yazının PDF ve Word çıktısında beklenen tutar yazar, ötekisi yazmaz; ya da hepsi aynı nedenle durur. */
