@@ -14,6 +14,7 @@ import { debtUnavailableReason, readCaseDebt, UNVERIFIED_SPLIT_REASON } from "..
 import { latestAllocatedPaymentDay } from "../interest-engine/orchestration/accrued-interest-coverage";
 import { caseAllocationVerified, hasUnallocatedPayment } from "../interest-engine/orchestration/collection-split-check";
 import { convertedDebtOf, isViewable, viewItemsInDebt, type ConvertedDebt } from "../interest-engine/orchestration/converted-debt";
+import { readsLedgerShares } from "../../common/f03-read-fields";
 import { toTurkeyCalendarDay, turkeyToday } from "../../common/turkey-calendar";
 import {
   PaymentPreviewLiabilityDto,
@@ -262,7 +263,7 @@ export class CasePaymentPreviewService {
       remainder?.handling === "ALLOCATION_HELD";
 
     // Kayıt kalemlerin kalanına göre dağıtır, dosya borcu ise kaleme yazılmamış eski ödemeyi de düşer: iki tutar ayrı çıkabilir
-    const unallocated = (payerScope.status === "SCOPED" || !allocationHeld) && (await hasUnallocatedPayment(this.prisma, { tenantId, caseId }));
+    const unallocated = (payerScope.status === "SCOPED" || !allocationHeld) && (await readsLedgerShares(this.prisma)) && (await hasUnallocatedPayment(this.prisma, { tenantId, caseId }));
     if (unallocated) warnings.push("CURRENT_BALANCE_UNAVAILABLE");
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
       unallocated ? { amount: null, reason: UNALLOCATED_PAYMENT }

@@ -32,7 +32,7 @@ import { unsupportedInterestReason } from '../supported-types/interest-type-cata
 import { legalDueOf } from '../allocation/claim-priority.service';
 import { followLedger, readAllocationDirective } from './ledger-debt-shares';
 import { debtShareOf } from './converted-debt';
-import { readsPaymentRates } from '../../../common/f03-read-fields';
+import { readsLedgerShares, readsPaymentRates } from '../../../common/f03-read-fields';
 import { findActiveCollectionAllocationHolds, isPaymentRatePending, PAYMENT_RATE_PENDING_REASON } from '../../collection/collection-allocation-hold';
 import { readPolicyHoldClaimItemIds } from './claim-formation-policy-hold.reader';
 import { UNLEDGERED_COLLECTION_REASON, unledgeredCollectionsOf } from './unledgered-collections';
@@ -546,6 +546,7 @@ export class CaseBalanceService {
     }
 
     const withRates = await readsPaymentRates(readContext ?? this.prisma, ['ledgerEntryId', 'paymentAmount', 'paymentCurrency', 'rate', 'rateDate', 'rateSource']);
+    const withShares = await readsLedgerShares(readContext ?? this.prisma);
     // 2. READ-ONLY okumalar (tenant-scoped)
     const [
       claimItems,
@@ -577,7 +578,7 @@ export class CaseBalanceService {
           collectionId: true,
           createdAt: true,
           metadata: true,
-          allocations: { select: { claimItemId: true, amount: true, debtAmount: true } },
+          ...(!withShares ? {} : { allocations: { select: { claimItemId: true, amount: true, debtAmount: true } } }),
           // Kur kaydını okuyamayan rolde tutar yine defterdedir, yalnız kurun dayanağı gösterilmez
           ...(!withRates ? {} : { fxConversion: { select: { paymentAmount: true, paymentCurrency: true, rate: true, rateDate: true, rateSource: true } } }),
         },
@@ -899,7 +900,7 @@ export class CaseBalanceService {
       !bucket.nonAccruing && (bucket.ibrazTarihi || bucket.startDate) > asOfDate ? { ...bucket, nonAccruing: 'STARTS_AFTER_AS_OF' } : bucket);
     const grouped = groupByCurrency(buckets, paymentsInScope);
     // Ödeme günü kuru alacak kaleminde yazılı eski ödemede defter satırı başka para birimindedir; motor onu kendi kuralıyla dağıtır
-    const ledgerShares = new Map(ledgerRows.filter(({ id }) => !conversion.converted.has(id)).map((row) =>
+    const ledgerShares = new Map((withShares ? ledgerRows : []).filter(({ id }) => !conversion.converted.has(id)).map((row) =>
       [row.id, new Map((row.allocations ?? []).map((share) => [share.claimItemId, debtShareOf(share)]))] as const));
     // Sunucunun tamamını fazla ödeme olarak ayırdığı tahsilatın defterde kalem satırı yoktur; eski dağılımsız ödeme sanılmaz
     const heldPaymentIds = new Set(heldOverpayments.flatMap((row) => (row.sourceLedgerEntryId ? [row.sourceLedgerEntryId] : [])));

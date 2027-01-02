@@ -112,9 +112,21 @@ export const statementDetail = {
  * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CaseService.getCaseCollections().</remarks>
  */
 export async function readsPaymentRates(db: Pick<Prisma.TransactionClient, '$queryRaw'>, columns: (keyof Prisma.CollectionFxConversionSelect)[]): Promise<boolean> {
+  return roleReads(db, 'CollectionFxConversion', ['id', ...columns]);
+}
+
+/**
+ * Ödemenin kalem dağılımı (`LedgerAllocation`) okunabilir mi? Kısıtlı profilde kapalıdır, ek hak dosyası açar. Kapalıyken faiz motoru
+ * dağılımı kendi kuralıyla kurar; kalan borcu doğrulayan denetim ayrıca kapanır, doğrulanmamış borç gösterilmez.
+ * <remarks>Çağrıldığı yerler: CaseBalanceService.computeCaseBalance(), CasePaymentPreviewService.preview().</remarks>
+ */
+export const readsLedgerShares = (db: Pick<Prisma.TransactionClient, '$queryRaw'>): Promise<boolean> =>
+  roleReads(db, 'LedgerAllocation', ['id', 'ledgerEntryId', 'claimItemId', 'amount', 'debtAmount']);
+
+async function roleReads(db: Pick<Prisma.TransactionClient, '$queryRaw'>, table: Prisma.ModelName, columns: string[]): Promise<boolean> {
   if (!limited) return true;
   const [row] = await db.$queryRaw<{ open: boolean }[]>`
-    SELECT bool_and(has_column_privilege('public."CollectionFxConversion"', name, 'SELECT')) AS "open"
-      FROM unnest(${['id', ...columns]}::text[]) AS name`;
+    SELECT bool_and(has_column_privilege(${`public."${table}"`}::text, name, 'SELECT')) AS "open"
+      FROM unnest(${columns}::text[]) AS name`;
   return row?.open === true;
 }
