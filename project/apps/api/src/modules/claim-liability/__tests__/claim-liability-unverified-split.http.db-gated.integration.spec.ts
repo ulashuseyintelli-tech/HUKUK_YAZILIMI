@@ -12,6 +12,7 @@ import { buildScopeApp, createScopeWorld, grantClientFinanceView, scopeHttp, typ
 import { resolveTestDatabaseUrl } from '../../../../test/test-db-env';
 import { CaseModule } from '../../case/case.module';
 import { CollectionModule } from '../../collection/collection.module';
+import { BalanceShadowCompareModule } from '../../balance-shadow-compare/balance-shadow-compare.module';
 import { ClaimLiabilityModule } from '../claim-liability.module';
 
 /**
@@ -39,7 +40,7 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
     process.env.CLAIM_LIABILITY_SELECTION_ENABLED = 'true';
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$connect();
-    app = await buildScopeApp(() => db, [CaseModule, CollectionModule, ClaimLiabilityModule]);
+    app = await buildScopeApp(() => db, [CaseModule, CollectionModule, ClaimLiabilityModule, BalanceShadowCompareModule]);
   });
   afterAll(async () => {
     restore('CLAIM_LIABILITY_SELECTION_ENABLED', previousFlag);
@@ -113,6 +114,18 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
     expect(body.canonicalCompatibility).toMatchObject({ status: 'UNAVAILABLE', unavailableReason: 'COLLECTION_SPLIT_UNVERIFIED', canonical: null, parity: { entries: [] } });
     // Kasaya giren para ayrımdan türemez ve görünür kalır; ondan çıkarılan kalan hiçbir yerde yoktur.
     expect(body.toplamTahsilat).toBe(PAID);
+    expect(JSON.stringify(body)).not.toMatch(/9222\.57/);
+  });
+
+  it('bakiye karşılaştırma ucu: ayrım doğrulanamıyorsa iki borç da boş ve nedeni yazılı, doğrulanınca görünür', async () => {
+    const compare = async () => (await http.get(w.u.resp, `/balance-compare/case/${w.c.c1}?asOfDate=2026-10-11`));
+    await paid(INTEREST_FREE);
+    const open = await compare();
+    expect([open.status, open.body.comparisons[0]]).toEqual([200, expect.objectContaining({ engineTotalDue: 9222.57 })]);
+    await db.claimItem.update({ where: { id: itemId }, data: accruing('2026-09-01') as never });
+    const { status, body } = await compare();
+    expect([status, body.comparisons[0]]).toEqual([200, expect.objectContaining({ engineTotalDue: null, summarySonBorc: null, delta: null })]);
+    expect(body.engineDiagnostics.fatal).toContainEqual({ code: 'COLLECTION_SPLIT_UNVERIFIED', caseId: w.c.c1 });
     expect(JSON.stringify(body)).not.toMatch(/9222\.57/);
   });
 
