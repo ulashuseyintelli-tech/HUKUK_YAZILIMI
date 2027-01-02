@@ -6824,8 +6824,9 @@ export interface PaymentPreviewRequestDTO {
 /** Seçimlik sorumluluk — önizlemede borçlu kapasitesi ve aşan tutarın akıbeti (sunucu hesabı). */
 export interface PaymentPreviewLiabilityDTO {
   shareOrCapBound: boolean;
-  debtorCapacityAmount: number;
-  excessAmount: number;
+  /** Kalan borç gösterilemiyorsa ikisi de null. */
+  debtorCapacityAmount: number | null;
+  excessAmount: number | null;
   excessHandling: "DEBTOR_OVERPAYMENT_HELD" | "ALLOCATION_HELD_LIMIT_EXCEEDED" | null;
   refundCommandsAvailable: false;
 }
@@ -6893,8 +6894,9 @@ export interface PaymentPreviewResponseDTO {
  * önce reddedilir (hiçbir mali kayıt oluşmaz); ALLOCATION_HELD: haricî kaynaklı gerçekleşmiş tahsilat kaydedilir, tamamı bekletilir.
  */
 export interface PaymentPreviewRemainderDTO {
-  allocatableAmount: number;
-  excessAmount: number;
+  /** Kalan borç gösterilemiyorsa ikisi de null. */
+  allocatableAmount: number | null;
+  excessAmount: number | null;
   handling: "REJECTED" | "ALLOCATION_HELD";
 }
 

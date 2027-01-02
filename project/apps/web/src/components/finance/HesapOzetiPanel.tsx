@@ -737,7 +737,7 @@ export function CheckPenaltyInfo({ summary }: { summary?: CheckPenaltySummary })
     <div data-testid="check-penalty-info" className="my-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900 space-y-0.5">
       {summary.kalemler.map((kalem) => (
         <div key={kalem.claimItemId} data-testid="check-penalty-item">
-          Tazminat {formatParaBirimli(kalem.tutar, kalem.paraBirimi)} · kalan {formatParaBirimli(kalem.kalan, kalem.paraBirimi)} ·{" "}
+          Tazminat {formatParaBirimli(kalem.tutar, kalem.paraBirimi)} · kalan {kalem.kalan === null ? "hesaplanamadı" : formatParaBirimli(kalem.kalan, kalem.paraBirimi)} ·{" "}
           {kalem.sorumlulukBelirsiz
             ? "sorumlu borçlular belirlenmemiş"
             : `sorumlu: ${kalem.sorumluBorclular.map((b) => b.ad).join(", ")}`}

@@ -211,7 +211,8 @@ export async function readCaseDocumentAmounts(
       return unknown(interestUnavailable('Kalan borç yazılamadı: dosyanın alacak kalemleri ile hesap motorunun toplamı uyuşmuyor. Alacak kalemlerini kontrol edin.'));
     }
     if (!(await splitVerified())) return unknown(interestUnavailable(UNVERIFIED_SPLIT_REASON));
-    if (own) {
+    // Dosyada borç kalmadıysa borçlunun payı da sıfırdır; ayrılamadığı için değil, borç kalmadığı için belge üretilmez
+    if (own && remainingDebt > 0) {
       const states = balance.currencyResults.find((row) => row.currency === printed)?.result?.finalDebtStates ?? [];
       // Kaleme yazılmamış eski ödemeyi kimin yaptığı bilinmez; başkasından istenen kalem varsa borçlunun payı ödeyene göre değişir
       const ownIds = new Set(own.map((item) => item.id));

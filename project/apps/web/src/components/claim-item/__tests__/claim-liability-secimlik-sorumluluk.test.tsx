@@ -572,6 +572,37 @@ describe("AT-17 tahsilat formu önizlemesi", () => {
     expect(apiMock.createCollection).not.toHaveBeenCalled();
   });
 
+  it("kalan borç gösterilemiyorsa borçlunun sorumluluğu ve aşan tutar da rakamla yazılmaz", async () => {
+    apiMock.previewCasePayment.mockResolvedValue({
+      ...onizleme({ debtorCapacityAmount: null, excessAmount: null, excessHandling: "DEBTOR_OVERPAYMENT_HELD" }, { warnings: ["CURRENT_BALANCE_UNAVAILABLE"] }),
+      balanceImpact: { currentOutstandingAmount: null, paymentAmount: 900, appliedAmount: null, overpaymentAmount: null, projectedOutstandingAmount: null, unavailableReason: "Sentetik neden" },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "900" } });
+    fireEvent.change(screen.getByTestId("collection-payer-select"), { target: { value: "cd-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    const box = (await screen.findByTestId("collection-preview-liability")).textContent ?? "";
+    expect(box).toContain("sorumluluğu: hesaplanamadı");
+    expect(box).toContain("Sorumluluğu aşan tutar başka borçluya");
+    expect(box).not.toMatch(/\d/);
+    expect(screen.getByText("Sentetik neden")).toBeTruthy();
+  });
+
+  it("kalan borç gösterilemiyorsa mahsup edilebilen tutar yazılmaz ve ödeme o tutara indirtilmez", async () => {
+    apiMock.previewCasePayment.mockResolvedValue({
+      ...onizleme({}, { wouldAccept: false, blockingReasons: ["DEBTOR_PAYMENT_EXCEEDS_ALLOCATABLE_NO_SELECTION"] }),
+      liability: undefined, remainder: { allocatableAmount: null, excessAmount: null, handling: "REJECTED" },
+    });
+    render(<CollectionModal isOpen onClose={vi.fn()} caseId="case-1" onSuccess={vi.fn()} debtors={debtors} />);
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "900" } });
+    fireEvent.change(screen.getByTestId("collection-payer-select"), { target: { value: "cd-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Önizle/ }));
+    const box = (await screen.findByTestId("collection-preview-remainder")).textContent ?? "";
+    expect(box).not.toMatch(/\d/);
+    expect(box).not.toContain("tutara indirin");
+    expect(box).toContain("Önce dosyadaki eski ödemelerin mahsubunu düzeltin");
+  });
+
   it("haciz kaynağında sınırı aşan ödeme: açıklayıcı engel ve tamamının bekletileceği kayıttan önce yazar", async () => {
     apiMock.previewCasePayment.mockResolvedValue(
       onizleme({ excessHandling: "ALLOCATION_HELD_LIMIT_EXCEEDED" }, { wouldAccept: false, blockingReasons: ["LIABILITY_LIMIT_EXCEEDED_RESTRICTED_SOURCE"] }),

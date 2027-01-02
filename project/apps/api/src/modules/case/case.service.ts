@@ -7,7 +7,7 @@ import { lockK73CaseSubjectsInTx, revokeLostK73ScopesInTx } from '../client/clie
 import { PrismaService } from "@/prisma/prisma.service";
 import { addressRows, limited, readsPaymentRates } from "@/common/f03-read-fields";
 import { assertNotOffboardingInTx, lastLifecycleAction } from "../office-lifecycle/access-state";
-import { buildCheckPenaltySummary, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
+import { buildCheckPenaltySummary, withholdPenaltyRemainder, type CheckInstrumentRow, type CheckPenaltyItemRow } from "./check-penalty-summary";
 import { hasPendingCheckPenaltyFormation } from "../claim-item/formation-cek/check-penalty-formation-status";
 import { CekAutoGenerateFormationService } from "../claim-item/formation-cek/cek-auto-generate-formation.service";
 import {
@@ -6935,11 +6935,16 @@ export class CaseService {
     const faizOranlariDogrulandi = tahsilatAyrimiDogrulandi && canonicalResolution.status === "OK"
       && await interestRatesVerified(this.prisma, tenantId, canonicalResolution.balance.currencyResults.flatMap((row) => row.result?.segments ?? []));
 
+    // Borçlu kartıyla aynı kural; kayıt okunamıyorsa da kalan doğrulanmamıştır
+    const tazminatKalaniBelirsiz = legacySummary.tazminatDurumu.kalemler.length > 0
+      && (!tahsilatAyrimiDogrulandi || await hasUnallocatedPayment(this.prisma, { tenantId, caseId }).catch(() => true));
+
     return {
       ...legacySummary,
       tarifeGirdisi,
       tahsilatAyrimiDogrulandi,
       ...(tahsilatAyrimiDogrulandi ? {} : { kalanBorc: null, kalanAnapara: null }),
+      ...(tazminatKalaniBelirsiz ? { tazminatDurumu: withholdPenaltyRemainder(legacySummary.tazminatDurumu) } : {}),
       motorHesabi,
       faizOranlariDogrulandi,
       canonicalShadow,

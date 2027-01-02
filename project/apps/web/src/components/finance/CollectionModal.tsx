@@ -221,6 +221,10 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
       maximumFractionDigits: 2,
     })} ${previewResult?.input.currency || form.currency || "TRY"}`;
 
+  /** Kalan borç gösterilemiyorsa aşan tutar da yazılmaz; nedeni üstte yazar. */
+  const excess = previewResult?.liability?.excessAmount ?? null;
+  const liabilityExcess = excess === null ? "tutar" : formatPreviewAmount(excess);
+
   const handlePreview = async () => {
     if (isCancelledCollection) return;
 
@@ -713,14 +717,14 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                   </p>
                   {previewResult.liability.excessHandling === "DEBTOR_OVERPAYMENT_HELD" && (
                     <p data-testid="collection-preview-liability-excess" className="text-amber-800">
-                      Sorumluluğu aşan {formatPreviewAmount(previewResult.liability.excessAmount)} başka borçluya
+                      Sorumluluğu aşan {liabilityExcess} başka borçluya
                       aktarılmaz; bu borçlu adına fazla ödeme olarak izlenir ve tahsilat iptaliyle kapanır. İade ve başka
                       borca mahsup komutları bu sürümde yoktur.
                     </p>
                   )}
                   {previewResult.liability.excessHandling === "ALLOCATION_HELD_LIMIT_EXCEEDED" && (
                     <p data-testid="collection-preview-liability-held" className="text-red-700">
-                      Sorumluluğu aşan {formatPreviewAmount(previewResult.liability.excessAmount)} bu kaynakta fazla ödeme
+                      Sorumluluğu aşan {liabilityExcess} bu kaynakta fazla ödeme
                       olarak ayrılamaz. Kaydedilirse tahsilatın tamamı mahsup bekletilir; hiçbir borçlunun sorumluluk
                       sınırı aşılmaz.
                     </p>
@@ -739,8 +743,10 @@ export function CollectionModal({ isOpen, onClose, caseId, collection, onSuccess
                   </p>
                   {previewResult.remainder.handling === "REJECTED" ? (
                     <p data-testid="collection-preview-remainder-rejected" className="text-red-700">
-                      Ödeme bu haliyle kaydedilmez; kısmi tahsilat, mahsup ya da başka mali kayıt oluşmaz. Ödeme tutarını mahsup
-                      edilebilir tutara indirin, ödemeyi borçlu belirtmeden (dosya düzeyi) kaydedin ya da önce ilgili kalemlerde
+                      Ödeme bu haliyle kaydedilmez; kısmi tahsilat, mahsup ya da başka mali kayıt oluşmaz.{" "}
+                      {previewResult.remainder.allocatableAmount === null
+                        ? "Önce dosyadaki eski ödemelerin mahsubunu düzeltin, ödemeyi"
+                        : "Ödeme tutarını mahsup edilebilir tutara indirin, ödemeyi"} borçlu belirtmeden (dosya düzeyi) kaydedin ya da önce ilgili kalemlerde
                       borçlu sorumluluğunu seçin.
                     </p>
                   ) : (

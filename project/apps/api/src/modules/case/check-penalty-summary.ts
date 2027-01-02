@@ -44,8 +44,9 @@ export interface CheckPenaltySummaryInput {
 export interface CheckPenaltySummaryItem {
   readonly claimItemId: string;
   readonly tutar: number;
-  readonly tahsilEdilen: number;
-  readonly kalan: number;
+  /** Tahsilatın mahsubu doğrulanamıyorsa ikisi de null. */
+  readonly tahsilEdilen: number | null;
+  readonly kalan: number | null;
   readonly paraBirimi: string;
   /** Kalem bazlı sorumlular; kayıt tüm borçlulara açık veya boşsa `sorumlulukBelirsiz` (tüm borçlulara YAYILMAZ). */
   readonly sorumluBorclular: readonly { readonly debtorId: string; readonly ad: string }[];
@@ -94,6 +95,16 @@ function estimate(instruments: readonly CheckInstrumentRow[]): CheckPenaltyEstim
       've ödeme emri / UYAP toplamına DAHİL DEĞİL.',
   };
 }
+
+/**
+ * Mahsubu doğrulanamayan dosyada tazminatın tahsil edilen ve kalan tutarı yazılmaz: kaleme yazılmamış ödemeyi motor tazminattan düşmüş olabilir.
+ * Tazminatın kendi tutarı ve sorumluları kalır. Caller: CaseService.getCalculationSummary().
+ */
+export const withholdPenaltyRemainder = (summary: CheckPenaltySummary): CheckPenaltySummary => ({
+  ...summary,
+  mesaj: [summary.mesaj, 'Tazminatın kalanı gösterilmiyor: tahsilatların hangi alacağa sayıldığı doğrulanamadı.'].filter(Boolean).join(' '),
+  kalemler: summary.kalemler.map((item) => ({ ...item, tahsilEdilen: null, kalan: null })),
+});
 
 /**
  * /// <remarks>

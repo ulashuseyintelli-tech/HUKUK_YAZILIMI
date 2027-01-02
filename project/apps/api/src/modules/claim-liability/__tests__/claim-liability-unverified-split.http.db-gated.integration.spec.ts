@@ -116,6 +116,15 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
     expect(JSON.stringify(body)).not.toMatch(/9222\.57/);
   });
 
+  it('hesap özeti: kaleme yazılmamış eski ödeme varken çek tazminatının kalanı da gösterilmez', async () => {
+    await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 20_000, INTEREST_FREE);
+    await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'CHECK_PENALTY', 2_000, INTEREST_FREE);
+    expect((await summary()).body.tazminatDurumu.kalemler[0]).toMatchObject({ tutar: 2_000, tahsilEdilen: 0, kalan: 2_000 });
+    await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 3_000, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z') } });
+    const { body } = await summary();
+    expect(body.tazminatDurumu).toMatchObject({ tutar: 2_000, mesaj: expect.stringMatching(/kalanı gösterilmiyor/), kalemler: [{ tutar: 2_000, tahsilEdilen: null, kalan: null }] });
+  });
+
   it('ayrım doğrulanan dosyada rakamlar aynen görünür', async () => {
     await paid(INTEREST_FREE);
     const shown = await preview();
@@ -134,6 +143,59 @@ describeDb('19-A / 61-A — doğrulanmamış tahsilat ayrımı hiçbir yanıtta 
     const { body } = await preview();
     expect(body.mahsupDogrulanamadi).toBe(true);
     expect(body.kalemler[0]).toMatchObject({ tutar: 10_000, tahsilEdilen: null, ortakKalan: null });
+  });
+
+  describe('ödeme önizlemesi: borçlunun sorumluluğu', () => {
+    const debtorOf = async (caseDebtorId: string) => (await db.caseDebtor.findUniqueOrThrow({ where: { id: caseDebtorId } })).debtorId;
+    /** Kalemden yalnız birinci borçlu sorumludur; `cap` verilirse o tutara kadar. */
+    const only = async (cap?: number) => {
+      if (cap === undefined) {
+        await db.claimItem.update({ where: { id: itemId }, data: { isAllDebtorsLiable: false, liableDebtorIds: [await debtorOf(debtorIds[0])] } });
+        return;
+      }
+      await db.claimItemLiabilitySet.create({ data: {
+        tenantId: w.tA, caseId: w.c.c1, claimItemId: itemId, version: 1, mode: 'CAPPED', limitScope: 'ITEM_AMOUNT', basis: 'COURT_JUDGMENT', decidedByUserId: w.u.resp, decidedAt: new Date(), appliedVia: 'SINGLE',
+        parties: { create: [{ caseDebtorId: debtorIds[0], limitAmount: cap, unlimited: false, sortOrder: 0 }] },
+      } });
+      await db.claimItem.update({ where: { id: itemId }, data: { isAllDebtorsLiable: false, liableDebtorIds: [] } });
+    };
+    const pay = (amount: number) => http.post(w.u.resp, `/cases/${w.c.c1}/payment-preview`, { amount, currency: 'TRY', paymentDate: '2026-10-11', caseDebtorId: debtorIds[0] });
+    const EMPTY = { currentOutstandingAmount: null, projectedOutstandingAmount: null };
+
+    it('kaleme yazılmamış eski ödeme varken tavan ve aşan tutar da gösterilmez', async () => {
+      itemId = await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 10_000, INTEREST_FREE);
+      await only(8_000);
+      expect((await pay(9_000)).body).toMatchObject({ balanceImpact: { currentOutstandingAmount: 8_000 }, liability: { debtorCapacityAmount: 8_000, excessAmount: 1_000 } });
+      await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 4_000, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z') } });
+      const { body } = await pay(9_000);
+      expect(body).toMatchObject({ balanceImpact: { ...EMPTY, unavailableReason: expect.stringMatching(/dağıtılmamış eski bir ödeme/) }, liability: { debtorCapacityAmount: null, excessAmount: null } });
+      expect(body.acceptance.warnings).toContain('CURRENT_BALANCE_UNAVAILABLE');
+    });
+
+    it.each([['yalnız sorumlu', undefined], ['tavanlı', 8_000]])('ayrım doğrulanamıyorsa %s borçlunun kalanı da gösterilmez', async (_ad, cap) => {
+      await paid(accruing('2026-09-01'));
+      await only(cap);
+      const { body } = await pay(500);
+      expect(body.balanceImpact).toMatchObject({ ...EMPTY, unavailableReason: expect.stringMatching(/ayrımı doğrulanamadı/) });
+      expect(body.acceptance.warnings).toContain('CURRENT_BALANCE_UNAVAILABLE');
+      expect(JSON.stringify(body)).not.toMatch(/9222\.57|7222\.57/);
+    });
+
+    it('kaleme yazılmamış eski ödeme varken mahsup edilebilen tutar da gösterilmez, ret kararı kalır', async () => {
+      itemId = await seedClaimItem(db, { tenantId: w.tA, caseId: w.c.c1 }, 'PRINCIPAL', 10_000, INTEREST_FREE);
+      await only();
+      expect((await pay(12_000)).body.remainder).toEqual({ allocatableAmount: 10_000, excessAmount: 2_000, handling: 'REJECTED' });
+      await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 4_000, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z') } });
+      const { body } = await pay(12_000);
+      expect([body.remainder, body.acceptance.wouldAccept]).toEqual([{ allocatableAmount: null, excessAmount: null, handling: 'REJECTED' }, false]);
+    });
+
+    it('ayrım doğrulanan dosyada borçlunun kalanı görünür', async () => {
+      await paid(INTEREST_FREE);
+      await only();
+      const { body } = await pay(500);
+      expect(body.balanceImpact).toMatchObject({ currentOutstandingAmount: 9222.57, appliedAmount: 500, projectedOutstandingAmount: 8722.57 });
+    });
   });
 
   it('mali izni olmayan kişi: tahsilatlı ve tahsilatsız dosyada aynı ret, rakam ve iz yok', async () => {

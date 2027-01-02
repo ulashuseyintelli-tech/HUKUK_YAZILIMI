@@ -8,6 +8,7 @@ import type { CaseBalanceResult } from './case-balance.service';
 import { resolveAttributedCaseDebtorId } from '../../claim-liability/claim-liability.domain';
 import { amountInDebt, debtShareOf, readConvertedDebt } from './converted-debt';
 import { readAllocationDirective } from './ledger-debt-shares';
+import { withRepeatedReads } from './repeated-reads';
 
 /** YR-4: ayrımı doğrulanamayan tahsilat varken kalan borç yazılmaz; bütün uçlar aynı cümleyi söyler. */
 export const UNVERIFIED_SPLIT_REASON = 'Tahsilatın anapara / faiz ayrımı doğrulanamadı; kalan borç gösterilmiyor.';
@@ -70,11 +71,12 @@ export async function measureCollectionSplit(db: Prisma.TransactionClient, balan
     const { own } = entry;
     if (!own && index > last) continue;
     for (const allocation of entry.allocations) {
-      const cents = toCents(debtShareOf(allocation));
       const { category } = classifyClaimItemType(allocation.claimItem.itemType);
+      if (!own && category !== 'INTEREST') continue;
+      const cents = toCents(debtShareOf(allocation));
       // Faize bağlı vergi faiz kademesindedir ama ekstrede faiz satırı olmaz; ana motor da saymaz → fer'i gibi düşülür.
       const taxOnPrincipal = category === 'TAX' && (allocation.claimItem.metadata as { taxParentCategory?: unknown } | null)?.taxParentCategory === 'PRINCIPAL';
-      if (category === 'INTEREST') { 
+      if (category === 'INTEREST') {
         if (own) recorded += cents;
         else {
           paidEarlier += cents;
@@ -272,8 +274,9 @@ export async function countedCollections(db: Prisma.TransactionClient, scope: { 
  */
 export async function caseAllocationVerified(db: Prisma.TransactionClient, balances: CaseBalanceReader | undefined, scope: { tenantId: string; caseId: string }, until?: string): Promise<boolean> {
   const collections = await countedCollections(db, scope, until);
+  const reads = withRepeatedReads(db);
   for (const { id } of collections) {
-    const split = await measureCollectionSplit(db, balances, scope.tenantId, id);
+    const split = await measureCollectionSplit(reads, balances, scope.tenantId, id);
     if ((!split.matches && !split.splitOnly) || split.debtMatches === false) return false;
   }
   return true;
@@ -288,6 +291,7 @@ export async function caseAllocationVerified(db: Prisma.TransactionClient, balan
  * - ClaimLiabilitySelectionService.withVerifiedAmounts() → sorumluluk seçimi önizlemesi
  * - readCaseDocumentAmounts() → tek borçluya yazılan icra yazısının tutarı
  * - CasePaymentPreviewService.preview() → ödeme önizlemesinin kalan borcu
+ * - CaseService.getCalculationSummary() → hesap özetindeki çek tazminatının kalanı
  * </remarks>
  */
 export async function hasUnallocatedPayment(db: Prisma.TransactionClient, scope: { tenantId: string; caseId: string }): Promise<boolean> {

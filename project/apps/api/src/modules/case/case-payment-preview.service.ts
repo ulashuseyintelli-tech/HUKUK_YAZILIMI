@@ -242,7 +242,7 @@ export class CasePaymentPreviewService {
     // (PaymentDesignation, COL/OD-19 açık). Elle girilen ödeme KAYITTAN ÖNCE açıklayıcı engelle gösterilir; haricî kaynaklı
     // gerçekleşmiş tahsilat reddedilmez, tamamı bekletilir. Hesap, kayıt yolundaki dağıtım planıyla AYNIDIR; yine de karar
     // sunucuda kayıt anında dosya kilidi altında yeniden verilir.
-    const remainder = interestHeld ? undefined : await this.resolveUnreconcilableRemainder({
+    let remainder = interestHeld ? undefined : await this.resolveUnreconcilableRemainder({
       tenantId,
       caseId,
       payerScope,
@@ -264,9 +264,15 @@ export class CasePaymentPreviewService {
 
     // Kayıt kalemlerin kalanına göre dağıtır, dosya borcu ise kaleme yazılmamış eski ödemeyi de düşer: iki tutar ayrı çıkabilir
     const unallocated = (payerScope.status === "SCOPED" || !allocationHeld) && (await readsLedgerShares(this.prisma)) && (await hasUnallocatedPayment(this.prisma, { tenantId, caseId }));
-    if (unallocated) warnings.push("CURRENT_BALANCE_UNAVAILABLE");
+    // Borçlunun kalanı kalem kayıtlarından gelir: dosyanın mahsubu doğrulanamıyorsa o da gösterilmez (borçlu kartıyla aynı kural)
+    const withheld = unallocated ? UNALLOCATED_PAYMENT
+      : payerScope.status === "SCOPED" && !(await this.splitVerified(tenantId, caseId)) ? UNVERIFIED_SPLIT_REASON : null;
+    if (withheld) warnings.push("CURRENT_BALANCE_UNAVAILABLE");
+    // Kayıt kararı (`handling`) kalır, ona dayanak gösterilen tutar yazılmaz
+    if (withheld && liability) liability = { ...liability, debtorCapacityAmount: null, excessAmount: null };
+    if (withheld && remainder) remainder = { ...remainder, allocatableAmount: null, excessAmount: null };
     const { amount: currentOutstandingAmount, reason: unavailableReason } =
-      unallocated ? { amount: null, reason: UNALLOCATED_PAYMENT }
+      withheld ? { amount: null, reason: withheld }
         : payerScope.status === "SCOPED"
         ? { amount: payerScope.outstanding, reason: undefined }
         : await this.readCurrentOutstanding(tenantId, caseId, currency, asOfDate, warnings, allocationHeld);
@@ -462,6 +468,15 @@ export class CasePaymentPreviewService {
       return sum.plus(maxMoney(ZERO, demanded.minus(toDecimal(item.collectedAmount))));
     }, new Prisma.Decimal(0));
     return { status: "SCOPED", outstanding: roundMoney(outstanding) };
+  }
+
+  /** Dosyanın mahsubu doğrulanıyor mu? Denetim yapılamadıysa doğrulanmamıştır. Caller: preview(). */
+  private async splitVerified(tenantId: string, caseId: string): Promise<boolean> {
+    try {
+      return await caseAllocationVerified(this.prisma, this.caseBalanceService, { tenantId, caseId });
+    } catch {
+      return false;
+    }
   }
 
   private async assertCaseDebtorScope(

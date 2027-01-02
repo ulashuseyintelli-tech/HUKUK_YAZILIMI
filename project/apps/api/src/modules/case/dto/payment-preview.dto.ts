@@ -43,10 +43,10 @@ export class PaymentPreviewRequestDto {
 export interface PaymentPreviewLiabilityDto {
   /** Dosyada etkin paylı / tutarla sınırlı kalem var ve ödeme bir borçlu hesabına. */
   shareOrCapBound: boolean;
-  /** Hesabına ödeme yapılan borçlunun bu ödemede kullanabileceği toplam kapasite (işleyen faiz hariç). */
-  debtorCapacityAmount: number;
-  /** Kapasiteyi aşan tutar. */
-  excessAmount: number;
+  /** Hesabına ödeme yapılan borçlunun bu ödemede kullanabileceği toplam kapasite (işleyen faiz hariç). Kalan borç gösterilemiyorsa null. */
+  debtorCapacityAmount: number | null;
+  /** Kapasiteyi aşan tutar; kapasite gösterilemiyorsa null. */
+  excessAmount: number | null;
   /**
    * Aşan tutarın akıbeti:
    *  - DEBTOR_OVERPAYMENT_HELD: borçlu adına fazla ödeme olarak izlenir (başka borçluya aktarılmaz);
@@ -64,10 +64,10 @@ export interface PaymentPreviewLiabilityDto {
  * (PaymentDesignation, COL/OD-19 açık). Sunucu aynı koşulu kayıt anında dosya kilidi altında YENİDEN denetler.
  */
 export interface PaymentPreviewRemainderDto {
-  /** Mevcut kurallarla (aynı kalemler, aynı kapsam, aynı dağıtıcı) mahsup edilebilen tutar. */
-  allocatableAmount: number;
-  /** Mahsup edilemeyen ve kalıcı kayda alınamayan tutar. */
-  excessAmount: number;
+  /** Mevcut kurallarla (aynı kalemler, aynı kapsam, aynı dağıtıcı) mahsup edilebilen tutar. Kalan borç gösterilemiyorsa null. */
+  allocatableAmount: number | null;
+  /** Mahsup edilemeyen ve kalıcı kayda alınamayan tutar; kalan borç gösterilemiyorsa null. */
+  excessAmount: number | null;
   /**
    *  - REJECTED: elle girilen ödeme işlem kesinleşmeden reddedilir (hiçbir mali kayıt oluşmaz);
    *  - ALLOCATION_HELD: haricî kaynaklı gerçekleşmiş tahsilat reddedilmez, kaydedilir ve TAMAMI mahsup bekletilir.

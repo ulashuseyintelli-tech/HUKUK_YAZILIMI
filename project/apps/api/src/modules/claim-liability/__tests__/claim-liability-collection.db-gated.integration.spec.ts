@@ -14,7 +14,15 @@ import { CollectionType, type CreateCollectionDto } from '../../collection/dto/c
 import { ReceiptObjectScopeAuthorizationService } from '../../collection/receipt-object-scope-authorization.service';
 import { DomainEventIngestService } from '../../icrabot/domain-event-ingest';
 import { TBK100AllocatorService } from '../../interest-engine/allocation/tbk100-allocator.service';
-import { noAccruedInterest } from '../../../../test/interest-claim-seeds';
+import { AllocationEngineService } from '../../interest-engine/allocation/allocation-engine.service';
+import { ClaimPriorityService } from '../../interest-engine/allocation/claim-priority.service';
+import { PolicyGateV2Service } from '../../interest-engine/policy-gate/policy-gate-v2.service';
+import { SegmentBuilderService } from '../../interest-engine/segments/segment-builder.service';
+import { VersionPinningService } from '../../interest-engine/version/version-pinning.service';
+import { InterestEngineService } from '../../interest-engine/interest-engine.service';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
+import { RateProviderService } from '../../interest-engine/rates/rate-provider.service';
+import { INTEREST_FREE, noAccruedInterest } from '../../../../test/interest-claim-seeds';
 import { SummaryEngineService } from '../../summary-engine/summary-engine.service';
 import { fromKurus, legacyProjection, toKurus, type ClaimLiabilityModeValue } from '../claim-liability.domain';
 import { loadCaseLiabilityContext } from '../claim-liability.reader';
@@ -494,7 +502,9 @@ describeWithDisposableDb('Seçimlik borçlu sorumluluğu — tahsilat ve mahsup 
   it('AT-16c haciz kaynağı: kapasite içinde normal mahsup; aşınca tamamı bekletilir, sınır aşılmaz, önizleme engel gösterir', async () => {
     const f = await fixture('seize', [{ key: 'K1', itemType: 'PRINCIPAL', amount: 4000, sortOrder: 1 }]);
     await select(f, 'K1', 'PROPORTIONAL', [{ ...f.b1, shareWeight: 1 }, { ...f.b2, shareWeight: 1 }]); // pay 2.000,00
-    const preview = new CasePaymentPreviewService(prisma as any);
+    await prisma.claimItem.updateMany({ where: { caseId: f.caseId }, data: INTEREST_FREE as never }); // kalan borcu gerçek motor doğrular
+    const rates = new RateProviderService(prisma as never);
+    const preview = new CasePaymentPreviewService(prisma as any, new CaseBalanceService(prisma as never, rates, new InterestEngineService(new PolicyGateV2Service(), new SegmentBuilderService(), new AllocationEngineService(new TBK100AllocatorService(), new ClaimPriorityService()), {} as never, {} as never, new VersionPinningService(), undefined)));
 
     // Kapasite içinde: normal mahsup
     await pay(f, 1500, f.b1.caseDebtorId, { channel: 'HACIZ' as never });

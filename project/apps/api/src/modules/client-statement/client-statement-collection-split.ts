@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { CaseBalanceReader } from '../interest-engine/orchestration/accrued-interest-coverage';
 import { measureCollectionSplit, type CollectionSplit } from '../interest-engine/orchestration/collection-split-check';
+import { withRepeatedReads } from '../interest-engine/orchestration/repeated-reads';
 
 /**
  * YR-4b (talimat tercihi 26.12.2026, kesin onay ayrıca alınacak) — ekstrenin "tahsilattan müvekkile ayrılan" ve "tahsil edilmiş faiz"
@@ -95,8 +96,9 @@ export async function statementSplitVerified(
     ? await documentCollections(db, scope, scope.documentAt, where)
     : (await db.collectionDisposition.findMany({ where: { ...where, status: 'POSTED', manualReversalRequiredAt: null }, select: { collectionId: true } })).map((d) => d.collectionId);
   if (collections === null) return false;
+  const reads = withRepeatedReads(db);
   for (const collectionId of [...new Set(collections)].sort()) {
-    const split = measured.get(collectionId) ?? await measureCollectionSplit(db, balances, scope.tenantId, collectionId);
+    const split = measured.get(collectionId) ?? await measureCollectionSplit(reads, balances, scope.tenantId, collectionId);
     measured.set(collectionId, split);
     if (!split.matches || (scope.documentAt && split.recordedAt && split.recordedAt > scope.documentAt)) return false;
   }

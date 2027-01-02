@@ -48,8 +48,9 @@ export interface CheckPenaltySummary {
   kalemler: Array<{
     claimItemId: string;
     tutar: number;
-    tahsilEdilen: number;
-    kalan: number;
+    /** Tahsilatın mahsubu doğrulanamıyorsa ikisi de null; nedeni `mesaj` yazar. */
+    tahsilEdilen: number | null;
+    kalan: number | null;
     paraBirimi: string;
     sorumluBorclular: Array<{ debtorId: string; ad: string }>;
     sorumlulukBelirsiz: boolean;

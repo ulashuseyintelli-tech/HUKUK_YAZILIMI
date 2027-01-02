@@ -18,6 +18,7 @@ import { FINANCIAL_CASE_CLOSE_STATUSES, INTEREST_GATED_CLOSE_STATUSES } from './
  */
 export const CASE_CLOSE_FINANCE_BLOCKED = 'CASE_CLOSE_FINANCE_BLOCKED';
 const REFUSED = 'Dosya kapatılamaz: ';
+const CLOSE_CHECK_INCOMPLETE = `${REFUSED}bakiye denetimi zamanında tamamlanamadı. Bu ileti kayıtlarda hata bulunduğu anlamına gelmez; biraz sonra yeniden deneyin, sürerse sistem yöneticinize başvurun.`;
 const UNREADABLE_ADVANCE = 'avans hesabının bakiyesi hareketleriyle karşılaştırılamadı (para birimi farklı ya da okunamayan hareket var). Avans hareketlerini büronun mali yetkilisiyle inceleyin.';
 /** Kısıtlı kurulumda veritabanı rolü avans kayıtlarını okuyamaz: veri sorunu değil yetki sınırıdır; avansın durumu hiç söylenmez. */
 const ADVANCE_NOT_PERMITTED = 'sınırlı kurulumun veritabanı yetkisi avans hareketlerini denetlemeye yetmiyor. Bu ileti avans kayıtlarında sorun bulunduğu anlamına gelmez; gerekiyorsa sistem yöneticinize başvurun.';
@@ -115,7 +116,9 @@ export async function closeFinanceBlock(db: Prisma.TransactionClient, balances: 
   let explained = false;
   try {
     explained = (await collectedAmountsExplained(db, tenantId, caseId)) && (await caseAllocationVerified(db, balances, { tenantId, caseId }));
-  } catch {
+  } catch (error) {
+    // İşlem süresi ya da bağlantı havuzu: denetim bitmedi, kayıtlarda hata bulunmuş değildir
+    if (['P2028', 'P2024'].includes(String((error as { code?: unknown } | null)?.code))) return CLOSE_CHECK_INCOMPLETE;
     explained = false;
   }
   if (!explained) return `${REFUSED}bakiye açıklanamıyor; tahsilatların mahsubu alacak kalemleriyle ya da faiz hesabıyla uyuşmuyor. Önce Hesap Özeti ve Ödemeler bölümünden kayıtları düzeltin.`;

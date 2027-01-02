@@ -669,6 +669,13 @@ const URL_ = resolveTestDatabaseUrl(process.env);
     await dene(d.id, d.kesideci.id, Number(kalan));
   });
 
+  it('kaleme yazılmamış eski ödeme borcun tamamını kapattıysa iki borçluya da "kalan borç yok" denir', async () => {
+    const d = await dosya(FAIZSIZ());
+    await eskiOdeme(d.id, 110_000, '2026-02-12');
+    await dene(d.id, d.ciranta.id, 'KALAN_BORC_YOK');
+    await dene(d.id, d.kesideci.id, 'KALAN_BORC_YOK');
+  });
+
   it.each([['önce', '2026-02-05'], ['sonra', '2026-03-10']])('yeni ödemeden %s yapılmış kaleme yazılmamış eski ödeme varken önizleme tutar göstermez, nedenini yazar', async (_ad, gun) => {
     const d = await ortakDosya();
     await eskiOdeme(d.id, 12_000, gun);

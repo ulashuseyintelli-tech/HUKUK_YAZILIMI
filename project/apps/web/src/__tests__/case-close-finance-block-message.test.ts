@@ -9,6 +9,7 @@ const NEDENLER = [
   "Dosya kapatılamaz: mahsubu bekleyen tahsilat var. Önce tahsilatın mahsubunu tamamlayın ya da tahsilatı iptal edin.",
   "Dosya kapatılamaz: bakiye açıklanamıyor. Dosyada mahsup kaydı olmayan eski tahsilat var; hesap ve borç belgeleri bu tahsilat deftere işlenene kadar durdu.",
   "Dosya kapatılamaz: bakiye açıklanamıyor; tahsilatların mahsubu alacak kalemleriyle ya da faiz hesabıyla uyuşmuyor. Önce Hesap Özeti ve Ödemeler bölümünden kayıtları düzeltin.",
+  "Dosya kapatılamaz: bakiye denetimi zamanında tamamlanamadı. Bu ileti kayıtlarda hata bulunduğu anlamına gelmez; biraz sonra yeniden deneyin, sürerse sistem yöneticinize başvurun.",
 ];
 
 describe("dosya kapatma engelinin ekrandaki nedeni", () => {

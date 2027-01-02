@@ -18,6 +18,10 @@ import { CollectionModule } from '../../collection/collection.module';
 import { OfficeApprovalExecutorModule } from '../../office-approval/office-approval-executor.module';
 import { CaseStatusModule } from '../case-status.module';
 import { CaseStatusService } from '../case-status.service';
+import { closeFinanceBlock } from '../case-close-finance-block';
+import { caseAllocationVerified } from '../../interest-engine/orchestration/collection-split-check';
+import { CaseBalanceService } from '../../interest-engine/orchestration/case-balance.service';
+import { withRepeatedReads } from '../../interest-engine/orchestration/repeated-reads';
 
 /**
  * Owner kararı 31.12.2026, soru 49-A: bekleyen ödeme iptali, mahsup ya da açıklanamayan bakiye varken dosya hiçbir yoldan kapatılmaz;
@@ -227,6 +231,51 @@ describeDb('S49-A: mali engel varken dosya kapatılmaz', () => {
     const id = await item('PRINCIPAL', 777.43, { ...INTEREST_FREE, collectedAmount: 777.43 });
     await db.ledgerEntry.create({ data: { tenantId: w.tA, caseId: w.c.c1, entryType: 'PAYMENT', status: 'CONFIRMED', amount: 777.43, currency: 'TRY', entryDate: new Date('2026-10-01T00:00:00Z'), allocations: { create: { claimItemId: id, amount: 777.43, allocationOrder: 1 } } } });
     expect([(await change('SULH')).status, (await row()).caseStatus]).toEqual([201, 'SULH']);
+  });
+
+  /** Önceki sürümde onay, tahsilat başına yinelenen okumalar yüzünden işlem süresini aşıyor ve dosya hiç kapanamıyordu. */
+  it('120 tahsilatlı düzgün dosyanın kapanışı onaylanır', async () => {
+    await item('PRINCIPAL', 100_000, INTEREST_FREE);
+    for (let day = 0; day < 120; day++) {
+      const date = new Date(Date.UTC(2026, 1, 1 + day)).toISOString().slice(0, 10);
+      const res = await http.post(w.u.resp, `/cases/${w.c.c1}/collections`, { idempotencyKey: `s49-${randomUUID()}`, amount: 450, currency: 'TRY', type: 'TAHSILAT', channel: 'BANKA', date });
+      expect(res.status).toBe(201);
+    }
+    const talep = await change('HITAM');
+    expect(talep.body.outcome).toBe('APPROVAL_REQUIRED');
+    const onay = await http.post(partner, `/office-approvals/${talep.body.approval.requestId}/approve`, {});
+    expect([onay.status, onay.body.message, (await row()).caseStatus]).toEqual([201, undefined, 'HITAM']);
+
+    // Kayıtlar tahsilat sayısından bağımsız bir kez okunur; yineleme geri gelirse süre yeniden sayıyla büyür
+    const reads: string[] = [];
+    const counted = new PrismaClient({ datasources: { db: { url } }, log: [{ emit: 'event', level: 'query' }] });
+    counted.$on('query', (event) => reads.push(event.query));
+    try {
+      expect(await caseAllocationVerified(counted, app.get(CaseBalanceService, { strict: false }), { tenantId: w.tA, caseId: w.c.c1 })).toBe(true);
+    } finally {
+      await counted.$disconnect();
+    }
+    expect(reads.filter((query) => query.includes('FROM "public"."LedgerAllocation"')).length).toBeLessThanOrEqual(5);
+    expect(reads.length).toBeLessThan(120 * 5);
+  });
+
+  it.each(['P2028', 'P2024'])('denetim süreye ya da bağlantı havuzuna takılırsa (%s) kayıtlarda hata varmış gibi söylenmez', async (code) => {
+    await item('PRINCIPAL', 1_000, accruing('2026-10-02'));
+    await collect();
+    const block = (error: unknown) => closeFinanceBlock(db, { computeCaseBalance: async () => { throw error; } }, { tenantId: w.tA, caseId: w.c.c1 });
+    expect(await block(Object.assign(new Error('sentetik'), { code }))).toMatch(/zamanında tamamlanamadı.*hata bulunduğu anlamına gelmez/);
+    expect(await block(new Error('sentetik'))).toMatch(/bakiye açıklanamıyor/);
+  });
+
+  it('yinelenen okuma görünümü: aynı soru bir kez sorulur, farklı soru ve sonraki denetim yeniden okur', async () => {
+    const id = await item('PRINCIPAL', 1_000, INTEREST_FREE);
+    const read = (view: Pick<PrismaClient, 'claimItem'>, tenantId = w.tA) => view.claimItem.findFirst({ where: { id, tenantId }, select: { amount: true } });
+    const view = withRepeatedReads(db);
+    expect(Number((await read(view))?.amount)).toBe(1_000);
+    await db.claimItem.update({ where: { id }, data: { amount: 2_000 } });
+    expect(Number((await read(view))?.amount)).toBe(1_000);
+    expect(await read(view, w.tB)).toBeNull();
+    expect(Number((await read(withRepeatedReads(db)))?.amount)).toBe(2_000);
   });
 
   describe('iptal talebi ile kapatma aynı anda', () => {
